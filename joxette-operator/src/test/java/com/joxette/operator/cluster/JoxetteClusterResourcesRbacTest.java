@@ -1,6 +1,6 @@
 package com.joxette.operator.cluster;
 
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 import com.joxette.operator.cluster.JoxetteClusterSpec.CatalogBackend;
 import com.joxette.operator.cluster.JoxetteClusterSpec.ClusteringMode;
 import io.fabric8.kubernetes.api.model.HasMetadata;

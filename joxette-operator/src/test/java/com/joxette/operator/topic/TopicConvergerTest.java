@@ -1,6 +1,6 @@
 package com.joxette.operator.topic;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.joxette.operator.rest.JoxetteRestClient;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -64,7 +64,7 @@ class TopicConvergerTest {
                 }
             } else if (method.equals("POST") && parts.length == 3) {
                 var body = json.readTree(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-                String t = body.get("topic").asText();
+                String t = body.get("topic").asString();
                 store.put(t, body.toString());
                 respond(ex, 201, body.toString());
             } else if (method.equals("PUT") && parts.length == 4) {

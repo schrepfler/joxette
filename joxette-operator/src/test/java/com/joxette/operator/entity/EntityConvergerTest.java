@@ -1,6 +1,6 @@
 package com.joxette.operator.entity;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import com.joxette.operator.rest.JoxetteRestClient;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -60,7 +60,7 @@ class EntityConvergerTest {
                 if (types.containsKey(t)) respond(ex, 200, types.get(t)); else respond(ex, 404, "{}");
             } else if (method.equals("POST") && parts.length == 3) {
                 var body = json.readTree(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-                types.put(body.get("type").asText(), body.toString());
+                types.put(body.get("type").asString(), body.toString());
                 respond(ex, 201, body.toString());
             } else if (method.equals("PUT") && parts.length == 4) {
                 var body = json.readTree(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));

@@ -1,6 +1,6 @@
 package com.joxette.operator.topic;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.joxette.operator.rest.JoxetteRestClient;
 
 import java.util.LinkedHashMap;
@@ -86,7 +86,7 @@ public class TopicConverger {
     }
 
     private static String text(ObjectNode n, String field) {
-        return n.hasNonNull(field) ? n.get(field).asText() : null;
+        return n.hasNonNull(field) ? n.get(field).asString() : null;
     }
 
     private void requireCreate(int sc, String topic) {

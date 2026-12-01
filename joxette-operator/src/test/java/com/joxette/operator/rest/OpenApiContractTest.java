@@ -1,7 +1,7 @@
 package com.joxette.operator.rest;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -50,7 +50,7 @@ class OpenApiContractTest {
         if (Files.exists(specPath)) {
             JsonNode root = new ObjectMapper().readTree(specPath.toFile());
             JsonNode p = root.get("paths");
-            paths = p == null ? Set.of() : new java.util.LinkedHashSet<>(iterableToList(p.fieldNames()));
+            paths = p == null ? Set.of() : new java.util.LinkedHashSet<>(p.propertyNames());
         }
     }
 
@@ -74,11 +74,5 @@ class OpenApiContractTest {
     private static Path repoRoot() {
         Path dir = Path.of("").toAbsolutePath();   // .../joxette-operator
         return dir.getFileName().toString().equals("joxette-operator") ? dir.getParent() : dir;
-    }
-
-    private static List<String> iterableToList(java.util.Iterator<String> it) {
-        List<String> out = new java.util.ArrayList<>();
-        it.forEachRemaining(out::add);
-        return out;
     }
 }

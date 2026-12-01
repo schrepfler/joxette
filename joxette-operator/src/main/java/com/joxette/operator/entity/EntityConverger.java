@@ -1,6 +1,6 @@
 package com.joxette.operator.entity;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode;
 import com.joxette.operator.rest.JoxetteRestClient;
 
 import java.util.ArrayList;
