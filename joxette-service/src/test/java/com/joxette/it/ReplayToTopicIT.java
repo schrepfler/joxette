@@ -22,7 +22,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -81,7 +81,7 @@ class ReplayToTopicIT {
     @Autowired
     Connection duckDB;
 
-    private RestTemplate restTemplate;
+    private RestClient restClient;
     private String baseUrl;
 
     private static final String SOURCE_TOPIC = "replay.source.events";
@@ -89,7 +89,7 @@ class ReplayToTopicIT {
 
     @BeforeEach
     void setUp() throws Exception {
-        restTemplate = new RestTemplate();
+        restClient = RestClient.create();
         baseUrl = "http://localhost:" + port + "/v1";
 
         DuckDBTestSupport.createGeneralCassetteTable(duckDB, SOURCE_TOPIC);
@@ -122,9 +122,11 @@ class ReplayToTopicIT {
         // Expected wall-clock gap between produced messages ≈ 300ms / 2 = 150ms.
 
         long replayStart = System.currentTimeMillis();
-        ResponseEntity<ReplayProgress> response = restTemplate.postForEntity(
-                baseUrl + "/cassettes/topics/" + SOURCE_TOPIC + "/replay-to-topic?speed=" + speed,
-                body, ReplayProgress.class);
+        ResponseEntity<ReplayProgress> response = restClient.post()
+                .uri(baseUrl + "/cassettes/topics/" + SOURCE_TOPIC + "/replay-to-topic?speed=" + speed)
+                .body(body)
+                .retrieve()
+                .toEntity(ReplayProgress.class);
         long replayDurationMs = System.currentTimeMillis() - replayStart;
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);

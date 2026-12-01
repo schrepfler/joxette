@@ -7,7 +7,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -63,7 +63,7 @@ class ReconciliationEndToEndIT {
 
     @LocalServerPort private int port;
     @Autowired private Connection duckDB;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     private String url(String path) {
         return "http://localhost:" + port + "/v1" + path;
@@ -80,14 +80,20 @@ class ReconciliationEndToEndIT {
                     "'s3://" + BUCKET + "/data/main/general_orders_events/stray.parquet' (FORMAT PARQUET)");
         }
 
-        ResponseEntity<Map> trigger = restTemplate.postForEntity(
-                url("/compaction/trigger-reconciliation"), Map.of(), Map.class);
+        ResponseEntity<Map> trigger = restClient.post()
+                .uri(url("/compaction/trigger-reconciliation"))
+                .body(Map.of())
+                .retrieve()
+                .toEntity(Map.class);
         assertThat(trigger.getStatusCode().value()).isEqualTo(202);
         assertThat(trigger.getBody().get("status")).isEqualTo("running");
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             ResponseEntity<Map> statusResp =
-                    restTemplate.getForEntity(url("/compaction/reconciliation-status"), Map.class);
+                    restClient.get()
+                            .uri(url("/compaction/reconciliation-status"))
+                            .retrieve()
+                            .toEntity(Map.class);
             assertThat(statusResp.getBody().get("running")).isEqualTo(false);
             Map<?, ?> lastRun = (Map<?, ?>) statusResp.getBody().get("lastRun");
             assertThat(lastRun).isNotNull();
@@ -101,8 +107,10 @@ class ReconciliationEndToEndIT {
         // rows from whichever of them ran first; exact-size assertions would depend on
         // JUnit's (unspecified) method execution order.
         long triggeredId = ((Number) trigger.getBody().get("id")).longValue();
-        ResponseEntity<java.util.List> history = restTemplate.getForEntity(
-                url("/compaction/reconciliation-history?limit=20"), java.util.List.class);
+        ResponseEntity<java.util.List> history = restClient.get()
+                .uri(url("/compaction/reconciliation-history?limit=20"))
+                .retrieve()
+                .toEntity(java.util.List.class);
         boolean found = history.getBody().stream().anyMatch(row ->
                 ((Number) ((Map<?, ?>) row).get("id")).longValue() == triggeredId);
         assertThat(found).isTrue();
@@ -116,11 +124,19 @@ class ReconciliationEndToEndIT {
                     "kafka_timestamp TIMESTAMPTZ, kafka_key VARCHAR, kafka_value BLOB, " +
                     "metadata VARCHAR, headers STRUCT(key VARCHAR, value VARCHAR)[], message_type VARCHAR)");
         }
-        restTemplate.postForEntity(url("/compaction/trigger-reconciliation"), Map.of(), Map.class);
+        restClient.post()
+                .uri(url("/compaction/trigger-reconciliation"))
+                .body(Map.of())
+                .retrieve()
+                .toEntity(Map.class);
 
         org.springframework.web.client.HttpClientErrorException ex = null;
         try {
-            restTemplate.postForEntity(url("/compaction/trigger-reconciliation"), Map.of(), Map.class);
+            restClient.post()
+                    .uri(url("/compaction/trigger-reconciliation"))
+                    .body(Map.of())
+                    .retrieve()
+                    .toEntity(Map.class);
         } catch (org.springframework.web.client.HttpClientErrorException e) {
             ex = e;
         }
@@ -130,7 +146,10 @@ class ReconciliationEndToEndIT {
         // Let the first run finish so it doesn't leak into other test classes sharing RustFS/Spring context.
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             ResponseEntity<Map> statusResp =
-                    restTemplate.getForEntity(url("/compaction/reconciliation-status"), Map.class);
+                    restClient.get()
+                            .uri(url("/compaction/reconciliation-status"))
+                            .retrieve()
+                            .toEntity(Map.class);
             assertThat(statusResp.getBody().get("running")).isEqualTo(false);
         });
     }

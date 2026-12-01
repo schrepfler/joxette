@@ -9,7 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -49,19 +49,22 @@ class SpringDocIT {
     @LocalServerPort
     private int port;
 
-    private RestTemplate restTemplate;
+    private RestClient restClient;
 
     private String baseUrl;
 
     @BeforeEach
     void setUp() {
-        restTemplate = new RestTemplate();
+        restClient = RestClient.create();
         baseUrl = "http://localhost:" + port;
     }
 
     @Test
     void apiDocs_returnsOkWithNonEmptyPaths() throws Exception {
-        ResponseEntity<Map> response = restTemplate.getForEntity(baseUrl + "/v3/api-docs", Map.class);
+        ResponseEntity<Map> response = restClient.get()
+                .uri(baseUrl + "/v3/api-docs")
+                .retrieve()
+                .toEntity(Map.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
 

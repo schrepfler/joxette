@@ -19,14 +19,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -86,7 +85,7 @@ class EntityReplayRoundTripIT {
     @LocalServerPort
     private int port;
 
-    private RestTemplate restTemplate;
+    private RestClient restClient;
     private String baseUrl;
 
     /** Shared DuckDB connection from the Spring context — same instance used by all services. */
@@ -100,7 +99,7 @@ class EntityReplayRoundTripIT {
 
     @BeforeEach
     void setUp() throws Exception {
-        restTemplate = new RestTemplate();
+        restClient = RestClient.create();
         baseUrl = "http://localhost:" + port + "/v1";
 
         // Create Kafka topic once; ignore AlreadyExistsException on subsequent test methods.
@@ -114,7 +113,11 @@ class EntityReplayRoundTripIT {
             Map<String, Object> entityBody = new HashMap<>();
             entityBody.put("type", ENTITY_TYPE);
             entityBody.put("buckets", 256);
-            restTemplate.postForEntity(baseUrl + "/entities", entityBody, Object.class);
+            restClient.post()
+                    .uri(baseUrl + "/entities")
+                    .body(entityBody)
+                    .retrieve()
+                    .toEntity(Object.class);
         } catch (HttpClientErrorException ignored) { /* 409 Conflict — already registered */ }
 
         // Add source mapping: extract entity_id from $.order_id in the message value.
@@ -126,8 +129,11 @@ class EntityReplayRoundTripIT {
                     "messageType",  MESSAGE_TYPE,
                     "idSource",     "value",
                     "idExpression", "$.order_id")));
-            restTemplate.postForEntity(
-                    baseUrl + "/entities/" + ENTITY_TYPE + "/sources", sourceBody, Object.class);
+            restClient.post()
+                    .uri(baseUrl + "/entities/" + ENTITY_TYPE + "/sources")
+                    .body(sourceBody)
+                    .retrieve()
+                    .toEntity(Object.class);
         } catch (HttpClientErrorException ignored) { /* 409 Conflict — mapping already exists */ }
 
         // Register the test topic for 'both' general + entity recording.
@@ -141,7 +147,11 @@ class EntityReplayRoundTripIT {
             topicBody.put("topic", TEST_TOPIC);
             topicBody.put("mode", "both");
             topicBody.put("startFrom", "earliest");
-            restTemplate.postForEntity(baseUrl + "/topics", topicBody, Object.class);
+            restClient.post()
+                    .uri(baseUrl + "/topics")
+                    .body(topicBody)
+                    .retrieve()
+                    .toEntity(Object.class);
         } catch (HttpClientErrorException ignored) { /* 409 Conflict — topic already registered */ }
 
         // Wipe data written by any previous test run sharing this JVM context.
@@ -205,11 +215,10 @@ class EntityReplayRoundTripIT {
         // -----------------------------------------------------------------
         // (6) GET /cassettes/entities/{type}/{entity_id} — replay entity events
         // -----------------------------------------------------------------
-        ResponseEntity<PagedResponse<EntityRecord>> replayResponse = restTemplate.exchange(
-                baseUrl + "/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID,
-                HttpMethod.GET,
-                null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<EntityRecord>> replayResponse = restClient.get()
+                .uri(baseUrl + "/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(replayResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         PagedResponse<EntityRecord> page = replayResponse.getBody();
@@ -230,11 +239,10 @@ class EntityReplayRoundTripIT {
         // -----------------------------------------------------------------
         // (7) GET /cassettes/entities/{type} — known-entities registry listing
         // -----------------------------------------------------------------
-        ResponseEntity<PagedResponse<EntityInfo>> listResponse = restTemplate.exchange(
-                baseUrl + "/cassettes/entities/" + ENTITY_TYPE,
-                HttpMethod.GET,
-                null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<EntityInfo>> listResponse = restClient.get()
+                .uri(baseUrl + "/cassettes/entities/" + ENTITY_TYPE)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(listResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         PagedResponse<EntityInfo> entityList = listResponse.getBody();
@@ -247,9 +255,10 @@ class EntityReplayRoundTripIT {
         // -----------------------------------------------------------------
         // (8) GET /cassettes/entities/{type}/{entity_id}/stats
         // -----------------------------------------------------------------
-        ResponseEntity<EntityStats> statsResponse = restTemplate.getForEntity(
-                baseUrl + "/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID + "/stats",
-                EntityStats.class);
+        ResponseEntity<EntityStats> statsResponse = restClient.get()
+                .uri(baseUrl + "/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID + "/stats")
+                .retrieve()
+                .toEntity(EntityStats.class);
 
         assertThat(statsResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
         EntityStats stats = statsResponse.getBody();

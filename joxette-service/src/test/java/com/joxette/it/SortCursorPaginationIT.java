@@ -11,10 +11,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -63,7 +62,7 @@ class SortCursorPaginationIT {
     @LocalServerPort int port;
     @Autowired Connection duckDB;
 
-    private final RestTemplate rest = new RestTemplate();
+    private final RestClient rest = RestClient.create();
 
     // -------------------------------------------------------------------------
     // Fixtures
@@ -134,8 +133,10 @@ class SortCursorPaginationIT {
             String url = baseUrl() + "/cassettes/topics/" + GENERAL_TOPIC
                     + "?limit=" + c.pageSize()
                     + (cursor != null ? "&cursor=" + cursor : "");
-            ResponseEntity<PagedResponse<CassetteRecord>> resp = rest.exchange(
-                    url, HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+            ResponseEntity<PagedResponse<CassetteRecord>> resp = rest.get()
+                    .uri(url)
+                    .retrieve()
+                    .toEntity(new ParameterizedTypeReference<>() {});
 
             assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
             PagedResponse<CassetteRecord> page = resp.getBody();
@@ -183,8 +184,10 @@ class SortCursorPaginationIT {
             String url = baseUrl() + "/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID
                     + "?limit=" + c.pageSize()
                     + (cursor != null ? "&cursor=" + cursor : "");
-            ResponseEntity<PagedResponse<EntityRecord>> resp = rest.exchange(
-                    url, HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+            ResponseEntity<PagedResponse<EntityRecord>> resp = rest.get()
+                    .uri(url)
+                    .retrieve()
+                    .toEntity(new ParameterizedTypeReference<>() {});
 
             assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
             PagedResponse<EntityRecord> page = resp.getBody();
@@ -218,8 +221,10 @@ class SortCursorPaginationIT {
             String url = baseUrl() + "/cassettes/topics/" + GENERAL_TOPIC
                     + "?limit=" + c.pageSize() + "&order=desc"
                     + (cursor != null ? "&cursor=" + cursor : "");
-            ResponseEntity<PagedResponse<CassetteRecord>> resp = rest.exchange(
-                    url, HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+            ResponseEntity<PagedResponse<CassetteRecord>> resp = rest.get()
+                    .uri(url)
+                    .retrieve()
+                    .toEntity(new ParameterizedTypeReference<>() {});
 
             assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
             PagedResponse<CassetteRecord> page = resp.getBody();

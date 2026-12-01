@@ -14,7 +14,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -118,7 +118,7 @@ class RebuildKnownEntitiesIT {
     @LocalServerPort
     private int port;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     /** Shared DuckDB connection from the Spring context — same instance used by all services. */
     @Autowired
@@ -233,8 +233,10 @@ class RebuildKnownEntitiesIT {
         // known_entities was wiped by @BeforeEach — trigger the rebuild.
         assertThat(DuckDBTestSupport.countRows(duckDB, "known_entities")).isEqualTo(0L);
 
-        ResponseEntity<Map> response = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities"), null, Map.class);
+        ResponseEntity<Map> response = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities"))
+                .retrieve()
+                .toEntity(Map.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull();
@@ -267,8 +269,10 @@ class RebuildKnownEntitiesIT {
     void rebuildKnownEntities_emptyEntityTables_returns0AndLeavesRegistryEmpty()
             throws Exception {
         // Entity tables were wiped in @BeforeEach — rebuild finds nothing to scan.
-        ResponseEntity<Map> response = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities"), null, Map.class);
+        ResponseEntity<Map> response = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities"))
+                .retrieve()
+                .toEntity(Map.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) response.getBody().get("rebuilt")).longValue()).isEqualTo(0L);
@@ -284,11 +288,16 @@ class RebuildKnownEntitiesIT {
         }
 
         // First rebuild.
-        restTemplate.postForEntity(url("/cassettes/entities/rebuild-known-entities"), null, Map.class);
+        restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities"))
+                .retrieve()
+                .toEntity(Map.class);
 
         // Second rebuild must produce the same result (ON CONFLICT DO UPDATE is idempotent).
-        ResponseEntity<Map> second = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities"), null, Map.class);
+        ResponseEntity<Map> second = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities"))
+                .retrieve()
+                .toEntity(Map.class);
 
         assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) second.getBody().get("rebuilt")).longValue()).isEqualTo(1L);
@@ -372,9 +381,10 @@ class RebuildKnownEntitiesIT {
         // on this test method).
 
         // Even with the most permissive recovery flag, neither type may resurrect/contaminate.
-        ResponseEntity<Map> response = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities?recoverOrphanedFiles=true"),
-                null, Map.class);
+        ResponseEntity<Map> response = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities?recoverOrphanedFiles=true"))
+                .retrieve()
+                .toEntity(Map.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) response.getBody().get("rebuilt")).longValue())
@@ -455,9 +465,10 @@ class RebuildKnownEntitiesIT {
         // A drop alone is a deliberate deletion (DELETE /entities/{type} then re-registering
         // the type), not catalog loss: the catalog still remembers the dropped table's files,
         // so even recoverOrphanedFiles=true must not read them back in.
-        ResponseEntity<Map> afterDrop = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities?recoverOrphanedFiles=true"),
-                null, Map.class);
+        ResponseEntity<Map> afterDrop = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities?recoverOrphanedFiles=true"))
+                .retrieve()
+                .toEntity(Map.class);
         assertThat(afterDrop.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) afterDrop.getBody().get("rebuilt")).longValue())
                 .as("a dropped-then-recreated table's files must not be resurrected")
@@ -474,8 +485,10 @@ class RebuildKnownEntitiesIT {
         }
 
         // Without recoverOrphanedFiles, the orphaned data must NOT be recovered.
-        ResponseEntity<Map> noRecover = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities"), null, Map.class);
+        ResponseEntity<Map> noRecover = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities"))
+                .retrieve()
+                .toEntity(Map.class);
         assertThat(noRecover.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) noRecover.getBody().get("rebuilt")).longValue())
                 .as("orphaned data must stay lost when recoverOrphanedFiles is not requested")
@@ -492,9 +505,10 @@ class RebuildKnownEntitiesIT {
         // With recoverOrphanedFiles=true, the orphaned Parquet file must be found and the
         // entity's data genuinely recovered — both into known_entities and back into the
         // catalog table itself.
-        ResponseEntity<Map> recover = restTemplate.postForEntity(
-                url("/cassettes/entities/rebuild-known-entities?recoverOrphanedFiles=true"),
-                null, Map.class);
+        ResponseEntity<Map> recover = restClient.post()
+                .uri(url("/cassettes/entities/rebuild-known-entities?recoverOrphanedFiles=true"))
+                .retrieve()
+                .toEntity(Map.class);
         assertThat(recover.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((Number) recover.getBody().get("rebuilt")).longValue())
                 .as("recoverOrphanedFiles=true must genuinely recover the orphaned 'shipment-999' row")

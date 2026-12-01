@@ -8,12 +8,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -48,7 +47,7 @@ class SolTopicMatchIT {
     @LocalServerPort int port;
     @Autowired Connection duckDB;
 
-    private final RestTemplate rest = new RestTemplate();
+    private final RestClient rest = RestClient.create();
 
     @BeforeEach
     void seed() throws Exception {
@@ -223,10 +222,12 @@ class SolTopicMatchIT {
         String body = "{\"query\": " + jsonString(query) + tfPart + "}";
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<SolMatchResponse> resp = rest.postForEntity(
-                "http://localhost:" + port + "/v1/cassettes/topics/" + topic + "/sol-match",
-                new HttpEntity<>(body, headers),
-                SolMatchResponse.class);
+        ResponseEntity<SolMatchResponse> resp = rest.post()
+                .uri("http://localhost:" + port + "/v1/cassettes/topics/" + topic + "/sol-match")
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(SolMatchResponse.class);
         assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
         return resp.getBody();
     }

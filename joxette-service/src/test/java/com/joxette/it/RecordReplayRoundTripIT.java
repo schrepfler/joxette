@@ -17,13 +17,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -80,7 +79,7 @@ class RecordReplayRoundTripIT {
     @LocalServerPort
     private int port;
 
-    private RestTemplate restTemplate;
+    private RestClient restClient;
 
     private String baseUrl;
 
@@ -92,7 +91,7 @@ class RecordReplayRoundTripIT {
 
     @BeforeEach
     void setUp() throws Exception {
-        restTemplate = new RestTemplate();
+        restClient = RestClient.create();
         baseUrl = "http://localhost:" + port;
         // Ensure the per-topic cassette table exists and is empty before each test.
         DuckDBTestSupport.createGeneralCassetteTable(duckDB, TEST_TOPIC);
@@ -114,11 +113,10 @@ class RecordReplayRoundTripIT {
                 Instant.now(), "order-key-2",
                 "{\"order_id\":\"ORD-2\"}".getBytes(StandardCharsets.UTF_8));
 
-        ResponseEntity<PagedResponse<CassetteRecord>> response = restTemplate.exchange(
-                baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC,
-                HttpMethod.GET,
-                null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> response = restClient.get()
+                .uri(baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         PagedResponse<CassetteRecord> body = response.getBody();
@@ -136,11 +134,10 @@ class RecordReplayRoundTripIT {
 
     @Test
     void replayApi_emptyTopic_returnsEmptyPage() {
-        ResponseEntity<PagedResponse<CassetteRecord>> response = restTemplate.exchange(
-                baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC,
-                HttpMethod.GET,
-                null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> response = restClient.get()
+                .uri(baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull();
@@ -156,9 +153,10 @@ class RecordReplayRoundTripIT {
                     base.plusSeconds(i), Instant.now(), "k" + i, null);
         }
 
-        ResponseEntity<PagedResponse<CassetteRecord>> page1 = restTemplate.exchange(
-                baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC + "?limit=2",
-                HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> page1 = restClient.get()
+                .uri(baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC + "?limit=2")
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(page1.getBody()).isNotNull();
         assertThat(page1.getBody().data()).hasSize(2);
@@ -166,18 +164,20 @@ class RecordReplayRoundTripIT {
         String cursor = page1.getBody().nextCursor();
         assertThat(cursor).isNotNull();
 
-        ResponseEntity<PagedResponse<CassetteRecord>> page2 = restTemplate.exchange(
-                baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC + "?limit=2&cursor=" + cursor,
-                HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> page2 = restClient.get()
+                .uri(baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC + "?limit=2&cursor=" + cursor)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(page2.getBody()).isNotNull();
         assertThat(page2.getBody().data()).hasSize(2);
         assertThat(page2.getBody().data().get(0).offset()).isEqualTo(2L);
 
         String cursor2 = page2.getBody().nextCursor();
-        ResponseEntity<PagedResponse<CassetteRecord>> page3 = restTemplate.exchange(
-                baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC + "?limit=2&cursor=" + cursor2,
-                HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> page3 = restClient.get()
+                .uri(baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC + "?limit=2&cursor=" + cursor2)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(page3.getBody()).isNotNull();
         assertThat(page3.getBody().data()).hasSize(1);
@@ -193,9 +193,10 @@ class RecordReplayRoundTripIT {
         DuckDBTestSupport.insertCassetteRow(duckDB, TEST_TOPIC, 0, 0L, ts,
                 Instant.parse("2024-09-01T12:00:05Z"), "new-key", b("new"));
 
-        ResponseEntity<PagedResponse<CassetteRecord>> response = restTemplate.exchange(
-                baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC,
-                HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> response = restClient.get()
+                .uri(baseUrl + "/v1/cassettes/topics/" + TEST_TOPIC)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().data()).hasSize(1);
@@ -251,7 +252,10 @@ class RecordReplayRoundTripIT {
     @Test
     void healthEndpoint_returnsUp() {
         ResponseEntity<Map> response =
-                restTemplate.getForEntity(baseUrl + "/actuator/health", Map.class);
+                restClient.get()
+                        .uri(baseUrl + "/actuator/health")
+                        .retrieve()
+                        .toEntity(Map.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().get("status")).isEqualTo("UP");
@@ -269,7 +273,11 @@ class RecordReplayRoundTripIT {
         if (startFrom != null) {
             body.put("startFrom", startFrom);
         }
-        restTemplate.postForEntity(baseUrl + "/v1/topics", body, Object.class);
+        restClient.post()
+                .uri(baseUrl + "/v1/topics")
+                .body(body)
+                .retrieve()
+                .toEntity(Object.class);
     }
 
     private void createKafkaTopic(String topic, int partitions) throws Exception {

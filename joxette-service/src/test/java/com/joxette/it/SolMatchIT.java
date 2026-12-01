@@ -11,12 +11,11 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -58,7 +57,7 @@ class SolMatchIT {
     @Autowired
     private Connection duckDB;
 
-    private final RestTemplate rest = new RestTemplate();
+    private final RestClient rest = RestClient.create();
 
     // -------------------------------------------------------------------------
     // Test data — seeded once per class via the shared Spring context
@@ -237,10 +236,12 @@ class SolMatchIT {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
-        ResponseEntity<SolMatchResponse> response = rest.postForEntity(
-                url("/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID + "/sol-match"),
-                new HttpEntity<>(body, headers),
-                SolMatchResponse.class);
+        ResponseEntity<SolMatchResponse> response = rest.post()
+                .uri(url("/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID + "/sol-match"))
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(SolMatchResponse.class);
 
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         SolMatchResponse result = response.getBody();
@@ -494,10 +495,12 @@ class SolMatchIT {
                 """.formatted(jsonString(query));
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<SolMatchResponse> response = rest.postForEntity(
-                url("/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID + "/sol-match"),
-                new HttpEntity<>(body, headers),
-                SolMatchResponse.class);
+        ResponseEntity<SolMatchResponse> response = rest.post()
+                .uri(url("/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID + "/sol-match"))
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(SolMatchResponse.class);
         assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
         return response.getBody();
     }

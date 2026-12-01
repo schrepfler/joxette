@@ -11,7 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -93,7 +93,7 @@ class FollowModeIntegrationTest {
     @Autowired
     private CassetteRecordingBus bus;
 
-    private RestTemplate restTemplate;
+    private RestClient restClient;
     private String baseUrl;
 
     private static final String TOPIC = "follow.test.events";
@@ -101,7 +101,7 @@ class FollowModeIntegrationTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        restTemplate = new RestTemplate();
+        restClient = RestClient.create();
         baseUrl = "http://localhost:" + port;
         DuckDBTestSupport.createGeneralCassetteTable(duckDB, TOPIC);
         try (Statement st = duckDB.createStatement()) {
@@ -371,7 +371,7 @@ class FollowModeIntegrationTest {
     /**
      * Sends a GET to {@code baseUrl + path} and returns the HTTP status.
      * Uses java.net.http so error statuses don't throw and don't pollute the
-     * stream (important for SSE endpoints where RestTemplate refuses to parse
+     * stream (important for SSE endpoints where RestClient refuses to parse
      * a 400/503 response body as text/event-stream).
      */
     private int rawGetStatus(String path, String acceptHeader) throws Exception {
@@ -401,7 +401,10 @@ class FollowModeIntegrationTest {
 
         String url = baseUrl + "/v1/cassettes/topics/" + TOPIC;
         @SuppressWarnings("rawtypes")
-        var resp = restTemplate.getForEntity(url, Map.class);
+        var resp = restClient.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(Map.class);
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(((List<?>) resp.getBody().get("data"))).hasSize(3);
     }

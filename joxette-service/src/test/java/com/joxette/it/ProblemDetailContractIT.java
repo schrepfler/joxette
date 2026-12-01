@@ -8,16 +8,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.DefaultResponseErrorHandler;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -51,16 +48,12 @@ class ProblemDetailContractIT {
     @Autowired
     private ObjectMapper mapper;
 
-    private RestTemplate nonThrowingRestTemplate() {
-        RestTemplate rt = new RestTemplate();
-        // Default ResponseErrorHandler raises on 4xx/5xx; override so we can
-        // inspect ProblemDetail bodies directly.
-        rt.setErrorHandler(new DefaultResponseErrorHandler() {
-            @Override public boolean hasError(org.springframework.http.client.ClientHttpResponse response) {
-                return false;
-            }
-        });
-        return rt;
+    private RestClient nonThrowingRestClient() {
+        // RestClient raises on 4xx/5xx by default; a no-op status handler lets
+        // tests inspect ProblemDetail bodies directly.
+        return RestClient.builder()
+                .defaultStatusHandler(status -> true, (request, response) -> { })
+                .build();
     }
 
     private String url(String path) {
@@ -77,13 +70,12 @@ class ProblemDetailContractIT {
 
     @Test
     void getUnknownTopic_rendersNotFoundProblemDetail() throws Exception {
-        RestTemplate rt = nonThrowingRestTemplate();
+        RestClient rt = nonThrowingRestClient();
 
-        ResponseEntity<String> response = rt.exchange(
-                url("/topics/does-not-exist"),
-                HttpMethod.GET,
-                HttpEntity.EMPTY,
-                String.class);
+        ResponseEntity<String> response = rt.get()
+                .uri(url("/topics/does-not-exist"))
+                .retrieve()
+                .toEntity(String.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(404);
         assertThat(response.getHeaders().getContentType())
@@ -107,17 +99,18 @@ class ProblemDetailContractIT {
 
     @Test
     void postTopic_blankName_rendersValidationProblemDetailWithFieldErrors() throws Exception {
-        RestTemplate rt = nonThrowingRestTemplate();
+        RestClient rt = nonThrowingRestClient();
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
         String body = "{\"topic\":\"\",\"mode\":\"general\"}";
-        ResponseEntity<String> response = rt.exchange(
-                url("/topics"),
-                HttpMethod.POST,
-                new HttpEntity<>(body, headers),
-                String.class);
+        ResponseEntity<String> response = rt.post()
+                .uri(url("/topics"))
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(String.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(400);
         assertThat(response.getHeaders().getContentType().toString())
@@ -144,17 +137,18 @@ class ProblemDetailContractIT {
 
     @Test
     void postEntity_invalidTypeName_rendersValidationProblemDetail() throws Exception {
-        RestTemplate rt = nonThrowingRestTemplate();
+        RestClient rt = nonThrowingRestClient();
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
         String body = "{\"type\":\"BadType\",\"buckets\":256}";
-        ResponseEntity<String> response = rt.exchange(
-                url("/entities"),
-                HttpMethod.POST,
-                new HttpEntity<>(body, headers),
-                String.class);
+        ResponseEntity<String> response = rt.post()
+                .uri(url("/entities"))
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(String.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(400);
         assertThat(response.getHeaders().getContentType().toString())

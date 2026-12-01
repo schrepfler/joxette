@@ -5,11 +5,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.sql.*;
 import java.time.Instant;
@@ -49,7 +48,7 @@ class InstanceRegistryIT {
     @LocalServerPort
     private int port;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     // -------------------------------------------------------------------------
     // Startup insertion
@@ -177,9 +176,10 @@ class InstanceRegistryIT {
     @Test
     void getInstancesReturnsOwnInstance() {
         String url = "http://localhost:" + port + "/v1/instances";
-        ResponseEntity<List<Map<String, Object>>> response = restTemplate.exchange(
-                url, HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<List<Map<String, Object>>> response = restClient.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         List<Map<String, Object>> body = response.getBody();
@@ -194,9 +194,10 @@ class InstanceRegistryIT {
     @Test
     void getInstancesComputesAliveStatus() {
         String url = "http://localhost:" + port + "/v1/instances";
-        ResponseEntity<List<Map<String, Object>>> response = restTemplate.exchange(
-                url, HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<List<Map<String, Object>>> response = restClient.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         List<Map<String, Object>> body = response.getBody();
@@ -214,9 +215,10 @@ class InstanceRegistryIT {
     @Test
     void getInstancesIncludesCapabilityFlagsAndCatalogBackend() {
         String url = "http://localhost:" + port + "/v1/instances";
-        ResponseEntity<List<Map<String, Object>>> response = restTemplate.exchange(
-                url, HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<List<Map<String, Object>>> response = restClient.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         List<Map<String, Object>> body = response.getBody();
@@ -241,9 +243,10 @@ class InstanceRegistryIT {
     @Test
     void healthEndpointIncludesClusterSummary() {
         String url = "http://localhost:" + port + "/v1/health";
-        ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
-                url, HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<Map<String, Object>> response = restClient.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = response.getBody();
@@ -259,9 +262,10 @@ class InstanceRegistryIT {
     @Test
     void healthEndpointInstanceIdMatchesRegistry() {
         String url = "http://localhost:" + port + "/v1/health";
-        ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
-                url, HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<Map<String, Object>> response = restClient.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         Map<String, Object> body = response.getBody();

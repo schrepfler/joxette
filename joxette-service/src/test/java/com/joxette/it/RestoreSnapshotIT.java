@@ -10,13 +10,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -67,7 +66,7 @@ class RestoreSnapshotIT {
     @LocalServerPort
     private int port;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     /** Shared DuckDB connection — same instance used by all services in the Spring context. */
     @Autowired
@@ -109,10 +108,11 @@ class RestoreSnapshotIT {
                 "pre-key-2", "pre-value-2".getBytes(StandardCharsets.UTF_8));
 
         // Step 2: create a snapshot via the REST API.
-        ResponseEntity<SnapshotInfo> createResp = restTemplate.postForEntity(
-                url("/cassettes/snapshots"),
-                Map.of("name", SNAPSHOT_NAME),
-                SnapshotInfo.class);
+        ResponseEntity<SnapshotInfo> createResp = restClient.post()
+                .uri(url("/cassettes/snapshots"))
+                .body(Map.of("name", SNAPSHOT_NAME))
+                .retrieve()
+                .toEntity(SnapshotInfo.class);
         assertThat(createResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(createResp.getBody()).isNotNull();
         assertThat(createResp.getBody().name()).isEqualTo(SNAPSHOT_NAME);
@@ -128,17 +128,17 @@ class RestoreSnapshotIT {
                 .isEqualTo(4);
 
         // Step 4: call the restore endpoint.
-        ResponseEntity<Void> restoreResp = restTemplate.postForEntity(
-                url("/cassettes/snapshots/" + SNAPSHOT_NAME + "/restore"),
-                null,
-                Void.class);
+        ResponseEntity<Void> restoreResp = restClient.post()
+                .uri(url("/cassettes/snapshots/" + SNAPSHOT_NAME + "/restore"))
+                .retrieve()
+                .toBodilessEntity();
         assertThat(restoreResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         // Step 5: only the two pre-snapshot records should be visible.
-        ResponseEntity<PagedResponse<CassetteRecord>> replayResp = restTemplate.exchange(
-                url("/cassettes/topics/" + TEST_TOPIC),
-                HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> replayResp = restClient.get()
+                .uri(url("/cassettes/topics/" + TEST_TOPIC))
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
         assertThat(replayResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         List<CassetteRecord> records = replayResp.getBody().data();

@@ -7,7 +7,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -59,7 +59,7 @@ class HealthFlushedDataSizeIT {
 
     @LocalServerPort private int port;
     @Autowired private Connection duckDB;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     @Test
     void health_reportsFlushedDataSizeBytes_summedAcrossFlushedCassetteTables() throws Exception {
@@ -75,8 +75,10 @@ class HealthFlushedDataSizeIT {
             st.execute("CHECKPOINT");
         }
 
-        Map<String, Object> health = restTemplate.getForObject(
-                "http://localhost:" + port + "/v1/health", Map.class);
+        Map<String, Object> health = restClient.get()
+                .uri("http://localhost:" + port + "/v1/health")
+                .retrieve()
+                .body(Map.class);
 
         assertThat(((Number) health.get("flushedDataSizeBytes")).longValue()).isGreaterThan(0);
     }

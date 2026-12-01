@@ -6,12 +6,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.DefaultResponseErrorHandler;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
@@ -40,35 +38,43 @@ class ApiVersioningIT {
     @LocalServerPort
     private int port;
 
-    private RestTemplate restTemplate;
-    private RestTemplate nonThrowingRestTemplate;
+    private RestClient restClient;
+    private RestClient nonThrowingRestClient;
     private String baseUrl;
 
     @BeforeEach
     void setUp() {
-        restTemplate = new RestTemplate();
-        nonThrowingRestTemplate = new RestTemplate();
-        nonThrowingRestTemplate.setErrorHandler(new DefaultResponseErrorHandler() {
-            @Override public boolean hasError(ClientHttpResponse response) { return false; }
-        });
+        restClient = RestClient.create();
+        nonThrowingRestClient = RestClient.builder()
+                .defaultStatusHandler(status -> true, (request, response) -> { })
+                .build();
         baseUrl = "http://localhost:" + port;
     }
 
     @Test
     void prefixedTopicsEndpoint_isReachable() {
-        ResponseEntity<String> response = restTemplate.getForEntity(baseUrl + "/v1/topics", String.class);
+        ResponseEntity<String> response = restClient.get()
+                .uri(baseUrl + "/v1/topics")
+                .retrieve()
+                .toEntity(String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
     void unprefixedTopicsEndpoint_returns404() {
-        ResponseEntity<String> response = nonThrowingRestTemplate.getForEntity(baseUrl + "/topics", String.class);
+        ResponseEntity<String> response = nonThrowingRestClient.get()
+                .uri(baseUrl + "/topics")
+                .retrieve()
+                .toEntity(String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
     void actuatorHealth_remainsUnprefixed() {
-        ResponseEntity<String> response = restTemplate.getForEntity(baseUrl + "/actuator/health", String.class);
+        ResponseEntity<String> response = restClient.get()
+                .uri(baseUrl + "/actuator/health")
+                .retrieve()
+                .toEntity(String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 }

@@ -11,11 +11,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -60,7 +59,7 @@ class SnapshotTruncateRestoreIT {
     @LocalServerPort int port;
     @Autowired Connection duckDB;
 
-    private final RestTemplate rest = new RestTemplate();
+    private final RestClient rest = RestClient.create();
 
     // -------------------------------------------------------------------------
     // Scenario model
@@ -110,10 +109,11 @@ class SnapshotTruncateRestoreIT {
         // ----------------------------------------------------------------
         // Step 2: create snapshot
         // ----------------------------------------------------------------
-        ResponseEntity<SnapshotInfo> createResp = rest.postForEntity(
-                url("/cassettes/snapshots"),
-                Map.of("name", snapName),
-                SnapshotInfo.class);
+        ResponseEntity<SnapshotInfo> createResp = rest.post()
+                .uri(url("/cassettes/snapshots"))
+                .body(Map.of("name", snapName))
+                .retrieve()
+                .toEntity(SnapshotInfo.class);
         assertThat(createResp.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(createResp.getBody()).isNotNull();
         assertThat(createResp.getBody().name()).isEqualTo(snapName);
@@ -127,17 +127,20 @@ class SnapshotTruncateRestoreIT {
         // ----------------------------------------------------------------
         // Step 4: truncate via REST API — all rows removed
         // ----------------------------------------------------------------
-        ResponseEntity<Map> truncResp = rest.postForEntity(
-                truncateUrl(c), null, Map.class);
+        ResponseEntity<Map> truncResp = rest.post()
+                .uri(truncateUrl(c))
+                .retrieve()
+                .toEntity(Map.class);
         assertThat(truncResp.getStatusCode().is2xxSuccessful()).isTrue();
         assertThat(countRows(c)).isZero();
 
         // ----------------------------------------------------------------
         // Step 5: restore snapshot
         // ----------------------------------------------------------------
-        ResponseEntity<Void> restoreResp = rest.postForEntity(
-                url("/cassettes/snapshots/" + snapName + "/restore"),
-                null, Void.class);
+        ResponseEntity<Void> restoreResp = rest.post()
+                .uri(url("/cassettes/snapshots/" + snapName + "/restore"))
+                .retrieve()
+                .toBodilessEntity();
         assertThat(restoreResp.getStatusCode()).isEqualTo(HttpStatus.OK);
 
         // ----------------------------------------------------------------
@@ -225,10 +228,10 @@ class SnapshotTruncateRestoreIT {
     }
 
     private void verifyGeneralPreSnapshot(GeneralCassetteCase g) {
-        ResponseEntity<PagedResponse<CassetteRecord>> resp = rest.exchange(
-                url("/cassettes/topics/" + g.topic()),
-                HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> resp = rest.get()
+                .uri(url("/cassettes/topics/" + g.topic()))
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
         assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
         List<CassetteRecord> records = resp.getBody().data();
         assertThat(records).hasSize(2);
@@ -239,10 +242,10 @@ class SnapshotTruncateRestoreIT {
     }
 
     private void verifyEntityPreSnapshot(EntityCassetteCase e) {
-        ResponseEntity<PagedResponse<EntityRecord>> resp = rest.exchange(
-                url("/cassettes/entities/" + e.entityType() + "/" + e.entityId()),
-                HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<EntityRecord>> resp = rest.get()
+                .uri(url("/cassettes/entities/" + e.entityType() + "/" + e.entityId()))
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
         assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
         List<EntityRecord> records = resp.getBody().data();
         assertThat(records).hasSize(2);

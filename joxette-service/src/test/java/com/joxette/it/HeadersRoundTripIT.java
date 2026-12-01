@@ -13,13 +13,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -104,7 +103,7 @@ class HeadersRoundTripIT {
     @LocalServerPort
     private int port;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     /** Shared DuckDB connection from the Spring context. */
     @Autowired
@@ -247,9 +246,10 @@ class HeadersRoundTripIT {
      * {@link #PROVENANCE_HEADER_KEYS}).
      */
     private List<CassetteRecord.Header> fetchFirstRecordHeaders() {
-        ResponseEntity<PagedResponse<CassetteRecord>> response = restTemplate.exchange(
-                "http://localhost:" + port + "/v1/cassettes/topics/" + TOPIC,
-                HttpMethod.GET, null, new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<CassetteRecord>> response = restClient.get()
+                .uri("http://localhost:" + port + "/v1/cassettes/topics/" + TOPIC)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody()).isNotNull();
         List<CassetteRecord> data = response.getBody().data();

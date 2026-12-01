@@ -9,13 +9,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import com.joxette.support.RustFSContainer;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -86,7 +85,7 @@ class ExportSnapshotToObjectStoreIT {
     @LocalServerPort
     private int port;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     /** Shared DuckDB connection — same instance used by all services in the Spring context. */
     @Autowired
@@ -150,10 +149,11 @@ class ExportSnapshotToObjectStoreIT {
                 "msg-key-2", "msg-value-2".getBytes(StandardCharsets.UTF_8));
 
         // Act: call the export endpoint.
-        ResponseEntity<ObjectStoreSnapshotInfo> response = restTemplate.postForEntity(
-                url("/cassettes/snapshots/export-to-object-store"),
-                Map.of("name", SNAPSHOT_NAME),
-                ObjectStoreSnapshotInfo.class);
+        ResponseEntity<ObjectStoreSnapshotInfo> response = restClient.post()
+                .uri(url("/cassettes/snapshots/export-to-object-store"))
+                .body(Map.of("name", SNAPSHOT_NAME))
+                .retrieve()
+                .toEntity(ObjectStoreSnapshotInfo.class);
 
         // Assert: response is HTTP 201 with expected metadata.
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -175,10 +175,10 @@ class ExportSnapshotToObjectStoreIT {
                 .anyMatch(obj -> obj.key().endsWith("schema.sql"));
 
         // Assert: a snapshot record exists in lake.snapshots (queried via the REST API).
-        ResponseEntity<List<SnapshotInfo>> snapshots = restTemplate.exchange(
-                url("/cassettes/snapshots"),
-                HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<List<SnapshotInfo>> snapshots = restClient.get()
+                .uri(url("/cassettes/snapshots"))
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
         assertThat(snapshots.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(snapshots.getBody())
                 .as("lake.snapshots should contain a record for snapshot '%s'", SNAPSHOT_NAME)

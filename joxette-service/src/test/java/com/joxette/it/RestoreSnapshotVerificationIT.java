@@ -19,7 +19,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -68,7 +68,7 @@ class RestoreSnapshotVerificationIT {
     @Autowired private Connection duckDB;
     @Autowired private RecordingCoordinator recordingCoordinator;
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestClient restClient = RestClient.create();
 
     static final String TEST_TOPIC = "verify-restore-topic";
     static final String NORMALIZED_TABLE = "general_verify_restore_topic";
@@ -106,8 +106,11 @@ class RestoreSnapshotVerificationIT {
         // mirrors the pre-creation RestoreSnapshotIT / SnapshotTruncateRestoreIT
         // already rely on for the same reason.
         DuckDBTestSupport.createGeneralCassetteTable(duckDB, TEST_TOPIC);
-        restTemplate.postForEntity(url("/topics"),
-                Map.of("topic", TEST_TOPIC, "mode", "general", "startFrom", "earliest"), Object.class);
+        restClient.post()
+                .uri(url("/topics"))
+                .body(Map.of("topic", TEST_TOPIC, "mode", "general", "startFrom", "earliest"))
+                .retrieve()
+                .toEntity(Object.class);
 
         try (KafkaProducer<String, byte[]> producer = newProducer()) {
             for (int i = 0; i < 3; i++) {
@@ -126,8 +129,11 @@ class RestoreSnapshotVerificationIT {
                 assertThat(recordingCoordinator.activeTopics()).contains(TEST_TOPIC));
 
         // Step 2: snapshot — records row_counts = {general_verify_restore_topic: 3}.
-        var createResp = restTemplate.postForEntity(
-                url("/cassettes/snapshots"), Map.of("name", SNAPSHOT_NAME), Object.class);
+        var createResp = restClient.post()
+                .uri(url("/cassettes/snapshots"))
+                .body(Map.of("name", SNAPSHOT_NAME))
+                .retrieve()
+                .toEntity(Object.class);
         assertThat(createResp.getStatusCode().value()).isEqualTo(201);
 
         // Step 3: deliberately truncate the snapshot's backing Parquet file to
@@ -141,8 +147,10 @@ class RestoreSnapshotVerificationIT {
         }
 
         // Step 4: restore must fail with a typed 409, not silently succeed with data loss.
-        assertThatThrownBy(() -> restTemplate.postForEntity(
-                url("/cassettes/snapshots/" + SNAPSHOT_NAME + "/restore"), null, Void.class))
+        assertThatThrownBy(() -> restClient.post()
+                .uri(url("/cassettes/snapshots/" + SNAPSHOT_NAME + "/restore"))
+                .retrieve()
+                .toBodilessEntity())
                 .isInstanceOf(HttpClientErrorException.class)
                 .satisfies(ex -> {
                     HttpClientErrorException hce = (HttpClientErrorException) ex;

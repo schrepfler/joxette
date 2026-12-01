@@ -19,7 +19,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -75,7 +75,7 @@ class EntityIdExtractionRoundTripIT {
     @LocalServerPort int port;
     @Autowired Connection duckDB;
 
-    private final RestTemplate rest = new RestTemplate();
+    private final RestClient rest = RestClient.create();
 
     // -------------------------------------------------------------------------
     // Scenario model
@@ -159,8 +159,11 @@ class EntityIdExtractionRoundTripIT {
 
         // Step 3: register entity type (idempotent — 409 silently ignored).
         try {
-            rest.postForEntity(url("/entities"),
-                    Map.of("type", c.entityType(), "buckets", 256), Object.class);
+            rest.post()
+                    .uri(url("/entities"))
+                    .body(Map.of("type", c.entityType(), "buckets", 256))
+                    .retrieve()
+                    .toEntity(Object.class);
         } catch (HttpClientErrorException ignored) {}
 
         // Step 4: register source mapping with the scenario-specific idSource + idExpression.
@@ -174,8 +177,11 @@ class EntityIdExtractionRoundTripIT {
             sourceBody.put("topic", c.topic());
             sourceBody.put("mode", "entity_only");
             sourceBody.put("matchers", List.of(matcherBody));
-            rest.postForEntity(url("/entities/" + c.entityType() + "/sources"),
-                    sourceBody, Object.class);
+            rest.post()
+                    .uri(url("/entities/" + c.entityType() + "/sources"))
+                    .body(sourceBody)
+                    .retrieve()
+                    .toEntity(Object.class);
         } catch (HttpClientErrorException ignored) {}
 
         // Step 5: wait for the source mapping to be persisted in DuckDB.
@@ -202,7 +208,11 @@ class EntityIdExtractionRoundTripIT {
             topicBody.put("topic", c.topic());
             topicBody.put("mode", "entity_only");
             topicBody.put("startFrom", "earliest");
-            rest.postForEntity(url("/topics"), topicBody, Object.class);
+            rest.post()
+                    .uri(url("/topics"))
+                    .body(topicBody)
+                    .retrieve()
+                    .toEntity(Object.class);
         } catch (HttpClientErrorException ignored) {}
 
         // Step 7: wait for the pipeline to route the message into the entity cassette table.

@@ -8,19 +8,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.DefaultResponseErrorHandler;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
@@ -60,18 +57,18 @@ class ApiKeyAuthenticationIT {
         return "http://localhost:" + port + "/v1" + path;
     }
 
-    // Uses the java.net.http.HttpClient-backed request factory rather than RestTemplate's
-    // default SimpleClientHttpRequestFactory (java.net.HttpURLConnection). With a short POST
-    // body and setFixedLengthStreamingMode (which SimpleClientHttpRequestFactory always uses),
+    // Pins the java.net.http.HttpClient-backed request factory rather than
+    // SimpleClientHttpRequestFactory (java.net.HttpURLConnection). With a short POST body and
+    // setFixedLengthStreamingMode (which SimpleClientHttpRequestFactory always uses),
     // HttpURLConnection can lose the response body when the server (correctly) sends the 401
     // before consuming the request body — a well-known JDK HttpURLConnection limitation, not a
     // server-side defect: raw java.net.http.HttpClient and curl both read the body fine.
-    private RestTemplate nonThrowingRestTemplate() {
-        RestTemplate rt = new RestTemplate(new JdkClientHttpRequestFactory());
-        rt.setErrorHandler(new DefaultResponseErrorHandler() {
-            @Override public boolean hasError(ClientHttpResponse response) { return false; }
-        });
-        return rt;
+    // The no-op status handler stops 4xx/5xx from throwing so tests can inspect the response.
+    private RestClient nonThrowingRestClient() {
+        return RestClient.builder()
+                .requestFactory(new JdkClientHttpRequestFactory())
+                .defaultStatusHandler(status -> true, (request, response) -> { })
+                .build();
     }
 
     @Test
@@ -80,8 +77,12 @@ class ApiKeyAuthenticationIT {
         headers.setContentType(MediaType.APPLICATION_JSON);
         String body = "{\"type\":\"customer\",\"buckets\":256}";
 
-        ResponseEntity<String> response = nonThrowingRestTemplate().exchange(
-                url("/entities"), HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+        ResponseEntity<String> response = nonThrowingRestClient().post()
+                .uri(url("/entities"))
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(response.getHeaders().getContentType().toString()).contains("application/problem+json");
@@ -98,15 +99,22 @@ class ApiKeyAuthenticationIT {
         headers.set("X-API-Key", API_KEY);
         String body = "{\"type\":\"widget\",\"buckets\":256}";
 
-        ResponseEntity<String> response = nonThrowingRestTemplate().exchange(
-                url("/entities"), HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+        ResponseEntity<String> response = nonThrowingRestClient().post()
+                .uri(url("/entities"))
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toEntity(String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
     }
 
     @Test
     void getWithoutApiKey_succeedsUnauthenticated() {
-        ResponseEntity<String> response = nonThrowingRestTemplate().getForEntity(url("/entities"), String.class);
+        ResponseEntity<String> response = nonThrowingRestClient().get()
+                .uri(url("/entities"))
+                .retrieve()
+                .toEntity(String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
@@ -155,13 +163,17 @@ class ApiKeyAuthenticationIT {
     }
 
     private ResponseEntity<String> mutate(HttpMethod method, String path, String apiKey, String jsonBody) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        RestClient.RequestBodySpec request = nonThrowingRestClient()
+                .method(method)
+                .uri(url(path))
+                .contentType(MediaType.APPLICATION_JSON);
         if (apiKey != null) {
-            headers.set("X-API-Key", apiKey);
+            request.header("X-API-Key", apiKey);
         }
-        HttpEntity<String> entity = new HttpEntity<>(jsonBody, headers);
-        return nonThrowingRestTemplate().exchange(url(path), method, entity, String.class);
+        if (jsonBody != null) {
+            request.body(jsonBody);
+        }
+        return request.retrieve().toEntity(String.class);
     }
 
     /** {@code expectedPath} is the unprefixed controller path — the actual request (and

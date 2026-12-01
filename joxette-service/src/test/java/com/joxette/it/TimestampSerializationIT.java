@@ -12,7 +12,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -152,8 +152,10 @@ class TimestampSerializationIT {
     @Test
     @DisplayName("topic JSON: timestamp and recordedAt are ISO-8601 with timezone")
     void topicReplay_json_timestampFieldsAreIso8601WithTimezone() throws Exception {
-        String raw = new RestTemplate()
-                .getForObject(baseUrl + "/cassettes/topics/" + TOPIC, String.class);
+        String raw = RestClient.create().get()
+                .uri(baseUrl + "/cassettes/topics/" + TOPIC)
+                .retrieve()
+                .body(String.class);
 
         assertThat(raw).as("raw JSON body").isNotNull();
         JsonNode record = objectMapper.readTree(raw).path("data").get(0);
@@ -188,7 +190,10 @@ class TimestampSerializationIT {
     @DisplayName("entity JSON: timestamp and recordedAt are ISO-8601 with timezone")
     void entityReplay_json_timestampFieldsAreIso8601WithTimezone() throws Exception {
         String url = baseUrl + "/cassettes/entities/" + ENTITY_TYPE + "/" + ENTITY_ID;
-        String raw = new RestTemplate().getForObject(url, String.class);
+        String raw = RestClient.create().get()
+                .uri(url)
+                .retrieve()
+                .body(String.class);
 
         assertThat(raw).as("raw JSON body").isNotNull();
         JsonNode record = objectMapper.readTree(raw).path("data").get(0);
@@ -321,7 +326,7 @@ class TimestampSerializationIT {
      * Makes a GET request with the given {@code Accept} header and returns the full
      * response body as a UTF-8 string.
      *
-     * <p>Uses {@link java.net.http.HttpClient} rather than {@link RestTemplate} so
+     * <p>Uses {@link java.net.http.HttpClient} rather than {@link RestClient} so
      * that streaming response bodies ({@code text/event-stream},
      * {@code application/x-ndjson}) are read completely before returning, regardless
      * of Spring's content-negotiation for those media types.

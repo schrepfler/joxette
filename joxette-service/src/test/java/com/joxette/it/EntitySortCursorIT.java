@@ -8,11 +8,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -43,7 +42,7 @@ class EntitySortCursorIT {
     @LocalServerPort int port;
     @Autowired Connection duckDB;
 
-    private final RestTemplate rest = new RestTemplate();
+    private final RestClient rest = RestClient.create();
 
     @BeforeEach
     void seed() throws Exception {
@@ -186,8 +185,10 @@ class EntitySortCursorIT {
                 + "/v1/cassettes/entities/" + ENTITY_TYPE + "/search"
                 + "?q=E&limit=2&cursor=not-valid-base64!!!";
 
-        assertThatThrownBy(() -> rest.exchange(
-                url, HttpMethod.GET, null, new ParameterizedTypeReference<PagedResponse<EntityInfo>>() {}))
+        assertThatThrownBy(() -> rest.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<PagedResponse<EntityInfo>>() {}))
                 .isInstanceOf(HttpClientErrorException.class)
                 .satisfies(ex -> {
                     HttpClientErrorException hce = (HttpClientErrorException) ex;
@@ -217,9 +218,10 @@ class EntitySortCursorIT {
                 + "?sortBy=" + sortBy
                 + "&limit=" + limit
                 + (cursor != null ? "&cursor=" + cursor : "");
-        ResponseEntity<PagedResponse<EntityInfo>> resp = rest.exchange(
-                url, HttpMethod.GET, null,
-                new ParameterizedTypeReference<>() {});
+        ResponseEntity<PagedResponse<EntityInfo>> resp = rest.get()
+                .uri(url)
+                .retrieve()
+                .toEntity(new ParameterizedTypeReference<>() {});
         assertThat(resp.getStatusCode().is2xxSuccessful()).isTrue();
         return resp.getBody();
     }
