@@ -16,9 +16,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.RestTemplate;
-import org.testcontainers.containers.GenericContainer;
+import com.joxette.support.RustFSContainer;
 import org.testcontainers.kafka.KafkaContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -45,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Integration test for {@code POST /cassettes/snapshots/export-to-object-store}.
  *
  * <h2>Strategy</h2>
- * <p>Starts both a Kafka container (required by the Spring Boot context) and a MinIO
+ * <p>Starts both a Kafka container (required by the Spring Boot context) and a RustFS
  * container (S3-compatible object store).  Dynamic properties wire the running Spring
  * application to both containers.
  *
@@ -53,7 +52,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ol>
  *   <li>Seeds {@code lake.main.general_{topic}} directly via the shared DuckDB connection.</li>
  *   <li>Calls {@code POST /cassettes/snapshots/export-to-object-store}.</li>
- *   <li>Verifies exported files are present in the MinIO bucket.</li>
+ *   <li>Verifies exported files are present in the RustFS bucket.</li>
  *   <li>Verifies a snapshot record was inserted into {@code lake.snapshots}.</li>
  * </ol>
  */
@@ -68,13 +67,7 @@ class ExportSnapshotToObjectStoreIT {
 
     @Container
     @SuppressWarnings("resource")
-    static GenericContainer<?> minio = new GenericContainer<>(
-            DockerImageName.parse("minio/minio:RELEASE.2024-01-29T03-56-32Z"))
-            .withEnv("MINIO_ROOT_USER", "minioadmin")
-            .withEnv("MINIO_ROOT_PASSWORD", "minioadmin")
-            .withCommand("server", "/data", "--console-address", ":9001")
-            .withExposedPorts(9000)
-            .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000));
+    static RustFSContainer objectStore = new RustFSContainer();
 
     static final String TEST_BUCKET = "joxette-it";
     static final String SNAPSHOT_NAME = "it-export-snap";
@@ -83,9 +76,9 @@ class ExportSnapshotToObjectStoreIT {
     static void containerProperties(DynamicPropertyRegistry registry) {
         registry.add("joxette.kafka.bootstrap-servers", kafka::getBootstrapServers);
         registry.add("joxette.object-store.endpoint-url",
-                () -> "http://localhost:" + minio.getMappedPort(9000));
-        registry.add("joxette.object-store.access-key", () -> "minioadmin");
-        registry.add("joxette.object-store.secret-key", () -> "minioadmin");
+                objectStore::getS3URL);
+        registry.add("joxette.object-store.access-key", objectStore::getUserName);
+        registry.add("joxette.object-store.secret-key", objectStore::getPassword);
         registry.add("joxette.object-store.bucket", () -> TEST_BUCKET);
         registry.add("joxette.object-store.force-path-style", () -> "true");
     }
@@ -99,7 +92,7 @@ class ExportSnapshotToObjectStoreIT {
     @Autowired
     private Connection duckDB;
 
-    /** S3Client wired to MinIO by S3Config (created because the bucket property is set). */
+    /** S3Client wired to RustFS by S3Config (created because the bucket property is set). */
     @Autowired
     private S3Client s3Client;
 
@@ -109,7 +102,7 @@ class ExportSnapshotToObjectStoreIT {
 
     @BeforeEach
     void setUp() throws Exception {
-        // Ensure the test bucket exists in MinIO.
+        // Ensure the test bucket exists in RustFS.
         try {
             s3Client.headBucket(r -> r.bucket(TEST_BUCKET));
         } catch (NoSuchBucketException e) {
@@ -147,7 +140,7 @@ class ExportSnapshotToObjectStoreIT {
     // -------------------------------------------------------------------------
 
     @Test
-    void exportToObjectStore_uploadsFilesToMinioAndCreatesSnapshotRecord() throws Exception {
+    void exportToObjectStore_uploadsFilesToObjectStoreAndCreatesSnapshotRecord() throws Exception {
         // Arrange: seed two cassette messages.
         String topic = "export-test-topic";
         Instant ts = Instant.parse("2024-07-01T10:00:00Z");
@@ -171,11 +164,11 @@ class ExportSnapshotToObjectStoreIT {
         assertThat(info.objectStoreUri())
                 .startsWith("s3://" + TEST_BUCKET + "/snapshots/" + SNAPSHOT_NAME + "/");
 
-        // Assert: exported files are present in MinIO under the expected prefix.
+        // Assert: exported files are present in RustFS under the expected prefix.
         ListObjectsV2Response objects = s3Client.listObjectsV2(
                 r -> r.bucket(TEST_BUCKET).prefix("snapshots/" + SNAPSHOT_NAME + "/"));
         assertThat(objects.contents())
-                .as("MinIO should contain at least one exported file for snapshot '%s'", SNAPSHOT_NAME)
+                .as("RustFS should contain at least one exported file for snapshot '%s'", SNAPSHOT_NAME)
                 .isNotEmpty();
         assertThat(objects.contents())
                 .as("exported files should include schema.sql")

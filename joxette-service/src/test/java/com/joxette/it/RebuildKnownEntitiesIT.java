@@ -15,10 +15,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.RestTemplate;
-import org.testcontainers.containers.MinIOContainer;
+import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -48,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   <li>Write entity events to DuckLake entity-cassette tables via the real
  *       {@link EntityCassetteBatchWriter} write path (not direct SQL inserts).</li>
  *   <li>Flush inline DuckLake data to Parquet files stored in a Testcontainers
- *       MinIO instance (the DuckLake DATA_PATH points to MinIO).</li>
+ *       RustFS instance (the DuckLake DATA_PATH points to RustFS).</li>
  *   <li>Wipe the {@code known_entities} registry (plain DuckDB, main schema).</li>
  *   <li>Call {@code POST /cassettes/entities/rebuild-known-entities}.</li>
  *   <li>Assert every {@code (entity_type, entity_id)} row is restored with correct
@@ -93,23 +92,22 @@ class RebuildKnownEntitiesIT {
     private static final String RECOVERY_TEST_ENTITY_TYPE = "shipment";
 
     @Container
-    static final MinIOContainer minio =
-            new MinIOContainer(DockerImageName.parse("minio/minio:RELEASE.2024-01-16T16-07-38Z"));
+    static final RustFSContainer objectStore = new RustFSContainer();
 
     /**
      * Runs before the Spring context starts.
      * Creates the S3 bucket and registers DuckLake DATA_PATH + S3 secret properties
-     * so that {@code DuckLakeManager} points the lake catalog at MinIO.
+     * so that {@code DuckLakeManager} points the lake catalog at RustFS.
      */
     @DynamicPropertySource
-    static void minioProperties(DynamicPropertyRegistry registry) {
-        String s3Url    = minio.getS3URL();
-        String userName = minio.getUserName();
-        String password = minio.getPassword();
+    static void objectStoreProperties(DynamicPropertyRegistry registry) {
+        String s3Url    = objectStore.getS3URL();
+        String userName = objectStore.getUserName();
+        String password = objectStore.getPassword();
 
         createBucket(s3Url, userName, password);
 
-        // DuckLake DATA_PATH → MinIO so flushed Parquet files land in the bucket.
+        // DuckLake DATA_PATH → RustFS so flushed Parquet files land in the bucket.
         registry.add("joxette.catalog.object-storage-path", () -> "s3://" + BUCKET + "/data/");
         // DuckDB httpfs S3 secret consumed by DuckLakeManager.configureS3Secret().
         registry.add("joxette.s3.endpoint",   () -> s3Url);
@@ -221,7 +219,7 @@ class RebuildKnownEntitiesIT {
                     message("customers", 0, 0L, Instant.parse("2024-01-01T10:00:00Z")));
         }
 
-        // Flush inline DuckLake data to Parquet in MinIO, then persist catalog metadata.
+        // Flush inline DuckLake data to Parquet in RustFS, then persist catalog metadata.
         try (Statement st = duckDB.createStatement()) {
             try {
                 st.execute("CALL ducklake_flush_inlined_data('lake')");
@@ -402,7 +400,7 @@ class RebuildKnownEntitiesIT {
      * orphaned data, not just "correctly does nothing" (the only behaviour the other tests
      * in this class exercise).
      *
-     * <p>Writes and flushes real {@link #RECOVERY_TEST_ENTITY_TYPE} data to Parquet in MinIO,
+     * <p>Writes and flushes real {@link #RECOVERY_TEST_ENTITY_TYPE} data to Parquet in RustFS,
      * then drops and recreates its cassette table. {@code DROP TABLE} does not delete the
      * flushed Parquet file from object storage, and the recreated table resolves to the same
      * default on-disk path ({@code {data_path}/main/{table_name}/...}). The catalog still
@@ -444,7 +442,7 @@ class RebuildKnownEntitiesIT {
         assertThat(countCassetteRows(RECOVERY_TEST_ENTITY_TYPE, "shipment-999")).isEqualTo(1L);
 
         // Simulate catalog loss: DROP TABLE removes only the catalog entry for this table.
-        // The Parquet file already flushed to MinIO survives on object storage. Recreating
+        // The Parquet file already flushed to RustFS survives on object storage. Recreating
         // the table (as SchemaManager does at startup against a reset catalog) resolves to
         // the same default DuckLake path, making the surviving file an orphan of the
         // freshly-recreated, catalog-amnesiac table.
@@ -594,7 +592,7 @@ class RebuildKnownEntitiesIT {
         DuckDBTestSupport.createEntityTable(duckDB, entityType);
     }
 
-    /** Creates the MinIO bucket. Called from {@link #minioProperties} before the context starts. */
+    /** Creates the RustFS bucket. Called from {@link #objectStoreProperties} before the context starts. */
     private static void createBucket(String s3Url, String accessKey, String secretKey) {
         try (S3Client s3 = S3Client.builder()
                 .endpointOverride(URI.create(s3Url))

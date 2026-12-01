@@ -9,10 +9,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.MinIOContainer;
+import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -37,18 +36,17 @@ class ReconciliationMissingFilesIT {
     private static final String BUCKET = "joxette-recon-missing-test";
 
     @Container
-    static final MinIOContainer minio =
-            new MinIOContainer(DockerImageName.parse("minio/minio:RELEASE.2024-01-16T16-07-38Z"));
+    static final RustFSContainer objectStore = new RustFSContainer();
 
     private static String s3Url;
     private static String userName;
     private static String password;
 
     @DynamicPropertySource
-    static void minioProperties(DynamicPropertyRegistry registry) {
-        s3Url = minio.getS3URL();
-        userName = minio.getUserName();
-        password = minio.getPassword();
+    static void objectStoreProperties(DynamicPropertyRegistry registry) {
+        s3Url = objectStore.getS3URL();
+        userName = objectStore.getUserName();
+        password = objectStore.getPassword();
         try (S3Client s3 = s3Client()) {
             s3.createBucket(CreateBucketRequest.builder().bucket(BUCKET).build());
         }

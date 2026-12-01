@@ -8,10 +8,9 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.web.client.RestTemplate;
-import org.testcontainers.containers.MinIOContainer;
+import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -39,14 +38,13 @@ class ReconciliationEndToEndIT {
     private static final String BUCKET = "joxette-recon-e2e-test";
 
     @Container
-    static final MinIOContainer minio =
-            new MinIOContainer(DockerImageName.parse("minio/minio:RELEASE.2024-01-16T16-07-38Z"));
+    static final RustFSContainer objectStore = new RustFSContainer();
 
     @DynamicPropertySource
-    static void minioProperties(DynamicPropertyRegistry registry) {
-        String s3Url = minio.getS3URL();
-        String userName = minio.getUserName();
-        String password = minio.getPassword();
+    static void objectStoreProperties(DynamicPropertyRegistry registry) {
+        String s3Url = objectStore.getS3URL();
+        String userName = objectStore.getUserName();
+        String password = objectStore.getPassword();
         try (S3Client s3 = S3Client.builder()
                 .endpointOverride(URI.create(s3Url))
                 .credentialsProvider(StaticCredentialsProvider.create(
@@ -99,7 +97,7 @@ class ReconciliationEndToEndIT {
 
         // Assert the triggered run appears in history by id, rather than asserting an exact
         // list size — this class's two @Test methods share one cached Spring context/DB
-        // (same MinIO container + dynamic properties), so reconciliation_history can contain
+        // (same RustFS container + dynamic properties), so reconciliation_history can contain
         // rows from whichever of them ran first; exact-size assertions would depend on
         // JUnit's (unspecified) method execution order.
         long triggeredId = ((Number) trigger.getBody().get("id")).longValue();
@@ -129,7 +127,7 @@ class ReconciliationEndToEndIT {
         assertThat(ex).isNotNull();
         assertThat(ex.getStatusCode().value()).isEqualTo(409);
 
-        // Let the first run finish so it doesn't leak into other test classes sharing MinIO/Spring context.
+        // Let the first run finish so it doesn't leak into other test classes sharing RustFS/Spring context.
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             ResponseEntity<Map> statusResp =
                     restTemplate.getForEntity(url("/compaction/reconciliation-status"), Map.class);

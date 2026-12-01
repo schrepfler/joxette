@@ -8,10 +8,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.MinIOContainer;
+import com.joxette.support.RustFSContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -44,14 +43,13 @@ class EntityFileCountIT {
     private static final String ENTITY_TYPE = "filecounttest";
 
     @Container
-    static final MinIOContainer minio =
-            new MinIOContainer(DockerImageName.parse("minio/minio:RELEASE.2024-01-16T16-07-38Z"));
+    static final RustFSContainer objectStore = new RustFSContainer();
 
     @DynamicPropertySource
-    static void minioProperties(DynamicPropertyRegistry registry) {
-        String s3Url = minio.getS3URL();
-        String userName = minio.getUserName();
-        String password = minio.getPassword();
+    static void objectStoreProperties(DynamicPropertyRegistry registry) {
+        String s3Url = objectStore.getS3URL();
+        String userName = objectStore.getUserName();
+        String password = objectStore.getPassword();
         try (S3Client s3 = S3Client.builder()
                 .endpointOverride(URI.create(s3Url))
                 .credentialsProvider(StaticCredentialsProvider.create(

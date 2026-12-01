@@ -78,7 +78,7 @@ class ReconciliationServiceLifecycleTest {
      * {@code scanOrphanedFiles()} calls real DuckLake-only functions
      * ({@code ducklake_delete_orphaned_files}), which do not exist against
      * {@link DuckDBTestSupport}'s fake {@code ATTACH ':memory:' AS lake} (not a real
-     * {@code ducklake:} catalog) — only {@code @SpringBootTest} + Testcontainers-MinIO
+     * {@code ducklake:} catalog) — only {@code @SpringBootTest} + Testcontainers-RustFS
      * IT tests (e.g. {@code ReconciliationOrphanedFilesIT}) can exercise a real scan.
      * This test instead verifies the error-handling contract that IS reachable here:
      * a scan failure marks the run FAILED (not left RUNNING forever) and releases
