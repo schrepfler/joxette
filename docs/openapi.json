@@ -5,10 +5,6 @@
     "description" : "Kafka topic cassette recorder backed by DuckLake",
     "version" : "0.1.0"
   },
-  "servers" : [ {
-    "url" : "http://localhost:51592",
-    "description" : "Generated server url"
-  } ],
   "tags" : [ {
     "name" : "Catalog",
     "description" : "Ad-hoc SQL execution against the embedded DuckDB catalog. Intended for diagnostics and exploration."

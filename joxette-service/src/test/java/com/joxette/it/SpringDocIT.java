@@ -19,6 +19,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -82,13 +83,21 @@ class SpringDocIT {
      * Writes the spec to {@code <repo-root>/docs/openapi.json}, pretty-printed for a
      * readable diff. Locating the repo root from the module working dir keeps the
      * file at a stable, committed path regardless of which module runs the test.
+     *
+     * <p>{@code servers} is dropped: springdoc derives it from the incoming request,
+     * so here it would be {@code http://localhost:<random test port>} and churn the
+     * file on every run. The server URL is deployment-specific, not part of the API
+     * contract; the live {@code /v3/api-docs} still reports it per request.
      */
     private void exportSpec(Map<?, ?> spec) throws Exception {
+        Map<Object, Object> exported = new LinkedHashMap<>(spec);
+        exported.remove("servers");
+
         Path moduleDir = Path.of("").toAbsolutePath();          // .../joxette-service
         Path repoRoot = moduleDir.getFileName().toString().equals("joxette-service")
                 ? moduleDir.getParent() : moduleDir;
         Path target = repoRoot.resolve("docs").resolve("openapi.json");
         Files.createDirectories(target.getParent());
-        new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(target.toFile(), spec);
+        new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(target.toFile(), exported);
     }
 }
