@@ -42,7 +42,11 @@ public class RustFSContainer extends GenericContainer<RustFSContainer> {
         withEnv("RUSTFS_SECRET_KEY", password);
         withEnv("RUSTFS_REGION", "us-east-1");
         withEnv("RUSTFS_CONSOLE_ENABLE", "false");
-        waitingFor(Wait.forHttp("/health").forPort(S3_PORT).withStartupTimeout(Duration.ofSeconds(60)));
+        // /health answers 200 as soon as the HTTP listener is up, before IAM and storage
+        // are connected, and S3 calls in that window get a 503. /health/ready only
+        // returns 200 once RustFS can actually serve requests.
+        waitingFor(Wait.forHttp("/health/ready").forPort(S3_PORT).forStatusCode(200)
+                .withStartupTimeout(Duration.ofSeconds(60)));
     }
 
     /** S3 endpoint URL reachable from the test JVM, e.g. {@code http://localhost:32768}. */
