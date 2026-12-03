@@ -1,0 +1,256 @@
+# OpenTelemetry Telemetry — Design
+
+**Status:** approved design (umbrella spec). Each sub-project in [Rollout](#rollout) gets its own plan; sub-projects 0 and 1 are planned first.
+**Date:** 2026-12-03
+
+## Goal
+
+Replace Joxette's custom metrics and event bookkeeping with OpenTelemetry metrics and traces, stored in a **separate** telemetry system. This gives:
+
+- metric history, not just current values;
+- real traces of pipeline and maintenance work across components;
+- a cluster flow map derived from observed spans instead of hand-maintained counters.
+
+## Scope
+
+**Replaced by OTel**
+
+- *Group 1 — live metrics.*
+  - `JoxetteMetrics` counters and timers.
+  - The live-metrics SSE stream (`GET /v1/instances/live-metrics`).
+  - The UI `/metrics` page, which parses Prometheus text.
+- *Group 2 — run history.*
+  - The `compaction_history`, `retention_history` and `reconciliation_history` tables.
+  - The endpoints that read them (`GET /v1/compaction/history`, `/v1/compaction/retention-history`, `/v1/compaction/reconciliation-history`).
+
+**Kept as control-plane state (not telemetry)**
+
+- `joxette_instances` heartbeats, `compaction_locks`, `export_jobs`, snapshots.
+- `ActiveReplayTracker` and scheduled replays.
+- In-process `CompactionStatus` ("running now" and the last result).
+
+Control-plane state drives behaviour and must be strongly consistent. Telemetry is observational and eventually consistent.
+
+**Kept: `/actuator/prometheus`, on by default.** It is fed as a second Micrometer registry from the same instruments. The Helm `ServiceMonitor` and the four `PrometheusRule` alerts keep working unchanged:
+
+- `JoxetteConsumerLagHigh`
+- `JoxetteWriteChannelNearCapacity`
+- `JoxetteSinkNotHealthy`
+- `JoxetteSinkFailed`
+
+The UI stops reading the Prometheus endpoint.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Instrumentation API | Micrometer Observation API via `spring-boot-starter-opentelemetry` (Boot 4); OTLP export through the OTel SDK |
+| Transport | Nodes → OTel Collector (persistent queue, tail sampling) → joxette-telemetry, over OTLP/HTTP |
+| Store | Separate `joxette-telemetry` process: DuckDB + `otlp` community extension writing its **own** DuckLake (own catalog file, own object-storage prefix) |
+| Read path | Joxette queries telemetry over Quack from a dedicated in-memory DuckDB; never through the recording catalog connection |
+| Prometheus | Kept, on by default; alert metric names unchanged |
+| History API | URLs unchanged; `id` (BIGINT) becomes `traceId` (string). This is a breaking change |
+| Live flow map | Polls telemetry. Latency is ~15–20s (10s metric step + 5s seal); the SSE stream is removed |
+| Existing history rows | Clean cutover: tables dropped, no backfill |
+
+## Architecture
+
+```
+ Joxette node(s)                       OTel Collector                 joxette-telemetry
+ ─────────────────                     ──────────────                 ─────────────────────────
+ Micrometer Observation API            otlp receiver                  DuckDB 2.0.x process
+   ├─ OtlpMeterRegistry ──OTLP/HTTP──▶ memory_limiter                   otlp_serve(catalog:='tlake')
+   ├─ PrometheusMeterRegistry          tail_sampling (traces only)      tlake = DuckLake
+   │   (/actuator/prometheus, kept)    batch                              catalog: own .ducklake file
+   └─ Micrometer Tracing ─OTLP/HTTP──▶ otlphttp exporter ──OTLP──▶      data:    s3://…/telemetry/
+        → OTel SDK                       persistent queue (file_storage)  quack_serve (read side)
+                                         + retry on 503                          ▲
+ TelemetryQueryClient ─────────────── ATTACH 'quack:telemetry:9494' ─────────────┘
+   (own in-memory DuckDB)
+   → history endpoints, /v1/telemetry/*, UI
+```
+
+**Resource attributes on every node**
+
+- `service.name=joxette`
+- `service.instance.id` = the existing `hostname:pid` instance id, which joins with `joxette_instances`
+- `joxette.roles`
+
+**Isolation guarantee:** recording never depends on telemetry. No telemetry failure can block the write channel, the shared catalog connection, or Kafka consumption.
+
+## Instrumentation model
+
+### Pipeline: one span per batch, never one per message
+
+| Observation | Where | Low-cardinality tags (metric dimensions) | Span-only attributes |
+|---|---|---|---|
+| `joxette.poll` | Kafka poll in `TopicLifecycleActor` | `topic` | `records` |
+| `joxette.route` | Entity extraction | `topic`, `mode` | `entities.matched`, `unmatched` |
+| `joxette.write` | Drain VT, per `WriteBatch` | `table_kind` (general/entity), `target`, `outcome` | `rows`, `bytes`, `channel.wait_ms` |
+| `joxette.commit` | Offset commit | `topic` | `partitions` |
+
+**Context propagation**
+
+- All four observations of a batch share one trace.
+- `WriteBatch` carries a Micrometer `ContextSnapshot`. The drain VT restores it before opening `joxette.write`.
+- Pekko messages that start work (pause/resume, compaction trigger, replay start) are wrapped in a `TracedMessage` record carrying a `ContextSnapshot`. Actors never handle propagation ad hoc.
+- Producer `traceparent` headers become **span links** on `joxette.poll`, capped at 32 per batch.
+
+### Maintenance and admin: one root span per run (replaces the history tables)
+
+| Span | Replaces | Attributes |
+|---|---|---|
+| `joxette.compaction` (child per target) | `compaction_history` | `target`, `files_before`, `files_after`, `bytes_reclaimed`, `trigger` (`cron`/`rest`) |
+| `joxette.retention` (child per table) | `retention_history` | `target`, `cutoff`, `rows_deleted`, `files_expired` |
+| `joxette.reconciliation` | `reconciliation_history` | `missing_files`, `orphaned_files`, `repaired` |
+| `joxette.replay`, `joxette.export` | new | `source`, `target_topic`, `speed`, `rows` |
+
+- Each of these spans carries `joxette.maintenance=true`, which tail sampling always keeps.
+- Run status is the span status plus a `joxette.outcome` attribute.
+- Start and end times are the span start and end.
+
+### Metrics
+
+- Timers and counters come from the Observations (for example, `joxette.write` → write-duration histogram plus count by `outcome`).
+- The gauges the alerts depend on keep their exact current names: consumer lag, write-channel depth, sink state.
+  - They move into a small `PipelineGauges` class.
+  - That class keeps the strong-reference retention that prevents the gauge weak-ref NaN trap.
+- Everything else in `JoxetteMetrics` is deleted.
+- Temporality is **cumulative**, so a failed export loses resolution, not counts.
+- **Cardinality rule:** `entity_id`, offsets, keys and message content are never metric tags. Enforcement:
+  - a `MeterFilter` denies those tag keys;
+  - it caps each meter at 1000 distinct tag sets.
+
+## joxette-telemetry service
+
+New Maven module `joxette-telemetry`: a plain-Java `main`, with no Spring.
+
+**Startup**
+
+1. Open an in-memory DuckDB.
+2. `INSTALL otlp FROM community; LOAD otlp;` plus `ducklake` and `httpfs`.
+3. `ATTACH 'ducklake:<telemetry catalog>' AS tlake (DATA_PATH 's3://…/telemetry/')`.
+4. `otlp_serve(catalog := 'tlake', token := <ingest token>)` on `:4318` (HTTP).
+5. `quack_serve(token := <query token>)` on `:9494`.
+
+**Hourly housekeeping**
+
+- Retention:
+  - ordinary spans: 30 days;
+  - metrics: 90 days;
+  - `joxette.maintenance=true` spans: 365 days.
+  - All three are configurable.
+- Lake upkeep: `ducklake_merge_adjacent_files` and `ducklake_expire_snapshots`. The 5s sealing creates many small files.
+
+**Self-observation:** the telemetry process exposes its own Prometheus metrics and logs only. It never sends OTLP into its own receiver.
+
+**Spike gate (sub-project 0).** Before sub-project 2, a jbang spike must confirm:
+
+1. `otlp_serve` and `quack_serve` run as background servers in one process.
+2. The exact `ATTACH 'quack:…'` token syntax from a client DuckDB.
+3. Whether gRPC ingest works. OTLP/HTTP is the plan regardless.
+
+Fallback if (1) fails: the standalone `duckdb-otlp` receiver plus a separate Quack process on the same lake.
+
+## Collector
+
+**Pipelines**
+
+- **Traces:** `otlp → memory_limiter → tail_sampling → batch → otlphttp(telemetry)`.
+- **Metrics:** `otlp → memory_limiter → batch → otlphttp(telemetry)`, with no sampling.
+
+**Tail sampling policies** (any match keeps the trace)
+
+- `joxette.maintenance=true`
+- `status_code=ERROR`
+- latency > 2s
+- otherwise 5% probabilistic
+
+**Exporters:** `sending_queue` with `file_storage` (PVC, 2 GiB cap), plus `retry_on_failure`, which also retries the receiver's 503 backpressure.
+
+**Single replica.** Tail sampling needs all spans of a trace on one Collector. Scaling out later means a `loadbalancing` exporter tier, which is out of scope.
+
+## Read side in Joxette
+
+**`TelemetryQueryClient`**
+
+- A dedicated in-memory DuckDB that attaches `quack:telemetry:9494`.
+- Parameterised, read-only queries with a 5s timeout.
+- Any failure becomes `UpstreamUnavailableException` (503 ProblemDetail).
+- It never touches the shared catalog connection or its `synchronized(duckDB)` monitor.
+
+**Endpoints**
+
+| Endpoint | Source |
+|---|---|
+| `GET /v1/compaction/history` | `otlp_traces` where `name = 'joxette.compaction'` (root spans) |
+| `GET /v1/compaction/retention-history` | `name = 'joxette.retention'` |
+| `GET /v1/compaction/reconciliation-history` | `name = 'joxette.reconciliation'` |
+| `GET /v1/telemetry/metrics/series?name&tags&from&to&step` | `otlp_metrics_*` tables; time series for the `/metrics` UI charts |
+| `GET /v1/telemetry/traces/{traceId}` | Span tree, for a trace waterfall view |
+| `GET /v1/telemetry/flow?window=1m` | Spans give nodes and edges (node → topic → table); write counters give rates |
+
+Every history entry carries `traceId` and links to its trace view.
+
+## Failure handling and durability
+
+| Failure | Recording | Telemetry | Handling |
+|---|---|---|---|
+| Collector down | unaffected | SDK span queue (2048) fills, then drops the oldest; metrics lose resolution only (cumulative) | Export failures logged, rate-limited to once a minute; Prometheus still complete |
+| joxette-telemetry down or object store slow | unaffected | Collector queues to disk and retries 503s | Reads return 503; UI shows a "telemetry unavailable" banner, everything else works |
+| Receiver crash | unaffected | Up to ~5s of acknowledged, unsealed data lost | Accepted and documented; the only real loss window |
+| Joxette shutdown | n/a | In-flight spans at risk | Order: `BackgroundTaskRegistry` stops maintenance and recorders → `SdkTracerProvider.forceFlush()` → close |
+| Cardinality explosion | unaffected | Lake bloat | `MeterFilter` deny list plus the per-meter cap |
+
+**Accepted trade-offs**
+
+- **History is best-effort and eventually consistent.** A run that ends while the Collector is down *and* the SDK queue overflows loses its history entry. "Running now" and the last result still come from `CompactionStatus`, so the UI never misreports current state.
+- **Node clocks stamp spans.** Cross-node ordering in the flow map is approximate, the same caveat as entity ordering.
+- **The Quack query token is an admin credential**: Quack does not scope tokens. Mitigations:
+  - it is stored only in the Joxette and telemetry Secrets;
+  - the telemetry Service is ClusterIP-only;
+  - a NetworkPolicy limits ingress to Joxette pods (`:9494`) and the Collector (`:4318`).
+
+## Testing
+
+| Layer | Approach |
+|---|---|
+| Observation model | `TestObservationRegistry` unit tests for names, tags and attributes of each pipeline and maintenance observation (`@ParameterizedTest` over span types) |
+| Context propagation | `InMemorySpanExporter`: `joxette.write` on the drain VT has the batch's `poll` span as parent across `Channel<WriteBatch>`; same for `TracedMessage` through Pekko |
+| Cardinality guard | `MeterFilter` denies `entity_id`-tagged meters and enforces the cap |
+| Prometheus compatibility | IT scrapes `/actuator/prometheus` and asserts every metric used by the four alerts exists; `promtool test rules` in CI |
+| joxette-telemetry | In-JVM IT against `RustFSContainer`: export via the OTel SDK, then use Awaitility to poll over Quack until visible. Housekeeping IT: seeded old rows are removed, maintenance spans retained |
+| End-to-end | Joxette → `otel/opentelemetry-collector-contrib` container → telemetry; trigger compaction, await the run with `traceId` in `/v1/compaction/history`; `otelcol validate` on the Collector config in CI |
+| API contract | `SpringDocIT` regenerates `docs/openapi.json`; the operator `OpenApiContractTest` tracks the history shape change |
+| UI | Vitest for the series, flow and trace hooks with a mocked API; one Playwright smoke test for the `/metrics` charts and the unavailable banner |
+
+## Rollout
+
+Each step leaves `main` shippable and can be reverted on its own. Removal comes last.
+
+0. **Spike** (half a day): the spike gate above. It decides the final shape of joxette-telemetry.
+1. **Instrumentation (additive)**
+   - Observations, context propagation, `PipelineGauges`, `MeterFilter`, OTLP export.
+   - Behind `joxette.telemetry.otlp.enabled` (default `false`).
+   - Nothing removed.
+2. **joxette-telemetry and Collector**
+   - The new module and Collector config.
+   - docker-compose services, so a local run produces real data.
+3. **Read side and UI**
+   - `TelemetryQueryClient`, `/v1/telemetry/*`.
+   - UI: `/metrics` charts, trace waterfall, flow map.
+   - Old paths remain alongside.
+4. **Deploy**
+   - Helm: Collector with PVC, telemetry StatefulSet, Secrets, NetworkPolicy.
+   - Operator CRD fields.
+5. **Cutover and removal**
+   - OTLP on by default; history endpoints switch to telemetry.
+   - Drop the three history tables via a `SchemaManager` migration.
+   - Remove the remainder of `JoxetteMetrics`, `GET /v1/instances/live-metrics`, and the UI Prometheus text parsing.
+
+## Out of scope
+
+- Logs over OTLP. Logs stay as they are; adding them later is a Collector pipeline change.
+- Collector horizontal scaling (a `loadbalancing` exporter tier).
+- Backfilling old history rows.
+- Recording Joxette's own traces as a cassette (Collector → Kafka → Joxette). This is a possible later experiment.
