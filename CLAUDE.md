@@ -797,11 +797,12 @@ Order by `timestamp` (Kafka producer timestamp) primary, `recorded_at` (service 
 YAML bootstrap config is loaded only on first start (when config tables are empty). After that, the REST API is the source of truth. Config lives in plain DuckDB tables, not DuckLake.
 
 ### Telemetry (OpenTelemetry)
-Traces and OTLP metrics come from the Micrometer Observation API (`spring-boot-starter-opentelemetry`), exported only when `joxette.telemetry.otlp.enabled=true` (endpoint `joxette.telemetry.otlp.endpoint`, default `http://localhost:4318`). `/actuator/prometheus` is unaffected.
+Traces and OTLP metrics come from the Micrometer Observation API (`spring-boot-starter-opentelemetry`), exported only when `joxette.telemetry.otlp.enabled=true` (endpoint `joxette.telemetry.otlp.endpoint`, default `http://localhost:4318`). On `/actuator/prometheus` the existing meters are unchanged; the observation timers `joxette_batch_seconds`, `joxette_route_seconds`, `joxette_write_seconds` and `joxette_compaction|retention|reconciliation_seconds` (plus their `*_active_seconds`) are added, and the cardinality guard below applies to all meters.
 
 - **Pipeline:** one trace per coalesced batch — `joxette.batch` (links to producer `traceparent`, max 32) → `joxette.route` → `joxette.write` on the drain VT, parented via `WriteBatch.parent()`. Polls and offset commits are metrics only.
 - **Maintenance:** `joxette.compaction` / `joxette.retention` / `joxette.reconciliation`, one root span per run, `joxette.maintenance=true`, attributes mirror the history-table columns.
-- **Cardinality:** never use `entity_id`, offsets or keys as meter tags; `CardinalityGuardMeterFilter` strips them and caps each meter at 1000 tag sets.
+- **Cardinality:** never use `entity_id`, offsets or keys as meter tags; `CardinalityGuardMeterFilter` strips them and caps each meter at 1000 tag sets, logging one WARN per meter name when it starts dropping. The alert meters `joxette.consumer.lag`, `joxette.write.channel.depth` and `joxette.sink.state` are exempt from the cap (tags are still stripped). Seen tag sets are never pruned, so topic churn counts toward the cap.
+- **Shutdown:** `PekkoConfig.shutdown()` flushes spans (`TelemetryShutdownFlush.flush()`, 5 s bound) as its last step, after recorders, the write channel and Pekko stop; Spring keeps the `SdkTracerProvider` open until then via bean dependencies. Quarantined writes carry `quarantined=true` on `joxette.write`.
 - New cross-thread work must carry its parent explicitly: in-process queues carry the `Observation` (see `WriteBatch.parent`); Pekko messages carry a W3C `traceparent` string, because they may cross nodes (see `TraceParent`, `CompactionSingletonActor.TriggerCompaction.traceparent`). Lifecycle commands for long-lived recorders don't carry one.
 - Design: `docs/superpowers/specs/2026-12-03-otel-telemetry-design.md`.
 
