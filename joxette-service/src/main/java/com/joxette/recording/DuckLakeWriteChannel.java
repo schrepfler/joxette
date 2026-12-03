@@ -303,7 +303,13 @@ public class DuckLakeWriteChannel {
         } finally {
             CompletableFuture<WriteResult> result = batch.result();
             if (result.isDone() && !result.isCompletedExceptionally()) {
-                observation.highCardinalityKeyValue("rows", Integer.toString(result.join().recordsWritten()));
+                WriteResult written = result.join();
+                observation.highCardinalityKeyValue("rows", Integer.toString(written.recordsWritten()));
+                if (written.quarantined()) {
+                    // Outcome stays "completed" (the batch is committed past); this flag is what
+                    // tells a quarantined batch apart from a genuinely empty write.
+                    observation.highCardinalityKeyValue("quarantined", "true");
+                }
                 observation.lowCardinalityKeyValue(PipelineObservations.OUTCOME, PipelineObservations.COMPLETED);
             } else {
                 observation.lowCardinalityKeyValue(PipelineObservations.OUTCOME, PipelineObservations.FAILED);
@@ -386,7 +392,7 @@ public class DuckLakeWriteChannel {
                                 batch.topic(), failures, identity, batch.sourceRecords().size(), e.getMessage(), e);
                         joxetteMetrics.batchesQuarantined(batch.topic()).increment();
                         joxetteMetrics.recordsQuarantined(batch.topic()).increment(batch.sourceRecords().size());
-                        batch.result().complete(new WriteResult(batch.topic(), 0, 0));
+                        batch.result().complete(WriteResult.quarantined(batch.topic()));
                         return;
                     }
                     log.error("Non-retryable write failure for topic '{}' (attempt {}/{}, identity={}): {}",
@@ -453,6 +459,7 @@ public class DuckLakeWriteChannel {
         sinkState.set(SinkState.HEALTHY); // not a storage issue — same as the existing non-retryable branch
         int totalWritten = 0;
         int totalSourceWritten = 0;
+        boolean anyQuarantined = false;
         Exception firstSubFailure = null;
         for (WriteBatch sub : batch.splitByPartition()) {
             processBatch(sub, writers); // recursive call; sub.partitions().size() == 1 so this cannot re-split
@@ -460,6 +467,7 @@ public class DuckLakeWriteChannel {
                 WriteResult subResult = sub.result().join();
                 totalWritten += subResult.recordsWritten();
                 totalSourceWritten += subResult.sourceRecordsWritten();
+                anyQuarantined |= subResult.quarantined();
             } catch (Exception subEx) {
                 if (firstSubFailure == null) firstSubFailure = subEx;
             }
@@ -467,7 +475,7 @@ public class DuckLakeWriteChannel {
         if (firstSubFailure != null) {
             batch.result().completeExceptionally(firstSubFailure);
         } else {
-            batch.result().complete(new WriteResult(batch.topic(), totalWritten, totalSourceWritten));
+            batch.result().complete(new WriteResult(batch.topic(), totalWritten, totalSourceWritten, anyQuarantined));
         }
     }
 

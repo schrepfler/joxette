@@ -26,6 +26,7 @@ import static org.awaitility.Awaitility.await;
 class DuckLakeWriteChannelObservationTest {
 
     private static final String TOPIC = "observation.write.topic";
+    private static final String POISON_TOPIC = "observation.write.poison";
 
     private Connection duckDB;
     private DuckLakeWriteChannel writeChannel;
@@ -67,15 +68,53 @@ class DuckLakeWriteChannelObservationTest {
                         .hasParentObservationContextMatching(ctx -> "joxette.batch".equals(ctx.getName())));
     }
 
+    @Test
+    void quarantinedBatch_isFlaggedOnTheWriteSpan() throws Exception {
+        writeChannel.stop();
+        observations = TestObservationRegistry.create();
+        JoxetteProperties props = new JoxetteProperties();
+        props.getThreading().setQuarantineAfterAttempts(1);
+        writeChannel = new DuckLakeWriteChannel(duckDB, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        writeChannel.setObservationRegistry(observations);
+        writeChannel.start();
+
+        // No cassette table for this topic: every write fails non-retryably, so with
+        // quarantineAfterAttempts=1 the first attempt is quarantined.
+        writeChannel.submit(generalBatch(POISON_TOPIC, 2));
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(observations).hasObservationWithNameEqualTo("joxette.write").that()
+                        .hasBeenStopped()
+                        .hasLowCardinalityKeyValue("topic", POISON_TOPIC)
+                        .hasLowCardinalityKeyValue("outcome", "completed")
+                        .hasHighCardinalityKeyValue("rows", "0")
+                        .hasHighCardinalityKeyValue("quarantined", "true"));
+    }
+
+    @Test
+    void successfulBatch_isNotFlaggedQuarantined() throws Exception {
+        writeChannel.submit(generalBatch(2));
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(observations).hasObservationWithNameEqualTo("joxette.write").that()
+                        .hasBeenStopped()
+                        .doesNotHaveHighCardinalityKeyValueWithKey("quarantined"));
+    }
+
     private static WriteBatch generalBatch(int count) {
+        return generalBatch(TOPIC, count);
+    }
+
+    private static WriteBatch generalBatch(String topic, int count) {
         List<ConsumerRecord<String, byte[]>> records = new ArrayList<>(count);
         List<String> types = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            records.add(new ConsumerRecord<>(TOPIC, 0, i, 1_700_000_000_000L + i, TimestampType.CREATE_TIME,
+            records.add(new ConsumerRecord<>(topic, 0, i, 1_700_000_000_000L + i, TimestampType.CREATE_TIME,
                     -1, -1, "k" + i, ("payload-" + i).getBytes(StandardCharsets.UTF_8),
                     new RecordHeaders(), Optional.empty()));
             types.add(null);
         }
-        return WriteBatch.of(TOPIC, records, records, types, List.of());
+        return WriteBatch.of(topic, records, records, types, List.of());
     }
 }

@@ -16,5 +16,19 @@ package com.joxette.recording;
  *                            that must stay comparable to "messages consumed", e.g.
  *                            {@code TopicRecorder.messagesWritten} and the
  *                            {@code joxette.messages.written} metric.
+ * @param quarantined         {@code true} when the batch (or, for a batch split by partition,
+ *                            at least one of its partitions) was quarantined — dropped after
+ *                            repeated non-retryable failures and committed past. Surfaced as
+ *                            {@code quarantined=true} on the {@code joxette.write} span.
  */
-public record WriteResult(String topic, int recordsWritten, int sourceRecordsWritten) {}
+public record WriteResult(String topic, int recordsWritten, int sourceRecordsWritten, boolean quarantined) {
+
+    public WriteResult(String topic, int recordsWritten, int sourceRecordsWritten) {
+        this(topic, recordsWritten, sourceRecordsWritten, false);
+    }
+
+    /** Result of a quarantined batch: nothing written. */
+    public static WriteResult quarantined(String topic) {
+        return new WriteResult(topic, 0, 0, true);
+    }
+}
