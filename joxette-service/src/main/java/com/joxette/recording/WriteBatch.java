@@ -2,6 +2,7 @@ package com.joxette.recording;
 
 import com.joxette.replay.EntityRoute;
 import com.joxette.replay.KafkaMessage;
+import io.micrometer.observation.Observation;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 
@@ -40,8 +41,26 @@ public record WriteBatch(
         List<ConsumerRecord<String, byte[]>> generalRecords,
         List<String> generalMessageTypes,
         List<EntityWriteItem> entityItems,
-        CompletableFuture<WriteResult> result
+        CompletableFuture<WriteResult> result,
+        Observation parent                                      // joxette.batch observation; null when untraced
 ) {
+
+    /** Untraced constructor: keeps pre-telemetry call sites compiling. */
+    public WriteBatch(String topic,
+                      Set<TopicPartition> partitions,
+                      List<ConsumerRecord<String, byte[]>> sourceRecords,
+                      List<ConsumerRecord<String, byte[]>> generalRecords,
+                      List<String> generalMessageTypes,
+                      List<EntityWriteItem> entityItems,
+                      CompletableFuture<WriteResult> result) {
+        this(topic, partitions, sourceRecords, generalRecords, generalMessageTypes, entityItems, result, null);
+    }
+
+    /** Same batch (same result future) with {@code parent} as the trace parent for its write span. */
+    public WriteBatch withParent(Observation parent) {
+        return new WriteBatch(topic, partitions, sourceRecords, generalRecords,
+                generalMessageTypes, entityItems, result, parent);
+    }
 
     public static WriteBatch of(
             String topic,
@@ -118,7 +137,8 @@ public record WriteBatch(
                     .collect(Collectors.toList());
 
             subBatches.add(WriteBatch.of(topic, partitionSourceRecords,
-                    partitionGeneralRecords, partitionGeneralMessageTypes, partitionEntityItems));
+                    partitionGeneralRecords, partitionGeneralMessageTypes, partitionEntityItems)
+                    .withParent(parent));
         }
         return subBatches;
     }
@@ -138,7 +158,7 @@ public record WriteBatch(
         parts.addAll(other.partitions);
         return new WriteBatch(topic, Set.copyOf(parts),
                 List.copyOf(src), List.copyOf(gen), List.copyOf(types),
-                List.copyOf(ent), new CompletableFuture<>());
+                List.copyOf(ent), new CompletableFuture<>(), parent);
     }
 
     private static <T> List<T> concat(List<T> a, List<T> b) {
