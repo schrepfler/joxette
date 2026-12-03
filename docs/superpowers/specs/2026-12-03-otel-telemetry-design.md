@@ -82,32 +82,44 @@ The UI stops reading the Prometheus endpoint.
 
 ### Pipeline: one span per batch, never one per message
 
+The trace unit is the **coalesced batch**: what `TopicRecorder` hands to the write channel after `batchWeighted` has merged consecutive polls.
+
 | Observation | Where | Low-cardinality tags (metric dimensions) | Span-only attributes |
 |---|---|---|---|
-| `joxette.poll` | Kafka poll in `TopicLifecycleActor` | `topic` | `records` |
-| `joxette.route` | Entity extraction | `topic`, `mode` | `entities.matched`, `unmatched` |
-| `joxette.write` | Drain VT, per `WriteBatch` | `table_kind` (general/entity), `target`, `outcome` | `rows`, `bytes`, `channel.wait_ms` |
-| `joxette.commit` | Offset commit | `topic` | `partitions` |
+| `joxette.batch` (root) | `TopicRecorder` downstream stage, per coalesced batch | `topic`, `outcome` | `records`, `partitions` |
+| `joxette.route` (child) | Entity extraction (`buildWriteBatch`) | `topic` | `general.records`, `entity.items` |
+| `joxette.write` (child) | Drain VT, per `WriteBatch` | `topic`, `outcome` | `rows` |
+
+**Polls and offset commits are metrics only, not spans.**
+
+- The poll loop runs about 10 times a second even when idle.
+- Offset commits run later, on the poll thread, for an earlier batch.
+
+Their existing timers (`joxette.poll.duration`) cover them.
 
 **Context propagation**
 
-- All four observations of a batch share one trace.
-- `WriteBatch` carries a Micrometer `ContextSnapshot`. The drain VT restores it before opening `joxette.write`.
-- Pekko messages that start work (pause/resume, compaction trigger, replay start) are wrapped in a `TracedMessage` record carrying a `ContextSnapshot`. Actors never handle propagation ad hoc.
-- Producer `traceparent` headers become **span links** on `joxette.poll`, capped at 32 per batch.
+- `WriteBatch` carries the parent `Observation` from `joxette.batch`. The drain VT opens `joxette.write` as a child of it.
+- `mergeWith` keeps the first batch's parent.
+- Pekko commands that start work carry a `ContextSnapshot`. Sub-project 1 covers `CompactionSingletonActor.TriggerCompaction`, so a REST-triggered compaction is a child of its HTTP request span. Other commands follow the same pattern when they gain spans.
+- Producer `traceparent` headers become **span links** on `joxette.batch`, capped at 32 per batch.
 
 ### Maintenance and admin: one root span per run (replaces the history tables)
 
 | Span | Replaces | Attributes |
 |---|---|---|
-| `joxette.compaction` (child per target) | `compaction_history` | `target`, `files_before`, `files_after`, `bytes_reclaimed`, `trigger` (`cron`/`rest`) |
-| `joxette.retention` (child per table) | `retention_history` | `target`, `cutoff`, `rows_deleted`, `files_expired` |
-| `joxette.reconciliation` | `reconciliation_history` | `missing_files`, `orphaned_files`, `repaired` |
-| `joxette.replay`, `joxette.export` | new | `source`, `target_topic`, `speed`, `rows` |
+| `joxette.compaction` | `compaction_history` | `joxette.run.id`, `targets`, `entity_buckets_compacted`, `general_partitions_compacted`, `files_processed`, `files_created`, `error_message` |
+| `joxette.retention` | `retention_history` | `joxette.run.id`, `entity_rows_deleted`, `general_rows_deleted`, `known_entities_deleted`, `error_message` |
+| `joxette.reconciliation` | `reconciliation_history` | `joxette.run.id`, `targets`, `tables_scanned`, `orphaned_files`, `orphaned_bytes`, `missing_files`, `missing_bytes`, `recovered_files`, `recovery_requested`, `error_message` |
+| `joxette.replay`, `joxette.export` | new (later sub-project) | `source`, `target_topic`, `speed`, `rows` |
 
+- Attribute names copy the existing run-record columns one for one. A history entry can then be rebuilt from a span with the same JSON fields, except `id`, which becomes `traceId`.
+- Per-target child spans are deferred. The run-level totals match today's history rows.
+- Low-cardinality tags on all three spans: `trigger` (`TriggerSource`) and `outcome` (`completed`/`failed`).
 - Each of these spans carries `joxette.maintenance=true`, which tail sampling always keeps.
-- Run status is the span status plus a `joxette.outcome` attribute.
+- Run status is the span status plus the `outcome` tag.
 - Start and end times are the span start and end.
+- `joxette.run.id` keeps the history-table id while both stores exist (until sub-project 5).
 
 ### Metrics
 
@@ -216,7 +228,7 @@ Every history entry carries `traceId` and links to its trace view.
 | Layer | Approach |
 |---|---|
 | Observation model | `TestObservationRegistry` unit tests for names, tags and attributes of each pipeline and maintenance observation (`@ParameterizedTest` over span types) |
-| Context propagation | `InMemorySpanExporter`: `joxette.write` on the drain VT has the batch's `poll` span as parent across `Channel<WriteBatch>`; same for `TracedMessage` through Pekko |
+| Context propagation | `InMemorySpanExporter`: `joxette.write` on the drain VT has the batch's `joxette.batch` span as parent across `Channel<WriteBatch>`; a REST-triggered compaction is a child of the HTTP request span through the Pekko singleton |
 | Cardinality guard | `MeterFilter` denies `entity_id`-tagged meters and enforces the cap |
 | Prometheus compatibility | IT scrapes `/actuator/prometheus` and asserts every metric used by the four alerts exists; `promtool test rules` in CI |
 | joxette-telemetry | In-JVM IT against `RustFSContainer`: export via the OTel SDK, then use Awaitility to poll over Quack until visible. Housekeeping IT: seeded old rows are removed, maintenance spans retained |
@@ -230,7 +242,8 @@ Each step leaves `main` shippable and can be reverted on its own. Removal comes 
 
 0. **Spike** (half a day): the spike gate above. It decides the final shape of joxette-telemetry.
 1. **Instrumentation (additive)**
-   - Observations, context propagation, `PipelineGauges`, `MeterFilter`, OTLP export.
+   - Observations, context propagation, `MeterFilter`, OTLP export, shutdown flush.
+   - `JoxetteMetrics` stays as is. Shrinking it to `PipelineGauges` happens in sub-project 5.
    - Behind `joxette.telemetry.otlp.enabled` (default `false`).
    - Nothing removed.
 2. **joxette-telemetry and Collector**
