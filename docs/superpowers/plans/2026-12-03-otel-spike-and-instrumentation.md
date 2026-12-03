@@ -86,7 +86,8 @@
 - Modify `src/main/java/com/joxette/recording/TopicRecorder.java`: `joxette.batch` and `joxette.route` observations, plus links.
 - Modify `src/main/java/com/joxette/recording/DuckLakeWriteChannel.java`: `joxette.write` observation.
 - Modify `src/main/java/com/joxette/compaction/CompactionService.java`, `RetentionService.java` and `reconciliation/ReconciliationService.java`: maintenance spans.
-- Modify `src/main/java/com/joxette/compaction/CompactionSingletonActor.java` and `CompactionController.java`: carry the parent `Observation`.
+- Create `src/main/java/com/joxette/telemetry/TraceParent.java`: W3C `traceparent` capture and attach, for Pekko messages that may cross nodes.
+- Modify `src/main/java/com/joxette/compaction/CompactionSingletonActor.java` and `CompactionController.java`: carry the caller's `traceparent` string.
 - Tests:
   - `src/test/java/com/joxette/telemetry/*Test.java`
   - `src/test/java/com/joxette/recording/WriteBatchParentTest.java`
@@ -1662,13 +1663,16 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Create: `joxette-service/src/main/java/com/joxette/telemetry/CardinalityGuardMeterFilter.java`
 - Create: `joxette-service/src/main/java/com/joxette/telemetry/TelemetryShutdownFlush.java`
 - Create: `joxette-service/src/main/java/com/joxette/telemetry/TelemetryConfig.java`
+- Create: `joxette-service/src/main/java/com/joxette/telemetry/TraceParent.java`
+- Test: `joxette-service/src/test/java/com/joxette/telemetry/TraceParentTest.java`
 - Test: `joxette-service/src/test/java/com/joxette/telemetry/CardinalityGuardMeterFilterTest.java`
 - Test: `joxette-service/src/test/java/com/joxette/telemetry/TelemetryShutdownFlushTest.java`
 
 **Interfaces:**
 - Consumes: `BackgroundTaskRegistry.PHASE`, a package-private `static final int` in `com.joxette.lifecycle`. Make it `public` in this task.
 - Produces:
-  - `TriggerCompaction(List<String> targets, TriggerSource triggeredBy, ActorRef<TriggerReply> replyTo, Observation parent)`, plus the old 3-argument constructor;
+  - `TraceParent.current()` → `String` (W3C `traceparent` of the current OTel context, or `null`) and `TraceParent.attach(String)` → `io.opentelemetry.context.Scope`;
+  - `TriggerCompaction(List<String> targets, TriggerSource triggeredBy, ActorRef<TriggerReply> replyTo, String traceparent)`, plus the old 3-argument constructor;
   - `CardinalityGuardMeterFilter(int maxTagSetsPerMeter)`;
   - `TelemetryShutdownFlush(SdkTracerProvider)`, with phase `BackgroundTaskRegistry.PHASE - 1`.
 
@@ -1909,16 +1913,127 @@ Run: `cd joxette-service && mvn -q test -Dtest='CardinalityGuardMeterFilterTest,
 
 Expected: PASS.
 
-- [ ] **Step 5: Carry the HTTP observation into the compaction actor**
+- [ ] **Step 5: Carry the caller's trace context into the compaction actor as a `traceparent` string**
 
-In `CompactionSingletonActor.java`, add `import io.micrometer.observation.Observation;` and replace the `TriggerCompaction` record:
+Why a string and not the `Observation`: `CompactionSingletonActor` is a `ClusterSingleton`. In `pekko-management` mode it can live on another node, so `TriggerCompaction` may cross Artery. A live `Observation` can't be serialized; a W3C `traceparent` string can, and it works identically when the singleton is local. This is the same mechanism Kafka headers use. Every Pekko command that starts traced work follows this pattern (see the spec's context-propagation section).
+
+First the failing test, `TraceParentTest.java`:
+
+```java
+package com.joxette.telemetry;
+
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class TraceParentTest {
+
+    private final Tracer tracer = SdkTracerProvider.builder().build().get("test");
+
+    @Test
+    void current_isNullWithoutAnActiveSpan() {
+        assertThat(TraceParent.current()).isNull();
+    }
+
+    @Test
+    void roundTrip_attachRestoresTheCallersTraceAsRemoteParent() {
+        Span caller = tracer.spanBuilder("http").startSpan();
+        String traceparent;
+        try (Scope ignored = caller.makeCurrent()) {
+            traceparent = TraceParent.current();
+        } finally {
+            caller.end();
+        }
+        assertThat(traceparent).startsWith("00-" + caller.getSpanContext().getTraceId() + "-");
+
+        // Different thread / node: nothing current until attach.
+        try (Scope ignored = TraceParent.attach(traceparent)) {
+            Span child = tracer.spanBuilder("joxette.compaction").startSpan();
+            assertThat(child.getSpanContext().getTraceId()).isEqualTo(caller.getSpanContext().getTraceId());
+            child.end();
+        }
+    }
+
+    @Test
+    void attach_toleratesNullAndGarbage() {
+        try (Scope a = TraceParent.attach(null); Scope b = TraceParent.attach("not-a-traceparent")) {
+            assertThat(Span.current().getSpanContext().isValid()).isFalse();
+        }
+    }
+}
+```
+
+Run: `cd joxette-service && mvn -q test -Dtest=TraceParentTest`. Expected: compilation FAILS, because `TraceParent` doesn't exist.
+
+Create `TraceParent.java`:
+
+```java
+package com.joxette.telemetry;
+
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.context.propagation.TextMapGetter;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Carries trace context across Pekko messages as a W3C {@code traceparent} string.
+ * Messages may cross nodes (cluster singleton), so they must not hold a live
+ * Observation/Span. The Micrometer→OTel bridge keeps OTel's {@link Context#current()}
+ * in sync with open Observation scopes, and {@code OtelTracer.nextSpan()} parents new
+ * spans on {@link Context#current()}, so attaching here is enough for the next
+ * Observation started on this thread to become a child of the sender's span.
+ */
+public final class TraceParent {
+
+    private static final String HEADER = "traceparent";
+
+    private static final TextMapGetter<Map<String, String>> GETTER = new TextMapGetter<>() {
+        @Override public Iterable<String> keys(Map<String, String> carrier) { return List.of(HEADER); }
+        @Override public String get(Map<String, String> carrier, String key) { return carrier == null ? null : carrier.get(key); }
+    };
+
+    private TraceParent() {}
+
+    /** The current context's {@code traceparent}, or {@code null} when nothing is being traced. */
+    public static String current() {
+        Map<String, String> carrier = new HashMap<>(2);
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), carrier, Map::put);
+        return carrier.get(HEADER);
+    }
+
+    /**
+     * Makes {@code traceparent} the current remote parent until the scope closes.
+     * Null or malformed input yields a scope with no parent (the propagator ignores it).
+     */
+    public static Scope attach(String traceparent) {
+        if (traceparent == null || traceparent.isBlank()) {
+            return Scope.noop();
+        }
+        return W3CTraceContextPropagator.getInstance()
+                .extract(Context.root(), Map.of(HEADER, traceparent), GETTER)
+                .makeCurrent();
+    }
+}
+```
+
+Run `mvn -q test -Dtest=TraceParentTest` again. Expected: PASS.
+
+In `CompactionSingletonActor.java`, replace the `TriggerCompaction` record:
 
 ```java
     public record TriggerCompaction(
             List<String> targets,
             TriggerSource triggeredBy,
             ActorRef<TriggerReply> replyTo,
-            Observation parent          // caller's observation (HTTP request); null when untraced
+            String traceparent          // W3C traceparent of the caller (HTTP request); null when untraced
     ) implements CompactionCommand {
         public TriggerCompaction(List<String> targets, TriggerSource triggeredBy, ActorRef<TriggerReply> replyTo) {
             this(targets, triggeredBy, replyTo, null);
@@ -1926,7 +2041,7 @@ In `CompactionSingletonActor.java`, add `import io.micrometer.observation.Observ
     }
 ```
 
-Add an `Observation parent` parameter, last, to the private `beginRun(...)` helper. Find where `idle(...)` handles `TriggerCompaction` with `grep -n 'TriggerCompaction.class' joxette-service/src/main/java/com/joxette/compaction/CompactionSingletonActor.java`, and pass `msg.parent()` there. Pass `null` from the `ScheduledRun` handler. Inside `beginRun`, replace the `supplyAsync` lambda body:
+Add a `String traceparent` parameter, last, to the private `beginRun(...)` helper. Find where `idle(...)` handles `TriggerCompaction` with `grep -n 'TriggerCompaction.class' joxette-service/src/main/java/com/joxette/compaction/CompactionSingletonActor.java`, and pass `msg.traceparent()` there. Pass `null` from the `ScheduledRun` handler (a scheduled run is its own root trace). Inside `beginRun`, replace the `supplyAsync` lambda body:
 
 ```java
                 CompletableFuture.supplyAsync(() -> {
@@ -1939,32 +2054,33 @@ with:
 
 ```java
                 CompletableFuture.supplyAsync(() -> {
-                    // Opening the caller's scope on this VT makes the compaction span its child.
-                    if (parent != null) {
-                        try (Observation.Scope ignored = parent.openScope()) {
-                            service.executeRun(runId, finalTargets);
-                        }
-                    } else {
+                    // Attaching the caller's traceparent on this VT makes joxette.compaction its child,
+                    // whether the trigger came from this node or another one.
+                    try (io.opentelemetry.context.Scope ignored = TraceParent.attach(traceparent)) {
                         service.executeRun(runId, finalTargets);
                     }
                     return new RunCompleted(runId);
                 }, vtExecutor),
 ```
 
-In `CompactionController.java`:
-1. Inject `io.micrometer.observation.ObservationRegistry` with a setter, the same way as the services (`@Autowired(required = false)`, defaulting to `ObservationRegistry.NOOP`).
-2. Before the `AskPattern.ask(...)` call, add:
+Add `import com.joxette.telemetry.TraceParent;`.
+
+In `CompactionController.java` (no `ObservationRegistry` injection needed):
+1. Before the `AskPattern.ask(...)` call, add:
    ```java
-           io.micrometer.observation.Observation parent = observationRegistry.getCurrentObservation();
+           String traceparent = com.joxette.telemetry.TraceParent.current();
    ```
-3. Change the message factory to:
+   This runs on the request thread, inside the HTTP server observation's scope.
+2. Change the message factory to:
    ```java
-                   replyTo -> new CompactionSingletonActor.TriggerCompaction(targets, TriggerSource.MANUAL, replyTo, parent),
+                   replyTo -> new CompactionSingletonActor.TriggerCompaction(targets, TriggerSource.MANUAL, replyTo, traceparent),
    ```
+
+Don't change Pekko serialization in this task. Whether cluster messages serialize across nodes at all today is tracked separately (see the spec's "Known issue" note); a `String` field doesn't make it worse.
 
 - [ ] **Step 6: Run the compaction and controller tests**
 
-Run: `cd joxette-service && mvn -q test -Dtest='Compaction*Test,CardinalityGuardMeterFilterTest,TelemetryShutdownFlushTest'`
+Run: `cd joxette-service && mvn -q test -Dtest='Compaction*Test,CardinalityGuardMeterFilterTest,TelemetryShutdownFlushTest,TraceParentTest'`
 
 Expected: PASS. The parent link itself is checked in Task 7.
 
@@ -2204,7 +2320,7 @@ Traces and OTLP metrics come from the Micrometer Observation API (`spring-boot-s
 - **Pipeline:** one trace per coalesced batch — `joxette.batch` (links to producer `traceparent`, max 32) → `joxette.route` → `joxette.write` on the drain VT, parented via `WriteBatch.parent()`. Polls and offset commits are metrics only.
 - **Maintenance:** `joxette.compaction` / `joxette.retention` / `joxette.reconciliation`, one root span per run, `joxette.maintenance=true`, attributes mirror the history-table columns.
 - **Cardinality:** never use `entity_id`, offsets or keys as meter tags; `CardinalityGuardMeterFilter` strips them and caps each meter at 1000 tag sets.
-- New cross-thread work must carry its parent `Observation` explicitly (see `WriteBatch.parent`, `CompactionSingletonActor.TriggerCompaction.parent`).
+- New cross-thread work must carry its parent explicitly: in-process queues carry the `Observation` (see `WriteBatch.parent`); Pekko messages carry a W3C `traceparent` string, because they may cross nodes (see `TraceParent`, `CompactionSingletonActor.TriggerCompaction.traceparent`). Lifecycle commands for long-lived recorders don't carry one.
 - Design: `docs/superpowers/specs/2026-12-03-otel-telemetry-design.md`.
 ```
 

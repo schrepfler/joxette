@@ -101,7 +101,11 @@ Their existing timers (`joxette.poll.duration`) cover them.
 
 - `WriteBatch` carries the parent `Observation` from `joxette.batch`. The drain VT opens `joxette.write` as a child of it.
 - `mergeWith` keeps the first batch's parent.
-- Pekko commands that start work carry a `ContextSnapshot`. Sub-project 1 covers `CompactionSingletonActor.TriggerCompaction`, so a REST-triggered compaction is a child of its HTTP request span. Other commands follow the same pattern when they gain spans.
+- Pekko commands that start a bounded, traced run carry the caller's W3C `traceparent` as a `String` field, never a live `Observation`/`ContextSnapshot`: `CompactionSingletonActor` is a cluster singleton, so the message may cross nodes and must be serializable. The receiving actor attaches it (`TraceParent.attach`) on the VT that does the work, so the run's span becomes a child of the caller's span on any node.
+  - Sub-project 1: `TriggerCompaction`, so a REST-triggered compaction is a child of its HTTP request span. Scheduled runs pass `null` and are root traces.
+  - Replay sub-project: `ReplayCoordinatorActor.StartReplay` gets the same field, making `joxette.replay` a child of the request that started it.
+  - Deliberately **not** propagated: `StartTopic`/`StopTopic`/`RestartTopic`/`ReconcileTopics` (they start recorders that live for days; each batch stays its own root trace), internal completion messages (`RunCompleted`, `ChildStopped`, `SinkFailed`, …; they end or fail spans already open), and query asks (`GetStatus`, `ListRunning`, …; the HTTP span already times them).
+  - No generic mailbox-level propagation: there is no OTel instrumentation for Pekko typed without the Java agent, and explicit fields keep it to messages where a parent is meaningful.
 - Producer `traceparent` headers become **span links** on `joxette.batch`, capped at 32 per batch.
 
 ### Maintenance and admin: one root span per run (replaces the history tables)
@@ -284,6 +288,8 @@ Each step leaves `main` shippable and can be reverted on its own. Removal comes 
    - OTLP on by default; history endpoints switch to telemetry.
    - Drop the three history tables via a `SchemaManager` migration.
    - Remove the remainder of `JoxetteMetrics`, `GET /v1/instances/live-metrics`, and the UI Prometheus text parsing.
+
+**Known issue, separate from telemetry:** `pekko.conf` binds only `java.io.Serializable` (to Java serialization, which Pekko disables by default), and the command records aren't `Serializable`. In `pekko-management` mode a `TriggerCompaction` sent to a singleton on another node therefore probably fails to serialize today. Unverified; to be checked and fixed (e.g. Jackson CBOR serialization with a marker interface) independently of this work. The `traceparent` field is a plain `String`, so it doesn't add to the problem.
 
 ## Out of scope
 
