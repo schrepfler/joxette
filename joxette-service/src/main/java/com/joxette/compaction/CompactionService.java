@@ -8,6 +8,10 @@ import com.joxette.metrics.JoxetteMetrics;
 import io.micrometer.core.instrument.Timer;
 import com.joxette.management.TopicMode;
 import com.joxette.db.SchemaManager;
+import com.joxette.telemetry.MaintenanceObservation;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -148,6 +152,21 @@ public class CompactionService {
         return getRunById(id);
     }
 
+    private volatile ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    @Autowired(required = false)
+    public void setObservationRegistry(ObservationRegistry observationRegistry) {
+        this.observationRegistry = observationRegistry;
+    }
+
+    private TriggerSource triggerOf(long runId) {
+        try {
+            return getRunById(runId).triggeredBy();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * Performs the actual compaction work for a run that was started with
      * {@link #beginRun}.  Always resets the running flag on exit, even on error.
@@ -159,8 +178,11 @@ public class CompactionService {
         int entityTypes = 0;
         int generalTopics = 0;
         FileStats totalFileStats = FileStats.EMPTY;
+        Exception failure = null;
         long start = System.nanoTime();
-        try {
+        Observation observation = MaintenanceObservation.start(
+                "joxette.compaction", observationRegistry, runId, triggerOf(runId));
+        try (Observation.Scope ignored = observation.openScope()) {
             // Opportunistic reclaim of locks orphaned by a crashed instance, once per
             // run rather than once per target — both sweeps below cover the whole
             // compaction_locks table in one pass, so running them once here up front
@@ -188,6 +210,7 @@ public class CompactionService {
                     runId, entityTypes, generalTopics,
                     totalFileStats.filesProcessed(), totalFileStats.filesCreated());
         } catch (Exception e) {
+            failure = e;
             log.error("Compaction run {} failed", runId, e);
             compactionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
             try {
@@ -197,6 +220,14 @@ public class CompactionService {
             }
         } finally {
             running.set(false);
+            Map<String, Object> attrs = new LinkedHashMap<>();
+            attrs.put("targets", targets);
+            attrs.put("entity_buckets_compacted", entityTypes);
+            attrs.put("general_partitions_compacted", generalTopics);
+            attrs.put("files_processed", totalFileStats.filesProcessed());
+            attrs.put("files_created", totalFileStats.filesCreated());
+            attrs.put("error_message", failure == null ? null : failure.getMessage());
+            MaintenanceObservation.finish(observation, failure, attrs);
         }
     }
 

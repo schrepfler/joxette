@@ -174,4 +174,23 @@ class ReconciliationServiceLifecycleTest {
         assertThat(history.get(0).id()).isEqualTo(secondId);
         assertThat(history.get(1).id()).isEqualTo(firstId);
     }
+
+    @Test
+    void executeRun_whenScanFails_emitsFailedReconciliationSpan() throws Exception {
+        io.micrometer.observation.tck.TestObservationRegistry observations =
+                io.micrometer.observation.tck.TestObservationRegistry.create();
+        service.setObservationRegistry(observations);
+        ReconciliationRun started = service.beginRun(TriggerSource.MANUAL, null, false);
+
+        service.executeRun(started.id(), null, false);
+
+        io.micrometer.observation.tck.TestObservationRegistryAssert.assertThat(observations)
+                .hasObservationWithNameEqualTo("joxette.reconciliation").that()
+                .hasBeenStopped()
+                .hasLowCardinalityKeyValue("trigger", "manual")
+                .hasLowCardinalityKeyValue("outcome", "failed")
+                .hasHighCardinalityKeyValue("joxette.maintenance", "true")
+                .hasHighCardinalityKeyValue("recovery_requested", "false")
+                .hasHighCardinalityKeyValueWithKey("error_message");
+    }
 }

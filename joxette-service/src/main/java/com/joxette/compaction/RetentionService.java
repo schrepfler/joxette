@@ -10,6 +10,10 @@ import com.joxette.management.ConfigRepository;
 import com.joxette.management.EntityTypeConfig;
 import com.joxette.management.TopicConfig;
 import com.joxette.management.TopicMode;
+import com.joxette.telemetry.MaintenanceObservation;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -20,7 +24,9 @@ import org.springframework.stereotype.Service;
 import java.sql.*;
 import java.time.*;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -129,6 +135,21 @@ public class RetentionService {
         return getRunById(id);
     }
 
+    private volatile ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    @Autowired(required = false)
+    public void setObservationRegistry(ObservationRegistry observationRegistry) {
+        this.observationRegistry = observationRegistry;
+    }
+
+    private TriggerSource triggerOf(long runId) {
+        try {
+            return getRunById(runId).triggeredBy();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * Performs the actual retention work for a run started with {@link #beginRun}.
      * Always resets the running flag on exit, even on error.
@@ -137,8 +158,11 @@ public class RetentionService {
         long entityRows = 0;
         long generalRows = 0;
         long knownEntitiesRows = 0;
+        Exception failure = null;
         long start = System.nanoTime();
-        try {
+        Observation observation = MaintenanceObservation.start(
+                "joxette.retention", observationRegistry, runId, triggerOf(runId));
+        try (Observation.Scope ignored = observation.openScope()) {
             generalRows = enforceTopicRetention();
             long[] entityCounts = enforceEntityRetention();
             entityRows        = entityCounts[0];
@@ -152,6 +176,7 @@ public class RetentionService {
             log.info("Retention run {} completed: {} general rows, {} entity rows, {} known_entities rows deleted",
                     runId, generalRows, entityRows, knownEntitiesRows);
         } catch (Exception e) {
+            failure = e;
             log.error("Retention run {} failed", runId, e);
             retentionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
             try {
@@ -161,6 +186,12 @@ public class RetentionService {
             }
         } finally {
             running.set(false);
+            Map<String, Object> attrs = new LinkedHashMap<>();
+            attrs.put("entity_rows_deleted", entityRows);
+            attrs.put("general_rows_deleted", generalRows);
+            attrs.put("known_entities_deleted", knownEntitiesRows);
+            attrs.put("error_message", failure == null ? null : failure.getMessage());
+            MaintenanceObservation.finish(observation, failure, attrs);
         }
     }
 

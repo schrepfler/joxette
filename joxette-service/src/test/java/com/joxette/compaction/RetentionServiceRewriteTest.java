@@ -195,4 +195,25 @@ class RetentionServiceRewriteTest {
                 (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(RetentionService.class);
         logger.detachAppender(appender);
     }
+
+    @Test
+    void executeRun_emitsRetentionSpanWithHistoryAttributes() throws Exception {
+        io.micrometer.observation.tck.TestObservationRegistry observations =
+                io.micrometer.observation.tck.TestObservationRegistry.create();
+        service.setObservationRegistry(observations);
+        RetentionRun run = service.beginRun(TriggerSource.MANUAL);
+
+        service.executeRun(run.id());
+
+        RetentionRun finished = service.getRunById(run.id());
+        io.micrometer.observation.tck.TestObservationRegistryAssert.assertThat(observations)
+                .hasObservationWithNameEqualTo("joxette.retention").that()
+                .hasBeenStopped()
+                .hasLowCardinalityKeyValue("trigger", "manual")
+                .hasHighCardinalityKeyValue("joxette.maintenance", "true")
+                .hasHighCardinalityKeyValue("joxette.run.id", Long.toString(run.id()))
+                .hasHighCardinalityKeyValue("entity_rows_deleted", Long.toString(finished.entityRowsDeleted()))
+                .hasHighCardinalityKeyValue("general_rows_deleted", Long.toString(finished.generalRowsDeleted()))
+                .hasHighCardinalityKeyValue("known_entities_deleted", Long.toString(finished.knownEntitiesDeleted()));
+    }
 }

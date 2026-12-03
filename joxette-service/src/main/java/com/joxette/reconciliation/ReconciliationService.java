@@ -9,6 +9,10 @@ import com.joxette.db.DuckDbSession;
 import com.joxette.metrics.JoxetteMetrics;
 import org.duckdb.DuckDBPreparedStatement;
 import org.duckdb.QueryProgress;
+import com.joxette.telemetry.MaintenanceObservation;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -19,7 +23,9 @@ import org.springframework.stereotype.Service;
 import java.sql.*;
 import java.time.*;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -152,6 +158,21 @@ public class ReconciliationService {
         return getRunById(id);
     }
 
+    private volatile ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    @Autowired(required = false)
+    public void setObservationRegistry(ObservationRegistry observationRegistry) {
+        this.observationRegistry = observationRegistry;
+    }
+
+    private TriggerSource triggerOf(long runId) {
+        try {
+            return getRunById(runId).triggeredBy();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * Performs the reconciliation scan (and optional recovery) for a run started
      * with {@link #beginRun} or {@link #runScheduled}. Always releases the
@@ -166,7 +187,10 @@ public class ReconciliationService {
         int missingFiles = 0;
         long missingBytes = 0;
         int recoveredFiles = 0;
-        try {
+        Exception failure = null;
+        Observation observation = MaintenanceObservation.start(
+                "joxette.reconciliation", observationRegistry, runId, triggerOf(runId));
+        try (Observation.Scope ignored = observation.openScope()) {
             List<String> tables = resolveTargetTables(targets);
             tablesScanned = tables.size();
             log.info("Reconciliation run {}: resolved {} target table(s): {}", runId, tablesScanned, tables);
@@ -204,6 +228,7 @@ public class ReconciliationService {
                             "{} missing files, {} recovered",
                     runId, tablesScanned, orphanedFiles, missingFiles, recoveredFiles);
         } catch (Exception e) {
+            failure = e;
             log.error("Reconciliation run {} failed", runId, e);
             try {
                 updateRunRecord(runId, RunStatus.FAILED, tablesScanned, orphanedFiles, orphanedBytes,
@@ -214,6 +239,17 @@ public class ReconciliationService {
         } finally {
             lockManager.release(LOCK_TARGET);
             running.set(false);
+            Map<String, Object> attrs = new LinkedHashMap<>();
+            attrs.put("targets", targets);
+            attrs.put("tables_scanned", tablesScanned);
+            attrs.put("orphaned_files", orphanedFiles);
+            attrs.put("orphaned_bytes", orphanedBytes);
+            attrs.put("missing_files", missingFiles);
+            attrs.put("missing_bytes", missingBytes);
+            attrs.put("recovered_files", recoveredFiles);
+            attrs.put("recovery_requested", recoverOrphanedFiles);
+            attrs.put("error_message", failure == null ? null : failure.getMessage());
+            MaintenanceObservation.finish(observation, failure, attrs);
         }
     }
 

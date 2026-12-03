@@ -858,4 +858,28 @@ class CompactionServiceTest {
                     "k" + i, ("v" + i).getBytes());
         }
     }
+
+    @Test
+    void executeRun_emitsCompactionSpanWithHistoryAttributes() throws Exception {
+        io.micrometer.observation.tck.TestObservationRegistry observations =
+                io.micrometer.observation.tck.TestObservationRegistry.create();
+        service.setObservationRegistry(observations);
+        CompactionRun run = service.beginRun(TriggerSource.MANUAL, List.of(ENTITY_TYPE));
+
+        service.executeRun(run.id(), List.of(ENTITY_TYPE));
+
+        CompactionRun finished = service.getRunById(run.id());
+        io.micrometer.observation.tck.TestObservationRegistryAssert.assertThat(observations)
+                .hasObservationWithNameEqualTo("joxette.compaction").that()
+                .hasBeenStopped()
+                .hasLowCardinalityKeyValue("trigger", "manual")
+                .hasLowCardinalityKeyValue("outcome", finished.status() == RunStatus.COMPLETED ? "completed" : "failed")
+                .hasHighCardinalityKeyValue("joxette.maintenance", "true")
+                .hasHighCardinalityKeyValue("joxette.run.id", Long.toString(run.id()))
+                .hasHighCardinalityKeyValue("targets", ENTITY_TYPE)
+                .hasHighCardinalityKeyValue("files_processed", Long.toString(finished.filesProcessed()))
+                .hasHighCardinalityKeyValue("files_created", Long.toString(finished.filesCreated()))
+                .hasHighCardinalityKeyValue("entity_buckets_compacted", Integer.toString(finished.entityBucketsCompacted()))
+                .hasHighCardinalityKeyValue("general_partitions_compacted", Integer.toString(finished.generalPartitionsCompacted()));
+    }
 }
