@@ -3,12 +3,16 @@ package com.joxette.recording;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.DuckDbErrors;
 import com.joxette.metrics.JoxetteMetrics;
+import com.joxette.telemetry.PipelineObservations;
 import com.softwaremill.jox.Channel;
 import com.softwaremill.jox.ChannelClosedException;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import jakarta.annotation.PostConstruct;
 import org.apache.kafka.common.TopicPartition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
@@ -18,6 +22,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -119,6 +124,13 @@ public class DuckLakeWriteChannel {
     }
 
     private final JoxetteMetrics joxetteMetrics;
+
+    private volatile ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    @Autowired(required = false)
+    public void setObservationRegistry(ObservationRegistry observationRegistry) {
+        this.observationRegistry = observationRegistry;
+    }
 
     @PostConstruct
     void start() throws SQLException {
@@ -272,7 +284,40 @@ public class DuckLakeWriteChannel {
         }
     }
 
+    /**
+     * Wraps one drain-VT write in a {@code joxette.write} span, parented to the batch's
+     * {@code joxette.batch} observation (a different thread — the parent is carried in
+     * {@link WriteBatch#parent()}). Sub-batches from a poison split have the same parent.
+     * Outcome comes from the result future, since processBatchUntraced does not throw
+     * {@link Exception}s; a {@link Throwable} that does escape (an {@link Error}, or a
+     * throwing failure callback) is recorded on the span and rethrown unchanged.
+     */
     private void processBatch(WriteBatch batch, WriterSet writers) {
+        Observation observation = PipelineObservations.write(observationRegistry, batch.topic(), batch.parent()).start();
+        Throwable escaped = null;
+        try (Observation.Scope ignored = observation.openScope()) {
+            processBatchUntraced(batch, writers);
+        } catch (Throwable t) {
+            escaped = t;
+            throw t;
+        } finally {
+            CompletableFuture<WriteResult> result = batch.result();
+            if (result.isDone() && !result.isCompletedExceptionally()) {
+                observation.highCardinalityKeyValue("rows", Integer.toString(result.join().recordsWritten()));
+                observation.lowCardinalityKeyValue(PipelineObservations.OUTCOME, PipelineObservations.COMPLETED);
+            } else {
+                observation.lowCardinalityKeyValue(PipelineObservations.OUTCOME, PipelineObservations.FAILED);
+                if (result.isCompletedExceptionally()) {
+                    observation.error(result.exceptionNow());
+                } else if (escaped != null) {
+                    observation.error(escaped);
+                }
+            }
+            observation.stop();
+        }
+    }
+
+    private void processBatchUntraced(WriteBatch batch, WriterSet writers) {
         long delayMs = writeRetryInitialMs;
         int attempt = 0;
         while (true) {

@@ -1,6 +1,9 @@
 package com.joxette.recording;
 
 import com.joxette.metrics.JoxetteMetrics;
+import com.joxette.telemetry.PipelineObservations;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import com.softwaremill.jox.kafka.ConsumerSettings;
 import com.joxette.replay.EntityRoute;
 import com.joxette.replay.GeneralRoute;
@@ -131,6 +134,7 @@ public class TopicRecorder {
 
     /** Kept for lambda capture in {@link #run()} — passed to bindKafkaConsumerMetrics. */
     private final JoxetteMetrics joxetteMetrics;
+    private final ObservationRegistry observations;
 
     /** Full constructor used internally. */
     private TopicRecorder(
@@ -148,6 +152,7 @@ public class TopicRecorder {
         this.assignedPartition = assignedPartition;
         this.writeChannel      = writeChannel;
         this.joxetteMetrics    = joxetteMetrics;
+        this.observations      = joxetteMetrics.observationRegistry();
         // Metrics tagged by topic + optional partition so the UI can aggregate by topic
         // or drill down per partition.
         this.meters = joxetteMetrics.recordingMetrics(topic, assignedPartition);
@@ -303,20 +308,7 @@ public class TopicRecorder {
                     records -> (long) records.size(),
                     records -> records,
                     (acc, records) -> { acc.addAll(records); return acc; })
-                .map(this::buildWriteBatch)
-                .runForeach(wb -> {
-                    // If the sink is degraded, block here until it recovers, before
-                    // submitting. This stage runs on batchWeighted's forked downstream
-                    // thread, NOT the poll-loop thread above — it must never touch kc
-                    // directly (see reconcilePauseState's note). The poll loop keeps the
-                    // consumer alive (heartbeats via its own poll calls) and paused
-                    // (no new data buffered) while this thread waits.
-                    if (!writeChannel.isHealthy()) {
-                        waitForSinkRecovery(label);
-                    }
-                    submitWriteBatch(wb);
-                    pendingCommit.set(buildOffsets(wb.sourceRecords()));
-                });
+                .runForeach(records -> recordBatch(records, label));
             } finally {
                 // runForeach has returned — all buffered poll batches have been written and
                 // their offsets are in pendingCommit. Now it is safe to do the final commit
@@ -382,6 +374,51 @@ public class TopicRecorder {
      * Routes each Kafka record and builds a {@link WriteBatch} without performing
      * any I/O. Called from the Jox flow before {@code batchWeighted} coalescing.
      */
+    /**
+     * One coalesced batch = one trace: {@code joxette.batch} (root, links to producer
+     * traceparents) → {@code joxette.route} → {@code joxette.write} (drain VT, via
+     * {@link WriteBatch#parent()}). Runs on batchWeighted's downstream thread — never
+     * touches {@code kc} (see reconcilePauseState).
+     */
+    private void recordBatch(List<ConsumerRecord<String, byte[]>> records, String label) throws Exception {
+        Observation batch = PipelineObservations.batch(observations, topic, records).start();
+        try (Observation.Scope ignored = batch.openScope()) {
+            PipelineObservations.linkProducers(records);
+
+            Observation route = PipelineObservations.route(observations, topic).start();
+            WriteBatch wb;
+            try (Observation.Scope ignoredRoute = route.openScope()) {
+                wb = buildWriteBatch(records);
+                route.highCardinalityKeyValue("general.records", Integer.toString(wb.generalRecords().size()));
+                route.highCardinalityKeyValue("entity.items", Integer.toString(wb.entityItems().size()));
+            } catch (RuntimeException e) {
+                route.error(e);
+                throw e;
+            } finally {
+                route.stop();
+            }
+
+            // If the sink is degraded, block here until it recovers, before
+            // submitting. This stage runs on batchWeighted's forked downstream
+            // thread, NOT the poll-loop thread — it must never touch kc
+            // directly (see reconcilePauseState's note). The poll loop keeps the
+            // consumer alive (heartbeats via its own poll calls) and paused
+            // (no new data buffered) while this thread waits.
+            if (!writeChannel.isHealthy()) {
+                waitForSinkRecovery(label);
+            }
+            submitWriteBatch(wb.withParent(batch));
+            pendingCommit.set(buildOffsets(wb.sourceRecords()));
+            batch.lowCardinalityKeyValue(PipelineObservations.OUTCOME, PipelineObservations.COMPLETED);
+        } catch (Exception e) {
+            batch.lowCardinalityKeyValue(PipelineObservations.OUTCOME, PipelineObservations.FAILED);
+            batch.error(e);
+            throw e;
+        } finally {
+            batch.stop();
+        }
+    }
+
     private WriteBatch buildWriteBatch(List<ConsumerRecord<String, byte[]>> batch) {
         long nowMs = System.currentTimeMillis();
         long oldestKafkaTs = batch.stream().mapToLong(ConsumerRecord::timestamp).min().orElse(nowMs);
