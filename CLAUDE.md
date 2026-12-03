@@ -796,6 +796,15 @@ Order by `timestamp` (Kafka producer timestamp) primary, `recorded_at` (service 
 ### Config Lifecycle
 YAML bootstrap config is loaded only on first start (when config tables are empty). After that, the REST API is the source of truth. Config lives in plain DuckDB tables, not DuckLake.
 
+### Telemetry (OpenTelemetry)
+Traces and OTLP metrics come from the Micrometer Observation API (`spring-boot-starter-opentelemetry`), exported only when `joxette.telemetry.otlp.enabled=true` (endpoint `joxette.telemetry.otlp.endpoint`, default `http://localhost:4318`). `/actuator/prometheus` is unaffected.
+
+- **Pipeline:** one trace per coalesced batch — `joxette.batch` (links to producer `traceparent`, max 32) → `joxette.route` → `joxette.write` on the drain VT, parented via `WriteBatch.parent()`. Polls and offset commits are metrics only.
+- **Maintenance:** `joxette.compaction` / `joxette.retention` / `joxette.reconciliation`, one root span per run, `joxette.maintenance=true`, attributes mirror the history-table columns.
+- **Cardinality:** never use `entity_id`, offsets or keys as meter tags; `CardinalityGuardMeterFilter` strips them and caps each meter at 1000 tag sets.
+- New cross-thread work must carry its parent explicitly: in-process queues carry the `Observation` (see `WriteBatch.parent`); Pekko messages carry a W3C `traceparent` string, because they may cross nodes (see `TraceParent`, `CompactionSingletonActor.TriggerCompaction.traceparent`). Lifecycle commands for long-lived recorders don't carry one.
+- Design: `docs/superpowers/specs/2026-12-03-otel-telemetry-design.md`.
+
 ### Catalog Migration Path
 Three-stage scaling path — see [`docs/catalog-scaling.md`](docs/catalog-scaling.md) for the full runbook.
 
