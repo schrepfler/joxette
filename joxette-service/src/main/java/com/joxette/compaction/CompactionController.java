@@ -169,9 +169,10 @@ public class CompactionController {
                     examples = @ExampleObject(value = "{\"targets\": [\"order\", \"payment\"]}")))
             @Valid @RequestBody(required = false) TriggerRequest body) {
         List<String> targets = (body != null) ? body.targets() : null;
+        String traceparent = com.joxette.telemetry.TraceParent.current();
         CompactionSingletonActor.TriggerReply reply = AskPattern.<CompactionSingletonActor.CompactionCommand, CompactionSingletonActor.TriggerReply>ask(
                 compactionSingleton,
-                replyTo -> new CompactionSingletonActor.TriggerCompaction(targets, TriggerSource.MANUAL, replyTo),
+                replyTo -> new CompactionSingletonActor.TriggerCompaction(targets, TriggerSource.MANUAL, replyTo, traceparent),
                 ASK_TIMEOUT,
                 system.scheduler()
         ).toCompletableFuture().join();

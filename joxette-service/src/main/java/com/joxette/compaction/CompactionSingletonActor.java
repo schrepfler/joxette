@@ -1,5 +1,6 @@
 package com.joxette.compaction;
 
+import com.joxette.telemetry.TraceParent;
 import com.joxette.config.JoxetteProperties;
 import org.apache.pekko.actor.typed.ActorRef;
 import org.apache.pekko.actor.typed.Behavior;
@@ -62,8 +63,13 @@ public class CompactionSingletonActor {
     public record TriggerCompaction(
             List<String> targets,
             TriggerSource triggeredBy,
-            ActorRef<TriggerReply> replyTo
-    ) implements CompactionCommand {}
+            ActorRef<TriggerReply> replyTo,
+            String traceparent          // W3C traceparent of the caller (HTTP request); null when untraced
+    ) implements CompactionCommand {
+        public TriggerCompaction(List<String> targets, TriggerSource triggeredBy, ActorRef<TriggerReply> replyTo) {
+            this(targets, triggeredBy, replyTo, null);
+        }
+    }
 
     private record ScheduledRun() implements CompactionCommand {}
     private record RunCompleted(long runId) implements CompactionCommand {}
@@ -104,10 +110,10 @@ public class CompactionSingletonActor {
         return Behaviors.receive(CompactionCommand.class)
                 .onMessage(ScheduledRun.class, msg -> {
                     scheduleNext(timers, props);
-                    return beginRun(ctx, timers, TriggerSource.SCHEDULED, null, null, service, props, vtExecutor);
+                    return beginRun(ctx, timers, TriggerSource.SCHEDULED, null, null, null, service, props, vtExecutor);
                 })
                 .onMessage(TriggerCompaction.class, msg ->
-                        beginRun(ctx, timers, msg.triggeredBy(), msg.targets(), msg.replyTo(),
+                        beginRun(ctx, timers, msg.triggeredBy(), msg.targets(), msg.replyTo(), msg.traceparent(),
                                 service, props, vtExecutor))
                 .onMessage(RunCompleted.class, msg -> Behaviors.same())
                 .onMessage(RunErrored.class, msg -> Behaviors.same())
@@ -158,6 +164,7 @@ public class CompactionSingletonActor {
             TriggerSource triggeredBy,
             List<String> targets,
             ActorRef<TriggerReply> replyTo,
+            String traceparent,
             CompactionService service,
             JoxetteProperties props,
             Executor vtExecutor) {
@@ -180,7 +187,11 @@ public class CompactionSingletonActor {
         final List<String> finalTargets = targets;
         ctx.pipeToSelf(
                 CompletableFuture.supplyAsync(() -> {
-                    service.executeRun(runId, finalTargets);
+                    // Attaching the caller's traceparent on this VT makes joxette.compaction its child,
+                    // whether the trigger came from this node or another one.
+                    try (io.opentelemetry.context.Scope ignored = TraceParent.attach(traceparent)) {
+                        service.executeRun(runId, finalTargets);
+                    }
                     return new RunCompleted(runId);
                 }, vtExecutor),
                 (result, ex) -> ex != null ? new RunErrored(runId, ex) : result
