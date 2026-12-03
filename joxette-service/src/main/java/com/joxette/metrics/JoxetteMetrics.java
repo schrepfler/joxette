@@ -1,10 +1,12 @@
 package com.joxette.metrics;
 
 import io.micrometer.core.instrument.*;
+import io.micrometer.observation.ObservationRegistry;
 import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -101,6 +103,24 @@ public class JoxetteMetrics {
     );
 
     private final MeterRegistry registry;
+
+    /**
+     * Observation registry for spans + Observation-derived meters. Setter-injected (not a
+     * constructor arg) so the ~20 {@code new JoxetteMetrics(registry)} test call sites and
+     * non-Spring construction keep working with a no-op registry. Lives here only so
+     * {@code TopicRecorder} (built by actors, not Spring) can reach it through the
+     * JoxetteMetrics it already receives; moves to PipelineGauges in sub-project 5.
+     */
+    private volatile ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    @Autowired(required = false)
+    public void setObservationRegistry(ObservationRegistry observationRegistry) {
+        this.observationRegistry = observationRegistry;
+    }
+
+    public ObservationRegistry observationRegistry() {
+        return observationRegistry;
+    }
 
     // Track registered gauge IDs to avoid duplicate registration on recorder restart
     private final Set<String> registeredGaugeIds = ConcurrentHashMap.newKeySet();
