@@ -22,6 +22,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -57,6 +58,8 @@ import static org.awaitility.Awaitility.await;
 @Testcontainers
 @AutoConfigureTracing
 @AutoConfigureMetrics
+// Close the OTLP-at-localhost:1 context when this class finishes, not at JVM exit.
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class TelemetryTracingIT {
 
     private static final String TOPIC = "telemetry.tracing.it";
