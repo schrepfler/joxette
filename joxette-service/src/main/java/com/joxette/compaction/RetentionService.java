@@ -160,21 +160,26 @@ public class RetentionService {
         long knownEntitiesRows = 0;
         Throwable failure = null;
         long start = System.nanoTime();
-        Observation observation = MaintenanceObservation.start(
-                "joxette.retention", observationRegistry, runId, triggerOf(runId));
-        try (Observation.Scope ignored = observation.openScope()) {
-            generalRows = enforceTopicRetention();
-            long[] entityCounts = enforceEntityRetention();
-            entityRows        = entityCounts[0];
-            knownEntitiesRows = entityCounts[1];
-            checkpoint();
-            generalRowsCounter.increment(generalRows);
-            entityRowsCounter.increment(entityRows);
-            knownEntitiesRowsCounter.increment(knownEntitiesRows);
-            retentionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
-            updateRunRecord(runId, RunStatus.COMPLETED, entityRows, generalRows, knownEntitiesRows, null);
-            log.info("Retention run {} completed: {} general rows, {} entity rows, {} known_entities rows deleted",
-                    runId, generalRows, entityRows, knownEntitiesRows);
+        Observation observation = null;
+        try {
+            // Started inside the try so a throwing observation handler fails the run
+            // through the normal path and still reaches the cleanup in finally.
+            observation = MaintenanceObservation.start(
+                    "joxette.retention", observationRegistry, runId, triggerOf(runId));
+            try (Observation.Scope ignored = observation.openScope()) {
+                generalRows = enforceTopicRetention();
+                long[] entityCounts = enforceEntityRetention();
+                entityRows        = entityCounts[0];
+                knownEntitiesRows = entityCounts[1];
+                checkpoint();
+                generalRowsCounter.increment(generalRows);
+                entityRowsCounter.increment(entityRows);
+                knownEntitiesRowsCounter.increment(knownEntitiesRows);
+                retentionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+                updateRunRecord(runId, RunStatus.COMPLETED, entityRows, generalRows, knownEntitiesRows, null);
+                log.info("Retention run {} completed: {} general rows, {} entity rows, {} known_entities rows deleted",
+                        runId, generalRows, entityRows, knownEntitiesRows);
+            }
         } catch (Exception e) {
             failure = e;
             log.error("Retention run {} failed", runId, e);
@@ -194,7 +199,9 @@ public class RetentionService {
             attrs.put("general_rows_deleted", generalRows);
             attrs.put("known_entities_deleted", knownEntitiesRows);
             attrs.put("error_message", failure == null ? null : failure.getMessage());
-            MaintenanceObservation.finish(observation, failure, attrs);
+            if (observation != null) {
+                MaintenanceObservation.finish(observation, failure, attrs);
+            }
         }
     }
 

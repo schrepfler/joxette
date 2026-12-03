@@ -188,45 +188,50 @@ public class ReconciliationService {
         long missingBytes = 0;
         int recoveredFiles = 0;
         Throwable failure = null;
-        Observation observation = MaintenanceObservation.start(
-                "joxette.reconciliation", observationRegistry, runId, triggerOf(runId));
-        try (Observation.Scope ignored = observation.openScope()) {
-            List<String> tables = resolveTargetTables(targets);
-            tablesScanned = tables.size();
-            log.info("Reconciliation run {}: resolved {} target table(s): {}", runId, tablesScanned, tables);
+        Observation observation = null;
+        try {
+            // Started inside the try so a throwing observation handler fails the run
+            // through the normal path and still reaches the cleanup in finally.
+            observation = MaintenanceObservation.start(
+                    "joxette.reconciliation", observationRegistry, runId, triggerOf(runId));
+            try (Observation.Scope ignored = observation.openScope()) {
+                List<String> tables = resolveTargetTables(targets);
+                tablesScanned = tables.size();
+                log.info("Reconciliation run {}: resolved {} target table(s): {}", runId, tablesScanned, tables);
 
-            log.info("Reconciliation run {}: starting orphaned-file scan", runId);
-            long orphanScanStart = System.nanoTime();
-            List<OrphanedFile> orphans = scanOrphanedFiles();
-            orphanedFiles = orphans.size();
-            orphanedBytes = orphans.stream().mapToLong(OrphanedFile::sizeBytes).sum();
-            log.info("Reconciliation run {}: orphaned-file scan complete in {} ms — {} found ({} bytes)",
-                    runId, elapsedMs(orphanScanStart), orphanedFiles, orphanedBytes);
+                log.info("Reconciliation run {}: starting orphaned-file scan", runId);
+                long orphanScanStart = System.nanoTime();
+                List<OrphanedFile> orphans = scanOrphanedFiles();
+                orphanedFiles = orphans.size();
+                orphanedBytes = orphans.stream().mapToLong(OrphanedFile::sizeBytes).sum();
+                log.info("Reconciliation run {}: orphaned-file scan complete in {} ms — {} found ({} bytes)",
+                        runId, elapsedMs(orphanScanStart), orphanedFiles, orphanedBytes);
 
-            log.info("Reconciliation run {}: starting missing-file scan across {} table(s)", runId, tablesScanned);
-            long missingScanStart = System.nanoTime();
-            List<MissingFile> missing = scanMissingFiles(tables);
-            missingFiles = missing.size();
-            missingBytes = missing.stream().mapToLong(MissingFile::lastKnownSizeBytes).sum();
-            log.info("Reconciliation run {}: missing-file scan complete in {} ms — {} found ({} bytes)",
-                    runId, elapsedMs(missingScanStart), missingFiles, missingBytes);
+                log.info("Reconciliation run {}: starting missing-file scan across {} table(s)", runId, tablesScanned);
+                long missingScanStart = System.nanoTime();
+                List<MissingFile> missing = scanMissingFiles(tables);
+                missingFiles = missing.size();
+                missingBytes = missing.stream().mapToLong(MissingFile::lastKnownSizeBytes).sum();
+                log.info("Reconciliation run {}: missing-file scan complete in {} ms — {} found ({} bytes)",
+                        runId, elapsedMs(missingScanStart), missingFiles, missingBytes);
 
-            if (recoverOrphanedFiles && !orphans.isEmpty()) {
-                log.info("Reconciliation run {}: starting recovery of {} orphaned file(s)", runId, orphans.size());
-                long recoveryStart = System.nanoTime();
-                recoveredFiles = recoverOrphans(orphans);
-                log.info("Reconciliation run {}: recovery complete in {} ms — {} of {} file(s) recovered",
-                        runId, elapsedMs(recoveryStart), recoveredFiles, orphans.size());
+                if (recoverOrphanedFiles && !orphans.isEmpty()) {
+                    log.info("Reconciliation run {}: starting recovery of {} orphaned file(s)", runId, orphans.size());
+                    long recoveryStart = System.nanoTime();
+                    recoveredFiles = recoverOrphans(orphans);
+                    log.info("Reconciliation run {}: recovery complete in {} ms — {} of {} file(s) recovered",
+                            runId, elapsedMs(recoveryStart), recoveredFiles, orphans.size());
+                }
+
+                String detailsJson = buildDetailsJson(orphans, missing);
+                updateRunRecord(runId, RunStatus.COMPLETED, tablesScanned, orphanedFiles, orphanedBytes,
+                        missingFiles, missingBytes, recoveredFiles, detailsJson, null);
+                lastOrphanedCount.set(orphanedFiles);
+                lastMissingCount.set(missingFiles);
+                log.info("Reconciliation run {} completed: {} tables scanned, {} orphaned files, " +
+                                "{} missing files, {} recovered",
+                        runId, tablesScanned, orphanedFiles, missingFiles, recoveredFiles);
             }
-
-            String detailsJson = buildDetailsJson(orphans, missing);
-            updateRunRecord(runId, RunStatus.COMPLETED, tablesScanned, orphanedFiles, orphanedBytes,
-                    missingFiles, missingBytes, recoveredFiles, detailsJson, null);
-            lastOrphanedCount.set(orphanedFiles);
-            lastMissingCount.set(missingFiles);
-            log.info("Reconciliation run {} completed: {} tables scanned, {} orphaned files, " +
-                            "{} missing files, {} recovered",
-                    runId, tablesScanned, orphanedFiles, missingFiles, recoveredFiles);
         } catch (Exception e) {
             failure = e;
             log.error("Reconciliation run {} failed", runId, e);
@@ -252,7 +257,9 @@ public class ReconciliationService {
             attrs.put("recovered_files", recoveredFiles);
             attrs.put("recovery_requested", recoverOrphanedFiles);
             attrs.put("error_message", failure == null ? null : failure.getMessage());
-            MaintenanceObservation.finish(observation, failure, attrs);
+            if (observation != null) {
+                MaintenanceObservation.finish(observation, failure, attrs);
+            }
         }
     }
 

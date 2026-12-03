@@ -180,35 +180,40 @@ public class CompactionService {
         FileStats totalFileStats = FileStats.EMPTY;
         Throwable failure = null;
         long start = System.nanoTime();
-        Observation observation = MaintenanceObservation.start(
-                "joxette.compaction", observationRegistry, runId, triggerOf(runId));
-        try (Observation.Scope ignored = observation.openScope()) {
-            // Opportunistic reclaim of locks orphaned by a crashed instance, once per
-            // run rather than once per target — both sweeps below cover the whole
-            // compaction_locks table in one pass, so running them once here up front
-            // covers every target this run is about to attempt instead of re-scanning
-            // the table per entity type / topic.
-            reclaimOrphanedLocksIfPossible();
+        Observation observation = null;
+        try {
+            // Started inside the try so a throwing observation handler fails the run
+            // through the normal path and still reaches the cleanup in finally.
+            observation = MaintenanceObservation.start(
+                    "joxette.compaction", observationRegistry, runId, triggerOf(runId));
+            try (Observation.Scope ignored = observation.openScope()) {
+                // Opportunistic reclaim of locks orphaned by a crashed instance, once per
+                // run rather than once per target — both sweeps below cover the whole
+                // compaction_locks table in one pass, so running them once here up front
+                // covers every target this run is about to attempt instead of re-scanning
+                // the table per entity type / topic.
+                reclaimOrphanedLocksIfPossible();
 
-            CompactionResult entityResult = compactEntityTypes(targets);
-            entityTypes    = entityResult.unitsProcessed();
-            totalFileStats = totalFileStats.add(entityResult.fileStats());
+                CompactionResult entityResult = compactEntityTypes(targets);
+                entityTypes    = entityResult.unitsProcessed();
+                totalFileStats = totalFileStats.add(entityResult.fileStats());
 
-            CompactionResult generalResult = compactGeneralIfEnabled(targets);
-            generalTopics  = generalResult.unitsProcessed();
-            totalFileStats = totalFileStats.add(generalResult.fileStats());
+                CompactionResult generalResult = compactGeneralIfEnabled(targets);
+                generalTopics  = generalResult.unitsProcessed();
+                totalFileStats = totalFileStats.add(generalResult.fileStats());
 
-            expireSnapshotsAndCleanup();
+                expireSnapshotsAndCleanup();
 
-            checkpoint();
-            filesProcessedCounter.increment(totalFileStats.filesProcessed());
-            filesCreatedCounter.increment(totalFileStats.filesCreated());
-            compactionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
-            updateRunRecord(runId, RunStatus.COMPLETED, entityTypes, generalTopics, totalFileStats, null);
-            log.info("Compaction run {} completed: {} entity types, {} general topics, "
-                            + "files_processed={} files_created={}",
-                    runId, entityTypes, generalTopics,
-                    totalFileStats.filesProcessed(), totalFileStats.filesCreated());
+                checkpoint();
+                filesProcessedCounter.increment(totalFileStats.filesProcessed());
+                filesCreatedCounter.increment(totalFileStats.filesCreated());
+                compactionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+                updateRunRecord(runId, RunStatus.COMPLETED, entityTypes, generalTopics, totalFileStats, null);
+                log.info("Compaction run {} completed: {} entity types, {} general topics, "
+                                + "files_processed={} files_created={}",
+                        runId, entityTypes, generalTopics,
+                        totalFileStats.filesProcessed(), totalFileStats.filesCreated());
+            }
         } catch (Exception e) {
             failure = e;
             log.error("Compaction run {} failed", runId, e);
@@ -230,7 +235,9 @@ public class CompactionService {
             attrs.put("files_processed", totalFileStats.filesProcessed());
             attrs.put("files_created", totalFileStats.filesCreated());
             attrs.put("error_message", failure == null ? null : failure.getMessage());
-            MaintenanceObservation.finish(observation, failure, attrs);
+            if (observation != null) {
+                MaintenanceObservation.finish(observation, failure, attrs);
+            }
         }
     }
 

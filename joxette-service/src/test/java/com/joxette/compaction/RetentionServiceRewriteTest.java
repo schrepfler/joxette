@@ -216,4 +216,15 @@ class RetentionServiceRewriteTest {
                 .hasHighCardinalityKeyValue("general_rows_deleted", Long.toString(finished.generalRowsDeleted()))
                 .hasHighCardinalityKeyValue("known_entities_deleted", Long.toString(finished.knownEntitiesDeleted()));
     }
+
+    @Test
+    void executeRun_whenObservationHandlerThrowsOnStart_stillReleasesRunningAndMarksFailed() throws Exception {
+        service.setObservationRegistry(com.joxette.support.ThrowingObservationRegistry.throwingOnStart());
+        RetentionRun run = service.beginRun(TriggerSource.MANUAL);
+
+        service.executeRun(run.id());
+
+        assertThat(service.isRunning()).isFalse();
+        assertThat(service.getRunById(run.id()).status()).isEqualTo(RunStatus.FAILED);
+    }
 }

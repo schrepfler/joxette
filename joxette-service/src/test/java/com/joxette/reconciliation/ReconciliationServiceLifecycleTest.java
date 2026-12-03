@@ -220,4 +220,19 @@ class ReconciliationServiceLifecycleTest {
                 .hasBeenStopped()
                 .hasLowCardinalityKeyValue("outcome", "failed");
     }
+
+    @Test
+    void executeRun_whenObservationHandlerThrowsOnStart_stillReleasesRunningAndLock() throws Exception {
+        service.setObservationRegistry(com.joxette.support.ThrowingObservationRegistry.throwingOnStart());
+        ReconciliationRun started = service.beginRun(TriggerSource.MANUAL, null, false);
+
+        service.executeRun(started.id(), null, false);
+
+        assertThat(service.isRunning()).isFalse();
+        assertThat(service.getStatus().lastRun().status()).isEqualTo(RunStatus.FAILED);
+        // The distributed lock was released too: a fresh run can begin.
+        service.setObservationRegistry(io.micrometer.observation.ObservationRegistry.NOOP);
+        ReconciliationRun next = service.beginRun(TriggerSource.MANUAL, null, false);
+        assertThat(next.id()).isNotEqualTo(started.id());
+    }
 }

@@ -882,4 +882,15 @@ class CompactionServiceTest {
                 .hasHighCardinalityKeyValue("entity_buckets_compacted", Integer.toString(finished.entityBucketsCompacted()))
                 .hasHighCardinalityKeyValue("general_partitions_compacted", Integer.toString(finished.generalPartitionsCompacted()));
     }
+
+    @Test
+    void executeRun_whenObservationHandlerThrowsOnStart_stillReleasesRunningAndMarksFailed() throws Exception {
+        service.setObservationRegistry(com.joxette.support.ThrowingObservationRegistry.throwingOnStart());
+        CompactionRun started = service.beginRun(TriggerSource.MANUAL, null);
+
+        service.executeRun(started.id(), null);
+
+        assertThat(service.isRunning()).isFalse();
+        assertThat(service.getRunById(started.id()).status()).isEqualTo(RunStatus.FAILED);
+    }
 }
