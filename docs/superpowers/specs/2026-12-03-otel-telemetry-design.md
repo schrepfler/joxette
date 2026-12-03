@@ -151,7 +151,8 @@ New Maven module `joxette-telemetry`: a plain-Java `main`, with no Spring.
   - ordinary spans: 30 days;
   - metrics: 90 days;
   - `joxette.maintenance=true` spans: 365 days.
-  - All three are configurable.
+  - logs (when the optional logs pipeline is on): 14 days.
+  - All of these are configurable.
 - Lake upkeep: `ducklake_merge_adjacent_files` and `ducklake_expire_snapshots`. The 5s sealing creates many small files.
 
 **Self-observation:** the telemetry process exposes its own Prometheus metrics and logs only. It never sends OTLP into its own receiver.
@@ -161,6 +162,7 @@ New Maven module `joxette-telemetry`: a plain-Java `main`, with no Spring.
 1. `otlp_serve` and `quack_serve` run as background servers in one process.
 2. The exact `ATTACH 'quack:…'` token syntax from a client DuckDB.
 3. Whether gRPC ingest works. OTLP/HTTP is the plan regardless.
+4. Whether the extension creates a logs table, and its columns (needed for the optional logs pipeline).
 
 Fallback if (1) fails: the standalone `duckdb-otlp` receiver plus a separate Quack process on the same lake.
 
@@ -170,6 +172,7 @@ Fallback if (1) fails: the standalone `duckdb-otlp` receiver plus a separate Qua
 
 - **Traces:** `otlp → memory_limiter → tail_sampling → batch → otlphttp(telemetry)`.
 - **Metrics:** `otlp → memory_limiter → batch → otlphttp(telemetry)`, with no sampling.
+- **Logs (optional, see below):** `otlp → memory_limiter → filter(severity ≥ WARN, or has trace_id) → batch → otlphttp(telemetry)`.
 
 **Tail sampling policies** (any match keeps the trace)
 
@@ -181,6 +184,26 @@ Fallback if (1) fails: the standalone `duckdb-otlp` receiver plus a separate Qua
 **Exporters:** `sending_queue` with `file_storage` (PVC, 2 GiB cap), plus `retry_on_failure`, which also retries the receiver's 503 backpressure.
 
 **Single replica.** Tail sampling needs all spans of a trace on one Collector. Scaling out later means a `loadbalancing` exporter tier, which is out of scope.
+
+## Optional logs pipeline (sub-project 2)
+
+Shipped in sub-project 2 behind its own flag, off by default. Console/file logging is unchanged either way.
+
+**Joxette side**
+- Add `io.opentelemetry.instrumentation:opentelemetry-logback-appender-1.0` and an `OpenTelemetryAppender` in `logback-spring.xml` (alongside, not replacing, the console appender).
+- Install it against the Boot-managed `OpenTelemetry` bean at startup (`OpenTelemetryAppender.install(openTelemetry)`), gated by `joxette.telemetry.otlp.logs.enabled` (default `false`).
+- Export via Boot 4.2's `management.opentelemetry.logging.export.otlp.*` to the same Collector endpoint.
+- Each record carries `trace_id`/`span_id` from the open Observation scope, so a log line inside `joxette.write` joins to that span. No `ContextSnapshot` needed unless custom MDC keys are added later.
+
+**Collector side**
+- The logs pipeline above. The filter drops INFO/DEBUG lines that have no trace context, so routine poll-loop chatter never reaches storage.
+- No tail sampling for logs: a log whose trace was sampled out is still kept if it is WARN+.
+
+**Telemetry side**
+- The `otlp` extension's logs table in the same `tlake` DuckLake, with its own retention (14 days).
+- Read side (sub-project 3) can then show a span's logs: `otlp_logs JOIN otlp_traces USING (trace_id)`. The UI work for that is optional in sub-project 3.
+
+**Gate:** spike Q4 confirms the extension ingests logs. If it doesn't, this pipeline is dropped from sub-project 2 rather than worked around.
 
 ## Read side in Joxette
 
@@ -249,6 +272,7 @@ Each step leaves `main` shippable and can be reverted on its own. Removal comes 
 2. **joxette-telemetry and Collector**
    - The new module and Collector config.
    - docker-compose services, so a local run produces real data.
+   - Optional logs pipeline (appender, Collector logs pipeline, logs retention), behind `joxette.telemetry.otlp.logs.enabled`.
 3. **Read side and UI**
    - `TelemetryQueryClient`, `/v1/telemetry/*`.
    - UI: `/metrics` charts, trace waterfall, flow map.
@@ -263,7 +287,6 @@ Each step leaves `main` shippable and can be reverted on its own. Removal comes 
 
 ## Out of scope
 
-- Logs over OTLP. Logs stay as they are; adding them later is a Collector pipeline change.
 - Collector horizontal scaling (a `loadbalancing` exporter tier).
 - Backfilling old history rows.
 - Recording Joxette's own traces as a cassette (Collector → Kafka → Joxette). This is a possible later experiment.

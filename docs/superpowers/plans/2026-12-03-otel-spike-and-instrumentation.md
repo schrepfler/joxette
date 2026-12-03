@@ -106,10 +106,11 @@
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: a findings doc. It must answer three things:
+- Produces: a findings doc. It must answer four things:
   - **Q1:** whether both servers can run in one process.
   - **Q2:** the exact client `ATTACH` syntax.
   - **Q3:** whether gRPC works.
+  - **Q4:** whether the extension creates a logs table, and its columns (no logs are sent; just record what exists).
 
   It must also record the observed table and column names. Sub-project 2's plan depends on these answers. Sub-project 1 (Tasks 1–8) does **not** depend on the spike and can proceed in parallel.
 
@@ -279,6 +280,7 @@ public class QuackClient {
             dump(st, "DESCRIBE tel.otlp_traces");
             dump(st, "SELECT trace_id, span_id, parent_span_id, service_name, name, span_attributes FROM tel.otlp_traces ORDER BY start_time_unix_nano");
             dump(st, "SELECT * FROM tel.otlp_metrics_sum LIMIT 5");
+            dump(st, "DESCRIBE tel.otlp_logs"); // Q4: FAILED here just means no logs table by that name; check the table list above
             dump(st, "FROM quack_query('quack:localhost:9494', $$ SELECT count(*) AS spans FROM tlake.otlp_traces $$)");
         }
     }
@@ -310,7 +312,7 @@ Expected:
 - the table list includes `otlp_traces` and the `otlp_metrics_*` tables;
 - two rows in `otlp_traces`, where the `joxette.write` row has `parent_span_id` equal to the `joxette.compaction` row's `span_id`.
 
-Record the exact working ATTACH form, the full `DESCRIBE tel.otlp_traces` output, and how `span_attributes` is typed (MAP, JSON or VARIANT).
+Record the exact working ATTACH form, the full `DESCRIBE tel.otlp_traces` output, and how `span_attributes` is typed (MAP, JSON or VARIANT). For **Q4**, record any logs table in the table list and its `DESCRIBE` output.
 
 - [ ] **Step 7: Try gRPC**
 
@@ -340,6 +342,7 @@ Create `docs/superpowers/spikes/2026-12-03-otlp-quack-spike.md`:
 - **Q2 — client attach syntax:** `<exact ATTACH statement that worked>`
 - **Q3 — gRPC ingest:** <works / not supported + error text>
 - **Kill -9 within the seal window:** <trace survived / was lost>
+- **Q4 — logs table:** <table name + DESCRIBE output, or "none created">
 
 ## Observed schema
 <paste DESCRIBE tel.otlp_traces output; note span_attributes type and the metrics tables listed>
