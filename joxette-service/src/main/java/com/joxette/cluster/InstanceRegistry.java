@@ -88,7 +88,7 @@ public class InstanceRegistry {
         this.duckLakeManager = duckLakeManager;
         this.coordinator     = coordinator;
         this.objectMapper    = objectMapper;
-        this.instanceId      = resolveInstanceId();
+        this.instanceId      = localInstanceId();
     }
 
     // -------------------------------------------------------------------------
@@ -321,7 +321,12 @@ public class InstanceRegistry {
         return new InstanceRecord(id, recEnabled, cmpEnabled, backend, started, heartbeat, kafkaAssignments, status);
     }
 
-    private static String resolveInstanceId() {
+    /**
+     * This process's instance id ({@code hostname:pid}). Deterministic for the life of
+     * the JVM, so telemetry (OTel {@code service.instance.id}) can use the same value
+     * before this bean exists.
+     */
+    public static String localInstanceId() {
         String host;
         try {
             host = InetAddress.getLocalHost().getHostName();

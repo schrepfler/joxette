@@ -34,6 +34,37 @@ management:
     export:
       prometheus:
         enabled: true
+  # Boot 4 property name. The legacy management.metrics.export.prometheus key above is
+  # ignored; setting this explicitly keeps Prometheus on even where test support
+  # (spring-boot-micrometer-metrics-test) defaults metrics export to off.
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  # ---------------------------------------------------------------------------
+  # OpenTelemetry (OTLP) export — off by default; flip joxette.telemetry.otlp.enabled.
+  # Spans are always created (sampling 1.0) so trace ids appear in logs/ProblemDetails;
+  # the OTel Collector does tail sampling before storage. Prometheus stays on regardless.
+  # ---------------------------------------------------------------------------
+  tracing:
+    sampling:
+      probability: 1.0
+    export:
+      enabled: ${joxette.telemetry.otlp.enabled:false}
+  otlp:
+    metrics:
+      export:
+        enabled: ${joxette.telemetry.otlp.enabled:false}
+        url: ${joxette.telemetry.otlp.endpoint:http://localhost:4318}/v1/metrics
+        step: 10s
+        aggregation-temporality: cumulative
+  opentelemetry:
+    resource-attributes:
+      service.name: joxette
+    tracing:
+      export:
+        otlp:
+          endpoint: ${joxette.telemetry.otlp.endpoint:http://localhost:4318}/v1/traces
 
 # ---------------------------------------------------------------------------
 # Joxette configuration
@@ -244,3 +275,9 @@ joxette:
               - message-type: "footballMatchDetails"
                 source: "value"
                 expression: "$.footballMatchDetails.fixtureId"
+
+  # OpenTelemetry export (see management.tracing / management.otlp above).
+  telemetry:
+    otlp:
+      enabled: false
+      endpoint: "http://localhost:4318"
