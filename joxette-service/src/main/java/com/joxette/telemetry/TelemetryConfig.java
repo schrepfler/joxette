@@ -1,5 +1,6 @@
 package com.joxette.telemetry;
 
+import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
@@ -27,7 +28,7 @@ public class TelemetryConfig {
      * <p>Resolving through an {@link ObjectProvider} does not record a bean dependency, so it is
      * registered explicitly: Spring must destroy this bean (and {@code PekkoConfig}, which calls
      * {@link TelemetryShutdownFlush#flush()} from its {@code @PreDestroy}) before it closes the
-     * tracer provider.
+     * tracer provider or the {@link OpenTelemetrySdk} that owns it.
      */
     @Bean(SHUTDOWN_FLUSH_BEAN)
     TelemetryShutdownFlush telemetryShutdownFlush(ObjectProvider<SdkTracerProvider> tracerProvider,
@@ -36,8 +37,12 @@ public class TelemetryConfig {
         if (provider == null) {
             return new TelemetryShutdownFlush(SdkTracerProvider.builder().build());
         }
-        for (String name : beanFactory.getBeanNamesForType(SdkTracerProvider.class, false, false)) {
-            beanFactory.registerDependentBean(name, SHUTDOWN_FLUSH_BEAN);
+        // OpenTelemetrySdk is Closeable and its close() shuts the tracer provider down directly,
+        // so it must also be destroyed after this bean, not just the provider itself.
+        for (Class<?> type : new Class<?>[] {SdkTracerProvider.class, OpenTelemetrySdk.class}) {
+            for (String name : beanFactory.getBeanNamesForType(type, false, false)) {
+                beanFactory.registerDependentBean(name, SHUTDOWN_FLUSH_BEAN);
+            }
         }
         return new TelemetryShutdownFlush(provider);
     }

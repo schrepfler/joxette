@@ -5,6 +5,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.ReadWriteSpan;
@@ -83,6 +84,14 @@ class TelemetryShutdownFlushTest {
     }
 
     @Test
+    void flushBeanDependsOnOpenTelemetrySdk_whoseCloseShutsTheProviderDown() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(TracerProviderConfig.class, TelemetryConfig.class)
+                .run(ctx -> assertThat(ctx.getBeanFactory().getDependentBeans("openTelemetrySdk"))
+                        .contains("telemetryShutdownFlush"));
+    }
+
+    @Test
     void flushBeanStartsWithoutATracerProvider() {
         new ApplicationContextRunner()
                 .withUserConfiguration(TelemetryConfig.class)
@@ -95,6 +104,11 @@ class TelemetryShutdownFlushTest {
         @Bean
         SdkTracerProvider sdkTracerProvider() {
             return SdkTracerProvider.builder().build();
+        }
+
+        @Bean
+        OpenTelemetrySdk openTelemetrySdk(SdkTracerProvider sdkTracerProvider) {
+            return OpenTelemetrySdk.builder().setTracerProvider(sdkTracerProvider).build();
         }
     }
 
