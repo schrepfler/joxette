@@ -38,7 +38,7 @@ public class BackgroundTaskRegistry implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(BackgroundTaskRegistry.class);
 
-    public static final int PHASE = Integer.MAX_VALUE - 512;
+    static final int PHASE = Integer.MAX_VALUE - 512;
     private static final long STOP_TIMEOUT_MS = 30_000L;
 
     private final ConcurrentHashMap<UUID, TaskHandle> tasks = new ConcurrentHashMap<>();

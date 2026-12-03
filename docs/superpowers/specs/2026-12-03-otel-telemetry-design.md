@@ -235,10 +235,10 @@ Every history entry carries `traceId` and links to its trace view.
 
 | Failure | Recording | Telemetry | Handling |
 |---|---|---|---|
-| Collector down | unaffected | SDK span queue (2048) fills, then drops the oldest; metrics lose resolution only (cumulative) | Export failures logged, rate-limited to once a minute; Prometheus still complete |
+| Collector down | unaffected | SDK span queue (2048) fills, then drops the oldest; metrics lose resolution only (cumulative) | Export failures logged (rate-limiting to once a minute is deferred to sub-project 2, the Collector; today the SDK exporter's own logging applies); Prometheus still complete |
 | joxette-telemetry down or object store slow | unaffected | Collector queues to disk and retries 503s | Reads return 503; UI shows a "telemetry unavailable" banner, everything else works |
 | Receiver crash | unaffected | Up to ~5s of acknowledged, unsealed data lost | Accepted and documented; the only real loss window |
-| Joxette shutdown | n/a | In-flight spans at risk | Order: `BackgroundTaskRegistry` stops maintenance and recorders → `SdkTracerProvider.forceFlush()` → close |
+| Joxette shutdown | n/a | In-flight spans at risk | `PekkoConfig.shutdown()` stops recorders, cancels replays, drains the write channel and runs Pekko coordinated shutdown (which ends compaction), then calls `TelemetryShutdownFlush.flush()` (`forceFlush()`, 5 s bound, failures logged at WARN) as its last step. The flush bean depends on the `SdkTracerProvider` and `PekkoConfig` depends on the flush bean, so the provider is closed only after the flush |
 | Cardinality explosion | unaffected | Lake bloat | `MeterFilter` deny list plus the per-meter cap |
 
 **Accepted trade-offs**

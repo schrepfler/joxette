@@ -9,6 +9,7 @@ import com.joxette.recording.RecordingCoordinatorActor;
 import com.joxette.replay.KnownEntitiesRepository;
 import com.joxette.replay.MessageRouter;
 import com.joxette.replay.ReplayCoordinatorActor;
+import com.joxette.telemetry.TelemetryShutdownFlush;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 import jakarta.annotation.PreDestroy;
@@ -68,6 +69,9 @@ public class PekkoConfig {
     @Autowired @Lazy private MessageRouter messageRouter;
     @Autowired @Lazy private KnownEntitiesRepository knownEntitiesRepository;
     @Autowired @Lazy private RecordingCoordinator recordingCoordinator;
+    // Deliberately NOT @Lazy: a real dependency makes Spring destroy this bean (running
+    // shutdown()) before the flush bean and the SdkTracerProvider it holds.
+    @Autowired private TelemetryShutdownFlush telemetryShutdownFlush;
 
     private ActorSystem<Void> actorSystem;
     // Stored directly (not via @Lazy) so shutdown() holds the real ActorRef, not a Spring proxy.
@@ -285,7 +289,7 @@ public class PekkoConfig {
     }
 
     /**
-     * Ordered shutdown: recorders → replays → write channel → actor system.
+     * Ordered shutdown: recorders → replays → write channel → actor system → span flush.
      *
      * <p>The order matters:
      * <ol>
@@ -293,7 +297,9 @@ public class PekkoConfig {
      *   <li>Cancel all active replays — interrupts VTs via the replay-coordinator actor.</li>
      *   <li>Drain the write channel — lets any in-flight DuckDB batches complete before
      *       the catalog connection closes.</li>
-     *   <li>Terminate the actor system last.</li>
+     *   <li>Terminate the actor system.</li>
+     *   <li>Flush buffered spans last, so spans produced by steps 1–4 (final batches,
+     *       writes, an in-flight compaction) still export.</li>
      * </ol>
      *
      * <p>Pekko's own JVM shutdown hook is disabled in {@code pekko.conf}
@@ -337,7 +343,7 @@ public class PekkoConfig {
             log.warn("[shutdown 3/4] write channel stop failed: {}", e.getMessage());
         }
 
-        // Step 3: run Pekko coordinated-shutdown and wait for it to complete.
+        // Step 4: run Pekko coordinated-shutdown and wait for it to complete.
         // CoordinatedShutdown.runAll() runs every phase sequentially (cluster-leave →
         // cluster-exiting → … → actor-system-terminate → after-actor-system-terminate)
         // and blocks until all phases finish or their per-phase timeout fires.
@@ -355,6 +361,9 @@ public class PekkoConfig {
                 log.warn("[shutdown 4/4] coordinated-shutdown did not finish cleanly: {}", e.getMessage());
             }
         }
+
+        // Final step: flush spans emitted while the steps above ran. Bounded and never throws.
+        telemetryShutdownFlush.flush();
 
         log.info("=== Joxette shutdown complete ({} ms) ===", elapsed(t));
     }

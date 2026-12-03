@@ -2,6 +2,7 @@ package com.joxette.telemetry;
 
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -15,15 +16,29 @@ public class TelemetryConfig {
         return new CardinalityGuardMeterFilter(MAX_TAG_SETS_PER_METER);
     }
 
+    static final String SHUTDOWN_FLUSH_BEAN = "telemetryShutdownFlush";
+
     /**
      * Boot 4.2 registers the {@link SdkTracerProvider} from an auto-configuration, which is processed
      * after user configuration, so {@code @ConditionalOnBean} here would be unreliable. An
      * {@link ObjectProvider} is resolved at instantiation time instead; when tracing is off the
      * fallback is an empty provider whose flush is a no-op.
+     *
+     * <p>Resolving through an {@link ObjectProvider} does not record a bean dependency, so it is
+     * registered explicitly: Spring must destroy this bean (and {@code PekkoConfig}, which calls
+     * {@link TelemetryShutdownFlush#flush()} from its {@code @PreDestroy}) before it closes the
+     * tracer provider.
      */
-    @Bean
-    TelemetryShutdownFlush telemetryShutdownFlush(ObjectProvider<SdkTracerProvider> tracerProvider) {
-        return new TelemetryShutdownFlush(
-                tracerProvider.getIfAvailable(() -> SdkTracerProvider.builder().build()));
+    @Bean(SHUTDOWN_FLUSH_BEAN)
+    TelemetryShutdownFlush telemetryShutdownFlush(ObjectProvider<SdkTracerProvider> tracerProvider,
+                                                  ConfigurableListableBeanFactory beanFactory) {
+        SdkTracerProvider provider = tracerProvider.getIfAvailable();
+        if (provider == null) {
+            return new TelemetryShutdownFlush(SdkTracerProvider.builder().build());
+        }
+        for (String name : beanFactory.getBeanNamesForType(SdkTracerProvider.class, false, false)) {
+            beanFactory.registerDependentBean(name, SHUTDOWN_FLUSH_BEAN);
+        }
+        return new TelemetryShutdownFlush(provider);
     }
 }
