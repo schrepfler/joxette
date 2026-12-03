@@ -371,10 +371,6 @@ public class TopicRecorder {
     // -----------------------------------------------------------------------
 
     /**
-     * Routes each Kafka record and builds a {@link WriteBatch} without performing
-     * any I/O. Called from the Jox flow before {@code batchWeighted} coalescing.
-     */
-    /**
      * One coalesced batch = one trace: {@code joxette.batch} (root, links to producer
      * traceparents) → {@code joxette.route} → {@code joxette.write} (drain VT, via
      * {@link WriteBatch#parent()}). Runs on batchWeighted's downstream thread — never
@@ -419,6 +415,11 @@ public class TopicRecorder {
         }
     }
 
+    /**
+     * Routes each Kafka record and builds a {@link WriteBatch} without performing
+     * any I/O. Called from {@link #recordBatch}, inside the {@code joxette.route}
+     * observation, after {@code batchWeighted} coalescing.
+     */
     private WriteBatch buildWriteBatch(List<ConsumerRecord<String, byte[]>> batch) {
         long nowMs = System.currentTimeMillis();
         long oldestKafkaTs = batch.stream().mapToLong(ConsumerRecord::timestamp).min().orElse(nowMs);
