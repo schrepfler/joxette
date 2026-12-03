@@ -178,7 +178,7 @@ public class CompactionService {
         int entityTypes = 0;
         int generalTopics = 0;
         FileStats totalFileStats = FileStats.EMPTY;
-        Exception failure = null;
+        Throwable failure = null;
         long start = System.nanoTime();
         Observation observation = MaintenanceObservation.start(
                 "joxette.compaction", observationRegistry, runId, triggerOf(runId));
@@ -218,6 +218,9 @@ public class CompactionService {
             } catch (SQLException se) {
                 log.error("Failed to update compaction_history for run {}", runId, se);
             }
+        } catch (Error e) {
+            failure = e;
+            throw e;
         } finally {
             running.set(false);
             Map<String, Object> attrs = new LinkedHashMap<>();

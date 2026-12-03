@@ -158,7 +158,7 @@ public class RetentionService {
         long entityRows = 0;
         long generalRows = 0;
         long knownEntitiesRows = 0;
-        Exception failure = null;
+        Throwable failure = null;
         long start = System.nanoTime();
         Observation observation = MaintenanceObservation.start(
                 "joxette.retention", observationRegistry, runId, triggerOf(runId));
@@ -184,6 +184,9 @@ public class RetentionService {
             } catch (SQLException se) {
                 log.error("Failed to update retention_history for run {}", runId, se);
             }
+        } catch (Error e) {
+            failure = e;
+            throw e;
         } finally {
             running.set(false);
             Map<String, Object> attrs = new LinkedHashMap<>();

@@ -193,4 +193,31 @@ class ReconciliationServiceLifecycleTest {
                 .hasHighCardinalityKeyValue("recovery_requested", "false")
                 .hasHighCardinalityKeyValueWithKey("error_message");
     }
+
+    @Test
+    void executeRun_whenErrorEscapes_emitsFailedSpanAndRethrows() throws Exception {
+        io.micrometer.observation.tck.TestObservationRegistry observations =
+                io.micrometer.observation.tck.TestObservationRegistry.create();
+        JoxetteProperties props = new JoxetteProperties();
+        CompactionLockManager lockManager = new CompactionLockManager(duckDB, props, instanceRegistry);
+        // Inject an Error (not an Exception) at the first step of the run, inside its try block.
+        ReconciliationService erroring = new ReconciliationService(duckDB, reconciliationConn, props,
+                lockManager, new JoxetteMetrics(new SimpleMeterRegistry()), new ObjectMapper()) {
+            @Override
+            List<String> resolveTargetTables(List<String> targets) {
+                throw new AssertionError("boom");
+            }
+        };
+        erroring.setObservationRegistry(observations);
+        ReconciliationRun started = erroring.beginRun(TriggerSource.MANUAL, null, false);
+
+        assertThatThrownBy(() -> erroring.executeRun(started.id(), null, false))
+                .isInstanceOf(AssertionError.class)
+                .hasMessage("boom");
+
+        io.micrometer.observation.tck.TestObservationRegistryAssert.assertThat(observations)
+                .hasObservationWithNameEqualTo("joxette.reconciliation").that()
+                .hasBeenStopped()
+                .hasLowCardinalityKeyValue("outcome", "failed");
+    }
 }

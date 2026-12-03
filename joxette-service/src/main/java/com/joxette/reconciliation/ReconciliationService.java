@@ -187,7 +187,7 @@ public class ReconciliationService {
         int missingFiles = 0;
         long missingBytes = 0;
         int recoveredFiles = 0;
-        Exception failure = null;
+        Throwable failure = null;
         Observation observation = MaintenanceObservation.start(
                 "joxette.reconciliation", observationRegistry, runId, triggerOf(runId));
         try (Observation.Scope ignored = observation.openScope()) {
@@ -236,6 +236,9 @@ public class ReconciliationService {
             } catch (SQLException se) {
                 log.error("Failed to update reconciliation_history for run {}", runId, se);
             }
+        } catch (Error e) {
+            failure = e;
+            throw e;
         } finally {
             lockManager.release(LOCK_TARGET);
             running.set(false);
