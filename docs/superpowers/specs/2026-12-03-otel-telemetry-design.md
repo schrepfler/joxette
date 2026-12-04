@@ -50,7 +50,8 @@ The UI stops reading the Prometheus endpoint.
 | Read path | Joxette queries telemetry over Quack from a dedicated in-memory DuckDB; never through the recording catalog connection |
 | Prometheus | Kept, on by default; alert metric names unchanged |
 | History API | URLs unchanged; `id` (BIGINT) becomes `traceId` (string). This is a breaking change |
-| Live flow map | Polls telemetry. Latency is ~15–20s (10s metric step + 5s seal); the SSE stream is removed |
+| Live flow map and charts | Pushed over SSE from Joxette, fed by a shared per-node poller over the lake; ~10–15s latency (10s metric step + 5s seal). The old `live-metrics` SSE stream is removed |
+| Time navigation | One shared time window for every telemetry view, synced to the URL; financial-chart wheel zoom and drag pan via TradingView `lightweight-charts` |
 | Existing history rows | Clean cutover: tables dropped, no backfill |
 
 ## Architecture
@@ -227,9 +228,52 @@ Shipped in sub-project 2 behind its own flag, off by default. Console/file loggi
 | `GET /v1/compaction/reconciliation-history` | `name = 'joxette.reconciliation'` |
 | `GET /v1/telemetry/metrics/series?name&tags&from&to&step` | `otlp_metrics_*` tables; time series for the `/metrics` UI charts |
 | `GET /v1/telemetry/traces/{traceId}` | Span tree, for a trace waterfall view |
-| `GET /v1/telemetry/flow?window=1m` | Spans give nodes and edges (node → topic → table); write counters give rates |
+| `GET /v1/telemetry/flow?from&to` | Spans give nodes and edges (node → topic → table); write counters give rates |
+| `GET /v1/telemetry/metrics/stream?name&tags&step` (SSE) | Live edge of a series: new or changed buckets |
+| `GET /v1/telemetry/flow/stream` (SSE) | Live flow map, last minute |
 
 Every history entry carries `traceId` and links to its trace view.
+
+### Live push
+
+The lake is the only source of truth for both history and the live edge, so a live point and the same point after scrolling back are always identical.
+
+- **`TelemetryLiveHub`, one per node.** It holds one poller per distinct subscription key: `(name, tags, step)` for series, plus one for the flow map. Every SSE client connected to that node and subscribed to the same key shares that poller. A poller stops 30 s after its last subscriber leaves.
+- **Change detection.** Each tick, which runs every 5 s to match the seal window, reads the telemetry lake's latest snapshot id. That query is cheap. The poller runs the series query only when the snapshot id has changed, and only over the trailing two buckets.
+- **What gets pushed.** It pushes only the buckets that are new or changed. The last bucket is re-sent while it is still filling.
+  - Each SSE event has the form `event: bucket` with `{t, value, min, max}`.
+  - On reconnect, the client refetches the gap with the GET endpoint and does not rely on `Last-Event-ID`.
+- **Failure.** When the lake is unreachable the stream sends `event: unavailable` and keeps retrying. The UI shows the telemetry-unavailable banner and resumes once the lake is back. Recording is never affected.
+- **Threads.** Pollers run on virtual threads under `BackgroundTaskRegistry`. Queries go through `TelemetryQueryClient`, never through the shared catalog connection.
+
+### Time navigation (UI)
+
+- **Shared window.**
+  - `useTimeWindow()` is a TanStack Store holding `{from, to, live}`, synced to the URL as `?from=…&to=…`. Without those params the page is live.
+  - The flow map, the `/metrics` charts, and the trace and history lists all read from it.
+- **Charts.**
+  - The `/metrics` charts use TradingView `lightweight-charts` 5.x. The required TradingView attribution logo stays on. Recharts stays for the non-telemetry charts.
+  - Mouse wheel zooms around the cursor, drag pans, and pinch zooms. The time axis relabels to suit the zoom level.
+  - All `/metrics` charts share their visible range through `subscribeVisibleTimeRangeChange` and share the crosshair.
+- **Live mode.**
+  - The right edge is pinned to now, and pushed buckets are applied with `series.update()` without changing the zoom.
+  - Scrolling back unpins the live edge; a "Live" button (`scrollToRealTime`) pins it again.
+- **Step.**
+  - The UI picks the step: about one point per 2 px of chart width, rounded up to 10s, 30s, 1m, 5m, 15m, 1h, 6h or 1d.
+  - The server enforces a minimum of 10 s and a maximum of 2,000 points per request.
+  - Zooming out is limited to metrics retention (90 days).
+- **Aggregation.** Each bucket is aggregated at query time with `time_bucket`, so there are no rollup tables.
+  - Counters are returned as a per-second rate.
+  - Gauges are returned as average, min and max, so a spike survives zooming out.
+  - Rollup tables would be added only if a 90-day query takes more than about 1 s at p95.
+- **Lazy loading.**
+  - When the view nears the edge of the loaded data, the UI fetches the adjacent chunk, one viewport wide, at the same step.
+  - TanStack Query caches chunks per `(series, step, chunkStart)`, so panning back is instant. A zoom that changes the step uses new cache keys.
+- **Gaps.** A bucket with no data is left empty and drawn as a gap, never as zero. That keeps a Collector outage visually distinct from zero traffic.
+- **Flow map.**
+  - In live mode it shows the last minute, from `/flow/stream`.
+  - When the window is in the past it shows aggregated rates for the visible range, with no particles, under a banner: "Showing <from>–<to> · back to live".
+- **Traces and history** filter to the visible window. An entry opens the trace waterfall.
 
 ## Failure handling and durability
 
@@ -261,7 +305,8 @@ Every history entry carries `traceId` and links to its trace view.
 | joxette-telemetry | In-JVM IT against `RustFSContainer`: export via the OTel SDK, then use Awaitility to poll over Quack until visible. Housekeeping IT: seeded old rows are removed, maintenance spans retained |
 | End-to-end | Joxette → `otel/opentelemetry-collector-contrib` container → telemetry; trigger compaction, await the run with `traceId` in `/v1/compaction/history`; `otelcol validate` on the Collector config in CI |
 | API contract | `SpringDocIT` regenerates `docs/openapi.json`; the operator `OpenApiContractTest` tracks the history shape change |
-| UI | Vitest for the series, flow and trace hooks with a mocked API; one Playwright smoke test for the `/metrics` charts and the unavailable banner |
+| Live push | `TelemetryLiveHub` unit tests: pollers are shared per key, a poller stops after its last subscriber leaves plus 30 s, no query runs while the snapshot id is unchanged, and `unavailable` is sent then recovered from. An IT subscribes over SSE and receives a bucket after an export |
+| UI | Vitest for `useTimeWindow` (URL sync, live pin and unpin), step selection, chunk cache keys and the series, flow and trace hooks with a mocked API and SSE. Playwright smoke test: wheel zoom changes the step, panning loads the adjacent chunk, Live re-pins, and the unavailable banner shows |
 
 ## Rollout
 
@@ -279,7 +324,8 @@ Each step leaves `main` shippable and can be reverted on its own. Removal comes 
    - Optional logs pipeline (appender, Collector logs pipeline, logs retention), behind `joxette.telemetry.otlp.logs.enabled`.
 3. **Read side and UI**
    - `TelemetryQueryClient`, `/v1/telemetry/*`.
-   - UI: `/metrics` charts, trace waterfall, flow map.
+   - `TelemetryLiveHub` and the SSE stream endpoints.
+   - UI: shared time window, `lightweight-charts` `/metrics` charts with zoom and pan, trace waterfall, flow map on the stream.
    - Old paths remain alongside.
 4. **Deploy**
    - Helm: Collector with PVC, telemetry StatefulSet, Secrets, NetworkPolicy.
