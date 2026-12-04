@@ -17,6 +17,7 @@
         <module>joxette-kafka</module>
         <module>joxette-sol</module>
         <module>joxette-service</module>
+        <module>joxette-telemetry</module>
         <module>joxette-test-kit</module>
         <module>joxette-operator</module>
     </modules>
