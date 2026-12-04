@@ -51,6 +51,10 @@ management:
       probability: 1.0
     export:
       enabled: ${joxette.telemetry.otlp.enabled:false}
+  logging:
+    export:
+      otlp:
+        enabled: ${joxette.telemetry.otlp.logs.enabled:false}
   otlp:
     metrics:
       export:
@@ -65,6 +69,10 @@ management:
       export:
         otlp:
           endpoint: ${joxette.telemetry.otlp.endpoint:http://localhost:4318}/v1/traces
+    logging:
+      export:
+        otlp:
+          endpoint: ${joxette.telemetry.otlp.endpoint:http://localhost:4318}/v1/logs
 
 # ---------------------------------------------------------------------------
 # Joxette configuration
@@ -281,3 +289,5 @@ joxette:
     otlp:
       enabled: false
       endpoint: "http://localhost:4318"
+      logs:
+        enabled: false
