@@ -805,6 +805,7 @@ Traces and OTLP metrics come from the Micrometer Observation API (`spring-boot-s
 - **Shutdown:** `PekkoConfig.shutdown()` flushes spans (`TelemetryShutdownFlush.flush()`, 5 s bound) as its last step, after recorders, the write channel and Pekko stop; Spring keeps the `SdkTracerProvider` open until then via bean dependencies. Quarantined writes carry `quarantined=true` on `joxette.write`.
 - New cross-thread work must carry its parent explicitly: in-process queues carry the `Observation` (see `WriteBatch.parent`); Pekko messages carry a W3C `traceparent` string, because they may cross nodes (see `TraceParent`, `CompactionSingletonActor.TriggerCompaction.traceparent`). Lifecycle commands for long-lived recorders don't carry one.
 - Design: `docs/superpowers/specs/2026-12-03-otel-telemetry-design.md`.
+- **Pipeline (sub-project 2):** `joxette-telemetry` (plain-Java module: `otlp_serve` + `quack_serve` over its own DuckLake `tlake`, hourly retention 30d spans / 90d metrics / 365d maintenance spans / 14d logs) behind the OTel Collector (`deploy/otel-collector/collector.yaml`: tail sampling, WARN-or-traced log filter, file-backed queue). Local: `docker compose --profile telemetry up`; runbook `docs/telemetry.md`. Optional logs export: `joxette.telemetry.otlp.logs.enabled`.
 
 ### Catalog Migration Path
 Three-stage scaling path — see [`docs/catalog-scaling.md`](docs/catalog-scaling.md) for the full runbook.

@@ -35,7 +35,8 @@ services:
     entrypoint: >
       /bin/sh -c "
         aws --endpoint-url http://rustfs:9000 s3 mb s3://joxette-data --region us-east-1 2>/dev/null || true;
-        echo 'Bucket joxette-data ready.'
+        aws --endpoint-url http://rustfs:9000 s3 mb s3://joxette-telemetry --region us-east-1 2>/dev/null || true;
+        echo 'Buckets joxette-data and joxette-telemetry ready.'
       "
     restart: "no"
 
@@ -96,7 +97,64 @@ services:
       "
     restart: "no"   # run once, do not restart after exit
 
+  # Telemetry store: OTLP receiver + Quack read server over its own DuckLake.
+  # Build: mvn -pl joxette-telemetry spring-boot:build-image
+  joxette-telemetry:
+    image: ${JOXETTE_TELEMETRY_IMAGE:-joxette-telemetry:0.1.0-SNAPSHOT}
+    container_name: joxette-telemetry
+    profiles: ["telemetry"]
+    ports:
+      - "9494:9494"   # Quack (reads) - Joxette's TelemetryQueryClient, or a local duckdb
+      - "9464:9464"   # /health and Prometheus /metrics
+    environment:
+      TELEMETRY_CATALOG_PATH: /data/telemetry.ducklake
+      TELEMETRY_DATA_PATH: s3://joxette-telemetry/lake/
+      TELEMETRY_S3_ENDPOINT: http://rustfs:9000
+      TELEMETRY_S3_ACCESS_KEY: joxettedev
+      TELEMETRY_S3_SECRET_KEY: joxettedev123
+      TELEMETRY_INGEST_TOKEN: ${TELEMETRY_INGEST_TOKEN:-local-ingest-token-0001}
+      TELEMETRY_QUERY_TOKEN: ${TELEMETRY_QUERY_TOKEN:-local-query-token-00001}
+      TELEMETRY_EXTENSION_DIRECTORY: /data/duckdb-extensions
+    depends_on:
+      rustfs:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    healthcheck:
+      # TCP probe: curl availability in the Paketo run image is unverified, bash is more likely.
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/9464"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    volumes:
+      - telemetry-data:/data
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    container_name: joxette-otel-collector
+    profiles: ["telemetry"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    # The image is scratch-based and non-root; a fresh named volume is root-owned, so run
+    # as root for the file-backed queue to be writable. No healthcheck: the image has no shell or curl.
+    user: "0:0"
+    ports:
+      - "4318:4318"   # OTLP/HTTP from Joxette
+      - "4317:4317"   # OTLP/gRPC
+    environment:
+      TELEMETRY_OTLP_ENDPOINT: http://joxette-telemetry:4318
+      TELEMETRY_INGEST_TOKEN: ${TELEMETRY_INGEST_TOKEN:-local-ingest-token-0001}
+      OTELCOL_STORAGE_DIR: /var/lib/otelcol/storage
+    depends_on:
+      joxette-telemetry:
+        condition: service_healthy
+    volumes:
+      - ./deploy/otel-collector/collector.yaml:/etc/otelcol/config.yaml:ro
+      - otelcol-storage:/var/lib/otelcol/storage
+
 volumes:
   kafka-data:
   rustfs-data:
   jikkou-config:
+  telemetry-data:
+  otelcol-storage:

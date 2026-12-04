@@ -1,0 +1,87 @@
+# Telemetry pipeline runbook
+
+## What runs where
+
+```
+Joxette --OTLP/HTTP--> OTel Collector (:4318) --OTLP/HTTP + bearer token--> joxette-telemetry
+                                                   :4318 ingest   :9494 Quack (reads)   :9464 admin
+                                                              |
+                                              DuckLake "tlake": catalog file + s3://.../lake/
+```
+
+- Joxette exports only when `joxette.telemetry.otlp.enabled=true`; recording never depends on the pipeline.
+- The Collector tail-samples traces, filters logs and keeps a file-backed retry queue.
+- `joxette-telemetry` is a plain-Java service (no Spring). It receives OTLP, stores it in its own DuckLake and serves reads over Quack. `:9464` serves `/health` and Prometheus `/metrics`.
+
+## Run locally
+
+```bash
+# 1. Build the image (JDK 25)
+mvn -pl joxette-telemetry spring-boot:build-image
+# 2a. Infra + telemetry
+docker compose --profile telemetry up
+# 2b. Or the full stack with Joxette exporting to the Collector
+JOXETTE_TELEMETRY_OTLP_ENABLED=true docker compose -f docker-compose.app.yml --profile telemetry up
+```
+
+A plain `docker compose up` does not start the telemetry services. Set `JOXETTE_TELEMETRY_OTLP_LOGS_ENABLED=true` to also export logs. Tokens default to `local-ingest-token-0001` / `local-query-token-00001`; override with `TELEMETRY_INGEST_TOKEN` / `TELEMETRY_QUERY_TOKEN`.
+
+## joxette-telemetry configuration
+
+| Variable | Default | Required |
+|---|---|---|
+| `TELEMETRY_CATALOG_PATH` | - | yes |
+| `TELEMETRY_DATA_PATH` | - | yes (e.g. `s3://joxette-telemetry/lake/`) |
+| `TELEMETRY_INGEST_TOKEN` | - | yes (min 16 chars) |
+| `TELEMETRY_QUERY_TOKEN` | - | yes (min 16 chars) |
+| `TELEMETRY_OTLP_LISTEN` | `otlp:0.0.0.0:4318` | no |
+| `TELEMETRY_QUACK_LISTEN` | `quack:0.0.0.0:9494` | no |
+| `TELEMETRY_ADMIN_PORT` | `9464` | no |
+| `TELEMETRY_RETENTION_SPANS_DAYS` | `30` | no |
+| `TELEMETRY_RETENTION_METRICS_DAYS` | `90` | no |
+| `TELEMETRY_RETENTION_MAINTENANCE_DAYS` | `365` | no |
+| `TELEMETRY_RETENTION_LOGS_DAYS` | `14` | no |
+| `TELEMETRY_HOUSEKEEPING_INTERVAL_MINUTES` | `60` | no |
+| `TELEMETRY_EXTENSION_DIRECTORY` | unset | no |
+| `TELEMETRY_S3_ENDPOINT` | unset | no (enables S3; then access and secret key are required) |
+| `TELEMETRY_S3_ACCESS_KEY` / `TELEMETRY_S3_SECRET_KEY` | - | only with `TELEMETRY_S3_ENDPOINT` |
+| `TELEMETRY_S3_REGION` | `us-east-1` | no |
+
+## Querying from a local DuckDB
+
+Write the SQL to a file and run it with `-f`. Do not pass it through `duckdb -c`.
+
+`query.sql`:
+
+```sql
+INSTALL quack; LOAD quack;
+ATTACH 'quack:localhost:9494' AS tel (TOKEN 'local-query-token-00001');
+SELECT name, count(*) FROM tel.tlake.main.otlp_traces GROUP BY ALL ORDER BY 2 DESC;
+```
+
+```bash
+duckdb -f query.sql
+```
+
+Tables: `otlp_traces`, `otlp_logs`, `otlp_metrics_gauge`, `otlp_metrics_sum`, `otlp_metrics_histogram`, `otlp_metrics_exp_histogram`. Time columns are UTC `TIMESTAMP`: `start_time_unix_nano` for traces, `time_unix_nano` for metrics and logs.
+
+## Retention and housekeeping
+
+Defaults: ordinary spans 30 days, metrics 90 days, spans with `joxette.maintenance=true` 365 days, logs 14 days. Each housekeeping run (every 60 minutes by default) applies per-table retention, then lake upkeep: `ducklake_merge_adjacent_files`, `ducklake_expire_snapshots` (older than 1 day), `ducklake_cleanup_old_files`.
+
+## Collector
+
+Config: [`deploy/otel-collector/collector.yaml`](../deploy/otel-collector/collector.yaml).
+
+- Trace tail sampling (10 s decision wait) keeps a trace if any policy matches: `joxette.maintenance=true`, status ERROR, latency over 2000 ms, or a 5% probabilistic baseline.
+- Logs: records below WARN with no trace context are dropped; WARN and above, and anything carrying a trace id, are kept.
+- Export: OTLP/HTTP with `Authorization: Bearer <ingest token>`, a file-backed queue (5000 entries) and unlimited retry.
+- Health check on `:13133`.
+
+## Known limits
+
+- Up to about 5 s of acknowledged data can be lost if the receiver is killed with `kill -9`; graceful shutdown commits first.
+- The Quack token is an admin credential. Do not expose `:9494` beyond trusted networks.
+- The Collector must run as a single replica, because tail sampling needs all spans of a trace on one instance.
+- In compose the Collector runs as `user: "0:0"`: the image is scratch-based and non-root, and a fresh named volume is root-owned, so the queue directory would otherwise not be writable. It has no healthcheck (no shell or curl in the image).
+- The `joxette-telemetry` compose healthcheck uses a bash `/dev/tcp` probe on `:9464`, because `curl` in the Paketo image was not verified.
