@@ -1,0 +1,89 @@
+# OTel Collector for Joxette: tail-samples traces, passes metrics through, filters logs,
+# and forwards everything to joxette-telemetry over OTLP/HTTP with a persistent queue.
+# Spec: docs/superpowers/specs/2026-12-03-otel-telemetry-design.md ("Collector").
+# Single replica only: tail sampling needs every span of a trace on one Collector.
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: ${env:OTELCOL_STORAGE_DIR:-/var/lib/otelcol/storage}
+    create_directory: true
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  batch:
+    send_batch_size: 2048
+    timeout: 2s
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    policies:
+      - name: maintenance
+        type: string_attribute
+        string_attribute:
+          key: joxette.maintenance
+          values: ["true"]
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: 2000
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 5
+  filter/logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        # Drop below-WARN records that carry no trace context (routine poll-loop chatter).
+        - 'severity_number < SEVERITY_NUMBER_WARN and trace_id == TraceID(0x00000000000000000000000000000000)'
+
+exporters:
+  otlphttp/telemetry:
+    endpoint: ${env:TELEMETRY_OTLP_ENDPOINT}
+    headers:
+      Authorization: "Bearer ${env:TELEMETRY_INGEST_TOKEN}"
+    sending_queue:
+      enabled: true
+      storage: file_storage
+      queue_size: 5000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 0s
+
+service:
+  extensions: [health_check, file_storage]
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling, batch]
+      exporters: [otlphttp/telemetry]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/telemetry]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/logs, batch]
+      exporters: [otlphttp/telemetry]
