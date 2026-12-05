@@ -118,4 +118,40 @@ class TelemetrySettingsTest {
         assertThat(TelemetrySettings.fromEnv(env).toString())
                 .doesNotContain("ingest-token-0123456789", "query-token-0123456789", "super-secret-key");
     }
+
+    @ParameterizedTest
+    @CsvSource({
+            "TELEMETRY_RETENTION_SPANS_DAYS, 0",
+            "TELEMETRY_RETENTION_SPANS_DAYS, -1",
+            "TELEMETRY_RETENTION_SPANS_DAYS, abc",
+            "TELEMETRY_RETENTION_METRICS_DAYS, 0",
+            "TELEMETRY_RETENTION_METRICS_DAYS, -1",
+            "TELEMETRY_RETENTION_METRICS_DAYS, abc",
+            "TELEMETRY_RETENTION_MAINTENANCE_DAYS, 0",
+            "TELEMETRY_RETENTION_MAINTENANCE_DAYS, -1",
+            "TELEMETRY_RETENTION_MAINTENANCE_DAYS, abc",
+            "TELEMETRY_RETENTION_LOGS_DAYS, 0",
+            "TELEMETRY_RETENTION_LOGS_DAYS, -1",
+            "TELEMETRY_RETENTION_LOGS_DAYS, abc",
+            "TELEMETRY_HOUSEKEEPING_INTERVAL_MINUTES, 0",
+            "TELEMETRY_HOUSEKEEPING_INTERVAL_MINUTES, -1",
+            "TELEMETRY_HOUSEKEEPING_INTERVAL_MINUTES, abc",
+    })
+    void positiveIntegersAreEnforced(String key, String value) {
+        Map<String, String> env = minimal();
+        env.put(key, value);
+        assertThatThrownBy(() -> TelemetrySettings.fromEnv(env))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(key + " must be a positive integer");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "-1", "65536", "abc"})
+    void adminPortMustBeInRange(String value) {
+        Map<String, String> env = minimal();
+        env.put("TELEMETRY_ADMIN_PORT", value);
+        assertThatThrownBy(() -> TelemetrySettings.fromEnv(env))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("TELEMETRY_ADMIN_PORT must be a port between 1 and 65535");
+    }
 }

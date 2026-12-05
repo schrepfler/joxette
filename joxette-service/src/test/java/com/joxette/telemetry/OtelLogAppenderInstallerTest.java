@@ -19,6 +19,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.awaitility.Awaitility.await;
 
 class OtelLogAppenderInstallerTest {
@@ -75,5 +76,10 @@ class OtelLogAppenderInstallerTest {
                     .extracting(r -> r.getSpanContext().getTraceId())
                     .isEqualTo(span.getSpanContext().getTraceId()));
         });
+    }
+
+    @Test
+    void failingInstallDoesNotPropagate() {
+        assertThatCode(() -> new OtelLogAppenderInstaller(OpenTelemetry.noop(), otel -> { throw new IllegalStateException("boom"); }).install()).doesNotThrowAnyException();
     }
 }

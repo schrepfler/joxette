@@ -31,10 +31,16 @@ public final class Housekeeping {
 
     private final TelemetryServer server;
     private final TelemetrySettings settings;
+    private volatile boolean stopping;
 
     public Housekeeping(TelemetryServer server, TelemetrySettings settings) {
         this.server = server;
         this.settings = settings;
+    }
+
+    /** Asks a run to stop: no further step starts once this is set; the step in flight finishes. */
+    public void stop() {
+        stopping = true;
     }
 
     public HousekeepingResult run(Instant now) {
@@ -44,26 +50,34 @@ public final class Housekeeping {
         String t = "tlake.main.";
 
         try (Connection c = server.duplicateConnection()) {
-            delete(c, deleted, failed, "otlp_traces",
-                    "DELETE FROM " + t + "otlp_traces WHERE start_time_unix_nano < ? AND NOT " + MAINTENANCE,
-                    cutoff(now, settings.spanRetention()));
-            delete(c, deleted, failed, "otlp_traces_maintenance",
-                    "DELETE FROM " + t + "otlp_traces WHERE start_time_unix_nano < ? AND " + MAINTENANCE,
-                    cutoff(now, settings.maintenanceSpanRetention()));
-            for (String table : METRIC_TABLES) {
-                delete(c, deleted, failed, table,
-                        "DELETE FROM " + t + table + " WHERE time_unix_nano < ?",
-                        cutoff(now, settings.metricRetention()));
-            }
-            delete(c, deleted, failed, "otlp_logs",
-                    "DELETE FROM " + t + "otlp_logs WHERE time_unix_nano < ?",
-                    cutoff(now, settings.logRetention()));
-
             String snapshotCutoff = cutoff(now, Duration.ofDays(1)).toString().replace('T', ' ');
-            call(c, failed, "merge_adjacent_files", "CALL ducklake_merge_adjacent_files('tlake')");
-            call(c, failed, "expire_snapshots",
-                    "CALL ducklake_expire_snapshots('tlake', older_than => TIMESTAMP '" + snapshotCutoff + "')");
-            call(c, failed, "cleanup_old_files", "CALL ducklake_cleanup_old_files('tlake', cleanup_all => true)");
+            List<Runnable> steps = new ArrayList<>();
+            steps.add(() -> delete(c, deleted, failed, "otlp_traces",
+                    "DELETE FROM " + t + "otlp_traces WHERE start_time_unix_nano < ? AND NOT " + MAINTENANCE,
+                    cutoff(now, settings.spanRetention())));
+            steps.add(() -> delete(c, deleted, failed, "otlp_traces_maintenance",
+                    "DELETE FROM " + t + "otlp_traces WHERE start_time_unix_nano < ? AND " + MAINTENANCE,
+                    cutoff(now, settings.maintenanceSpanRetention())));
+            for (String table : METRIC_TABLES) {
+                steps.add(() -> delete(c, deleted, failed, table,
+                        "DELETE FROM " + t + table + " WHERE time_unix_nano < ?",
+                        cutoff(now, settings.metricRetention())));
+            }
+            steps.add(() -> delete(c, deleted, failed, "otlp_logs",
+                    "DELETE FROM " + t + "otlp_logs WHERE time_unix_nano < ?",
+                    cutoff(now, settings.logRetention())));
+            steps.add(() -> call(c, failed, "merge_adjacent_files", "CALL ducklake_merge_adjacent_files('tlake')"));
+            steps.add(() -> call(c, failed, "expire_snapshots",
+                    "CALL ducklake_expire_snapshots('tlake', older_than => TIMESTAMP '" + snapshotCutoff + "')"));
+            steps.add(() -> call(c, failed, "cleanup_old_files",
+                    "CALL ducklake_cleanup_old_files('tlake', cleanup_all => true)"));
+            for (Runnable step : steps) {
+                if (stopping) {
+                    log.info("Telemetry housekeeping stopping early: shutdown requested");
+                    break;
+                }
+                step.run();
+            }
         } catch (SQLException e) {
             log.warn("Telemetry housekeeping could not open a connection: {}", e.getMessage());
             failed.add("connection");

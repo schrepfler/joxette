@@ -50,14 +50,14 @@ public record TelemetrySettings(
                 required(env, "TELEMETRY_DATA_PATH"),
                 env.getOrDefault("TELEMETRY_OTLP_LISTEN", "otlp:0.0.0.0:4318"),
                 env.getOrDefault("TELEMETRY_QUACK_LISTEN", "quack:0.0.0.0:9494"),
-                Integer.parseInt(env.getOrDefault("TELEMETRY_ADMIN_PORT", "9464")),
+                port(env, "TELEMETRY_ADMIN_PORT", 9464),
                 token(env, "TELEMETRY_INGEST_TOKEN"),
                 token(env, "TELEMETRY_QUERY_TOKEN"),
                 days(env, "TELEMETRY_RETENTION_SPANS_DAYS", 30),
                 days(env, "TELEMETRY_RETENTION_METRICS_DAYS", 90),
                 days(env, "TELEMETRY_RETENTION_MAINTENANCE_DAYS", 365),
                 days(env, "TELEMETRY_RETENTION_LOGS_DAYS", 14),
-                Duration.ofMinutes(Long.parseLong(env.getOrDefault("TELEMETRY_HOUSEKEEPING_INTERVAL_MINUTES", "60"))),
+                Duration.ofMinutes(positive(env, "TELEMETRY_HOUSEKEEPING_INTERVAL_MINUTES", 60)),
                 Optional.ofNullable(optional(env, "TELEMETRY_EXTENSION_DIRECTORY")),
                 s3);
     }
@@ -86,7 +86,33 @@ public record TelemetrySettings(
     }
 
     private static Duration days(Map<String, String> env, String key, int dflt) {
-        return Duration.ofDays(Long.parseLong(env.getOrDefault(key, Integer.toString(dflt))));
+        return Duration.ofDays(positive(env, key, dflt));
+    }
+
+    private static long positive(Map<String, String> env, String key, long dflt) {
+        String v = optional(env, key);
+        if (v == null) return dflt;
+        long n;
+        try {
+            n = Long.parseLong(v.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(key + " must be a positive integer");
+        }
+        if (n < 1) throw new IllegalArgumentException(key + " must be a positive integer");
+        return n;
+    }
+
+    private static int port(Map<String, String> env, String key, int dflt) {
+        String v = optional(env, key);
+        if (v == null) return dflt;
+        int n;
+        try {
+            n = Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(key + " must be a port between 1 and 65535");
+        }
+        if (n < 1 || n > 65535) throw new IllegalArgumentException(key + " must be a port between 1 and 65535");
+        return n;
     }
 
     @Override

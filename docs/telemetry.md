@@ -80,7 +80,7 @@ Config: [`deploy/otel-collector/collector.yaml`](../deploy/otel-collector/collec
 
 ## Known limits
 
-- Up to about 5 s of acknowledged data can be lost if the receiver is killed with `kill -9`; graceful shutdown commits first.
+- Up to about 5 s of acknowledged data can be lost if the receiver is killed with `kill -9`, or if it is stopped with SIGKILL before its grace period ends. Graceful shutdown stops ingest and commits buffered data first, before waiting (at most 5 s) for housekeeping, so SIGTERM loses nothing as long as the platform allows about 30 s: compose sets `stop_grace_period: 30s`, and Kubernetes needs `terminationGracePeriodSeconds: 30` or more.
 - The Quack token is an admin credential. Do not expose `:9494` beyond trusted networks.
 - The Collector must run as a single replica, because tail sampling needs all spans of a trace on one instance.
 - In compose the Collector runs as `user: "0:0"`: the image is scratch-based and non-root, and a fresh named volume is root-owned, so the queue directory would otherwise not be writable. It has no healthcheck (no shell or curl in the image).

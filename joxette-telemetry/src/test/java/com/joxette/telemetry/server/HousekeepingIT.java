@@ -72,6 +72,19 @@ class HousekeepingIT {
     }
 
     @Test
+    void stopPreventsFurtherStepsFromStarting() throws Exception {
+        insertRow("otlp_logs", NOW.minus(20, ChronoUnit.DAYS), false);
+        Housekeeping housekeeping = new Housekeeping(server, settings);
+        housekeeping.stop();
+
+        HousekeepingResult result = housekeeping.run(NOW);
+
+        assertThat(result.rowsDeleted()).isEmpty();
+        assertThat(result.failedSteps()).isEmpty();
+        assertThat(count("otlp_logs")).isEqualTo(1);
+    }
+
+    @Test
     void reportsRowsDeletedPerStep() throws Exception {
         insertRow("otlp_traces", NOW.minus(40, ChronoUnit.DAYS), false);
         insertRow("otlp_traces", NOW.minus(400, ChronoUnit.DAYS), true);

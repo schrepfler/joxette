@@ -25,6 +25,7 @@ public final class TelemetryServer implements AutoCloseable {
     private final TelemetrySettings settings;
     private final DuckDBConnection conn;
     private volatile boolean running;
+    private boolean ingestStopped;
 
     private TelemetryServer(TelemetrySettings settings, DuckDBConnection conn) {
         this.settings = settings;
@@ -84,10 +85,20 @@ public final class TelemetryServer implements AutoCloseable {
         return running;
     }
 
-    @Override
-    public void close() {
+    /**
+     * Stops the OTLP receiver and commits buffered data. Idempotent. Housekeeping uses its
+     * own duplicated connection, so this does not wait for it.
+     */
+    public synchronized void stopIngest() {
+        if (ingestStopped) return;
+        ingestStopped = true;
         running = false;
         tryRun("SELECT * FROM otlp_stop()");
+    }
+
+    @Override
+    public void close() {
+        stopIngest();
         tryRun("SELECT * FROM quack_stop('" + quote(settings.quackListen()) + "')");
         try {
             conn.close();

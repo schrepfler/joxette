@@ -112,6 +112,8 @@ services:
     image: ${JOXETTE_TELEMETRY_IMAGE:-joxette-telemetry:0.1.0-SNAPSHOT}
     container_name: joxette-telemetry
     profiles: ["telemetry"]
+    # Shutdown commits buffered OTLP data (otlp_stop); give it time before SIGKILL.
+    stop_grace_period: 30s
     ports:
       - "9494:9494"   # Quack (reads) - Joxette's TelemetryQueryClient, or a local duckdb
       - "9464:9464"   # /health and Prometheus /metrics
