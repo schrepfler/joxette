@@ -97,6 +97,15 @@ services:
       "
     restart: "no"   # run once, do not restart after exit
 
+  # Paketo images run as 1002:1001 but a fresh named volume is root-owned; hand it over once.
+  telemetry-volume-init:
+    image: busybox:1.37
+    container_name: joxette-telemetry-volume-init
+    profiles: ["telemetry"]
+    command: ["chown", "-R", "1002:1001", "/data"]
+    volumes:
+      - telemetry-data:/data
+
   # Telemetry store: OTLP receiver + Quack read server over its own DuckLake.
   # Build: mvn -pl joxette-telemetry spring-boot:build-image
   joxette-telemetry:
@@ -120,13 +129,10 @@ services:
         condition: service_healthy
       rustfs-init:
         condition: service_completed_successfully
-    healthcheck:
-      # TCP probe: curl availability in the Paketo run image is unverified, bash is more likely.
-      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/9464"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 30s
+      telemetry-volume-init:
+        condition: service_completed_successfully
+    # No healthcheck: the Paketo tiny run image has no shell, bash or curl. Probe
+    # http://localhost:9464/health from the host instead.
     volumes:
       - telemetry-data:/data
 
@@ -146,8 +152,9 @@ services:
       TELEMETRY_INGEST_TOKEN: ${TELEMETRY_INGEST_TOKEN:-local-ingest-token-0001}
       OTELCOL_STORAGE_DIR: /var/lib/otelcol/storage
     depends_on:
+      # service_started: the Collector's file-backed queue retries until the store is up.
       joxette-telemetry:
-        condition: service_healthy
+        condition: service_started
     volumes:
       - ./deploy/otel-collector/collector.yaml:/etc/otelcol/config.yaml:ro
       - otelcol-storage:/var/lib/otelcol/storage

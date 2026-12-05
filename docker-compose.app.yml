@@ -13,6 +13,14 @@ include:
 
 services:
 
+  # Paketo images run as 1002:1001 but a fresh named volume is root-owned; hand it over once.
+  joxette-volume-init:
+    image: busybox:1.37
+    container_name: joxette-volume-init
+    command: ["chown", "-R", "1002:1001", "/data"]
+    volumes:
+      - joxette-data:/data
+
   joxette:
     image: ${JOXETTE_IMAGE:-joxette-service:0.1.0-SNAPSHOT}
     container_name: joxette
@@ -35,12 +43,10 @@ services:
         condition: service_healthy
       rustfs-init:
         condition: service_completed_successfully
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8080/actuator/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 30s
+      joxette-volume-init:
+        condition: service_completed_successfully
+    # No healthcheck: the Paketo tiny run image has no shell or curl. Probe
+    # http://localhost:8080/actuator/health from the host.
     volumes:
       - joxette-data:/data
 

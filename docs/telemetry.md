@@ -84,4 +84,4 @@ Config: [`deploy/otel-collector/collector.yaml`](../deploy/otel-collector/collec
 - The Quack token is an admin credential. Do not expose `:9494` beyond trusted networks.
 - The Collector must run as a single replica, because tail sampling needs all spans of a trace on one instance.
 - In compose the Collector runs as `user: "0:0"`: the image is scratch-based and non-root, and a fresh named volume is root-owned, so the queue directory would otherwise not be writable. It has no healthcheck (no shell or curl in the image).
-- The `joxette-telemetry` compose healthcheck uses a bash `/dev/tcp` probe on `:9464`, because `curl` in the Paketo image was not verified.
+- `joxette-telemetry` has no compose healthcheck: the Paketo tiny run image has no shell, bash or curl. The Collector waits only for `service_started` and its file-backed queue retries until the store is up. Check `curl -sf localhost:9464/health` from the host. (Kubernetes probes use HTTP and need no shell.)
