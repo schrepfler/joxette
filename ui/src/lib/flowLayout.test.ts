@@ -48,4 +48,19 @@ describe('buildFlowElements', () => {
   })
 
   it.each([[0.25, '0.3'], [12.5, '13'], [1500, '1.5k']])('formats %d as %s', (r, s) => expect(formatRate(r)).toBe(s))
+
+  it('appends new nodes below existing ones when rows persist', () => {
+    const rows = new Map<string, number>()
+    buildFlowElements(graph, true, rows)
+    const later: FlowGraph = { ...graph, nodes: [...graph.nodes, { id: 'topic:a-new', kind: 'topic', label: 'a-new' }] }
+    const { nodes } = buildFlowElements(later, true, rows)
+    const pos = Object.fromEntries(nodes.map(n => [n.id, n.position]))
+    expect(pos['topic:audit'].y).toBe(0)
+    expect(pos['topic:orders'].y).toBe(ROW_GAP)
+    for (const x of Object.values(COLUMN_X)) {
+      const ys = nodes.filter(n => n.position.x === x).map(n => n.position.y)
+      expect(new Set(ys).size).toBe(ys.length)
+    }
+    expect(pos['topic:a-new'].y).toBe(2 * ROW_GAP)
+  })
 })

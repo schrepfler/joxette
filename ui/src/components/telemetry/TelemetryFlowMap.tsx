@@ -15,7 +15,7 @@ import { TelemetryUnavailableError } from '../../api/telemetry'
 import { ErrorMessage } from '../ErrorMessage'
 
 const KIND_LABEL = { instance: 'NODE', topic: 'TOPIC', table: 'TABLE' } as const
-const PARTICLE_COLOR = '#3E6A44'
+const PARTICLE_COLOR = 'var(--signal-live)'
 const MAX_PARTICLES_PER_SECOND = 8
 
 function TelemetryNode({ data }: NodeProps<Node<TelemetryNodeData>>) {
@@ -44,22 +44,31 @@ const fmt = (ms: number) =>
 
 function Inner({ store }: { store: ParticleStore }) {
   const win = useTimeWindow()
-  const { graph, live, connected, error, capped } = useTelemetryFlow(win)
+  const { graph, live, connected, error, capped, range } = useTelemetryFlow(win)
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
   const { fitView } = useReactFlow()
   const rates = useRef<Record<string, number>>({})
   const fitted = useRef(false)
+  const rowsRef = useRef(new Map<string, number>())
+  const lastLive = useRef(live)
   useAnimationLoop(store)
 
   useEffect(() => {
+    if (lastLive.current !== live) {
+      // the graph is replaced on a live/past switch: lay it out afresh
+      lastLive.current = live
+      rowsRef.current = new Map()
+      setNodes([])
+    }
+    if (!live || !graph) store.clearAll()
     if (!graph) {
       setNodes([])
       setEdges([])
       rates.current = {}
       return
     }
-    const el = buildFlowElements(graph, live)
+    const el = buildFlowElements(graph, live, rowsRef.current)
     // keep dragged positions: replace only data on existing nodes
     setNodes(prev => {
       const byId = new Map(prev.map(n => [n.id, n]))
@@ -81,6 +90,7 @@ function Inner({ store }: { store: ParticleStore }) {
   useEffect(() => {
     if (!live) return
     const id = window.setInterval(() => {
+      if (document.hidden) return
       for (const [edgeId, rate] of Object.entries(rates.current)) {
         store.spawn(edgeId, Math.min(MAX_PARTICLES_PER_SECOND, Math.max(1, Math.round(rate))), PARTICLE_COLOR)
       }
@@ -100,7 +110,7 @@ function Inner({ store }: { store: ParticleStore }) {
           </span>
         ) : (
           <span role="status" data-testid="flow-past-banner" style={{ fontSize: 'var(--type-caption-size)', color: 'var(--ink-secondary)' }}>
-            {capped ? 'Showing the last 24 h of ' : 'Showing '}{fmt(win.from)}–{fmt(win.to)} ·{' '}
+            {capped ? 'Showing the last 24 h: ' : 'Showing '}{fmt(range.from)}–{fmt(range.to)} ·{' '}
             <button type="button" onClick={() => goLive()} style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', padding: 0 }}>
               back to live
             </button>

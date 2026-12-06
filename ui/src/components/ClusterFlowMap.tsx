@@ -37,6 +37,7 @@ export interface ParticleStore {
   subscribe: (cb: () => void) => () => void
   spawn: (edgeId: string, count: number, color: string) => void
   clear: (edgeId: string) => void
+  clearAll: () => void
   tick: (dt: number) => void
 }
 
@@ -59,6 +60,11 @@ export function makeParticleStore(): ParticleStore {
       const before = particles.length
       particles = particles.filter(p => p.edgeId !== edgeId)
       if (particles.length !== before) notify()
+    },
+    clearAll() {
+      if (particles.length === 0) return
+      particles = []
+      notify()
     },
     tick(dt) {
       const before = particles.length

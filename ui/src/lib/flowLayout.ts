@@ -36,15 +36,30 @@ function topicRates(graph: FlowGraph): Map<string, number> {
 }
 
 /** instance → topic → table columns; topic→table edges borrow their topic's rate. */
-export function buildFlowElements(graph: FlowGraph, live: boolean): FlowElements {
+export function buildFlowElements(graph: FlowGraph, live: boolean, rows?: Map<string, number>): FlowElements {
   const rates = topicRates(graph)
   const row: Record<FlowNodeKind, number> = { instance: 0, topic: 0, table: 0 }
+  // With a persisted `rows` map, a node keeps its row once seen and a new node appends to its
+  // column, so a late arrival never lands on an existing node.
+  const next: Record<FlowNodeKind, number> = { instance: 0, topic: 0, table: 0 }
+  if (rows) {
+    for (const n of graph.nodes) {
+      const r = rows.get(n.id)
+      if (r !== undefined) next[n.kind] = Math.max(next[n.kind], r + 1)
+    }
+  }
+  const rowOf = (n: { id: string; kind: FlowNodeKind }): number => {
+    if (!rows) return row[n.kind]++
+    let r = rows.get(n.id)
+    if (r === undefined) { r = next[n.kind]++; rows.set(n.id, r) }
+    return r
+  }
   const nodes = [...graph.nodes]
     .sort((a, b) => a.label.localeCompare(b.label))
     .map(n => ({
       id: n.id,
       type: 'telemetryNode',
-      position: { x: COLUMN_X[n.kind], y: (row[n.kind]++) * ROW_GAP },
+      position: { x: COLUMN_X[n.kind], y: rowOf(n) * ROW_GAP },
       data: { kind: n.kind, label: n.label, ratePerSec: n.kind === 'topic' ? rates.get(n.id) ?? null : null },
     }))
   const particleRates: Record<string, number> = {}

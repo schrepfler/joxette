@@ -53,6 +53,7 @@ describe('useTelemetryFlow windows and gaps', () => {
     await waitFor(() => expect(result.current.graph).toEqual(GRAPH))
     expect(spy).toHaveBeenCalledWith(to - 24 * HOUR, to)
     expect(result.current.capped).toBe(true)
+    expect(result.current.range).toEqual({ from: to - 24 * HOUR, to })
   })
 
   it('does not flag a window of exactly 24 h as capped', async () => {
