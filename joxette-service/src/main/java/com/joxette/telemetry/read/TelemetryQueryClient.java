@@ -6,7 +6,6 @@ import org.duckdb.DuckDBConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -95,6 +94,11 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                         return mapper.map(rs);
                     }
                 }
+            } catch (SQLException | UncheckedIOException e) {
+                // drop the attachment BEFORE releasing its lock, so a task queued on it sees
+                // base != a and re-attaches instead of running on a connection about to close
+                invalidate(a);   // mapper bugs (other RuntimeExceptions) keep the attachment
+                throw e;
             } finally {
                 a.lock().unlock();
             }
@@ -110,9 +114,7 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                     + " ms (" + (acquired.get() ? "running" : "queued") + ")", e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
-            if (cause instanceof SQLException || cause instanceof IOException || cause instanceof UncheckedIOException) {
-                invalidate(used.get());   // mapper bugs (other RuntimeExceptions) keep the attachment
-            }
+            // SQL/IO failures already invalidated their attachment inside the task, under its lock
             throw UpstreamUnavailableException.telemetry(firstLine(cause), cause);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

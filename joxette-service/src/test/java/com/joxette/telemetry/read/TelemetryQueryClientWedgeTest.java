@@ -84,7 +84,7 @@ class TelemetryQueryClientWedgeTest {
             await().atMost(Duration.ofSeconds(20)).until(queued::isDone);
             assertThat(queued.get()).isEqualTo(1L);
             assertThat(holder).isCompletedExceptionally();
-            assertThat(client.currentAttachment()).isNotSameAs(first);
+            assertThat(client.currentAttachment()).isNotNull().isNotSameAs(first);
         }
     }
 
