@@ -12,9 +12,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * One poller per distinct {@link LiveKey}, shared by every subscriber of that key on this node.
@@ -59,13 +59,28 @@ public class TelemetryLiveHub implements SmartLifecycle {
     public LiveSubscription subscribe(LiveKey key, LiveSubscriber subscriber) {
         if (!accepting) throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
         Poller[] created = new Poller[1];
+        Attachment[] attached = new Attachment[1];
         Poller poller = pollers.compute(key, (k, existing) -> {
             Poller p = existing != null ? existing : (created[0] = new Poller(k));
-            p.add(subscriber);
+            attached[0] = p.attach(subscriber);
             return p;
         });
-        if (created[0] != null) created[0].start();
-        poller.replayTo(subscriber);
+        Attachment attachment = attached[0];
+        try {
+            if (created[0] != null) created[0].start();
+            if (!accepting) throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
+            poller.sendReplay(attachment);
+        } catch (RuntimeException e) {
+            if (created[0] != null) {
+                pollers.remove(key, poller);
+                poller.cancel();
+            }
+            poller.remove(subscriber);
+            if (e instanceof UpstreamUnavailableException u) throw u;
+            throw new UpstreamUnavailableException("Telemetry live stream could not start", e);
+        } finally {
+            attachment.entry().lock.unlock();
+        }
         return () -> poller.remove(subscriber);
     }
 
@@ -98,15 +113,29 @@ public class TelemetryLiveHub implements SmartLifecycle {
         return PHASE;
     }
 
+    /** A subscriber plus the lock that keeps its replay and later events in order. */
+    private static final class Entry {
+        final LiveSubscriber subscriber;
+        final ReentrantLock lock = new ReentrantLock();
+
+        Entry(LiveSubscriber subscriber) {
+            this.subscriber = subscriber;
+        }
+    }
+
+    /** The new entry (its lock is held by the caller) and the state to replay to it. */
+    private record Attachment(Entry entry, List<LiveEvent> replay) {}
+
     private final class Poller {
         private final LiveKey key;
-        private final Set<LiveSubscriber> subscribers = ConcurrentHashMap.newKeySet();
+        private final Map<LiveSubscriber, Entry> entries = new ConcurrentHashMap<>();
         private volatile Instant emptySince;
         private volatile TickScheduler.Handle handle;
-        // guarded by this
+        // guarded by this; written only under the monitor, queries read them from the tick thread only
         private Long lastSnapshot;
         private boolean unavailable;
         private String unavailableDetail;
+        private boolean failureLogged;
         private final Map<Instant, SeriesBucket> lastBuckets = new TreeMap<>();
         private FlowGraph lastFlow;
 
@@ -118,18 +147,36 @@ public class TelemetryLiveHub implements SmartLifecycle {
             handle = scheduler.schedule("telemetry-live-" + key.label(), tick, this::tickSafely);
         }
 
-        void add(LiveSubscriber s) {
-            subscribers.add(s);
+        /** Adds the subscriber and captures the replay atomically with respect to {@link #poll}'s apply step. */
+        synchronized Attachment attach(LiveSubscriber s) {
+            Entry entry = new Entry(s);
+            entry.lock.lock();
             emptySince = null;
+            entries.put(s, entry);
+            List<LiveEvent> replay = new ArrayList<>();
+            if (unavailable) {
+                replay.add(new LiveEvent.Unavailable(unavailableDetail));
+            } else if (key instanceof LiveKey.Series) {
+                lastBuckets.values().forEach(b -> replay.add(new LiveEvent.Bucket(b)));
+            } else if (lastFlow != null) {
+                replay.add(new LiveEvent.Flow(lastFlow));
+            }
+            return new Attachment(entry, replay);
+        }
+
+        void sendReplay(Attachment a) {
+            for (LiveEvent e : a.replay()) {
+                if (!sendLocked(a.entry(), e)) return;
+            }
         }
 
         void remove(LiveSubscriber s) {
-            if (subscribers.remove(s) && subscribers.isEmpty()) emptySince = clock.instant();
+            if (entries.remove(s) != null && entries.isEmpty()) emptySince = clock.instant();
         }
 
         boolean idleExpired(Instant now) {
             Instant since = emptySince;
-            return subscribers.isEmpty() && since != null && !now.isBefore(since.plus(idleStop));
+            return entries.isEmpty() && since != null && !now.isBefore(since.plus(idleStop));
         }
 
         void tickSafely() {
@@ -154,100 +201,110 @@ public class TelemetryLiveHub implements SmartLifecycle {
                 cancel();
                 return;
             }
-            if (subscribers.isEmpty()) return;
+            if (entries.isEmpty()) return;
             poll(now);
         }
 
-        private synchronized void poll(Instant now) {
-            List<LiveEvent> events = new ArrayList<>();
+        /** Queries outside the monitor (only the tick thread polls), then applies and snapshots targets under it. */
+        private void poll(Instant now) {
+            Long snapshot = null;
+            List<SeriesBucket> tail = null;
+            FlowGraph graph = null;
+            String failure = null;
             try {
-                long snapshot = queries.snapshotId();
-                boolean recovered = unavailable;
-                if (recovered) {
-                    unavailable = false;
-                    unavailableDetail = null;
-                    events.add(LiveEvent.AVAILABLE);
+                long s = queries.snapshotId();
+                if (unavailable || lastSnapshot == null || lastSnapshot != s) {
+                    switch (key) {
+                        case LiveKey.Series series -> tail = queries.seriesTail(series, now);
+                        case LiveKey.Flow flow -> graph = queries.flow(now.minus(FLOW_WINDOW), now);
+                    }
                 }
-                if (recovered || lastSnapshot == null || lastSnapshot != snapshot) {
-                    collectChanges(now, events);
+                snapshot = s;
+            } catch (UpstreamUnavailableException e) {
+                failure = e.detail();
+            } catch (RuntimeException e) {
+                failure = "telemetry query failed";
+                if (!failureLogged) {
+                    failureLogged = true;
+                    log.warn("Telemetry live poller {} query failed", key.label(), e);
+                }
+            }
+
+            List<LiveEvent> events = new ArrayList<>();
+            List<Entry> targets;
+            synchronized (this) {
+                if (failure != null) {
+                    lastSnapshot = null;
+                    if (!unavailable) {
+                        unavailable = true;
+                        unavailableDetail = failure;
+                        events.add(new LiveEvent.Unavailable(failure));
+                    }
+                } else {
+                    if (unavailable) {
+                        unavailable = false;
+                        unavailableDetail = null;
+                        failureLogged = false;
+                        events.add(LiveEvent.AVAILABLE);
+                    }
+                    if (tail != null) {
+                        for (SeriesBucket b : tail) {
+                            if (!b.equals(lastBuckets.get(b.t()))) events.add(new LiveEvent.Bucket(b));
+                        }
+                        lastBuckets.clear();
+                        tail.forEach(b -> lastBuckets.put(b.t(), b));
+                    }
+                    if (graph != null) {
+                        if (!graph.sameContent(lastFlow)) events.add(new LiveEvent.Flow(graph));
+                        lastFlow = graph;
+                    }
                     lastSnapshot = snapshot;
                 }
-            } catch (UpstreamUnavailableException e) {
-                lastSnapshot = null;
-                if (!unavailable) {
-                    unavailable = true;
-                    unavailableDetail = e.detail();
-                    events.add(new LiveEvent.Unavailable(e.detail()));
-                }
+                targets = List.copyOf(entries.values());
             }
-            deliver(events.isEmpty() ? List.of(LiveEvent.HEARTBEAT) : events);
+            deliver(targets, events.isEmpty() ? List.of(LiveEvent.HEARTBEAT) : events);
         }
 
-        private void collectChanges(Instant now, List<LiveEvent> events) {
-            switch (key) {
-                case LiveKey.Series series -> {
-                    List<SeriesBucket> tail = queries.seriesTail(series, now);
-                    for (SeriesBucket b : tail) {
-                        if (!b.equals(lastBuckets.get(b.t()))) events.add(new LiveEvent.Bucket(b));
+        private void deliver(List<Entry> targets, List<LiveEvent> events) {
+            for (Entry entry : targets) {
+                entry.lock.lock();
+                try {
+                    for (LiveEvent e : events) {
+                        if (!sendLocked(entry, e)) break;
                     }
-                    lastBuckets.clear();
-                    tail.forEach(b -> lastBuckets.put(b.t(), b));
-                }
-                case LiveKey.Flow flow -> {
-                    FlowGraph graph = queries.flow(now.minus(FLOW_WINDOW), now);
-                    if (!graph.sameContent(lastFlow)) events.add(new LiveEvent.Flow(graph));
-                    lastFlow = graph;
+                } finally {
+                    entry.lock.unlock();
                 }
             }
         }
 
-        synchronized void replayTo(LiveSubscriber s) {
-            List<LiveEvent> events = new ArrayList<>();
-            if (unavailable) {
-                events.add(new LiveEvent.Unavailable(unavailableDetail));
-            } else if (key instanceof LiveKey.Series) {
-                lastBuckets.values().forEach(b -> events.add(new LiveEvent.Bucket(b)));
-            } else if (lastFlow != null) {
-                events.add(new LiveEvent.Flow(lastFlow));
-            }
-            for (LiveEvent e : events) {
-                if (!send(s, e)) return;
-            }
-        }
-
-        private void deliver(List<LiveEvent> events) {
-            for (LiveSubscriber s : subscribers) {
-                for (LiveEvent e : events) {
-                    if (!send(s, e)) break;
-                }
-            }
-        }
-
-        private boolean send(LiveSubscriber s, LiveEvent e) {
+        /** Caller holds the entry's lock. */
+        private boolean sendLocked(Entry entry, LiveEvent e) {
             try {
-                s.send(e);
+                entry.subscriber.send(e);
                 return true;
             } catch (IOException | RuntimeException ex) {
-                remove(s);
+                remove(entry.subscriber);
                 return false;
             }
         }
 
-        private void cancel() {
+        void cancel() {
             TickScheduler.Handle h = handle;
             if (h != null) h.cancel();
         }
 
         void shutdown() {
             cancel();
-            for (LiveSubscriber s : subscribers) {
+            List<Entry> all = List.copyOf(entries.values());
+            entries.clear();
+            for (Entry e : all) {
                 try {
-                    s.close();
+                    e.subscriber.close();
                 } catch (RuntimeException ignored) {
                     // client already gone
                 }
             }
-            subscribers.clear();
         }
     }
 }

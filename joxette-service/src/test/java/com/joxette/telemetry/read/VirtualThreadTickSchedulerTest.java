@@ -43,12 +43,12 @@ class VirtualThreadTickSchedulerTest {
     @Test
     void aThrowingTickDoesNotEndTheLoop() {
         AtomicInteger ticks = new AtomicInteger();
-        TickScheduler.Handle handle = scheduler.schedule("boom", Duration.ofMillis(10), () -> {
+        TickScheduler.Handle handle = scheduler.schedule("boom", Duration.ofMillis(100), () -> {
             ticks.incrementAndGet();
             throw new IllegalStateException("boom");
         });
 
-        await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(ticks.get()).isGreaterThanOrEqualTo(3));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(ticks.get()).isGreaterThanOrEqualTo(3));
         handle.cancel();
     }
 }

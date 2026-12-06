@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.time.Clock;
@@ -15,13 +16,16 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 class TelemetryLiveHubTest {
 
@@ -200,6 +204,90 @@ class TelemetryLiveHubTest {
         assertThat(sub.events).allSatisfy(e -> assertThat(e).isInstanceOf(LiveEvent.Heartbeat.class)).hasSize(2);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"upstream", "runtime"})
+    void aFailingSeriesQueryDoesNotFlapAvailability(String kind) {
+        RecordingSubscriber sub = new RecordingSubscriber();
+        hub.subscribe(SERIES, sub);
+        queries.tail = List.of(bucket(0, 1.0));
+        scheduler.tickAll();
+
+        queries.seriesFailure = kind.equals("upstream")
+                ? new UpstreamUnavailableException("Telemetry unavailable: boom")
+                : new IllegalStateException("kaboom");
+        queries.snapshot.incrementAndGet();
+        scheduler.tickAll();
+        scheduler.tickAll();
+        scheduler.tickAll();
+
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).hasSize(1);
+        assertThat(sub.ofType(LiveEvent.Available.class)).isEmpty();
+
+        queries.seriesFailure = null;
+        scheduler.tickAll();
+        scheduler.tickAll();
+
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).hasSize(1);
+        assertThat(sub.ofType(LiveEvent.Available.class)).hasSize(1);
+    }
+
+    @Test
+    void noQueriesRunDuringTheIdleGraceAndASubscribeReusesThePoller() {
+        LiveSubscription first = hub.subscribe(SERIES, new RecordingSubscriber());
+        scheduler.tickAll();
+        first.close();
+
+        clock.advance(Duration.ofSeconds(1));
+        scheduler.tickAll();
+        int snapshots = queries.snapshotCalls.get();
+        int series = queries.seriesCalls.get();
+        clock.advance(Duration.ofSeconds(28));
+        scheduler.tickAll();
+        assertThat(queries.snapshotCalls.get()).isEqualTo(snapshots);
+        assertThat(queries.seriesCalls.get()).isEqualTo(series);
+
+        hub.subscribe(SERIES, new RecordingSubscriber());
+        assertThat(hub.pollerCount()).isEqualTo(1);
+        assertThat(scheduler.scheduled.get()).isEqualTo(1);
+    }
+
+    @Test
+    void aBlockedSubscriberDoesNotDelaySubscribeOrReplay() {
+        queries.tail = List.of(bucket(0, 1.0));
+        BlockingSubscriber blocked = new BlockingSubscriber();
+        hub.subscribe(SERIES, blocked);
+        CompletableFuture<Void> tick = CompletableFuture.runAsync(scheduler::tickAll);
+        await().atMost(Duration.ofSeconds(5)).until(() -> blocked.entered.getCount() == 0);
+
+        RecordingSubscriber late = new RecordingSubscriber();
+        CompletableFuture<LiveSubscription> subscribed = CompletableFuture.supplyAsync(() -> hub.subscribe(SERIES, late));
+        try {
+            await().atMost(Duration.ofSeconds(5)).until(subscribed::isDone);
+            assertThat(late.buckets()).containsExactly(bucket(0, 1.0));
+            assertThat(tick).isNotDone();
+        } finally {
+            blocked.release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(5)).until(tick::isDone);
+        assertThat(late.buckets()).containsExactly(bucket(0, 1.0));  // no duplicate from the tick that was in flight
+    }
+
+    @Test
+    void aSubscriberAddedWhileATickIsInFlightGetsReplayThenLaterEventsWithoutGapOrDuplicate() {
+        RecordingSubscriber first = new RecordingSubscriber();
+        hub.subscribe(SERIES, first);
+        queries.tail = List.of(bucket(0, 1.0));
+        scheduler.tickAll();
+
+        RecordingSubscriber late = new RecordingSubscriber();
+        hub.subscribe(SERIES, late);
+        queries.tail = List.of(bucket(0, 1.0), bucket(10, 2.0));
+        queries.snapshot.incrementAndGet();
+        scheduler.tickAll();
+
+        assertThat(late.buckets()).containsExactly(bucket(0, 1.0), bucket(10, 2.0));
+    }
+
     @Test
     void stopClosesSubscribersAndCancelsPollers() {
         RecordingSubscriber sub = new RecordingSubscriber();
@@ -227,6 +315,7 @@ class TelemetryLiveHubTest {
                 List.of(new FlowNode("instance:h:1", "instance", "h:1"), new FlowNode("topic:orders", "topic", "orders")),
                 List.of(new FlowEdge("instance:h:1->topic:orders", "instance:h:1", "topic:orders", 5.0)));
         volatile RuntimeException failure;
+        volatile RuntimeException seriesFailure;
 
         @Override public long snapshotId() {
             snapshotCalls.incrementAndGet();
@@ -236,6 +325,7 @@ class TelemetryLiveHubTest {
 
         @Override public List<SeriesBucket> seriesTail(LiveKey.Series key, Instant now) {
             seriesCalls.incrementAndGet();
+            if (seriesFailure != null) throw seriesFailure;
             return tail;
         }
 
@@ -247,9 +337,11 @@ class TelemetryLiveHubTest {
     static final class ManualTickScheduler implements TickScheduler {
         private final Map<Integer, Runnable> ticks = new ConcurrentHashMap<>();
         private final AtomicInteger seq = new AtomicInteger();
+        final AtomicInteger scheduled = new AtomicInteger();
 
         @Override public Handle schedule(String name, Duration period, Runnable tick) {
             int id = seq.incrementAndGet();
+            scheduled.incrementAndGet();
             ticks.put(id, tick);
             return () -> ticks.remove(id);
         }
@@ -275,6 +367,23 @@ class TelemetryLiveHubTest {
         @Override public Clock withZone(ZoneId zone) { return this; }
 
         @Override public Instant instant() { return now; }
+    }
+
+    static final class BlockingSubscriber implements LiveSubscriber {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        @Override public void send(LiveEvent event) throws IOException {
+            entered.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+            }
+        }
+
+        @Override public void close() { release.countDown(); }
     }
 
     static final class RecordingSubscriber implements LiveSubscriber {
