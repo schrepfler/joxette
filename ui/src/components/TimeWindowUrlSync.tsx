@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useRouter, useRouterState } from '@tanstack/react-router'
-import { applyWindowToSearch, parseWindowSearch, setWindow, timeWindowStore, type TimeWindowState } from '../stores/timeWindow'
+import { applyWindowToSearch, parseWindowSearch, setWindow, timeWindowStore, URL_SPAN_BOUNDS, type TimeWindowState } from '../stores/timeWindow'
 
 type AppRouter = ReturnType<typeof useRouter>
 
@@ -23,12 +23,12 @@ export function TimeWindowUrlSync() {
     const s = timeWindowStore.state
     if (!initialised.current) {
       initialised.current = true
-      if (parsed) setWindow(parsed.from, parsed.to)
+      if (parsed) setWindow(parsed.from, parsed.to, URL_SPAN_BOUNDS)
       else if (!s.live) writeUrl(router, s)
       return
     }
     if (parsed) {
-      if (s.live || s.from !== parsed.from || s.to !== parsed.to) setWindow(parsed.from, parsed.to)
+      if (s.live || s.from !== parsed.from || s.to !== parsed.to) setWindow(parsed.from, parsed.to, URL_SPAN_BOUNDS)
     } else if (!s.live) {
       writeUrl(router, s)
     }

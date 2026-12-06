@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import {
   DEFAULT_SPAN_MS, MAX_SPAN_MS, MIN_SPAN_MS, timeWindowStore, setWindow, goLive, setLiveSpan,
-  resolveWindow, parseWindowSearch, applyWindowToSearch, formatSpan,
+  resolveWindow, parseWindowSearch, applyWindowToSearch, formatSpan, URL_SPAN_BOUNDS,
 } from './timeWindow'
 
 const FROM = Date.parse('2026-12-05T10:00:00.000Z')
@@ -82,4 +82,11 @@ describe('URL format', () => {
     'formats a span of %i ms as %s', (ms, label) => {
       expect(formatSpan(ms)).toBe(label)
     })
+})
+
+it('accepts a 2 s window with URL bounds but widens it to 5 min without', () => {
+  setWindow(10_000, 12_000, URL_SPAN_BOUNDS)
+  expect(timeWindowStore.state.spanMs).toBe(2_000)
+  setWindow(10_000, 12_000)
+  expect(timeWindowStore.state.spanMs).toBe(5 * 60_000)
 })

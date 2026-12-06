@@ -1,0 +1,19 @@
+streamview
+Copyright 2026 EventCatalog Ltd
+
+This product includes the Geist and Geist Mono fonts (server/ui/fonts, docs/public/fonts),
+which Vercel licenses under the SIL Open Font License, Version 1.1. See OFL-LICENSE.txt
+in those directories.
+
+The Apache License does not apply to the names and logos of other products. The marks of
+Apache Kafka, NATS, Amazon SNS, Amazon SQS, and Amazon EventBridge are the property of
+their owners. streamview shows them only to identify those products.
+
+-----------------------------------------------------------------------------
+Joxette modifications
+
+The files in this directory whose header names event-catalog/streamview were adapted
+from streamview's server/ui/index.html (commit 959269664357cc957e9755136abe45b34ce01737):
+the canvas lane renderer, its interactions and its visual design were ported to
+TypeScript React modules and changed to read Joxette's recordings and design tokens.
+Joxette does not use streamview's fonts, logos or broker icons.

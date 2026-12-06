@@ -23,19 +23,28 @@ export interface ResolvedWindow {
 
 export const timeWindowStore = new Store<TimeWindowState>({ live: true, from: null, to: null, spanMs: DEFAULT_SPAN_MS })
 
-export function clampSpan(ms: number): number {
-  return Math.min(MAX_SPAN_MS, Math.max(MIN_SPAN_MS, ms))
+/** Per-call span limits; defaults are the metrics limits (5 min … 90 d). */
+export interface SpanBounds { minSpanMs?: number; maxSpanMs?: number }
+
+/** The stream timeline zooms to single events and shows a year of entity history. */
+export const ABS_MIN_SPAN_MS = 1000
+export const ABS_MAX_SPAN_MS = 400 * 24 * 60 * 60 * 1000
+/** Bounds for windows that come from a URL or from the stream timeline. */
+export const URL_SPAN_BOUNDS: Required<SpanBounds> = { minSpanMs: ABS_MIN_SPAN_MS, maxSpanMs: ABS_MAX_SPAN_MS }
+
+export function clampSpan(ms: number, bounds: SpanBounds = {}): number {
+  return Math.min(bounds.maxSpanMs ?? MAX_SPAN_MS, Math.max(bounds.minSpanMs ?? MIN_SPAN_MS, ms))
 }
 
 /** Shows [from, to] and unpins the live edge. */
-export function setWindow(from: number, to: number): void {
-  const span = clampSpan(to - from)
+export function setWindow(from: number, to: number, bounds: SpanBounds = {}): void {
+  const span = clampSpan(to - from, bounds)
   timeWindowStore.setState(() => ({ live: false, from: to - span, to, spanMs: span }))
 }
 
 /** Pins the right edge to now; keeps (or sets) the span. */
-export function goLive(spanMs?: number): void {
-  timeWindowStore.setState(s => ({ live: true, from: null, to: null, spanMs: clampSpan(spanMs ?? s.spanMs) }))
+export function goLive(spanMs?: number, bounds: SpanBounds = {}): void {
+  timeWindowStore.setState(s => ({ live: true, from: null, to: null, spanMs: clampSpan(spanMs ?? s.spanMs, bounds) }))
 }
 
 export function setLiveSpan(spanMs: number): void {
