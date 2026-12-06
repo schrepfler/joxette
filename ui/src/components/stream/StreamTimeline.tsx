@@ -17,6 +17,7 @@ import { useStreamData } from '../../hooks/useStreamData'
 import { useStreamUrlState } from '../../hooks/useStreamUrlState'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
+import { toggleValueChip } from './streamJsonLines'
 import { PANEL_MIN, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { StreamToolbar } from './StreamToolbar'
 import { colourIndex, readStreamColors, type StreamColors } from './streamDraw'
@@ -404,7 +405,9 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
           <StreamSidePanel
             event={selected} source={source} trace={trace} traceLoading={traceQuery.isLoading}
             width={shownPanelWidth} onWidth={setPanelWidth} onClose={() => select(null)} focusOnOpen={overlayPanel}
+            filters={url.filters}
             onAddChip={chip => setFilters([...url.filters.filter(c => !(c.key === chip.key && c.value === chip.value)), chip])}
+            onToggleChip={chip => setFilters(toggleValueChip(url.filters, chip))}
             onSelect={showEvent}
           />
         )}

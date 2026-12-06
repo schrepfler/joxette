@@ -1,14 +1,16 @@
 // Adapted from event-catalog/streamview (server/ui/index.html 1596-1780 at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
-// Modified for Joxette: React; Joxette's JsonView; trace from the entity cassette; "filter by this key".
-import { useEffect, useRef, useState } from 'react'
+// Modified for Joxette: React; StreamView's JSON preview (StreamJson); Kafka meta and headers; trace from the entity cassette; "filter by this key".
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { streamTimelineApi, type FilterChip, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { tryParseValue } from '../../lib/encoding'
-import { JsonView } from '../JsonView'
 import { clock, duration } from './streamDraw'
+import { copyText, StreamHeaders, StreamJson, useFlash } from './StreamJson'
+import { microTime } from './streamJsonLines'
 import { eventKey, type TraceStep } from './streamLayout'
-import { chipForJsonSelect } from './streamView'
+
+export type PanelTab = 'message' | 'trace'
 
 export const PANEL_DEFAULT = 440
 export const PANEL_MIN = 320
@@ -22,7 +24,11 @@ export interface StreamSidePanelProps {
   width: number
   onWidth(width: number): void
   onClose(): void
+  /** The current chips, to mark value buttons that already filter. */
+  filters: FilterChip[]
   onAddChip(chip: FilterChip): void
+  /** A value or header click: remove the matching chip, or add it as a dim chip. */
+  onToggleChip(chip: FilterChip): void
   onSelect(e: StreamEvent): void
   /** The panel is an overlay (narrow layouts): take focus when it opens and give it back when it closes. */
   focusOnOpen?: boolean
@@ -46,13 +52,14 @@ export function storedPanelWidth(): number {
 export function StreamSidePanel(p: StreamSidePanelProps) {
   const handle = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; width: number } | null>(null)
-  const value = useQuery({
-    queryKey: ['stream', 'value', eventKey(p.event)],
-    queryFn: () => streamTimelineApi.eventValue(p.event, p.source),
+  const record = useQuery({
+    queryKey: ['stream', 'record', eventKey(p.event)],
+    queryFn: () => streamTimelineApi.eventRecord(p.event, p.source),
     staleTime: Infinity,
     retry: 1,
   })
-  const parsed = tryParseValue(value.data ?? null)
+  const [copyLabel, flashCopy] = useFlash('Copy JSON', 1400)
+  const [traceCopyLabel, flashTraceCopy] = useFlash('Copy', 1600)
 
   // Latest props for the listeners below, which are bound once.
   const latest = useRef(p)
@@ -127,15 +134,55 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
     }
   }, [focusOnOpen])
 
-  const [chipHint, setChipHint] = useState<string | null>(null)
-  useEffect(() => setChipHint(null), [p.event])
-
   const e = p.event
-  const t = Date.parse(e.timestamp)
+  // Message / Trace tabs: the choice survives selecting other events; without an entity there is no Trace tab.
+  const [tab, setTab] = useState<PanelTab>('message')
+  if (tab === 'trace' && !e.entity) setTab('message')
+  const shown: PanelTab = tab === 'trace' && e.entity ? 'trace' : 'message'
+  const tabs: PanelTab[] = e.entity ? ['message', 'trace'] : ['message']
+  const ids = useId()
+  const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({})
+  // ARIA tabs: ← → (and Home / End) move between tabs. preventDefault keeps the timeline's window-level arrows out.
+  const tabKey = (ev: ReactKeyboardEvent) => {
+    const at = tabs.indexOf(shown)
+    const to = ev.key === 'ArrowRight' ? (at + 1) % tabs.length : ev.key === 'ArrowLeft' ? (at - 1 + tabs.length) % tabs.length
+      : ev.key === 'Home' ? 0 : ev.key === 'End' ? tabs.length - 1 : -1
+    if (to < 0) return
+    ev.preventDefault()
+    setTab(tabs[to])
+    tabRefs.current[tabs[to]]?.focus()
+  }
   const place = p.trace.findIndex(s => eventKey(s.event) === eventKey(e))
+  // index.html 1710: an absent value is a muted "none".
   const cell = (name: string, v: string | number | null) => (
-    <div><dt>{name}</dt><dd>{v === null || v === '' ? <span style={{ color: 'var(--ink-tertiary)' }}>none</span> : v}</dd></div>
+    <div><dt>{name}</dt><dd>{v === null || v === '' ? <span className="sv-none">none</span> : v}</dd></div>
   )
+  const rec = record.data ?? null
+
+  // index.html 1734-1741: the record as JSON, the value parsed when it is JSON.
+  const copyRecord = async () => {
+    if (!rec) return
+    const parsed = tryParseValue(rec.value)
+    const json = JSON.stringify({
+      topic: e.topic, partition: e.partition, offset: e.offset, timestamp: e.timestamp, key: e.key,
+      headers: rec.headers, value: parsed ? parsed.parsed : rec.value,
+    }, null, 2)
+    try {
+      await copyText(json)
+      flashCopy('Copied')
+    } catch {
+      flashCopy('Copy failed')
+    }
+  }
+  // index.html 1744-1751: every event of the trace, as the timeline has them.
+  const copyTrace = async () => {
+    try {
+      await copyText(JSON.stringify(p.trace.map(s => s.event), null, 2))
+      flashTraceCopy(`Copied ${p.trace.length} events`)
+    } catch {
+      flashTraceCopy('Copy failed')
+    }
+  }
 
   return (
     <>
@@ -149,22 +196,81 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
           </div>
           <button type="button" aria-label="Close" onClick={p.onClose}>×</button>
         </div>
-        <div className="sv-m-body">
-          <dl className="sv-meta">
-            {cell('Time', clock(t, 'milli'))}
-            {cell('Recorded', clock(Date.parse(e.recordedAt), 'milli'))}
-            {cell('Key', e.key)}
-            {cell('Lane', e.lane)}
-            {cell('Colour', e.colour)}
-            {cell('Entity', e.entity ? `${e.entity.type} / ${e.entity.id}` : null)}
-          </dl>
+        {e.entity && (
+          <div className="sv-tabs" role="tablist" aria-label="Event panel" onKeyDown={tabKey}>
+            {tabs.map(t => (
+              <button key={t} type="button" role="tab" id={`${ids}-tab-${t}`} aria-controls={`${ids}-panel-${t}`}
+                aria-selected={shown === t} tabIndex={shown === t ? 0 : -1} data-testid={`stream-tab-${t}`}
+                ref={el => { tabRefs.current[t] = el }} onClick={() => setTab(t)}>
+                {t === 'message' ? 'Message' : `Trace (${p.traceLoading ? '…' : p.trace.length})`}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="sv-m-body" role={e.entity ? 'tabpanel' : undefined} id={`${ids}-panel-${shown}`}
+          aria-labelledby={e.entity ? `${ids}-tab-${shown}` : undefined} data-testid={`stream-panel-${shown}`}>
+          {shown === 'message' ? (
+            <>
+              <dl className="sv-meta">
+                {cell('Topic', e.topic)}
+                {cell('Partition', e.partition)}
+                {cell('Offset', e.offset)}
+                {cell('Kafka timestamp', microTime(e.timestamp))}
+                {cell('Recorded at', e.recordedAt ? microTime(e.recordedAt) : null)}
+                {cell('Key', e.key)}
+                {cell('Message type', e.messageType)}
+                {cell('Entity', e.entity ? `${e.entity.type} / ${e.entity.id}` : null)}
+              </dl>
 
-          {e.entity ? (
+              {!e.entity && (
+                <div className="sv-meta-offer">
+                  <p className="sv-hint" title="This topic has no entity routing, so its events cannot be traced">
+                    No entity routing for <code>{e.topic}</code>, so this event has no trace.
+                  </p>
+                  {e.key === '' ? (
+                    <p className="sv-hint">This event's key is empty, so it cannot be a filter.</p>
+                  ) : e.key !== null && (
+                    <button type="button" onClick={() => p.onAddChip({ mode: 'dim', key: 'key', value: e.key! })}>
+                      Filter by this key
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {rec && rec.headers.length > 0 && (
+                <>
+                  <h3><span>Headers · {rec.headers.length}</span></h3>
+                  <StreamHeaders headers={rec.headers} filters={p.filters} onToggleChip={p.onToggleChip} />
+                </>
+              )}
+
+              <h3>
+                <span>Value</span>
+                {rec && <button type="button" onClick={() => void copyRecord()} data-testid="stream-copy-json">{copyLabel}</button>}
+              </h3>
+              {rec?.value != null && (
+                <p className="sv-hint">Click an underlined value to add it as a filter. Click it again to remove it.</p>
+              )}
+              {record.isLoading && <p className="sv-hint">Loading the event…</p>}
+              {record.error && <p className="sv-error">The full value could not be loaded: {(record.error as Error).message}</p>}
+              {rec?.value != null ? (
+                <StreamJson key={eventKey(e)} raw={rec.value} filters={p.filters} onToggleChip={p.onToggleChip} />
+              ) : !record.isLoading && !record.error ? (
+                <p className="sv-hint">{e.preview ?? 'No value'}</p>
+              ) : null}
+            </>
+          ) : (
             <>
               <h3>
                 <span>Trace · {p.traceLoading ? 'loading…' : `${p.trace.length} events`}
                   {p.trace.length > 1 && ` · ${duration(p.trace[p.trace.length - 1].t - p.trace[0].t)}`}</span>
-                {place >= 0 && <span style={{ fontFamily: 'var(--font-mono)' }}>{place + 1} / {p.trace.length}</span>}
+                <span className="sv-h3-tools">
+                  {p.trace.length > 0 && (
+                    <button type="button" title="Copy all events of this trace as JSON" onClick={() => void copyTrace()}
+                      data-testid="stream-trace-copy">{traceCopyLabel}</button>
+                  )}
+                  {place >= 0 && <span style={{ fontFamily: 'var(--font-mono)' }}>{place + 1} / {p.trace.length}</span>}
+                </span>
               </h3>
               <ol className="sv-trace">
                 {p.trace.map(step => {
@@ -176,52 +282,14 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
                         <span className="node" />
                         <span title={step.event.lane}>{step.event.lane}</span>
                         <span>{clock(step.t, 'milli')}</span>
-                        <span>+{duration(step.sincePrevMs)}</span>
+                        <span>+{duration(step.sinceFirstMs)}</span>
                       </button>
                     </li>
                   )
                 })}
               </ol>
             </>
-          ) : (
-            <>
-              <h3><span>Trace</span></h3>
-              <p className="sv-hint" title="This topic has no entity routing, so its events cannot be traced">
-                <button type="button" disabled aria-disabled="true" title="This topic has no entity routing">Trace</button>{' '}
-                No entity routing for <code>{e.topic}</code>.
-              </p>
-              {e.key === '' ? (
-                <p className="sv-hint">This event's key is empty, so it cannot be a filter.</p>
-              ) : e.key !== null && (
-                <button type="button" onClick={() => p.onAddChip({ mode: 'dim', key: 'key', value: e.key! })}>
-                  Filter by this key
-                </button>
-              )}
-            </>
           )}
-
-          <h3><span>Value</span></h3>
-          <p className="sv-hint" role="status">{chipHint ?? 'Click a value to add it as a filter chip.'}</p>
-          {value.isLoading && <p className="sv-hint">Loading the event…</p>}
-          {value.error && <p className="sv-error">The full value could not be loaded: {(value.error as Error).message}</p>}
-          {parsed && typeof parsed.parsed === 'object' && parsed.parsed !== null ? (
-            <JsonView src={parsed.parsed as object} collapsed={false} themed
-              onSelect={(path, v) => {
-                const chip = chipForJsonSelect(path, v)
-                if (chip) {
-                  setChipHint(null)
-                  p.onAddChip(chip)
-                } else {
-                  setChipHint(v === '' ? 'Empty strings cannot be filters.'
-                    : v !== null && typeof v === 'object' ? 'Click a single value, not an object or list.'
-                    : 'This path cannot be a filter (keys must be simple names).')
-                }
-              }} />
-          ) : value.data ? (
-            <pre className="sv-meta" style={{ padding: 12, whiteSpace: 'pre-wrap' }}>{parsed?.raw ?? value.data}</pre>
-          ) : !value.isLoading && !value.error ? (
-            <p className="sv-hint">{e.preview ?? 'No value'}</p>
-          ) : null}
         </div>
       </aside>
     </>

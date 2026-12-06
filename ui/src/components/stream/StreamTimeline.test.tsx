@@ -51,7 +51,7 @@ beforeEach(() => {
   vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(DENSITY)
   eventsSpy = vi.spyOn(streamTimelineApi, 'events').mockImplementation(async (_q, _f, _t, opts) =>
     (opts.find ? { events: [EVENTS[2]], cursor: null, hasMore: false } : { events: EVENTS, cursor: null, hasMore: false }))
-  vi.spyOn(streamTimelineApi, 'eventValue').mockResolvedValue(null)
+  vi.spyOn(streamTimelineApi, 'eventRecord').mockResolvedValue(null)
   vi.spyOn(topicsApi, 'list').mockResolvedValue([])
   setWindow(T0, T1, URL_SPAN_BOUNDS)
 })
@@ -168,6 +168,8 @@ describe('StreamTimeline review fixes', () => {
     const withEntity = EVENTS.map(e => ({ ...e, entity }))
     eventsSpy.mockImplementation(async () => ({ events: withEntity, cursor: null, hasMore: false }))
     const router = mount('/?src=topics:orders&sel=orders:0:1')
+    await waitFor(() => expect(screen.getByTestId('stream-tab-trace').textContent).toBe('Trace (3)'))
+    fireEvent.click(screen.getByTestId('stream-tab-trace'))
     await screen.findAllByTestId('stream-trace-step')
     const traceCalls = () => eventsSpy.mock.calls.filter(c => (c[0] as { source: { kind: string } }).source.kind === 'entity').length
     expect(traceCalls()).toBe(1)

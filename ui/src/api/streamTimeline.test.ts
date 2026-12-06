@@ -121,6 +121,12 @@ describe('eventValue', () => {
     expect(spy.mock.calls[1][2]).toMatchObject({ cursor: 'c1' })
   })
 
+  it('returns the headers with the value', async () => {
+    const headers = [{ key: 'h', value: 'v1' }]
+    vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [{ ...(rec(7, 'v') as object), headers } as never], hasMore: false })
+    expect(await streamTimelineApi.eventRecord(ev, q.source)).toEqual({ value: 'v', headers })
+  })
+
   it('gives up after 10 pages and when pages run out', async () => {
     const entity = { kind: 'entity', type: 'order', id: 'o1' } as const
     const spy = vi.spyOn(cassettesApi, 'getEntityRecords')

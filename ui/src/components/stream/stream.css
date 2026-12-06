@@ -140,3 +140,34 @@
 .sv-root .sv-suggest .sv-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .sv-check { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none;
   border: 1px solid var(--rule-strong); border-radius: 3px; font-size: 0.625rem; color: var(--accent); }
+
+/* Side panel JSON preview (index.html 132-135, 234-235, 245): StreamView's pre.code on Joxette tokens.
+   Token colours follow JsonView's themed slots: keys ink, strings chart-cat-1, numbers chart-cat-9, booleans/null chart-cat-5. */
+.sv-code { margin: 0; padding: 12px 0; background: var(--surface-sunken); color: var(--ink-primary); border: 1px solid var(--rule);
+  border-radius: var(--radius-md); font: 0.78125rem/1.6 var(--font-mono); overflow: auto; font-variant-numeric: tabular-nums; }
+.sv-code + .sv-code { margin-top: 8px; }
+.sv-code .ln { display: block; padding: 0 14px; white-space: pre; }
+.sv-code-text .ln { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sv-code .k { color: var(--ink-primary); }
+.sv-code .s { color: var(--chart-cat-1); }
+.sv-code .n { color: var(--chart-cat-9); }
+.sv-code .b { color: var(--chart-cat-5); }
+.sv-code .p { color: var(--ink-tertiary); }
+.sv-root .sv-code button.val, .sv-root .sv-code button.more { all: unset; cursor: pointer; border-radius: 3px;
+  text-decoration: underline dotted var(--ink-tertiary); text-underline-offset: 3px; }
+.sv-root .sv-code button.more { color: var(--accent); font-style: italic; }
+.sv-root .sv-code button.val:hover, .sv-root .sv-code button.more:hover { background: color-mix(in oklab, var(--accent) 20%, transparent);
+  text-decoration-color: currentColor; }
+.sv-root .sv-code button.val:focus-visible, .sv-root .sv-code button.more:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.sv-root .sv-code button.val.on { background: color-mix(in oklab, var(--accent) 28%, transparent); text-decoration-style: solid; }
+.sv-none { color: var(--ink-tertiary); font-family: var(--font-body); }
+.sv-h3-tools { display: inline-flex; align-items: center; gap: 8px; }
+.sv-root .sv-m-body h3 button { height: 24px; padding: 0 8px; text-transform: none; letter-spacing: 0; font: 500 0.75rem/1 var(--font-body); }
+/* Message / Trace tabs */
+.sv-tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--rule); }
+.sv-root .sv-tabs [role="tab"] { height: 36px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: none; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.sv-root .sv-tabs [role="tab"][aria-selected="true"] { color: var(--ink-primary); border-bottom-color: var(--accent); }
+.sv-root .sv-tabs [role="tab"]:focus-visible { outline-offset: -2px; }
+.sv-meta-offer { margin-top: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.sv-meta-offer .sv-hint { margin: 0; }

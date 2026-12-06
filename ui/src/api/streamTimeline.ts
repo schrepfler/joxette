@@ -1,4 +1,4 @@
-import { API_V1_BASE, cassettesApi } from './client'
+import { API_V1_BASE, cassettesApi, type Header } from './client'
 import { markStreamAvailable, markStreamUnavailable } from '../stores/streamStatus'
 
 /** The lane of a NULL dimension value; the backend uses the same literal. */
@@ -47,6 +47,8 @@ export interface StreamEvent {
   entity: StreamEntityRef | null
   preview: string | null
 }
+/** The parts of a record the side panel shows beyond the event itself. */
+export interface StreamRecord { value: string | null; headers: Header[] }
 export interface StreamEventPage { events: StreamEvent[]; cursor: string | null; hasMore: boolean }
 export interface LaneStatusEvent { topic: string; state: 'recording' | 'paused' | 'removed' }
 export type LaneState = LaneStatusEvent['state']
@@ -143,21 +145,27 @@ export const streamTimelineApi = {
     return url('/timeline/follow', queryParams(q, false))
   },
 
-  /** The full value (base64url or text) through the existing cassette replay endpoints. */
-  async eventValue(ev: StreamEvent, source: StreamSource): Promise<string | null> {
+  /** The full record (value as base64url or text, and headers) through the existing cassette replay endpoints. */
+  async eventRecord(ev: StreamEvent, source: StreamSource): Promise<StreamRecord | null> {
+    const of = (r: { value: string | null; headers?: Header[] | null }): StreamRecord => ({ value: r.value ?? null, headers: r.headers ?? [] })
     if (source.kind === 'entity') {
       const t = Date.parse(ev.timestamp)
       let cursor: string | undefined
       for (let i = 0; i < MAX_VALUE_PAGES; i++) {
         const page = await cassettesApi.getEntityRecords(source.type, source.id, { from: iso(t), to: iso(t + 1), limit: 50, order: 'asc', cursor })
         const hit = page.data.find(r => r.topic === ev.topic && r.partition === ev.partition && r.offset === ev.offset)
-        if (hit) return hit.value ?? null
+        if (hit) return of(hit)
         if (!page.hasMore || !page.nextCursor) return null
         cursor = page.nextCursor
       }
       return null
     }
     const page = await cassettesApi.getTopicRecords(ev.topic, { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1 })
-    return page.data[0]?.value ?? null
+    return page.data[0] ? of(page.data[0]) : null
+  },
+
+  /** The full value only (see eventRecord). */
+  async eventValue(ev: StreamEvent, source: StreamSource): Promise<string | null> {
+    return (await streamTimelineApi.eventRecord(ev, source))?.value ?? null
   },
 }
