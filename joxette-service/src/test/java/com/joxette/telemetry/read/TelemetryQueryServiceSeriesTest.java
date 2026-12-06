@@ -1,0 +1,144 @@
+package com.joxette.telemetry.read;
+
+import com.joxette.telemetry.read.support.LocalTelemetryLake;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class TelemetryQueryServiceSeriesTest {
+
+    static final Instant FROM = Instant.parse("2026-12-05T10:00:00Z");
+    static final Instant TO = Instant.parse("2026-12-05T10:01:00Z");
+    static final Instant OLD_START = Instant.parse("2026-12-05T09:00:00Z");
+    static final String WRITTEN = "joxette.messages.written";
+
+    LocalTelemetryLake lake;
+    TelemetryQueryService service;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        lake = LocalTelemetryLake.create();
+        service = new TelemetryQueryService(lake, new TelemetrySql("main"), JsonMapper.builder().build());
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        lake.close();
+    }
+
+    private static Instant at(String hms) {
+        return Instant.parse("2026-12-05T" + hms + "Z");
+    }
+
+    private void seedCounter(String instance, String topic, double base) throws Exception {
+        String attrs = "{\"topic\":\"" + topic + "\"}";
+        lake.sum(at("09:59:55"), OLD_START, WRITTEN, base + 90, instance, attrs, true);   // baseline, before window
+        lake.sum(at("10:00:05"), OLD_START, WRITTEN, base + 100, instance, attrs, true);  // +10
+        lake.sum(at("10:00:15"), OLD_START, WRITTEN, base + 200, instance, attrs, true);  // +100
+        lake.sum(at("10:00:15"), OLD_START, WRITTEN, base + 200, instance, attrs, true);  // repeated cumulative point
+        lake.sum(at("10:00:25"), at("10:00:20"), WRITTEN, 50, instance, attrs, true);    // reset: new start time
+    }
+
+    private static List<Double> values(MetricSeries s) {
+        return s.buckets().stream().map(SeriesBucket::value).toList();
+    }
+
+    @Test
+    void counterIsAPerSecondRateWithDuplicatesDroppedResetsHandledAndGaps() throws Exception {
+        seedCounter("h:1", "orders", 0);
+
+        MetricSeries s = service.series(MetricSeriesQuery.of(WRITTEN, "topic=orders", FROM, TO, 10L));
+
+        assertThat(s.kind()).isEqualTo(MetricKind.COUNTER);
+        assertThat(s.buckets()).extracting(SeriesBucket::t).containsExactly(
+                at("10:00:00"), at("10:00:10"), at("10:00:20"), at("10:00:30"), at("10:00:40"), at("10:00:50"));
+        assertThat(values(s)).containsExactly(1.0, 10.0, 5.0, null, null, null);
+        assertThat(s.buckets()).allSatisfy(b -> assertThat(b.min()).isNull());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "topic=orders              | 1.0;10.0;5.0",
+            "topic=payments            | 1.0;10.0;5.0",
+            "''                        | 2.0;20.0;10.0",
+            "instance=h:2              | 1.0;10.0;5.0",
+            "instance=h:2,topic=orders | ''"
+    })
+    void tagsFilterTheSeries(String tags, String expected) throws Exception {
+        seedCounter("h:1", "orders", 0);
+        seedCounter("h:2", "payments", 1000);
+
+        MetricSeries s = service.series(MetricSeriesQuery.of(WRITTEN, tags, FROM, TO, 10L));
+
+        List<Double> nonNull = values(s).stream().filter(v -> v != null).toList();
+        List<Double> want = expected.isEmpty() ? List.of()
+                : Arrays.stream(expected.split(";")).map(Double::valueOf).toList();
+        assertThat(nonNull).containsExactlyElementsOf(want);
+    }
+
+    @Test
+    void gaugeIsAvgMinMaxOverIntAndDoublePoints() throws Exception {
+        lake.gauge(at("10:00:05"), "joxette.consumer.lag", 5.0, null, "h:1", "{\"topic\":\"orders\"}");
+        lake.gauge(at("10:00:07"), "joxette.consumer.lag", null, 15L, "h:1", "{\"topic\":\"orders\"}");
+        lake.gauge(at("10:00:07"), "joxette.consumer.lag", null, 15L, "h:1", "{\"topic\":\"orders\"}");
+
+        MetricSeries s = service.series(MetricSeriesQuery.of("joxette.consumer.lag", null, FROM, TO, 10L));
+
+        assertThat(s.kind()).isEqualTo(MetricKind.GAUGE);
+        assertThat(s.buckets().getFirst()).isEqualTo(new SeriesBucket(at("10:00:00"), 10.0, 5.0, 15.0));
+        assertThat(s.buckets().get(1).value()).isNull();
+    }
+
+    @Test
+    void nonMonotonicSumIsAggregatedLikeAGauge() throws Exception {
+        lake.sum(at("10:00:01"), OLD_START, "joxette.updown", 4, "h:1", "{}", false);
+        lake.sum(at("10:00:02"), OLD_START, "joxette.updown", 8, "h:1", "{}", false);
+
+        MetricSeries s = service.series(MetricSeriesQuery.of("joxette.updown", null, FROM, TO, 10L));
+
+        assertThat(s.kind()).isEqualTo(MetricKind.GAUGE);
+        assertThat(s.buckets().getFirst()).isEqualTo(new SeriesBucket(at("10:00:00"), 6.0, 4.0, 8.0));
+    }
+
+    @Test
+    void histogramIsTheMeanOfTheDeltas() throws Exception {
+        lake.histogram(at("09:59:55"), OLD_START, "joxette.write", "ms", 10, 100, "h:1", "{\"topic\":\"orders\"}");
+        lake.histogram(at("10:00:05"), OLD_START, "joxette.write", "ms", 12, 140, "h:1", "{\"topic\":\"orders\"}");
+
+        MetricSeries s = service.series(MetricSeriesQuery.of("joxette.write", null, FROM, TO, 10L));
+
+        assertThat(s.kind()).isEqualTo(MetricKind.HISTOGRAM);
+        assertThat(s.unit()).isEqualTo("ms");
+        assertThat(s.buckets().getFirst().value()).isEqualTo(20.0);
+    }
+
+    @Test
+    void anUnknownMetricIsAllGaps() {
+        MetricSeries s = service.series(MetricSeriesQuery.of("nope", null, FROM, TO, 10L));
+
+        assertThat(s.kind()).isNull();
+        assertThat(s.buckets()).hasSize(6).allSatisfy(b -> assertThat(b.value()).isNull());
+    }
+
+    @Test
+    void seriesTailReturnsTheNonEmptyTrailingTwoBuckets() throws Exception {
+        seedCounter("h:1", "orders", 0);
+
+        List<SeriesBucket> tail = service.seriesTail(
+                new LiveKey.Series(WRITTEN, Map.of("topic", "orders"), 10), at("10:00:27"));
+
+        assertThat(tail).containsExactly(
+                new SeriesBucket(at("10:00:10"), 10.0, null, null),
+                new SeriesBucket(at("10:00:20"), 5.0, null, null));
+    }
+}
