@@ -15,7 +15,28 @@ import java.util.regex.Pattern;
  * of the step since the epoch. Limits fail with 400 instead of being clamped, so the UI's
  * chunk cache keys (series, step, chunkStart) always match what it gets back.
  */
-public record MetricSeriesQuery(String name, Map<String, String> tags, Instant from, Instant to, long stepSeconds) {
+public record MetricSeriesQuery(String name, Map<String, String> tags, Instant from, Instant to, long stepSeconds,
+                                SeriesAgg agg) {
+
+    /** How a gauge combines several matching series within a bucket. Counters and histograms ignore it. */
+    public enum SeriesAgg {
+        SUM, AVG, MAX;
+
+        /** Null or blank → AVG; anything but sum, avg or max (case-insensitive) is a 400. */
+        public static SeriesAgg parse(String raw) {
+            if (raw == null || raw.isBlank()) return AVG;
+            return switch (raw.trim().toLowerCase(java.util.Locale.ROOT)) {
+                case "sum" -> SUM;
+                case "avg" -> AVG;
+                case "max" -> MAX;
+                default -> throw ValidationException.field("agg", "must be one of sum, avg, max: '" + raw + "'");
+            };
+        }
+
+        public String wire() {
+            return name().toLowerCase(java.util.Locale.ROOT);
+        }
+    }
 
     public static final long MIN_STEP_SECONDS = 10;
     public static final long MAX_STEP_SECONDS = 86_400;
@@ -28,9 +49,19 @@ public record MetricSeriesQuery(String name, Map<String, String> tags, Instant f
 
     public MetricSeriesQuery {
         tags = Collections.unmodifiableMap(new TreeMap<>(tags));
+        if (agg == null) agg = SeriesAgg.AVG;
+    }
+
+    public MetricSeriesQuery(String name, Map<String, String> tags, Instant from, Instant to, long stepSeconds) {
+        this(name, tags, from, to, stepSeconds, SeriesAgg.AVG);
     }
 
     public static MetricSeriesQuery of(String name, String tags, Instant from, Instant to, Long step) {
+        return of(name, tags, from, to, step, null);
+    }
+
+    public static MetricSeriesQuery of(String name, String tags, Instant from, Instant to, Long step, String agg) {
+        SeriesAgg a = SeriesAgg.parse(agg);
         String n = requireName(name);
         Map<String, String> t = parseTags(tags);
         long s = requireStep(step);
@@ -51,7 +82,7 @@ public record MetricSeriesQuery(String name, Map<String, String> tags, Instant f
             throw ValidationException.field("step", "range/step gives " + points + " points; the maximum is "
                     + MAX_POINTS + " — use a larger step or a shorter range");
         }
-        return new MetricSeriesQuery(n, t, alignedFrom, alignedTo, s);
+        return new MetricSeriesQuery(n, t, alignedFrom, alignedTo, s, a);
     }
 
     public static String requireName(String name) {

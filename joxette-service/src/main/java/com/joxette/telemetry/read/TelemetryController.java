@@ -42,7 +42,8 @@ public class TelemetryController {
     }
 
     @Operation(summary = "Metric time series",
-               description = "Buckets aggregated with time_bucket. Counters: per-second rate. Gauges: avg/min/max. "
+               description = "Buckets aggregated with time_bucket. Counters: per-second rate. Gauges: avg/min/max per series, combined across matching series by agg (sum, avg or max; default avg). "
+                       + "agg applies to gauges only: counters always sum per-series rates and histograms stay the pooled mean. "
                        + "Histograms: mean. Empty buckets have value null (a gap, never 0). from/to are aligned to the step. "
                        + "step >= 10 s and at most 2000 points, otherwise 400.")
     @GetMapping("/metrics/series")
@@ -52,8 +53,10 @@ public class TelemetryController {
             @RequestParam(required = false) String tags,
             @Parameter(description = "Window start, ISO-8601") @RequestParam(required = false) Instant from,
             @Parameter(description = "Window end, ISO-8601") @RequestParam(required = false) Instant to,
-            @Parameter(description = "Bucket width in seconds, >= 10") @RequestParam(required = false) Long step) {
-        return queries.series(MetricSeriesQuery.of(name, tags, from, to, step));
+            @Parameter(description = "Bucket width in seconds, >= 10") @RequestParam(required = false) Long step,
+            @Parameter(description = "How a gauge combines several matching series: sum, avg (default) or max. Ignored for counters and histograms")
+            @RequestParam(required = false) String agg) {
+        return queries.series(MetricSeriesQuery.of(name, tags, from, to, step, agg));
     }
 
     @Operation(summary = "Root spans in a window", description = "Newest first. runId is joxette.run.id on maintenance spans. The window is at most 7 days, otherwise 400.")
@@ -85,8 +88,8 @@ public class TelemetryController {
                        + "the request value verbatim; event: unavailable / available are connection-wide. Refetch gaps "
                        + "with /metrics/series on reconnect.")
     @Parameter(name = "series", in = ParameterIn.QUERY, required = true,
-               description = "Repeat once per series (1–32): <name>|<tags>|<step>, e.g. joxette.messages.written|topic=orders|10 "
-                       + "or joxette.consumer.lag||10. URL-encode the value.",
+               description = "Repeat once per series (1–32): <name>|<tags>|<step>[|<agg>], agg = sum, avg (default) or max, gauges only; e.g. joxette.messages.written|topic=orders|10 "
+                       + "or joxette.consumer.lag||10|sum. URL-encode the value.",
                array = @ArraySchema(schema = @Schema(type = "string")))
     @GetMapping(value = "/metrics/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter metricsStream(HttpServletRequest request) {

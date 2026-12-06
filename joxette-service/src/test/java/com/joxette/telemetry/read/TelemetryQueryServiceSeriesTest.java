@@ -109,6 +109,26 @@ class TelemetryQueryServiceSeriesTest {
         assertThat(nonNull).containsExactlyElementsOf(want);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {
+            "SUM ; 30.0 ; 25.0 ; 35.0",
+            "AVG ; 15.0 ; 12.5 ; 17.5",
+            "MAX ; 20.0 ; 20.0 ; 20.0"
+    })
+    void gaugeSeriesAreCombinedByAggAfterPerSeriesAggregation(MetricSeriesQuery.SeriesAgg agg, double value, double min, double max)
+            throws Exception {
+        lake.gauge(at("10:00:02"), "joxette.consumer.lag", 5.0, null, "h:1", "{\"topic\":\"a\"}");
+        lake.gauge(at("10:00:04"), "joxette.consumer.lag", 15.0, null, "h:1", "{\"topic\":\"a\"}");   // series A: avg 10, min 5, max 15
+        lake.gauge(at("10:00:05"), "joxette.consumer.lag", 20.0, null, "h:2", "{\"topic\":\"a\"}");   // series B: 20/20/20
+        lake.gauge(at("10:00:12"), "joxette.consumer.lag", 4.0, null, "h:1", "{\"topic\":\"a\"}");    // only A in the next bucket
+
+        MetricSeries s = service.series(new MetricSeriesQuery("joxette.consumer.lag", Map.of(), FROM, TO, 10L, agg));
+
+        assertThat(s.buckets().get(0)).isEqualTo(new SeriesBucket(at("10:00:00"), value, min, max));
+        assertThat(s.buckets().get(1)).isEqualTo(new SeriesBucket(at("10:00:10"), 4.0, 4.0, 4.0));
+        assertThat(s.buckets().get(2)).isEqualTo(new SeriesBucket(at("10:00:20"), null, null, null));
+    }
+
     @Test
     void gaugeIsAvgMinMaxOverIntAndDoublePoints() throws Exception {
         lake.gauge(at("10:00:05"), "joxette.consumer.lag", 5.0, null, "h:1", "{\"topic\":\"orders\"}");

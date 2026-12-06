@@ -27,8 +27,37 @@ class SeriesStreamRequestTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {
+            "joxette.consumer.lag||10|sum ; SUM ; joxette.consumer.lag||10|sum",
+            "joxette.consumer.lag||10|avg ; AVG ; joxette.consumer.lag||10",
+            "joxette.write|topic=orders|30|max ; MAX ; joxette.write|topic=orders|30|max",
+            "joxette.consumer.lag||10 ; AVG ; joxette.consumer.lag||10"
+    })
+    void parsesAnOptionalAggAsTheFourthPart(String raw, MetricSeriesQuery.SeriesAgg agg, String canonical) {
+        LiveKey.Series key = SeriesStreamRequest.parseKey(raw);
+
+        assertThat(key.agg()).isEqualTo(agg);
+        assertThat(SeriesStreamRequest.encode(key)).isEqualTo(canonical);
+        assertThat(SeriesStreamRequest.parseKey(canonical)).isEqualTo(key);
+    }
+
+    @Test
+    void differentAggsAreDifferentKeys() {
+        assertThat(SeriesStreamRequest.parseKey("m||10|sum")).isNotEqualTo(SeriesStreamRequest.parseKey("m||10"));
+        assertThat(SeriesStreamRequest.parseKey("m||10|sum").label()).contains("sum");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"m||10|median", "m||10|", "m||10|sum|x"})
+    void rejectsAnInvalidAggOrTooManyParts(String raw) {
+        assertThatThrownBy(() -> SeriesStreamRequest.parseKey(raw))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("series");
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"joxette.x|10", "joxette.x||5", "joxette.x||ten", "bad name||10", "joxette.x|topic|10",
-            "a|b|c|d", "joxette.x|k=a|b|10", ""})
+            "a|b|c|d|e", "joxette.x|k=a|b|10", ""})
     void rejectsMalformedKeys(String raw) {
         assertThatThrownBy(() -> SeriesStreamRequest.parseKey(raw))
                 .isInstanceOf(ValidationException.class)

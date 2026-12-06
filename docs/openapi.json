@@ -2774,7 +2774,7 @@
         "parameters" : [ {
           "name" : "series",
           "in" : "query",
-          "description" : "Repeat once per series (1–32): <name>|<tags>|<step>, e.g. joxette.messages.written|topic=orders|10 or joxette.consumer.lag||10. URL-encode the value.",
+          "description" : "Repeat once per series (1–32): <name>|<tags>|<step>[|<agg>], agg = sum, avg (default) or max, gauges only; e.g. joxette.messages.written|topic=orders|10 or joxette.consumer.lag||10|sum. URL-encode the value.",
           "required" : true,
           "schema" : {
             "type" : "array",
@@ -2801,7 +2801,7 @@
       "get" : {
         "tags" : [ "Telemetry" ],
         "summary" : "Metric time series",
-        "description" : "Buckets aggregated with time_bucket. Counters: per-second rate. Gauges: avg/min/max. Histograms: mean. Empty buckets have value null (a gap, never 0). from/to are aligned to the step. step >= 10 s and at most 2000 points, otherwise 400.",
+        "description" : "Buckets aggregated with time_bucket. Counters: per-second rate. Gauges: avg/min/max per series, combined across matching series by agg (sum, avg or max; default avg). agg applies to gauges only: counters always sum per-series rates and histograms stay the pooled mean. Histograms: mean. Empty buckets have value null (a gap, never 0). from/to are aligned to the step. step >= 10 s and at most 2000 points, otherwise 400.",
         "operationId" : "series",
         "parameters" : [ {
           "name" : "name",
@@ -2845,6 +2845,14 @@
           "schema" : {
             "type" : "integer",
             "format" : "int64"
+          }
+        }, {
+          "name" : "agg",
+          "in" : "query",
+          "description" : "How a gauge combines several matching series: sum, avg (default) or max. Ignored for counters and histograms",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
           }
         } ],
         "responses" : {

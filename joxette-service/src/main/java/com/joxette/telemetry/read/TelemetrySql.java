@@ -84,7 +84,11 @@ public final class TelemetrySql {
         return new SqlQuery(sql, p);
     }
 
-    /** Gauge (or non-monotonic sum) → avg/min/max per bucket. {@code table} is the source table. */
+    /**
+     * Gauge (or non-monotonic sum) → avg/min/max per bucket. {@code table} is the source table.
+     * Two stages: avg/min/max per series (instance plus attributes) within the bucket, then each
+     * combined across series by {@code q.agg()} (sum, avg or max). A bucket with no series is absent.
+     */
     public SqlQuery gaugeSeries(MetricSeriesQuery q, String table) {
         if (!table.equals("otlp_metrics_gauge") && !table.equals("otlp_metrics_sum")) {
             throw new IllegalArgumentException("Not a gauge table: " + table);
@@ -98,9 +102,14 @@ public final class TelemetrySql {
                          coalesce(m.double_value, CAST(m.int_value AS DOUBLE)) AS v
                   FROM %s.%s m%s
                 )
-                SELECT time_bucket(to_seconds(%s), ts, %s) AS t, avg(v) AS value, min(v) AS min, max(v) AS max
-                FROM pts GROUP BY 1 ORDER BY 1
-                """.formatted(prefix, table, where, ref("step"), EPOCH);
+                , per_series AS (
+                  SELECT time_bucket(to_seconds(%s), ts, %s) AS t, sid, attrs,
+                         avg(v) AS a, min(v) AS lo, max(v) AS hi
+                  FROM pts GROUP BY ALL
+                )
+                SELECT t, AGG(a) AS value, AGG(lo) AS min, AGG(hi) AS max
+                FROM per_series GROUP BY 1 ORDER BY 1
+                """.formatted(prefix, table, where, ref("step"), EPOCH).replace("AGG(", q.agg().wire() + "(");
         return new SqlQuery(sql, p);
     }
 

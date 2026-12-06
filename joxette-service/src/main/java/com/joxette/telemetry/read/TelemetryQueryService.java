@@ -69,7 +69,7 @@ public class TelemetryQueryService implements LiveQueries {
     public List<SeriesBucket> seriesTail(LiveKey.Series key, Instant now) {
         long step = key.stepSeconds();
         Instant end = MetricSeriesQuery.floor(now, step).plusSeconds(step);
-        MetricSeriesQuery q = new MetricSeriesQuery(key.name(), key.tags(), end.minusSeconds(2 * step), end, step);
+        MetricSeriesQuery q = new MetricSeriesQuery(key.name(), key.tags(), end.minusSeconds(2 * step), end, step, key.agg());
         KindInfo kind = kind(q);
         return kind == null ? List.of() : rawBuckets(q, kind, now);
     }

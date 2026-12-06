@@ -142,6 +142,31 @@ class TelemetryControllerTest {
     }
 
     @Test
+    void seriesPassesAggAndRejectsAnInvalidOne() throws Exception {
+        MetricSeriesQuery q = MetricSeriesQuery.of("joxette.consumer.lag", null, T0, T0.plusSeconds(20), 10L, "sum");
+        when(queries.series(q)).thenReturn(new MetricSeries(q.name(), q.tags(), MetricKind.GAUGE, null, 10,
+                q.from(), q.to(), List.of(new SeriesBucket(T0, 30.0, 25.0, 35.0))));
+
+        mvc.perform(get("/telemetry/metrics/series").param("name", "joxette.consumer.lag").param("agg", "sum")
+                        .param("from", "2026-12-05T10:00:00Z").param("to", "2026-12-05T10:00:20Z").param("step", "10"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.buckets[0].value").value(30.0));
+
+        mvc.perform(get("/telemetry/metrics/series").param("name", "joxette.consumer.lag").param("agg", "median")
+                        .param("from", "2026-12-05T10:00:00Z").param("to", "2026-12-05T10:00:20Z").param("step", "10"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errorCode").value("ERR_VALIDATION"));
+    }
+
+    @Test
+    void metricsStreamSubscribesAFourPartKeyWithItsAgg() throws Exception {
+        mvc.perform(get("/telemetry/metrics/stream").param("series", "joxette.consumer.lag||10|sum"))
+           .andExpect(request().asyncStarted());
+
+        verify(hub).subscribe(eq(new LiveKey.Series("joxette.consumer.lag", Map.of(), 10, MetricSeriesQuery.SeriesAgg.SUM)), any());
+    }
+
+    @Test
     void metricsStreamSubscribesOneHubKeyPerSeriesValue() throws Exception {
         mvc.perform(get("/telemetry/metrics/stream")
                         .param("series", "joxette.messages.written|topic=orders|10", "joxette.consumer.lag||30"))

@@ -8,14 +8,20 @@ public sealed interface LiveKey {
 
     String label();
 
-    record Series(String name, Map<String, String> tags, long stepSeconds) implements LiveKey {
+    record Series(String name, Map<String, String> tags, long stepSeconds, MetricSeriesQuery.SeriesAgg agg)
+            implements LiveKey {
         public Series {
             tags = Map.copyOf(tags);
+            if (agg == null) agg = MetricSeriesQuery.SeriesAgg.AVG;
+        }
+
+        public Series(String name, Map<String, String> tags, long stepSeconds) {
+            this(name, tags, stepSeconds, MetricSeriesQuery.SeriesAgg.AVG);
         }
 
         @Override
         public String label() {
-            return "series:" + name + (tags.isEmpty() ? "" : new TreeMap<>(tags).toString()) + "@" + stepSeconds + "s";
+            return "series:" + name + (tags.isEmpty() ? "" : new TreeMap<>(tags).toString()) + "@" + stepSeconds + "s/" + agg.wire();
         }
     }
 
