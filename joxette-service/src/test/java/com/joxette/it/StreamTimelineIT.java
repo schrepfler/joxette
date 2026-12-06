@@ -59,6 +59,7 @@ class StreamTimelineIT {
     static final String KEYS = "stl.keys";
     static final String ENTITY = "stlorder";
     static boolean seeded;
+    static Throwable seedFailure;
     static Instant from;
     static Instant to;
 
@@ -70,6 +71,16 @@ class StreamTimelineIT {
     void seed() throws Exception {
         http = RestClient.create();
         if (seeded) return;
+        if (seedFailure != null) throw new IllegalStateException("seeding failed earlier", seedFailure);
+        try {
+            doSeed();
+        } catch (Throwable t) {
+            seedFailure = t;   // later tests report the first error instead of a Conflict from a half-done seed
+            throw t;
+        }
+    }
+
+    private void doSeed() throws Exception {
         createKafkaTopic(ORDERS, 2);
         createKafkaTopic(PAYMENTS, 1);
         createKafkaTopic(KEYS, 1);
@@ -113,17 +124,27 @@ class StreamTimelineIT {
 
         assertThat(d.get("stepSeconds").asLong()).isEqualTo(60);
         Map<String, Long> totals = new HashMap<>();
-        long created = 0;
+        Map<String, Map<String, Long>> colours = new HashMap<>();
         for (JsonNode lane : d.get("lanes")) {
-            totals.put(lane.get("lane").asText(), lane.get("total").asLong());
+            String name = lane.get("lane").asText();
+            totals.put(name, lane.get("total").asLong());
+            long sum = 0;
             for (JsonNode bucket : lane.get("buckets")) {
                 assertThat(bucket.get("t").asLong() % 60_000).isZero();
-                JsonNode c = bucket.get("byColour").get("OrderCreated");
-                if (c != null) created += c.asLong();
+                long count = bucket.get("count").asLong();
+                sum += count;
+                long colourSum = 0;
+                for (var e : bucket.get("byColour").properties()) {
+                    colours.computeIfAbsent(name, k -> new HashMap<>()).merge(e.getKey(), e.getValue().asLong(), Long::sum);
+                    colourSum += e.getValue().asLong();
+                }
+                assertThat(colourSum).isEqualTo(count);
             }
+            assertThat(sum).as("bucket counts of lane " + name).isEqualTo(lane.get("total").asLong());
         }
         assertThat(totals).isEqualTo(Map.of(ORDERS, 6L, PAYMENTS, 55L));
-        assertThat(created).isEqualTo(3);
+        assertThat(colours.get(ORDERS)).isEqualTo(Map.of("OrderCreated", 3L, "OrderPaid", 3L));
+        assertThat(colours.get(PAYMENTS)).isEqualTo(Map.of("(none)", 55L));
         assertThat(d.get("other").isNull()).isTrue();
     }
 
@@ -137,6 +158,19 @@ class StreamTimelineIT {
         assertThat(d.get("lanes").get(0).get("total").asLong()).isZero();
         assertThat(d.get("other").get("values").asLong()).isEqualTo(6);   // 55 values, 49 kept beside the pin
         assertThat(d.get("other").get("total").asLong()).isEqualTo(6);
+        assertThat(d.get("other").get("buckets")).isNotEmpty();
+        long otherBuckets = 0;
+        for (JsonNode b : d.get("other").get("buckets")) otherBuckets += b.get("count").asLong();
+        assertThat(otherBuckets).isEqualTo(6);
+        List<String> kept = new ArrayList<>();
+        d.get("lanes").forEach(l -> kept.add(l.get("lane").asText()));
+        assertThat(kept).doesNotHaveDuplicates();
+        List<String> values = new ArrayList<>();
+        for (int i = 0; i < 55; i++) values.add(String.valueOf(i));
+        values.sort(null);   // ties are broken by lane value
+        List<String> expected = new ArrayList<>(List.of("never-seen"));
+        expected.addAll(values.subList(0, 49));
+        assertThat(kept).containsExactlyInAnyOrderElementsOf(expected);
     }
 
     @Test
@@ -152,20 +186,46 @@ class StreamTimelineIT {
     void pagesEventsWithACursorAndAttributesEntities() {
         List<JsonNode> events = new ArrayList<>();
         String cursor = null;
+        int pages = 0;
         do {
             Map<String, List<String>> params = new HashMap<>(Map.of("topics", List.of(ORDERS + "," + PAYMENTS), "limit", List.of("7")));
             if (cursor != null) params.put("cursor", List.of(cursor));
             JsonNode page = get("/v1/timeline/events", params);
+            if (pages == 0) {
+                assertThat(page.get("events")).hasSize(7);
+                assertThat(page.get("cursor").isNull()).isFalse();
+                assertThat(page.get("hasMore").asBoolean()).isTrue();
+            }
+            pages++;
             page.get("events").forEach(events::add);
             cursor = page.get("cursor").isNull() ? null : page.get("cursor").asText();
             assertThat(page.get("hasMore").asBoolean()).isEqualTo(cursor != null);
         } while (cursor != null);
 
+        assertThat(pages).isEqualTo(9);
         assertThat(events).hasSize(61);
+        java.util.Comparator<JsonNode> timeOrder = java.util.Comparator
+                .comparing((JsonNode e) -> Instant.parse(e.get("timestamp").asText()))
+                .thenComparing(e -> e.get("topic").asText())
+                .thenComparingInt(e -> e.get("partition").asInt())
+                .thenComparingLong(e -> e.get("offset").asLong());
         for (int i = 1; i < events.size(); i++) {
-            assertThat(Instant.parse(events.get(i).get("timestamp").asText()))
-                    .isAfterOrEqualTo(Instant.parse(events.get(i - 1).get("timestamp").asText()));
+            assertThat(timeOrder.compare(events.get(i - 1), events.get(i))).as("event %d is after event %d", i, i - 1).isNegative();
         }
+        List<String> paymentKeys = events.stream().filter(e -> e.get("topic").asText().equals(PAYMENTS))
+                .map(e -> e.get("key").asText()).toList();
+        List<String> expectedPayments = new ArrayList<>();
+        for (int i = 0; i < 55; i++) expectedPayments.add("p" + i);
+        assertThat(paymentKeys).containsExactlyInAnyOrderElementsOf(expectedPayments);
+        List<JsonNode> orders = events.stream().filter(e -> e.get("topic").asText().equals(ORDERS)).toList();
+        assertThat(orders.stream().map(e -> e.get("key").asText()).toList())
+                .containsExactlyInAnyOrder("o-1", "o-1", "o-2", "o-2", "o-3", "o-3");
+        for (JsonNode o : orders) {
+            assertThat(o.get("entity").get("type").asText()).isEqualTo(ENTITY);
+            assertThat(o.get("entity").get("id").asText()).isEqualTo(o.get("key").asText());
+        }
+        events.stream().filter(e -> e.get("topic").asText().equals(PAYMENTS))
+                .forEach(e -> assertThat(e.get("entity").isNull()).isTrue());
         JsonNode order = events.stream().filter(e -> e.get("topic").asText().equals(ORDERS)).findFirst().orElseThrow();
         assertThat(order.get("entity").get("type").asText()).isEqualTo(ENTITY);
         assertThat(order.get("entity").get("id").asText()).startsWith("o-");
@@ -225,11 +285,7 @@ class StreamTimelineIT {
     }
 
     void post(String path, Object body) {
-        try {
-            http.post().uri("http://localhost:" + port + path).body(body).retrieve().toBodilessEntity();
-        } catch (HttpClientErrorException.Conflict ignored) {
-            // already registered by an earlier run in the same context
-        }
+        http.post().uri("http://localhost:" + port + path).body(body).retrieve().toBodilessEntity();
     }
 
     static void createKafkaTopic(String topic, int partitions) throws Exception {

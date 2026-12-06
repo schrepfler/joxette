@@ -67,11 +67,12 @@ class StreamFollowIT {
     final class Sse implements AutoCloseable {
         final HttpClient client = HttpClient.newHttpClient();
         final List<Map.Entry<String, JsonNode>> events = new CopyOnWriteArrayList<>();
+        final Thread reader;
 
         Sse(String query) {
             HttpRequest req = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/timeline/follow?" + query))
-                    .header("Accept", "text/event-stream").build();
-            Thread.ofVirtual().start(() -> {
+                    .header("Accept", "text/event-stream").timeout(Duration.ofMinutes(2)).build();
+            reader = Thread.ofVirtual().start(() -> {
                 try {
                     HttpResponse<java.util.stream.Stream<String>> res = client.send(req, HttpResponse.BodyHandlers.ofLines());
                     String[] name = {"message"};
@@ -93,6 +94,11 @@ class StreamFollowIT {
         @Override
         public void close() {
             client.shutdownNow();
+            try {
+                reader.join(Duration.ofSeconds(2));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -131,7 +137,8 @@ class StreamFollowIT {
             }
             // raw keys survive the follow encoding unchanged
             await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(sse.named("event"))
-                    .extracting(e -> e.get("key").asText()).contains("order-789", "a.b:c"));
+                    .extracting(e -> e.get("lane").asText() + "/" + e.get("key").asText())
+                    .contains(A + "/order-789", B + "/a.b:c"));
 
             http.post().uri(base + "/v1/topics/" + A + "/pause").retrieve().toBodilessEntity();
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(sse.named("lane-status"))
@@ -154,6 +161,8 @@ class StreamFollowIT {
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(again.named("lane-status"))
                     .extracting(n -> n.get("topic").asText() + ":" + n.get("state").asText())
                     .contains(A + ":paused", B + ":recording"));
+            // events are live-only: the gap is not replayed on the stream
+            assertThat(again.named("event")).extracting(e -> e.get("key").asText()).doesNotContain("gap1", "gap2");
             // the client's gap fill: GET /events from the last event it saw
             URI uri = UriComponentsBuilder.fromUriString(base + "/v1/timeline/events")
                     .queryParam("topics", A + "," + B)
