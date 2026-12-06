@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DensityBucket, FilterChip, StreamEvent } from '../../api/streamTimeline'
 import {
-  chipForJsonSelect, chipMatches, fetchSelectedEvent, fitRange, fitRangeOutcome, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
+  busyTraceRadius, centredTraceWindow, chipForJsonSelect, chipMatches, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRange, fitRangeOutcome, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
   summarySelectionOf, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
 } from './streamView'
 import { cassettesApi } from '../../api/client'
@@ -237,11 +237,73 @@ describe('selected event lookup', () => {
     const hit = e('orders', t, 7)
     const events = vi.spyOn(streamTimelineApi, 'events').mockResolvedValueOnce({ events: [e('orders', t, 6), hit], cursor: null, hasMore: false })
     await expect(fetchSelectedEvent(q, { topic: 'orders', partition: 1, offset: 7 })).resolves.toBe(hit)
-    expect(events).toHaveBeenCalledWith(q, t, t + 1, { limit: 2000 })
+    expect(events).toHaveBeenCalledWith(q, t, t + 1, { limit: 2000 }, undefined)
   })
   it('is null when the record is gone', async () => {
     vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValueOnce({ data: [], hasMore: false, nextCursor: null } as unknown as
       Awaited<ReturnType<typeof cassettesApi.getTopicRecords>>)
     await expect(fetchSelectedEvent(q, { topic: 'orders', partition: 1, offset: 7 })).resolves.toBeNull()
+  })
+})
+
+describe('I3: dim chips the client cannot judge', () => {
+  const long = `{"status":"PAID","pad":"${'x'.repeat(300)}`.slice(0, 256)   // a preview cut at 256 characters
+  const events = [e('1', 0, 1), e('1', 1, 2, { preview: long }), e('1', 2, 3, { preview: long })]
+  it.each<[FilterChip, string, number]>([
+    [{ mode: 'dim', key: 'header:x', value: 'y' }, 'never', 3],
+    [{ mode: 'dim', key: 'json:$.status', value: 'PAID' }, 'partial', 2],
+    [{ mode: 'dim', key: 'messageType', value: 'Created' }, 'ok', 0],
+    [{ mode: 'hide', key: 'header:x', value: 'y' }, 'ok', 0],
+  ])('%o → %s (%i undecided)', (chip, support, undecided) => {
+    expect(dimSupport(chip, 'partition', null, events)).toMatchObject({ support, undecided })
+  })
+  it('a header chip that is the colour dimension can dim', () => {
+    expect(dimSupport({ mode: 'dim', key: 'header:x', value: 'y' }, 'partition', 'header:x', events).support).toBe('ok')
+  })
+  it('an undecided event is not dimmed (and so needs the note)', () => {
+    expect(isDimmedBy([{ mode: 'dim', key: 'json:$.status', value: 'NOPE' }], 'partition', null)(events[1])).toBe(false)
+  })
+})
+
+describe('I2: colour legend', () => {
+  it('counts colour values of events lanes and of density buckets in view, most first', () => {
+    const lanes: Pick<CanvasLane, 'mode' | 'events' | 'buckets'>[] = [
+      { mode: 'events' as const, buckets: [], events: [e('a', 0, 1, { colour: 'PAID' }), e('a', 1, 2, { colour: null })] },
+      { mode: 'density' as const, events: [], buckets: [
+        { t: 0, count: 5, byColour: { PAID: 3, NEW: 2 } }, { t: 120_000, count: 9, byColour: { NEW: 9 } }] },
+    ]
+    expect(colourLegend(lanes, { t0: 0, t1: 60_000 }, 60)).toEqual([
+      { value: 'PAID', count: 4 }, { value: 'NEW', count: 2 }, { value: '(none)', count: 1 }])
+  })
+})
+
+describe('ledger #19: trace of a busy entity', () => {
+  it('narrows to a window centred on the selected time when a page is truncated', async () => {
+    const t = Date.UTC(2026, 0, 10)
+    const first = traceWindow(t)
+    const page = Array.from({ length: 2000 }, (_, i) => e('a', first.from + i * 1000, i))
+    const calls: [number, number][] = []
+    const got = await fetchTrace(async (from, to) => {
+      calls.push([from, to])
+      return calls.length === 1 ? { events: page, hasMore: true } : { events: [e('a', t, 99)], hasMore: false }
+    }, t, null)
+    expect(calls).toHaveLength(2)
+    const [from, to] = calls[1]
+    expect(from).toBeLessThanOrEqual(t)
+    expect(to).toBeGreaterThan(t)
+    expect(to - from).toBeLessThan(first.to - first.from)
+    expect(got).toMatchObject({ truncated: false, radius: busyTraceRadius(page, first.from, TRACE_RADIUS_MS) })
+    expect(centredTraceWindow(t, got.radius!)).toEqual({ slot: got.slot, from, to })
+  })
+  it('says it is truncated when even the narrowest windows have more', async () => {
+    const t = Date.UTC(2026, 0, 10)
+    let n = 0
+    const got = await fetchTrace(async from => { n++; return { events: [e('a', from, 1), e('a', from + 1, 2)], hasMore: true } }, t, null)
+    expect(n).toBeGreaterThanOrEqual(2)
+    expect(n).toBeLessThanOrEqual(3)
+    expect(got.truncated).toBe(true)
+  })
+  it('each retry narrows', () => {
+    expect(busyTraceRadius([e('a', 0, 1)], 0, 4000)).toBeLessThan(4000)
   })
 })

@@ -4,6 +4,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { streamTimelineApi, type FilterChip, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import { useDebounce } from '../../hooks/useDebounce'
 import { tryParseValue } from '../../lib/encoding'
 import { clock, duration } from './streamDraw'
 import { copyText, StreamHeaders, StreamJson, useFlash } from './StreamJson'
@@ -14,6 +15,8 @@ export type PanelTab = 'message' | 'trace'
 
 export const PANEL_DEFAULT = 440
 export const PANEL_MIN = 320
+/** The full record is asked for once stepping (← / → key repeat) has settled on an event this long (I5). */
+export const RECORD_SETTLE_MS = 150
 const PANEL_KEY = 'joxette.stream.panelWidth'
 
 export interface StreamSidePanelProps {
@@ -21,6 +24,8 @@ export interface StreamSidePanelProps {
   source: StreamSource
   trace: TraceStep[]
   traceLoading: boolean
+  /** The trace window still had more events than one page: the trace shows those around this event. */
+  traceTruncated?: boolean
   width: number
   onWidth(width: number): void
   onClose(): void
@@ -52,12 +57,19 @@ export function storedPanelWidth(): number {
 export function StreamSidePanel(p: StreamSidePanelProps) {
   const handle = useRef<HTMLDivElement>(null)
   const drag = useRef<{ x: number; width: number } | null>(null)
+  // One record request per settled selection, not per step: the meta grid and preview show at once, the
+  // full value once the selection has been still for RECORD_SETTLE_MS. A request for an event that is no
+  // longer selected loses its observer and is aborted (the signal reaches fetch).
+  const key = eventKey(p.event)
+  const settledKey = useDebounce(key, RECORD_SETTLE_MS)
   const record = useQuery({
-    queryKey: ['stream', 'record', eventKey(p.event)],
-    queryFn: () => streamTimelineApi.eventRecord(p.event, p.source),
+    queryKey: ['stream', 'record', key],
+    queryFn: ({ signal }) => streamTimelineApi.eventRecord(p.event, p.source, signal),
+    enabled: settledKey === key,
     staleTime: Infinity,
     retry: 1,
   })
+  const recordPending = record.isLoading || (settledKey !== key && record.data === undefined)
   const [copyLabel, flashCopy] = useFlash('Copy JSON', 1400)
   const [traceCopyLabel, flashTraceCopy] = useFlash('Copy', 1600)
 
@@ -202,7 +214,7 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
               <button key={t} type="button" role="tab" id={`${ids}-tab-${t}`} aria-controls={`${ids}-panel-${t}`}
                 aria-selected={shown === t} tabIndex={shown === t ? 0 : -1} data-testid={`stream-tab-${t}`}
                 ref={el => { tabRefs.current[t] = el }} onClick={() => setTab(t)}>
-                {t === 'message' ? 'Message' : `Trace (${p.traceLoading ? '…' : p.trace.length})`}
+                {t === 'message' ? 'Message' : `Trace (${p.traceLoading ? '…' : `${p.trace.length}${p.traceTruncated ? '+' : ''}`})`}
               </button>
             ))}
           </div>
@@ -251,19 +263,21 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
               {rec?.value != null && (
                 <p className="sv-hint">Click an underlined value to add it as a filter. Click it again to remove it.</p>
               )}
-              {record.isLoading && <p className="sv-hint">Loading the event…</p>}
+              {recordPending && <p className="sv-hint">Loading the event…</p>}
               {record.error && <p className="sv-error">The full value could not be loaded: {(record.error as Error).message}</p>}
               {rec?.value != null ? (
                 <StreamJson key={eventKey(e)} raw={rec.value} filters={p.filters} onToggleChip={p.onToggleChip} />
-              ) : !record.isLoading && !record.error ? (
-                <p className="sv-hint">{e.preview ?? 'No value'}</p>
+              ) : !record.error ? (
+                // The preview at once (and while the full value loads), or when there is no full value.
+                <p className="sv-hint" data-testid="stream-preview">{e.preview ?? 'No value'}</p>
               ) : null}
             </>
           ) : (
             <>
               <h3>
                 <span>Trace · {p.traceLoading ? 'loading…' : `${p.trace.length} events`}
-                  {p.trace.length > 1 && ` · ${duration(p.trace[p.trace.length - 1].t - p.trace[0].t)}`}</span>
+                  {p.trace.length > 1 && ` · ${duration(p.trace[p.trace.length - 1].t - p.trace[0].t)}`}
+                  {!p.traceLoading && p.traceTruncated && <span data-testid="stream-trace-truncated"> · more not shown (busy entity: the events around this one)</span>}</span>
                 <span className="sv-h3-tools">
                   {p.trace.length > 0 && (
                     <button type="button" title="Copy this trace's events as JSON (previews, not full values)" onClick={() => void copyTrace()}

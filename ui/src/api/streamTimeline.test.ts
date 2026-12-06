@@ -109,7 +109,7 @@ describe('eventValue', () => {
   it('reads one topic record by partition and offset', async () => {
     const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
     expect(await streamTimelineApi.eventValue(ev, q.source)).toBe('v')
-    expect(spy).toHaveBeenCalledWith('orders', { partition: 1, offset_from: 7, offset_to: 7, limit: 1 })
+    expect(spy).toHaveBeenCalledWith('orders', { partition: 1, offset_from: 7, offset_to: 7, limit: 1 }, undefined)
   })
 
   it('finds an entity record on a later page', async () => {

@@ -137,24 +137,123 @@ export function niceCeil(n: number): number {
 }
 
 // ---- events -----------------------------------------------------------------------------
+/*
+ * Immutability contract: a StreamEvent is never mutated after it is received (from a page, a chunk or
+ * follow). Its derived times are cached per object below (WeakMap), as are draw caches elsewhere; a
+ * changed event must be a new object.
+ */
 export const eventKey = (e: Pick<StreamEvent, 'topic' | 'partition' | 'offset'>): string => `${e.topic}:${e.partition}:${e.offset}`
-export const eventTime = (e: StreamEvent): number => Date.parse(e.timestamp)
 
-/** Whole microseconds since the epoch, from the ISO instant (fraction of 0-9 digits, truncated to 6). */
+const timeCache = new WeakMap<StreamEvent, number>()
+/** Epoch ms of the event's producer timestamp; computed once per event. */
+export function eventTime(e: StreamEvent): number {
+  let t = timeCache.get(e)
+  if (t === undefined) {
+    t = Date.parse(e.timestamp)
+    timeCache.set(e, t)
+  }
+  return t
+}
+
+const microsCache = new WeakMap<StreamEvent, number>()
+/** Whole microseconds since the epoch, from the ISO instant (fraction of 0-9 digits, truncated to 6); computed once per event. */
 export function eventMicros(e: StreamEvent): number {
-  const frac = /\.(\d+)/.exec(e.timestamp)?.[1] ?? ''
-  const whole = Date.parse(e.timestamp.replace(/\.\d+/, ''))
-  return whole * 1000 + Number(frac.padEnd(6, '0').slice(0, 6))
+  let us = microsCache.get(e)
+  if (us === undefined) {
+    const frac = /\.(\d+)/.exec(e.timestamp)?.[1] ?? ''
+    const whole = Date.parse(e.timestamp.replace(/\.\d+/, ''))
+    us = whole * 1000 + Number(frac.padEnd(6, '0').slice(0, 6))
+    microsCache.set(e, us)
+  }
+  return us
 }
 
 export function compareEvents(a: StreamEvent, b: StreamEvent): number {
   return cmp(eventMicros(a), eventMicros(b)) || cmpStr(a.topic, b.topic) || cmp(a.partition, b.partition) || cmp(a.offset, b.offset)
 }
 
+/** De-duplicated by key (a later list wins) and time-sorted. */
 export function mergeEvents(lists: StreamEvent[][]): StreamEvent[] {
   const byKey = new Map<string, StreamEvent>()
   for (const list of lists) for (const e of list) byKey.set(eventKey(e), e)
   return [...byKey.values()].sort(compareEvents)
+}
+
+/** Linear merge of two time-sorted lists; an event in both (same key, so equal under compareEvents) is taken from `b`. */
+export function mergeSortedEvents(a: StreamEvent[], b: StreamEvent[]): StreamEvent[] {
+  if (b.length === 0) return a
+  if (a.length === 0) return b
+  const out: StreamEvent[] = new Array(a.length + b.length)
+  let i = 0
+  let j = 0
+  let n = 0
+  while (i < a.length && j < b.length) {
+    const c = compareEvents(a[i], b[j])
+    if (c < 0) out[n++] = a[i++]
+    else if (c > 0) out[n++] = b[j++]
+    else { out[n++] = b[j++]; i++ }
+  }
+  while (i < a.length) out[n++] = a[i++]
+  while (j < b.length) out[n++] = b[j++]
+  out.length = n
+  return out
+}
+
+/** The events of a time-sorted list with `t0 <= time < t1`, by binary search. */
+export function eventsInRange(sorted: StreamEvent[], t0: number, t1: number): StreamEvent[] {
+  const first = (t: number) => {
+    let lo = 0
+    let hi = sorted.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (eventTime(sorted[mid]) < t) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  const lo = first(t0)
+  const hi = Math.max(lo, first(t1))
+  return lo === 0 && hi === sorted.length ? sorted : sorted.slice(lo, hi)
+}
+
+/** A pushed event with the time it reached the browser (not its producer timestamp) and its arrival number (increasing). */
+export interface LiveEntry { event: StreamEvent; arrivedAt: number; seq: number }
+
+/**
+ * The live buffer in time order, kept incrementally. The buffer is append-only in arrival order (`seq`
+ * increasing) apart from dropping a prefix when it is capped; any other change (a prune) replaces the
+ * array. So an update sorts only the new tail and merges it in, instead of sorting everything again.
+ */
+export class SortedLiveEvents {
+  private buf: LiveEntry[] | null = null
+  private lastSeq = -Infinity
+  private sorted: LiveEntry[] = []
+  private out: StreamEvent[] = []
+
+  update(buf: LiveEntry[]): StreamEvent[] {
+    const byTime = (x: LiveEntry, y: LiveEntry) => compareEvents(x.event, y.event)
+    if (buf !== this.buf) {
+      this.buf = buf
+      this.sorted = [...buf].sort(byTime)
+    } else {
+      const minSeq = buf.length ? buf[0].seq : Infinity
+      if (this.sorted.length && this.sorted.some(l => l.seq < minSeq)) this.sorted = this.sorted.filter(l => l.seq >= minSeq)
+      let from = buf.length
+      while (from > 0 && buf[from - 1].seq > this.lastSeq) from--
+      const tail = buf.slice(from).sort(byTime)
+      if (tail.length === 0 && this.out.length === this.sorted.length) return this.out
+      const merged: LiveEntry[] = []
+      let i = 0
+      let j = 0
+      while (i < this.sorted.length && j < tail.length) merged.push(byTime(this.sorted[i], tail[j]) <= 0 ? this.sorted[i++] : tail[j++])
+      while (i < this.sorted.length) merged.push(this.sorted[i++])
+      while (j < tail.length) merged.push(tail[j++])
+      this.sorted = merged
+    }
+    this.lastSeq = buf.length ? buf[buf.length - 1].seq : this.lastSeq
+    this.out = this.sorted.map(l => l.event)
+    return this.out
+  }
 }
 
 /** engine/src/lib.rs `pick`: the event of one lane nearest to `t`, within `toleranceMs`. */

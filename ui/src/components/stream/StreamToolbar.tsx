@@ -4,11 +4,12 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { topicsApi } from '../../api/client'
-import type { FilterChip, LaneDimension, StreamEvent, StreamSource } from '../../api/streamTimeline'
+import { NONE_LANE, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { TimeWindowBar } from '../TimeWindowBar'
-import { clock } from './streamDraw'
+import { clock, colourIndex, short } from './streamDraw'
 import { parseDimension, parseFilter, parseSource } from './streamUrlState'
 import { eventKey } from './streamLayout'
+import type { DimSupport, LegendEntry } from './streamView'
 
 export interface StreamToolbarProps {
   source: StreamSource | null
@@ -33,6 +34,42 @@ export interface StreamToolbarProps {
   onFit(): void
   onLive(): void
   error: string | null
+  /** Whether a dim chip can be judged on the events in view (null: not known, treated as fine). */
+  dimSupport?(chip: FilterChip): DimSupport | null
+}
+
+/** Palette slots: the same `--chart-cat-N` tokens and hash the canvas uses for a colour value. */
+const PALETTE_SIZE = 10
+const LEGEND_MAX = 12
+
+/** I2: what each colour means. Colour values in view with their counts; the canvas tooltip repeats the value. */
+export function ColourLegend({ dimension, entries }: { dimension: LaneDimension; entries: LegendEntry[] }) {
+  const shown = entries.slice(0, LEGEND_MAX)
+  const rest = entries.length - shown.length
+  return (
+    <div className="sv-legend" role="group" aria-label={`Colour legend: ${dimension}`} data-testid="stream-legend">
+      <span className="sv-legend-title">Colour · {dimension}</span>
+      {entries.length === 0 && <span className="sv-legend-empty">no values in view</span>}
+      <ul>
+        {shown.map(e => (
+          <li key={e.value} data-testid="stream-legend-entry"
+            title={e.value === NONE_LANE ? 'No value: drawn in the lane colour where events are shown' : undefined}>
+            <span className="sv-swatch" aria-hidden="true" style={{ background: `var(--chart-cat-${colourIndex(e.value, PALETTE_SIZE) + 1})` }} />
+            <span className="v">{e.value}</span>
+            <span className="n">{short(e.count)}</span>
+          </li>
+        ))}
+        {rest > 0 && <li className="more">+{rest} more</li>}
+      </ul>
+    </div>
+  )
+}
+
+/** I3: the note for a dim chip the client cannot (fully) judge. */
+function dimNote(s: DimSupport | null): string | null {
+  if (!s || s.support === 'ok') return null
+  if (s.support === 'never') return 'Cannot dim: the timeline\'s events do not carry header values. Hide filters are applied by the server.'
+  return `Cannot dim ${s.undecided} of ${s.total} events in view: their preview is cut at 256 characters or is not JSON. Hide filters are applied by the server.`
 }
 
 const BASIC: { value: string; label: string }[] = [
@@ -89,6 +126,11 @@ function DimensionPicker({ label, value, optional, onChange }: {
   const kind = value === null ? '' : value.startsWith('header:') ? 'header:' : value.startsWith('json:') ? 'json:' : value
   const [arg, setArg] = useState(value && (kind === 'header:' || kind === 'json:') ? value.slice(kind.length) : '')
   const [pending, setPending] = useState<string | null>(null)
+  // M7: the URL value can change under the picker (back navigation, a pasted link): follow it.
+  useEffect(() => {
+    setArg(value && (value.startsWith('header:') || value.startsWith('json:')) ? value.slice(value.indexOf(':') + 1) : '')
+    setPending(null)
+  }, [value])
   const current = pending ?? kind
   const commit = (k: string, a: string) => {
     if (k === '') return onChange(null)
@@ -127,7 +169,9 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLSpanElement>(null)
   useDismiss(box, open, () => setOpen(false))
-  const [entity, setEntity] = useState(source?.kind === 'entity' ? `${source.type}:${source.id}` : '')
+  const sourceEntity = source?.kind === 'entity' ? `${source.type}:${source.id}` : ''
+  const [entity, setEntity] = useState(sourceEntity)
+  useEffect(() => setEntity(sourceEntity), [sourceEntity])   // M7: follow the URL
   const chosen = source?.kind === 'topics' ? source.topics : []
   const toggle = (t: string) => {
     const next = chosen.includes(t) ? chosen.filter(x => x !== t) : [...chosen, t].slice(0, 20)
@@ -195,17 +239,29 @@ export function StreamToolbar(p: StreamToolbarProps) {
       <DimensionPicker label="Colour" value={p.colourBy} optional onChange={p.onColourBy} />
 
       <div className="sv-search" role="group" aria-label="Filters">
-        {p.filters.map(c => (
-          <span key={`${c.mode}:${c.key}:${c.value}`} className={`sv-chip ${c.mode}`} data-testid="stream-chip">
+        {p.filters.map(c => {
+          const support = c.mode === 'dim' ? p.dimSupport?.(c) ?? null : null
+          const note = dimNote(support)
+          return (
+          <span key={`${c.mode}:${c.key}:${c.value}`} className={`sv-chip ${c.mode}${note ? ' cant-dim' : ''}`} data-testid="stream-chip"
+            data-dim-support={support?.support} title={note ?? undefined}>
             <span className="k">{c.key}:</span>{c.value}
-            <button type="button" aria-label={`Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
-              title={c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
+            {note && (
+              <span className="sv-chip-note" data-testid="stream-chip-note">
+                {support!.support === 'never' ? "can't dim" : `can't dim ${support!.undecided}`}
+              </span>
+            )}
+            <button type="button"
+              aria-label={note ? `Switch ${c.key} to hide: ${note}` : `Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
+              title={note ? `${note} Click to hide matching events instead.`
+                : c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
               onClick={() => p.onFilters(p.filters.map(x => (x === c ? { ...x, mode: x.mode === 'dim' ? 'hide' : 'dim' } : x)))}>
-              {c.mode}
+              {note ? 'use hide' : c.mode}
             </button>
             <button type="button" aria-label={`Remove ${c.key}:${c.value}`} onClick={() => p.onFilters(p.filters.filter(x => x !== c))}>×</button>
           </span>
-        ))}
+          )
+        })}
         {p.hidden.map(l => (
           <span key={`hidden:${l}`} className="sv-chip dim">
             <span className="k">hidden lane:</span>{l}

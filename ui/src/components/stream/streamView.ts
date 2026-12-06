@@ -8,17 +8,29 @@ import {
 } from '../../api/streamTimeline'
 import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
 import type { CanvasLane } from './StreamCanvas'
-import { adjacentLaneEvent, eventKey, nextEvent, type View } from './streamLayout'
+import { adjacentLaneEvent, eventKey, eventTime, nextEvent, type View } from './streamLayout'
 import { parseDimension, type SelectedRef } from './streamUrlState'
 
-function jsonValue(preview: string | null, path: string): string | null | undefined {
-  if (!preview) return undefined
-  let node: unknown
-  try {
-    node = JSON.parse(preview)
-  } catch {
-    return undefined                     // a truncated or non-JSON preview cannot answer
+const UNPARSEABLE = Symbol('unparseable')
+const previewCache = new WeakMap<StreamEvent, unknown>()
+/** The event's preview parsed once (StreamEvent is immutable); UNPARSEABLE for a missing, truncated or non-JSON one. */
+function parsedPreview(e: StreamEvent): unknown {
+  if (previewCache.has(e)) return previewCache.get(e)
+  let node: unknown = UNPARSEABLE
+  if (e.preview) {
+    try {
+      node = JSON.parse(e.preview)
+    } catch {
+      // a truncated (previews stop at 256 characters) or non-JSON preview cannot answer
+    }
   }
+  previewCache.set(e, node)
+  return node
+}
+
+function jsonValue(e: StreamEvent, path: string): string | null | undefined {
+  let node = parsedPreview(e)
+  if (node === UNPARSEABLE) return undefined
   for (const step of path.slice(1).match(/\.[^.[]+|\[\d+\]/g) ?? []) {
     if (node === null || typeof node !== 'object') return null
     node = step.startsWith('[') ? (node as unknown[])[Number(step.slice(1, -1))] : (node as Record<string, unknown>)[step.slice(1)]
@@ -41,7 +53,7 @@ export function chipMatches(e: StreamEvent, chip: FilterChip, lanesBy: LaneDimen
     default: break
   }
   if (chip.key.startsWith('json:')) {
-    const v = jsonValue(e.preview, chip.key.slice(5))
+    const v = jsonValue(e, chip.key.slice(5))
     return v === undefined ? null : norm(v) === chip.value
   }
   return null
@@ -52,6 +64,45 @@ export function isDimmedBy(dims: FilterChip[], lanesBy: LaneDimension, colourBy:
   const active = dims.filter(c => c.mode === 'dim')
   if (active.length === 0) return () => false
   return e => active.some(c => chipMatches(e, c, lanesBy, colourBy) === false)
+}
+
+/**
+ * Can the client dim by this chip? Hide chips are applied by the server and always work. A dim chip
+ * works when every event in view can be judged (`chipMatches` is not null): `never` for a header chip
+ * that is neither the lane nor the colour dimension (events do not carry headers); `partial` for a
+ * JSON-path chip when some previews cannot be parsed (they are cut at 256 characters), with how many.
+ */
+export interface DimSupport { support: 'ok' | 'never' | 'partial'; undecided: number; total: number }
+
+export function dimSupport(chip: FilterChip, lanesBy: LaneDimension, colourBy: LaneDimension | null, events: StreamEvent[]): DimSupport {
+  const ok: DimSupport = { support: 'ok', undecided: 0, total: events.length }
+  if (chip.mode !== 'dim' || chip.key === lanesBy || chip.key === colourBy) return ok
+  if (chip.key.startsWith('header:')) return { support: 'never', undecided: events.length, total: events.length }
+  if (!chip.key.startsWith('json:')) return ok
+  let undecided = 0
+  for (const e of events) if (chipMatches(e, chip, lanesBy, colourBy) === null) undecided++
+  return undecided === 0 ? ok : { support: 'partial', undecided, total: events.length }
+}
+
+/** A colour value in view and how many events carry it (events counted in events lanes, bucket shares in density lanes). */
+export interface LegendEntry { value: string; count: number }
+
+export function colourLegend(lanes: Pick<CanvasLane, 'mode' | 'events' | 'buckets'>[], view: View, stepSeconds: number): LegendEntry[] {
+  const counts = new Map<string, number>()
+  const add = (v: string, n: number) => counts.set(v, (counts.get(v) ?? 0) + n)
+  const stepMs = stepSeconds * 1000
+  for (const lane of lanes) {
+    if (lane.mode === 'events') {
+      for (const e of lane.events) add(e.colour ?? NONE_LANE, 1)
+      continue
+    }
+    for (const b of lane.buckets) {
+      if (b.t + stepMs <= view.t0 || b.t >= view.t1) continue
+      for (const [v, n] of Object.entries(b.byColour)) if (n > 0) add(v, n)
+    }
+  }
+  return [...counts].map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
 }
 
 /** One object key of a JSON path dimension (the same as streamUrlState's JSON_PATH step). */
@@ -180,20 +231,67 @@ export function traceWindow(t: number): { slot: number; from: number; to: number
   return { slot, from: (slot - 2) * TRACE_RADIUS_MS, to: (slot + 3) * TRACE_RADIUS_MS }
 }
 
+/** Events per trace request (the events endpoint's limit). */
+export const TRACE_LIMIT = 2000
+const MIN_TRACE_RADIUS_MS = 1000
+
+/** The window of a busy entity's trace: slots of width `radius`, the one holding `t` plus one either side, so `t` is centred. */
+export function centredTraceWindow(t: number, radius: number): { slot: number; from: number; to: number } {
+  const slot = Math.floor(t / radius)
+  return { slot, from: (slot - 1) * radius, to: (slot + 2) * radius }
+}
+
+/**
+ * The radius for a busy entity, from a truncated ascending page that started at `from`: about 60 % of
+ * the limit in a centred window at the rate the page showed. A power of two seconds (stable cache keys),
+ * at least 1 s, and always below `previous` so that each retry narrows.
+ */
+export function busyTraceRadius(page: StreamEvent[], from: number, previous: number): number {
+  const last = page.length ? eventTime(page[page.length - 1]) : from
+  const perMs = Math.max(1, page.length) / Math.max(1, last - from)
+  const wanted = (TRACE_LIMIT * 0.6) / 3 / perMs
+  let r = MIN_TRACE_RADIUS_MS
+  while (r * 2 <= wanted) r *= 2
+  while (r >= previous && r > MIN_TRACE_RADIUS_MS) r /= 2
+  return r
+}
+
+export interface TraceFetch { events: StreamEvent[]; truncated: boolean; radius: number | null; slot: number }
+
+/**
+ * The events of an entity's trace around `t`. The first request covers `traceWindow(t)` (or, for an entity
+ * already known to be busy, `centredTraceWindow(t, knownRadius)`). While a page comes back truncated, a
+ * narrower window centred on `t` is fetched instead (at most twice more), so the selected event is in
+ * the trace; `truncated` says the last window still had more.
+ */
+export async function fetchTrace(fetchPage: (from: number, to: number) => Promise<{ events: StreamEvent[]; hasMore: boolean }>,
+  t: number, knownRadius: number | null): Promise<TraceFetch> {
+  let radius = knownRadius
+  let w = radius === null ? traceWindow(t) : centredTraceWindow(t, radius)
+  for (let attempt = 0; ; attempt++) {
+    const page = await fetchPage(w.from, w.to)
+    if (!page.hasMore || attempt === 2 || radius === MIN_TRACE_RADIUS_MS) {
+      return { events: page.events, truncated: page.hasMore, radius, slot: w.slot }
+    }
+    radius = busyTraceRadius(page.events, w.from, radius ?? TRACE_RADIUS_MS)
+    w = centredTraceWindow(t, radius)
+  }
+}
+
 /**
  * A selected event that is not among the loaded events (density mode, a shared link, back navigation):
  * its record through the replay endpoint gives its time, then the 1 ms around it gives it in the
  * stream's shape (lane, colour, entity). Null when either is missing.
  */
-export async function fetchSelectedEvent(q: StreamQueryParams, ref: SelectedRef): Promise<StreamEvent | null> {
+export async function fetchSelectedEvent(q: StreamQueryParams, ref: SelectedRef, signal?: AbortSignal): Promise<StreamEvent | null> {
   const page = await cassettesApi.getTopicRecords(ref.topic, {
     partition: ref.partition, offset_from: ref.offset, offset_to: ref.offset, limit: 1,
-  })
+  }, signal)
   const rec = page.data.find(r => r.partition === ref.partition && r.offset === ref.offset)
   if (!rec) return null
   const t = Date.parse(rec.timestamp)
   if (!Number.isFinite(t)) return null
-  const res = await streamTimelineApi.events(q, t, t + 1, { limit: 2000 })
+  const res = await streamTimelineApi.events(q, t, t + 1, { limit: 2000 }, signal)
   const key = eventKey(ref)
   return res.events.find(e => eventKey(e) === key) ?? null
 }

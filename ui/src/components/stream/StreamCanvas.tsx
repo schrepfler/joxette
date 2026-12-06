@@ -2,14 +2,14 @@
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React component over server data; drag pans and shift-drag selects a range.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { DensityBucket, StreamEvent } from '../../api/streamTimeline'
+import { NONE_LANE, type DensityBucket, type StreamEvent } from '../../api/streamTimeline'
 import {
   AXIS_H, eventKey, eventTime, msPerPx, nearestEvent, panView, timeAt, wheelFactor, xAt, zoomView,
   type SpanLimits, type TraceStep, type View,
 } from './streamLayout'
 import {
   clock, drawAxis, drawBrush, drawCrosshair, drawLaneDensity, drawLaneMarkers, drawLaneMessage, drawSelection, drawTrace,
-  duration, readStreamColors, type DrawLane, type Size, type StreamColors,
+  duration, readStreamColors, sharesOf, type DrawLane, type Size, type StreamColors,
 } from './streamDraw'
 
 export interface CanvasLane {
@@ -38,6 +38,8 @@ export interface StreamCanvasProps {
   trace: TraceStep[]
   isDimmed: (e: StreamEvent) => boolean
   colourOfValue: (value: string) => string
+  /** The colour dimension, named in the tooltip with the value (colour is never the only cue). */
+  colourBy?: string | null
   onView: (v: View, how: { remember: boolean; unpin: boolean }) => void
   onSelect: (e: StreamEvent | null) => void
 }
@@ -287,14 +289,18 @@ export function StreamCanvas(props: StreamCanvasProps) {
     let text: string | null
     if (lane.mode === 'events') {
       const e = pickAt(hover.x, hover.y)
-      text = e ? `${lane.label} · ${clock(eventTime(e), 'milli')}${e.messageType ? ` · ${e.messageType}` : ''}` : null
+      text = e ? `${lane.label} · ${clock(eventTime(e), 'milli')}${e.messageType ? ` · ${e.messageType}` : ''}`
+        + (p.colourBy ? ` · ${p.colourBy}: ${e.colour ?? NONE_LANE}` : '') : null
     } else {
       const stepMs = p.stepSeconds * 1000
       const t = timeAt(hover.x, view, size.w)
       const b = lane.buckets.find(x => t >= x.t && t < x.t + stepMs)
       const at = `${lane.label} · ${clock(t, msPerPx(view, size.w) >= 1000 ? 'second' : 'milli')}`
       // A missing bucket is a gap (not loaded), not zero: say nothing about a count.
-      text = b ? `${at} · ${b.count} events in ${duration(stepMs)}` : at
+      const top = p.colourBy && b
+        ? [...sharesOf(b)].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([v, n]) => ` · ${v} ${n}`).join('')
+        : ''
+      text = b ? `${at} · ${b.count} events in ${duration(stepMs)}${top}` : at
     }
     if (!text) {
       tip.style.display = 'none'

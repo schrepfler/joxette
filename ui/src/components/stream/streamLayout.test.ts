@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { StreamEvent } from '../../api/streamTimeline'
 import {
   adjacentLaneEvent, buildTrace, capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, compareEvents,
-  eventKey, eventMicros, eventTime, laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil,
-  orderLanes, panView, streamChunks, timeAt, wantsEvents, wheelFactor, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S,
+  eventKey, eventMicros, eventsInRange, eventTime, laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil,
+  mergeSortedEvents, orderLanes, panView, SortedLiveEvents, streamChunks, timeAt, wantsEvents, wheelFactor, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S, type LiveEntry,
 } from './streamLayout'
 
 const T0 = Date.UTC(2026, 11, 6, 10)
@@ -213,5 +213,59 @@ describe('review fixes', () => {
     const merged = mergeEvents([[{ ...ev('a', 10, 1), preview: 'old' }], [{ ...ev('a', 10, 1), preview: 'new' }]])
     expect(merged).toHaveLength(1)
     expect(merged[0].preview).toBe('new')
+  })
+})
+
+describe('I4: live merge cost', () => {
+  const many = (n: number, start = 0) => Array.from({ length: n }, (_, i) => ev('p0', ((i * 7919) % n) + start, start + i))
+
+  it('computes each sort key once per event, however often the events are merged', () => {
+    const events = many(1000)
+    const parse = vi.spyOn(Date, 'parse')
+    try {
+      mergeEvents([events])
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(events.length)
+      const once = parse.mock.calls.length
+      mergeEvents([events])
+      mergeSortedEvents(mergeEvents([events.slice(0, 500)]), mergeEvents([events.slice(500)]))
+      expect(parse.mock.calls.length).toBe(once)
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it('merges two sorted lists linearly, taking a shared event from the second', () => {
+    const a = mergeEvents([[ev('p0', 10, 1), ev('p0', 30, 3)]])
+    const shared = { ...ev('p0', 30, 3), preview: 'live' }
+    const b = mergeEvents([[ev('p0', 20, 2), shared, ev('p0', 40, 4)]])
+    const merged = mergeSortedEvents(a, b)
+    expect(merged.map(e => e.offset)).toEqual([1, 2, 3, 4])
+    expect(merged[2]).toBe(shared)
+  })
+
+  it('slices the events in a range by binary search', () => {
+    const sorted = mergeEvents([[ev('p0', 10, 1), ev('p0', 20, 2), ev('p0', 30, 3)]])
+    expect(eventsInRange(sorted, T0 + 10, T0 + 30).map(e => e.offset)).toEqual([1, 2])
+    expect(eventsInRange(sorted, T0, T0 + 100)).toBe(sorted)
+    expect(eventsInRange(sorted, T0 + 31, T0 + 100)).toEqual([])
+  })
+
+  it('keeps the live buffer sorted incrementally: appends, a capped prefix drop and a replaced buffer', () => {
+    let seq = 0
+    const entry = (e: StreamEvent): LiveEntry => ({ event: e, arrivedAt: 0, seq: seq++ })
+    const buf: LiveEntry[] = [entry(ev('p0', 50, 5)), entry(ev('p0', 10, 1))]
+    const sorter = new SortedLiveEvents()
+    expect(sorter.update(buf).map(e => e.offset)).toEqual([1, 5])
+    const same = sorter.update(buf)
+    expect(sorter.update(buf)).toBe(same)                               // nothing new: the same array
+    buf.push(entry(ev('p0', 30, 3)), entry(ev('p0', 5, 0)))
+    expect(sorter.update(buf).map(e => e.offset)).toEqual([0, 1, 3, 5])
+    buf.splice(0, 2)                                                    // the cap drops the oldest arrivals (offsets 5 and 1)
+    buf.push(entry(ev('p0', 40, 4)))
+    expect(sorter.update(buf).map(e => e.offset)).toEqual([0, 3, 4])
+    const kept = [buf[0], buf[2]]                                       // a prune replaces the array
+    expect(sorter.update(kept).map(e => e.offset)).toEqual([3, 4])
+    kept.push(entry(ev('p0', 1, 9)))
+    expect(sorter.update(kept).map(e => e.offset)).toEqual([9, 3, 4])
   })
 })

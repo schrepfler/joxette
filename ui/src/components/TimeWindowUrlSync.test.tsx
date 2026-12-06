@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { FC } from 'react'
 import {
@@ -104,5 +104,54 @@ describe('TimeWindowUrlSync', () => {
     setWindow(Date.parse(FROM), Date.parse(TO))
     const router = renderAt('/')
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('from')).toBe(FROM))
+  })
+
+  it('coalesces a burst of window changes into a few history writes, ending on the final window', async () => {
+    const router = renderAt('/?keep=1')
+    await waitFor(() => expect(router.state.status).toBe('idle'))
+    const replace = vi.spyOn(router.history, 'replace')
+    const start = Date.parse(FROM)
+    act(() => {
+      for (let i = 0; i < 100; i++) setWindow(start + i * 1000, start + i * 1000 + 3_600_000)
+    })
+    const last = start + 99 * 1000
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('from')).toBe(new Date(last).toISOString()))
+    expect(new URLSearchParams(router.history.location.search).get('to')).toBe(new Date(last + 3_600_000).toISOString())
+    expect(new URLSearchParams(router.history.location.search).get('keep')).toBe('1')
+    expect(replace.mock.calls.length).toBeGreaterThanOrEqual(1)
+    expect(replace.mock.calls.length).toBeLessThanOrEqual(2)
+  })
+
+  it('writes a pending window on pointerup without waiting for it to settle', async () => {
+    const router = renderAt(`/?from=${FROM}&to=${TO}`)
+    await waitFor(() => expect(timeWindowStore.state.from).toBe(Date.parse(FROM)))
+    const moved = Date.parse(FROM) + 60_000
+    act(() => setWindow(moved, moved + 3_600_000))
+    expect(new URLSearchParams(router.history.location.search).get('from')).toBe(FROM)   // still pending
+    act(() => { window.dispatchEvent(new Event('pointerup')) })
+    expect(new URLSearchParams(router.history.location.search).get('from')).toBe(new Date(moved).toISOString())
+  })
+
+  it('writes a switch between live and pinned at once', async () => {
+    const router = renderAt('/')
+    await waitFor(() => expect(router.state.status).toBe('idle'))
+    act(() => setWindow(Date.parse(FROM), Date.parse(TO)))
+    expect(new URLSearchParams(router.history.location.search).get('from')).toBe(FROM)
+    act(() => goLive())
+    expect(router.history.location.search).not.toContain('from=')
+  })
+
+  it('another URL write while a window write is pending does not snap the store back', async () => {
+    const router = renderAt(`/?from=${FROM}&to=${TO}`)
+    await waitFor(() => expect(timeWindowStore.state.from).toBe(Date.parse(FROM)))
+    const moved = Date.parse(FROM) + 60_000
+    act(() => setWindow(moved, moved + 3_600_000))
+    // e.g. the stream timeline writes ?sel= while the window write is still pending
+    act(() => { router.history.replace(`/${router.history.location.search}&sel=a`) })
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('sel')).toBe('a'))
+    expect(timeWindowStore.state.from).toBe(moved)
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('from')).toBe(new Date(moved).toISOString()))
+    expect(timeWindowStore.state.from).toBe(moved)
+    expect(new URLSearchParams(router.history.location.search).get('sel')).toBe('a')
   })
 })

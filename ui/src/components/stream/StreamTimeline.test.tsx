@@ -11,6 +11,7 @@ import { FakeEventSource } from '../../test/fakeEventSource'
 import { StreamTimeline, type SummaryContext } from './StreamTimeline'
 import { DatasetSummaryPanel } from '../DatasetSummaryPanel'
 import { TRACE_RADIUS_MS } from './streamView'
+import { chooseStreamStep } from './streamLayout'
 
 const Provider = RouterProvider as unknown as FC<{ router: unknown }>
 
@@ -27,6 +28,10 @@ const DENSITY: DensityResponse = {
 }
 
 let eventsSpy: MockInstance<typeof streamTimelineApi.events>
+let densitySpy: MockInstance<typeof streamTimelineApi.density>
+let recordSpy: MockInstance<typeof streamTimelineApi.eventRecord>
+/** jsdom lays nothing out: give elements a width, as a browser would before the first paint. */
+const STAGE_W = 1200
 
 function mount(path: string, summary?: (ctx: SummaryContext) => ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -46,12 +51,13 @@ const sel = (router: ReturnType<typeof mount>) => new URLSearchParams(router.his
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(STAGE_W)
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   FakeEventSource.install()
-  vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(DENSITY)
+  densitySpy = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(DENSITY)
   eventsSpy = vi.spyOn(streamTimelineApi, 'events').mockImplementation(async (_q, _f, _t, opts) =>
     (opts.find ? { events: [EVENTS[2]], cursor: null, hasMore: false } : { events: EVENTS, cursor: null, hasMore: false }))
-  vi.spyOn(streamTimelineApi, 'eventRecord').mockResolvedValue(null)
+  recordSpy = vi.spyOn(streamTimelineApi, 'eventRecord').mockResolvedValue(null)
   vi.spyOn(topicsApi, 'list').mockResolvedValue([])
   setWindow(T0, T1, URL_SPAN_BOUNDS)
 })
@@ -75,7 +81,7 @@ describe('StreamTimeline', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('stream-side-panel')).toBeNull())
-    expect(sel(router)).toBeNull()
+    await waitFor(() => expect(sel(router)).toBeNull())   // the ?sel= write follows once stepping settles (I1)
   })
 
   it.each([
@@ -256,5 +262,108 @@ describe('StreamTimeline review fixes', () => {
     mount('/?src=topics:orders&sel=orders:0:2')
     await screen.findByText(/key is empty/)
     expect(screen.queryByText('Filter by this key')).toBeNull()
+  })
+})
+
+describe('StreamTimeline final-review fixes', () => {
+  const MANY = Array.from({ length: 40 }, (_, i) => ev(i + 1, T0 + 60_000 + i * 60_000))
+
+  it('#24: asks for density only once the stage is measured, at the measured step', async () => {
+    mount('/?src=topics:orders')
+    await waitFor(() => expect(densitySpy).toHaveBeenCalled())
+    const steps = new Set(densitySpy.mock.calls.map(c => c[3]))
+    expect([...steps]).toEqual([chooseStreamStep(T1 - T0, STAGE_W)])
+  })
+
+  it('#24: a stage with no width asks for nothing', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0)
+    mount('/?src=topics:orders')
+    await screen.findByTestId('stream-canvas')
+    await act(async () => { await new Promise(r => setTimeout(r, 50)) })
+    expect(densitySpy).not.toHaveBeenCalled()
+    expect(eventsSpy).not.toHaveBeenCalled()
+  })
+
+  it('I1 + I5: 30 rapid steps write ?sel= and fetch the record only once they settle', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: MANY, cursor: null, hasMore: false }))
+    vi.spyOn(streamTimelineApi, 'density').mockResolvedValue({ ...DENSITY, lanes: [{ ...DENSITY.lanes[0], total: MANY.length,
+      buckets: MANY.map(e => ({ t: Date.parse(e.timestamp), count: 1, byColour: {} })) }] })
+    const router = mount('/?src=topics:orders&sel=orders:0:1')
+    await screen.findByTestId('stream-side-panel')
+    await waitFor(() => expect(recordSpy).toHaveBeenCalledTimes(1))
+    const replace = vi.spyOn(router.history, 'replace')
+    const recordsBefore = recordSpy.mock.calls.length
+    for (let i = 0; i < 30; i++) fireEvent.keyDown(window, { key: 'ArrowRight' })
+    // The panel follows at once, before any write.
+    expect(screen.getByTestId('stream-side-panel').textContent).toContain('orders · p0 · 31')
+    await waitFor(() => expect(sel(router)).toBe('orders:0:31'))
+    await waitFor(() => expect(recordSpy.mock.calls.length).toBeGreaterThan(recordsBefore))
+    const selWrites = replace.mock.calls.filter(c => String(c[0]).includes('sel=')).length
+    expect(selWrites).toBeGreaterThanOrEqual(1)
+    expect(selWrites).toBeLessThanOrEqual(2)
+    const steps = recordSpy.mock.calls.length - recordsBefore
+    expect(steps).toBeGreaterThanOrEqual(1)
+    expect(steps).toBeLessThanOrEqual(2)
+    expect(recordSpy.mock.calls.at(-1)![0].offset).toBe(31)
+    expect(recordSpy.mock.calls.at(-1)![2]).toBeInstanceOf(AbortSignal)
+  })
+
+  it('I3: a dim chip the client cannot judge says so and switches to hide in one click', async () => {
+    const router = mount('/?src=topics:orders&f=dim:header:__TypeId__:Order')
+    await waitFor(() => expect(eventsSpy).toHaveBeenCalled())
+    const chip = await screen.findByTestId('stream-chip')
+    await waitFor(() => expect(chip.getAttribute('data-dim-support')).toBe('never'))
+    expect(screen.getByTestId('stream-chip-note').textContent).toBe("can't dim")
+    fireEvent.click(screen.getByRole('button', { name: /Switch header:__TypeId__ to hide/ }))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['hide:header:__TypeId__:Order']))
+    expect(screen.queryByTestId('stream-chip-note')).toBeNull()
+  })
+
+  it('I3: a JSON-path dim chip on truncated previews counts the events it cannot dim', async () => {
+    const cut = `{"status":"PAID","pad":"${'x'.repeat(300)}`.slice(0, 256)
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map(e => (e.offset === 1 ? e : { ...e, preview: cut })), cursor: null, hasMore: false }))
+    mount('/?src=topics:orders&f=dim:json:$.status:PAID')
+    await waitFor(() => expect(screen.getByTestId('stream-chip').getAttribute('data-dim-support')).toBe('partial'))
+    expect(screen.getByTestId('stream-chip-note').textContent).toBe("can't dim 2")
+    expect(screen.getByTestId('stream-chip').getAttribute('title')).toContain('2 of 3 events')
+  })
+
+  it('I2: shows a colour legend with the values and counts in view', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? 'NEW' : 'PAID' })), cursor: null, hasMore: false }))
+    mount('/?src=topics:orders&colour=messageType')
+    await waitFor(() => expect(screen.getAllByTestId('stream-legend-entry').map(li => li.textContent)).toEqual(['PAID2', 'NEW1']))
+    expect(screen.getByTestId('stream-legend').getAttribute('aria-label')).toBe('Colour legend: messageType')
+  })
+
+  it('#19: a busy entity\'s trace is fetched around the selected event', async () => {
+    const entity = { type: 'order', id: '1' }
+    const withEntity = EVENTS.map(e => ({ ...e, entity }))
+    const t = Date.parse(withEntity[1].timestamp)
+    eventsSpy.mockImplementation(async (q, from, to) => {
+      if ((q as { source: { kind: string } }).source.kind !== 'entity') return { events: withEntity, cursor: null, hasMore: false }
+      if (to - from > 30 * 24 * 3_600_000) {
+        return { events: Array.from({ length: 2000 }, (_, i) => ({ ...ev(1000 + i, from + i * 1000), entity })), cursor: 'c', hasMore: true }
+      }
+      return { events: withEntity, cursor: null, hasMore: false }
+    })
+    mount('/?src=topics:orders&sel=orders:0:2')
+    await waitFor(() => expect(screen.getByTestId('stream-tab-trace').textContent).toBe('Trace (3)'))
+    const traceCalls = eventsSpy.mock.calls.filter(c => (c[0] as { source: { kind: string } }).source.kind === 'entity')
+    expect(traceCalls).toHaveLength(2)
+    expect(traceCalls[1][1]).toBeLessThanOrEqual(t)
+    expect(traceCalls[1][2]).toBeGreaterThan(t)
+    fireEvent.click(screen.getByTestId('stream-tab-trace'))
+    expect(screen.getByTestId('stream-panel-trace').textContent).toContain('2 / 3')
+  })
+
+  it('M4 + M5: Esc inside the docked panel gives focus to the canvas; the selection is announced', async () => {
+    mount('/?src=topics:orders&sel=orders:0:2')
+    const panel = await screen.findByTestId('stream-side-panel')
+    await waitFor(() => expect(screen.getByTestId('stream-announce').textContent).toContain('offset 2'))
+    screen.getByRole('button', { name: 'Close' }).focus()
+    expect(panel.contains(document.activeElement)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByTestId('stream-side-panel')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByTestId('stream-canvas'))
   })
 })

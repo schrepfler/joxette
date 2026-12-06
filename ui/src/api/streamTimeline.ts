@@ -146,13 +146,13 @@ export const streamTimelineApi = {
   },
 
   /** The full record (value as base64url or text, and headers) through the existing cassette replay endpoints. */
-  async eventRecord(ev: StreamEvent, source: StreamSource): Promise<StreamRecord | null> {
+  async eventRecord(ev: StreamEvent, source: StreamSource, signal?: AbortSignal): Promise<StreamRecord | null> {
     const of = (r: { value: string | null; headers?: Header[] | null }): StreamRecord => ({ value: r.value ?? null, headers: r.headers ?? [] })
     if (source.kind === 'entity') {
       const t = Date.parse(ev.timestamp)
       let cursor: string | undefined
       for (let i = 0; i < MAX_VALUE_PAGES; i++) {
-        const page = await cassettesApi.getEntityRecords(source.type, source.id, { from: iso(t), to: iso(t + 1), limit: 50, order: 'asc', cursor })
+        const page = await cassettesApi.getEntityRecords(source.type, source.id, { from: iso(t), to: iso(t + 1), limit: 50, order: 'asc', cursor }, signal)
         const hit = page.data.find(r => r.topic === ev.topic && r.partition === ev.partition && r.offset === ev.offset)
         if (hit) return of(hit)
         if (!page.hasMore || !page.nextCursor) return null
@@ -160,7 +160,7 @@ export const streamTimelineApi = {
       }
       return null
     }
-    const page = await cassettesApi.getTopicRecords(ev.topic, { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1 })
+    const page = await cassettesApi.getTopicRecords(ev.topic, { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1 }, signal)
     return page.data[0] ? of(page.data[0]) : null
   },
 

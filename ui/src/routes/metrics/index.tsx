@@ -32,7 +32,7 @@ function TelemetryMetricsPage() {
   const [topic, setTopic] = useState('')
   const topics = useQuery({ queryKey: ['topics'], queryFn: topicsApi.list })
   const gridRef = useRef<HTMLDivElement>(null)
-  const width = useElementWidth(gridRef)
+  const width = useElementWidth(gridRef) ?? 0
   const [visible, setVisible] = useState<TimeRange>(() => ({ from: win.from / 1000, to: win.to / 1000 }))
 
   const measured = width > 0

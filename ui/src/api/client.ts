@@ -517,8 +517,8 @@ export type CassetteSummaryParams = QueryParams & {
 }
 
 export const cassettesApi = {
-  getTopicRecords: (topic: string, params?: CassetteTopicParams) =>
-    request<PagedResponse<CassetteRecord>>(`/cassettes/topics/${encodeURIComponent(topic)}${buildQuery(params ?? {})}`),
+  getTopicRecords: (topic: string, params?: CassetteTopicParams, signal?: AbortSignal) =>
+    request<PagedResponse<CassetteRecord>>(`/cassettes/topics/${encodeURIComponent(topic)}${buildQuery(params ?? {})}`, signal ? { signal } : undefined),
   getTopicStats: (topic: string) =>
     request<CassetteStats>(`/cassettes/topics/${encodeURIComponent(topic)}/stats`),
   getTopicSummary: (topic: string, params?: CassetteSummaryParams) =>
@@ -533,12 +533,13 @@ export const cassettesApi = {
     request<PagedResponse<EntityInfo>>(`/cassettes/entities/${encodeURIComponent(entityType)}${buildQuery(params ?? {})}`),
   searchEntities: (entityType: string, params?: EntitySearchParams) =>
     request<PagedResponse<EntityInfo>>(`/cassettes/entities/${encodeURIComponent(entityType)}/search${buildQuery(params ?? {})}`),
-  getEntityRecords: (entityType: string, entityId: string, params?: EntityRecordsParams) => {
+  getEntityRecords: (entityType: string, entityId: string, params?: EntityRecordsParams, signal?: AbortSignal) => {
     const { messageTypes, ...rest } = params ?? {}
     const messageTypesParam = messageTypes && messageTypes.length > 0 ? messageTypes.join(',') : undefined
     return request<PagedResponse<EntityRecord>>(
       `/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`
       + buildQuery({ ...rest, message_types: messageTypesParam }),
+      signal ? { signal } : undefined,
     )
   },
   getEntityStats: (entityType: string, entityId: string) =>

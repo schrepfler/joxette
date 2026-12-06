@@ -49,7 +49,6 @@
 .sv-lane.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .sv-lane.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
 .sv-lane:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.sv-gutter.reordering, .sv-gutter.reordering .sv-lane { cursor: grabbing; user-select: none; }
 .sv-grip { position: absolute; left: 5px; top: 50%; width: 8px; height: 14px; margin-top: -7px; opacity: 0; color: var(--ink-tertiary);
   transition: opacity var(--duration-quick); pointer-events: none; }
 .sv-lane:hover .sv-grip { opacity: 1; }
@@ -171,3 +170,16 @@
 .sv-root .sv-tabs [role="tab"]:focus-visible { outline-offset: -2px; }
 .sv-meta-offer { margin-top: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .sv-meta-offer .sv-hint { margin: 0; }
+
+/* colour legend (I2), chips that cannot dim (I3), screen-reader announcements (M5) */
+.sv-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 16px; border-bottom: 1px solid var(--rule);
+  background: var(--surface-raised); font: 0.75rem var(--font-mono); color: var(--ink-secondary); }
+.sv-legend-title { font: 600 0.6875rem var(--font-body); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-tertiary); }
+.sv-legend ul { display: contents; list-style: none; }
+.sv-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.sv-legend .sv-swatch { width: 10px; height: 10px; border-radius: 3px; }
+.sv-legend .n, .sv-legend .more, .sv-legend-empty { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+.sv-chip.cant-dim { border-color: var(--signal-warn); background: var(--surface-paper); color: var(--ink-secondary); }
+.sv-chip-note { margin-left: 6px; padding: 0 4px; border-radius: 3px; color: var(--signal-warn-ink); font: 0.6875rem var(--font-body); }
+.sv-root .sv-chip.cant-dim button:first-of-type { width: auto; padding: 0 4px; }
+.sv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

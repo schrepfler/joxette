@@ -219,7 +219,8 @@ function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour }: 
         </span>
       </div>
       {lane.error && (
-        <button type="button" className="sv-lane-retry" onClick={() => p.onRetry()} title="Could not load; retry">Retry</button>
+        <button type="button" className="sv-lane-retry" onClick={() => p.onRetry()} title="Could not load; retry"
+          aria-label={`Retry loading ${isOther ? `other (${lane.otherValues} values)` : lane.label}`}>Retry</button>
       )}
       {!isOther && (
         <span className="sv-lane-actions">

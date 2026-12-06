@@ -5,8 +5,8 @@ import {
   type DensityBucket, type DensityResponse, type LaneState, type LaneStatusEvent, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
 import {
-  chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, eventKey, eventTime, laneMode, mergeEvents, streamChunks, wantsEvents,
-  MAX_LANES, type View,
+  chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, eventKey, eventsInRange, eventTime, laneMode, mergeEvents, mergeSortedEvents,
+  SortedLiveEvents, streamChunks, wantsEvents, MAX_LANES, type LiveEntry, type View,
 } from '../components/stream/streamLayout'
 import { useStreamFollow } from './useStreamFollow'
 import { streamStatusStore } from '../stores/streamStatus'
@@ -180,9 +180,6 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
  * re-sent after it was folded into the overflow counters or pruned is counted again; follow does not
  * replay, so this only follows a server-side duplicate. Both clear at the next refetch of the chunk.
  */
-/** A pushed event with the time it reached the browser (not its producer timestamp). */
-interface LiveEntry { event: StreamEvent; arrivedAt: number }
-
 /**
  * Chunked density and events for the stream timeline, plus the live edge.
  *
@@ -220,6 +217,8 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
 
   // ---- live buffer + lane status --------------------------------------------------
   const liveRef = useRef<LiveEntry[]>([])
+  const liveSeq = useRef(0)
+  const liveSorter = useRef(new SortedLiveEvents())
   const liveKeys = useRef(new Set<string>())
   /** Events pushed out of the capped buffer, kept as per-(lane, colour, second) counts so density stays complete. */
   const overflowRef = useRef(new Map<string, LiveCount & { arrivedAt: number }>())
@@ -285,15 +284,17 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   if (eventsReady) modeRef.current = { on: true, step, id }
   else if (!thresholdOk || eventsBad || !stickyOn) modeRef.current = { on: false, step, id }
   const eventsStamp = eventsResults.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}`).join(',')
-  const events = useMemo(() => {
-    if (!eventsReady) return []
-    const lists = eventsResults.map(r => r.data?.events ?? [])
-    return mergeEvents([...lists, liveRef.current.map(l => l.event)]).filter(e => {
-      const t = eventTime(e)
-      return t >= view.t0 && t < view.t1
-    })
+  // I4: sort keys are cached per event (streamLayout), the chunks are merged only when a chunk changes,
+  // the live buffer is merged incrementally per bump, and the view is a binary-searched slice (the 1 s
+  // live tick moves only the slice).
+  const chunkEvents = useMemo(() => (eventsReady ? mergeEvents(eventsResults.map(r => r.data?.events ?? [])) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventsStamp, eventsReady, liveVersion, view.t0, view.t1])
+    [eventsStamp, eventsReady])
+  const liveSorted = useMemo(() => (eventsReady ? liveSorter.current.update(liveRef.current) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [liveVersion, eventsReady])
+  const allEvents = useMemo(() => mergeSortedEvents(chunkEvents, liveSorted), [chunkEvents, liveSorted])
+  const events = useMemo(() => (eventsReady ? eventsInRange(allEvents, view.t0, view.t1) : []), [eventsReady, allEvents, view.t0, view.t1])
 
   // ---- prune the live buffer once loaded chunks contain its events -------------------
   useEffect(() => {
@@ -460,7 +461,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
       if (liveKeys.current.has(k)) return
       liveKeys.current.add(k)
       const buf = liveRef.current
-      buf.push({ event: e, arrivedAt: Date.now() })
+      buf.push({ event: e, arrivedAt: Date.now(), seq: liveSeq.current++ })
       if (buf.length > LIVE_BUFFER_MAX) {
         const overflow = overflowRef.current
         const firstOverflow = overflow.size === 0
