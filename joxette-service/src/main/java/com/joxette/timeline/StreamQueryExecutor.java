@@ -29,8 +29,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Runs stream timeline statements off the recording path. Each query gets a fresh
  * {@link DuckDBConnection#duplicate()} of {@code base} (same database instance, its own native
- * handle and settings), runs on a virtual thread, and is abandoned after {@code timeout}.
- * At most {@code maxConcurrent} run at once; waiting for a slot counts towards the timeout.
+ * handle and settings), runs on a platform-thread pool (JNI pins virtual-thread carriers), and is abandoned after {@code timeout}.
+ * At most {@code maxConcurrent} run at once (the pool size); waiting for a slot counts towards the timeout.
  *
  * <p>{@code SET http_timeout} bounds a wedged object-storage read inside DuckDB, which
  * {@link Statement#cancel()} alone cannot unblock (see {@code ReconciliationService}).
@@ -53,14 +53,30 @@ public final class StreamQueryExecutor implements AutoCloseable {
         final AtomicReference<Connection> connection = new AtomicReference<>();
         final AtomicBoolean running = new AtomicBoolean();
         final AtomicBoolean cancelled = new AtomicBoolean();
+        /** Set when the task body has ended (the future is "done" earlier, on cancel). */
+        final AtomicBoolean finished = new AtomicBoolean();
         volatile Future<?> future;
 
         /** Non-blocking: cancels the statement and the task; never calls close() (it waits on the native call). */
-        void abort() {
+        void abort(Duration cap) {
             cancelled.set(true);
             cancelQuietly(statement.get());
             Future<?> f = future;
             if (f != null) f.cancel(true);
+            // Cancel window: if we land after the task's cancelled check but before executeQuery
+            // takes the driver's stmtRefLock, Statement.cancel() is a no-op and the query would run
+            // to completion. Re-issue it until the task is done (cancel() does not block).
+            long stop = System.nanoTime() + cap.plusSeconds(2).toNanos();
+            Thread.startVirtualThread(() -> {
+                while (!finished.get() && running.get() && System.nanoTime() - stop < 0) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    cancelQuietly(statement.get());
+                }
+            });
         }
 
         void closeConnection() {
@@ -109,6 +125,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
                     return execute(q, mapper, run);
                 } finally {
                     active.decrementAndGet();
+                    run.finished.set(true);
                     run.closeConnection();
                 }
             });
@@ -122,7 +139,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
             return future.get(remainingNs, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             boolean wasRunning = run.running.get();
-            run.abort();
+            run.abort(timeout);
             log.warn("stream query timed out after {} ms ({}): {}", timeout.toMillis(), wasRunning ? "running" : "queued", q.sql());
             throw timedOut(wasRunning, e);
         } catch (ExecutionException e) {
@@ -135,7 +152,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
             throw UpstreamUnavailableException.database("stream query cancelled", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            run.abort();
+            run.abort(timeout);
             throw UpstreamUnavailableException.database("stream query interrupted", e);
         } finally {
             live.remove(run);
@@ -190,8 +207,11 @@ public final class StreamQueryExecutor implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        for (Run r : live) r.abort();
-        executor.shutdownNow();
+        for (Run r : live) r.abort(timeout);
+        // Tasks still queued never run; cancel them so their callers get the 503 now.
+        for (Runnable queued : executor.shutdownNow()) {
+            if (queued instanceof Future<?> f) f.cancel(false);
+        }
         try {
             if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
                 log.warn("stream query executor still has wedged native calls after 2 s");
