@@ -10,5 +10,5 @@ export function refetchErroredTelemetry(qc: QueryClient): void {
     queryKey: ['telemetry'],
     type: 'active',
     predicate: q => q.state.status === 'error',
-  })
+  }, { cancelRefetch: false })
 }

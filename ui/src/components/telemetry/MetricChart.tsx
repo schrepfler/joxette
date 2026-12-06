@@ -78,8 +78,6 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
   const userRangeAtRef = useRef(0)
   /** The range most recently applied programmatically (setData round trip); echoes of it are not user moves. */
   const appliedRef = useRef<TimeRange | null>(null)
-  /** Last pointer, wheel or touch activity on the chart; only a change near this is a user move while applying. */
-  const pointerAtRef = useRef(0)
   const pressedRef = useRef<() => boolean>(() => false)
   const publishRef = useRef<() => void>(() => {})
 
@@ -152,19 +150,16 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
       if (applyingRef.current) {
         // Inside the apply window only a real user move counts: an echo (or clamp) of what we just applied is not intent.
         const applied = appliedRef.current
-        const userActive = pressedRef.current() || Date.now() - pointerAtRef.current < 500
+        const userActive = pressedRef.current()   // a drag in progress; a wheel is not (a live step change may clamp right after it)
         if (!userActive || !r || (applied && near(applied, r, stepRef.current))) return
       }
       userRangeAtRef.current = Date.now()
       if (r) group.rangeChanged(def.id, r)
     }
-    // A drag counts as user activity from pointerdown until shortly after pointerup (hover alone does not).
+    // A drag counts as user activity from pointerdown until pointerup (hover alone does not).
     let pressed = false
-    const markPointer = () => { pointerAtRef.current = Date.now() }
-    const onDown = () => { pressed = true; markPointer() }
-    const onUp = () => { pressed = false; markPointer() }
-    const pointerEvents = ['wheel', 'touchstart', 'touchmove'] as const
-    pointerEvents.forEach(n => container.addEventListener(n, markPointer, { passive: true }))
+    const onDown = () => { pressed = true }
+    const onUp = () => { pressed = false }
     container.addEventListener('pointerdown', onDown, { passive: true })
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
@@ -194,7 +189,6 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     chart.timeScale().subscribeVisibleLogicalRangeChange(onLogical)
     chart.subscribeCrosshairMove(onCrosshair)
     return () => {
-      pointerEvents.forEach(n => container.removeEventListener(n, markPointer))
       container.removeEventListener('pointerdown', onDown)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)

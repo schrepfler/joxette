@@ -91,6 +91,18 @@ describe('earlier runs hint', () => {
     expect(timeWindowStore.state).toMatchObject({ live: false, from: now - 7 * 86_400_000, to: now })
   })
 
+  it('keeps a live window live when widening to 7 days', () => {
+    vi.spyOn(telemetryApi, 'traces').mockResolvedValue([])
+    goLive()
+    const old = [{ id: 1, startedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() }]
+    const { result } = renderHook(() => useWindowedHistory(old, 'joxette.compaction'), { wrapper: wrapper() })
+    expect(result.current.earlier?.count).toBe(1)
+
+    result.current.earlier!.showLast7d()
+
+    expect(timeWindowStore.state).toMatchObject({ live: true, spanMs: 7 * 86_400_000 })
+  })
+
   it('has no hint when the window has rows or there are no earlier runs', () => {
     vi.spyOn(telemetryApi, 'traces').mockResolvedValue([])
     setWindow(T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'))

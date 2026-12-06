@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { TraceSummary } from '../api/telemetry'
-import { setWindow, useTimeWindow } from '../stores/timeWindow'
+import { setLiveSpan, setWindow, useTimeWindow } from '../stores/timeWindow'
 import { MAX_TRACE_WINDOW_MS, useTraceList } from './useTraces'
 
 export function filterToWindow<T extends { startedAt: string }>(rows: T[], fromMs: number, toMs: number): T[] {
@@ -20,7 +20,7 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
 
 export interface EarlierRuns {
   count: number
-  /** Widens the shared window to the last 7 days. */
+  /** Widens the shared window to 7 days: stays live if it is live, else the last 7 days up to now. */
   showLast7d: () => void
 }
 
@@ -41,7 +41,10 @@ export function useWindowedHistory<T extends { id: number; startedAt: string }>(
   const inWindow = filterToWindow(rows ?? [], win.from, win.to)
   const earlierCount = (rows ?? []).filter(r => Date.parse(r.startedAt) < win.from).length
   const earlier: EarlierRuns | null = inWindow.length === 0 && earlierCount > 0
-    ? { count: earlierCount, showLast7d: () => { const now = Date.now(); setWindow(now - SEVEN_DAYS_MS, now) } }
+    ? { count: earlierCount, showLast7d: () => {
+      if (win.live) setLiveSpan(SEVEN_DAYS_MS)   // a live window stays live
+      else { const now = Date.now(); setWindow(now - SEVEN_DAYS_MS, now) }
+    } }
     : null
   return {
     rows: inWindow,

@@ -62,7 +62,7 @@ const sse = (body: string) => ({
  * Mocks the Joxette API per the documented contract (docs/openapi.json, docs/telemetry.md "Read side"):
  * series step >= 10 s, <= 1 day, <= 2000 points; /flow window <= 24 h; /traces window <= 7 d; 3 or 4 part stream keys (4th: sum|avg|max), at most 32 keys.
  */
-async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStreamUnavailable?: boolean } = {}): Promise<Mock> {
+async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStreamUnavailable?: boolean; delayNewestMs?: number } = {}): Promise<Mock> {
   const mock: Mock = { series: [], violations: [] }
   // registered first, so it matches last
   await page.route(`${API}/**`, route => route.fulfill({ json: [] }))
@@ -89,7 +89,7 @@ async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStre
     ? `: ok\n\nevent: unavailable\ndata: ${JSON.stringify({ detail: 'Telemetry unavailable: connection refused' })}\n\n`
     : `: ok\n\nevent: flow\ndata: ${JSON.stringify(FLOW)}\n\n`)))
 
-  await page.route(`${API}/v1/telemetry/metrics/series**`, route => {
+  await page.route(`${API}/v1/telemetry/metrics/series**`, async route => {
     const u = new URL(route.request().url())
     mock.series.push(u)
     if (opts.unavailable) {
@@ -99,6 +99,8 @@ async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStre
     const fromMs = Date.parse(u.searchParams.get('from') ?? '')
     const toMs = Date.parse(u.searchParams.get('to') ?? '')
     const agg = u.searchParams.get('agg')
+    // the newest chunk (reaching now) arrives late, so a zoom's step change applies before it is loaded
+    if (opts.delayNewestMs && toMs > Date.now() - 15_000) await new Promise(r => setTimeout(r, opts.delayNewestMs))
     if (!(step >= 10) || step > 86_400 || Number.isNaN(fromMs) || Number.isNaN(toMs) || (toMs - fromMs) / 1000 / step > MAX_POINTS
       || (agg !== null && !['sum', 'avg', 'max'].includes(agg))) {
       mock.violations.push(`series ${u.search}`)
@@ -275,6 +277,21 @@ test('while live, a wheel zoom keeps the window pinned', async ({ page }) => {
   await expect(page).not.toHaveURL(/from=/)
   await expect(page.getByTestId('time-window-live')).toBeDisabled()
   await expect(page.getByTestId('time-window-bar')).toContainText('Live')
+  expect(mock.violations).toEqual([])
+})
+
+test('a wheel zoom while live stays pinned when the newest chunk is slow', async ({ page }) => {
+  const mock = await mockTelemetry(page, { delayNewestMs: 400 })
+  await page.goto('/metrics')
+  await expect(canvasOf(page)).toBeVisible()
+
+  await wheelOut(page, 6)
+  await expect(page.getByTestId('metrics-step')).not.toHaveText('step 10s')
+
+  await expect.poll(() => allPinnedToNow(page, 3600), { timeout: 15_000 }).toBe(true)
+  await expect(page).not.toHaveURL(/from=/)
+  await expect(page).not.toHaveURL(/to=/)
+  await expect(page.getByTestId('time-window-live')).toBeDisabled()
   expect(mock.violations).toEqual([])
 })
 
