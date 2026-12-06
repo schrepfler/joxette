@@ -98,22 +98,23 @@ function segments(search: string): string[] {
   return search.replace(/^\?/, '').split('&').filter(s => s !== '')
 }
 
-function decode(v: string): string {
+function decode(v: string): string | null {
   try {
     return decodeURIComponent(v)
   } catch {
-    return v
+    return null
   }
 }
 
 export function parseStreamSearch(search: string): StreamUrlState {
-  const s: StreamUrlState = { ...EMPTY_STREAM_URL_STATE, filters: [], pinned: [], hidden: [], order: [], colours: {} }
+  const s: StreamUrlState = { ...EMPTY_STREAM_URL_STATE, filters: [], pinned: [], hidden: [], order: [], colours: Object.create(null) as Record<string, string> }
   for (const seg of segments(search)) {
     const eq = seg.indexOf('=')
     if (eq < 0) continue
     const name = seg.slice(0, eq)
     if (!OWNED.has(name)) continue
     const value = decode(seg.slice(eq + 1))
+    if (value === null) continue
     switch (name) {
       case 'src': s.source = parseSource(value); break
       case 'lanes': s.lanesBy = parseDimension(value); break

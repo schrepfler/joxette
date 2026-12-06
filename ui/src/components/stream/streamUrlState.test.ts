@@ -81,6 +81,8 @@ describe('streamUrlState', () => {
     ['non-numeric offset', 'sel=t:1:y'],
     ['empty partition', 'sel=t::5'],
     ['negative offset', 'sel=t:1:-5'],
+    ['malformed percent escape', 'lanes=%E0%A4%A'],
+    ['malformed percent in pin', 'pin=100%'],
   ])('ignores %s', (_n, qs) => {
     expect(parseStreamSearch('?' + qs)).toEqual(EMPTY_STREAM_URL_STATE)
   })
