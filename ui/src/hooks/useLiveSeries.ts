@@ -1,19 +1,41 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { encodeSeriesKey, telemetryApi, type SeriesBucket, type SeriesSpec } from '../api/telemetry'
 import { toSeconds } from '../lib/telemetryStep'
+import { loadedUpToSec } from './useSeriesChunks'
 import { useMetricsStreamContext } from './useMetricsStream'
 
+/** Server cap per request. */
 const MAX_POINTS = 2000
+/** A gap refetch covers at most this many requests (the newest ones); older history comes from chunks. */
+const MAX_REQUESTS = 4
+
+export interface BucketsMeta {
+  /**
+   * false: one pushed live bucket, at the live edge (safe for `series.update()`).
+   * true: a gap refetch; may reach back in time and contains null (gap) buckets. The consumer
+   * must merge it with `mergeBuckets` (older first, this batch last) and `setData`, never `update()`.
+   */
+  historical: boolean
+}
 
 /**
- * Live edge of one series on the page's multiplexed metrics stream: the buckets pushed for
- * this chart's key, plus a GET refetch of the gap after every reconnect or key-set change
- * (from the last pushed bucket, or the last 10 steps).
+ * Live edge of one series on the page's multiplexed metrics stream: the buckets pushed for this
+ * chart's key (`historical: false`), plus a GET refetch of the gap after every reconnect or
+ * key-set change (`historical: true`). The gap runs from the last pushed bucket, else the end
+ * of the newest loaded chunk, else the mount time, up to now, in requests of at most 2000
+ * points. Null buckets are passed through so the chart can draw them as gaps. A newer refetch,
+ * a key change or unmount discards any response still in flight.
+ *
+ * `nowSec` passed to `useSeriesChunks` must keep advancing while live (tick once per step).
  */
 export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boolean,
-                              onBuckets: (buckets: SeriesBucket[]) => void): { connected: boolean } {
-  const { registry, connected } = useMetricsStreamContext()
+                              onBuckets: (buckets: SeriesBucket[], meta: BucketsMeta) => void): { connected: boolean } {
+  const { registry, connected, streamedKeys } = useMetricsStreamContext()
+  const qc = useQueryClient()
   const lastT = useRef<number | null>(null)
+  const mountedAt = useRef(0)
+  const generation = useRef(0)
   const callback = useRef(onBuckets)
   callback.current = onBuckets
   const specRef = useRef(spec)
@@ -23,36 +45,51 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
   const refetchGap = useCallback(async () => {
     const s = specRef.current
     if (!s) return
+    const token = ++generation.current
     const nowSec = Math.floor(Date.now() / 1000)
     const toSec = (Math.floor(nowSec / step) + 1) * step
-    const fromSec = Math.max(lastT.current ?? toSec - 10 * step, toSec - (MAX_POINTS - 1) * step)
+    const loaded = loadedUpToSec(qc, s, step)
+    const seed = lastT.current ?? (loaded !== null ? loaded - step : mountedAt.current)
+    const fromSec = Math.max(Math.floor(seed / step) * step, toSec - MAX_REQUESTS * MAX_POINTS * step, 0)
+    const windows: Array<[number, number]> = []
+    for (let f = Math.min(fromSec, toSec - step); f < toSec; f += MAX_POINTS * step) {
+      windows.push([f, Math.min(f + MAX_POINTS * step, toSec)])
+    }
     try {
-      const series = await telemetryApi.series(s, fromSec * 1000, toSec * 1000, step)
-      const filled = series.buckets.filter(b => b.value !== null)
-      if (filled.length === 0) return
-      lastT.current = Math.max(lastT.current ?? 0, ...filled.map(b => toSeconds(b.t)))
-      callback.current(filled)
+      const responses = await Promise.all(windows.map(([f, t]) => telemetryApi.series(s, f * 1000, t * 1000, step)))
+      if (token !== generation.current) return   // superseded by a newer refetch, a key change or unmount
+      const buckets = responses.flatMap(r => r.buckets)
+      if (buckets.length === 0) return
+      for (const b of buckets) {
+        if (b.value !== null) lastT.current = Math.max(lastT.current ?? 0, toSeconds(b.t))
+      }
+      callback.current(buckets, { historical: true })
     } catch {
       // the status store already shows the outage; the next reconnect retries
     }
   // `key` stands in for `spec`, whose object identity changes on every render
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, step])
+  }, [key, step, qc])
 
   useEffect(() => {
     if (!key || !live) return
     lastT.current = null   // a new key (e.g. a new step) starts its own gap baseline
-    return registry.register(key, {
+    mountedAt.current = Math.floor(Date.now() / 1000)
+    const off = registry.register(key, {
       onBuckets: buckets => {
         for (const b of buckets) {
           const t = toSeconds(b.t)
           lastT.current = Math.max(lastT.current ?? t, t)
         }
-        callback.current(buckets)
+        callback.current(buckets, { historical: false })
       },
       onGap: () => { void refetchGap() },
     })
+    return () => {
+      off()
+      generation.current += 1   // drop any refetch still in flight for this key
+    }
   }, [key, live, registry, refetchGap])
 
-  return { connected: live && key !== null && connected }
+  return { connected: live && key !== null && connected && streamedKeys.has(key) }
 }

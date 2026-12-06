@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   chooseStep, chunkSpanSeconds, chunkStartFor, chunkEndFor, chunksFor, seriesChunkKey, mergeBuckets,
-  formatStep, RETENTION_SECONDS,
+  formatStep, RETENTION_SECONDS, chunkRequestStart,
 } from './telemetryStep'
 
 describe('chooseStep', () => {
@@ -49,6 +49,13 @@ describe('chunks', () => {
     expect(chunksFor(998_000, 999_900, 10, 999_950)).toEqual([995_000])   // the next chunk would be in the future
     const old = NOW - RETENTION_SECONDS - 100_000
     expect(chunksFor(old, old + 1000, 10, NOW).every(c => c + 5000 > NOW - RETENTION_SECONDS)).toBe(true)
+  })
+
+  it('clamps the request start of the oldest chunk to now - retention', () => {
+    const oldest = chunksFor(NOW - RETENTION_SECONDS + 100, NOW - RETENTION_SECONDS + 200, 10, NOW)[0]
+    expect(oldest).toBeLessThan(NOW - RETENTION_SECONDS)
+    expect(chunkRequestStart(oldest, NOW)).toBe(NOW - RETENTION_SECONDS)
+    expect(chunkRequestStart(995_000, NOW)).toBe(995_000)
   })
 
   it('keys chunks by series, step and chunk start', () => {

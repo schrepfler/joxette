@@ -6,6 +6,8 @@ import { useTelemetryStream } from './useTelemetryStream'
 interface MetricsStreamContextValue {
   registry: SeriesStreamRegistry
   connected: boolean
+  /** The keys actually sent on the connection (at most MAX_STREAM_SERIES). */
+  streamedKeys: ReadonlySet<string>
 }
 
 const MetricsStreamContext = createContext<MetricsStreamContextValue | null>(null)
@@ -37,7 +39,16 @@ export function MetricsStreamProvider({ live, debounceMs = KEY_SET_DEBOUNCE_MS, 
     }
   }, [registry, debounceMs])
 
-  const url = live && keys.length > 0 ? telemetryApi.metricsStreamUrl(keys.slice(0, MAX_STREAM_SERIES)) : null
+  const streamed = useMemo(() => keys.slice(0, MAX_STREAM_SERIES), [keys])
+  const warned = useRef(false)
+  useEffect(() => {
+    if (keys.length > MAX_STREAM_SERIES && !warned.current) {
+      warned.current = true
+      console.warn(`Telemetry stream: ${keys.length} series requested, only the first ${MAX_STREAM_SERIES} are live`)
+    }
+  }, [keys])
+  const streamedKeys = useMemo(() => new Set(streamed), [streamed])
+  const url = live && streamed.length > 0 ? telemetryApi.metricsStreamUrl(streamed) : null
 
   // A new key set means a new connection: fetch what was pushed in between.
   const previousUrl = useRef<string | null>(null)
@@ -48,12 +59,17 @@ export function MetricsStreamProvider({ live, debounceMs = KEY_SET_DEBOUNCE_MS, 
 
   const { connected } = useTelemetryStream(url, {
     onEvent: (name, data) => {
-      if (name === 'bucket') registry.dispatch(JSON.parse(data) as SeriesBucketEvent)
+      if (name !== 'bucket') return
+      try {
+        registry.dispatch(JSON.parse(data) as SeriesBucketEvent)
+      } catch {
+        // malformed frame: skip it
+      }
     },
     onReconnect: () => registry.refetchGaps(),
   })
 
-  const value = useMemo(() => ({ registry, connected }), [registry, connected])
+  const value = useMemo(() => ({ registry, connected, streamedKeys }), [registry, connected, streamedKeys])
   return <MetricsStreamContext.Provider value={value}>{children}</MetricsStreamContext.Provider>
 }
 

@@ -58,6 +58,11 @@ export function chunksFor(visibleFrom: number, visibleTo: number, step: number, 
   return out
 }
 
+/** First second a chunk request may start at: never before now - retention. */
+export function chunkRequestStart(chunkStart: number, nowSec: number): number {
+  return Math.max(chunkStart, nowSec - RETENTION_SECONDS)
+}
+
 export function seriesChunkKey(spec: SeriesSpec, step: number, chunkStart: number) {
   return ['telemetry', 'series', seriesId(spec), step, chunkStart] as const
 }
@@ -66,7 +71,10 @@ export function toSeconds(iso: string): number {
   return Math.floor(Date.parse(iso) / 1000)
 }
 
-/** Concatenates chunks, de-duplicated by bucket time (later wins), ascending. */
+/**
+ * Concatenates chunks, de-duplicated by bucket time (later wins), ascending. Callers pass
+ * oldest data first and live/pushed data last, so fresher values override older ones.
+ */
 export function mergeBuckets(chunks: SeriesBucket[][]): SeriesBucket[] {
   const byTime = new Map<number, SeriesBucket>()
   for (const chunk of chunks) for (const b of chunk) byTime.set(toSeconds(b.t), b)

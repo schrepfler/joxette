@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { telemetryApi, type MetricSeries, type SeriesBucket, type SeriesSpec } from '../api/telemetry'
+import type { ChunkData } from './useSeriesChunks'
 import { seriesChunkKey } from '../lib/telemetryStep'
 import { useSeriesChunks } from './useSeriesChunks'
 import { useLiveSeries } from './useLiveSeries'
@@ -13,6 +14,12 @@ import { FakeEventSource } from '../test/fakeEventSource'
 const SPEC: SeriesSpec = { name: 'joxette.messages.written', tags: { topic: 'orders' } }
 const LAG: SeriesSpec = { name: 'joxette.consumer.lag', tags: {} }
 const WRITTEN_KEY = 'joxette.messages.written|topic=orders|10'
+
+function deferred<T>() {
+  let resolve!: (v: T) => void
+  const promise = new Promise<T>(r => { resolve = r })
+  return { promise, resolve }
+}
 
 function wrapper() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -27,8 +34,7 @@ function seriesOf(buckets: SeriesBucket[], step = 10): MetricSeries {
 }
 
 /** Query client + the page-level metrics stream; debounce 0 so tests need no timers. */
-function liveWrapper(live = true) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function liveWrapper(live = true, qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>
       <MetricsStreamProvider live={live} debounceMs={0}>{children}</MetricsStreamProvider>
@@ -81,6 +87,26 @@ describe('useSeriesChunks', () => {
   })
 })
 
+describe('useSeriesChunks truncated live chunk', () => {
+  it('refetches a chunk fetched while it was the newest once now moves past it', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(997_003_000)   // chunk 995000..1000000 at step 10
+    const spy = vi.spyOn(telemetryApi, 'series').mockResolvedValue(seriesOf([]))
+    const { rerender } = renderHook(({ nowSec }) => useSeriesChunks(SPEC, 10, [995_000], nowSec),
+      { wrapper: wrapper(), initialProps: { nowSec: 997_003 } })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    expect(spy.mock.calls[0][2]).toBe(997_010_000)   // truncated at the bucket after now
+
+    now.mockReturnValue(1_001_000_000)
+    rerender({ nowSec: 1_001_000 })
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    expect(spy.mock.calls[1][2]).toBe(1_000_000_000)   // now the whole chunk
+    rerender({ nowSec: 1_001_010 })
+    await flush()
+    expect(spy).toHaveBeenCalledTimes(2)   // complete now: no more refetches
+  })
+})
+
 describe('useLiveSeries on the page-level metrics stream', () => {
   it('opens one connection for every chart and routes buckets by series id', async () => {
     const onWritten = vi.fn()
@@ -95,7 +121,7 @@ describe('useLiveSeries on the page-level metrics stream', () => {
     expect(new URL(es.url).searchParams.getAll('series')).toEqual(['joxette.consumer.lag||10', WRITTEN_KEY])
 
     act(() => es.emit('bucket', { series: WRITTEN_KEY, ...bucket(1_000, 4.2) }))
-    expect(onWritten).toHaveBeenCalledWith([bucket(1_000, 4.2)])
+    expect(onWritten).toHaveBeenCalledWith([bucket(1_000, 4.2)], { historical: false })
     expect(onLag).not.toHaveBeenCalled()
   })
 
@@ -133,7 +159,81 @@ describe('useLiveSeries on the page-level metrics stream', () => {
     act(() => { es.open(); es.emit('bucket', { series: WRITTEN_KEY, ...bucket(1_000, 4.2) }) })
     act(() => { es.fail(); es.open() })
 
-    await waitFor(() => expect(onBuckets).toHaveBeenLastCalledWith([bucket(1_000, 4.2), bucket(1_020, 7)]))
+    // null buckets pass through so the chart draws a gap; the batch is flagged historical
+    await waitFor(() => expect(onBuckets).toHaveBeenLastCalledWith(
+      [bucket(1_000, 4.2), bucket(1_010, null), bucket(1_020, 7)], { historical: true }))
     expect(spy.mock.calls[0].slice(1)).toEqual([1_000_000, 1_040_000, 10])
+  })
+  it('drops a refetch response that a step change made stale', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_030_000)
+    const slow = deferred<MetricSeries>()
+    const fresh = deferred<MetricSeries>()
+    const spy = vi.spyOn(telemetryApi, 'series')
+      .mockImplementationOnce(() => slow.promise)
+      .mockImplementation(() => fresh.promise)
+    const onBuckets = vi.fn()
+    const { rerender } = renderHook(({ step }) => useLiveSeries(SPEC, step, true, onBuckets),
+      { wrapper: liveWrapper(), initialProps: { step: 10 } })
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+    act(() => { es.fail(); es.open() })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+
+    rerender({ step: 30 })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    await act(async () => { slow.resolve(seriesOf([bucket(1_000, 1)])) })
+    expect(onBuckets).not.toHaveBeenCalled()
+
+    await act(async () => { fresh.resolve(seriesOf([bucket(1_020, 2)], 30)) })
+    expect(onBuckets).toHaveBeenCalledTimes(1)
+    expect(onBuckets).toHaveBeenCalledWith([bucket(1_020, 2)], { historical: true })
+  })
+
+  it('delivers once when two triggers refetch the same gap', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_030_000)
+    const spy = vi.spyOn(telemetryApi, 'series').mockResolvedValue(seriesOf([bucket(1_020, 7)]))
+    const onBuckets = vi.fn()
+    renderHook(() => useLiveSeries(SPEC, 10, true, onBuckets), { wrapper: liveWrapper() })
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+
+    await act(async () => { es.fail(); es.open(); es.emit('available', {}) })
+
+    await waitFor(() => expect(onBuckets).toHaveBeenCalledTimes(1))
+    await flush()
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(onBuckets).toHaveBeenCalledTimes(1)
+  })
+
+  it('after an outage with no pushes, refetches from the end of the loaded data, split at 2000 points', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(30_000_000)   // now = 30000 s
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const loaded: ChunkData = { series: seriesOf([]), fetchedAtSec: 500 }   // covers chunk 0 up to 510
+    qc.setQueryData(seriesChunkKey(SPEC, 10, 0), loaded)
+    const spy = vi.spyOn(telemetryApi, 'series').mockResolvedValue(seriesOf([]))
+    renderHook(() => useLiveSeries(SPEC, 10, true, vi.fn()), { wrapper: liveWrapper(true, qc) })
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+
+    act(() => es.emit('available', {}))
+
+    await waitFor(() => expect(spy).toHaveBeenCalled())
+    expect(spy.mock.calls.map(c => [c[1], c[2]])).toEqual([[500_000, 20_500_000], [20_500_000, 30_010_000]])
+  })
+
+  it('reports keys beyond the 32-series cap as not connected', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const specs = Array.from({ length: 33 }, (_, i): SeriesSpec => ({ name: `m.${String(i).padStart(2, '0')}`, tags: {} }))
+    const { result } = renderHook(() => specs.map(sp => useLiveSeries(sp, 10, true, vi.fn()).connected),
+      { wrapper: liveWrapper() })
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    expect(new URL(FakeEventSource.latest().url).searchParams.getAll('series')).toHaveLength(32)
+    act(() => FakeEventSource.latest().open())
+    expect(result.current.filter(Boolean)).toHaveLength(32)
+    expect(result.current[32]).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
   })
 })

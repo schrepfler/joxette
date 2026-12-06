@@ -9,6 +9,8 @@ export class FakeEventSource {
   onopen: ((e: Event) => void) | null = null
   onerror: ((e: Event) => void) | null = null
   closed = false
+  /** 0 connecting, 1 open, 2 closed (the browser gave up; no automatic reconnect). */
+  readyState = 0
   private readonly listeners = new Map<string, Set<Listener>>()
 
   constructor(url: string | URL) {
@@ -27,13 +29,17 @@ export class FakeEventSource {
 
   close(): void {
     this.closed = true
+    this.readyState = 2
   }
 
   open(): void {
+    this.readyState = 1
     this.onopen?.(new Event('open'))
   }
 
-  fail(): void {
+  /** A connection error; `closed` = the browser will not retry (readyState CLOSED). */
+  fail(closed = false): void {
+    this.readyState = closed ? 2 : 0
     this.onerror?.(new Event('error'))
   }
 
