@@ -1,7 +1,7 @@
 // Adapted from event-catalog/streamview (server/ui/index.html 1596-1780 at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React; Joxette's JsonView; trace from the entity cassette; "filter by this key".
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { streamTimelineApi, type FilterChip, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { tryParseValue } from '../../lib/encoding'
@@ -24,6 +24,8 @@ export interface StreamSidePanelProps {
   onClose(): void
   onAddChip(chip: FilterChip): void
   onSelect(e: StreamEvent): void
+  /** The panel is an overlay (narrow layouts): take focus when it opens and give it back when it closes. */
+  focusOnOpen?: boolean
 }
 
 /** index.html 1614-1620: keep room for the timeline. */
@@ -52,6 +54,10 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
   })
   const parsed = tryParseValue(value.data ?? null)
 
+  // Latest props for the listeners below, which are bound once.
+  const latest = useRef(p)
+  latest.current = p
+
   // index.html 1622-1650: drag the left edge; arrows step by 24 px; double-click resets.
   useEffect(() => {
     const el = handle.current
@@ -65,32 +71,32 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
     }
     const down = (e: PointerEvent) => {
       if (e.button !== 0) return
-      drag.current = { x: e.clientX, width: p.width }
+      drag.current = { x: e.clientX, width: latest.current.width }
       el.classList.add('active')
       el.setPointerCapture?.(e.pointerId)
       e.preventDefault()
     }
     const move = (e: PointerEvent) => {
-      if (drag.current) p.onWidth(clampPanelWidth(drag.current.width + (drag.current.x - e.clientX)))
+      if (drag.current) latest.current.onWidth(clampPanelWidth(drag.current.width + (drag.current.x - e.clientX)))
     }
     const up = () => {
       if (!drag.current) return
       drag.current = null
       el.classList.remove('active')
-      save(p.width)
+      save(latest.current.width)
     }
     const key = (e: KeyboardEvent) => {
       const step = e.key === 'ArrowLeft' ? 24 : e.key === 'ArrowRight' ? -24 : 0
       if (step) {
         e.preventDefault()
         e.stopPropagation()
-        const w = clampPanelWidth(p.width + step)
-        p.onWidth(w)
+        const w = clampPanelWidth(latest.current.width + step)
+        latest.current.onWidth(w)
         save(w)
       }
     }
     const reset = () => {
-      p.onWidth(PANEL_DEFAULT)
+      latest.current.onWidth(PANEL_DEFAULT)
       save(PANEL_DEFAULT)
     }
     el.addEventListener('pointerdown', down)
@@ -107,7 +113,22 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
       el.removeEventListener('keydown', key)
       el.removeEventListener('dblclick', reset)
     }
-  }, [p])
+  }, [])
+
+  // As an overlay the panel covers the canvas: move focus in on open, and back on close.
+  const panelRef = useRef<HTMLElement>(null)
+  const focusOnOpen = p.focusOnOpen ?? false
+  useEffect(() => {
+    if (!focusOnOpen) return
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    panelRef.current?.focus()
+    return () => {
+      if (before && before.isConnected) before.focus()
+    }
+  }, [focusOnOpen])
+
+  const [chipHint, setChipHint] = useState<string | null>(null)
+  useEffect(() => setChipHint(null), [p.event])
 
   const e = p.event
   const t = Date.parse(e.timestamp)
@@ -120,7 +141,7 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
     <>
       <div ref={handle} className="sv-resizer" role="separator" aria-orientation="vertical" aria-label="Resize event panel"
         aria-valuenow={p.width} tabIndex={0} />
-      <aside className="sv-panel" style={{ width: p.width }} aria-label="Selected event" data-testid="stream-side-panel">
+      <aside ref={panelRef} tabIndex={-1} className="sv-panel" style={{ width: p.width }} aria-label="Selected event" data-testid="stream-side-panel">
         <div className="sv-m-head">
           <div className="sv-m-title">
             <h2>{e.messageType ?? e.topic}</h2>
@@ -169,7 +190,9 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
                 <button type="button" disabled aria-disabled="true" title="This topic has no entity routing">Trace</button>{' '}
                 No entity routing for <code>{e.topic}</code>.
               </p>
-              {e.key !== null && (
+              {e.key === '' ? (
+                <p className="sv-hint">This event's key is empty, so it cannot be a filter.</p>
+              ) : e.key !== null && (
                 <button type="button" onClick={() => p.onAddChip({ mode: 'dim', key: 'key', value: e.key! })}>
                   Filter by this key
                 </button>
@@ -178,14 +201,21 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
           )}
 
           <h3><span>Value</span></h3>
-          <p className="sv-hint">Click a value to add it as a filter chip.</p>
+          <p className="sv-hint" role="status">{chipHint ?? 'Click a value to add it as a filter chip.'}</p>
           {value.isLoading && <p className="sv-hint">Loading the event…</p>}
           {value.error && <p className="sv-error">The full value could not be loaded: {(value.error as Error).message}</p>}
           {parsed && typeof parsed.parsed === 'object' && parsed.parsed !== null ? (
             <JsonView src={parsed.parsed as object} collapsed={false} themed
               onSelect={(path, v) => {
                 const chip = chipForJsonSelect(path, v)
-                if (chip) p.onAddChip(chip)
+                if (chip) {
+                  setChipHint(null)
+                  p.onAddChip(chip)
+                } else {
+                  setChipHint(v === '' ? 'Empty strings cannot be filters.'
+                    : v !== null && typeof v === 'object' ? 'Click a single value, not an object or list.'
+                    : 'This path cannot be a filter (keys must be simple names).')
+                }
               }} />
           ) : value.data ? (
             <pre className="sv-meta" style={{ padding: 12, whiteSpace: 'pre-wrap' }}>{parsed?.raw ?? value.data}</pre>

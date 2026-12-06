@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FilterChip, StreamEvent } from '../../api/streamTimeline'
+import type { DensityBucket, FilterChip, StreamEvent } from '../../api/streamTimeline'
 import {
-  chipForJsonSelect, chipMatches, fitRange, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf, toggleSummaryChip, toJsonPath,
+  chipForJsonSelect, chipMatches, fetchSelectedEvent, fitRange, fitRangeOutcome, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
+  summarySelectionOf, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
 } from './streamView'
 import { cassettesApi } from '../../api/client'
+import { streamTimelineApi } from '../../api/streamTimeline'
 import type { CanvasLane } from './StreamCanvas'
 
 const e = (lane: string, ms: number, offset: number, extra: Partial<StreamEvent> = {}): StreamEvent => ({
@@ -60,7 +62,8 @@ describe('filter chips on the client', () => {
 describe('json values → chips', () => {
   it('builds JSON paths from react-json-view namespaces', () => {
     expect(toJsonPath(['order', 'lines', 0, 'sku'])).toBe('$.order.lines[0].sku')
-    expect(toJsonPath(['order', '3'])).toBe('$.order[3]')
+    expect(toJsonPath(['order', 3])).toBe('$.order[3]')
+    expect(toJsonPath(['order', '3'])).toBeNull()   // an object key "3" is not an array index
     expect(toJsonPath(['bad key'])).toBeNull()
     expect(chipForJsonSelect(['status'], 'PAID')).toEqual({ mode: 'dim', key: 'json:$.status', value: 'PAID' })
     expect(chipForJsonSelect(['n'], 2)).toEqual({ mode: 'dim', key: 'json:$.n', value: '2' })
@@ -75,6 +78,9 @@ describe('json values → chips', () => {
     [['é'], null],                           // outside the allowlist
     [['x'.repeat(65)], null],                // longer than 64
     [['items', 12345], null],                // index wider than 4 digits
+    [['items', '0'], null],                  // a digit string is an object key, never an index
+    [['items', -1], null],
+    [['items', 1.5], null],
     [Array.from({ length: 17 }, () => 'a'), null], // deeper than 16 steps
     [['snake_case', 'kebab-key', 9999], '$.snake_case.kebab-key[9999]'],
     [['_x'], '$._x'],
@@ -85,6 +91,7 @@ describe('json values → chips', () => {
     expect(chipForJsonSelect(['gone'], null)).toEqual({ mode: 'dim', key: 'json:$.gone', value: '(none)' })
     expect(chipForJsonSelect(['flag'], false)).toEqual({ mode: 'dim', key: 'json:$.flag', value: 'false' })
     expect(chipForJsonSelect(['bad key'], 'x')).toBeNull()
+    expect(chipForJsonSelect(['blank'], '')).toBeNull()   // not "(none)": an empty string is a value, but not a chip
   })
 })
 
@@ -182,5 +189,59 @@ describe('canvas lanes identity', () => {
   })
   it('sees a lane added', () => {
     expect(sameCanvasLanes([lane()], [lane(), lane({ key: 'p1', label: 'p1' })])).toBe(false)
+  })
+})
+
+describe('other lane buckets', () => {
+  it('merges lanes into one series sorted by t, summing counts and colour shares', () => {
+    const a: DensityBucket[] = [{ t: 0, count: 1, byColour: { x: 1 } }, { t: 2000, count: 2, byColour: { x: 2 } }]
+    const b: DensityBucket[] = [{ t: 1000, count: 4, byColour: { y: 4 } }, { t: 2000, count: 3, byColour: { x: 1, y: 2 } }]
+    expect(mergeBuckets([a, b])).toEqual([
+      { t: 0, count: 1, byColour: { x: 1 } },
+      { t: 1000, count: 4, byColour: { y: 4 } },
+      { t: 2000, count: 5, byColour: { x: 3, y: 2 } },
+    ])
+    expect(a[1]).toEqual({ t: 2000, count: 2, byColour: { x: 2 } })   // inputs untouched
+    expect(mergeBuckets([a])).toBe(a)
+    expect(mergeBuckets([])).toEqual([])
+  })
+})
+
+describe('trace window', () => {
+  it('keys a slot of the selected time and fetches two radii around it', () => {
+    const t = 10 * TRACE_RADIUS_MS + 123
+    const w = traceWindow(t)
+    expect(traceWindow(t + 1000).slot).toBe(w.slot)
+    expect(w.from).toBeLessThanOrEqual(t - 2 * TRACE_RADIUS_MS)
+    expect(w.to).toBeGreaterThanOrEqual(t + 2 * TRACE_RADIUS_MS)
+  })
+})
+
+describe('Fit outcome', () => {
+  it('tells an unavailable catalog (503) from an empty recording', async () => {
+    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable: '))
+    await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: true })
+    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValueOnce(new Error('HTTP 404 Not Found: '))
+    await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: false })
+  })
+})
+
+describe('selected event lookup', () => {
+  const q = { source: { kind: 'topics' as const, topics: ['orders'] }, lanesBy: 'topic' as const, colourBy: null, hide: [], pinned: [] }
+  it('finds the record, then the event in the millisecond around it', async () => {
+    const t = Date.parse('2026-12-01T00:00:00.123Z')
+    vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValueOnce({
+      data: [{ topic: 'orders', partition: 1, offset: 7, timestamp: new Date(t).toISOString(), recordedAt: '', key: null, value: null, headers: [], messageType: null }],
+      hasMore: false, nextCursor: null,
+    } as unknown as Awaited<ReturnType<typeof cassettesApi.getTopicRecords>>)
+    const hit = e('orders', t, 7)
+    const events = vi.spyOn(streamTimelineApi, 'events').mockResolvedValueOnce({ events: [e('orders', t, 6), hit], cursor: null, hasMore: false })
+    await expect(fetchSelectedEvent(q, { topic: 'orders', partition: 1, offset: 7 })).resolves.toBe(hit)
+    expect(events).toHaveBeenCalledWith(q, t, t + 1, { limit: 2000 })
+  })
+  it('is null when the record is gone', async () => {
+    vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValueOnce({ data: [], hasMore: false, nextCursor: null } as unknown as
+      Awaited<ReturnType<typeof cassettesApi.getTopicRecords>>)
+    await expect(fetchSelectedEvent(q, { topic: 'orders', partition: 1, offset: 7 })).resolves.toBeNull()
   })
 })

@@ -11,6 +11,7 @@ import {
   ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS, goLive, resolveWindow, setWindow, URL_SPAN_BOUNDS, useTimeWindowState,
 } from '../../stores/timeWindow'
 import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
+import { useDebounce } from '../../hooks/useDebounce'
 import { useElementWidth } from '../../hooks/useElementWidth'
 import { useStreamData } from '../../hooks/useStreamData'
 import { useStreamUrlState } from '../../hooks/useStreamUrlState'
@@ -19,9 +20,14 @@ import { StreamLanes, type GutterLane } from './StreamLanes'
 import { PANEL_MIN, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { StreamToolbar } from './StreamToolbar'
 import { colourIndex, readStreamColors, type StreamColors } from './streamDraw'
-import { buildTrace, capLanes, eventKey, eventTime, laneHeight, moveLane, orderLanes, type TraceStep, type View } from './streamLayout'
-import { selectedRefOf } from './streamUrlState'
-import { fitRange, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf, toggleSummaryChip } from './streamView'
+import {
+  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, type TraceStep, type View,
+} from './streamLayout'
+import { encodeSource, selectedRefOf } from './streamUrlState'
+import {
+  fetchSelectedEvent, fitRangeOutcome, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf, toggleSummaryChip, traceWindow,
+} from './streamView'
+import { useMergedBuckets } from './useMergedBuckets'
 
 export interface SummaryContext {
   from: string
@@ -41,13 +47,13 @@ export interface StreamTimelineProps {
 
 const LIMITS = { minMs: ABS_MIN_SPAN_MS, maxMs: ABS_MAX_SPAN_MS }
 const EMPTY_TRACE: TraceStep[] = []
-/** Entity history fetched around a selected event for its trace; keyed by the event, so panning never refetches it. */
-const TRACE_RADIUS_MS = 7 * 24 * 3_600_000
 /** `nowMs` ticks: at least once per second while live (useStreamData's contract), slowly otherwise. */
 const LIVE_TICK_MS = 1000
 const IDLE_TICK_MS = 10_000
 /** A live summary window moves in whole minutes, so the summary is not refetched every tick. */
 const SUMMARY_LIVE_QUANTUM_MS = 60_000
+/** A pinned summary window follows the view once it has settled (a drag would refetch on every move). */
+const SUMMARY_SETTLE_MS = 300
 
 // Layout widths (px): stream.css's gutter, the summary column, and the canvas room kept beside the panels.
 const GUTTER_W = 264
@@ -98,6 +104,11 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSource = false }: StreamTimelineProps) {
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [url, setUrl] = useStreamUrlState()
   const source = lockSource ? initialSource : url.source ?? initialSource
   const lanesBy = url.lanesBy ?? defaultLanesBy
@@ -144,17 +155,24 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const colourOfValue = useCallback((v: string) => colors.palette[colourIndex(v, colors.palette.length)], [colors])
   const failed = data.failedChunks.length > 0
   const spanMs = view.t1 - view.t0
+  // A failed chunk marks the lanes only while it covers part of the view (every lane shares the chunk).
+  const chunkMs = chunkWidthMs(data.step)
+  const failedInView = data.failedChunks.some(s => s < view.t1 && s + chunkMs > view.t0)
 
   const nextLanes: CanvasLane[] = visible.map(key => {
     const l = byLane.get(key)
     const status = l?.status
     return {
       key, label: key, colour: laneColour(key), mode: l?.mode ?? 'density', buckets: l?.buckets ?? [], events: l?.events ?? [],
-      message: failed ? 'some data could not be loaded' : status === 'paused' ? 'not recording' : status === 'removed' ? 'removed' : null,
-      messageTone: failed ? 'error' : 'warn',
+      // The recorder state wins: "not recording" explains a gap better than a load error does.
+      message: status === 'paused' ? 'not recording' : status === 'removed' ? 'removed' : failedInView ? 'some data could not be loaded' : null,
+      messageTone: status === 'paused' || status === 'removed' || !failedInView ? 'warn' : 'error',
     }
   })
-  const otherBuckets = [...(data.other?.buckets ?? []), ...overflow.flatMap(k => byLane.get(k)?.buckets ?? [])]
+  const otherBuckets = useMergedBuckets([
+    ...(data.other ? [data.other.buckets] : []),
+    ...overflow.flatMap(k => { const b = byLane.get(k)?.buckets; return b ? [b] : [] }),
+  ])
   const otherValues = (data.other?.values ?? 0) + overflow.length
   if (otherValues > 0) {
     nextLanes.push({ key: '__other__', label: `other (${otherValues} values)`, colour: colors.faint, mode: 'density',
@@ -164,36 +182,59 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const gutterLanes: GutterLane[] = canvasLanes.map(l => ({
     key: l.key, label: l.label, colour: l.colour, spanMs, pinned: url.pinned.includes(l.key),
     total: l.key === '__other__' ? (data.other?.total ?? 0) + overflow.reduce((n, k) => n + (byLane.get(k)?.total ?? 0), 0) : byLane.get(l.key)?.total ?? 0,
-    status: byLane.get(l.key)?.status ?? null, error: failed, isOther: l.key === '__other__', otherValues,
+    status: byLane.get(l.key)?.status ?? null, error: failedInView, isOther: l.key === '__other__', otherValues,
   }))
   const lh = laneHeight(stageHeight, canvasLanes.length, false)
   const [scrollTop, setScrollTop] = useState(0)
 
   // ---- selection, trace -----------------------------------------------------------------------
   const [selected, setSelected] = useState<StreamEvent | null>(null)
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+  const queryId = query ? streamQueryId(query) : ''
+  const selKey = url.selected ? eventKey(url.selected) : null
+  const selHit = selKey ? data.events.find(e => eventKey(e) === selKey) ?? null : null
+  // ?sel= of an event that is not loaded (density mode, a shared link, back navigation): fetch that one event.
+  const selQuery = useQuery({
+    queryKey: ['stream', 'selected', queryId, selKey],
+    enabled: !!selKey && !selHit && !!query && (!selected || eventKey(selected) !== selKey),
+    queryFn: () => fetchSelectedEvent(query!, url.selected!),
+    staleTime: Infinity,
+    retry: false,
+  })
   useEffect(() => {
-    if (!url.selected) {
+    if (!selKey) {
       setSelected(null)
       return
     }
-    const hit = data.events.find(e => eventKey(e) === eventKey(url.selected!))
-    if (hit) setSelected(hit)
-  }, [url.selected, data.events])
+    if (selHit) {
+      setSelected(selHit)
+      return
+    }
+    // Keep an event selected in this view (a find result); otherwise the fetched one, or nothing
+    // (a stale panel closes on back navigation to an event that cannot be found).
+    const cur = selectedRef.current
+    if (cur && eventKey(cur) === selKey) return
+    setSelected(selQuery.data ?? null)
+  }, [selKey, selHit, selQuery.data])
 
-  const select = useCallback((e: StreamEvent | null) => {
+  /** `unpin: false` when the caller already moved the window (a jump), so the old view is not restored. */
+  const select = useCallback((e: StreamEvent | null, opts: { unpin?: boolean } = {}) => {
     setSelected(e)
     setUrl(s => ({ ...s, selected: e ? selectedRefOf(e) : null }))
-    if (e && resolved.live) setWindow(view.t0, view.t1, URL_SPAN_BOUNDS)   // clicking an event unpins (index.html 1857)
+    // Clicking an event unpins (index.html 1857).
+    if (e && resolved.live && opts.unpin !== false) setWindow(view.t0, view.t1, URL_SPAN_BOUNDS)
   }, [setUrl, resolved.live, view.t0, view.t1])
 
-  const selectedT = selected ? eventTime(selected) : 0
+  // Keyed by the entity and a slot of the selected time: stepping within an entity reuses the fetch.
+  const traceRange = traceWindow(selected ? eventTime(selected) : 0)
   const traceQuery = useQuery({
-    queryKey: ['stream', 'trace', selected?.entity?.type, selected?.entity?.id, lanesBy, colourBy, selectedT],
+    queryKey: ['stream', 'trace', selected?.entity?.type, selected?.entity?.id, lanesBy, colourBy, traceRange.slot],
     enabled: !!selected?.entity,
     queryFn: async ({ signal }) => {
       const entity = selected!.entity!
       const page = await streamTimelineApi.events({ source: { kind: 'entity', type: entity.type, id: entity.id }, lanesBy, colourBy, hide: [], pinned: [] },
-        selectedT - TRACE_RADIUS_MS, selectedT + TRACE_RADIUS_MS, { limit: 2000 }, signal)
+        traceRange.from, traceRange.to, { limit: 2000 }, signal)
       return buildTrace(page.events)
     },
     staleTime: 60_000,
@@ -207,6 +248,8 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     if (t < view.t0 || t >= view.t1) {
       remember()
       setWindow(t - spanMs / 2, t + spanMs / 2, URL_SPAN_BOUNDS)
+      select(e, { unpin: false })
+      return
     }
     select(e)
   }, [view.t0, view.t1, spanMs, remember, select])
@@ -250,15 +293,19 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     setWindow(previous.t0, previous.t1, URL_SPAN_BOUNDS)
   }
   const [fitError, setFitError] = useState<string | null>(null)
+  const sourceId = source ? encodeSource(source) : ''
+  // A Fit message is about the view it was asked from: clear it once the window or the source changes.
+  useEffect(() => setFitError(null), [win.live, win.from, win.to, win.spanMs, sourceId])
   const fit = async () => {
     if (!source) return
     setFitError(null)
-    const v = await fitRange(source)
+    const { view: v, unavailable } = await fitRangeOutcome(source)
+    if (!mounted.current) return
     if (v) {
       remember()
       setWindow(v.t0, v.t1, URL_SPAN_BOUNDS)
     } else {
-      setFitError('No recorded range to fit')
+      setFitError(unavailable ? 'Recordings are unavailable right now; try Fit again later' : 'No recorded range to fit')
     }
   }
 
@@ -266,7 +313,6 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const [findResults, setFindResults] = useState<StreamEvent[] | null>(null)
   const [findError, setFindError] = useState<string | null>(null)
   const findSeq = useRef(0)
-  const queryId = query ? streamQueryId(query) : ''
   useEffect(() => {
     findSeq.current++
     setFindResults(null)
@@ -278,9 +324,9 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     setFindError(null)
     try {
       const page = await streamTimelineApi.events(query, view.t0, view.t1, { limit: 50, find })
-      if (seq === findSeq.current) setFindResults(page.events)
+      if (mounted.current && seq === findSeq.current) setFindResults(page.events)
     } catch (e) {
-      if (seq !== findSeq.current) return
+      if (!mounted.current || seq !== findSeq.current) return
       setFindResults(null)
       setFindError((e as Error).message)
     }
@@ -308,8 +354,9 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const shownPanelWidth = mainWidth === 0 ? panelWidth : Math.max(PANEL_MIN, Math.min(panelWidth, room - summaryWidth))
 
   const summaryQuantum = resolved.live ? SUMMARY_LIVE_QUANTUM_MS : 1
-  const summaryFrom = Math.floor(view.t0 / summaryQuantum) * summaryQuantum
-  const summaryTo = Math.floor(view.t1 / summaryQuantum) * summaryQuantum
+  const summaryNow = `${Math.floor(view.t0 / summaryQuantum) * summaryQuantum}|${Math.floor(view.t1 / summaryQuantum) * summaryQuantum}`
+  const summarySettled = useDebounce(summaryNow, SUMMARY_SETTLE_MS)
+  const [summaryFrom, summaryTo] = (resolved.live ? summaryNow : summarySettled).split('|').map(Number)
 
   const empty = source !== null && !data.loading && !data.error && canvasLanes.length === 0
   const dataError = data.error && !failed ? data.error.message : data.error && failed && canvasLanes.length === 0 ? data.error.message : null
@@ -325,7 +372,9 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         hidden={url.hidden} onUnhide={l => setUrl(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}
         onPickFind={e => { clearFind(); showEvent(e) }} onClearFind={clearFind}
-        canBack={history.length > 0} onBack={back} onFit={() => void fit()} onLive={() => setHistory([])}
+        canBack={history.length > 0} onBack={back} onFit={() => void fit()}
+        // TimeWindowBar's goLive() keeps only the metrics span limits; keep the timeline's span.
+        onLive={() => { setHistory([]); goLive(spanMs, URL_SPAN_BOUNDS) }}
         error={dataError ?? fitError}
       />
       <div className="sv-main" ref={mainRef}>
@@ -354,7 +403,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         {selected && source && (
           <StreamSidePanel
             event={selected} source={source} trace={trace} traceLoading={traceQuery.isLoading}
-            width={shownPanelWidth} onWidth={setPanelWidth} onClose={() => select(null)}
+            width={shownPanelWidth} onWidth={setPanelWidth} onClose={() => select(null)} focusOnOpen={overlayPanel}
             onAddChip={chip => setFilters([...url.filters.filter(c => !(c.key === chip.key && c.value === chip.value)), chip])}
             onSelect={showEvent}
           />

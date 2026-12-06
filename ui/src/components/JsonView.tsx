@@ -63,13 +63,25 @@ const TOKEN_THEME = {
   base0F: 'var(--chart-cat-9)',
 }
 
+/** Array indices as numbers, object keys as strings (an object key "3" stays a string). */
+function typedPath(src: unknown, raw: (string | number)[]): (string | number)[] {
+  let node: unknown = src
+  return raw.map(seg => {
+    const isIndex = Array.isArray(node) && /^\d+$/.test(String(seg))
+    const step = isIndex ? Number(seg) : String(seg)
+    node = node !== null && typeof node === 'object' ? (node as Record<string | number, unknown>)[step] : undefined
+    return step
+  })
+}
+
 export function JsonView({ src, collapsed = 2, onSelect, themed = false }: JsonViewProps) {
   const handleSelect = onSelect
     ? (s: OnSelectProps) => {
-        // The root's own name is already shifted off `namespace`; array indices may arrive as strings or numbers.
-        const path = ([...(s.namespace ?? []), s.name] as unknown[])
+        // The root's own name is already shifted off `namespace`. Segments arrive as strings (sometimes
+        // numbers) for arrays and objects alike, so walk `src`: only an index into an array becomes a number.
+        const raw = ([...(s.namespace ?? []), s.name] as unknown[])
           .filter((p): p is string | number => (typeof p === 'string' && p !== '') || typeof p === 'number')
-        onSelect(path.map(p => (typeof p === 'string' && /^\d+$/.test(p) ? Number(p) : p)), s.value)
+        onSelect(typedPath(src, raw), s.value)
       }
     : false
   return (

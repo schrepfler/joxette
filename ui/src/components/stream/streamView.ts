@@ -2,11 +2,14 @@
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: pure helpers for client-side dim chips, JSON-path chips, keyboard steps and Fit from cassette summaries.
 import { cassettesApi, type CassetteSummary } from '../../api/client'
-import { NONE_LANE, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import {
+  NONE_LANE, streamTimelineApi, StreamUnavailableError,
+  type DensityBucket, type FilterChip, type LaneDimension, type StreamEvent, type StreamQueryParams, type StreamSource,
+} from '../../api/streamTimeline'
 import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
 import type { CanvasLane } from './StreamCanvas'
 import { adjacentLaneEvent, eventKey, nextEvent, type View } from './streamLayout'
-import { parseDimension } from './streamUrlState'
+import { parseDimension, type SelectedRef } from './streamUrlState'
 
 function jsonValue(preview: string | null, path: string): string | null | undefined {
   if (!preview) return undefined
@@ -54,21 +57,30 @@ export function isDimmedBy(dims: FilterChip[], lanesBy: LaneDimension, colourBy:
 /** One object key of a JSON path dimension (the same as streamUrlState's JSON_PATH step). */
 const JSON_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 
-/** A JSON path from react-json-view keys / indices; null when it is not within the server's path allowlist. */
+/**
+ * A JSON path from object keys (strings) and array indices (numbers; JsonView passes an index as a
+ * number only when its container is an array). Null when outside the server's path allowlist: an
+ * object key such as "3", "a.b" or "a[0]" is not an identifier, and is never turned into an index.
+ */
 export function toJsonPath(path: (string | number)[]): string | null {
   let out = '$'
   for (const step of path) {
-    if (typeof step === 'number' || /^\d+$/.test(step)) out += `[${step}]`
-    // Each key on its own: "a.b" or "a[0]" would otherwise read as a valid but different path.
-    else if (JSON_KEY.test(step)) out += `.${step}`
+    if (typeof step === 'number') {
+      if (!Number.isInteger(step) || step < 0) return null
+      out += `[${step}]`
+    } else if (JSON_KEY.test(step)) out += `.${step}`
     else return null
   }
   return parseDimension(`json:${out}`) ? out : null
 }
 
-/** Clicking a scalar JSON value in the side panel adds a dim chip for it. */
+/**
+ * Clicking a scalar JSON value in the side panel adds a dim chip for it. Null for objects, odd paths
+ * and the empty string (a chip value must be non-empty, and "" is not the "(none)" of a missing value).
+ */
 export function chipForJsonSelect(path: (string | number)[], value: unknown): FilterChip | null {
   if (value !== null && typeof value === 'object') return null
+  if (value === '') return null
   const p = toJsonPath(path)
   return p ? { mode: 'dim', key: `json:${p}` as FilterChip['key'], value: value === null ? NONE_LANE : String(value) } : null
 }
@@ -110,23 +122,80 @@ export function keyAction(key: string, events: StreamEvent[], selected: StreamEv
   }
 }
 
+const isUnavailable = (e: unknown) =>
+  e instanceof StreamUnavailableError || (e instanceof Error && /^HTTP 503\b/.test(e.message))
+
+/**
+ * Fit with the reason when there is no range: `unavailable` when a summary failed with 503
+ * (the catalog could not be read), so the caller can tell that from an empty recording.
+ */
+export async function fitRangeOutcome(source: StreamSource): Promise<{ view: View | null; unavailable: boolean }> {
+  const settled = await Promise.allSettled<CassetteSummary>(source.kind === 'topics'
+    ? source.topics.map(t => cassettesApi.getTopicSummary(t))
+    : [cassettesApi.getEntitySummary(source.type, source.id)])
+  const summaries = settled.flatMap(s => (s.status === 'fulfilled' && s.value ? [s.value] : []))
+  const unavailable = settled.some(s => s.status === 'rejected' && isUnavailable(s.reason))
+  const froms = summaries.map(s => (s.from ? Date.parse(s.from) : NaN)).filter(Number.isFinite)
+  const tos = summaries.map(s => (s.to ? Date.parse(s.to) : NaN)).filter(Number.isFinite)
+  if (froms.length === 0 || tos.length === 0) return { view: null, unavailable }
+  const first = Math.min(...froms)
+  const last = Math.max(...tos)
+  const room = Math.max(2000, (last - first) * 0.02)
+  return { view: { t0: first - room, t1: last + room }, unavailable }
+}
+
 /**
  * Fit: the whole recorded range of the source, with 2 % room either side (index.html 758-770).
  * A summary that fails (404 for a topic or entity with no recording, 503 while the catalog is
  * unavailable) is skipped; null when none answers with a range.
  */
 export async function fitRange(source: StreamSource): Promise<View | null> {
-  const settled = await Promise.allSettled<CassetteSummary>(source.kind === 'topics'
-    ? source.topics.map(t => cassettesApi.getTopicSummary(t))
-    : [cassettesApi.getEntitySummary(source.type, source.id)])
-  const summaries = settled.flatMap(s => (s.status === 'fulfilled' && s.value ? [s.value] : []))
-  const froms = summaries.map(s => (s.from ? Date.parse(s.from) : NaN)).filter(Number.isFinite)
-  const tos = summaries.map(s => (s.to ? Date.parse(s.to) : NaN)).filter(Number.isFinite)
-  if (froms.length === 0 || tos.length === 0) return null
-  const first = Math.min(...froms)
-  const last = Math.max(...tos)
-  const room = Math.max(2000, (last - first) * 0.02)
-  return { t0: first - room, t1: last + room }
+  return (await fitRangeOutcome(source)).view
+}
+
+/** Density buckets of several lanes as one series: summed per `t` (counts and colour shares), sorted by `t`. */
+export function mergeBuckets(lists: DensityBucket[][]): DensityBucket[] {
+  if (lists.length === 1) return lists[0]
+  const byT = new Map<number, DensityBucket>()
+  for (const list of lists) {
+    for (const b of list) {
+      const cur = byT.get(b.t)
+      if (!cur) {
+        byT.set(b.t, { t: b.t, count: b.count, byColour: { ...b.byColour } })
+        continue
+      }
+      cur.count += b.count
+      for (const [c, n] of Object.entries(b.byColour)) cur.byColour[c] = (cur.byColour[c] ?? 0) + n
+    }
+  }
+  return [...byT.values()].sort((a, b) => a.t - b.t)
+}
+
+/** Trace fetches are keyed by a slot of this width, so stepping within an entity reuses the fetch. */
+export const TRACE_RADIUS_MS = 7 * 24 * 3_600_000
+
+/** The trace slot for an event time and the range fetched for it: the slot plus two radii either side. */
+export function traceWindow(t: number): { slot: number; from: number; to: number } {
+  const slot = Math.floor(t / TRACE_RADIUS_MS)
+  return { slot, from: (slot - 2) * TRACE_RADIUS_MS, to: (slot + 3) * TRACE_RADIUS_MS }
+}
+
+/**
+ * A selected event that is not among the loaded events (density mode, a shared link, back navigation):
+ * its record through the replay endpoint gives its time, then the 1 ms around it gives it in the
+ * stream's shape (lane, colour, entity). Null when either is missing.
+ */
+export async function fetchSelectedEvent(q: StreamQueryParams, ref: SelectedRef): Promise<StreamEvent | null> {
+  const page = await cassettesApi.getTopicRecords(ref.topic, {
+    partition: ref.partition, offset_from: ref.offset, offset_to: ref.offset, limit: 1,
+  })
+  const rec = page.data.find(r => r.partition === ref.partition && r.offset === ref.offset)
+  if (!rec) return null
+  const t = Date.parse(rec.timestamp)
+  if (!Number.isFinite(t)) return null
+  const res = await streamTimelineApi.events(q, t, t + 1, { limit: 2000 })
+  const key = eventKey(ref)
+  return res.events.find(e => eventKey(e) === key) ?? null
 }
 
 /**

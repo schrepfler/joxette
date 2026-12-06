@@ -66,6 +66,22 @@ function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: 
   }, [ref, open])
 }
 
+/** ↑ ↓ (and Home / End) move focus between the option buttons of a popup list. */
+function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+  const target = e.target as HTMLElement
+  const onOption = target.classList.contains('sv-option')
+  // A select keeps its own arrows; Home / End in a text box move the caret.
+  if (target.tagName === 'SELECT' || (!onOption && (e.key === 'Home' || e.key === 'End'))) return
+  const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('button.sv-option')]
+  if (items.length === 0) return
+  e.preventDefault()   // also keeps the page's ↑ ↓ (lane change) out of it
+  const i = items.indexOf(document.activeElement as HTMLButtonElement)
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+    : i < 0 ? 0 : Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))
+  items[next].focus()
+}
+
 /** A lanes / colour dimension: a select, plus a text box for a header key or JSON path. */
 function DimensionPicker({ label, value, optional, onChange }: {
   label: string; value: LaneDimension | null; optional: boolean; onChange(d: LaneDimension | null): void
@@ -124,14 +140,16 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
           : source?.kind === 'entity' ? `${source.type} / ${source.id}` : 'Choose topics…'}
       </button>
       {open && (
-        <ul className="sv-suggest" role="listbox" aria-label="Recorded topics" aria-multiselectable="true">
+        <ul className="sv-suggest" aria-label="Recorded topics" onKeyDown={moveOptionFocus}>
           {(topics.data ?? []).filter(t => t.mode !== 'entity_only').map(t => (
-            <li key={t.topic} role="option" aria-selected={chosen.includes(t.topic)} onClick={() => toggle(t.topic)}>
-              <input type="checkbox" readOnly checked={chosen.includes(t.topic)} tabIndex={-1} /> {t.topic}
-              {t.paused && <span className="hint">paused</span>}
+            <li key={t.topic} className="sv-option-row">
+              <button type="button" className="sv-option" aria-pressed={chosen.includes(t.topic)} onClick={() => toggle(t.topic)}>
+                <span className="sv-check" aria-hidden="true">{chosen.includes(t.topic) ? '✓' : ''}</span> {t.topic}
+                {t.paused && <span className="hint">paused</span>}
+              </button>
             </li>
           ))}
-          <li className="hint" aria-disabled="true">
+          <li className="hint">
             <form onSubmit={(e: FormEvent) => {
               e.preventDefault()
               const s = parseSource(`entity:${entity}`)
@@ -202,7 +220,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
           onChange={e => setChipText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addChip() }} />
       </div>
 
-      <div className="sv-search" role="search" aria-label="Find" ref={findBox}>
+      <div className="sv-search" role="search" aria-label="Find events" ref={findBox} onKeyDown={moveOptionFocus}>
         <select aria-label="Find by" value={findKind} onChange={e => setFindKind(e.target.value as typeof findKind)}>
           <option value="key">key</option>
           <option value="entity">entity ID</option>
@@ -214,11 +232,13 @@ export function StreamToolbar(p: StreamToolbarProps) {
           onChange={e => setFindText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') find() }} />
         {p.findError && <span className="sv-error">{p.findError}</span>}
         {p.findResults && (
-          <ul className="sv-suggest sv-suggest-fit" role="listbox" aria-label="Find results">
-            {p.findResults.length === 0 && <li aria-disabled="true">No matches in this window</li>}
+          <ul className="sv-suggest sv-suggest-fit" aria-label="Find results">
+            {p.findResults.length === 0 && <li>No matches in this window</li>}
             {p.findResults.map(e => (
-              <li key={eventKey(e)} role="option" aria-selected="false" data-testid="stream-find-result" onClick={() => p.onPickFind(e)}>
-                {e.topic}:{e.partition}:{e.offset}<span className="hint">{clock(Date.parse(e.timestamp), 'milli')} · {e.lane}</span>
+              <li key={eventKey(e)} className="sv-option-row">
+                <button type="button" className="sv-option" data-testid="stream-find-result" onClick={() => p.onPickFind(e)}>
+                  {e.topic}:{e.partition}:{e.offset}<span className="hint">{clock(Date.parse(e.timestamp), 'milli')} · {e.lane}</span>
+                </button>
               </li>
             ))}
           </ul>
