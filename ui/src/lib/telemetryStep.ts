@@ -88,3 +88,37 @@ export function mergeBuckets(chunks: SeriesBucket[][]): SeriesBucket[] {
   for (const chunk of chunks) for (const b of chunk) byTime.set(toSeconds(b.t), b)
   return [...byTime.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b)
 }
+
+export function gapBucketAt(sec: number): SeriesBucket {
+  return { t: new Date(sec * 1000).toISOString(), value: null, min: null, max: null }
+}
+
+/**
+ * Fills every missing slot between the first and the last bucket with a null (gap) bucket, so the
+ * series is a regular grid and a logical bar index maps to time as first + index x step.
+ * Input must be ascending and de-duplicated (see mergeBuckets).
+ */
+export function densifyBuckets(buckets: SeriesBucket[], step: number): SeriesBucket[] {
+  if (buckets.length < 2) return buckets
+  const bySec = new Map(buckets.map(b => [toSeconds(b.t), b]))
+  const first = toSeconds(buckets[0].t)
+  const last = toSeconds(buckets[buckets.length - 1].t)
+  const out: SeriesBucket[] = []
+  for (let t = first; t <= last; t += step) out.push(bySec.get(t) ?? gapBucketAt(t))
+  return out
+}
+
+/** Drops side-map entries whose time the loaded chunks already contain; the pushed tail beyond them stays. */
+export function pruneExtras(extras: Map<number, SeriesBucket>, loaded: SeriesBucket[]): void {
+  const have = new Set(loaded.map(b => toSeconds(b.t)))
+  for (const t of [...extras.keys()]) if (have.has(t)) extras.delete(t)
+}
+
+/** Time range (epoch s) to logical bar range of a grid that starts at t0 with the given step. */
+export function timeToLogical(r: { from: number; to: number }, t0: number, gridStep: number) {
+  return { from: (r.from - t0) / gridStep, to: (r.to - t0) / gridStep }
+}
+
+export function logicalToTime(lr: { from: number; to: number }, t0: number, gridStep: number) {
+  return { from: t0 + lr.from * gridStep, to: t0 + lr.to * gridStep }
+}

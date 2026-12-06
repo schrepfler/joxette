@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   chooseStep, chunkSpanSeconds, chunkStartFor, chunkEndFor, chunksFor, seriesChunkKey, mergeBuckets,
   formatStep, RETENTION_SECONDS, chunkRequestStart,
+  densifyBuckets, pruneExtras, timeToLogical, logicalToTime, toSeconds,
 } from './telemetryStep'
 
 describe('chooseStep', () => {
@@ -68,5 +69,34 @@ describe('chunks', () => {
     const b = (t: string, value: number | null) => ({ t, value, min: null, max: null })
     expect(mergeBuckets([[b('1970-01-01T00:00:20Z', 2)], [b('1970-01-01T00:00:10Z', 1), b('1970-01-01T00:00:20Z', 3)]]))
       .toEqual([b('1970-01-01T00:00:10Z', 1), b('1970-01-01T00:00:20Z', 3)])
+  })
+})
+
+describe('densifyBuckets / pruneExtras / grid mapping', () => {
+  const b = (sec: number, value: number | null = 1) => ({ t: new Date(sec * 1000).toISOString(), value, min: value, max: value })
+
+  it('fills a hole with null buckets and keeps existing nulls', () => {
+    const out = densifyBuckets([b(100), b(110, null), b(140)], 10)
+    expect(out.map(x => toSeconds(x.t))).toEqual([100, 110, 120, 130, 140])
+    expect(out.map(x => x.value)).toEqual([1, null, null, null, 1])
+  })
+
+  it('leaves a contiguous series and short inputs unchanged', () => {
+    const c = [b(0), b(10), b(20)]
+    expect(densifyBuckets(c, 10)).toEqual(c)
+    expect(densifyBuckets([b(5)], 10)).toHaveLength(1)
+    expect(densifyBuckets([], 10)).toEqual([])
+  })
+
+  it('prunes only the times the chunks contain', () => {
+    const extras = new Map([[100, b(100)], [110, b(110)], [200, b(200)]])
+    pruneExtras(extras, [b(90), b(100)])
+    expect([...extras.keys()]).toEqual([110, 200])
+  })
+
+  it('maps time to logical and back using the grid step', () => {
+    const lr = timeToLogical({ from: 1100, to: 1300 }, 1000, 10)
+    expect(lr).toEqual({ from: 10, to: 30 })
+    expect(logicalToTime(lr, 1000, 10)).toEqual({ from: 1100, to: 1300 })
   })
 })

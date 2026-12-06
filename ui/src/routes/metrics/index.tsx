@@ -35,7 +35,8 @@ function TelemetryMetricsPage() {
   const width = useElementWidth(gridRef)
   const [visible, setVisible] = useState<TimeRange>(() => ({ from: win.from / 1000, to: win.to / 1000 }))
 
-  const step = chooseStep(visible.to - visible.from, width > 0 ? width : 1000)
+  const measured = width > 0
+  const step = chooseStep(visible.to - visible.from, measured ? width : 1000)
   const stepRef = useRef(step)
   stepRef.current = step
 
@@ -61,10 +62,10 @@ function TelemetryMetricsPage() {
     return () => window.clearInterval(id)
   }, [win.live, step])
 
-  const chunks = useMemo(() => chunksFor(visible.from, visible.to, step, nowSec),
+  const chunks = useMemo(() => !measured ? [] : chunksFor(visible.from, visible.to, step, nowSec),
     // nowSec only matters when it crosses a chunk boundary
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [visible.from, visible.to, step, Math.floor(nowSec / (step * 500))])
+    [measured, visible.from, visible.to, step, Math.floor(nowSec / (step * 500))])
 
   // User zoom/pan on any chart → visible range → step, chunks and the shared window.
   const debounce = useRef<number | undefined>(undefined)
@@ -86,7 +87,7 @@ function TelemetryMetricsPage() {
   }), [])
 
   useEffect(() => () => window.clearTimeout(debounce.current), [])
-  useEffect(() => { group.setTolerance(2 * step + 1) }, [group, step])
+  useEffect(() => { group.setTolerance(step) }, [group, step])
 
   // Window store (URL, presets, Live) → charts.
   const storeKey = win.live ? `live:${win.spanMs}` : `${win.from}-${win.to}`
@@ -96,7 +97,7 @@ function TelemetryMetricsPage() {
       ? { from: (now - win.spanMs) / 1000, to: now / 1000 }
       : { from: win.from / 1000, to: win.to / 1000 }
     const cur = group.currentRange()
-    const tol = 2 * stepRef.current + 1
+    const tol = stepRef.current
     if (cur && Math.abs(cur.from - next.from) <= tol && Math.abs(cur.to - next.to) <= tol) return
     setVisible(next)
     group.setRange(next)
@@ -127,7 +128,7 @@ function TelemetryMetricsPage() {
       <TelemetryUnavailableBanner />
       <MetricsStreamProvider live={win.live}>
         <div ref={gridRef} style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 16 }}>
-          {CHARTS.map(def => (
+          {measured && CHARTS.map(def => (
             <MetricChart
               key={`${def.id}|${topic}`}
               def={def}

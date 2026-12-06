@@ -7,7 +7,7 @@ import {
 import { TelemetryUnavailableError, type SeriesAgg, type SeriesBucket, type SeriesSpec } from '../../api/telemetry'
 import { useSeriesChunks } from '../../hooks/useSeriesChunks'
 import { useLiveSeries } from '../../hooks/useLiveSeries'
-import { mergeBuckets, toSeconds } from '../../lib/telemetryStep'
+import { densifyBuckets, gapBucketAt, logicalToTime, mergeBuckets, pruneExtras, timeToLogical, toSeconds } from '../../lib/telemetryStep'
 import type { ChartSyncGroup, SyncMember } from '../../lib/chartSync'
 import { ErrorMessage } from '../ErrorMessage'
 import { cardStyle } from '../../styles/shared'
@@ -41,8 +41,6 @@ function point(b: SeriesBucket, field: 'value' | 'max'): Point {
   return v === null ? { time } : { time, value: v }
 }
 
-const gapBucket = (sec: number): SeriesBucket => ({ t: new Date(sec * 1000).toISOString(), value: null, min: null, max: null })
-
 interface ThemeColors { text: string; rule: string; main: string; max: string }
 
 /** Canvas cannot use var(...), so the design tokens are resolved on the live element (dark mode included). */
@@ -72,10 +70,16 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
   const rafRef = useRef<number | null>(null)
   const stepRef = useRef(step)
   stepRef.current = step
+  /** The step the data on the chart is laid out with; the logical-index mapping must use this, not the prop. */
+  const gridStepRef = useRef(step)
   const liveRef = useRef(live)
   liveRef.current = live
+  /** When the user last moved the range; a re-pin right after would snap a pan back. */
+  const userRangeAtRef = useRef(0)
 
-  const { buckets, kind, unit, error } = useSeriesChunks(spec, step, chunks, nowSec)
+  const { buckets, kind, unit, error, loading } = useSeriesChunks(spec, step, chunks, nowSec)
+  const loadingRef = useRef(loading)
+  loadingRef.current = loading
   const bucketsRef = useRef(buckets)
   bucketsRef.current = buckets
   const kindRef = useRef(kind)
@@ -111,12 +115,12 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
         const lr = chart.timeScale().getVisibleLogicalRange()
         const t0 = t0Ref.current
         if (!lr || t0 === null) return null
-        return { from: t0 + lr.from * stepRef.current, to: t0 + lr.to * stepRef.current }
+        return logicalToTime(lr, t0, gridStepRef.current)
       },
       setRange: r => {
         const t0 = t0Ref.current
         if (t0 === null) return
-        chart.timeScale().setVisibleLogicalRange({ from: (r.from - t0) / stepRef.current, to: (r.to - t0) / stepRef.current })
+        chart.timeScale().setVisibleLogicalRange(timeToLogical(r, t0, gridStepRef.current))
       },
       showCrosshairAt: time => {
         const b = dataRef.current.get(time)
@@ -128,6 +132,7 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     }
     const onLogical = (lr: LogicalRange | null) => {
       if (!lr || applyingRef.current) return
+      userRangeAtRef.current = Date.now()
       const r = member.getRange()
       if (r) group.rangeChanged(def.id, r)
     }
@@ -175,40 +180,57 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
   }, [group, def.id])
 
   /** Replaces the whole series and keeps the user's zoom (or the live pin) across the setData. */
-  const applyAll = (all: SeriesBucket[]) => {
+  const applyAll = (merged: SeriesBucket[]) => {
     const main = mainRef.current
     const max = maxRef.current
     const chart = chartRef.current
     const member = memberRef.current
     if (!main || !max || !chart || !member) return
+    // Nothing for the new step yet: keep showing the previous data instead of a blank flash.
+    if (merged.length === 0 && loadingRef.current && dataRef.current.size > 0) return
+    const all = densifyBuckets(merged, stepRef.current)   // holes become gaps: a regular grid by construction
+    const stepChanged = gridStepRef.current !== stepRef.current
     const hadRange = member.getRange() !== null
-    const prior = member.getRange() ?? group.currentRange()
+    // The old grid's range is meaningless on a new step; the group holds the intended time range.
+    const prior = stepChanged ? group.currentRange() : (member.getRange() ?? group.currentRange())
     applyingRef.current = true
+    gridStepRef.current = stepRef.current
     dataRef.current = new Map(all.map(b => [toSeconds(b.t), b]))
     t0Ref.current = all.length > 0 ? toSeconds(all[0].t) : null
     lastTRef.current = all.length > 0 ? toSeconds(all[all.length - 1].t) : null
     main.setData(all.map(b => point(b, 'value')))
     max.setData(kindRef.current === 'GAUGE' ? all.map(b => point(b, 'max')) : [])
-    if (liveRef.current && hadRange) chart.timeScale().scrollToRealTime()   // pinned: keep the width, stay at now
-    else if (prior) member.setRange(prior)
+    const userMoving = Date.now() - userRangeAtRef.current < 500
+    if (liveRef.current && (hadRange || stepChanged) && !userMoving) {
+      if (stepChanged && prior) {
+        const now = Math.floor(Date.now() / 1000)
+        member.setRange({ from: now - (prior.to - prior.from), to: now })   // keep the time span, pinned at now
+      } else {
+        chart.timeScale().scrollToRealTime()   // pinned: keep the width, stay at now
+      }
+    } else if (prior) member.setRange(prior)
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = requestAnimationFrame(() => { applyingRef.current = false; rafRef.current = null })
     })
   }
 
+  // While live a wheel zoom keeps the right edge at now (does not unpin); only a pan back unpins.
+  useEffect(() => {
+    chartRef.current?.applyOptions({ timeScale: { rightBarStaysOnScroll: live } })
+  }, [live, group, def.id])
+
   // A new step starts a fresh grid; drop buckets of the old one.
   useEffect(() => { extraRef.current = new Map() }, [step])
 
   // Loaded chunks -> setData. Pushed buckets newer than the chunks survive a chunk change.
   useEffect(() => {
-    const lastChunkT = buckets.length > 0 ? toSeconds(buckets[buckets.length - 1].t) : -Infinity
-    for (const t of [...extraRef.current.keys()]) if (t <= lastChunkT) extraRef.current.delete(t)
+    pruneExtras(extraRef.current, buckets)
     applyAll(mergeBuckets([buckets, [...extraRef.current.values()]]))
     return () => { if (rafRef.current !== null) { cancelAnimationFrame(rafRef.current); rafRef.current = null; applyingRef.current = false } }
   // applyAll only reads refs and the stable group
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [buckets, kind, group])
+  }, [buckets, kind, group, loading])
 
   // Live edge. A push goes through series.update(); a gap-refetch batch (historical) may reach
   // back and holds null buckets, so it is merged after the chunks and applied with setData.
@@ -218,7 +240,12 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     if (!main || !max) return
     if (meta.historical) {
       for (const b of incoming) extraRef.current.set(toSeconds(b.t), b)
+      if (gridStepRef.current !== stepRef.current && bucketsRef.current.length === 0) return   // kept for the first chunk of the new step
       applyAll(mergeBuckets([bucketsRef.current, [...extraRef.current.values()]]))
+      return
+    }
+    if (gridStepRef.current !== stepRef.current) {   // chart still shows the old step: stash only
+      for (const b of incoming) extraRef.current.set(toSeconds(b.t), b)
       return
     }
     const gauge = kindRef.current === 'GAUGE'
@@ -231,7 +258,7 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
         if (t0Ref.current === null) t0Ref.current = t
         if (last !== null) {
           for (let x = last + stepRef.current; x < t; x += stepRef.current) {
-            dataRef.current.set(x, gapBucket(x))
+            dataRef.current.set(x, gapBucketAt(x))
             main.update({ time: x as UTCTimestamp })
             if (gauge) max.update({ time: x as UTCTimestamp })
           }
