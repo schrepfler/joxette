@@ -20,8 +20,13 @@ function TracePage() {
       <h1 style={pageTitle}>Trace <code style={{ fontSize: '0.7em' }}>{traceId}</code></h1>
       <TelemetryUnavailableBanner />
       {trace.isLoading && <LoadingSpinner />}
-      {error && !(error instanceof TelemetryUnavailableError) && <ErrorMessage message={error.message} />}
-      {trace.data && <TraceWaterfall view={trace.data} />}
+      {error && !(error instanceof TelemetryUnavailableError) && (
+        <ErrorMessage message={error.message.startsWith('HTTP 404')
+          ? 'Trace not found. It may be past retention or was not sampled.'
+          : error.message} />
+      )}
+      {/* keyed by trace so the selected span resets when navigating between traces */}
+      {trace.data && <TraceWaterfall key={trace.data.traceId} view={trace.data} />}
     </Layout>
   )
 }

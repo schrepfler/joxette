@@ -25,6 +25,16 @@ describe('flattenTrace', () => {
     const view: TraceView = { traceId: 't', startTime: '', durationNanos: 1000, spanCount: 1, truncated: false, roots: [span('x', 0, 0)] }
     expect(flattenTrace(view)[0].widthPct).toBeGreaterThan(0)
   })
+
+  it.each([
+    ['a zero-length span at the far right', span('x', 1000, 0)],
+    ['a child that ends after the trace', span('x', 900, 400)],
+  ])('keeps %s inside the track', (_label, s) => {
+    const view: TraceView = { traceId: 't', startTime: '', durationNanos: 1000, spanCount: 1, truncated: false, roots: [s] }
+    const row = flattenTrace(view)[0]
+    expect(row.leftPct).toBeLessThanOrEqual(100)
+    expect(row.leftPct + row.widthPct).toBeLessThanOrEqual(100)
+  })
 })
 
 describe('formatDuration', () => {

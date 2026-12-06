@@ -14,12 +14,11 @@ export function flattenTrace(view: TraceView): WaterfallRow[] {
   const total = Math.max(1, view.durationNanos)
   const rows: WaterfallRow[] = []
   const visit = (span: SpanNode, depth: number) => {
-    rows.push({
-      span,
-      depth,
-      leftPct: (span.startOffsetNanos / total) * 100,
-      widthPct: Math.max(MIN_WIDTH_PCT, (span.durationNanos / total) * 100),
-    })
+    // clamp: a child may end after the computed trace end, and the minimum width can push a
+    // far-right bar past the track
+    const leftPct = Math.min(100, Math.max(0, (span.startOffsetNanos / total) * 100))
+    const widthPct = Math.min(Math.max(MIN_WIDTH_PCT, (span.durationNanos / total) * 100), Math.max(0, 100 - leftPct))
+    rows.push({ span, depth, leftPct, widthPct })
     span.children.forEach(c => visit(c, depth + 1))
   }
   view.roots.forEach(r => visit(r, 0))
