@@ -78,9 +78,14 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         AtomicReference<Attachment> used = new AtomicReference<>();
         AtomicBoolean acquired = new AtomicBoolean();
         Future<T> future = executor.submit(() -> {
-            Attachment a = attachment();
-            used.set(a);
-            a.lock().lockInterruptibly();        // waiting counts toward the caller's timeout
+            Attachment a;
+            while (true) {
+                a = attachment();
+                used.set(a);
+                a.lock().lockInterruptibly();    // waiting counts toward the caller's timeout
+                if (base.get() == a) break;
+                a.lock().unlock();               // dropped while queued: re-attach, bounded by the caller's timeout
+            }
             acquired.set(true);
             try (Connection conn = connection(a)) {
                 SqlVariables.bind(conn, query.params());
@@ -99,7 +104,8 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         } catch (TimeoutException e) {
             cancelQuietly(running.get());
             future.cancel(true);
-            invalidate(used.get());
+            // a task that only queued never touched the attachment: do not drop a healthy one
+            if (acquired.get()) invalidate(used.get());
             throw UpstreamUnavailableException.telemetry("query timed out after " + settings.timeout().toMillis()
                     + " ms (" + (acquired.get() ? "running" : "queued") + ")", e);
         } catch (ExecutionException e) {
@@ -113,6 +119,17 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
             future.cancel(true);
             throw UpstreamUnavailableException.telemetry("interrupted", e);
         }
+    }
+
+    /** For tests: the current attachment, or null. */
+    Object currentAttachment() {
+        return base.get();
+    }
+
+    /** For tests: the current attachment's query lock, or null. */
+    ReentrantLock currentLock() {
+        Attachment a = base.get();
+        return a == null ? null : a.lock();
     }
 
     private Attachment attachment() throws SQLException, InterruptedException {

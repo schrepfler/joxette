@@ -58,4 +58,59 @@ class TelemetryQueryClientWedgeTest {
             }
         }
     }
+
+    @Test
+    void aQueryQueuedBehindAFailingHolderReattachesAndSucceeds() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        try (TelemetryTestServer telemetry = TelemetryTestServer.start(dir);
+             TelemetryQueryClient client = client(telemetry, Duration.ofSeconds(20))) {
+            assertThat(client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); })).isEqualTo(1L);
+            Object first = client.currentAttachment();
+
+            var holder = java.util.concurrent.CompletableFuture.runAsync(() -> client.query(ONE, rs -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new java.sql.SQLException("holder fails");
+            }));
+            var queued = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); }));
+            await().atMost(Duration.ofSeconds(10)).until(() -> client.currentLock().isLocked());
+            await().atMost(Duration.ofSeconds(10)).until(() -> client.currentLock().hasQueuedThreads());
+            release.countDown();
+
+            await().atMost(Duration.ofSeconds(20)).until(queued::isDone);
+            assertThat(queued.get()).isEqualTo(1L);
+            assertThat(holder).isCompletedExceptionally();
+            assertThat(client.currentAttachment()).isNotSameAs(first);
+        }
+    }
+
+    @Test
+    void aQueryThatTimesOutWhileQueuedKeepsTheHealthyAttachment() throws Exception {
+        try (TelemetryTestServer telemetry = TelemetryTestServer.start(dir);
+             TelemetryQueryClient client = client(telemetry, Duration.ofSeconds(1))) {
+            assertThat(client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); })).isEqualTo(1L);
+            Object attachment = client.currentAttachment();
+            var lock = client.currentLock();
+
+            lock.lock();   // stands in for a slow but healthy holder
+            try {
+                assertThatThrownBy(() -> client.query(ONE, rs -> null))
+                        .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("(queued)");
+                assertThat(client.currentAttachment()).isSameAs(attachment);
+            } finally {
+                lock.unlock();
+            }
+            assertThat(client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); })).isEqualTo(1L);
+            assertThat(client.currentAttachment()).isSameAs(attachment);
+        }
+    }
+
+    private static TelemetryQueryClient client(TelemetryTestServer telemetry, Duration timeout) {
+        return new TelemetryQueryClient(new TelemetryQueryClient.Settings(
+                true, telemetry.quackEndpoint(), TelemetryTestServer.QUERY_TOKEN, timeout));
+    }
 }

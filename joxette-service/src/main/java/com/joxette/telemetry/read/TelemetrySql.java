@@ -49,7 +49,12 @@ public final class TelemetrySql {
         return new SqlQuery(sql, p);
     }
 
-    /** Monotonic cumulative sum → per-second rate per bucket. */
+    /**
+     * Monotonic cumulative sum → per-second rate per bucket. A bucket containing a series' first
+     * point reports records divided by the step (a full-bucket rate), since the counter's own
+     * start time may be milliseconds before that point; other buckets report records divided by
+     * the elapsed time they cover. Zero elapsed time yields NULL, never inf/NaN.
+     */
     public SqlQuery counterSeries(MetricSeriesQuery q, Instant scanFrom) {
         Map<String, Object> p = new LinkedHashMap<>();
         String where = filter(p, q.name(), q.tags(), scanFrom, q.to());
@@ -64,8 +69,8 @@ public final class TelemetrySql {
                 ), deltas AS (%s)
                 , per_series AS (
                   SELECT time_bucket(to_seconds(%s), ts, %s) AS t, sid, attrs,
-                         sum(d) / greatest(sum(elapsed),
-                              CASE WHEN bool_or(first_pt) THEN CAST(%s AS DOUBLE) ELSE 0 END) AS rate
+                         sum(d) / nullif(greatest(sum(elapsed),
+                              CASE WHEN bool_or(first_pt) THEN CAST(%s AS DOUBLE) ELSE 0 END), 0) AS rate
                   FROM deltas WHERE ts >= %s AND d IS NOT NULL
                   GROUP BY ALL
                 )

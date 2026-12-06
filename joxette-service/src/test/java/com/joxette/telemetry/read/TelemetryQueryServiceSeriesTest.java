@@ -64,6 +64,19 @@ class TelemetryQueryServiceSeriesTest {
     }
 
     @Test
+    void zeroElapsedTimeYieldsNullNotInfinity() throws Exception {
+        String attrs = "{\"topic\":\"same-ts\"}";
+        lake.sum(at("10:00:05"), OLD_START, WRITTEN, 10, "h:1", attrs, true);   // baseline (started before the window)
+        lake.sum(at("10:00:05"), OLD_START, WRITTEN, 11, "h:1", attrs, true);   // distinct point at the same instant
+
+        MetricSeries s = service.series(MetricSeriesQuery.of(WRITTEN, "topic=same-ts", FROM, TO, 10L));
+
+        assertThat(values(s)).allSatisfy(v -> { if (v != null) assertThat(v).isFinite(); });
+        assertThat(values(s).get(0)).isNull();
+        assertThat(JsonMapper.builder().build().writeValueAsString(s)).doesNotContain("Infinity", "NaN");
+    }
+
+    @Test
     void counterIsAPerSecondRateWithDuplicatesDroppedResetsHandledAndGaps() throws Exception {
         seedCounter("h:1", "orders", 0);
 
