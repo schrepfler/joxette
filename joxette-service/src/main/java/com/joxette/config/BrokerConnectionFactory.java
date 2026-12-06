@@ -87,6 +87,9 @@ public class BrokerConnectionFactory {
                 .property("fetch.max.wait.ms",           String.valueOf(properties.getKafka().getFetchMaxWaitMs()))
                 .property("max.poll.records",            String.valueOf(properties.getKafka().getMaxPollRecords()))
                 .property("max.partition.fetch.bytes",   String.valueOf(properties.getKafka().getMaxPartitionFetchBytes()))
+                // receive.buffer.bytes: -1 lets the OS auto-tune SO_RCVBUF. Kafka's 64 KB default
+                //   caps each broker connection at ~64 KB per round trip (~1 MB/s at 60 ms RTT).
+                .property("receive.buffer.bytes",        String.valueOf(properties.getKafka().getReceiveBufferBytes()))
                 // Safety margin above shared-connection lock contention (compaction merge /
                 // retention rewrite / snapshot restore, all of which can legitimately hold
                 // synchronized(duckDB) for minutes while KnownEntitiesRepository.upsertBatch()

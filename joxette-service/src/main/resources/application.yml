@@ -190,7 +190,10 @@ joxette:
     # fetch-min-bytes: 1              # default — respond immediately (good for near-pace topics)
     #                                 # raise to 65536 on dedicated catchup nodes
     # max-poll-records: 2000          # default — raise further if lag remains and CPU allows
-    # max-partition-fetch-bytes: 4194304  # default 4 MB per partition
+    # max-partition-fetch-bytes: 1048576  # default 1 MB per partition; raise (e.g. 4194304) for
+    #                                     # catch-up, keeping request.timeout.ms above size x partitions / bandwidth
+    # receive-buffer-bytes: -1            # default -1 = OS auto-tuned TCP buffer; Kafka's own 64 KB
+    #                                     # default caps a connection at ~1 MB/s over a 60 ms RTT link
     # max-poll-interval-ms: 900000    # default 15 min — safety margin above shared-connection
     #   lock contention from compaction/retention/snapshot operations (see docs/write-resilience.md
     #   "Kafka consumer poll interval vs. shared-connection lock contention"); Kafka's own

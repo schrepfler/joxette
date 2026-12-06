@@ -597,6 +597,15 @@ public class JoxetteProperties {
          */
         private int maxPartitionFetchBytes = 1024 * 1024;
         /**
+         * {@code receive.buffer.bytes} — the consumer's TCP receive buffer (SO_RCVBUF).
+         * Each broker connection can have at most this many bytes in flight per round trip,
+         * so throughput is capped at roughly {@code receiveBufferBytes / RTT}: Kafka's 64 KB
+         * default allows only ~1 MB/s at a 60 ms RTT (VPN, Tailscale, cross-region), however
+         * much bandwidth the link has.
+         * Default: {@code -1} — let the OS size and auto-tune the buffer.
+         */
+        private int receiveBufferBytes = -1;
+        /**
          * {@code max.poll.interval.ms} — how long Kafka tolerates a consumer going quiet
          * between {@code poll()} calls before triggering a group rebalance.
          *
@@ -646,6 +655,9 @@ public class JoxetteProperties {
 
         public int getMaxPartitionFetchBytes() { return maxPartitionFetchBytes; }
         public void setMaxPartitionFetchBytes(int maxPartitionFetchBytes) { this.maxPartitionFetchBytes = maxPartitionFetchBytes; }
+
+        public int getReceiveBufferBytes() { return receiveBufferBytes; }
+        public void setReceiveBufferBytes(int receiveBufferBytes) { this.receiveBufferBytes = receiveBufferBytes; }
 
         public int getMaxPollIntervalMs() { return maxPollIntervalMs; }
         public void setMaxPollIntervalMs(int maxPollIntervalMs) { this.maxPollIntervalMs = maxPollIntervalMs; }

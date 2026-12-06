@@ -6,6 +6,7 @@ import com.softwaremill.jox.kafka.ConsumerSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -90,6 +91,29 @@ class BrokerConnectionFactoryTest {
                 .as("max.poll.interval.ms must be raised well above Kafka's 5-minute default "
                         + "(300000) to tolerate shared-connection lock contention")
                 .isGreaterThan(600_000);
+    }
+
+    /** Kafka's 64 KB SO_RCVBUF default caps throughput at ~64 KB per RTT on remote links. */
+    @ParameterizedTest
+    @CsvSource({"-1, -1", "4194304, 4194304"})
+    void receiveBufferBytesDefaultsToOsAutoTuningAndIsConfigurable(int configured, String expected) throws SQLException {
+        JoxetteProperties properties = new JoxetteProperties();
+        properties.getKafka().setGroupProtocol("consumer");
+        properties.getKafka().setConsumerGroup("joxette-recorder");
+        properties.getKafka().setReceiveBufferBytes(configured);
+        when(brokerRepository.resolveBroker(BROKER_ID)).thenReturn(new BrokerConfig(
+                BROKER_ID, "localhost:9092", "PLAINTEXT",
+                null, null, null, null, null, null, null));
+
+        ConsumerSettings<String, byte[]> settings =
+                new BrokerConnectionFactory(brokerRepository, properties).consumerSettings(BROKER_ID);
+
+        assertThat(settings.otherProperties()).containsEntry("receive.buffer.bytes", expected);
+    }
+
+    @Test
+    void receiveBufferBytesDefaultIsOsAutoTuning() {
+        assertThat(new JoxetteProperties().getKafka().getReceiveBufferBytes()).isEqualTo(-1);
     }
 
     @Test
