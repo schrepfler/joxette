@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest'
+import type { StreamEvent } from '../../api/streamTimeline'
+import {
+  adjacentLaneEvent, buildTrace, capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, eventKey,
+  laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil, orderLanes, panView, streamChunks,
+  timeAt, wantsEvents, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S,
+} from './streamLayout'
+
+const T0 = Date.UTC(2026, 11, 6, 10)
+const ev = (lane: string, ms: number, offset: number, topic = 'orders', entity: string | null = null): StreamEvent => ({
+  topic, partition: 0, offset, timestamp: new Date(T0 + ms).toISOString(), recordedAt: new Date(T0 + ms + 5).toISOString(),
+  key: `k${offset}`, messageType: null, lane, colour: null, entity: entity ? { type: 'order', id: entity } : null, preview: '{}',
+})
+
+describe('time ↔ x and navigation', () => {
+  const v = { t0: T0, t1: T0 + 1000 }
+  it('maps time to x and back', () => {
+    expect(xAt(T0 + 250, v, 1000)).toBe(250)
+    expect(timeAt(500, v, 1000)).toBe(T0 + 500)
+  })
+  it('zooms around the anchor and respects the limits', () => {
+    const z = zoomView(v, 0.5, 250, 1000, { minMs: 100, maxMs: 10_000 })
+    expect(z.t1 - z.t0).toBe(500)
+    expect(timeAt(250, z, 1000)).toBeCloseTo(T0 + 250)
+    expect(zoomView(v, 0.001, 0, 1000, { minMs: 100, maxMs: 10_000 }).t1 - T0).toBe(100)
+    expect(zoomView(v, 1000, 0, 1000, { minMs: 100, maxMs: 10_000 }).t1 - T0).toBe(10_000)
+  })
+  it('pans by pixels', () => {
+    expect(panView(v, 100, 1000)).toEqual({ t0: T0 + 100, t1: T0 + 1100 })
+  })
+  it.each([[100, 1000, 44], [400, 3, 76], [2000, 3, 76], [100, 40, 44], [300, 40, 26]])(
+    'lane height for %ipx and %i lanes', (h, n, expected) => {
+      expect(laneHeight(h, n, h === 300)).toBe(expected)
+    })
+})
+
+describe('steps and chunks', () => {
+  it.each([
+    [60_000, 1000, 1],         // 1 min over 250 bins → 0.24 s → 1 s
+    [3_600_000, 1000, 15],     // 1 h → 14.4 s → 15 s
+    [86_400_000, 1200, 300],   // 1 d over 300 bins → 288 s → 300 s
+    [400 * 86_400_000, 1000, 86_400],
+  ])('chooses step for span %i over %ipx', (span, width, step) => {
+    expect(chooseStreamStep(span, width)).toBe(step)
+    expect(STEP_LADDER_S).toContain(step)
+  })
+  it('aligns chunks to the epoch and never asks the future', () => {
+    const step = 60
+    const w = chunkWidthMs(step)
+    expect(w).toBe(30_000_000)
+    expect(chunkStartFor(w * 3 + 5, step)).toBe(w * 3)
+    const now = w * 10 + 1_000_000
+    expect(chunkEndFor(w * 10, step, now)).toBe(w * 10 + 1_020_000)   // the bucket after now
+    expect(chunkEndFor(w * 9, step, now)).toBe(w * 10)
+    const chunks = streamChunks(w * 9 + w / 2, now, step, now)
+    expect(chunks).toEqual([w * 9, w * 10])
+    expect(streamChunks(now + w, now + 2 * w, step, now)).toEqual([])
+  })
+  it('adds the neighbour chunk near an edge', () => {
+    const step = 60
+    const w = chunkWidthMs(step)
+    expect(streamChunks(w * 5 + w * 0.1, w * 5 + w * 0.5, step, w * 100)).toEqual([w * 4, w * 5])
+    expect(streamChunks(w * 5 + w * 0.5, w * 5 + w * 0.9, step, w * 100)).toEqual([w * 5, w * 6])
+  })
+})
+
+describe('lanes', () => {
+  const totals = [{ lane: 'b', total: 5 }, { lane: 'a', total: 9 }, { lane: 'c', total: 5 }, { lane: 'd', total: 1 }]
+  it('orders pinned, then manual order, then count, then name, and drops hidden', () => {
+    expect(orderLanes(totals, { pinned: [], hidden: [], order: [] })).toEqual(['a', 'b', 'c', 'd'])
+    expect(orderLanes(totals, { pinned: ['d', 'ghost'], hidden: ['a'], order: ['c'] })).toEqual(['d', 'ghost', 'c', 'b'])
+  })
+  it('caps at 50 and collapses the rest', () => {
+    const many = Array.from({ length: 53 }, (_, i) => `l${i}`)
+    const { visible, overflow } = capLanes(many)
+    expect(visible).toHaveLength(50)
+    expect(overflow).toEqual(['l50', 'l51', 'l52'])
+  })
+  it('moves a lane before another or to the end', () => {
+    expect(moveLane(['a', 'b', 'c'], 'c', 'a')).toEqual(['c', 'a', 'b'])
+    expect(moveLane(['a', 'b', 'c'], 'a', null)).toEqual(['b', 'c', 'a'])
+  })
+})
+
+describe('density vs events', () => {
+  it.each([
+    [2000, false, false, true],
+    [2001, false, false, false],
+    [1700, false, true, false],   // live, coming from density: needs ≤ 1600
+    [1700, true, true, true],     // live, already events: stays until 2000
+  ])('%i visible, wasEvents=%s, live=%s → events=%s', (n, was, live, expected) => {
+    expect(wantsEvents(n, was, live)).toBe(expected)
+  })
+  it('switches each lane independently', () => {
+    expect(laneMode(100, 1000, true, true)).toBe('events')
+    expect(laneMode(300, 1000, true, true)).toBe('density')   // > width / 4
+    expect(laneMode(10, 1000, true, false)).toBe('density')   // events not loaded
+    expect(laneMode(10, 1000, false, true)).toBe('density')
+    expect(EVENT_MODE_MAX).toBe(2000)
+  })
+  it('rounds scales up to 1, 2 or 5 × 10^n', () => {
+    expect([1, 3, 7, 12, 4000].map(niceCeil)).toEqual([1, 5, 10, 20, 5000])
+  })
+})
+
+describe('events, keyboard and trace', () => {
+  const events = mergeEvents([[ev('p0', 10, 1), ev('p1', 20, 2)], [ev('p0', 30, 3), ev('p1', 20, 2), ev('p2', 25, 4)]])
+  it('merges, de-duplicates and sorts', () => {
+    expect(events.map(e => e.offset)).toEqual([1, 2, 4, 3])
+  })
+  it('picks the nearest event in a lane within the tolerance', () => {
+    const lane = events.filter(e => e.lane === 'p0')
+    expect(nearestEvent(lane, T0 + 14, 5)?.offset).toBe(1)
+    expect(nearestEvent(lane, T0 + 21, 5)).toBeNull()
+  })
+  it('steps ← → across lanes in time order', () => {
+    expect(nextEvent(events, null, 1)?.offset).toBe(1)
+    expect(nextEvent(events, null, -1)?.offset).toBe(3)
+    expect(nextEvent(events, eventKey(events[1]), 1)?.offset).toBe(4)
+    expect(nextEvent(events, eventKey(events[3]), 1)).toBeNull()
+  })
+  it('moves ↑ ↓ to the nearest event in the next lane that has one', () => {
+    const order = ['p0', 'empty', 'p2', 'p1']
+    expect(adjacentLaneEvent(events, events[0], order, 1)?.offset).toBe(4)   // skips the empty lane
+    expect(adjacentLaneEvent(events, events[2], order, 1)?.offset).toBe(2)
+    expect(adjacentLaneEvent(events, events[0], order, -1)).toBeNull()
+  })
+  it('builds a trace with the time since the first and the previous step', () => {
+    const trace = buildTrace([ev('a', 50, 9, 'pay', 'o1'), ev('b', 10, 1, 'orders', 'o1'), ev('b', 10, 1, 'orders', 'o1')])
+    expect(trace.map(s => [s.event.offset, s.sinceFirstMs, s.sincePrevMs])).toEqual([[1, 0, 0], [9, 40, 40]])
+  })
+})
