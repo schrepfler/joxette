@@ -1,5 +1,5 @@
 import { Store } from '@tanstack/store'
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
 export const DEFAULT_SPAN_MS = 60 * 60 * 1000
 export const MIN_SPAN_MS = 5 * 60 * 1000
@@ -49,11 +49,13 @@ export function resolveWindow(s: TimeWindowState, nowMs: number): ResolvedWindow
   return { live: false, from: s.from, to: s.to, spanMs: s.to - s.from }
 }
 
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/
+
 export function parseWindowSearch(search: string): { from: number; to: number } | null {
   const p = new URLSearchParams(search)
   const f = p.get('from')
   const t = p.get('to')
-  if (!f || !t) return null
+  if (!f || !t || !ISO_RE.test(f) || !ISO_RE.test(t)) return null
   const from = Date.parse(f)
   const to = Date.parse(t)
   if (Number.isNaN(from) || Number.isNaN(to) || from >= to) return null
@@ -61,16 +63,22 @@ export function parseWindowSearch(search: string): { from: number; to: number } 
 }
 
 export function applyWindowToSearch(search: string, s: TimeWindowState): string {
-  const p = new URLSearchParams(search)
-  if (s.live || s.from === null || s.to === null) {
-    p.delete('from')
-    p.delete('to')
-  } else {
-    p.set('from', new Date(s.from).toISOString())
-    p.set('to', new Date(s.to).toISOString())
+  const live = s.live || s.from === null || s.to === null
+  const cur = parseRawWindow(search)
+  if (live ? cur.from === null && cur.to === null : cur.from === new Date(s.from as number).toISOString() && cur.to === new Date(s.to as number).toISOString()) {
+    return search
   }
-  const q = p.toString()
-  return q ? `?${q}` : ''
+  // Keep every other raw segment byte-for-byte.
+  const segs = search.replace(/^\?/, '').split('&').filter(x => x !== '' && !/^(from|to)(=|$)/.test(x))
+  if (!live) {
+    segs.push(`from=${new Date(s.from as number).toISOString()}`, `to=${new Date(s.to as number).toISOString()}`)
+  }
+  return segs.length ? `?${segs.join('&')}` : ''
+}
+
+function parseRawWindow(search: string): { from: string | null; to: string | null } {
+  const p = new URLSearchParams(search)
+  return { from: p.get('from'), to: p.get('to') }
 }
 
 export function formatSpan(ms: number): string {
@@ -82,12 +90,10 @@ export function formatSpan(ms: number): string {
 }
 
 export function useTimeWindowState(): TimeWindowState {
-  const [state, setState] = useState<TimeWindowState>(timeWindowStore.state)
-  useEffect(() => {
-    const sub = timeWindowStore.subscribe(() => setState(timeWindowStore.state))
-    return () => sub.unsubscribe()
-  }, [])
-  return state
+  return useSyncExternalStore(
+    cb => timeWindowStore.subscribe(cb).unsubscribe,
+    () => timeWindowStore.state,
+  )
 }
 
 /** The window resolved against now (a live window moves with the clock on every render). */

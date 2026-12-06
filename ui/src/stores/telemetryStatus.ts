@@ -1,5 +1,5 @@
 import { Store } from '@tanstack/store'
-import { useEffect, useState } from 'react'
+import { useSyncExternalStore } from 'react'
 
 /** Whether the telemetry lake answered the last telemetry call or stream event. */
 export interface TelemetryStatus {
@@ -21,10 +21,8 @@ export function markTelemetryAvailable(): void {
 }
 
 export function useTelemetryStatus(): TelemetryStatus {
-  const [state, setState] = useState<TelemetryStatus>(telemetryStatusStore.state)
-  useEffect(() => {
-    const sub = telemetryStatusStore.subscribe(() => setState(telemetryStatusStore.state))
-    return () => sub.unsubscribe()
-  }, [])
-  return state
+  return useSyncExternalStore(
+    cb => telemetryStatusStore.subscribe(cb).unsubscribe,
+    () => telemetryStatusStore.state,
+  )
 }

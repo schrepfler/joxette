@@ -19,11 +19,12 @@ export function TimeWindowUrlSync() {
 
   // URL → store
   useEffect(() => {
-    const parsed = parseWindowSearch(searchStr)
+    const parsed = parseWindowSearch(router.history.location.search)
     const s = timeWindowStore.state
     if (!initialised.current) {
       initialised.current = true
       if (parsed) setWindow(parsed.from, parsed.to)
+      else if (!s.live) writeUrl(router, s)
       return
     }
     if (parsed) {

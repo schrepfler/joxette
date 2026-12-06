@@ -47,6 +47,12 @@ describe('URL format', () => {
     ['?from=2026-12-05T10:00:00.000Z', null],
     ['?from=nope&to=2026-12-05T11:00:00.000Z', null],
     ['?from=2026-12-05T11:00:00.000Z&to=2026-12-05T10:00:00.000Z', null],
+    ['?from=5&to=2026-12-05T11:00:00.000Z', null],
+    ['?from=Dec%205%202026&to=2026-12-05T11:00:00.000Z', null],
+    ['?from=2026-12-05T10:00:00&to=2026-12-05T11:00:00', null],
+    ['?from=garbage&to=garbage', null],
+    ['?from=2026-12-05T12:00:00%2B02:00&to=2026-12-05T13:00:00%2B02:00', { from: FROM, to: TO }],
+    ['?from=2026-12-05T10:00Z&to=2026-12-05T11:00Z', { from: FROM, to: TO }],
   ])('parses %s', (search, expected) => {
     expect(parseWindowSearch(search)).toEqual(expected)
   })
@@ -57,6 +63,14 @@ describe('URL format', () => {
     expect(p.get('tab')).toBe('map')
     expect(p.get('from')).toBe('2026-12-05T10:00:00.000Z')
     expect(p.get('to')).toBe('2026-12-05T11:00:00.000Z')
+  })
+
+  it('keeps other raw segments byte-for-byte', () => {
+    const out = applyWindowToSearch('?q=a%20b&from=x&x=%7B%7D', { live: false, from: FROM, to: TO, spanMs: TO - FROM })
+    expect(out).toBe('?q=a%20b&x=%7B%7D&from=2026-12-05T10:00:00.000Z&to=2026-12-05T11:00:00.000Z')
+    const same = '?q=a%20b&from=2026-12-05T10:00:00.000Z&to=2026-12-05T11:00:00.000Z&x=%7B%7D'
+    expect(applyWindowToSearch(same, { live: false, from: FROM, to: TO, spanMs: TO - FROM })).toBe(same)
+    expect(applyWindowToSearch('?q=a%20b&from=a&to=b', { live: true, from: null, to: null, spanMs: DEFAULT_SPAN_MS })).toBe('?q=a%20b')
   })
 
   it('removes the window params when live', () => {

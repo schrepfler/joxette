@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach } from 'vitest'
-import { act, render, waitFor } from '@testing-library/react'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { FC } from 'react'
 import {
   Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter,
 } from '@tanstack/react-router'
+import { TimeWindowBar } from './TimeWindowBar'
 import { TimeWindowUrlSync } from './TimeWindowUrlSync'
 import { DEFAULT_SPAN_MS, goLive, setWindow, timeWindowStore } from '../stores/timeWindow'
 
@@ -14,7 +15,11 @@ const TO = '2026-12-05T11:00:00.000Z'
 const Provider = RouterProvider as unknown as FC<{ router: unknown }>
 
 function renderAt(path: string) {
-  const root = createRootRoute({ component: () => <><TimeWindowUrlSync /><Outlet /></> })
+  return renderAtQ(path).router
+}
+
+function renderAtQ(path: string) {
+  const root = createRootRoute({ component: () => <><TimeWindowUrlSync /><TimeWindowBar /><Outlet /></> })
   const children = [
     createRoute({ getParentRoute: () => root, path: '/', component: () => <div>home</div> }),
     createRoute({ getParentRoute: () => root, path: '/other', component: () => <div>other</div> }),
@@ -23,9 +28,11 @@ function renderAt(path: string) {
     routeTree: root.addChildren(children),
     history: createMemoryHistory({ initialEntries: [path] }),
   })
-  render(<Provider router={router} />)
-  return router
+  const r = render(<Provider router={router} />)
+  return { router, ...r }
 }
+
+afterEach(cleanup)
 
 beforeEach(() => {
   timeWindowStore.setState(() => ({ live: true, from: null, to: null, spanMs: DEFAULT_SPAN_MS }))
@@ -69,5 +76,33 @@ describe('TimeWindowUrlSync', () => {
       expect(new URLSearchParams(router.history.location.search).get('to')).toBe(TO)
     })
     expect(timeWindowStore.state.live).toBe(false)
+  })
+
+  it('a sibling consumer shows the past window on first load', async () => {
+    const { findByTestId } = renderAtQ(`/?from=${FROM}&to=${TO}`)
+    const live = await findByTestId('time-window-live')
+    await waitFor(() => expect((live as HTMLButtonElement).disabled).toBe(false))
+  })
+
+  it('sets the store on a later URL change carrying from and to', async () => {
+    const router = renderAt('/')
+    await waitFor(() => expect(router.state.status).toBe('idle'))
+
+    act(() => router.history.push(`/other?from=${FROM}&to=${TO}`))
+
+    await waitFor(() => expect(timeWindowStore.state.live).toBe(false))
+    expect(timeWindowStore.state.from).toBe(Date.parse(FROM))
+  })
+
+  it('ignores a malformed URL', async () => {
+    const router = renderAt('/?from=garbage&to=nope')
+    await waitFor(() => expect(router.state.status).toBe('idle'))
+    expect(timeWindowStore.state.live).toBe(true)
+  })
+
+  it('writes an unpinned store back on a first run with no params', async () => {
+    setWindow(Date.parse(FROM), Date.parse(TO))
+    const router = renderAt('/')
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('from')).toBe(FROM))
   })
 })
