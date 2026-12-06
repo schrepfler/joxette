@@ -70,7 +70,7 @@ class StreamFollowSessionTest {
 
     static CassetteRecord record(String topic, int partition, long offset, String messageType, String json) {
         Instant ts = Instant.parse("2026-12-06T10:00:00Z").plusMillis(offset);
-        return new CassetteRecord(topic, partition, offset, ts, ts.plusMillis(3), Base64.getUrlEncoder().withoutPadding().encodeToString(("k" + offset).getBytes(StandardCharsets.UTF_8)),
+        return new CassetteRecord(topic, partition, offset, ts, ts.plusMillis(3), offset % 2 == 0 ? "a.b:c" : "order-" + offset,
                 Base64.getUrlEncoder().withoutPadding().encodeToString(json.getBytes(StandardCharsets.UTF_8)), List.of(), messageType);
     }
 
@@ -198,5 +198,28 @@ class StreamFollowSessionTest {
     private static CassetteRecord withHeaders(List<CassetteRecord.Header> headers) {
         CassetteRecord r = record("a", 0, 1, null, "{}");
         return new CassetteRecord(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), r.key(), r.value(), headers, null);
+    }
+
+    @Test
+    void liveKeysAreRawStringsUsedForLanesAndHideFilters() {
+        CassetteRecord r = record("a", 0, 7, null, "{}");   // key "order-7"
+        StreamEvent e = StreamFollowService.toEvent(r, StreamQuery.forFollow("a", null, null, null, null), null);
+        assertThat(e.key()).isEqualTo("order-7");
+        assertThat(StreamFollowService.toEvent(record("a", 0, 8, null, "{}"),
+                StreamQuery.forFollow("a", null, null, null, null), null).key()).isEqualTo("a.b:c");
+        assertThat(StreamFollowService.toEvent(r, StreamQuery.forFollow("a", null, null, null, new String[]{"hide:key:order-7"}), null)).isNull();
+    }
+
+    @Test
+    void highWaterMarksResetWhenATopicIsRemovedAndComesBack() {
+        var a = bus.subscribeTopic("a");
+        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null), a)) {
+            a.queue().offer(record("a", 0, 50, null, "{}"));
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(sink.named("event")).hasSize(1));
+            session.onTopicConfig(new TopicConfigChanged("a", "deleted"));
+            session.onTopicConfig(new TopicConfigChanged("a", "created"));
+            a.queue().offer(record("a", 0, 5, null, "{}"));   // offsets restarted
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(sink.named("event")).hasSize(2));
+        }
     }
 }

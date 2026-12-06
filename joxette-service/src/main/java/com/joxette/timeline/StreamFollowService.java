@@ -1,6 +1,7 @@
 package com.joxette.timeline;
 
 import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.api.sse.SseEventWriter;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
@@ -73,7 +74,12 @@ public class StreamFollowService {
                     // removing from a set never fails
                 }
             });
-            session.start(catalog.laneStates(laneTopics));
+            try {
+                session.start(catalog.laneStates(laneTopics));
+            } catch (IllegalStateException e) {
+                // the task registry no longer accepts work: the node is shutting down
+                throw new UpstreamUnavailableException("Service is shutting down", e);
+            }
             return session;
         } catch (RuntimeException e) {
             // release everything opened so far; close() is idempotent
@@ -94,23 +100,25 @@ public class StreamFollowService {
         }
     }
 
-    private static EventValues.Fields fields(String topic, int partition, String messageType, byte[] key, byte[] value,
+    private static EventValues.Fields fields(String topic, int partition, String messageType, String key, byte[] value,
                                              List<CassetteRecord.Header> headers) {
         // header values stay the raw stored text, exactly as the SQL path sees them
         List<Map.Entry<String, String>> raw = headers == null ? List.of() : headers.stream()
                 .<Map.Entry<String, String>>map(h -> new AbstractMap.SimpleImmutableEntry<>(h.key(), h.value()))
                 .toList();
-        return new EventValues.Fields(topic, partition, messageType, EventValues.keyText(key), value, raw);
+        return new EventValues.Fields(topic, partition, messageType, key, value, raw);
     }
 
     private static byte[] decode(String base64Url) {
         return base64Url == null ? null : Base64.getUrlDecoder().decode(base64Url);
     }
 
+    // The bus carries the key as the raw consumer string (only the value is base64url encoded).
+
     /** A bus record as a stream event, or null when a hide filter matches. */
     public static StreamEvent toEvent(CassetteRecord r, StreamQuery q, EntityAttributor attributor) {
         byte[] value = decode(r.value());
-        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), decode(r.key()), value, r.headers());
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers());
         if (!EventValues.passes(q.hideFilters(), f)) return null;
         StreamEntityRef entity = attributor == null ? null
                 : attributor.attribute(r.topic(), r.partition(), r.offset(), r.timestamp(), f.key(), value, r.headers());
@@ -121,7 +129,7 @@ public class StreamFollowService {
 
     public static StreamEvent toEvent(EntityRecord r, String entityType, StreamQuery q) {
         byte[] value = decode(r.value());
-        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), decode(r.key()), value, r.headers());
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers());
         if (!EventValues.passes(q.hideFilters(), f)) return null;
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
                 EventValues.value(q.lanesBy(), f), q.colourBy() == null ? null : EventValues.value(q.colourBy(), f),

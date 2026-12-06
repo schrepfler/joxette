@@ -99,6 +99,7 @@ public final class StreamFollowSession implements AutoCloseable {
 
     public void addCloseHook(Runnable hook) {
         closeHooks.add(hook);
+        // if close() runs between add and the closed check, the hook may run twice; hooks are idempotent
         if (closed.get()) hook.run();
     }
 
@@ -128,6 +129,7 @@ public final class StreamFollowSession implements AutoCloseable {
         try {
             while (!closed.get()) {
                 if (feed.follow().isOverflowed()) {
+                    sendRaw("unavailable", "{\"detail\":\"follow buffer overflowed; reconnect and refill\"}");
                     close();
                     return;
                 }
@@ -187,9 +189,22 @@ public final class StreamFollowSession implements AutoCloseable {
         }
     }
 
+    /**
+     * Records the new state and announces a change. The put and the send are not atomic: two threads
+     * (probe and config listener) may briefly announce states out of order; the next probe tick
+     * converges on the catalog's truth.
+     * A topic that is removed keeps its feed (and its subscription slot) open until the session ends,
+     * so a topic re-created under the same name is followed again without a reconnect.
+     */
     private void transition(String topic, LaneStatus.State next) {
         LaneStatus.State previous = states.put(topic, next);
-        if (previous != next) send("lane-status", new LaneStatus(topic, next));
+        if (previous != next) {
+            if (next == LaneStatus.State.REMOVED || previous == LaneStatus.State.REMOVED) {
+                // offsets restart after a topic is re-created: forget the old high-water marks
+                highWater.keySet().removeIf(k -> k.startsWith(topic + '\u0000'));
+            }
+            send("lane-status", new LaneStatus(topic, next));
+        }
     }
 
     private void send(String name, Object payload) {
