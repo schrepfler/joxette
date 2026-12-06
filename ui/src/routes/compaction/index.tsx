@@ -9,6 +9,9 @@ import {
 import { useState, useEffect, useRef } from 'react'
 import { compactionApi, type CompactionRun, type CompactionConfig } from '../../api/client'
 import { Layout } from '../../components/Layout'
+import { TimeWindowBar } from '../../components/TimeWindowBar'
+import { TraceLinkCell } from '../../components/telemetry/TraceLinkCell'
+import { useWindowedHistory } from '../../hooks/useWindowedHistory'
 import { LoadingSpinner } from '../../components/LoadingSpinner'
 import { ErrorMessage } from '../../components/ErrorMessage'
 import { useToast } from '../../components/Toast'
@@ -36,8 +39,10 @@ function CompactionPage() {
 
   const historyQuery = useQuery({
     queryKey: ['compaction', 'history'],
-    queryFn: () => compactionApi.getHistory(20),
+    queryFn: () => compactionApi.getHistory(200),
   })
+
+  const history = useWindowedHistory(historyQuery.data, 'joxette.compaction')
 
   const configQuery = useQuery({
     queryKey: ['compaction', 'config'],
@@ -60,7 +65,18 @@ function CompactionPage() {
   })
 
   const columns = colHelper.columns([
-    colHelper.accessor('id', { header: 'ID' }),
+    colHelper.accessor('id', {
+      header: 'ID · Trace',
+      cell: i => (
+        <span style={{ display: 'inline-flex', gap: 8 }}>
+          {i.getValue()}{' '}
+          <TraceLinkCell
+            traceId={history.traceIdFor(i.getValue())}
+            title={history.beyondLookup(i.row.original.startedAt) ? 'Trace lookup covers the last 7 days of the window' : undefined}
+          />
+        </span>
+      ),
+    }),
     colHelper.accessor('startedAt', { header: 'Started', cell: i => <span style={monoCell}>{i.getValue().slice(0, 19).replace('T', ' ')}</span> }),
     colHelper.accessor('completedAt', { header: 'Completed', cell: i => <span style={monoCell}>{i.getValue()?.slice(0, 19).replace('T', ' ') ?? '—'}</span> }),
     colHelper.accessor('status', {
@@ -77,7 +93,7 @@ function CompactionPage() {
     colHelper.accessor('generalPartitionsCompacted', { header: 'Partitions' }),
   ])
 
-  const table = useTable({ features, columns, data: historyQuery.data ?? [] })
+  const table = useTable({ features, columns, data: history.rows })
   const status = statusQuery.data
 
   const prevRunningRef = useRef<boolean | undefined>(undefined)
@@ -150,7 +166,8 @@ function CompactionPage() {
 
       {configQuery.data && <CompactionConfigCard config={configQuery.data} />}
 
-      <h2 style={{ ...subheading, margin: '0 0 12px' }}>History (last 20)</h2>
+      <TimeWindowBar />
+      <h2 style={{ ...subheading, margin: '0 0 12px' }}>History in window ({history.rows.length})</h2>
       {historyQuery.isLoading && <LoadingSpinner />}
       {historyQuery.error && <ErrorMessage message={(historyQuery.error as Error).message} />}
       {!historyQuery.isLoading && (

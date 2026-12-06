@@ -9,6 +9,9 @@ import {
 import { useEffect, useRef } from 'react'
 import { retentionApi, type RetentionRun } from '../../api/client'
 import { Layout } from '../../components/Layout'
+import { TimeWindowBar } from '../../components/TimeWindowBar'
+import { TraceLinkCell } from '../../components/telemetry/TraceLinkCell'
+import { useWindowedHistory } from '../../hooks/useWindowedHistory'
 import { LoadingSpinner } from '../../components/LoadingSpinner'
 import { ErrorMessage } from '../../components/ErrorMessage'
 import { useToast } from '../../components/Toast'
@@ -35,8 +38,10 @@ function RetentionPage() {
 
   const historyQuery = useQuery({
     queryKey: ['retention', 'history'],
-    queryFn: () => retentionApi.getHistory(20),
+    queryFn: () => retentionApi.getHistory(200),
   })
+
+  const history = useWindowedHistory(historyQuery.data, 'joxette.retention')
 
   const triggerMutation = useMutation({
     mutationFn: retentionApi.trigger,
@@ -65,7 +70,18 @@ function RetentionPage() {
   }, [status?.running])
 
   const columns = colHelper.columns([
-    colHelper.accessor('id', { header: 'ID' }),
+    colHelper.accessor('id', {
+      header: 'ID · Trace',
+      cell: i => (
+        <span style={{ display: 'inline-flex', gap: 8 }}>
+          {i.getValue()}{' '}
+          <TraceLinkCell
+            traceId={history.traceIdFor(i.getValue())}
+            title={history.beyondLookup(i.row.original.startedAt) ? 'Trace lookup covers the last 7 days of the window' : undefined}
+          />
+        </span>
+      ),
+    }),
     colHelper.accessor('startedAt', {
       header: 'Started',
       cell: i => <span style={monoCell}>{i.getValue().slice(0, 19).replace('T', ' ')}</span>,
@@ -94,7 +110,7 @@ function RetentionPage() {
     }),
   ])
 
-  const table = useTable({ features, columns, data: historyQuery.data ?? [] })
+  const table = useTable({ features, columns, data: history.rows })
 
   return (
     <Layout>
@@ -146,7 +162,8 @@ function RetentionPage() {
         </div>
       )}
 
-      <h2 style={{ ...subheading, margin: '0 0 12px' }}>History (last 20)</h2>
+      <TimeWindowBar />
+      <h2 style={{ ...subheading, margin: '0 0 12px' }}>History in window ({history.rows.length})</h2>
       {historyQuery.isLoading && <LoadingSpinner />}
       {historyQuery.error && <ErrorMessage message={(historyQuery.error as Error).message} />}
       {!historyQuery.isLoading && (
@@ -167,7 +184,7 @@ function RetentionPage() {
               ))}
             </tbody>
           </table>
-          {(historyQuery.data ?? []).length === 0 && (
+          {history.rows.length === 0 && (
             <p style={{ padding: '12px 16px', fontSize: 'var(--type-body-sm-size)', color: 'var(--ink-tertiary)' }}>
               No retention runs recorded yet.
             </p>
