@@ -1,20 +1,23 @@
 # Stream timeline API
 
-Read API behind the UI's unified stream timeline (`/stream`, `/topics/<t>/timeline`, `/entities/<type>/<id>/timeline`).
+Read API behind the UI's unified stream timeline (`/timeline`, `/topics/<t>/timeline`, `/entities/<type>/<id>/timeline`).
 Code: `joxette-service/src/main/java/com/joxette/timeline/`. It reads only the general cassette tables and the
 entity tables (plus the config tables), never the telemetry lake.
 
 ## Query execution
 
-Every query runs on its own `duplicate()` of the `streamsDuckDbConnection` bean, never on the shared connection
-and never inside `synchronized(duckDB)`, so a slow read cannot block recording.
+Every density, events and find query, and the follow stream's catalog reads and heartbeat probe, runs on its own
+`duplicate()` of the `streamsDuckDbConnection` bean, never on the shared connection and never inside
+`synchronized(duckDB)`, so a slow read cannot block recording. Follow *events* come from the in-memory recording bus,
+not from DuckDB.
 
 - A fixed pool of 8 platform threads (JNI calls pin virtual-thread carriers) caps concurrency at 8 queries.
 - Each query has a 10 s budget. Waiting for a free slot counts towards it.
 - Each duplicate gets `SET TimeZone = 'UTC'`, `SET http_retries = 1` and `SET http_timeout = 10` (settings are per connection).
   The timeout bounds a wedged object-storage read that `Statement.cancel()` cannot unblock.
 - A timeout or SQL failure is a 503 `ERR_UPSTREAM_UNAVAILABLE`. The detail says `queued` (never got a slot) or `running`.
-  SQL and paths are logged at WARN only, never returned.
+  SQL and paths are never returned to the client. The executor logs them at WARN; the global exception handler also
+  logs each 503 at ERROR with its cause chain.
 
 ## Endpoints
 
@@ -30,13 +33,14 @@ Common parameters:
 - `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path>`. Default `lanesBy` is `partition` for a single topic, else `topic`.
 - `filter`, repeatable (at most 20): `<dim|hide>:<key>:<value>`. Key is a lane dimension or `key`. Only `hide` is applied on the server; `dim` is accepted and ignored.
   Empty values are rejected (400); use `(none)` to match NULL or missing values. A `partition` filter value must be an integer.
-- `pinned`, repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
+- `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
 - A NULL dimension value is the lane `(none)`.
 
 Limits: 20 topics, 50 lanes, 2000 buckets, 2000 events per page, 20 filters, filter values 1024 chars.
-Header keys match `[A-Za-z0-9._-]{1,128}`; JSON paths are a `$.a.b[0]` subset. Malformed input is a 400 `ERR_VALIDATION`,
-an unknown topic or entity type a 404, a bad cursor a 400 `ERR_INVALID_CURSOR`.
+Header keys match `[A-Za-z0-9._-]{1,128}`; JSON paths are a `$.a.b[0]` subset. Invalid values are a 400 `ERR_VALIDATION`;
+a missing required parameter is a 400 `ERR_MISSING_PARAMETER` and an unparsable one (e.g. a non-ISO instant or a
+non-numeric `step`) a 400 `ERR_TYPE_MISMATCH`; an unknown topic or entity type a 404, a bad cursor a 400 `ERR_INVALID_CURSOR`.
 
 Header values are the stored text: UTF-8, or standard base64 for non-UTF-8 bytes. JSON dimensions decode `kafka_value`
 (`kafka_value_str` no longer exists); non-UTF-8 or non-JSON values read as `(none)`.
@@ -63,7 +67,9 @@ SSE events: `event` (a `StreamEvent`), `lane-status {topic, state}` (`recording 
 - Keys are raw strings (the bus carries the key as the consumer string).
 - `unavailable` / `available` come from a heartbeat probe that reads recorder states through the catalog each heartbeat:
   one `unavailable` per outage, `available` on recovery.
-- On subscription overflow or a full writer queue the server sends `unavailable` and then closes; the client reconnects and refills via `/events`.
+- On a recording-bus subscription overflow the server sends `unavailable` and then closes. A full per-connection writer
+  queue (a client that falls 256 events behind) closes the connection without a notice. Either way the client reconnects
+  and refills via `/events`.
 - One bus subscription per topic (one for an entity) counts towards `joxette.replay.follow.max-subscriptions`, shared with the
   existing follow endpoints. Exceeding it is a 409.
 

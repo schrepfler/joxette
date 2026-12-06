@@ -15,8 +15,8 @@ import java.util.List;
  * field means the column was NULL in DuckDB.
  */
 @Schema(description = "A single message recorded from a Kafka topic. " +
-                       "`key` and `value` are base64url-encoded (no padding) " +
-                       "because they are raw bytes from the Kafka wire format; header values are the stored " +
+                       "`value` is base64url-encoded (no padding) because it is raw bytes from the Kafka wire format; " +
+                       "`key` is the recorded key string as-is; header values are the stored " +
                        "text (UTF-8, or standard base64 when the bytes were not UTF-8). " +
                        "Null fields are omitted from the JSON response.",
         example = """
