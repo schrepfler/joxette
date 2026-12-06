@@ -16,8 +16,9 @@ const rows = [
 const summary = (traceId: string, runId: number | null): TraceSummary =>
   ({ traceId, name: 'joxette.compaction', instanceId: 'h:1', status: 'OK', startTime: '', durationNanos: 1, runId })
 
+let qcOf: QueryClient
 function wrapper() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const qc = qcOf = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
 }
 
@@ -42,7 +43,7 @@ describe('windowed history', () => {
     expect(result.current.rows.map(r => r.id)).toEqual([2])
     await waitFor(() => expect(result.current.traceIdFor(2)).toBe('trace-2'))
     expect(result.current.traceIdFor(1)).toBeNull()
-    expect(spy).toHaveBeenCalledWith(T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'), 'joxette.compaction')
+    expect(spy).toHaveBeenCalledWith(T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'), 'joxette.compaction', 1000)
   })
 
   it('reports rows older than the last 7 days of the window as beyond trace lookup', () => {
@@ -58,8 +59,18 @@ describe('windowed history', () => {
     setWindow(T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'))
     vi.spyOn(telemetryApi, 'traces').mockRejectedValue(new Error('503'))
     const { result } = renderHook(() => useWindowedHistory(rows, 'joxette.compaction'), { wrapper: wrapper() })
-    await new Promise(r => setTimeout(r, 20))
+    await waitFor(() => expect(telemetryApi.traces).toHaveBeenCalled())
+    await waitFor(() => expect(qcOf.getQueryState(['telemetry', 'traces', T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'), 'joxette.compaction', 1000])?.status).toBe('error'))
     expect(result.current.rows.map(r => r.id)).toEqual([2])
     expect(result.current.traceIdFor(2)).toBeNull()
+  })
+
+  it('explains a missing link when the trace list was truncated', async () => {
+    setWindow(T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'))
+    const full = Array.from({ length: 1000 }, (_, k) => summary(`t${k}`, 1000 + k))
+    vi.spyOn(telemetryApi, 'traces').mockResolvedValue(full)
+    const { result } = renderHook(() => useWindowedHistory(rows, 'joxette.compaction'), { wrapper: wrapper() })
+    await waitFor(() => expect(result.current.truncated).toBe(true))
+    expect(result.current.missingTraceTitle('2026-12-05T10:30:00Z')).toBe('Trace list truncated at 1000 runs in this window')
   })
 })

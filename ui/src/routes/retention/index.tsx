@@ -77,7 +77,7 @@ function RetentionPage() {
           {i.getValue()}{' '}
           <TraceLinkCell
             traceId={history.traceIdFor(i.getValue())}
-            title={history.beyondLookup(i.row.original.startedAt) ? 'Trace lookup covers the last 7 days of the window' : undefined}
+            title={history.missingTraceTitle(i.row.original.startedAt)}
           />
         </span>
       ),
@@ -186,7 +186,7 @@ function RetentionPage() {
           </table>
           {history.rows.length === 0 && (
             <p style={{ padding: '12px 16px', fontSize: 'var(--type-body-sm-size)', color: 'var(--ink-tertiary)' }}>
-              No retention runs recorded yet.
+              No runs in this window.
             </p>
           )}
         </div>
