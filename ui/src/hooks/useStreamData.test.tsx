@@ -300,4 +300,64 @@ describe('useStreamData: boundaries, mode and races (fake timers)', () => {
     expect(result.current.eventsMode).toBe(false)
     expect(e.mock.calls.length).toBe(before)
   })
+
+  it('refetches the newest density chunk once when the live buffer overflows, and the prune shrinks the counters', async () => {
+    const c0 = chunkStartFor(NOW, STEP)
+    vi.setSystemTime(NOW)
+    const d = vi.spyOn(streamTimelineApi, 'density').mockImplementation(async () => density({ a: [] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue(none)
+    const { result } = renderHook(() => useStreamData(mk(NOW)), { wrapper })
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+    const loads = () => d.mock.calls.filter(c => c[1] === c0).length
+    const before = loads()
+    act(() => { for (let i = 0; i < LIVE_BUFFER_MAX; i++) es.emit('event', event('b', NOW + (i % 500), i)) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(loads()).toBe(before)                                          // not overflowed yet
+    vi.setSystemTime(NOW + 1000)
+    act(() => { for (let i = 0; i < 100; i++) es.emit('event', event('b', NOW + 600 + i, LIVE_BUFFER_MAX + i)) })
+    await vi.waitFor(() => expect(loads()).toBe(before + 1))
+    await vi.waitFor(() => expect(sum(result, 'b')).toBe(100))            // counters and buffer pruned to what the refetch lacks
+    vi.setSystemTime(NOW + 2000)
+    act(() => { for (let i = 0; i < 100; i++) es.emit('event', event('b', NOW + 800 + i, LIVE_BUFFER_MAX + 1000 + i)) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(loads()).toBe(before + 1)                                      // rate limited
+  })
+
+  it('runs a second gap trigger after a failed first run', async () => {
+    vi.setSystemTime(NOW)
+    const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 1000] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue(none)
+    const { result } = renderHook(() => useStreamData(mk(NOW)), { wrapper })
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    const es = FakeEventSource.latest()
+    const rejects: Array<(e: Error) => void> = []
+    const before = d.mock.calls.length
+    d.mockImplementation(() => new Promise<DensityResponse>((_res, rej) => { rejects.push(rej) }))
+    act(() => es.emit('available', {}))
+    await vi.waitFor(() => expect(d.mock.calls.length).toBe(before + 1))
+    act(() => es.emit('available', {}))                                   // second trigger while the first runs
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(d.mock.calls.length).toBe(before + 1)
+    await act(async () => { rejects[0](new Error('boom')) })
+    await vi.waitFor(() => expect(d.mock.calls.length).toBe(before + 2))
+  })
+
+  it('re-merges once per frame, not once per pushed event', async () => {
+    vi.setSystemTime(NOW)
+    vi.spyOn(streamTimelineApi, 'density').mockImplementation(async () => density({ a: [] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue(none)
+    let renders = 0
+    const { result } = renderHook(() => { renders += 1; return useStreamData(mk(NOW)) }, { wrapper })
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+    const before = renders
+    for (let i = 0; i < 100; i++) act(() => es.emit('event', event('b', NOW + i, i)))
+    expect(renders - before).toBeLessThanOrEqual(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(40) })
+    expect(renders - before).toBeLessThanOrEqual(3)
+    expect(sum(result, 'b')).toBe(100)
+  })
 })

@@ -15,6 +15,8 @@ export const MAX_EVENT_PAGES = 5
 export const LIVE_BUFFER_MAX = 20_000
 /** Bound of the overflow density counters (lane x colour x second). */
 const OVERFLOW_MAX = 50_000
+/** The newest density chunk is refetched at most this often because the live buffer overflowed. */
+const REFRESH_MIN_MS = 30_000
 /** A failed chunk is retried at most this often (and only once per step tick). */
 const MIN_RETRY_MS = 5_000
 
@@ -172,6 +174,12 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
   qc.setQueryData<T>(key, old => (old && old.fetchedAtMs > next.fetchedAtMs ? old : next))
 }
 
+/*
+ * Known limits, accepted. m1: a chunk fetched around a step/epoch change can hold an event that the
+ * live buffer also counted (the arrival rule compares against the chunk's own fetch start). m2: an event
+ * re-sent after it was folded into the overflow counters or pruned is counted again; follow does not
+ * replay, so this only follows a server-side duplicate. Both clear at the next refetch of the chunk.
+ */
 /** A pushed event with the time it reached the browser (not its producer timestamp). */
 interface LiveEntry { event: StreamEvent; arrivedAt: number }
 
@@ -360,14 +368,12 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     }
   }, [id, densityId, step])
 
-  const refetchGap = useCallback(async () => {
+  const gapOnce = useCallback(async () => {
     const { query: q, id: eid, densityId: did, step: s } = latest.current
-    if (!q || gapRunning.current) return   // a reconnect is followed by `available`: one refetch covers both
-    gapRunning.current = true
+    if (!q) return
     const ac = new AbortController()
     abortRef.current = ac
     const token = ++generation.current
-    try {
     const w = chunkWidthMs(s)
     const dKeys = qc.getQueriesData<DensityChunk>({ queryKey: ['stream', 'density', did, s] })
     // From the end of the loaded data (not "now − a bit"): the chunk holding the newest loaded bucket.
@@ -404,9 +410,48 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
         break                         // an older window failed: keep the newer ones already delivered
       }
     }
+  }, [qc])
+
+  // A reconnect is followed by `available`: a trigger during a run is remembered and run once more
+  // after it, so a failed first run is retried instead of losing the second trigger.
+  const gapRerun = useRef(false)
+  const refetchGap = useCallback(async () => {
+    if (gapRunning.current) { gapRerun.current = true; return }
+    gapRunning.current = true
+    try {
+      await gapOnce()
+      if (gapRerun.current) { gapRerun.current = false; await gapOnce() }
     } finally {
       gapRunning.current = false
+      gapRerun.current = false
     }
+  }, [gapOnce])
+
+  // m4: one re-merge per animation frame however many events were pushed in it (timer fallback without rAF).
+  const bumpPending = useRef(false)
+  const bumpHandle = useRef<{ raf?: number; timer?: number }>({})
+  const scheduleBump = useCallback(() => {
+    if (bumpPending.current) return
+    bumpPending.current = true
+    const run = () => { bumpPending.current = false; setLiveVersion(v => v + 1) }
+    if (typeof requestAnimationFrame === 'function') bumpHandle.current.raf = requestAnimationFrame(run)
+    else bumpHandle.current.timer = window.setTimeout(run, 16)
+  }, [])
+  useEffect(() => () => {
+    if (bumpHandle.current.raf !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bumpHandle.current.raf)
+    window.clearTimeout(bumpHandle.current.timer)
+  }, [])
+
+  // I1': counters are bounded, so a very high key cardinality would still lose density. When the buffer
+  // first overflows, or the counters pass 80 % of their cap, refetch the newest density chunk (at most once
+  // per REFRESH_MIN_MS); the prune then drops the buffer entries and counters it now contains.
+  const lastRefresh = useRef(-Infinity)
+  const refreshNewest = useCallback(() => {
+    const now = Date.now()
+    const { query: q, densityId: did, step: s } = latest.current
+    if (!q || now - lastRefresh.current < REFRESH_MIN_MS) return
+    lastRefresh.current = now
+    void qc.refetchQueries({ queryKey: densityChunkKey(did, s, chunkStartFor(now, s)) })
   }, [qc])
 
   const { connected } = useStreamFollow(live && query ? streamTimelineApi.followUrl(query) : null, {
@@ -418,6 +463,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
       buf.push({ event: e, arrivedAt: Date.now() })
       if (buf.length > LIVE_BUFFER_MAX) {
         const overflow = overflowRef.current
+        const firstOverflow = overflow.size === 0
         for (const d of buf.splice(0, buf.length - LIVE_BUFFER_MAX)) {
           liveKeys.current.delete(eventKey(d.event))
           // Keep its density contribution: bounded by lanes x colours x seconds, oldest dropped past the cap.
@@ -428,8 +474,9 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
             arrivedAt: Math.max(prev?.arrivedAt ?? 0, d.arrivedAt) })
         }
         while (overflow.size > OVERFLOW_MAX) overflow.delete(overflow.keys().next().value as string)
+        if (firstOverflow || overflow.size >= OVERFLOW_MAX * 0.8) refreshNewest()
       }
-      setLiveVersion(v => v + 1)
+      scheduleBump()
     },
     onLaneStatus: (s: LaneStatusEvent) => setLaneStatus(prev => new Map(prev).set(s.topic, s.state)),
     onReconnect: () => { void refetchGap() },
