@@ -71,11 +71,13 @@ public class TelemetryLiveHub implements SmartLifecycle {
             if (!accepting) throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
             poller.sendReplay(attachment);
         } catch (RuntimeException e) {
+            poller.remove(subscriber);
             if (created[0] != null) {
                 pollers.remove(key, poller);
-                poller.cancel();
+                // shutdown (not just cancel): close any other subscriber that attached to this
+                // poller meanwhile, or it would hang on a ticker-less poller nobody can reach.
+                poller.shutdown();
             }
-            poller.remove(subscriber);
             if (e instanceof UpstreamUnavailableException u) throw u;
             throw new UpstreamUnavailableException("Telemetry live stream could not start", e);
         } finally {

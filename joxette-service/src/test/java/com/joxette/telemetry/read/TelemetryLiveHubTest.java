@@ -273,7 +273,7 @@ class TelemetryLiveHubTest {
     }
 
     @Test
-    void aSubscriberAddedWhileATickIsInFlightGetsReplayThenLaterEventsWithoutGapOrDuplicate() {
+    void aLateSubscriberGetsReplayThenLaterEventsWithoutDuplicate() {
         RecordingSubscriber first = new RecordingSubscriber();
         hub.subscribe(SERIES, first);
         queries.tail = List.of(bucket(0, 1.0));
