@@ -89,7 +89,7 @@ class StreamQueryTest {
             "hide:topic:orders                  | HIDE | TOPIC        | | orders",
             "hide:header:__TypeId__:com.x.Order | HIDE | HEADER       | __TypeId__ | com.x.Order",
             "dim:json:$.status:a:b              | DIM  | JSON         | $.status | a:b",
-            "hide:messageType:                  | HIDE | MESSAGE_TYPE | | ''",
+            "hide:partition:0                   | HIDE | PARTITION    | | 0",
     })
     void parsesFilters(String raw, StreamFilter.Mode mode, StreamDimension.Kind kind, String arg, String value) {
         StreamFilter f = StreamFilter.parse(raw);
@@ -97,11 +97,35 @@ class StreamQueryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"messageType:x", "show:messageType:x", "hide:messageType", "hide:json:$.a'b:x", "hide:header:a b:x", "hide:offset:1"})
+    @ValueSource(strings = {"messageType:x", "show:messageType:x", "hide:messageType", "hide:json:$.a'b:x", "hide:header:a b:x", "hide:offset:1",
+            "hide:partition:abc", "hide:partition:", "hide:messageType:", "hide:header:x:", "hide::x"})
     void rejectsBadFilters(String raw) {
         assertThatThrownBy(() -> StreamFilter.parse(raw))
                 .isInstanceOf(ValidationException.class)
                 .hasMessageContaining("filter");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"..", ".", "a,..", "a b"})
+    void rejectsBadTopicNames(String topics) {
+        assertThatThrownBy(() -> topics(topics, null, null)).isInstanceOf(ValidationException.class).hasMessageContaining("topics");
+    }
+
+    @Test
+    void rejectsANullPinnedElement() {
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, new String[]{"x", null}, FROM, TO))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("pinned");
+    }
+
+    @Test
+    void namesTheMissingWindowField() {
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, FROM, null))
+                .hasMessageContaining("'to'");
+    }
+
+    @Test
+    void rejectsALaneDimensionWithLeadingSpace() {
+        assertThatThrownBy(() -> topics("a", " topic", null)).isInstanceOf(ValidationException.class).hasMessageContaining("lanesBy");
     }
 
     @Test
@@ -164,7 +188,7 @@ class StreamQueryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"key:", "json:status:x", "json:$.a", "grep:x"})
+    @ValueSource(strings = {"key:", "json:status:x", "json:$.a", "grep:x", "json::x"})
     void rejectsBadFind(String raw) {
         assertThatThrownBy(() -> StreamFind.parse(raw)).isInstanceOf(ValidationException.class).hasMessageContaining("find");
     }

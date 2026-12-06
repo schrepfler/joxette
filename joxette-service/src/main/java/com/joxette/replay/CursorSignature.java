@@ -18,8 +18,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * sites in {@code TopicReplayService} and {@code EntityReplayService}; rather than threading
  * a signing key through every one of them, {@link CursorSigningKey} installs the effective
  * key here once at Spring context startup, exactly like {@code TopicCursor}'s own
- * {@code MAPPER} field is a static constant today. Package-private: only the two cursor
- * records use it.
+ * {@code MAPPER} field is a static constant today. Public so cursor records outside this
+ * package (e.g. the stream timeline's {@code StreamCursor}) can sign; {@code install} stays package-private.
  */
 public final class CursorSignature {
 

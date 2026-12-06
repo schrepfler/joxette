@@ -25,6 +25,23 @@ class StreamCursorTest {
     }
 
     @Test
+    void rejectsAValidlySignedButMalformedOrUnprefixedPayload() {
+        String unprefixed = com.joxette.replay.CursorSignature.sign(
+                java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("1|0|1|a".getBytes()));
+        for (String signed : new String[]{com.joxette.replay.CursorSignature.sign("garbage"),
+                com.joxette.replay.CursorSignature.sign("s1|garbage"), unprefixed}) {
+            assertThatThrownBy(() -> StreamCursor.decode(signed)).isInstanceOf(InvalidCursorException.class);
+        }
+    }
+
+    @Test
+    void rejectsATamperedSignature() {
+        String encoded = new StreamCursor(1L, "a", 0, 1L).encode();
+        String tampered = encoded.substring(0, encoded.length() - 1) + (encoded.endsWith("A") ? "B" : "A");
+        assertThatThrownBy(() -> StreamCursor.decode(tampered)).isInstanceOf(InvalidCursorException.class);
+    }
+
+    @Test
     void rejectsACursorWhosePayloadWasEdited() {
         String encoded = new StreamCursor(1L, "a", 0, 1L).encode();
         String tampered = "X" + encoded.substring(1);

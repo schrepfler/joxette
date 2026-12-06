@@ -18,7 +18,8 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
 
     public static StreamQuery of(String topics, String entity, String lanesBy, String colourBy,
                                  String[] filters, String[] pinned, Instant from, Instant to) {
-        if (from == null || to == null) throw ValidationException.field("from", "from and to are required");
+        if (from == null) throw ValidationException.field("from", "is required");
+        if (to == null) throw ValidationException.field("to", "is required");
         if (!from.isBefore(to)) throw ValidationException.field("from", "must be before to");
         StreamQuery q = build(topics, entity, lanesBy, colourBy, filters, pinned);
         return new StreamQuery(q.source, q.lanesBy, q.colourBy, q.filters, q.pinned, from, to);
@@ -45,6 +46,7 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
         LinkedHashSet<String> pins = new LinkedHashSet<>();
         if (pinned != null) {
             for (String p : pinned) {
+                if (p == null) throw ValidationException.field("pinned", "is required");
                 if (p.length() > StreamLimits.MAX_LANE_VALUE_CHARS) {
                     throw ValidationException.field("pinned", "value longer than " + StreamLimits.MAX_LANE_VALUE_CHARS + " characters");
                 }

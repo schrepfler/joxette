@@ -2,7 +2,12 @@ package com.joxette.timeline;
 
 import com.joxette.api.error.ValidationException;
 
-/** A filter chip, {@code <mode>:<key>:<value>}. Only {@link Mode#HIDE} is applied on the server. */
+/**
+ * A filter chip, {@code <mode>:<key>:<value>}. Only {@link Mode#HIDE} is applied on the server.
+ *
+ * <p>The value must not be empty: an empty value cannot be told apart from the {@code (none)} lane,
+ * so to match NULL dimension values use the value {@code (none)}. A {@code partition} value must be an int.
+ */
 public record StreamFilter(Mode mode, StreamDimension key, String value) {
 
     public enum Mode { DIM, HIDE }
@@ -29,6 +34,16 @@ public record StreamFilter(Mode mode, StreamDimension key, String value) {
         String value = rest.substring(keyEnd + 1);
         if (value.length() > StreamLimits.MAX_VALUE_CHARS) {
             throw ValidationException.field("filter", "value longer than " + StreamLimits.MAX_VALUE_CHARS + " characters");
+        }
+        if (value.isEmpty()) {
+            throw ValidationException.field("filter", "value is empty; use (none) to match NULL values (got '" + raw + "')");
+        }
+        if (key.kind() == StreamDimension.Kind.PARTITION) {
+            try {
+                Integer.parseInt(value);
+            } catch (NumberFormatException e) {
+                throw ValidationException.field("filter", "partition value must be an integer (got '" + value + "')");
+            }
         }
         return new StreamFilter(mode, key, value);
     }

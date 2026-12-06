@@ -22,8 +22,8 @@ public final class StreamLimits {
     /** The lane (and colour) value of a NULL dimension value. Shared with the UI. */
     public static final String NONE = "(none)";
 
-    /** Kafka's legal topic characters. */
-    public static final Pattern TOPIC = Pattern.compile("[A-Za-z0-9._-]{1,249}");
+    /** Kafka's legal topic characters; "." and ".." are forbidden. */
+    public static final Pattern TOPIC = Pattern.compile("(?!\\.{1,2}$)[A-Za-z0-9._-]{1,249}");
     /** Header keys we accept in a dimension; no ':' so filter parsing is unambiguous. */
     public static final Pattern HEADER_KEY = Pattern.compile("[A-Za-z0-9._-]{1,128}");
     /** A JSONPath subset: $ followed by .name and [index] steps only. */
