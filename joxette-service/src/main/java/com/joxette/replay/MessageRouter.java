@@ -203,7 +203,7 @@ public class MessageRouter {
                                              boolean recordFailures) {
         for (EntitySourceConfig.MatcherConfig matcher : entry.matchers()) {
             EntityIdExtractor.Extraction extraction =
-                    extractor.extractDetailed(message, matcher.idSource(), matcher.idExpression());
+                    extractor.extractDetailed(message, matcher.idSource(), matcher.idExpression(), recordFailures);
             if (extraction.failed()) {
                 if (recordFailures) {
                     log.warn("MessageRouter: entity-id extraction failed topic='{}' entityType='{}' " +

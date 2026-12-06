@@ -129,6 +129,7 @@ class StreamServiceTest {
             "0    | step",
             "1    | 2000",   // 3600 buckets
             "-5   | step",
+            "31622401 | at most",
     })
     void rejectsBadSteps(long step, String message) {
         assertThatThrownBy(() -> service.density(q("orders.events", null, null, null), step))
@@ -200,5 +201,16 @@ class StreamServiceTest {
                 "orders.events", 0, 2, T0.plusSeconds(2), T0.plusSeconds(2), "k2", "{}".getBytes(StandardCharsets.UTF_8));
         StreamEventPage page = service.events(q("orders.events", null, null, null), 50, null, StreamFind.parse("entity:o-2"));
         assertThat(page.events()).extracting(StreamEvent::offset).containsExactly(2L);
+    }
+
+    @Test
+    void skipsAttributionWhenNoEntityTypeRoutesTheTopics() throws Exception {
+        row("payments.events", 0, 1, 1, null, "{\"order_id\":\"o-1\"}");
+        StreamEventPage page = service.events(q("payments.events", null, null, null), 10, null, null);
+        assertThat(page.events()).singleElement().satisfies(e -> {
+            assertThat(e.entity()).isNull();
+            assertThat(e.preview()).isEqualTo("{\"order_id\":\"o-1\"}");
+        });
+        org.mockito.Mockito.verify(router, org.mockito.Mockito.never()).resolveEntityRoutes(any());
     }
 }

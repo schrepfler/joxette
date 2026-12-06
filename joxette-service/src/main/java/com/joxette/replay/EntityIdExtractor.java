@@ -97,9 +97,16 @@ public class EntityIdExtractor {
     public Extraction extractDetailed(KafkaMessage message,
                                        com.joxette.management.IdSource source,
                                        String expression) {
+        return extractDetailed(message, source, expression, true);
+    }
+
+    /** As {@link #extractDetailed(KafkaMessage, com.joxette.management.IdSource, String)}; {@code logFailures=false} keeps read paths quiet. */
+    public Extraction extractDetailed(KafkaMessage message,
+                                       com.joxette.management.IdSource source,
+                                       String expression, boolean logFailures) {
         return switch (source) {
             case KEY    -> Extraction.of(extractFromKey(message.key()));
-            case VALUE  -> extractFromJsonDetailed(message.value(), expression, message.topic());
+            case VALUE  -> extractFromJsonDetailed(message.value(), expression, message.topic(), logFailures);
             case HEADER -> Extraction.of(extractFromHeaders(message.headers(), expression));
         };
     }
@@ -108,7 +115,7 @@ public class EntityIdExtractor {
         return Optional.ofNullable(key).filter(k -> !k.isBlank());
     }
 
-    private Extraction extractFromJsonDetailed(byte[] value, String expression, String topic) {
+    private Extraction extractFromJsonDetailed(byte[] value, String expression, String topic, boolean logFailures) {
         if (value == null || value.length == 0 || expression == null) {
             return Extraction.of(Optional.empty());
         }
@@ -126,8 +133,10 @@ public class EntityIdExtractor {
         } catch (PathNotFoundException e) {
             return Extraction.of(Optional.empty());
         } catch (Exception e) {
-            log.warn("EntityIdExtractor: extraction failed for topic '{}', expression '{}': {}",
-                    topic, expression, e.toString());
+            if (logFailures) {
+                log.warn("EntityIdExtractor: extraction failed for topic '{}', expression '{}': {}",
+                        topic, expression, e.toString());
+            }
             return Extraction.failure(e.toString());
         }
     }

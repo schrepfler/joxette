@@ -34,6 +34,8 @@ public class StreamService {
 
     // ------------------------------------------------------------------ density
 
+    static final long MAX_STEP_SECONDS = 366L * 86400;
+
     private record Row(String lane, String colour, long t, long n, long otherValues) {}
 
     private static final class Bucket {
@@ -43,9 +45,10 @@ public class StreamService {
 
     public DensityResponse density(StreamQuery q, long stepSeconds) {
         if (stepSeconds < 1) throw ValidationException.field("step", "must be at least 1 second");
+        if (stepSeconds > MAX_STEP_SECONDS) throw ValidationException.field("step", "must be at most " + MAX_STEP_SECONDS + " seconds (366 days)");
         Instant from = floor(q.from(), stepSeconds);
         Instant to = ceil(q.to(), stepSeconds);
-        long buckets = (to.getEpochSecond() - from.getEpochSecond()) / stepSeconds;
+        long buckets = Math.subtractExact(to.getEpochSecond(), from.getEpochSecond()) / stepSeconds;
         if (buckets > StreamLimits.MAX_BUCKETS) {
             throw ValidationException.field("step", "would return " + buckets + " buckets; at most "
                     + StreamLimits.MAX_BUCKETS + " (use a larger step or a shorter window)");
@@ -101,7 +104,7 @@ public class StreamService {
     }
 
     public static Instant floor(Instant t, long stepSeconds) {
-        return Instant.ofEpochSecond(Math.floorDiv(t.getEpochSecond(), stepSeconds) * stepSeconds);
+        return Instant.ofEpochSecond(Math.multiplyExact(Math.floorDiv(t.getEpochSecond(), stepSeconds), stepSeconds));
     }
 
     public static Instant ceil(Instant t, long stepSeconds) {
@@ -117,12 +120,14 @@ public class StreamService {
         }
         StreamCursor after = cursor == null || cursor.isBlank() ? null : StreamCursor.decode(cursor);
         ResolvedSource src = catalog.resolve(q);
-        List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY && !src.isEntity()
-                ? catalog.entityTypeBucketsForTopics(src.laneTopics()) : List.of();
+        // Only topic sources need attribution, and only when some entity type routes their topics.
+        List<StreamSql.EntityTypeBuckets> routed = src.isEntity() ? List.of() : catalog.entityTypeBucketsForTopics(src.laneTopics());
+        boolean attribute = !routed.isEmpty();
+        List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY ? routed : List.of();
         record Fetched(StreamEvent event, long timestampMicros) {}
-        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes), rs -> {
+        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, attribute), rs -> {
             List<Fetched> out = new ArrayList<>();
-            while (rs.next()) out.add(new Fetched(toEvent(rs, src), rs.getLong("ts_us")));
+            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute), rs.getLong("ts_us")));
             return out;
         });
         boolean hasMore = rows.size() > limit;
@@ -136,7 +141,7 @@ public class StreamService {
         return new StreamEventPage(page.stream().map(Fetched::event).toList(), next, hasMore);
     }
 
-    private StreamEvent toEvent(ResultSet rs, ResolvedSource src) throws SQLException {
+    private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute) throws SQLException {
         String topic = rs.getString("topic");
         int partition = rs.getInt("kafka_partition");
         long offset = rs.getLong("kafka_offset");
@@ -145,6 +150,8 @@ public class StreamService {
         StreamEntityRef entity;
         if (src.isEntity()) {
             entity = new StreamEntityRef(src.entity().type(), rs.getString("entity_id"));
+        } else if (!attribute) {
+            entity = null;
         } else {
             List<CassetteRecord.Header> headers;
             try {

@@ -9,13 +9,15 @@ import java.util.List;
 /**
  * A single row from the general cassette ({@code lake.main.general_{topic}}).
  *
- * <p>{@code value} and each header {@code value} are base64url-encoded (no
- * padding) because they are raw bytes from the Kafka wire format. A {@code null}
+ * <p>{@code value} is base64url-encoded (no padding) because it is raw bytes from the
+ * Kafka wire format. Each header {@code value} is the stored text: UTF-8, or standard
+ * base64 when the original bytes were not valid UTF-8. A {@code null}
  * field means the column was NULL in DuckDB.
  */
 @Schema(description = "A single message recorded from a Kafka topic. " +
-                       "`key`, `value`, and header values are base64url-encoded (no padding) " +
-                       "because they are raw bytes from the Kafka wire format. " +
+                       "`key` and `value` are base64url-encoded (no padding) " +
+                       "because they are raw bytes from the Kafka wire format; header values are the stored " +
+                       "text (UTF-8, or standard base64 when the bytes were not UTF-8). " +
                        "Null fields are omitted from the JSON response.",
         example = """
             {
@@ -66,13 +68,13 @@ public record CassetteRecord(
 ) {
 
     @Schema(description = "A single Kafka message header key/value pair. " +
-                           "The value is base64url-encoded (no padding).")
+                           "The value is the stored text: UTF-8, or standard base64 when the original bytes were not UTF-8.")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Header(
             @Schema(description = "Header key", example = "content-type")
             String key,
 
-            @Schema(description = "Base64url-encoded header value (no padding)",
+            @Schema(description = "Stored header value (UTF-8 text, or standard base64 for non-UTF-8 bytes)",
                     example = "YXBwbGljYXRpb24vanNvbg")
             String value
     ) {}

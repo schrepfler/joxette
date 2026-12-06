@@ -103,6 +103,12 @@ public final class StreamSql {
      */
     public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
                            List<EntityTypeBuckets> findEntityTypes) {
+        return events(src, q, after, limit, find, findEntityTypes, true);
+    }
+
+    /** @param withRaw whether to select {@code kafka_value} and {@code headers} (only entity attribution reads them) */
+    public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
+                           List<EntityTypeBuckets> findEntityTypes, boolean withRaw) {
         Sql s = new Sql();
         s.text("WITH src AS (");
         // duplicates share their kafka_timestamp, so rows before the cursor's instant can be skipped at the scan
@@ -127,7 +133,7 @@ public final class StreamSql {
         s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset ORDER BY recorded_at DESC) = 1)");
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
-                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview, kafka_value, headers FROM keyed");
+                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
         if (after != null) {
             s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset) > (")
              .param("CAST(? AS BIGINT)", after.timestampMicros()).text(", ")

@@ -444,9 +444,24 @@ class MessageRouterTest {
         KafkaMessage ok = jsonMessage("orders.events", "{\"order_id\":\"ORD-5\"}");
         assertThat(router.resolveEntityRoutes(ok)).isEqualTo(router.route(ok).entityRoutes());
 
-        double before = TEST_METRICS.entityExtractionFailures("orders.events", "order").count();
-        assertThat(router.resolveEntityRoutes(jsonMessage("orders.events", "not json"))).isEmpty();
-        assertThat(TEST_METRICS.entityExtractionFailures("orders.events", "order").count()).isEqualTo(before);
+        KafkaMessage broken = jsonMessage("orders.events", "{");
+        ch.qos.logback.classic.Logger root = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("com.joxette");
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        root.addAppender(appender);
+        try {
+            double before = TEST_METRICS.entityExtractionFailures("orders.events", "order").count();
+            assertThat(router.resolveEntityRoutes(broken)).isEmpty();
+            assertThat(TEST_METRICS.entityExtractionFailures("orders.events", "order").count()).isEqualTo(before);
+            assertThat(appender.list).noneMatch(e -> e.getLevel().isGreaterOrEqual(ch.qos.logback.classic.Level.WARN));
+
+            assertThat(router.route(broken).entityRoutes()).isEmpty();
+            assertThat(TEST_METRICS.entityExtractionFailures("orders.events", "order").count()).isEqualTo(before + 1);
+            assertThat(appender.list).anyMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN);
+        } finally {
+            root.detachAppender(appender);
+        }
         assertThat(router.resolveEntityRoutes(jsonMessage("unrouted.topic", "{\"order_id\":\"x\"}"))).isEmpty();
     }
 }
