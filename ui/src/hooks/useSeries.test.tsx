@@ -133,13 +133,14 @@ describe('useSeriesChunks settle time and retry', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(997_003_000)
     const spy = vi.spyOn(telemetryApi, 'series').mockResolvedValueOnce(seriesOf([]))
       .mockRejectedValueOnce(new Error('boom')).mockResolvedValue(seriesOf([]))
-    const { rerender } = renderHook(({ nowSec }) => useSeriesChunks(SPEC, 10, [995_000], nowSec),
+    const { result, rerender } = renderHook(({ nowSec }) => useSeriesChunks(SPEC, 10, [995_000], nowSec),
       { wrapper: wrapper(), initialProps: { nowSec: 997_003 } })
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
 
     now.mockReturnValue(1_001_000_000)
     rerender({ nowSec: 1_001_000 })
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))   // fails
+    await waitFor(() => expect(result.current.error).not.toBeNull())   // the error state has rendered
     await flush()
     expect(spy).toHaveBeenCalledTimes(2)                        // not retried in a hot loop
 
@@ -295,5 +296,24 @@ describe('useLiveSeries on the page-level metrics stream', () => {
     await act(async () => { pending.resolve(seriesOf([bucket(1_010, 1), bucket(1_020, 7)])) })
 
     expect(onBuckets).toHaveBeenLastCalledWith([bucket(1_010, 1)], { historical: true })
+  })
+  it('delivers the newer windows when an older window of the refetch fails', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(30_000_000)   // gap from 500 s: two windows
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(seriesChunkKey(SPEC, 10, 0), { series: seriesOf([]), fetchedAtSec: 500 } satisfies ChunkData)
+    const spy = vi.spyOn(telemetryApi, 'series')
+      .mockResolvedValueOnce(seriesOf([bucket(29_990, 5)]))      // newest window
+      .mockRejectedValueOnce(new Error('timeout'))               // older window
+    const onBuckets = vi.fn()
+    renderHook(() => useLiveSeries(SPEC, 10, true, onBuckets), { wrapper: liveWrapper(true, qc) })
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+
+    act(() => es.emit('available', {}))
+
+    await waitFor(() => expect(onBuckets).toHaveBeenCalledTimes(1))
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(onBuckets).toHaveBeenCalledWith([bucket(29_990, 5)], { historical: true })
   })
 })

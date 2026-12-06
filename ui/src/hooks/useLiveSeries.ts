@@ -65,7 +65,14 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
       // burst of parallel requests can time out while queued.
       const newestFirst: SeriesBucket[][] = []
       for (const [f, t] of [...windows].reverse()) {
-        const response = await telemetryApi.series(s, f * 1000, t * 1000, step)
+        let response
+        try {
+          response = await telemetryApi.series(s, f * 1000, t * 1000, step)
+        } catch {
+          if (token !== generation.current) return
+          if (newestFirst.length === 0) return   // nothing fetched; the next reconnect retries
+          break                                   // an older window failed: deliver the newer ones we have
+        }
         if (token !== generation.current) return   // superseded by a newer refetch, a key change or unmount
         newestFirst.push(response.buckets)
       }
