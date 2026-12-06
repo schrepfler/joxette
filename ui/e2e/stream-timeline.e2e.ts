@@ -1,0 +1,381 @@
+import { expect, test, type Page } from '@playwright/test'
+
+const API = 'http://localhost:8080'
+const FROM = Date.UTC(2026, 11, 6, 10, 0, 0)
+const SECOND = 1000
+const HOUR = 3_600_000
+const AXIS_H = 28
+const MAX_BUCKETS = 2000
+const MAX_EVENTS = 2000
+const MAX_LANES = 50
+const MAX_TOPICS = 20
+const MAX_STEP_S = 366 * 86_400
+
+/** Topic data: one event per second per lane from here on (so a live view has data too). */
+const TOPIC_FROM = FROM - 2 * HOUR
+/** Entity data: a small, bounded history, so the client's single 2,000-event trace page covers it. */
+const ENTITY_FROM = FROM - 10 * 60_000
+const ENTITY_TO = FROM + 10 * 60_000
+const ENTITY_MOD = 3
+
+interface Mock {
+  density: URL[]
+  events: URL[]
+  follow: URL[]
+  /** Requests that broke the documented server contract (the real server answers 400). */
+  violations: string[]
+}
+
+const sse = (body: string) => ({ status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' }, body })
+
+/** Microsecond ISO instants, as the backend writes them. */
+const micro = (ms: number) => new Date(ms).toISOString().replace(/\.(\d{3})Z$/, '.$1000Z')
+
+/** Count of integers n in [a, b) with n % m === r (a >= 0). */
+const countMod = (a: number, b: number, m: number, r: number) => Math.floor((b + m - 1 - r) / m) - Math.floor((a + m - 1 - r) / m)
+
+interface Query {
+  topics: string[]
+  entity: { type: string; id: string } | null
+  lanesBy: string
+  colourBy: string | null
+  filters: { mode: string; key: string; value: string }[]
+  pinned: string[]
+}
+
+function parseQuery(u: URL, m: Mock): Query {
+  const p = u.searchParams
+  const topics = (p.get('topics') ?? '').split(',').filter(Boolean)
+  const entityRaw = p.get('entity')
+  if ((topics.length === 0) === (entityRaw === null)) m.violations.push(`exactly one of topics/entity: ${u.search}`)
+  if (topics.length > MAX_TOPICS) m.violations.push(`too many topics: ${topics.length}`)
+  const filters = p.getAll('filter').map(raw => {
+    const [mode, key, ...rest] = raw.split(':')
+    const value = rest.join(':')
+    if (value === '') m.violations.push(`empty filter value: ${raw}`)
+    return { mode, key, value }
+  })
+  if (filters.length > 20) m.violations.push('too many filters')
+  const pinned = p.getAll('pinned')
+  if (pinned.length > MAX_LANES) m.violations.push('too many pinned')
+  const colon = entityRaw?.indexOf(':') ?? -1
+  const lanesBy = p.get('lanesBy') ?? (topics.length === 1 ? 'partition' : 'topic')
+  return {
+    topics, lanesBy, colourBy: p.get('colourBy'), filters, pinned,
+    entity: entityRaw !== null && colon > 0 ? { type: entityRaw.slice(0, colon), id: entityRaw.slice(colon + 1) } : null,
+  }
+}
+
+function lanesFor(q: Query): string[] {
+  if (q.entity) return q.lanesBy === 'topic' ? ['orders', 'payments'] : ['0']
+  if (q.lanesBy === 'partition') return ['0', '1']
+  if (q.lanesBy === 'topic') return q.topics
+  return ['(none)']
+}
+
+/** The fixed shape of the mock data: second `n` carries one event per lane; the message type alternates with n. */
+const typeOf = (n: number) => (n % 2 ? 'OrderPaid' : 'OrderCreated')
+const entityIdOf = (n: number) => `o-${n % ENTITY_MOD}`
+
+function rawEvent(q: Query, lane: string, n: number) {
+  const t = n * SECOND
+  const byPartition = q.lanesBy === 'partition'
+  const topic = q.entity ? lane : byPartition ? q.topics[0] : lane
+  const partition = byPartition ? Number(lane) : 0
+  const routed = topic === 'orders' || topic === 'payments'
+  return {
+    topic, partition, offset: n, timestamp: micro(t), recordedAt: micro(t + 5),
+    key: `k${n % 7}`, messageType: typeOf(n), lane,
+    colour: q.colourBy ? typeOf(n) : null,
+    entity: routed ? { type: 'order', id: entityIdOf(n) } : null,
+    preview: `{"order_id":"${entityIdOf(n)}","status":"PAID"}`,
+  }
+}
+
+/** Does a hide filter drop this event? Only `hide` reaches the server. */
+function hidden(q: Query, e: ReturnType<typeof rawEvent>): boolean {
+  return q.filters.some(f => f.mode === 'hide' && (
+    (f.key === 'messageType' && e.messageType === f.value)
+    || (f.key === 'key' && e.key === f.value)
+    || (f.key === 'topic' && e.topic === f.value)
+    || (f.key === 'partition' && String(e.partition) === f.value)))
+}
+
+/** Second-aligned data range of the query's source. */
+function dataRange(q: Query): [number, number] {
+  return q.entity ? [ENTITY_FROM, ENTITY_TO] : [TOPIC_FROM, Number.POSITIVE_INFINITY]
+}
+
+function mockDensity(q: Query, from: number, to: number, step: number) {
+  const [lo, hi] = dataRange(q)
+  const lanes = lanesFor(q)
+  const out = lanes.map(lane => {
+    const buckets = []
+    for (let t = from; t < to; t += step * 1000) {
+      const a = Math.ceil(Math.max(t, lo) / SECOND)
+      const b = Math.ceil(Math.min(t + step * 1000, hi) / SECOND)
+      if (b <= a) continue
+      // residues mod 6 of n: parity gives the message type, n % 3 the entity id.
+      let count = 0
+      const byColour: Record<string, number> = {}
+      for (let r = 0; r < 6; r++) {
+        if (q.entity && r % ENTITY_MOD !== Number(q.entity.id.slice(2))) continue
+        const c = countMod(a, b, 6, r)
+        count += c
+        if (q.colourBy && c > 0) byColour[typeOf(r)] = (byColour[typeOf(r)] ?? 0) + c
+      }
+      if (count > 0) buckets.push({ t, count, byColour })
+    }
+    return { lane, total: buckets.reduce((n, b) => n + b.count, 0), pinned: q.pinned.includes(lane), buckets }
+  }).filter(l => l.total > 0 || l.pinned)
+  for (const p of q.pinned) if (!out.some(l => l.lane === p)) out.push({ lane: p, total: 0, pinned: true, buckets: [] })
+  return out
+}
+
+/** Events in `(timestamp, topic, partition, offset)` order from cursor position `start` (n * lanes + laneIndex). */
+function mockEvents(q: Query, from: number, to: number, limit: number, start: number, find: string | null) {
+  const lanes = lanesFor(q)
+  const [lo, hi] = dataRange(q)
+  const first = Math.ceil(Math.max(from, lo) / SECOND)
+  const last = Math.ceil(Math.min(to, hi) / SECOND)            // exclusive
+  const events = []
+  let pos = Math.max(start, first * lanes.length)
+  for (; pos < last * lanes.length && events.length < limit; pos++) {
+    const n = Math.floor(pos / lanes.length)
+    if (q.entity && n % ENTITY_MOD !== Number(q.entity.id.slice(2))) continue
+    const lane = lanes[pos % lanes.length]
+    const e = rawEvent(q, lane, n)
+    if (hidden(q, e)) continue
+    if (find && find !== `key:${e.key}`) continue
+    events.push(e)
+  }
+  // `pos` stopped at the limit, or at the end of the range.
+  return { events, next: pos < last * lanes.length ? pos : null }
+}
+
+async function mockBackend(page: Page): Promise<Mock> {
+  const mock: Mock = { density: [], events: [], follow: [], violations: [] }
+  await page.route(`${API}/**`, route => route.fulfill({ json: [] }))      // registered first, matches last
+  await page.route(`${API}/v1/topics`, route => route.fulfill({ json: [
+    { topic: 'orders', mode: 'both', paused: false, active: true },
+    { topic: 'payments', mode: 'general', paused: false, active: true },
+  ] }))
+  await page.route(`${API}/v1/timeline/density**`, route => {
+    const u = new URL(route.request().url())
+    mock.density.push(u)
+    const q = parseQuery(u, mock)
+    const rawFrom = Date.parse(u.searchParams.get('from') ?? '')
+    const rawTo = Date.parse(u.searchParams.get('to') ?? '')
+    const step = Number(u.searchParams.get('step'))
+    if (!(rawFrom < rawTo)) mock.violations.push(`from >= to: ${u.search}`)
+    if (!Number.isInteger(step) || step < 1 || step > MAX_STEP_S) mock.violations.push(`bad step: ${u.search}`)
+    else {
+      // The server floors from and ceils to to multiples of step, and returns them aligned.
+      const from = Math.floor(rawFrom / 1000 / step) * step * 1000
+      const to = Math.ceil(rawTo / 1000 / step) * step * 1000
+      if ((to - from) / 1000 / step > MAX_BUCKETS) {
+        mock.violations.push(`more than ${MAX_BUCKETS} buckets: ${u.search}`)
+        return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'too many buckets' } })
+      }
+      const lanes = mockDensity(q, from, to, step)
+      if (lanes.length > MAX_LANES) mock.violations.push('more than 50 lanes')
+      return route.fulfill({ json: {
+        from: new Date(from).toISOString(), to: new Date(to).toISOString(), stepSeconds: step,
+        lanesBy: q.lanesBy, colourBy: q.colourBy, lanes, other: null,
+      } })
+    }
+    return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'bad step' } })
+  })
+  await page.route(`${API}/v1/timeline/events**`, route => {
+    const u = new URL(route.request().url())
+    mock.events.push(u)
+    const q = parseQuery(u, mock)
+    const from = Date.parse(u.searchParams.get('from') ?? '')
+    const to = Date.parse(u.searchParams.get('to') ?? '')
+    if (!(from < to)) mock.violations.push(`from >= to: ${u.search}`)
+    const limit = Number(u.searchParams.get('limit') ?? MAX_EVENTS)
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EVENTS) mock.violations.push(`bad limit: ${u.search}`)
+    const cursor = u.searchParams.get('cursor')
+    const find = u.searchParams.get('find')
+    if (find !== null && find === '') mock.violations.push('empty find')
+    const start = cursor ? Number(cursor) : 0
+    if (cursor && !Number.isInteger(start)) mock.violations.push(`bad cursor: ${cursor}`)
+    const { events, next } = mockEvents(q, from, to, Math.min(Math.max(limit, 1), MAX_EVENTS), start, find)
+    return route.fulfill({ json: { events, cursor: next === null ? null : String(next), hasMore: next !== null } })
+  })
+  await page.route(`${API}/v1/timeline/follow**`, route => {
+    const u = new URL(route.request().url())
+    mock.follow.push(u)
+    parseQuery(u, mock)
+    return route.fulfill(sse(
+      `: ok\n\nevent: lane-status\ndata: ${JSON.stringify({ topic: 'orders', state: 'recording' })}\n\n`
+      + `event: lane-status\ndata: ${JSON.stringify({ topic: 'payments', state: 'paused' })}\n\n`))
+  })
+  await page.route(`${API}/v1/cassettes/topics/*/summary**`, route => route.fulfill({ json: {
+    totalRecords: 100, from: new Date(FROM - 2 * HOUR).toISOString(), to: new Date(FROM + 2 * HOUR).toISOString(),
+    dimensions: { partition: [{ value: '0', count: 50 }, { value: '1', count: 50 }] } } }))
+  await page.route(`${API}/v1/cassettes/entities/*/*/summary**`, route => route.fulfill({ json: {
+    totalRecords: 10, from: new Date(FROM).toISOString(), to: new Date(FROM + HOUR).toISOString(), dimensions: {} } }))
+  // The full value of one record (the side panel, and the ?sel= restore).
+  await page.route(/\/v1\/cassettes\/topics\/(orders|payments)\?/, route => {
+    const u = new URL(route.request().url())
+    const topic = /topics\/([^/?]+)/.exec(u.pathname)![1]
+    const offset = Number(u.searchParams.get('offset_from'))
+    const partition = Number(u.searchParams.get('partition'))
+    return route.fulfill({ json: { data: [{
+      topic, partition, offset, timestamp: micro(offset * SECOND), recordedAt: micro(offset * SECOND + 5), key: `k${offset % 7}`,
+      value: JSON.stringify({ order_id: entityIdOf(offset), status: 'PAID', amount: 99.5 }), headers: [], messageType: typeOf(offset),
+    }], hasMore: false } })
+  })
+  return mock
+}
+
+const windowQuery = (from: number, to: number) => `from=${new Date(from).toISOString()}&to=${new Date(to).toISOString()}`
+const src = (topics: string) => `src=${encodeURIComponent(`topics:${topics}`)}`
+
+/** The drawn view of a pinned window is the URL's `from`/`to` (the canvas exposes only step, mode and lane height). */
+function urlWindow(page: Page): { from: number; to: number } {
+  const u = new URL(page.url())
+  return { from: Date.parse(u.searchParams.get('from')!), to: Date.parse(u.searchParams.get('to')!) }
+}
+
+async function canvasBox(page: Page) {
+  const box = await page.getByTestId('stream-canvas').boundingBox()
+  expect(box).not.toBeNull()
+  return box!
+}
+
+/** Clicks the marker of the event at time `t` in lane `index` of a pinned window. */
+async function clickEvent(page: Page, t: number, index: number) {
+  const box = await canvasBox(page)
+  const { from, to } = urlWindow(page)
+  const laneHeight = Number(await page.getByTestId('stream-canvas').getAttribute('data-lane-height'))
+  const x = box.x + ((t - from) / (to - from)) * box.width
+  const y = box.y + AXIS_H + index * laneHeight + laneHeight / 2
+  await page.mouse.click(x, y)
+}
+
+async function eventsMode(page: Page) {
+  await expect.poll(() => page.getByTestId('stream-canvas').getAttribute('data-mode')).toBe('events')
+}
+
+test('zooming in switches lanes from density to events', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders,payments')}`)
+  const canvas = page.getByTestId('stream-canvas')
+  await expect.poll(() => canvas.getAttribute('data-mode')).toBe('density')
+  await expect(canvas).toHaveAttribute('data-lanes', '2')
+  const box = await canvasBox(page)
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -500)
+  await eventsMode(page)
+  expect(mock.events.length).toBeGreaterThan(0)
+  expect(mock.violations).toEqual([])
+})
+
+test('panning loads the adjacent chunk', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders,payments')}`)
+  const box = await canvasBox(page)
+  const chunkStarts = () => new Set(mock.density.filter(u => u.searchParams.get('step') === '30').map(u => u.searchParams.get('from')))
+  // The first view already prefetches its neighbours, so wait for the chunks of the settled step.
+  await expect.poll(() => chunkStarts().size).toBeGreaterThan(0)
+  await expect.poll(() => page.getByTestId('stream-canvas').getAttribute('data-step')).toBe('30')
+  const settled = new Set(chunkStarts())
+  const urlBefore = urlWindow(page)
+  // Each drag to the right moves the view about 0.85 of its span earlier; a few leave the prefetched chunks.
+  for (let i = 0; i < 6; i++) {
+    await page.mouse.move(box.x + 100, box.y + 100)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width - 50, box.y + 100, { steps: 10 })
+    await page.mouse.up()
+  }
+  await expect.poll(() => [...chunkStarts()].some(f => !settled.has(f))).toBe(true)
+  expect(urlWindow(page).from).toBeLessThan(urlBefore.from)
+  expect(mock.violations).toEqual([])
+})
+
+test('Live re-pins the window after scrolling back', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${src('orders,payments')}`)
+  await expect(page).not.toHaveURL(/from=/)
+  await expect(page.getByTestId('time-window-live')).toBeDisabled()
+  await expect.poll(() => mock.follow.length).toBeGreaterThan(0)
+  const box = await canvasBox(page)
+  await page.mouse.move(box.x + 300, box.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 600, box.y + 100, { steps: 5 })
+  await page.mouse.up()
+  await expect(page).toHaveURL(/from=/)
+  await expect(page.getByTestId('time-window-live')).toBeEnabled()
+  await page.getByTestId('time-window-live').click()
+  await expect(page).not.toHaveURL(/from=/)
+  await expect(page.getByTestId('time-window-live')).toBeDisabled()
+  expect(mock.violations).toEqual([])
+})
+
+test('a click opens the side panel, a JSON value adds a chip, and the trace spans lanes', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + 10_000)}&${src('orders,payments')}`)
+  await eventsMode(page)
+  await clickEvent(page, FROM + 4000, 0)
+  const panel = page.getByTestId('stream-side-panel')
+  await expect(panel).toBeVisible()
+  await expect(page).toHaveURL(/sel=orders%3A0%3A/)
+  await panel.getByText('"PAID"').click()
+  await expect(page.getByTestId('stream-chip').filter({ hasText: 'json:$.status' })).toContainText('PAID')
+  const steps = panel.getByTestId('stream-trace-step')
+  await expect.poll(() => steps.count()).toBeGreaterThan(1)
+  await expect(steps.filter({ hasText: 'orders' }).first()).toBeVisible()
+  await expect(steps.filter({ hasText: 'payments' }).first()).toBeVisible()
+  expect(mock.violations).toEqual([])
+})
+
+test('a copied URL reopens the same view', async ({ page, context }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + 10_000)}&${src('orders,payments')}`)
+  await eventsMode(page)
+  await page.getByLabel('Add filter').fill('messageType:OrderPaid')
+  await page.getByLabel('Add filter').press('Enter')
+  await expect(page.getByTestId('stream-chip')).toHaveCount(1)
+  await clickEvent(page, FROM + 3000, 1)
+  await expect(page.getByTestId('stream-side-panel')).toBeVisible()
+  await expect(page).toHaveURL(/sel=payments%3A0%3A/)
+  const url = page.url()
+  const title = await page.getByTestId('stream-side-panel').locator('h2').textContent()
+
+  const other = await context.newPage()
+  const otherMock = await mockBackend(other)
+  await other.goto(url)
+  await expect(other.getByTestId('stream-chip').filter({ hasText: 'messageType' })).toContainText('OrderPaid')
+  await expect(other.getByTestId('stream-side-panel').locator('h2')).toHaveText(title!)
+  expect(urlWindow(other)).toEqual(urlWindow(page))
+  await expect.poll(() => other.getByTestId('stream-canvas').getAttribute('data-mode')).toBe('events')
+  expect(mock.violations).toEqual([])
+  expect(otherMock.violations).toEqual([])
+})
+
+test('a selection in a density view is restored from the URL', async ({ page }) => {
+  const mock = await mockBackend(page)
+  const offset = FROM / SECOND + 1800
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders,payments')}&sel=${encodeURIComponent(`orders:0:${offset}`)}`)
+  await expect(page.getByTestId('stream-side-panel')).toBeVisible()
+  await expect(page.getByTestId('stream-side-panel')).toContainText(`orders · p0 · ${offset}`)
+  await expect.poll(() => page.getByTestId('stream-canvas').getAttribute('data-mode')).toBe('density')
+  expect(mock.violations).toEqual([])
+})
+
+test('the topic and entity timeline pages render the new component', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/topics/orders/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await expect(page.getByTestId('stream-timeline')).toBeVisible()
+  await expect(page.getByTestId('stream-lane-0')).toBeVisible()          // lanesBy=partition
+  await expect(page.getByTestId('stream-lane-1')).toBeVisible()
+  await expect(page.getByTestId('stream-summary')).toBeVisible()
+
+  await page.goto(`/entities/order/o-1/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await expect(page.getByTestId('stream-timeline')).toBeVisible()
+  await expect(page.getByTestId('stream-lane-orders')).toBeVisible()     // lanesBy=topic
+  await expect(page.getByTestId('stream-lane-payments')).toBeVisible()
+  expect(mock.violations).toEqual([])
+})
