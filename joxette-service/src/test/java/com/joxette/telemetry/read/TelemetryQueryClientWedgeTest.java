@@ -60,6 +60,22 @@ class TelemetryQueryClientWedgeTest {
     }
 
     @Test
+    void aHangingAttachIsAnOutageNotAQueuedTimeout() throws Exception {
+        // a server that accepts TCP connections and never answers: ATTACH blocks on it
+        try (java.net.ServerSocket blackhole = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+             TelemetryQueryClient client = new TelemetryQueryClient(new TelemetryQueryClient.Settings(
+                     true, "127.0.0.1:" + blackhole.getLocalPort(), TelemetryTestServer.QUERY_TOKEN, Duration.ofSeconds(2)))) {
+            for (int i = 0; i < 2; i++) {   // the second call waits on the attach lock held by the first attach
+                assertThatThrownBy(() -> client.query(ONE, rs -> null))
+                        .isInstanceOf(UpstreamUnavailableException.class)
+                        .isNotInstanceOf(TelemetryQueuedTimeoutException.class)
+                        .hasMessageContaining("timed out")
+                        .hasMessageContaining("(attach)");
+            }
+        }
+    }
+
+    @Test
     void aQueryQueuedBehindAFailingHolderReattachesAndSucceeds() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         try (TelemetryTestServer telemetry = TelemetryTestServer.start(dir);

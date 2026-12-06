@@ -259,6 +259,46 @@ class TelemetryLiveHubTest {
     }
 
     @Test
+    void consecutiveQueuedSkipsBecomeOneOutageAndSuccessRecovers() {
+        RecordingSubscriber sub = new RecordingSubscriber();
+        hub.subscribe(SERIES, sub);
+        queries.tail = List.of(bucket(0, 1.0));
+        scheduler.tickAll();
+
+        queries.failure = new TelemetryQueuedTimeoutException("query timed out after 5000 ms (queued)", null);
+        for (int i = 1; i < TelemetryLiveHub.MAX_CONSECUTIVE_QUEUED_SKIPS; i++) {
+            scheduler.tickAll();
+            assertThat(sub.ofType(LiveEvent.Unavailable.class)).isEmpty();
+        }
+        scheduler.tickAll();   // the third in a row
+        scheduler.tickAll();   // a fourth: still one outage
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).hasSize(1);
+        assertThat(sub.ofType(LiveEvent.Available.class)).isEmpty();
+
+        queries.failure = null;
+        scheduler.tickAll();
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).hasSize(1);
+        assertThat(sub.ofType(LiveEvent.Available.class)).hasSize(1);
+    }
+
+    @Test
+    void aSuccessfulTickResetsTheQueuedSkipStreak() {
+        RecordingSubscriber sub = new RecordingSubscriber();
+        hub.subscribe(SERIES, sub);
+        queries.tail = List.of(bucket(0, 1.0));
+        scheduler.tickAll();
+
+        for (int round = 0; round < 3; round++) {
+            queries.failure = new TelemetryQueuedTimeoutException("queued", null);
+            scheduler.tickAll();
+            scheduler.tickAll();
+            queries.failure = null;
+            scheduler.tickAll();
+        }
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).isEmpty();
+    }
+
+    @Test
     void noQueriesRunDuringTheIdleGraceAndASubscribeReusesThePoller() {
         LiveSubscription first = hub.subscribe(SERIES, new RecordingSubscriber());
         scheduler.tickAll();

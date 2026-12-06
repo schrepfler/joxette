@@ -32,7 +32,7 @@ public final class SseEventWriter {
             this.handle = registry.submit("telemetry-sse-writer", this::drain);
         } catch (IllegalStateException e) {
             // registry no longer accepts tasks: the node is shutting down -> typed 503, not 500
-            throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
+            throw UpstreamUnavailableException.telemetry("live streams are shutting down", null);
         }
     }
 

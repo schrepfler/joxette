@@ -58,9 +58,10 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
      */
     private record Attachment(DuckDBConnection conn, ReentrantLock lock) {}
 
-    private static final int QUEUED = 0;
-    private static final int RUNNING = 1;
-    private static final int ABANDONED = 2;
+    private static final int ATTACHING = 0;
+    private static final int QUEUED = 1;
+    private static final int RUNNING = 2;
+    private static final int ABANDONED = 3;
 
     private final Settings settings;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -79,17 +80,21 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
 
         AtomicReference<Statement> running = new AtomicReference<>();
         AtomicReference<Attachment> used = new AtomicReference<>();
-        // QUEUED -> RUNNING is claimed by the task once it holds the lock, QUEUED -> ABANDONED by a
-        // caller that timed out first. Exactly one wins, so a task can never run unobserved.
-        AtomicInteger state = new AtomicInteger(QUEUED);
+        // ATTACHING: taking the attach lock or running ATTACH (a hang here is an outage).
+        // QUEUED: waiting on the current attachment's query lock behind another query.
+        // RUNNING is claimed by the task once it holds the lock, ABANDONED by a caller that timed
+        // out first. Every transition is a CAS, so exactly one side wins and a task can never run unobserved.
+        AtomicInteger state = new AtomicInteger(ATTACHING);
         Future<T> future = executor.submit(() -> {
             Attachment a;
             while (true) {
                 a = attachment();
                 used.set(a);
+                if (!state.compareAndSet(ATTACHING, QUEUED)) return null;   // abandoned while attaching
                 a.lock().lockInterruptibly();    // waiting counts toward the caller's timeout
                 if (base.get() == a) break;
                 a.lock().unlock();               // dropped while queued: re-attach, bounded by the caller's timeout
+                if (!state.compareAndSet(QUEUED, ATTACHING)) return null;
             }
             if (!state.compareAndSet(QUEUED, RUNNING)) {
                 a.lock().unlock();               // the caller gave up while this task took the lock
@@ -115,16 +120,19 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         try {
             return future.get(settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            // a task that only queued never touched the attachment: do not drop a healthy one
-            boolean queued = state.compareAndSet(QUEUED, ABANDONED);
-            if (!queued) {
+            int phase;
+            do {
+                phase = state.get();
+            } while (phase != RUNNING && phase != ABANDONED && !state.compareAndSet(phase, ABANDONED));
+            if (phase == RUNNING) {
                 cancelQuietly(running.get());
                 invalidate(used.get());
             }
             future.cancel(true);
-            String detail = "query timed out after " + settings.timeout().toMillis()
-                    + " ms (" + (queued ? "queued" : "running") + ")";
-            throw queued ? new TelemetryQueuedTimeoutException(detail, e) : UpstreamUnavailableException.telemetry(detail, e);
+            String detail = "query timed out after " + settings.timeout().toMillis() + " ms ("
+                    + (phase == RUNNING ? "running" : phase == QUEUED ? "queued" : "attach") + ")";
+            // only a query that waited on a healthy attachment's lock is "queued"; a hung attach is an outage
+            throw phase == QUEUED ? new TelemetryQueuedTimeoutException(detail, e) : UpstreamUnavailableException.telemetry(detail, e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             // SQL/IO failures already invalidated their attachment inside the task, under its lock

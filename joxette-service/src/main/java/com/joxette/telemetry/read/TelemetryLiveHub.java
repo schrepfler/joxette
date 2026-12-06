@@ -35,6 +35,8 @@ public class TelemetryLiveHub implements SmartLifecycle {
     public static final Duration DEFAULT_IDLE_STOP = Duration.ofSeconds(30);
     public static final Duration FLOW_WINDOW = Duration.ofMinutes(1);
     /** Same phase as BackgroundTaskRegistry: streams end before Tomcat's graceful drain. */
+    /** Consecutive queued-timeout ticks (15 s at the 5 s tick) after which a poller reports an outage. */
+    static final int MAX_CONSECUTIVE_QUEUED_SKIPS = 3;
     static final int PHASE = Integer.MAX_VALUE - 512;
 
     private static final Logger log = LoggerFactory.getLogger(TelemetryLiveHub.class);
@@ -57,7 +59,7 @@ public class TelemetryLiveHub implements SmartLifecycle {
     }
 
     public LiveSubscription subscribe(LiveKey key, LiveSubscriber subscriber) {
-        if (!accepting) throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
+        if (!accepting) throw UpstreamUnavailableException.telemetry("live streams are shutting down", null);
         Poller[] created = new Poller[1];
         Attachment[] attached = new Attachment[1];
         Poller poller = pollers.compute(key, (k, existing) -> {
@@ -68,7 +70,7 @@ public class TelemetryLiveHub implements SmartLifecycle {
         Attachment attachment = attached[0];
         try {
             if (created[0] != null) created[0].start();
-            if (!accepting) throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
+            if (!accepting) throw UpstreamUnavailableException.telemetry("live streams are shutting down", null);
             poller.sendReplay(attachment);
         } catch (RuntimeException e) {
             poller.remove(subscriber);
@@ -79,7 +81,7 @@ public class TelemetryLiveHub implements SmartLifecycle {
                 poller.shutdown();
             }
             if (e instanceof UpstreamUnavailableException u) throw u;
-            throw new UpstreamUnavailableException("Telemetry live stream could not start", e);
+            throw UpstreamUnavailableException.telemetry("live stream could not start", e);
         } finally {
             attachment.entry().lock.unlock();
         }
@@ -138,6 +140,7 @@ public class TelemetryLiveHub implements SmartLifecycle {
         private boolean unavailable;
         private String unavailableDetail;
         private boolean failureLogged;
+        private int queuedSkips;   // only the tick thread touches it
         private final Map<Instant, SeriesBucket> lastBuckets = new TreeMap<>();
         private FlowGraph lastFlow;
 
@@ -213,6 +216,7 @@ public class TelemetryLiveHub implements SmartLifecycle {
             List<SeriesBucket> tail = null;
             FlowGraph graph = null;
             String failure = null;
+            boolean queuedTimeout = false;
             try {
                 long s = queries.snapshotId();
                 if (unavailable || lastSnapshot == null || lastSnapshot != s) {
@@ -223,15 +227,19 @@ public class TelemetryLiveHub implements SmartLifecycle {
                 }
                 snapshot = s;
             } catch (TelemetryQueuedTimeoutException e) {
-                // the query never ran, it only waited behind another one (a heavy GET, other
-                // pollers): not an outage. Skip the tick without touching availability or state.
-                log.debug("Telemetry live poller {} skipped a tick: {}", key.label(), e.detail());
-                List<Entry> targets;
-                synchronized (this) {
-                    targets = List.copyOf(entries.values());
+                queuedTimeout = true;
+                if (++queuedSkips < MAX_CONSECUTIVE_QUEUED_SKIPS) {
+                    // the query never ran, it only waited behind another one (a heavy GET, other
+                    // pollers): not (yet) an outage. Skip the tick without touching availability or state.
+                    log.debug("Telemetry live poller {} skipped a tick: {}", key.label(), e.detail());
+                    List<Entry> targets;
+                    synchronized (this) {
+                        targets = List.copyOf(entries.values());
+                    }
+                    deliver(targets, List.of(LiveEvent.HEARTBEAT));
+                    return;
                 }
-                deliver(targets, List.of(LiveEvent.HEARTBEAT));
-                return;
+                failure = e.detail();   // queued for too long: a wedged holder is an outage
             } catch (UpstreamUnavailableException e) {
                 failure = e.detail();
             } catch (RuntimeException e) {
@@ -242,6 +250,7 @@ public class TelemetryLiveHub implements SmartLifecycle {
                 }
             }
 
+            if (!queuedTimeout) queuedSkips = 0;   // any tick that is not a queued timeout ends the streak
             List<LiveEvent> events = new ArrayList<>();
             List<Entry> targets;
             synchronized (this) {

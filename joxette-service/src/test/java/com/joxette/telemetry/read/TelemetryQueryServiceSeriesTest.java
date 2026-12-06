@@ -162,7 +162,8 @@ class TelemetryQueryServiceSeriesTest {
 
         assertThat(tail).containsExactly(
                 new SeriesBucket(at("10:00:10"), 10.0, null, null),
-                new SeriesBucket(at("10:00:20"), 5.0, null, null));
+                // the reset bucket is 7 s old at now=10:00:27: 50 records / 7 s, not 50 / the full 10 s step
+                new SeriesBucket(at("10:00:20"), 50.0 / 7, null, null));
     }
 
     @Test
@@ -230,5 +231,24 @@ class TelemetryQueryServiceSeriesTest {
         for (SeriesBucket live : tail) {
             assertThat(history.buckets()).filteredOn(b -> b.t().equals(live.t())).containsExactly(live);
         }
+    }
+
+    @Test
+    void aStillFillingBucketAfterAResetShowsTheTrueRateNotARamp() throws Exception {
+        String attrs = "{\"topic\":\"orders\"}";
+        lake.sum(at("10:00:05"), OLD_START, WRITTEN, 1000, "h:1", attrs, true);
+        lake.sum(at("10:05:03"), at("10:05:00"), WRITTEN, 30, "h:1", attrs, true);   // restart, 30 records
+
+        // 4 s into the 10 s bucket: 30 records / 4 s, not 30 / 10 s
+        SeriesBucket expected = new SeriesBucket(at("10:05:00"), 7.5, null, null);
+        List<SeriesBucket> tail = service.seriesTail(new LiveKey.Series(WRITTEN, Map.of("topic", "orders"), 10), at("10:05:04"));
+        MetricSeries history = service.series(
+                MetricSeriesQuery.of(WRITTEN, "topic=orders", at("10:05:00"), at("10:05:10"), 10L), at("10:05:04"));
+
+        assertThat(tail).containsExactly(expected);
+        assertThat(history.buckets()).containsExactly(expected);
+        // once the bucket has closed the floor is the full step again
+        assertThat(service.series(MetricSeriesQuery.of(WRITTEN, "topic=orders", at("10:05:00"), at("10:05:10"), 10L),
+                at("10:05:30")).buckets()).containsExactly(new SeriesBucket(at("10:05:00"), 3.0, null, null));
     }
 }

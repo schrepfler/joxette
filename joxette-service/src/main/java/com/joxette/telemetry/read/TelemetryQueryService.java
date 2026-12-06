@@ -50,8 +50,17 @@ public class TelemetryQueryService implements LiveQueries {
     private record KindInfo(MetricKind kind, String unit, String source) {}
 
     public MetricSeries series(MetricSeriesQuery q) {
+        return series(q, Instant.now());
+    }
+
+    /**
+     * {@code now} is the wall-clock time of the request: nothing can have been recorded after it,
+     * so it bounds how much of a still-filling bucket has really elapsed. (The window end {@code to}
+     * would be wrong for a window reaching into the future.)
+     */
+    MetricSeries series(MetricSeriesQuery q, Instant now) {
         KindInfo kind = kind(q);
-        List<SeriesBucket> data = kind == null ? List.of() : rawBuckets(q, kind);
+        List<SeriesBucket> data = kind == null ? List.of() : rawBuckets(q, kind, now);
         return new MetricSeries(q.name(), q.tags(), kind == null ? null : kind.kind(), kind == null ? null : kind.unit(),
                 q.stepSeconds(), q.from(), q.to(), fillGaps(q, data));
     }
@@ -62,7 +71,7 @@ public class TelemetryQueryService implements LiveQueries {
         Instant end = MetricSeriesQuery.floor(now, step).plusSeconds(step);
         MetricSeriesQuery q = new MetricSeriesQuery(key.name(), key.tags(), end.minusSeconds(2 * step), end, step);
         KindInfo kind = kind(q);
-        return kind == null ? List.of() : rawBuckets(q, kind);
+        return kind == null ? List.of() : rawBuckets(q, kind, now);
     }
 
     @Override
@@ -247,9 +256,9 @@ public class TelemetryQueryService implements LiveQueries {
                 : null);
     }
 
-    private List<SeriesBucket> rawBuckets(MetricSeriesQuery q, KindInfo kind) {
+    private List<SeriesBucket> rawBuckets(MetricSeriesQuery q, KindInfo kind, Instant now) {
         SqlQuery query = switch (kind.kind()) {
-            case COUNTER -> sql.counterSeries(q, q.from().minus(COUNTER_LOOKBACK));
+            case COUNTER -> sql.counterSeries(q, q.from().minus(COUNTER_LOOKBACK), now);
             case GAUGE -> sql.gaugeSeries(q, kind.source().equals("sum") ? "otlp_metrics_sum" : "otlp_metrics_gauge");
             case HISTOGRAM -> sql.histogramSeries(q, q.from().minus(COUNTER_LOOKBACK));
         };

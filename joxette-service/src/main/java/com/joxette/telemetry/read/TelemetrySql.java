@@ -52,14 +52,17 @@ public final class TelemetrySql {
     /**
      * Monotonic cumulative sum → per-second rate per bucket. A bucket containing a series' first
      * point reports records divided by the step (a full-bucket rate), since the counter's own
-     * start time may be milliseconds before that point; other buckets report records divided by
+     * start time may be milliseconds before that point. That floor is capped at the wall-clock time
+     * already elapsed inside the bucket ({@code now - bucket start}), so a still-filling bucket shows
+     * its true rate and a closed bucket is unchanged; other buckets report records divided by
      * the elapsed time they cover. Zero elapsed time yields NULL, never inf/NaN.
      */
-    public SqlQuery counterSeries(MetricSeriesQuery q, Instant scanFrom) {
+    public SqlQuery counterSeries(MetricSeriesQuery q, Instant scanFrom, Instant now) {
         Map<String, Object> p = new LinkedHashMap<>();
         String where = filter(p, q.name(), q.tags(), scanFrom, q.to());
         p.put("from", q.from());
         p.put("step", q.stepSeconds());
+        p.put("now", now);
         String sql = """
                 WITH pts AS (
                   SELECT DISTINCT m.service_instance_id AS sid, m.metric_attributes AS attrs,
@@ -70,14 +73,14 @@ public final class TelemetrySql {
                 , per_series AS (
                   SELECT time_bucket(to_seconds(%s), ts, %s) AS t, sid, attrs,
                          sum(d) / nullif(greatest(sum(elapsed),
-                              CASE WHEN bool_or(first_pt) THEN CAST(%s AS DOUBLE) ELSE 0 END), 0) AS rate
+                              CASE WHEN bool_or(first_pt) THEN least(CAST(%s AS DOUBLE), greatest(epoch(%s) - epoch(time_bucket(to_seconds(%s), min(ts), %s)), 0)) ELSE 0 END), 0) AS rate
                   FROM deltas WHERE ts >= %s AND d IS NOT NULL
                   GROUP BY ALL
                 )
                 SELECT t, sum(rate) AS value, CAST(NULL AS DOUBLE) AS min, CAST(NULL AS DOUBLE) AS max
                 FROM per_series WHERE rate IS NOT NULL
                 GROUP BY 1 ORDER BY 1
-                """.formatted(prefix, where, deltas("v", "d"), ref("step"), EPOCH, ref("step"), ref("from"));
+                """.formatted(prefix, where, deltas("v", "d"), ref("step"), EPOCH, ref("step"), ref("now"), ref("step"), EPOCH, ref("from"));
         return new SqlQuery(sql, p);
     }
 
@@ -122,7 +125,7 @@ public final class TelemetrySql {
                          WHEN c < prev_c OR st IS DISTINCT FROM prev_st THEN s
                          ELSE s - prev_s END AS ds
                   FROM (SELECT *, lag(c) OVER w AS prev_c, lag(s) OVER w AS prev_s, lag(st) OVER w AS prev_st
-                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st))
+                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st, c, s))
                 )
                 SELECT time_bucket(to_seconds(%s), ts, %s) AS t,
                        sum(ds) / nullif(sum(dc), 0) AS value, CAST(NULL AS DOUBLE) AS min, CAST(NULL AS DOUBLE) AS max
@@ -219,7 +222,7 @@ public final class TelemetrySql {
                               ELSE epoch(ts) - epoch(prev_ts) END AS elapsed,
                          prev_v IS NULL OR %1$s < prev_v OR st IS DISTINCT FROM prev_st AS first_pt
                   FROM (SELECT *, lag(%1$s) OVER w AS prev_v, lag(st) OVER w AS prev_st, lag(ts) OVER w AS prev_ts
-                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st))
+                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st, %1$s))
                 """.formatted(value, delta, ref("scan_from"));
     }
 
