@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -92,12 +91,12 @@ class StreamQueryExecutorTest {
 
     @Test
     void waitingForASlotCountsTowardsTheTimeout() throws Exception {
-        AtomicBoolean release = new AtomicBoolean();
+        CountDownLatch release = new CountDownLatch(1);
         try (var executor = new StreamQueryExecutor(base, Duration.ofMillis(400), 1)) {
             CompletableFuture<Object> first = CompletableFuture.supplyAsync(() -> {
                 try {
                     return executor.query(new SqlQuery("SELECT 1", List.of()), rs -> {
-                        while (!release.get()) Thread.onSpinWait();   // ignores interrupts: holds the slot
+                        awaitIgnoringInterrupts(release);   // holds the slot
                         return rs.next();
                     });
                 } catch (RuntimeException e) {
@@ -108,7 +107,7 @@ class StreamQueryExecutorTest {
             assertThatThrownBy(() -> executor.query(new SqlQuery("SELECT 1", List.of()), rs -> rs.next()))
                     .isInstanceOf(UpstreamUnavailableException.class)
                     .hasMessageContaining("timed out");
-            release.set(true);
+            release.countDown();
             assertThat(first.get(5, TimeUnit.SECONDS)).isInstanceOf(UpstreamUnavailableException.class);
         }
     }
@@ -136,12 +135,12 @@ class StreamQueryExecutorTest {
 
     @Test
     void aQueryQueuedPastTheDeadlineReportsQueued() throws Exception {
-        AtomicBoolean release = new AtomicBoolean();
+        CountDownLatch release = new CountDownLatch(1);
         try (var executor = new StreamQueryExecutor(base, Duration.ofMillis(400), 1)) {
             CompletableFuture<Object> first = CompletableFuture.supplyAsync(() -> {
                 try {
                     return executor.query(new SqlQuery("SELECT 1", List.of()), rs -> {
-                        while (!release.get()) Thread.onSpinWait();   // ignores interrupts: holds the slot
+                        awaitIgnoringInterrupts(release);   // holds the slot
                         return rs.next();
                     });
                 } catch (RuntimeException e) {
@@ -152,7 +151,7 @@ class StreamQueryExecutorTest {
             assertThatThrownBy(() -> executor.query(new SqlQuery("SELECT 1", List.of()), rs -> rs.next()))
                     .isInstanceOf(UpstreamUnavailableException.class)
                     .hasMessageContaining("queued");
-            release.set(true);
+            release.countDown();
             first.get(5, TimeUnit.SECONDS);
         }
     }
@@ -172,5 +171,48 @@ class StreamQueryExecutorTest {
             });
             assertThat(n).isEqualTo(7L);
         }
+    }
+
+    static void awaitIgnoringInterrupts(CountDownLatch latch) {
+        while (latch.getCount() > 0) {
+            try {
+                latch.await();
+            } catch (InterruptedException ignored) {
+                // deliberately keep waiting
+            }
+        }
+    }
+
+    @Test
+    void returnsWithinTheTimeoutEvenWhenTheTaskIsWedged() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        try (var executor = new StreamQueryExecutor(base, Duration.ofMillis(300), 2)) {
+            long start = System.nanoTime();
+            assertThatThrownBy(() -> executor.query(new SqlQuery("SELECT 1", List.of()), rs -> {
+                awaitIgnoringInterrupts(release);
+                return rs.next();
+            })).isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("running");
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(1500));
+            assertThat(executor.activeQueries()).isEqualTo(1);   // task still unfinished
+            release.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.activeQueries() == 0);
+        }
+    }
+
+    @Test
+    void queryAfterCloseIs503AndCloseCancelsRunningQueries() throws Exception {
+        var executor = new StreamQueryExecutor(base, Duration.ofSeconds(10), 2);
+        CompletableFuture<Object> running = CompletableFuture.supplyAsync(() -> {
+            try {
+                return executor.query(SLOW, rs -> rs.next());
+            } catch (RuntimeException e) {
+                return e;
+            }
+        });
+        await().atMost(Duration.ofSeconds(2)).until(() -> executor.activeQueries() == 1);
+        executor.close();
+        assertThat(running.get(5, TimeUnit.SECONDS)).isInstanceOf(UpstreamUnavailableException.class);
+        assertThatThrownBy(() -> executor.query(new SqlQuery("SELECT 1", List.of()), rs -> rs.next()))
+                .isInstanceOf(UpstreamUnavailableException.class);
     }
 }

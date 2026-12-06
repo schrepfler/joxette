@@ -17,7 +17,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,16 +47,25 @@ public final class StreamQueryExecutor implements AutoCloseable {
         T map(ResultSet rs) throws SQLException;
     }
 
-    /** Per-call state shared between the caller and its virtual thread. */
+    /** Per-call state shared between the caller and its pool thread. */
     private static final class Run {
         final AtomicReference<Statement> statement = new AtomicReference<>();
         final AtomicReference<Connection> connection = new AtomicReference<>();
         final AtomicBoolean running = new AtomicBoolean();
-        final AtomicBoolean closed = new AtomicBoolean();
+        final AtomicBoolean cancelled = new AtomicBoolean();
+        volatile Future<?> future;
+
+        /** Non-blocking: cancels the statement and the task; never calls close() (it waits on the native call). */
+        void abort() {
+            cancelled.set(true);
+            cancelQuietly(statement.get());
+            Future<?> f = future;
+            if (f != null) f.cancel(true);
+        }
 
         void closeConnection() {
-            Connection c = connection.get();
-            if (c != null && closed.compareAndSet(false, true)) {
+            Connection c = connection.getAndSet(null);
+            if (c != null) {
                 try {
                     c.close();
                 } catch (SQLException | RuntimeException ignored) {
@@ -66,25 +77,32 @@ public final class StreamQueryExecutor implements AutoCloseable {
 
     private final DuckDBConnection base;
     private final Duration timeout;
-    private final Semaphore slots;
     private final AtomicInteger active = new AtomicInteger();
-    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Set<Run> live = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
+    /**
+     * Platform threads: a JNI call into DuckDB pins a virtual thread's carrier for its whole
+     * duration, and carriers are few (about the CPU count), so native work must not run on them.
+     * The pool size is the concurrency cap; queue time counts towards the deadline.
+     */
+    private final ExecutorService executor;
 
     public StreamQueryExecutor(Connection base, Duration timeout, int maxConcurrent) {
         this.base = (DuckDBConnection) base;
         this.timeout = timeout;
-        this.slots = new Semaphore(maxConcurrent, true);
+        this.executor = Executors.newFixedThreadPool(maxConcurrent,
+                Thread.ofPlatform().daemon().name("stream-query-", 0).factory());
     }
 
     public <T> T query(SqlQuery q, RowMapper<T> mapper) {
+        if (closed) throw UpstreamUnavailableException.database("stream query executor is closed", null);
         long deadline = System.nanoTime() + timeout.toNanos();
         Run run = new Run();
-        Future<T> future = executor.submit(() -> {
-            if (!slots.tryAcquire(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
-                throw new TimeoutException("queued");
-            }
-            // From here the permit is ours; the finally below releases it exactly once.
-            try {
+        live.add(run);
+        Future<T> future;
+        try {
+            future = executor.submit(() -> {
+                if (run.cancelled.get() || System.nanoTime() - deadline >= 0) throw new TimeoutException("queued");
                 run.running.set(true);
                 active.incrementAndGet();
                 try {
@@ -93,17 +111,18 @@ public final class StreamQueryExecutor implements AutoCloseable {
                     active.decrementAndGet();
                     run.closeConnection();
                 }
-            } finally {
-                slots.release();
-            }
-        });
+            });
+        } catch (RejectedExecutionException e) {
+            live.remove(run);
+            throw UpstreamUnavailableException.database("stream query executor is closed", e);
+        }
+        run.future = future;
         try {
-            return future.get(Math.max(1, timeout.toMillis()), TimeUnit.MILLISECONDS);
+            long remainingNs = Math.max(0, deadline - System.nanoTime());
+            return future.get(remainingNs, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             boolean wasRunning = run.running.get();
-            cancelQuietly(run.statement.get());
-            future.cancel(true);
-            run.closeConnection();
+            run.abort();
             log.warn("stream query timed out after {} ms ({}): {}", timeout.toMillis(), wasRunning ? "running" : "queued", q.sql());
             throw timedOut(wasRunning, e);
         } catch (ExecutionException e) {
@@ -116,24 +135,26 @@ public final class StreamQueryExecutor implements AutoCloseable {
             throw UpstreamUnavailableException.database("stream query cancelled", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            cancelQuietly(run.statement.get());
-            future.cancel(true);
-            run.closeConnection();
+            run.abort();
             throw UpstreamUnavailableException.database("stream query interrupted", e);
+        } finally {
+            live.remove(run);
         }
     }
 
     private <T> T execute(SqlQuery q, RowMapper<T> mapper, Run run) throws SQLException {
-        Connection conn = duplicate();
+        Connection conn = base.duplicate();
         run.connection.set(conn);
-        if (Thread.currentThread().isInterrupted()) throw new SQLException("interrupted");
+        if (run.cancelled.get() || Thread.currentThread().isInterrupted()) throw new SQLException("cancelled");
         try (Statement set = conn.createStatement()) {
             // SET is per connection, so each duplicate needs its own.
             set.execute("SET TimeZone = 'UTC'");
+            set.execute("SET http_retries = 1");
             set.execute("SET http_timeout = " + Math.max(1, (timeout.toMillis() + 999) / 1000));
         }
         try (PreparedStatement ps = conn.prepareStatement(q.sql())) {
             run.statement.set(ps);
+            if (run.cancelled.get()) throw new SQLException("cancelled");
             q.bind(ps);
             try (ResultSet rs = ps.executeQuery()) {
                 return mapper.map(rs);
@@ -149,12 +170,6 @@ public final class StreamQueryExecutor implements AutoCloseable {
     /** Queries currently holding a slot (tests and diagnostics). */
     int activeQueries() {
         return active.get();
-    }
-
-    private Connection duplicate() throws SQLException {
-        synchronized (base) {   // the parent duplicate's own monitor, never the shared connection's
-            return base.duplicate();
-        }
     }
 
     private static void cancelQuietly(Statement st) {
@@ -174,6 +189,15 @@ public final class StreamQueryExecutor implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
+        for (Run r : live) r.abort();
         executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(2, TimeUnit.SECONDS)) {
+                log.warn("stream query executor still has wedged native calls after 2 s");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

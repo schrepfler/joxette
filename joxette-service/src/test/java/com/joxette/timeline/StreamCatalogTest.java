@@ -78,11 +78,20 @@ class StreamCatalogTest {
     }
 
     @Test
-    void aNonPositiveBucketCountFallsBackToTheDefault() throws Exception {
+    void aZeroBucketCountFallsBackToTheDefaultAndNegativePassesThrough() throws Exception {
         try (var st = shared.createStatement()) {
             st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('broken', 0)");
         }
         ResolvedSource src = catalog.resolve(q(null, "broken:x"));
         assertThat(src.entity().bucket()).isEqualTo(com.joxette.replay.MessageRouter.computeBucket("broken", "x", StreamCatalog.DEFAULT_BUCKETS));
+    }
+
+    @Test
+    void aNegativeBucketCountIsNotRewritten() throws Exception {
+        try (var st = shared.createStatement()) {
+            st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('neg', -4)");
+        }
+        assertThat(catalog.resolve(q(null, "neg:x")).entity().bucket())
+                .isEqualTo(com.joxette.replay.MessageRouter.computeBucket("neg", "x", -4));
     }
 }

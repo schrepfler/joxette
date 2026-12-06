@@ -78,11 +78,12 @@ public class StreamCatalog {
     }
 
     /**
-     * A misconfigured bucket count must not reach {@code computeBucket} (floorMod by zero throws).
-     * Falls back to the column default and warns once per entity type.
+     * Zero (or NULL) would make {@code computeBucket} divide by zero; fall back to the column
+     * default and warn once per entity type. Negative counts pass through unchanged so routing
+     * matches the recorder and EntityReplayService.
      */
     int safeBuckets(String type, int configured) {
-        if (configured > 0) return configured;
+        if (configured != 0) return configured;
         if (warnedTypes.add(type)) {
             log.warn("entity type '{}' has bucket_count {}; using the default {} for the stream timeline",
                     type, configured, DEFAULT_BUCKETS);
