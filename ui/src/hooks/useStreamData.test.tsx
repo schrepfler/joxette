@@ -7,7 +7,7 @@ import {
   streamQueryId, streamTimelineApi, StreamUnavailableError,
   type DensityResponse, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
-import { densityChunkKey, mergeDensity, totalInView, useStreamData, type StreamDataInput } from './useStreamData'
+import { densityChunkKey, LIVE_BUFFER_MAX, mergeDensity, totalInView, useStreamData, type StreamDataInput } from './useStreamData'
 import { chunkStartFor, chunkWidthMs } from '../components/stream/streamLayout'
 import { FakeEventSource } from '../test/fakeEventSource'
 import { markStreamAvailable, markStreamUnavailable, streamStatusStore } from '../stores/streamStatus'
@@ -48,14 +48,16 @@ afterEach(() => {
 })
 
 describe('pure helpers', () => {
-  it('merges chunks and adds live events after the newest fetch, by lane and colour', () => {
+  it('merges chunks and adds the pending live events, by lane and colour, plus overflow counts', () => {
     const merged = mergeDensity([
       { response: density({ a: [0, 15_000] }), fetchedAtMs: 20_000 },
       { response: density({ b: [W] }), fetchedAtMs: 40_000 },
-    ], [event('a', 10_000, 1), event('a', 45_000, 2), event('c', 46_000, 3)], STEP, true)
+    ], [event('a', 45_000, 2), event('c', 46_000, 3)], STEP, true)   // the hook passes only events no chunk contains
     expect(merged.lanes.get('a')!.buckets.map(b => [b.t, b.count])).toEqual([[0, 1], [15_000, 1], [45_000, 1]])
     expect(merged.lanes.get('c')!.buckets[0].byColour).toEqual({ '0': 1 })
     expect(totalInView(merged.lanes.get('a')!.buckets, { t0: 15_000, t1: 50_000 }, STEP)).toBe(2)   // [0, 15 s) ends at t0
+    const withOverflow = mergeDensity([], [], STEP, true, [{ lane: 'z', colour: '1', t: 31_000, count: 7 }])
+    expect(withOverflow.lanes.get('z')!.buckets).toEqual([{ t: 30_000, count: 7, byColour: { '1': 7 } }])
     expect(totalInView(merged.lanes.get('a')!.buckets, { t0: 10_000, t1: 50_000 }, STEP)).toBe(3)   // a partly visible bucket counts
   })
 })
@@ -184,5 +186,118 @@ describe('useStreamData', () => {
     unmount()
     await act(async () => { release(density({ zzz: [NOW] })) })
     expect(qc.getQueryData(key)).toBe(before)
+  })
+})
+
+describe('useStreamData: boundaries, mode and races (fake timers)', () => {
+  const mk = (now: number, extra: Partial<StreamDataInput> = {}): StreamDataInput =>
+    ({ query: Q, view: { t0: now - 3_600_000, t1: now }, live: true, widthPx: 1000, nowMs: now, ...extra })
+  const none = { events: [], cursor: null, hasMore: false }
+  const sum = (r: { current: ReturnType<typeof useStreamData> }, lane: string) =>
+    r.current.lanes.find(l => l.lane === lane)?.buckets.reduce((n, b) => n + b.count, 0) ?? 0
+
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('still counts live events of the newest chunk after an older chunk settles', async () => {
+    const c0 = chunkStartFor(NOW, STEP)
+    const c1 = c0 + W
+    vi.setSystemTime(NOW)
+    const d = vi.spyOn(streamTimelineApi, 'density').mockImplementation(async () => density({ a: [] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue(none)
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: mk(NOW) })
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => FakeEventSource.latest().open())
+    vi.setSystemTime(c1 + 1000)                                          // cross the chunk boundary
+    rerender(mk(c1 + 1000))
+    await vi.waitFor(() => expect(d.mock.calls.some(c => c[1] === c1)).toBe(true))
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    vi.setSystemTime(c1 + 2000)
+    act(() => FakeEventSource.latest().emit('event', event('b', c1 + 2000, 1)))
+    await vi.waitFor(() => expect(sum(result, 'b')).toBe(1))
+    vi.setSystemTime(c1 + 91_000)                                        // c0 is now past end + settle margin
+    rerender(mk(c1 + 91_000))
+    await vi.waitFor(() => expect(d.mock.calls.filter(c => c[1] === c0)).toHaveLength(2))
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    expect(sum(result, 'b')).toBe(1)
+  })
+
+  it('stays in events mode across a chunk boundary between 80% and 100% of the limit', async () => {
+    const c0 = W * 1000
+    const c1 = c0 + W
+    const now0 = c1 - 10_000
+    vi.setSystemTime(now0)
+    vi.spyOn(streamTimelineApi, 'density').mockImplementation(async (_q, from) => density({
+      a: from === c0
+        ? Array.from({ length: 1500 }, (_, i) => now0 - 3_000_000 + i * 1000)
+        : from === c1 ? Array.from({ length: 200 }, (_, i) => c1 + i * 20) : [],
+    }))
+    const signals: AbortSignal[] = []
+    vi.spyOn(streamTimelineApi, 'events').mockImplementation(async (_q, _f, _t, _o, signal) => {
+      if (signal) signals.push(signal)
+      return none
+    })
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: mk(now0) })
+    await vi.waitFor(() => expect(result.current.eventsMode).toBe(true))
+    vi.setSystemTime(c1 + 5000)
+    rerender(mk(c1 + 5000))
+    await vi.waitFor(() => expect(result.current.visibleTotal).toBe(1700))
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.eventsMode).toBe(true)
+    expect(signals.length).toBeGreaterThan(1)
+    expect(signals.every(sg => !sg.aborted)).toBe(true)
+  })
+
+  it('keeps the newest chunk density complete past the live buffer cap', async () => {
+    vi.setSystemTime(NOW)
+    vi.spyOn(streamTimelineApi, 'density').mockImplementation(async () => density({ a: [] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue(none)
+    const { result } = renderHook(() => useStreamData(mk(NOW)), { wrapper })
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+    const n = LIVE_BUFFER_MAX + 50
+    act(() => { for (let i = 0; i < n; i++) es.emit('event', event('b', NOW + (i % 500), i)) })
+    await vi.waitFor(() => expect(sum(result, 'b')).toBe(n))
+  })
+
+  it('lets the newer of a recovery refetch and a gap refetch win, whichever resolves last', async () => {
+    vi.setSystemTime(NOW)
+    const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 1000] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue(none)
+    const { result } = renderHook(() => useStreamData(mk(NOW)), { wrapper })
+    await vi.waitFor(() => expect(result.current.loading).toBe(false))
+    const key = densityChunkKey(streamQueryId(Q, true), STEP, chunkStartFor(NOW, STEP))
+    const pending: Array<(r: DensityResponse) => void> = []
+    d.mockImplementation(() => new Promise<DensityResponse>(res => { pending.push(res) }))
+    act(() => { void qc.refetchQueries({ queryKey: key }) })             // the older fetch, via the query
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    vi.setSystemTime(NOW + 5000)
+    act(() => FakeEventSource.latest().emit('available', {}))             // the newer one, the gap refetch
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    await act(async () => { pending[1](density({ x: [NOW] })) })
+    await vi.waitFor(() => expect(qc.getQueryData<{ response: DensityResponse }>(key)?.response.lanes[0].lane).toBe('x'))
+    await act(async () => { pending[0](density({ y: [NOW] })) })
+    expect(qc.getQueryData<{ response: DensityResponse }>(key)?.response.lanes[0].lane).toBe('x')
+  })
+
+  it('does not mount events queries for a new step until density allows them', async () => {
+    vi.setSystemTime(NOW)
+    const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 60_000] }))
+    const e = vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ ...none, events: [event('a', NOW - 60_000, 1)] })
+    const input = mk(NOW, { live: false })
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await vi.waitFor(() => expect(result.current.eventsMode).toBe(true))
+    const before = e.mock.calls.length
+    let release: (r: DensityResponse) => void = () => {}
+    d.mockImplementation(() => new Promise<DensityResponse>(res => { release = res }))
+    rerender({ ...input, view: { t0: NOW - 86_400_000, t1: NOW } })       // zoom out: a much wider step
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(result.current.step).toBeGreaterThan(STEP)
+    expect(e.mock.calls.length).toBe(before)
+    await act(async () => { release(density({ a: Array.from({ length: 2500 }, (_, i) => NOW - 86_000_000 + i * 1000) })) })
+    await vi.waitFor(() => expect(result.current.visibleTotal).toBe(2500))
+    expect(result.current.eventsMode).toBe(false)
+    expect(e.mock.calls.length).toBe(before)
   })
 })

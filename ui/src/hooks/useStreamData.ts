@@ -13,6 +13,8 @@ import { streamStatusStore } from '../stores/streamStatus'
 
 export const MAX_EVENT_PAGES = 5
 export const LIVE_BUFFER_MAX = 20_000
+/** Bound of the overflow density counters (lane x colour x second). */
+const OVERFLOW_MAX = 50_000
 /** A failed chunk is retried at most this often (and only once per step tick). */
 const MIN_RETRY_MS = 5_000
 
@@ -29,14 +31,22 @@ export interface MergedDensity {
   other: { values: number; buckets: DensityBucket[] } | null
 }
 
-/** Chunks never overlap; live events newer than the newest fetch are counted on the client. */
-export function mergeDensity(chunks: DensityChunk[], live: StreamEvent[], stepSeconds: number, withColour: boolean): MergedDensity {
+/** Live events counted without keeping the event itself (the live buffer overflowed); t is whole seconds. */
+export interface LiveCount { lane: string; colour: string | null; t: number; count: number }
+
+/**
+ * Chunks never overlap. `live` and `overflow` must hold only what the loaded chunks do not already
+ * contain: the caller filters per covering chunk by ARRIVAL time (an event that reached the browser
+ * before its chunk was fetched is in that chunk). There is deliberately no global producer-time cutoff:
+ * that hid recent live events whenever an older chunk was refetched after them.
+ * (Deviation from the plan, which cut off at the newest fetch time.)
+ */
+export function mergeDensity(chunks: DensityChunk[], live: StreamEvent[], stepSeconds: number, withColour: boolean,
+                             overflow: LiveCount[] = []): MergedDensity {
   const lanes = new Map<string, { pinned: boolean; byT: Map<number, DensityBucket> }>()
   const other = new Map<number, DensityBucket>()
   let otherValues = 0
-  let liveAfter = -Infinity
   for (const c of chunks) {
-    liveAfter = Math.max(liveAfter, c.fetchedAtMs)
     for (const l of c.response.lanes) {
       const entry = lanes.get(l.lane) ?? { pinned: l.pinned, byT: new Map() }
       entry.pinned = entry.pinned || l.pinned
@@ -49,10 +59,12 @@ export function mergeDensity(chunks: DensityChunk[], live: StreamEvent[], stepSe
     }
   }
   const stepMs = stepSeconds * 1000
-  for (const e of live) {
-    const t = eventTime(e)
-    if (t < liveAfter) continue
-    const bucketT = Math.floor(t / stepMs) * stepMs
+  const adds: LiveCount[] = [
+    ...live.map(e => ({ lane: e.lane, colour: e.colour, t: eventTime(e), count: 1 })),
+    ...overflow,
+  ]
+  for (const e of adds) {
+    const bucketT = Math.floor(e.t / stepMs) * stepMs
     let target: Map<number, DensityBucket>
     const lane = lanes.get(e.lane)
     if (lane) target = lane.byT
@@ -67,9 +79,9 @@ export function mergeDensity(chunks: DensityChunk[], live: StreamEvent[], stepSe
     const byColour = { ...(prev?.byColour ?? {}) }
     if (withColour) {
       const c = e.colour ?? NONE_LANE
-      byColour[c] = (byColour[c] ?? 0) + 1
+      byColour[c] = (byColour[c] ?? 0) + e.count
     }
-    target.set(bucketT, { t: bucketT, count: (prev?.count ?? 0) + 1, byColour })
+    target.set(bucketT, { t: bucketT, count: (prev?.count ?? 0) + e.count, byColour })
   }
   const sorted = (m: Map<number, DensityBucket>) => [...m.values()].sort((a, b) => a.t - b.t)
   return {
@@ -124,6 +136,11 @@ export interface StreamData {
   laneStatus: Map<string, LaneState>
 }
 
+/*
+ * fetchedAtMs is taken when the request STARTS. An event recorded during the request can therefore be
+ * in the response and also counted from the live buffer (arrival >= fetchedAtMs). Exact counts need a
+ * server watermark (density `asOf` against `recordedAt`); tracked as a backend follow-up.
+ */
 async function fetchDensityChunk(query: StreamQueryParams, start: number, step: number, signal?: AbortSignal): Promise<DensityChunk> {
   const fetchedAtMs = Date.now()
   const response = await streamTimelineApi.density(query, start, chunkEndFor(start, step, fetchedAtMs), step, signal)
@@ -142,6 +159,12 @@ async function fetchEventsChunk(query: StreamQueryParams, start: number, step: n
     cursor = res.cursor
   }
   return { events: all, truncated: true, fetchedAtMs }
+}
+
+/** Whatever fetch of a key finishes last, the copy fetched latest wins (a gap refetch races useQuery fetches). */
+function keepNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: readonly unknown[], res: T): T {
+  const old = qc.getQueryData<T>(key)
+  return old && old.fetchedAtMs > res.fetchedAtMs ? old : res
 }
 
 /** A refetch result only replaces what is cached if it was fetched no earlier than the cached copy. */
@@ -178,7 +201,8 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   const densityResults = useQueries({
     queries: chunkStarts.map(start => ({
       queryKey: densityChunkKey(densityId, step, start),
-      queryFn: ({ signal }: { signal: AbortSignal }) => fetchDensityChunk(query!, start, step, signal),
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        keepNewer(qc, densityChunkKey(densityId, step, start), await fetchDensityChunk(query!, start, step, signal)),
       staleTime: start === newest ? 0 : Infinity,
       gcTime: 10 * 60_000,
       retry: false,
@@ -189,11 +213,14 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   // ---- live buffer + lane status --------------------------------------------------
   const liveRef = useRef<LiveEntry[]>([])
   const liveKeys = useRef(new Set<string>())
+  /** Events pushed out of the capped buffer, kept as per-(lane, colour, second) counts so density stays complete. */
+  const overflowRef = useRef(new Map<string, LiveCount & { arrivedAt: number }>())
   const [liveVersion, setLiveVersion] = useState(0)
   const [laneStatus, setLaneStatus] = useState<Map<string, LaneState>>(new Map())
   useEffect(() => {
     liveRef.current = []
     liveKeys.current = new Set()
+    overflowRef.current = new Map()
     setLaneStatus(new Map())
     setLiveVersion(v => v + 1)
   }, [id])
@@ -201,16 +228,16 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   const densityByStart = new Map<number, DensityChunk>()
   chunkStarts.forEach((s, i) => { const d = densityResults[i]?.data; if (d) densityByStart.set(s, d) })
   const densityChunks = [...densityByStart.values()]
+  /** An event that arrived before the chunk holding its time was fetched is already in that chunk. */
+  const inLoadedChunk = (t: number, arrivedAt: number) => {
+    const c = densityByStart.get(chunkStartFor(t, step))
+    return !!c && arrivedAt < c.fetchedAtMs
+  }
   const densityStamp = densityResults.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}`).join(',')
   const merged = useMemo(() => {
-    // An event that arrived before the chunk holding its time was fetched is already in that chunk.
-    const pending = liveRef.current
-      .filter(l => {
-        const c = densityByStart.get(chunkStartFor(eventTime(l.event), step))
-        return !c || l.arrivedAt >= c.fetchedAtMs
-      })
-      .map(l => l.event)
-    return mergeDensity(densityChunks, pending, step, query?.colourBy != null)
+    const pending = liveRef.current.filter(l => !inLoadedChunk(eventTime(l.event), l.arrivedAt)).map(l => l.event)
+    const extra = [...overflowRef.current.values()].filter(o => !inLoadedChunk(o.t, o.arrivedAt))
+    return mergeDensity(densityChunks, pending, step, query?.colourBy != null, extra)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [densityStamp, liveVersion, step, query?.colourBy])
 
@@ -225,15 +252,20 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   visibleTotal += otherTotal
 
   // ---- events chunks ---------------------------------------------------------------
-  const wasEventsRef = useRef(false)
+  // The displayed mode, separate from "all events chunks loaded": a chunk loading at a boundary must not
+  // flip it (hysteresis) or unmount the events queries. It is valid only for the step and events key that
+  // set it, so zooming to another step starts from density.
+  const modeRef = useRef({ on: false, step, id })
+  const stickyOn = modeRef.current.on && modeRef.current.step === step && modeRef.current.id === id
   const densityLoaded = densityResults.length > 0 && densityResults.every(r => r.data || r.error)
-  // Events queries stay mounted while density reloads for the same events key (e.g. a lane was pinned).
-  const eventsWanted = query !== null && (densityLoaded || wasEventsRef.current) && wantsEvents(visibleTotal, wasEventsRef.current, live)
+  const thresholdOk = wantsEvents(visibleTotal, stickyOn, live)
+  const eventsWanted = query !== null && (densityLoaded || stickyOn) && thresholdOk
   const eventStarts = eventsWanted ? chunkStarts.filter(s => s + width > view.t0 && s < view.t1) : []
   const eventsResults = useQueries({
     queries: eventStarts.map(start => ({
       queryKey: eventsChunkKey(id, step, start),
-      queryFn: ({ signal }: { signal: AbortSignal }) => fetchEventsChunk(query!, start, step, signal),
+      queryFn: async ({ signal }: { signal: AbortSignal }) =>
+        keepNewer(qc, eventsChunkKey(id, step, start), await fetchEventsChunk(query!, start, step, signal)),
       staleTime: start === newest ? 0 : Infinity,
       gcTime: 10 * 60_000,
       retry: false,
@@ -241,7 +273,9 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   })
   const eventsReady = eventsWanted && eventsResults.length > 0
     && eventsResults.every(r => r.data && !r.data.truncated && !r.error)
-  wasEventsRef.current = eventsReady
+  const eventsBad = eventsResults.some(r => r.error || r.data?.truncated)
+  if (eventsReady) modeRef.current = { on: true, step, id }
+  else if (!thresholdOk || eventsBad || !stickyOn) modeRef.current = { on: false, step, id }
   const eventsStamp = eventsResults.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}`).join(',')
   const events = useMemo(() => {
     if (!eventsReady) return []
@@ -256,18 +290,23 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   // ---- prune the live buffer once loaded chunks contain its events -------------------
   useEffect(() => {
     const buf = liveRef.current
-    if (buf.length === 0) return
+    if (buf.length === 0 && overflowRef.current.size === 0) return
     const eventsByStart = new Map<number, EventsChunk>()
-    eventStarts.forEach((s, i) => { const d = eventsResults[i]?.data; if (d) eventsByStart.set(s, d) })
-    const kept = buf.filter(l => {
-      const start = chunkStartFor(eventTime(l.event), step)
-      const d = densityByStart.get(start)
-      if (!d || l.arrivedAt >= d.fetchedAtMs) return true
-      const e = eventsByStart.get(start)
-      return !!e && l.arrivedAt >= e.fetchedAtMs
-    })
-    if (kept.length === buf.length) return
-    for (const l of buf) if (!kept.includes(l)) liveKeys.current.delete(eventKey(l.event))
+    eventStarts.forEach((st, i) => { const d = eventsResults[i]?.data; if (d) eventsByStart.set(st, d) })
+    let changed = false
+    const kept: LiveEntry[] = []
+    for (const l of buf) {
+      const t = eventTime(l.event)
+      const e = eventsByStart.get(chunkStartFor(t, step))
+      if (inLoadedChunk(t, l.arrivedAt) && (!e || l.arrivedAt < e.fetchedAtMs)) {
+        liveKeys.current.delete(eventKey(l.event))
+        changed = true
+      } else kept.push(l)
+    }
+    for (const [k, o] of overflowRef.current) {
+      if (inLoadedChunk(o.t, o.arrivedAt)) { overflowRef.current.delete(k); changed = true }
+    }
+    if (!changed) return
     liveRef.current = kept
     setLiveVersion(v => v + 1)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -308,15 +347,27 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   const generation = useRef(0)
   const latest = useRef({ query, id, densityId, step })
   latest.current = { query, id, densityId, step }
+  const abortRef = useRef<AbortController | null>(null)
+  const gapRunning = useRef(false)
   useEffect(() => {
-    generation.current += 1               // a step or key change drops any refetch still in flight
-    return () => { generation.current += 1 }   // ... and so does unmount
+    // A step or key change drops any refetch still in flight (and its requests), and forgets settle attempts.
+    generation.current += 1
+    abortRef.current?.abort()
+    attempted.current.clear()
+    return () => {                        // ... and so does unmount
+      generation.current += 1
+      abortRef.current?.abort()
+    }
   }, [id, densityId, step])
 
   const refetchGap = useCallback(async () => {
     const { query: q, id: eid, densityId: did, step: s } = latest.current
-    if (!q) return
+    if (!q || gapRunning.current) return   // a reconnect is followed by `available`: one refetch covers both
+    gapRunning.current = true
+    const ac = new AbortController()
+    abortRef.current = ac
     const token = ++generation.current
+    try {
     const w = chunkWidthMs(s)
     const dKeys = qc.getQueriesData<DensityChunk>({ queryKey: ['stream', 'density', did, s] })
     // From the end of the loaded data (not "now − a bit"): the chunk holding the newest loaded bucket.
@@ -336,13 +387,13 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     for (const start of [...starts].sort((a, b) => b - a)) {
       try {
         if (qc.getQueryData(densityChunkKey(did, s, start))) {
-          const chunk = await fetchDensityChunk(q, start, s)
+          const chunk = await fetchDensityChunk(q, start, s, ac.signal)
           if (token !== generation.current) return
           putIfNewer(qc, densityChunkKey(did, s, start), chunk)
           delivered += 1
         }
         if (qc.getQueryData(eventsChunkKey(eid, s, start))) {
-          const chunk = await fetchEventsChunk(q, start, s)
+          const chunk = await fetchEventsChunk(q, start, s, ac.signal)
           if (token !== generation.current) return
           putIfNewer(qc, eventsChunkKey(eid, s, start), chunk)
           delivered += 1
@@ -352,6 +403,9 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
         if (delivered === 0) return   // nothing fetched; the next reconnect retries
         break                         // an older window failed: keep the newer ones already delivered
       }
+    }
+    } finally {
+      gapRunning.current = false
     }
   }, [qc])
 
@@ -363,7 +417,17 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
       const buf = liveRef.current
       buf.push({ event: e, arrivedAt: Date.now() })
       if (buf.length > LIVE_BUFFER_MAX) {
-        for (const dropped of buf.splice(0, buf.length - LIVE_BUFFER_MAX)) liveKeys.current.delete(eventKey(dropped.event))
+        const overflow = overflowRef.current
+        for (const d of buf.splice(0, buf.length - LIVE_BUFFER_MAX)) {
+          liveKeys.current.delete(eventKey(d.event))
+          // Keep its density contribution: bounded by lanes x colours x seconds, oldest dropped past the cap.
+          const sec = Math.floor(eventTime(d.event) / 1000) * 1000
+          const k = `${d.event.lane}\u0000${d.event.colour ?? ''}\u0000${sec}`
+          const prev = overflow.get(k)
+          overflow.set(k, { lane: d.event.lane, colour: d.event.colour, t: sec, count: (prev?.count ?? 0) + 1,
+            arrivedAt: Math.max(prev?.arrivedAt ?? 0, d.arrivedAt) })
+        }
+        while (overflow.size > OVERFLOW_MAX) overflow.delete(overflow.keys().next().value as string)
       }
       setLiveVersion(v => v + 1)
     },
