@@ -266,7 +266,7 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
                   {p.trace.length > 1 && ` · ${duration(p.trace[p.trace.length - 1].t - p.trace[0].t)}`}</span>
                 <span className="sv-h3-tools">
                   {p.trace.length > 0 && (
-                    <button type="button" title="Copy all events of this trace as JSON" onClick={() => void copyTrace()}
+                    <button type="button" title="Copy this trace's events as JSON (previews, not full values)" onClick={() => void copyTrace()}
                       data-testid="stream-trace-copy">{traceCopyLabel}</button>
                   )}
                   {place >= 0 && <span style={{ fontFamily: 'var(--font-mono)' }}>{place + 1} / {p.trace.length}</span>}

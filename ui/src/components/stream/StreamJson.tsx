@@ -1,7 +1,7 @@
 // Adapted from event-catalog/streamview (server/ui/index.html 1565-1590, 1710-1751 at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React; lines from streamJson.ts; Kafka headers; long arrays folded; no flags or "why" marks.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Header } from '../../api/client'
 import type { FilterChip } from '../../api/streamTimeline'
 import { chipActive, chipForHeader, previewValue, type JsonLine } from './streamJsonLines'
@@ -37,7 +37,9 @@ export interface StreamJsonProps {
 /** StreamView's highlight(): one <span class="ln"> per JSON line; every filterable scalar is a button. */
 export function StreamJson({ raw, filters, onToggleChip }: StreamJsonProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const preview = previewValue(raw, expanded)
+  // Parsing (base64 + JSON.parse) and building the line list is the expensive part for large
+  // payloads; filter toggles and parent re-renders must not redo it.
+  const preview = useMemo(() => previewValue(raw, expanded), [raw, expanded])
   if (!preview) return null
   if (preview.kind === 'text') {
     return <pre className="sv-code sv-code-text" data-testid="stream-json"><span className="ln s">{preview.text}</span></pre>
