@@ -80,6 +80,8 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
   const { buckets, kind, unit, error, loading } = useSeriesChunks(spec, step, chunks, nowSec)
   const loadingRef = useRef(loading)
   loadingRef.current = loading
+  const chunkCountRef = useRef(buckets.length)
+  chunkCountRef.current = buckets.length
   const bucketsRef = useRef(buckets)
   bucketsRef.current = buckets
   const kindRef = useRef(kind)
@@ -186,8 +188,9 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     const chart = chartRef.current
     const member = memberRef.current
     if (!main || !max || !chart || !member) return
-    // Nothing for the new step yet: keep showing the previous data instead of a blank flash.
-    if (merged.length === 0 && loadingRef.current && dataRef.current.size > 0) return
+    // Nothing loaded for the new step yet (live pushes alone don't count): keep showing the
+    // previous data instead of a flash of just those few buckets.
+    if (chunkCountRef.current === 0 && loadingRef.current && dataRef.current.size > 0) return
     const all = densifyBuckets(merged, stepRef.current)   // holes become gaps: a regular grid by construction
     const stepChanged = gridStepRef.current !== stepRef.current
     const hadRange = member.getRange() !== null
@@ -204,7 +207,8 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     if (liveRef.current && (hadRange || stepChanged) && !userMoving) {
       if (stepChanged && prior) {
         const now = Math.floor(Date.now() / 1000)
-        member.setRange({ from: now - (prior.to - prior.from), to: now })   // keep the time span, pinned at now
+        // keep the time span, pinned at now, with the usual 2-bar right margin
+        member.setRange({ from: now - (prior.to - prior.from), to: now + 2 * stepRef.current })
       } else {
         chart.timeScale().scrollToRealTime()   // pinned: keep the width, stay at now
       }
