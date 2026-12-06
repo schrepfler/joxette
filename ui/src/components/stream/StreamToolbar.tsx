@@ -306,7 +306,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
       <button type="button" className="sv-back" onClick={p.onBack} disabled={!p.canBack} aria-label="Back to the previous view"
         title="Back to the previous view" data-testid="stream-back">←</button>
       <button type="button" onClick={p.onFit} data-testid="stream-fit" title="Fit the whole recording">Fit</button>
-      <TimeWindowBar onLive={p.onLive} />
+      <TimeWindowBar onLive={p.onLive} compact />
       {p.error && <span className="sv-error" role="alert">{p.error}</span>}
     </div>
   )

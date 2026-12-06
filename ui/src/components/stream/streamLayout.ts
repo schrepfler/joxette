@@ -88,11 +88,15 @@ const cmp = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0)
 /** Code-unit order, matching DuckDB's binary collation (not locale-aware). */
 const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
-/** Pinned first (in pin order), then the manual order, then count, then name; hidden removed. */
-export function orderLanes(lanes: LaneTotal[], s: LaneOrderState): string[] {
+/**
+ * Pinned first (in pin order), then the manual order, then the automatic order `auto` (see
+ * stableLaneOrder) when given, else count, then name; hidden removed.
+ */
+export function orderLanes(lanes: LaneTotal[], s: LaneOrderState, auto?: string[]): string[] {
   const hidden = new Set(s.hidden)
   const pin = new Map(s.pinned.map((l, i) => [l, i]))
   const manual = new Map(s.order.map((l, i) => [l, i]))
+  const automatic = new Map((auto ?? []).map((l, i) => [l, i]))
   const totals = new Map(lanes.map(l => [l.lane, l.total]))
   for (const p of s.pinned) if (!totals.has(p)) totals.set(p, 0)
   return [...totals.keys()]
@@ -100,8 +104,24 @@ export function orderLanes(lanes: LaneTotal[], s: LaneOrderState): string[] {
     .sort((a, b) =>
       cmp(pin.get(a) ?? Infinity, pin.get(b) ?? Infinity)
       || cmp(manual.get(a) ?? Infinity, manual.get(b) ?? Infinity)
+      || cmp(automatic.get(a) ?? Infinity, automatic.get(b) ?? Infinity)
       || cmp(totals.get(b) ?? 0, totals.get(a) ?? 0)
       || cmpStr(a, b))
+}
+
+/**
+ * P6: the automatic lane order, stable while the window changes. Lanes of `previous` that are still
+ * present keep their places; new lanes follow, by count (most first) then name; lanes no longer present
+ * are dropped. Start from `[]` (a new source or lane dimension) to order purely by count.
+ */
+export function stableLaneOrder(previous: readonly string[], lanes: readonly LaneTotal[]): string[] {
+  const present = new Set(lanes.map(l => l.lane))
+  const kept = previous.filter(l => present.has(l))
+  const known = new Set(kept)
+  const added = lanes.filter(l => !known.has(l.lane))
+    .sort((a, b) => cmp(b.total, a.total) || cmpStr(a.lane, b.lane))
+    .map(l => l.lane)
+  return [...kept, ...added]
 }
 
 export function capLanes(ordered: string[], max = MAX_LANES): { visible: string[]; overflow: string[] } {

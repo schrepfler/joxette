@@ -333,6 +333,45 @@ describe('StreamTimeline final-review fixes', () => {
     expect(recordSpy.mock.calls.at(-1)![2]).toBeInstanceOf(AbortSignal)
   })
 
+  it('P2: 30 rapid steps across entities fetch the trace only once they settle, for the final event', async () => {
+    const many = MANY.map(e => ({ ...e, entity: { type: 'fixture', id: `e${e.offset}` } }))
+    const isTrace = (q: unknown) => (q as { source: { kind: string } }).source.kind === 'entity'
+    eventsSpy.mockImplementation(async (q) => (isTrace(q)
+      ? { events: many.filter(e => e.entity.id === (q as { source: { id: string } }).source.id), cursor: null, hasMore: false }
+      : { events: many, cursor: null, hasMore: false }))
+    vi.spyOn(streamTimelineApi, 'density').mockResolvedValue({ ...DENSITY, lanes: [{ ...DENSITY.lanes[0], total: many.length,
+      buckets: many.map(e => ({ t: Date.parse(e.timestamp), count: 1, byColour: {} })) }] })
+    const router = mount('/?src=topics:orders&sel=orders:0:1')
+    await waitFor(() => expect(screen.getByTestId('stream-tab-trace').textContent).toBe('Trace (1)'))
+    const traceCalls = () => eventsSpy.mock.calls.filter(c => isTrace(c[0]))
+    const before = traceCalls().length
+    for (let i = 0; i < 30; i++) fireEvent.keyDown(window, { key: 'ArrowRight' })
+    await waitFor(() => expect(sel(router)).toBe('orders:0:31'))
+    await waitFor(() => expect(traceCalls().length).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.getByTestId('stream-tab-trace').textContent).toBe('Trace (1)'))
+    const steps = traceCalls().slice(before)
+    expect(steps.length).toBeGreaterThanOrEqual(1)
+    expect(steps.length).toBeLessThanOrEqual(2)
+    expect((steps.at(-1)![0] as { source: { id: string } }).source.id).toBe('e31')
+    expect(steps.at(-1)![4]).toBeInstanceOf(AbortSignal)
+  })
+
+  it('P6: lanes keep their automatic order when the window changes; a new lane dimension starts it again', async () => {
+    const lane = (name: string, n: number, t: number) => ({ lane: name, total: n, pinned: false, buckets: [{ t, count: n, byColour: {} }] })
+    densitySpy.mockImplementation(async (_q, from) => ({ ...DENSITY,
+      lanes: from < T0 ? [lane('a', 5, T0 - 1_000), lane('b', 1, T0 - 1_000)] : [lane('b', 9, T0 + 60_000), lane('a', 1, T0 + 60_000), lane('c', 3, T0 + 60_000)] }))
+    eventsSpy.mockImplementation(async () => ({ events: [], cursor: null, hasMore: false }))
+    setWindow(T0 - 3_600_000, T0, URL_SPAN_BOUNDS)
+    const router = mount('/?src=topics:orders')
+    const order = () => screen.queryAllByTestId(/^stream-lane-/).map(el => el.getAttribute('data-testid')!.slice('stream-lane-'.length))
+    await waitFor(() => expect(order()).toEqual(['a', 'b']))
+    await waitFor(() => expect(document.querySelector('.sv-footer')!.textContent).toContain('in view · events'))   // loaded
+    act(() => setWindow(T0, T1, URL_SPAN_BOUNDS))
+    await waitFor(() => expect(order()).toEqual(['a', 'b', 'c']))   // b now has more, but keeps its place; c is new
+    act(() => router.history.push('/?src=topics:orders&lanes=partition'))
+    await waitFor(() => expect(order()).toEqual(['b', 'a', 'c']))   // reset: by count in view (b 1 + 9, a 5 + 1, c 3)
+  })
+
   it('I3: a dim chip the client cannot judge says so and switches to hide in one click', async () => {
     const router = mount('/?src=topics:orders&f=dim:header:__TypeId__:Order')
     await waitFor(() => expect(eventsSpy).toHaveBeenCalled())

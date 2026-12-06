@@ -3,7 +3,7 @@ import type { StreamEvent } from '../../api/streamTimeline'
 import {
   adjacentLaneEvent, buildTrace, capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, compareEvents,
   eventKey, eventMicros, eventsInRange, eventTime, laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil,
-  mergeSortedEvents, orderLanes, panView, SortedLiveEvents, streamChunks, timeAt, wantsEvents, wheelFactor, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S, type LiveEntry,
+  mergeSortedEvents, orderLanes, panView, stableLaneOrder, SortedLiveEvents, streamChunks, timeAt, wantsEvents, wheelFactor, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S, type LiveEntry,
 } from './streamLayout'
 
 const T0 = Date.UTC(2026, 11, 6, 10)
@@ -69,6 +69,25 @@ describe('lanes', () => {
   it('orders pinned, then manual order, then count, then name, and drops hidden', () => {
     expect(orderLanes(totals, { pinned: [], hidden: [], order: [] })).toEqual(['a', 'b', 'c', 'd'])
     expect(orderLanes(totals, { pinned: ['d', 'ghost'], hidden: ['a'], order: ['c'] })).toEqual(['d', 'ghost', 'c', 'b'])
+  })
+  it.each([
+    ['starts by count, then name', [], [['a', 1], ['b', 5], ['c', 5]], ['b', 'c', 'a']],
+    ['keeps the order of lanes still present, whatever their counts now', ['a', 'b', 'c'], [['a', 1], ['b', 9], ['c', 50]], ['a', 'b', 'c']],
+    ['appends new lanes by count', ['b', 'a'], [['a', 1], ['b', 2], ['x', 3], ['y', 7]], ['b', 'a', 'y', 'x']],
+    ['drops lanes that disappeared', ['a', 'b', 'c'], [['c', 1], ['a', 2]], ['a', 'c']],
+    ['empty data drops everything', ['a', 'b'], [], []],
+  ] as [string, string[], [string, number][], string[]][])('stable automatic order: %s', (_, prev, totals, expected) => {
+    expect(stableLaneOrder(prev, totals.map(([lane, total]) => ({ lane, total })))).toEqual(expected)
+  })
+  it('a stable automatic order is idempotent', () => {
+    const totals = [{ lane: 'p0', total: 3 }, { lane: 'p1', total: 9 }, { lane: 'p2', total: 1 }]
+    const once = stableLaneOrder(['p2'], totals)
+    expect(stableLaneOrder(once, totals)).toEqual(once)
+  })
+  it('pins and the manual order win over the automatic order', () => {
+    const totals = [{ lane: 'a', total: 1 }, { lane: 'b', total: 2 }, { lane: 'c', total: 3 }, { lane: 'd', total: 4 }]
+    expect(orderLanes(totals, { pinned: [], hidden: [], order: [] }, ['a', 'b', 'c', 'd'])).toEqual(['a', 'b', 'c', 'd'])
+    expect(orderLanes(totals, { pinned: ['c'], hidden: ['b'], order: ['d'] }, ['a', 'b', 'c', 'd'])).toEqual(['c', 'd', 'a'])
   })
   it('caps at 50 and collapses the rest', () => {
     const many = Array.from({ length: 53 }, (_, i) => `l${i}`)

@@ -405,3 +405,24 @@ test('a dim chip the timeline cannot judge says so, and one click makes it a ser
   await expect(chip.getByTestId('stream-chip-note')).toHaveCount(0)
   expect(mock.violations).toEqual([])
 })
+
+test('P5: leaving live mode does not move the canvas (the toolbar keeps its height at 1280 px)', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${src('orders,payments')}`)
+  await expect(page.getByTestId('time-window-live')).toBeDisabled()
+  const liveBox = await canvasBox(page)
+  const liveToolbar = (await page.getByTestId('stream-toolbar').boundingBox())!.height
+  await page.mouse.move(liveBox.x + 300, liveBox.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(liveBox.x + 600, liveBox.y + 100, { steps: 5 })
+  await page.mouse.up()
+  await expect(page).toHaveURL(/from=/)
+  await expect(page.getByTestId('time-window-live')).toBeEnabled()
+  await expect.poll(async () => (await canvasBox(page)).y).toBe(liveBox.y)
+  expect((await page.getByTestId('stream-toolbar').boundingBox())!.height).toBe(liveToolbar)
+  // A pinned window opened from a link, spanning two days.
+  await page.goto(`/timeline?${windowQuery(FROM - 30 * HOUR, FROM + HOUR)}&${src('orders,payments')}`)
+  await expect(page.getByTestId('time-window-live')).toBeEnabled()
+  await expect.poll(async () => (await canvasBox(page)).y).toBe(liveBox.y)
+  expect(mock.violations).toEqual([])
+})

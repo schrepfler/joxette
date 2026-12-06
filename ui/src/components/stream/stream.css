@@ -128,6 +128,8 @@
 .sv-suggest.sv-suggest-fit { left: -1px; right: -1px; width: auto; }
 .sv-toolbar > * { min-width: 0; max-width: 100%; }
 .sv-toolbar [data-testid="time-window-bar"] { margin-bottom: 0 !important; }
+/* P5: the Find box gives way first, so the fixed-width range label never pushes the time bar onto another row. */
+.sv-search[role="search"] { flex-basis: 240px; }
 .sv-summary { flex: none; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 8px; overflow: auto;
   border-left: 1px solid var(--rule); background: var(--surface-raised); }
 .sv-root .sv-summary-toggle { align-self: flex-start; width: 28px; padding: 0; }
@@ -183,3 +185,9 @@
 .sv-chip-note { margin-left: 6px; padding: 0 4px; border-radius: 3px; color: var(--signal-warn-ink); font: 0.6875rem var(--font-body); }
 .sv-root .sv-chip.cant-dim button:first-of-type { width: auto; padding: 0 4px; }
 .sv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* P3: the previous step's density is drawn while the new step loads; it is muted, not blanked. */
+.sv-stage[data-stale="true"] [data-testid="stream-canvas"] { opacity: 0.65; }
+@media (prefers-reduced-motion: no-preference) {
+  .sv-stage [data-testid="stream-canvas"] { transition: opacity 120ms ease-out; }
+}

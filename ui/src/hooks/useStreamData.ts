@@ -124,7 +124,12 @@ export interface LaneData {
 }
 
 export interface StreamData {
+  /** The step of the view: what is being loaded, and what chunk starts and failed chunks refer to. */
   step: number
+  /** The step of the buckets in `lanes` and `other`: the previous step's while `stale` (P3). */
+  bucketStep: number
+  /** The lanes still show the previous step's density while the new step loads (P3). */
+  stale: boolean
   lanes: LaneData[]
   other: { total: number; values: number; buckets: DensityBucket[] } | null
   events: StreamEvent[]
@@ -234,28 +239,44 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
 
   const densityByStart = new Map<number, DensityChunk>()
   chunkStarts.forEach((s, i) => { const d = densityResults[i]?.data; if (d) densityByStart.set(s, d) })
-  const densityChunks = [...densityByStart.values()]
+  const densityLoaded = densityResults.length > 0 && densityResults.every(r => r.data || r.error)
+
+  // P3: a new step (a zoom) keeps drawing the last complete density of the same query, at its own step,
+  // until every chunk of the new step has answered; the two are never merged. The view and the live
+  // events are applied to the held chunks as usual, so it follows the new view.
+  const lastComplete = useRef<{ densityId: string; step: number; chunks: Map<number, DensityChunk> } | null>(null)
+  if (query && densityLoaded) lastComplete.current = { densityId, step, chunks: densityByStart }
+  const held = query && !densityLoaded && lastComplete.current
+    && lastComplete.current.densityId === densityId && lastComplete.current.step !== step ? lastComplete.current : null
+  const shownStep = held ? held.step : step
+  const shownChunks = held ? held.chunks : densityByStart
+  const densityChunks = [...shownChunks.values()]
   /** An event that arrived before the chunk holding its time was fetched is already in that chunk. */
   const inLoadedChunk = (t: number, arrivedAt: number) => {
     const c = densityByStart.get(chunkStartFor(t, step))
     return !!c && arrivedAt < c.fetchedAtMs
   }
+  const inShownChunk = (t: number, arrivedAt: number) => {
+    const c = shownChunks.get(chunkStartFor(t, shownStep))
+    return !!c && arrivedAt < c.fetchedAtMs
+  }
   const densityStamp = densityResults.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}`).join(',')
+  const heldStamp = held ? [...held.chunks].map(([s, c]) => `${s}:${c.fetchedAtMs}`).join(',') : ''
   const merged = useMemo(() => {
-    const pending = liveRef.current.filter(l => !inLoadedChunk(eventTime(l.event), l.arrivedAt)).map(l => l.event)
-    const extra = [...overflowRef.current.values()].filter(o => !inLoadedChunk(o.t, o.arrivedAt))
-    return mergeDensity(densityChunks, pending, step, query?.colourBy != null, extra)
+    const pending = liveRef.current.filter(l => !inShownChunk(eventTime(l.event), l.arrivedAt)).map(l => l.event)
+    const extra = [...overflowRef.current.values()].filter(o => !inShownChunk(o.t, o.arrivedAt))
+    return mergeDensity(densityChunks, pending, shownStep, query?.colourBy != null, extra)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [densityStamp, liveVersion, step, query?.colourBy])
+  }, [densityStamp, heldStamp, liveVersion, shownStep, query?.colourBy])
 
   const laneTotals = new Map<string, number>()
   let visibleTotal = 0
   for (const [lane, l] of merged.lanes) {
-    const n = totalInView(l.buckets, view, step)
+    const n = totalInView(l.buckets, view, shownStep)
     laneTotals.set(lane, n)
     visibleTotal += n
   }
-  const otherTotal = merged.other ? totalInView(merged.other.buckets, view, step) : 0
+  const otherTotal = merged.other ? totalInView(merged.other.buckets, view, shownStep) : 0
   visibleTotal += otherTotal
 
   // ---- events chunks ---------------------------------------------------------------
@@ -264,7 +285,6 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   // set it, so zooming to another step starts from density.
   const modeRef = useRef({ on: false, step, id })
   const stickyOn = modeRef.current.on && modeRef.current.step === step && modeRef.current.id === id
-  const densityLoaded = densityResults.length > 0 && densityResults.every(r => r.data || r.error)
   const thresholdOk = wantsEvents(visibleTotal, stickyOn, live)
   const eventsWanted = query !== null && (densityLoaded || stickyOn) && thresholdOk
   const eventStarts = eventsWanted ? chunkStarts.filter(s => s + width > view.t0 && s < view.t1) : []
@@ -514,6 +534,8 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
 
   return {
     step,
+    bucketStep: shownStep,
+    stale: held !== null,
     lanes,
     other: merged.other ? { total: otherTotal, values: merged.other.values, buckets: merged.other.buckets } : null,
     events,

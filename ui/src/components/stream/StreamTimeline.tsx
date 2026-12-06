@@ -21,11 +21,11 @@ import { useStreamUrlState } from '../../hooks/useStreamUrlState'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
-import { PANEL_MIN, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
+import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { ColourLegend, StreamToolbar } from './StreamToolbar'
 import { clock, colourIndex, readStreamColors, type StreamColors } from './streamDraw'
 import {
-  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, type TraceStep, type View,
+  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
 } from './streamLayout'
 import { encodeSource, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
@@ -156,8 +156,17 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const data = useStreamData({ query: measured ? query : null, view, live: resolved.live, widthPx: Math.max(1, width), nowMs })
 
   // ---- lanes --------------------------------------------------------------------------------
-  const ordered = orderLanes(data.lanes.map(l => ({ lane: l.lane, total: l.total })),
-    { pinned: url.pinned, hidden: url.hidden, order: url.order })
+  // P6: the automatic order is kept across window changes (counts in the window would reshuffle lanes on
+  // every zoom); a new source or lane dimension starts it again. Pins and the manual order still win.
+  const laneTotals = data.lanes.map(l => ({ lane: l.lane, total: l.total }))
+  const autoKey = `${source ? encodeSource(source) : ''}\u0000${lanesBy}`
+  const autoOrder = useRef<{ key: string; order: string[] }>({ key: autoKey, order: [] })
+  const previousAuto = autoOrder.current.key === autoKey ? autoOrder.current.order : []
+  const auto = stableLaneOrder(previousAuto, laneTotals)
+  // Committed only once the view's chunks have loaded: new lanes are placed by their complete counts (not
+  // by whichever chunk answered first), and a lane missing while chunks load is not forgotten.
+  if (!data.loading) autoOrder.current = { key: autoKey, order: auto }
+  const ordered = orderLanes(laneTotals, { pinned: url.pinned, hidden: url.hidden, order: url.order }, auto)
   const { visible, overflow } = capLanes(ordered)
   const byLane = new Map(data.lanes.map(l => [l.lane, l]))
   const laneColour = (lane: string) => url.colours[lane] ?? colors.palette[colourIndex(lane, colors.palette.length)]
@@ -279,9 +288,14 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const traceSlot = busyRadius === null ? traceWindow(selT).slot : centredTraceWindow(selT, busyRadius).slot
   const traceKey = (radius: number | null, slot: number) =>
     ['stream', 'trace', selected?.entity?.type, selected?.entity?.id, lanesBy, colourBy, radius ?? 0, slot]
+  // P2: like the record, the trace is asked for once stepping has settled (key repeat across entities would
+  // otherwise fetch one trace per step). Within one entity and slot the key does not change, so it is not delayed.
+  const traceKeyId = selected?.entity ? JSON.stringify(traceKey(busyRadius, traceSlot)) : ''
+  const settledTraceKeyId = useDebounce(traceKeyId, RECORD_SETTLE_MS)
+  const traceSettled = settledTraceKeyId === traceKeyId
   const traceQuery = useQuery<TraceData>({
     queryKey: traceKey(busyRadius, traceSlot),
-    enabled: !!selected?.entity,
+    enabled: !!selected?.entity && traceSettled,
     queryFn: async ({ signal }) => {
       const entity = selected!.entity!
       const q: StreamQueryParams = { source: { kind: 'entity', type: entity.type, id: entity.id }, lanesBy, colourBy, hide: [], pinned: [] }
@@ -299,6 +313,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   })
   const trace = selected?.entity ? traceQuery.data?.steps ?? EMPTY_TRACE : EMPTY_TRACE
   const traceTruncated = !!selected?.entity && !!traceQuery.data?.truncated
+  const traceLoading = traceQuery.isLoading || (!!selected?.entity && !traceSettled && traceQuery.data === undefined)
 
   // M4: closing the docked panel from inside it (Esc, ×) would drop focus to <body>; give it to the canvas.
   // The overlay panel returns focus to where it came from itself.
@@ -420,7 +435,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     return m
   }, [url.filters, lanesBy, colourBy, data.events])
   // I2: the colour legend of what is in view.
-  const legend = useMemo(() => (colourBy ? colourLegend(canvasLanes, view, data.step) : null), [colourBy, canvasLanes, view, data.step])
+  const legend = useMemo(() => (colourBy ? colourLegend(canvasLanes, view, data.bucketStep) : null), [colourBy, canvasLanes, view, data.bucketStep])
   /** 'auto' collapses the summary when it would squeeze the canvas; the toggle makes it explicit. */
   const [summaryPref, setSummaryPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [panelWidth, setPanelWidth] = useState(storedPanelWidth)
@@ -475,9 +490,10 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
           onReorder={(lane, before) => setUrlNow(u => ({ ...u, order: moveLane(visible, lane, before === '__other__' ? null : before) }))}
           onRetry={data.retry}
         />
-        <div ref={stageRef} style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex' }}>
+        <div ref={stageRef} className="sv-stage" data-stale={data.stale ? 'true' : undefined} aria-busy={data.stale || undefined}
+          style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex' }}>
           <StreamCanvas
-            lanes={canvasLanes} view={view} live={resolved.live} stepSeconds={data.step} laneHeight={lh} scrollTop={scrollTop}
+            lanes={canvasLanes} view={view} live={resolved.live} stepSeconds={data.bucketStep} laneHeight={lh} scrollTop={scrollTop}
             limits={LIMITS} compact={false} selectedKey={selected ? eventKey(selected) : null} trace={trace}
             isDimmed={isDimmed} colourOfValue={colourOfValue} colourBy={colourBy} onView={onView} onSelect={select}
           />
@@ -486,7 +502,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         </div>
         {selected && source && (
           <StreamSidePanel
-            event={selected} source={source} trace={trace} traceLoading={traceQuery.isLoading} traceTruncated={traceTruncated}
+            event={selected} source={source} trace={trace} traceLoading={traceLoading} traceTruncated={traceTruncated}
             width={shownPanelWidth} onWidth={setPanelWidth} onClose={close} focusOnOpen={overlayPanel}
             filters={url.filters}
             onAddChip={chip => setFilters([...url.filters.filter(c => !(c.key === chip.key && c.value === chip.value)), chip])}
@@ -512,7 +528,8 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         {selected ? `${selected.lane}, ${selected.topic} partition ${selected.partition} offset ${selected.offset}, ${clock(eventTime(selected), 'milli')}` : ''}
       </div>
       <footer className="sv-footer">
-        <span>{data.visibleTotal.toLocaleString()} events in view · {data.eventsMode ? 'events' : `density, ${data.step} s buckets`}
+        <span>{data.visibleTotal.toLocaleString()} events in view · {data.eventsMode ? 'events' : `density, ${data.bucketStep} s buckets`}
+          {data.stale && <span data-testid="stream-stale"> · loading…</span>}
           {resolved.live && (data.connected ? ' · live' : ' · reconnecting…')}</span>
         <span className="hints"><kbd>drag</kbd> pan <kbd>shift</kbd> <kbd>drag</kbd> zoom to a range <kbd>scroll</kbd> zoom
           {' '}<kbd>click</kbd> inspect <kbd>←</kbd><kbd>→</kbd> events <kbd>↑</kbd><kbd>↓</kbd> lanes <kbd>Esc</kbd> close</span>
