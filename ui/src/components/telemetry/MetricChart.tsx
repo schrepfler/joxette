@@ -76,6 +76,7 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
   liveRef.current = live
   /** When the user last moved the range; a re-pin right after would snap a pan back. */
   const userRangeAtRef = useRef(0)
+  const publishRef = useRef<() => void>(() => {})
 
   const { buckets, kind, unit, error, loading } = useSeriesChunks(spec, step, chunks, nowSec)
   const loadingRef = useRef(loading)
@@ -132,7 +133,15 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
       hideCrosshair: () => chart.clearCrosshairPosition(),
       scrollToRealTime: () => chart.timeScale().scrollToRealTime(),
     }
+    // Test/diagnostic hook: the canvas cannot be inspected, so the visible range and step are mirrored on the container.
+    const publish = () => {
+      const r = member.getRange()
+      if (r) { container.dataset.visibleFrom = String(r.from); container.dataset.visibleTo = String(r.to) }
+      container.dataset.step = String(gridStepRef.current)
+    }
+    publishRef.current = publish
     const onLogical = (lr: LogicalRange | null) => {
+      if (lr) publish()
       if (!lr || applyingRef.current) return
       userRangeAtRef.current = Date.now()
       const r = member.getRange()
@@ -218,8 +227,9 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
       }
     } else if (prior) member.setRange(prior)
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    publishRef.current()
     rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = requestAnimationFrame(() => { applyingRef.current = false; rafRef.current = null })
+      rafRef.current = requestAnimationFrame(() => { applyingRef.current = false; rafRef.current = null; publishRef.current() })
     })
   }
 
@@ -294,7 +304,7 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
         )}
       </div>
       {error && !(error instanceof TelemetryUnavailableError) && <ErrorMessage message={error.message} />}
-      <div ref={el} style={{ height: 200, width: '100%' }} />
+      <div ref={el} data-testid={`metric-canvas-${def.id}`} style={{ height: 200, width: '100%' }} />
     </div>
   )
 }
