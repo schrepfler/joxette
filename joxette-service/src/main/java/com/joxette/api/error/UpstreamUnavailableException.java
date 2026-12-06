@@ -34,4 +34,13 @@ public class UpstreamUnavailableException extends JoxetteException {
     public static UpstreamUnavailableException database(String detail, Throwable cause) {
         return new UpstreamUnavailableException("Database unavailable: " + detail, cause);
     }
+
+    public static UpstreamUnavailableException telemetry(String detail, Throwable cause) {
+        return new UpstreamUnavailableException("Telemetry unavailable: " + detail, cause);
+    }
+
+    public static UpstreamUnavailableException telemetryDisabled() {
+        return new UpstreamUnavailableException(
+                "Telemetry unavailable: reads are disabled — set joxette.telemetry.query.enabled=true");
+    }
 }

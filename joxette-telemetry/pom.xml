@@ -96,6 +96,9 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <mainClass>com.joxette.telemetry.server.TelemetryMain</mainClass>
+                    <!-- Keep the plain jar as the main artifact (joxette-service uses it in tests);
+                         the runnable boot jar is <name>-exec.jar and build-image uses it. -->
+                    <classifier>exec</classifier>
                 </configuration>
                 <executions>
                     <execution>

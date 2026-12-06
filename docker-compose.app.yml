@@ -2,7 +2,7 @@
 #
 # Usage:
 #   docker compose -f docker-compose.app.yml up
-#   With telemetry: JOXETTE_TELEMETRY_OTLP_ENABLED=true docker compose -f docker-compose.app.yml --profile telemetry up
+#   With telemetry: JOXETTE_TELEMETRY_OTLP_ENABLED=true JOXETTE_TELEMETRY_QUERY_ENABLED=true docker compose -f docker-compose.app.yml --profile telemetry up
 #
 # Build the image first with:
 #   mvn -pl joxette-service spring-boot:build-image
@@ -33,6 +33,9 @@ services:
       JOXETTE_TELEMETRY_OTLP_ENABLED: ${JOXETTE_TELEMETRY_OTLP_ENABLED:-false}
       JOXETTE_TELEMETRY_OTLP_ENDPOINT: http://otel-collector:4318
       JOXETTE_TELEMETRY_OTLP_LOGS_ENABLED: ${JOXETTE_TELEMETRY_OTLP_LOGS_ENABLED:-false}
+      JOXETTE_TELEMETRY_QUERY_ENABLED: ${JOXETTE_TELEMETRY_QUERY_ENABLED:-false}
+      JOXETTE_TELEMETRY_QUERY_ENDPOINT: joxette-telemetry:9494
+      JOXETTE_TELEMETRY_QUERY_TOKEN: ${TELEMETRY_QUERY_TOKEN:-local-query-token-00001}
       JOXETTE_S3_ENDPOINT: http://rustfs:9000
       JOXETTE_S3_ACCESS-KEY: joxettedev
       JOXETTE_S3_SECRET-KEY: joxettedev123

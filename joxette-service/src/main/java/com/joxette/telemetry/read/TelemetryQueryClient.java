@@ -1,0 +1,177 @@
+package com.joxette.telemetry.read;
+
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.config.JoxetteProperties;
+import org.duckdb.DuckDBConnection;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Reads the telemetry lake over Quack from a dedicated in-memory DuckDB. It never touches
+ * the recording catalog connection or its {@code synchronized(duckDB)} monitor.
+ *
+ * <p>The Quack catalog is attached lazily as {@value #ALIAS}. Each query runs on a fresh
+ * {@code duplicate()} on a virtual thread and is abandoned after {@link Settings#timeout()}
+ * (attach included). Any failure drops the attachment, so the next call re-attaches: that is
+ * how reads recover after a telemetry restart.
+ */
+public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoCloseable {
+
+    public static final String ALIAS = "tel";
+    private static final Logger log = LoggerFactory.getLogger(TelemetryQueryClient.class);
+
+    public record Settings(boolean enabled, String endpoint, String token, Duration timeout) {
+        public static Settings from(JoxetteProperties.Telemetry.Query q) {
+            return new Settings(q.isEnabled(), q.getEndpoint(), q.getToken(), q.getTimeout());
+        }
+
+        @Override
+        public String toString() {
+            return "Settings[enabled=" + enabled + ", endpoint=" + endpoint + ", timeout=" + timeout + "]";
+        }
+    }
+
+    private final Settings settings;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final AtomicReference<DuckDBConnection> base = new AtomicReference<>();
+    private final ReentrantLock attachLock = new ReentrantLock();
+    private volatile boolean closed;
+
+    public TelemetryQueryClient(Settings settings) {
+        this.settings = settings;
+    }
+
+    @Override
+    public <T> T query(SqlQuery query, ResultSetMapper<T> mapper) {
+        if (!settings.enabled()) throw UpstreamUnavailableException.telemetryDisabled();
+        if (closed) throw UpstreamUnavailableException.telemetry("client closed", null);
+
+        AtomicReference<Statement> running = new AtomicReference<>();
+        Future<T> future = executor.submit(() -> {
+            try (Connection conn = connection()) {
+                SqlVariables.bind(conn, query.params());
+                try (Statement st = conn.createStatement()) {
+                    running.set(st);
+                    try (ResultSet rs = st.executeQuery(query.sql())) {
+                        return mapper.map(rs);
+                    }
+                }
+            }
+        });
+        try {
+            return future.get(settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            cancelQuietly(running.get());
+            future.cancel(true);
+            invalidate();
+            throw UpstreamUnavailableException.telemetry(
+                    "query timed out after " + settings.timeout().toMillis() + " ms", e);
+        } catch (ExecutionException e) {
+            invalidate();
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            throw UpstreamUnavailableException.telemetry(firstLine(cause), cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            future.cancel(true);
+            throw UpstreamUnavailableException.telemetry("interrupted", e);
+        }
+    }
+
+    private Connection connection() throws SQLException {
+        DuckDBConnection b = base.get();
+        if (b == null) {
+            attachLock.lock();      // runs on the query VT, bounded by the caller's timeout
+            try {
+                b = base.get();
+                if (b == null) {
+                    b = attach();
+                    base.set(b);
+                }
+            } finally {
+                attachLock.unlock();
+            }
+        }
+        return b.duplicate();
+    }
+
+    private DuckDBConnection attach() throws SQLException {
+        DuckDBConnection c = (DuckDBConnection) DriverManager.getConnection("jdbc:duckdb:");
+        try {
+            for (String sql : List.of(
+                    "SET TimeZone = 'UTC'",
+                    "INSTALL quack",
+                    "LOAD quack",
+                    "ATTACH 'quack:" + quote(settings.endpoint()) + "' AS " + ALIAS
+                            + " (TOKEN '" + quote(settings.token()) + "')")) {
+                try (Statement st = c.createStatement()) {
+                    st.execute(sql);
+                }
+            }
+            log.info("Telemetry query client attached quack:{}", settings.endpoint());
+            return c;
+        } catch (SQLException | RuntimeException e) {
+            closeQuietly(c);
+            throw e;
+        }
+    }
+
+    /** Drops the attachment without blocking the caller; the next query re-attaches. */
+    private void invalidate() {
+        DuckDBConnection b = base.getAndSet(null);
+        if (b != null && !closed) {
+            executor.execute(() -> closeQuietly(b));
+        }
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        closeQuietly(base.getAndSet(null));
+        executor.shutdownNow();
+    }
+
+    private static void cancelQuietly(Statement st) {
+        if (st == null) return;
+        try {
+            st.cancel();
+        } catch (SQLException | RuntimeException ignored) {
+            // best effort; the duplicated connection is closed when the abandoned task ends
+        }
+    }
+
+    private static void closeQuietly(Connection c) {
+        if (c == null) return;
+        try {
+            c.close();
+        } catch (SQLException e) {
+            log.debug("Closing telemetry connection failed: {}", e.getMessage());
+        }
+    }
+
+    private static String firstLine(Throwable t) {
+        String m = t.getMessage();
+        if (m == null || m.isBlank()) return t.getClass().getSimpleName();
+        int nl = m.indexOf('\n');
+        return nl < 0 ? m : m.substring(0, nl);
+    }
+
+    private static String quote(String s) {
+        return s.replace("'", "''");
+    }
+}

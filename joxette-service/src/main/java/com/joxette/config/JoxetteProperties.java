@@ -2,6 +2,7 @@ package com.joxette.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -25,6 +26,7 @@ public class JoxetteProperties {
     private ObjectStore objectStore = new ObjectStore();
     private StorageConsole storageConsole = new StorageConsole();
     private Security security = new Security();
+    private Telemetry telemetry = new Telemetry();
 
     // -----------------------------------------------------------------------
     // Clustering
@@ -1113,6 +1115,71 @@ public class JoxetteProperties {
     }
 
     // -----------------------------------------------------------------------
+    // Telemetry (OpenTelemetry export and the read side over Quack)
+    // -----------------------------------------------------------------------
+
+    public static class Telemetry {
+        private Otlp otlp = new Otlp();
+        private Query query = new Query();
+
+        public Otlp getOtlp() { return otlp; }
+        public void setOtlp(Otlp otlp) { this.otlp = otlp; }
+
+        public Query getQuery() { return query; }
+        public void setQuery(Query query) { this.query = query; }
+
+        /** OTLP export. application.yml also reads these keys through placeholders. */
+        public static class Otlp {
+            /** Export traces and metrics over OTLP/HTTP. */
+            private boolean enabled = false;
+            /** Collector base URL; /v1/traces, /v1/metrics and /v1/logs are appended. */
+            private String endpoint = "http://localhost:4318";
+            private Logs logs = new Logs();
+
+            public boolean isEnabled() { return enabled; }
+            public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+            public String getEndpoint() { return endpoint; }
+            public void setEndpoint(String endpoint) { this.endpoint = endpoint; }
+
+            public Logs getLogs() { return logs; }
+            public void setLogs(Logs logs) { this.logs = logs; }
+
+            public static class Logs {
+                /** Also export WARN+ / traced log records over OTLP. */
+                private boolean enabled = false;
+
+                public boolean isEnabled() { return enabled; }
+                public void setEnabled(boolean enabled) { this.enabled = enabled; }
+            }
+        }
+
+        /** Read side: Joxette queries joxette-telemetry over Quack from its own in-memory DuckDB. */
+        public static class Query {
+            /** Off: every /v1/telemetry endpoint answers 503 and every telemetry stream sends `unavailable`. */
+            private boolean enabled = false;
+            /** Quack {@code host:port} of joxette-telemetry. */
+            private String endpoint = "localhost:9494";
+            /** Quack query token. An admin credential: keep it in a Secret. */
+            private String token = "";
+            /** Per-query timeout, attach included. */
+            private Duration timeout = Duration.ofSeconds(5);
+
+            public boolean isEnabled() { return enabled; }
+            public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+            public String getEndpoint() { return endpoint; }
+            public void setEndpoint(String endpoint) { this.endpoint = endpoint; }
+
+            public String getToken() { return token; }
+            public void setToken(String token) { this.token = token; }
+
+            public Duration getTimeout() { return timeout; }
+            public void setTimeout(Duration timeout) { this.timeout = timeout; }
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Root getters/setters
     // -----------------------------------------------------------------------
 
@@ -1160,6 +1227,9 @@ public class JoxetteProperties {
 
     public Clustering getClustering() { return clustering; }
     public void setClustering(Clustering clustering) { this.clustering = clustering; }
+
+    public Telemetry getTelemetry() { return telemetry; }
+    public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }
 
     /** Fails binding on a negative compaction lookback rather than silently treating it as "no limit". */
     private static int requireNonNegativeLookback(int lookbackDays) {

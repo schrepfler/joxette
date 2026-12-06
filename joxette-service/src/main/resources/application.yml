@@ -291,3 +291,10 @@ joxette:
       endpoint: "http://localhost:4318"
       logs:
         enabled: false
+    # Read side: /v1/telemetry/* query joxette-telemetry over Quack from a dedicated
+    # in-memory DuckDB. Off by default; when off those endpoints answer 503.
+    query:
+      enabled: false
+      endpoint: "localhost:9494"
+      token: ""
+      timeout: 5s

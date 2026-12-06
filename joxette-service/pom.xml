@@ -229,6 +229,13 @@
             <artifactId>opentelemetry-sdk-testing</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- In-JVM telemetry lake (TelemetryServer) for the read-side ITs -->
+        <dependency>
+            <groupId>com.joxette</groupId>
+            <artifactId>joxette-telemetry</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-micrometer-tracing-test</artifactId>
