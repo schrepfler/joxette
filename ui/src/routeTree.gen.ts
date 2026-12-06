@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AboutRouteImport } from './routes/about'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as TracesIndexRouteImport } from './routes/traces/index'
 import { Route as TopicsIndexRouteImport } from './routes/topics/index'
 import { Route as StreamsIndexRouteImport } from './routes/streams/index'
 import { Route as SnapshotsIndexRouteImport } from './routes/snapshots/index'
@@ -24,6 +25,7 @@ import { Route as CompactionIndexRouteImport } from './routes/compaction/index'
 import { Route as ClusterIndexRouteImport } from './routes/cluster/index'
 import { Route as CatalogIndexRouteImport } from './routes/catalog/index'
 import { Route as BrokersIndexRouteImport } from './routes/brokers/index'
+import { Route as TracesTraceIdRouteImport } from './routes/traces/$traceId'
 import { Route as TopicsTopicRouteImport } from './routes/topics/$topic'
 import { Route as StreamsStreamIdRouteImport } from './routes/streams/$streamId'
 import { Route as MetricsPrometheusRouteImport } from './routes/metrics/prometheus'
@@ -43,6 +45,11 @@ const AboutRoute = AboutRouteImport.update({
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TracesIndexRoute = TracesIndexRouteImport.update({
+  id: '/traces/',
+  path: '/traces/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const TopicsIndexRoute = TopicsIndexRouteImport.update({
@@ -110,6 +117,11 @@ const BrokersIndexRoute = BrokersIndexRouteImport.update({
   path: '/brokers/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TracesTraceIdRoute = TracesTraceIdRouteImport.update({
+  id: '/traces/$traceId',
+  path: '/traces/$traceId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TopicsTopicRoute = TopicsTopicRouteImport.update({
   id: '/topics/$topic',
   path: '/topics/$topic',
@@ -172,6 +184,7 @@ export interface FileRoutesByFullPath {
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
   '/topics/$topic': typeof TopicsTopicRoute
+  '/traces/$traceId': typeof TracesTraceIdRoute
   '/brokers/': typeof BrokersIndexRoute
   '/catalog/': typeof CatalogIndexRoute
   '/cluster/': typeof ClusterIndexRoute
@@ -185,6 +198,7 @@ export interface FileRoutesByFullPath {
   '/snapshots/': typeof SnapshotsIndexRoute
   '/streams/': typeof StreamsIndexRoute
   '/topics/': typeof TopicsIndexRoute
+  '/traces/': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/topics/$topic/timeline': typeof TopicsTopicTimelineRoute
   '/entities/$entityType/': typeof EntitiesEntityTypeIndexRoute
@@ -199,6 +213,7 @@ export interface FileRoutesByTo {
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
   '/topics/$topic': typeof TopicsTopicRoute
+  '/traces/$traceId': typeof TracesTraceIdRoute
   '/brokers': typeof BrokersIndexRoute
   '/catalog': typeof CatalogIndexRoute
   '/cluster': typeof ClusterIndexRoute
@@ -212,6 +227,7 @@ export interface FileRoutesByTo {
   '/snapshots': typeof SnapshotsIndexRoute
   '/streams': typeof StreamsIndexRoute
   '/topics': typeof TopicsIndexRoute
+  '/traces': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/topics/$topic/timeline': typeof TopicsTopicTimelineRoute
   '/entities/$entityType': typeof EntitiesEntityTypeIndexRoute
@@ -227,6 +243,7 @@ export interface FileRoutesById {
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
   '/topics/$topic': typeof TopicsTopicRoute
+  '/traces/$traceId': typeof TracesTraceIdRoute
   '/brokers/': typeof BrokersIndexRoute
   '/catalog/': typeof CatalogIndexRoute
   '/cluster/': typeof ClusterIndexRoute
@@ -240,6 +257,7 @@ export interface FileRoutesById {
   '/snapshots/': typeof SnapshotsIndexRoute
   '/streams/': typeof StreamsIndexRoute
   '/topics/': typeof TopicsIndexRoute
+  '/traces/': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/topics/$topic_/timeline': typeof TopicsTopicTimelineRoute
   '/entities/$entityType/': typeof EntitiesEntityTypeIndexRoute
@@ -256,6 +274,7 @@ export interface FileRouteTypes {
     | '/metrics/prometheus'
     | '/streams/$streamId'
     | '/topics/$topic'
+    | '/traces/$traceId'
     | '/brokers/'
     | '/catalog/'
     | '/cluster/'
@@ -269,6 +288,7 @@ export interface FileRouteTypes {
     | '/snapshots/'
     | '/streams/'
     | '/topics/'
+    | '/traces/'
     | '/entities/$entityType/$entityId'
     | '/topics/$topic/timeline'
     | '/entities/$entityType/'
@@ -283,6 +303,7 @@ export interface FileRouteTypes {
     | '/metrics/prometheus'
     | '/streams/$streamId'
     | '/topics/$topic'
+    | '/traces/$traceId'
     | '/brokers'
     | '/catalog'
     | '/cluster'
@@ -296,6 +317,7 @@ export interface FileRouteTypes {
     | '/snapshots'
     | '/streams'
     | '/topics'
+    | '/traces'
     | '/entities/$entityType/$entityId'
     | '/topics/$topic/timeline'
     | '/entities/$entityType'
@@ -310,6 +332,7 @@ export interface FileRouteTypes {
     | '/metrics/prometheus'
     | '/streams/$streamId'
     | '/topics/$topic'
+    | '/traces/$traceId'
     | '/brokers/'
     | '/catalog/'
     | '/cluster/'
@@ -323,6 +346,7 @@ export interface FileRouteTypes {
     | '/snapshots/'
     | '/streams/'
     | '/topics/'
+    | '/traces/'
     | '/entities/$entityType/$entityId'
     | '/topics/$topic_/timeline'
     | '/entities/$entityType/'
@@ -338,6 +362,7 @@ export interface RootRouteChildren {
   MetricsPrometheusRoute: typeof MetricsPrometheusRoute
   StreamsStreamIdRoute: typeof StreamsStreamIdRoute
   TopicsTopicRoute: typeof TopicsTopicRoute
+  TracesTraceIdRoute: typeof TracesTraceIdRoute
   BrokersIndexRoute: typeof BrokersIndexRoute
   CatalogIndexRoute: typeof CatalogIndexRoute
   ClusterIndexRoute: typeof ClusterIndexRoute
@@ -351,6 +376,7 @@ export interface RootRouteChildren {
   SnapshotsIndexRoute: typeof SnapshotsIndexRoute
   StreamsIndexRoute: typeof StreamsIndexRoute
   TopicsIndexRoute: typeof TopicsIndexRoute
+  TracesIndexRoute: typeof TracesIndexRoute
   EntitiesEntityTypeEntityIdRoute: typeof EntitiesEntityTypeEntityIdRoute
   TopicsTopicTimelineRoute: typeof TopicsTopicTimelineRoute
   EntitiesEntityTypeIndexRoute: typeof EntitiesEntityTypeIndexRoute
@@ -373,6 +399,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/traces/': {
+      id: '/traces/'
+      path: '/traces'
+      fullPath: '/traces/'
+      preLoaderRoute: typeof TracesIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/topics/': {
@@ -466,6 +499,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof BrokersIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/traces/$traceId': {
+      id: '/traces/$traceId'
+      path: '/traces/$traceId'
+      fullPath: '/traces/$traceId'
+      preLoaderRoute: typeof TracesTraceIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/topics/$topic': {
       id: '/topics/$topic'
       path: '/topics/$topic'
@@ -546,6 +586,7 @@ const rootRouteChildren: RootRouteChildren = {
   MetricsPrometheusRoute: MetricsPrometheusRoute,
   StreamsStreamIdRoute: StreamsStreamIdRoute,
   TopicsTopicRoute: TopicsTopicRoute,
+  TracesTraceIdRoute: TracesTraceIdRoute,
   BrokersIndexRoute: BrokersIndexRoute,
   CatalogIndexRoute: CatalogIndexRoute,
   ClusterIndexRoute: ClusterIndexRoute,
@@ -559,6 +600,7 @@ const rootRouteChildren: RootRouteChildren = {
   SnapshotsIndexRoute: SnapshotsIndexRoute,
   StreamsIndexRoute: StreamsIndexRoute,
   TopicsIndexRoute: TopicsIndexRoute,
+  TracesIndexRoute: TracesIndexRoute,
   EntitiesEntityTypeEntityIdRoute: EntitiesEntityTypeEntityIdRoute,
   TopicsTopicTimelineRoute: TopicsTopicTimelineRoute,
   EntitiesEntityTypeIndexRoute: EntitiesEntityTypeIndexRoute,
