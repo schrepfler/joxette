@@ -29,6 +29,9 @@
   }, {
     "name" : "Compaction",
     "description" : "Manage DuckLake compaction runs that merge small Parquet files to reduce read amplification."
+  }, {
+    "name" : "Telemetry",
+    "description" : "Metric series, traces and the flow map, read from the joxette-telemetry lake over Quack. Every endpoint answers 503 (ERR_UPSTREAM_UNAVAILABLE) when telemetry reads are disabled or the lake is unreachable."
   } ],
   "paths" : {
     "/v1/transforms/{name}" : {
@@ -2672,6 +2675,242 @@
                   "additionalProperties" : {
                     "$ref" : "#/components/schemas/RecorderStatus"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/telemetry/traces" : {
+      "get" : {
+        "tags" : [ "Telemetry" ],
+        "summary" : "Root spans in a window",
+        "description" : "Newest first. runId is joxette.run.id on maintenance spans.",
+        "operationId" : "traces",
+        "parameters" : [ {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "name",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/TraceSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/telemetry/traces/{traceId}" : {
+      "get" : {
+        "tags" : [ "Telemetry" ],
+        "summary" : "Span tree of one trace",
+        "description" : "For the trace waterfall view.",
+        "operationId" : "trace",
+        "parameters" : [ {
+          "name" : "traceId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TraceView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/telemetry/metrics/stream" : {
+      "get" : {
+        "tags" : [ "Telemetry" ],
+        "summary" : "Live edge of up to 32 metric series over one connection (SSE)",
+        "description" : "event: bucket {series,t,value,min,max} for new or changed trailing buckets, where series is the request value verbatim; event: unavailable / available are connection-wide. Refetch gaps with /metrics/series on reconnect.",
+        "operationId" : "metricsStream",
+        "parameters" : [ {
+          "name" : "series",
+          "in" : "query",
+          "description" : "Repeat once per series (1–32): <name>|<tags>|<step>, e.g. joxette.messages.written|topic=orders|10 or joxette.consumer.lag||10. URL-encode the value.",
+          "required" : true,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SseEmitter"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/telemetry/metrics/series" : {
+      "get" : {
+        "tags" : [ "Telemetry" ],
+        "summary" : "Metric time series",
+        "description" : "Buckets aggregated with time_bucket. Counters: per-second rate. Gauges: avg/min/max. Histograms: mean. Empty buckets have value null (a gap, never 0). from/to are aligned to the step. step >= 10 s and at most 2000 points, otherwise 400.",
+        "operationId" : "series",
+        "parameters" : [ {
+          "name" : "name",
+          "in" : "query",
+          "description" : "Metric name, e.g. joxette.messages.written",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "tags",
+          "in" : "query",
+          "description" : "key=value pairs separated by commas; key 'instance' filters on service.instance.id",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "description" : "Window start, ISO-8601",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "description" : "Window end, ISO-8601",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "step",
+          "in" : "query",
+          "description" : "Bucket width in seconds, >= 10",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MetricSeries"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/telemetry/flow" : {
+      "get" : {
+        "tags" : [ "Telemetry" ],
+        "summary" : "Flow map for a window",
+        "description" : "Nodes are instances, topics and lake tables. instance→topic edges carry the write rate.",
+        "operationId" : "flow",
+        "parameters" : [ {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/FlowGraph"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/telemetry/flow/stream" : {
+      "get" : {
+        "tags" : [ "Telemetry" ],
+        "summary" : "Live flow map, last minute (SSE)",
+        "description" : "event: flow with a FlowGraph whenever it changes; event: unavailable / available.",
+        "operationId" : "flowStream",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SseEmitter"
                 }
               }
             }
@@ -8183,6 +8422,245 @@
         },
         "required" : [ "brokerId" ]
       },
+      "TraceSummary" : {
+        "type" : "object",
+        "properties" : {
+          "traceId" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "instanceId" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "startTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "durationNanos" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "runId" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "SpanNode" : {
+        "type" : "object",
+        "properties" : {
+          "spanId" : {
+            "type" : "string"
+          },
+          "parentSpanId" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "instanceId" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "statusMessage" : {
+            "type" : "string"
+          },
+          "startTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "startOffsetNanos" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "durationNanos" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "attributes" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          },
+          "events" : {
+            "type" : "array",
+            "items" : {
+              "type" : "object",
+              "additionalProperties" : { }
+            }
+          },
+          "children" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SpanNode"
+            }
+          }
+        }
+      },
+      "TraceView" : {
+        "type" : "object",
+        "properties" : {
+          "traceId" : {
+            "type" : "string"
+          },
+          "startTime" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "durationNanos" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "spanCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "truncated" : {
+            "type" : "boolean"
+          },
+          "roots" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SpanNode"
+            }
+          }
+        }
+      },
+      "SseEmitter" : {
+        "type" : "object",
+        "properties" : {
+          "timeout" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "MetricSeries" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "tags" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "kind" : {
+            "type" : "string",
+            "enum" : [ "COUNTER", "GAUGE", "HISTOGRAM" ]
+          },
+          "unit" : {
+            "type" : "string"
+          },
+          "stepSeconds" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "buckets" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SeriesBucket"
+            }
+          }
+        }
+      },
+      "SeriesBucket" : {
+        "type" : "object",
+        "properties" : {
+          "t" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "value" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "min" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "max" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }
+      },
+      "FlowEdge" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "source" : {
+            "type" : "string"
+          },
+          "target" : {
+            "type" : "string"
+          },
+          "recordsPerSec" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }
+      },
+      "FlowGraph" : {
+        "type" : "object",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "nodes" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FlowNode"
+            }
+          },
+          "edges" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FlowEdge"
+            }
+          }
+        }
+      },
+      "FlowNode" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "label" : {
+            "type" : "string"
+          }
+        }
+      },
       "InstanceRecord" : {
         "type" : "object",
         "properties" : {
@@ -8239,15 +8717,6 @@
               "type" : "string"
             },
             "uniqueItems" : true
-          }
-        }
-      },
-      "SseEmitter" : {
-        "type" : "object",
-        "properties" : {
-          "timeout" : {
-            "type" : "integer",
-            "format" : "int64"
           }
         }
       },

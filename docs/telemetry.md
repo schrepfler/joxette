@@ -78,8 +78,37 @@ Config: [`deploy/otel-collector/collector.yaml`](../deploy/otel-collector/collec
 - Export: OTLP/HTTP with `Authorization: Bearer <ingest token>`, a file-backed queue (5000 entries) and unlimited retry.
 - Health check on `:13133`.
 
+## Read side (Joxette → telemetry)
+
+Joxette reads the lake over Quack from its own in-memory DuckDB (`TelemetryQueryClient`), never through the recording catalog connection.
+
+| Property | Default | Compose env |
+|---|---|---|
+| `joxette.telemetry.query.enabled` | `false` | `JOXETTE_TELEMETRY_QUERY_ENABLED` |
+| `joxette.telemetry.query.endpoint` | `localhost:9494` | `joxette-telemetry:9494` |
+| `joxette.telemetry.query.token` | empty | `TELEMETRY_QUERY_TOKEN` (same value as the server) |
+| `joxette.telemetry.query.timeout` | `5s` | — |
+
+```bash
+JOXETTE_TELEMETRY_OTLP_ENABLED=true JOXETTE_TELEMETRY_QUERY_ENABLED=true \
+  docker compose -f docker-compose.app.yml --profile telemetry up
+curl -s "localhost:8080/v1/telemetry/metrics/series?name=joxette.messages.written&step=10&from=$(date -u -v-15M +%FT%TZ)&to=$(date -u +%FT%TZ)"
+curl -N localhost:8080/v1/telemetry/flow/stream
+```
+
+- Endpoints: `GET /v1/telemetry/metrics/series`, `/traces`, `/traces/{traceId}`, `/flow`; SSE `/metrics/stream`, `/flow/stream`. Disabled or unreachable gives 503 `ERR_UPSTREAM_UNAVAILABLE`; streams send `event: unavailable` and later `event: available`.
+- Query client: one query runs at a time per Quack attachment, because concurrent queries on duplicates of one attachment abort each other ("superseded by a new query"). A query that times out while *running*, or fails with an SQL error, drops its attachment and the next query re-attaches; a query that times out while *queued* does not. The 503 detail says "queued" or "running".
+- `/metrics/stream` is multiplexed: repeat `series=<name>|<tags>|<step>` (URL-encoded, 1–32 per connection), e.g. `curl -N "localhost:8080/v1/telemetry/metrics/stream?series=joxette.consumer.lag%7C%7C10&series=joxette.messages.written%7Ctopic%3Dorders%7C10"`. Each `bucket` event is `{series, t, value, min, max}` with `series` echoing the request value.
+- SSE delivery: every connection writes through `SseEventWriter`, a bounded queue of 256 events drained by its own virtual thread. A client that falls 256 events behind, or a failed write, closes that connection only; other clients are unaffected. Heartbeats go out at most every 2 s per connection. `unavailable` is sent once per connection when the first series fails, and `available` only once all failed series have recovered.
+- Series limits: step ≥ 10 s, step ≤ 86400 s (1 day) and ≤ 2000 points. Anything else, including unparseable or overflowing `from`/`to`, is 400 (not clamped).
+- Series values: counters are per-second rates, computed time-weighted per series (`sum(delta)/sum(elapsed)`) and then summed across matching series. A bucket that contains a series' first point reports records divided by the full step (Micrometer starts each meter's clock at creation, so this avoids a spike). Zero elapsed gives null. Duplicate cumulative points are dropped and resets handled. Gauges are avg/min/max, histograms the mean; empty buckets are `null`.
+- Live streams: one poller per (name, tags, step) per node, every 5 s, querying only when `max(snapshot_id)` of the lake changed; stopped 30 s after the last subscriber leaves.
+- Flow edges come from `joxette.write` spans (`topic`, `tables`) over at least the last 15 minutes (spans are tail-sampled); rates come from the `joxette.messages.written` counter.
+- Quack does not accept bound JDBC parameters or READ_ONLY attachments: parameters are bound as `SET VARIABLE` + `getvariable()`, and the client accepts only SELECT/WITH.
+
 ## Known limits
 
+- Read-side throughput is bounded by serialised reads per node (one query at a time per attachment): roughly 60–120 distinct live series keys per node before queued queries hit the 5 s timeout. Sharing the snapshot read and pooling attachments are possible later improvements.
 - Up to about 5 s of acknowledged data can be lost if the receiver is killed with `kill -9`, or if it is stopped with SIGKILL before its grace period ends. Graceful shutdown stops ingest and commits buffered data first, before waiting (at most 5 s) for housekeeping, so SIGTERM loses nothing as long as the platform allows about 30 s: compose sets `stop_grace_period: 30s`, and Kubernetes needs `terminationGracePeriodSeconds: 30` or more.
 - The Quack token is an admin credential. Do not expose `:9494` beyond trusted networks.
 - The Collector must run as a single replica, because tail sampling needs all spans of a trace on one instance.
