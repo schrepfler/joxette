@@ -66,4 +66,8 @@ public class ResourceNotFoundException extends JoxetteException {
     public static ResourceNotFoundException exportJob(String id) {
         return new ResourceNotFoundException("Export job not found: " + id);
     }
+
+    public static ResourceNotFoundException trace(String traceId) {
+        return new ResourceNotFoundException("Trace not found: " + traceId);
+    }
 }
