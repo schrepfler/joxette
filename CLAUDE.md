@@ -53,7 +53,7 @@ DuckDB is used as the DuckLake catalog database (not PostgreSQL). This means:
 - Single process only — no multi-process writes
 - All Kafka consumer threads share one DuckDB JDBC connection; DuckDB serializes writes internally
 - All JDBC operations on the shared `Connection` must be serialized via `synchronized(duckDB)` — reads included. The JDBC driver wraps a single native `duckdb_connection` C handle; concurrent Statement executions on that handle are not safe regardless of whether they are reads or writes.
-- Work that reaches object storage or must never wait on the shared monitor runs on its own `DuckDBConnection#duplicate()` (same instance, separate native handle), each synchronized on itself: compaction, retention, reconciliation, health/metrics probes (beans in `DuckDBConfig`), plus per-writer and per-export connections. A wedged httpfs call can then only hold its own connection's monitor. `SET` settings such as `http_timeout` are per-connection.
+- Work that reaches object storage or must never wait on the shared monitor runs on its own `DuckDBConnection#duplicate()` (same instance, separate native handle), each synchronized on itself: compaction, retention, reconciliation, health/metrics probes, stream timeline reads (beans in `DuckDBConfig`), plus per-writer and per-export connections. A wedged httpfs call can then only hold its own connection's monitor. `SET` settings such as `http_timeout` are per-connection.
 - If multi-process writes are needed later, there is a **three-stage scaling path** (see `docs/catalog-scaling.md`):
   1. **Embedded DuckDB** (current) — single process, zero ops overhead
   2. **Quack server** (DuckDB 1.5.3+, beta) — DuckDB semantics, multi-process, no PostgreSQL needed; evaluate at DuckDB 2.0 GA
@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS lake.main.general_{sanitized_topic} (
 ```
 
 Partitioned in DuckLake by `epoch_day(recorded_at)` and sorted by `(kafka_timestamp, kafka_partition, kafka_offset)`, both declared in the `CREATE TABLE`. Stats are skipped for `kafka_value` and `headers`.
+
+Note: `kafka_value_str` has been dropped by a SchemaManager migration; JSON is read with `TRY(decode(kafka_value))`.
 
 ### Entity Cassette Table (one per entity type, in DuckLake)
 
@@ -465,6 +467,16 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 | GET | `/cassettes/entities/{entity_type}/{entity_id}/stats` | — | Message count, time range, source topics |
 | GET | `/cassettes/entities/{entity_type}/search` | `from`, `to`, `source_topic`, `min_messages`, `limit` | Find entities matching criteria |
 | POST | `/cassettes/entities/{entity_type}/batch` | body: `{ids[≤100], from, to, messageTypes, lastN, dedup, output, stateFold, responseFormat, timelineBucket}` | Replay up to 100 entity IDs as one NDJSON stream, grouped by entity |
+
+**Stream timeline** (`com.joxette.timeline`, see [`docs/stream-timeline.md`](docs/stream-timeline.md)):
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/timeline/density` | Counts per (lane, colour, bucket); top 50 lanes + pinned + `other` |
+| GET | `/timeline/events` | Events in time order, ≤ 2000 per page, signed cursor, `find` |
+| GET | `/timeline/follow` | Multiplexed SSE: `event`, `lane-status`, `unavailable`, `available` |
+
+All three run on per-query `duplicate()`s of `streamsDuckDbConnection` (8 platform threads, 10 s timeout including queue wait, 503 on timeout), never on the shared connection.
 
 Entity replay shaping params:
 - `output` = `events` (default) \| `state` (fold to current-state JSON; `state_fold` = `merge_patch` \| `last_value` \| `last_per_topic`) \| `diff` (per-event field deltas)

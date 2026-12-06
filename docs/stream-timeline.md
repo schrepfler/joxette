@@ -1,0 +1,80 @@
+# Stream timeline API
+
+Read API behind the UI's unified stream timeline (`/stream`, `/topics/<t>/timeline`, `/entities/<type>/<id>/timeline`).
+Code: `joxette-service/src/main/java/com/joxette/timeline/`. It reads only the general cassette tables and the
+entity tables (plus the config tables), never the telemetry lake.
+
+## Query execution
+
+Every query runs on its own `duplicate()` of the `streamsDuckDbConnection` bean, never on the shared connection
+and never inside `synchronized(duckDB)`, so a slow read cannot block recording.
+
+- A fixed pool of 8 platform threads (JNI calls pin virtual-thread carriers) caps concurrency at 8 queries.
+- Each query has a 10 s budget. Waiting for a free slot counts towards it.
+- Each duplicate gets `SET TimeZone = 'UTC'`, `SET http_retries = 1` and `SET http_timeout = 10` (settings are per connection).
+  The timeout bounds a wedged object-storage read that `Statement.cancel()` cannot unblock.
+- A timeout or SQL failure is a 503 `ERR_UPSTREAM_UNAVAILABLE`. The detail says `queued` (never got a slot) or `running`.
+  SQL and paths are logged at WARN only, never returned.
+
+## Endpoints
+
+| Endpoint | Notes |
+|---|---|
+| `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
+| `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`. `preview` is the first 256 chars of the value. Optional `find`. |
+| `GET /v1/timeline/follow` | SSE, see below. |
+
+Common parameters:
+
+- `topics=a,b` (1 to 20 recorded topics, none `entity_only`) **or** `entity=<type>:<id>` (split at the first `:`, id 1 to 512 chars). Exactly one.
+- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path>`. Default `lanesBy` is `partition` for a single topic, else `topic`.
+- `filter`, repeatable (at most 20): `<dim|hide>:<key>:<value>`. Key is a lane dimension or `key`. Only `hide` is applied on the server; `dim` is accepted and ignored.
+  Empty values are rejected (400); use `(none)` to match NULL or missing values. A `partition` filter value must be an integer.
+- `pinned`, repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
+- `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
+- A NULL dimension value is the lane `(none)`.
+
+Limits: 20 topics, 50 lanes, 2000 buckets, 2000 events per page, 20 filters, filter values 1024 chars.
+Header keys match `[A-Za-z0-9._-]{1,128}`; JSON paths are a `$.a.b[0]` subset. Malformed input is a 400 `ERR_VALIDATION`,
+an unknown topic or entity type a 404, a bad cursor a 400 `ERR_INVALID_CURSOR`.
+
+Header values are the stored text: UTF-8, or standard base64 for non-UTF-8 bytes. JSON dimensions decode `kafka_value`
+(`kafka_value_str` no longer exists); non-UTF-8 or non-JSON values read as `(none)`.
+
+### Find (events only)
+
+`find=key:<v> | entity:<id> | text:<v> | json:<path>:<v>`, at most one, value non-empty (max 1024 chars).
+Matches come back in time order like any page. `entity:` find prunes by entity bucket and by the time window.
+
+### Entity attribution
+
+For topic sources, each event may carry `entity {type, id}`. It is computed with the recorder's own routing rules via the
+side-effect-free `MessageRouter.resolveEntityRoutes`, and extraction failures are never logged. Entity sources take the
+entity from the entity table.
+
+### Follow
+
+SSE events: `event` (a `StreamEvent`), `lane-status {topic, state}` (`recording | paused | removed`), `unavailable {detail}`,
+`available {}`, plus `: heartbeat` comments every `joxette.replay.follow.heartbeat-seconds` (default 15 s).
+
+- Starts at the moment of connection; clients fill gaps with `/events`.
+- `lane-status` is sent once per topic on connect and again on pause, resume or delete.
+- Events are de-duplicated by the per-(topic, partition) offset high-water mark. The mark is reset when a lane is removed or re-created.
+- Keys are raw strings (the bus carries the key as the consumer string).
+- `unavailable` / `available` come from a heartbeat probe that reads recorder states through the catalog each heartbeat:
+  one `unavailable` per outage, `available` on recovery.
+- On subscription overflow or a full writer queue the server sends `unavailable` and then closes; the client reconnects and refills via `/events`.
+- One bus subscription per topic (one for an entity) counts towards `joxette.replay.follow.max-subscriptions`, shared with the
+  existing follow endpoints. Exceeding it is a 409.
+
+```bash
+curl -s "localhost:8080/v1/timeline/density?topics=feed.betgenius.fixture.v1&lanesBy=partition&colourBy=header:__TypeId__&from=$(date -u -v-1H +%FT%TZ)&to=$(date -u +%FT%TZ)&step=60" | jq '.lanes[] | {lane, total}'
+curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lanesBy=partition"
+```
+
+## Known limits
+
+- Exponent doubles in JSON lanes can render differently live (`1.0E21`) than in history (`1e21`).
+- Entity attribution uses today's routing config, even for older records.
+- A deleted topic's follow feed stays open until the client disconnects (so a topic re-created under the same name is followed without reconnecting).
+- Density counts are not de-duplicated; events are.

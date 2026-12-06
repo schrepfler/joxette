@@ -8,6 +8,8 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.Parameters;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -85,6 +87,8 @@ public class StreamTimelineController {
                     + "event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.")
     @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
             array = @ArraySchema(schema = @Schema(type = "string")))
+    @ApiResponse(responseCode = "200", description = "SSE stream; lane-status events carry a LaneStatus",
+            content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(implementation = LaneStatus.class)))
     @GetMapping(value = "/follow", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter follow(
             @RequestParam(required = false) String topics,

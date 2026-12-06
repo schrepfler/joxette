@@ -6,6 +6,9 @@
     "version" : "0.1.0"
   },
   "tags" : [ {
+    "name" : "Stream Timeline",
+    "description" : "Density, events and live follow over recorded topics or one entity, for the unified stream timeline. Reads the cassettes on a duplicated connection with a 10 s timeout."
+  }, {
     "name" : "Catalog",
     "description" : "Ad-hoc SQL execution against the embedded DuckDB catalog. Intended for diagnostics and exploration."
   }, {
@@ -2675,6 +2678,261 @@
                   "additionalProperties" : {
                     "$ref" : "#/components/schemas/RecorderStatus"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/timeline/follow" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Live events for every lane of a source (SSE)",
+        "description" : "event: event (StreamEvent), event: lane-status ({topic, state}), event: unavailable ({detail}), event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.",
+        "operationId" : "follow",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "lanesBy",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "colourBy",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "filter",
+          "in" : "query",
+          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "SSE stream; lane-status events carry a LaneStatus",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/LaneStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/timeline/events" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Events in time order, paged",
+        "description" : "At most 2000 per page; pass cursor back for the next page. find = key:<v> | entity:<id> | text:<v> | json:<path>:<v>.",
+        "operationId" : "events",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "lanesBy",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "colourBy",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 2000
+          }
+        }, {
+          "name" : "cursor",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "find",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "filter",
+          "in" : "query",
+          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamEventPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/timeline/density" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Event counts per lane, colour and bucket",
+        "description" : "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). Bucket t is epoch milliseconds; empty buckets are omitted.",
+        "operationId" : "density",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "lanesBy",
+          "in" : "query",
+          "description" : "topic | partition | messageType | header:<key> | json:<path>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "colourBy",
+          "in" : "query",
+          "description" : "Same dimensions as lanesBy; optional",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "step",
+          "in" : "query",
+          "description" : "Bucket width in seconds (>= 1)",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }, {
+          "name" : "filter",
+          "in" : "query",
+          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }, {
+          "name" : "pinned",
+          "in" : "query",
+          "description" : "Repeatable lane value that is always returned",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DensityResponse"
                 }
               }
             }
@@ -7362,7 +7620,7 @@
       },
       "Header" : {
         "type" : "object",
-        "description" : "A single Kafka message header key/value pair. The value is base64url-encoded (no padding).",
+        "description" : "A single Kafka message header key/value pair. The value is the stored text: UTF-8, or standard base64 when the original bytes were not UTF-8.",
         "properties" : {
           "key" : {
             "type" : "string",
@@ -7371,7 +7629,7 @@
           },
           "value" : {
             "type" : "string",
-            "description" : "Base64url-encoded header value (no padding)",
+            "description" : "Stored header value (UTF-8 text, or standard base64 for non-UTF-8 bytes)",
             "example" : "YXBwbGljYXRpb24vanNvbg"
           }
         }
@@ -7838,7 +8096,7 @@
       },
       "CassetteRecord" : {
         "type" : "object",
-        "description" : "A single message recorded from a Kafka topic. `key`, `value`, and header values are base64url-encoded (no padding) because they are raw bytes from the Kafka wire format. Null fields are omitted from the JSON response.",
+        "description" : "A single message recorded from a Kafka topic. `key` and `value` are base64url-encoded (no padding) because they are raw bytes from the Kafka wire format; header values are the stored text (UTF-8, or standard base64 when the bytes were not UTF-8). Null fields are omitted from the JSON response.",
         "example" : {
           "topic" : "orders",
           "partition" : 0,
@@ -8429,6 +8687,223 @@
           }
         },
         "required" : [ "brokerId" ]
+      },
+      "LaneStatus" : {
+        "type" : "object",
+        "description" : "Recorder state of one topic, sent as event: lane-status",
+        "properties" : {
+          "topic" : {
+            "type" : "string",
+            "description" : "Topic name"
+          },
+          "state" : {
+            "type" : "string",
+            "description" : "recording | paused | removed",
+            "enum" : [ "recording", "paused", "removed" ]
+          }
+        }
+      },
+      "StreamEntityRef" : {
+        "type" : "object",
+        "description" : "The entity an event is routed to",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "description" : "Entity type"
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "Entity id"
+          }
+        }
+      },
+      "StreamEvent" : {
+        "type" : "object",
+        "description" : "One recorded event, as listed by /timeline/events and pushed by /timeline/follow",
+        "properties" : {
+          "topic" : {
+            "type" : "string",
+            "description" : "Source topic"
+          },
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Kafka partition"
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Kafka offset"
+          },
+          "timestamp" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Kafka (producer) timestamp"
+          },
+          "recordedAt" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "When Joxette recorded it"
+          },
+          "key" : {
+            "type" : "string",
+            "description" : "Key as UTF-8, or base64 when not UTF-8"
+          },
+          "messageType" : {
+            "type" : "string",
+            "description" : "Message type, or null"
+          },
+          "lane" : {
+            "type" : "string",
+            "description" : "Its lanesBy value"
+          },
+          "colour" : {
+            "type" : "string",
+            "description" : "Its colourBy value, or null without colourBy"
+          },
+          "entity" : {
+            "$ref" : "#/components/schemas/StreamEntityRef",
+            "description" : "Routed entity, or null"
+          },
+          "preview" : {
+            "type" : "string",
+            "description" : "First 256 characters of the value (UTF-8, else base64)"
+          }
+        }
+      },
+      "StreamEventPage" : {
+        "type" : "object",
+        "description" : "A page of events in time order",
+        "properties" : {
+          "events" : {
+            "type" : "array",
+            "description" : "At most 2000 events",
+            "items" : {
+              "$ref" : "#/components/schemas/StreamEvent"
+            }
+          },
+          "cursor" : {
+            "type" : "string",
+            "description" : "Pass back as cursor for the next page; null on the last page"
+          },
+          "hasMore" : {
+            "type" : "boolean",
+            "description" : "True when another page exists"
+          }
+        }
+      },
+      "DensityBucket" : {
+        "type" : "object",
+        "description" : "Event count in one bucket of one lane; buckets with no events are omitted",
+        "properties" : {
+          "t" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Bucket start, epoch milliseconds, aligned to stepSeconds since the epoch"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Events in the bucket"
+          },
+          "byColour" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int64"
+            },
+            "description" : "Count per colourBy value; empty when colourBy is absent"
+          }
+        }
+      },
+      "DensityLane" : {
+        "type" : "object",
+        "description" : "One lane: one value of the lanesBy dimension",
+        "properties" : {
+          "lane" : {
+            "type" : "string",
+            "description" : "Lane value; \"(none)\" when the dimension is NULL"
+          },
+          "total" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Events in the window"
+          },
+          "pinned" : {
+            "type" : "boolean",
+            "description" : "True when the request pinned this value"
+          },
+          "buckets" : {
+            "type" : "array",
+            "description" : "Non-empty buckets in time order",
+            "items" : {
+              "$ref" : "#/components/schemas/DensityBucket"
+            }
+          }
+        }
+      },
+      "DensityResponse" : {
+        "type" : "object",
+        "description" : "Counts per (lane, colour, bucket) over [from, to)",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Window start, floored to the step"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Window end, ceiled to the step"
+          },
+          "stepSeconds" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Bucket width in seconds"
+          },
+          "lanesBy" : {
+            "type" : "string",
+            "description" : "The lanesBy dimension"
+          },
+          "colourBy" : {
+            "type" : "string",
+            "description" : "The colourBy dimension, or null"
+          },
+          "lanes" : {
+            "type" : "array",
+            "description" : "At most 50 lanes: pinned first, then by count",
+            "items" : {
+              "$ref" : "#/components/schemas/DensityLane"
+            }
+          },
+          "other" : {
+            "$ref" : "#/components/schemas/OtherLane",
+            "description" : "Everything else, or null when nothing was folded"
+          }
+        }
+      },
+      "OtherLane" : {
+        "type" : "object",
+        "description" : "Every lane value beyond the 50 returned lanes, folded together",
+        "properties" : {
+          "total" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Events in the folded lanes"
+          },
+          "values" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Number of distinct folded lane values"
+          },
+          "buckets" : {
+            "type" : "array",
+            "description" : "Non-empty buckets in time order",
+            "items" : {
+              "$ref" : "#/components/schemas/DensityBucket"
+            }
+          }
+        }
       },
       "TraceSummary" : {
         "type" : "object",
