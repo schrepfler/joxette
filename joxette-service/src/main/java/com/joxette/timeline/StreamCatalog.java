@@ -1,0 +1,121 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.ValidationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Checks a {@link StreamQuery} against the config tables, read through the executor (a
+ * duplicated connection), so validation never waits on the shared monitor either.
+ */
+public class StreamCatalog {
+
+    private static final Logger log = LoggerFactory.getLogger(StreamCatalog.class);
+
+    /** The {@code entity_type_configs.bucket_count} column default. */
+    static final int DEFAULT_BUCKETS = 256;
+
+    private record TopicRow(String mode, boolean paused) {}
+
+    private final StreamQueryExecutor executor;
+    private final StreamSql sql;
+    private final Set<String> warnedTypes = ConcurrentHashMap.newKeySet();
+
+    public StreamCatalog(StreamQueryExecutor executor, StreamSql sql) {
+        this.executor = executor;
+        this.sql = sql;
+    }
+
+    public ResolvedSource resolve(StreamQuery q) {
+        return switch (q.source()) {
+            case StreamSource.Topics t -> resolveTopics(t.topics());
+            case StreamSource.Entity e -> resolveEntity(e.type(), e.id());
+        };
+    }
+
+    private ResolvedSource resolveTopics(List<String> topics) {
+        Map<String, TopicRow> rows = topicRows(topics);
+        Map<String, Boolean> paused = new LinkedHashMap<>();
+        for (String t : topics) {
+            TopicRow row = rows.get(t);
+            if (row == null) throw ResourceNotFoundException.topic(t);
+            if ("entity_only".equals(row.mode())) {
+                throw ValidationException.field("topics", "'" + t + "' records entity cassettes only (mode entity_only); "
+                        + "open one of its entities instead");
+            }
+            paused.put(t, row.paused());
+        }
+        return ResolvedSource.ofTopics(topics, paused);
+    }
+
+    private ResolvedSource resolveEntity(String type, String id) {
+        // Distinguish "no such type" (404) from a NULL/non-positive bucket_count (fallback).
+        record Found(boolean exists, int buckets) {}
+        Found found = executor.query(sql.entityTypeBuckets(type), rs -> {
+            if (!rs.next()) return new Found(false, 0);
+            int b = rs.getInt(1);
+            return new Found(true, rs.wasNull() ? 0 : b);
+        });
+        if (!found.exists()) throw ResourceNotFoundException.entityType(type);
+        int buckets = safeBuckets(type, found.buckets());
+        List<String> routed = executor.query(sql.entitySourceTopics(type), rs -> {
+            List<String> out = new ArrayList<>();
+            while (rs.next()) out.add(rs.getString(1));
+            return out;
+        });
+        Map<String, Boolean> paused = new HashMap<>();
+        topicRows(routed).forEach((t, row) -> paused.put(t, row.paused()));
+        return ResolvedSource.ofEntity(type, id, buckets, routed, paused);
+    }
+
+    /**
+     * A misconfigured bucket count must not reach {@code computeBucket} (floorMod by zero throws).
+     * Falls back to the column default and warns once per entity type.
+     */
+    int safeBuckets(String type, int configured) {
+        if (configured > 0) return configured;
+        if (warnedTypes.add(type)) {
+            log.warn("entity type '{}' has bucket_count {}; using the default {} for the stream timeline",
+                    type, configured, DEFAULT_BUCKETS);
+        }
+        return DEFAULT_BUCKETS;
+    }
+
+    /** RECORDING, PAUSED, or REMOVED (no longer in {@code topic_configs}) per topic. */
+    public Map<String, LaneStatus.State> laneStates(List<String> topics) {
+        Map<String, TopicRow> rows = topicRows(topics);
+        Map<String, LaneStatus.State> states = new HashMap<>();
+        for (String t : topics) {
+            TopicRow row = rows.get(t);
+            states.put(t, row == null ? LaneStatus.State.REMOVED : row.paused() ? LaneStatus.State.PAUSED : LaneStatus.State.RECORDING);
+        }
+        return states;
+    }
+
+    public List<String> entityTypesForTopics(List<String> topics) {
+        if (topics.isEmpty()) return List.of();
+        return executor.query(sql.entityTypesForTopics(topics), rs -> {
+            List<String> out = new ArrayList<>();
+            while (rs.next()) out.add(rs.getString(1));
+            return out;
+        });
+    }
+
+    private Map<String, TopicRow> topicRows(List<String> topics) {
+        if (topics.isEmpty()) return Map.of();
+        return executor.query(sql.topicConfigs(topics), rs -> {
+            Map<String, TopicRow> out = new HashMap<>();
+            while (rs.next()) out.put(rs.getString("topic"), new TopicRow(rs.getString("mode"), rs.getBoolean("paused")));
+            return out;
+        });
+    }
+}

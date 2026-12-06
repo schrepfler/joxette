@@ -160,6 +160,17 @@ public class DuckDBConfig {
     }
 
     /**
+     * Parent of the stream timeline's per-query duplicates ({@code StreamQueryExecutor}).
+     * Stream reads (density, events, follow probes) reach object storage, so they never run
+     * on the shared connection: each query duplicates this connection, which only ever locks
+     * its own monitor around {@code duplicate()}.
+     */
+    @Bean(destroyMethod = "close")
+    public Connection streamsDuckDbConnection(Connection duckDbConnection) throws SQLException {
+        return ((DuckDBConnection) duckDbConnection).duplicate();
+    }
+
+    /**
      * jOOQ {@link DSLContext} backed by the shared DuckDB connection.
      *
      * <p>{@link SQLDialect#DUCKDB} enables DuckDB-specific SQL rendering
