@@ -6,6 +6,8 @@ import org.duckdb.DuckDBConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -63,8 +65,9 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         if (closed) throw UpstreamUnavailableException.telemetry("client closed", null);
 
         AtomicReference<Statement> running = new AtomicReference<>();
+        AtomicReference<DuckDBConnection> used = new AtomicReference<>();
         Future<T> future = executor.submit(() -> {
-            try (Connection conn = connection()) {
+            try (Connection conn = connection(used)) {
                 SqlVariables.bind(conn, query.params());
                 try (Statement st = conn.createStatement()) {
                     running.set(st);
@@ -79,12 +82,14 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         } catch (TimeoutException e) {
             cancelQuietly(running.get());
             future.cancel(true);
-            invalidate();
+            invalidate(used.get());
             throw UpstreamUnavailableException.telemetry(
                     "query timed out after " + settings.timeout().toMillis() + " ms", e);
         } catch (ExecutionException e) {
-            invalidate();
             Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof SQLException || cause instanceof IOException || cause instanceof UncheckedIOException) {
+                invalidate(used.get());   // mapper bugs (other RuntimeExceptions) keep the attachment
+            }
             throw UpstreamUnavailableException.telemetry(firstLine(cause), cause);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -93,10 +98,10 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         }
     }
 
-    private Connection connection() throws SQLException {
+    private Connection connection(AtomicReference<DuckDBConnection> used) throws SQLException, InterruptedException {
         DuckDBConnection b = base.get();
         if (b == null) {
-            attachLock.lock();      // runs on the query VT, bounded by the caller's timeout
+            attachLock.lockInterruptibly();      // runs on the query VT, bounded by the caller's timeout
             try {
                 b = base.get();
                 if (b == null) {
@@ -107,7 +112,15 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                 attachLock.unlock();
             }
         }
-        return b.duplicate();
+        used.set(b);
+        Connection dup = (Connection) b.duplicate();
+        try (Statement st = dup.createStatement()) {
+            st.execute("SET TimeZone = 'UTC'");   // SET is per connection
+        } catch (SQLException | RuntimeException e) {
+            closeQuietly(dup);
+            throw e;
+        }
+        return dup;
     }
 
     private DuckDBConnection attach() throws SQLException {
@@ -132,9 +145,9 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
     }
 
     /** Drops the attachment without blocking the caller; the next query re-attaches. */
-    private void invalidate() {
-        DuckDBConnection b = base.getAndSet(null);
-        if (b != null && !closed) {
+    private void invalidate(DuckDBConnection failed) {
+        if (failed != null && base.compareAndSet(failed, null) && !closed) {
+            DuckDBConnection b = failed;
             executor.execute(() -> closeQuietly(b));
         }
     }

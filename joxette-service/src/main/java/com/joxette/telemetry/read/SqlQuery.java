@@ -2,8 +2,8 @@ package com.joxette.telemetry.read;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * A read-only telemetry query. Parameters are bound as DuckDB variables by
@@ -12,10 +12,12 @@ import java.util.Map;
  */
 public record SqlQuery(String sql, Map<String, Object> params) {
 
+    private static final Pattern READ_ONLY_HEAD =
+            Pattern.compile("^(SELECT|WITH)(?![A-Za-z0-9_$])", Pattern.CASE_INSENSITIVE);
+
     public SqlQuery {
-        String head = sql.stripLeading().toUpperCase(Locale.ROOT);
-        if (!head.startsWith("SELECT") && !head.startsWith("WITH")) {
-            throw new IllegalArgumentException("Telemetry queries must be SELECT or WITH: " + sql);
+        if (!READ_ONLY_HEAD.matcher(sql.stripLeading()).find() || sql.indexOf(';') >= 0) {
+            throw new IllegalArgumentException("Telemetry queries must be a single SELECT or WITH statement: " + sql);
         }
         params = Collections.unmodifiableMap(new LinkedHashMap<>(params));
     }

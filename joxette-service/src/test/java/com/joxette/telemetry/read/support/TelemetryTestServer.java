@@ -56,6 +56,7 @@ public final class TelemetryTestServer implements AutoCloseable {
                 "TELEMETRY_DATA_PATH", dir.resolve("data") + "/",
                 "TELEMETRY_OTLP_LISTEN", "otlp:0.0.0.0:" + otlpPort,
                 "TELEMETRY_QUACK_LISTEN", "quack:0.0.0.0:" + quackPort,
+                "TELEMETRY_ADMIN_PORT", String.valueOf(freePort()),
                 "TELEMETRY_INGEST_TOKEN", INGEST_TOKEN,
                 "TELEMETRY_QUERY_TOKEN", QUERY_TOKEN)));
     }

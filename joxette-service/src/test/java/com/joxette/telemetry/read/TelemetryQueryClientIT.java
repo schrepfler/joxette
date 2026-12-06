@@ -117,4 +117,22 @@ class TelemetryQueryClientIT {
                     assertThat(count(client, "it.restart.counter")).isGreaterThanOrEqualTo(1));
         }
     }
+
+    @Test
+    void aSlowQueryTimesOutAndTheClientRecovers() {
+        try (TelemetryQueryClient client = client(telemetry.quackEndpoint(), TelemetryTestServer.QUERY_TOKEN, Duration.ofMillis(200))) {
+            SqlQuery slow = new SqlQuery("SELECT count(*) FROM range(10000000000) a, range(1000) b", Map.of());
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> client.query(slow, rs -> { rs.next(); return rs.getLong(1); }))
+                    .isInstanceOf(UpstreamUnavailableException.class)
+                    .hasMessageContaining("timed out");
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+
+            SqlQuery fast = new SqlQuery("SELECT 1", Map.of());
+            await().atMost(Duration.ofSeconds(15)).ignoreExceptions().untilAsserted(() -> {
+                long one = client.query(fast, rs -> { rs.next(); return rs.getLong(1); });
+                assertThat(one).isEqualTo(1L);
+            });
+        }
+    }
 }

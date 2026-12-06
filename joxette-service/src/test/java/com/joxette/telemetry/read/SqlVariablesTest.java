@@ -69,7 +69,8 @@ class SqlVariablesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"DROP TABLE x", "INSERT INTO t VALUES (1)", "ATTACH 'x' AS y", "  delete from t"})
+    @ValueSource(strings = {"DROP TABLE x", "INSERT INTO t VALUES (1)", "ATTACH 'x' AS y", "  delete from t",
+            "SELECTX 1", "withdraw 1", "SELECT 1; DROP TABLE t", "SELECT 1;"})
     void sqlQueryRejectsNonSelectStatements(String sql) {
         assertThatThrownBy(() -> new SqlQuery(sql, Map.of())).isInstanceOf(IllegalArgumentException.class);
     }
