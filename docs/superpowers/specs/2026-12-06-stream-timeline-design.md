@@ -14,7 +14,7 @@ Joxette gets one timeline view for its recorded event streams. The view adapts t
 
 | # | Sub-project | Contents |
 |---|---|---|
-| 1 | **Unified stream timeline** (this spec) | The new component, the `/stream` page and the two existing timeline routes, fed by Joxette's recordings (the lake) for both live and history. Shareable view links. |
+| 1 | **Unified stream timeline** (this spec) | The new component, the `/timeline` page and the two existing timeline routes, fed by Joxette's recordings (the lake) for both live and history. Shareable view links. |
 | 2 | Live from Kafka | A selectable source that reads topics straight from Kafka through a read-only consumer, including topics that Joxette does not record. |
 | 3 | Collaboration | Saved Sets, timeline notes, embed code and copy-trace-as-JSON. These need server-side storage. |
 
@@ -55,14 +55,14 @@ All three endpoints read the recorded cassettes, meaning the general topic table
 
 **Endpoints:**
 
-- **`GET /v1/streams/density`**: counts per (lane, colour, bucket) over `[from, to)` at `step`.
+- **`GET /v1/timeline/density`**: counts per (lane, colour, bucket) over `[from, to)` at `step`.
   - `step` is at least 1 s. A request may return at most 2,000 buckets; more is a 400.
   - Result: the top 50 lane values by count in the window, plus `pinned`, plus an `other` lane with its total and its number of distinct values.
   - Each lane returns `{lane, total, buckets:[{t, count, byColour:{value: count}}]}`. Buckets with no events are omitted, and the client treats a missing bucket as zero.
-- **`GET /v1/streams/events`**: the events in `[from, to)`, in time order, at most 2,000 per page, with a cursor.
+- **`GET /v1/timeline/events`**: the events in `[from, to)`, in time order, at most 2,000 per page, with a cursor.
   - Each event carries `topic`, `partition`, `offset`, `timestamp`, `recordedAt`, `key`, `messageType`, `lane`, `colour`, `entity` (`{type, id}` when routed) and `preview` (the first 256 characters of the value).
   - The full value is fetched through the existing cassette replay endpoints.
-- **`GET /v1/streams/follow`** (SSE): live events for the source, with one connection carrying all lanes.
+- **`GET /v1/timeline/follow`** (SSE): live events for the source, with one connection carrying all lanes.
   - It multiplexes the existing replay follow mechanism, one cursor per topic.
   - It writes through the non-blocking `SseEventWriter` from sub-project 3a: a bounded queue of 256 that closes the connection on overflow, plus heartbeats.
   - Events:
@@ -100,7 +100,7 @@ All three endpoints read the recorded cassettes, meaning the general topic table
 | `StreamTimeline.tsx` | Composes the units above. Its props are `initialSource`, `defaultLanesBy`, and the dataset summary panel slot. |
 
 **Routes:**
-- `/stream` is new, for multi-topic, and is added to the nav.
+- `/timeline` is new, for multi-topic, and is added to the nav.
 - `/topics/$topic/timeline` becomes `StreamTimeline` with a single-topic source and `lanesBy=partition`.
 - `/entities/$type/$id/timeline` becomes `StreamTimeline` with source `entity=type:id` and `lanesBy=topic`.
 - `CassetteTimeline.tsx` and its tests are deleted once nothing imports it.
@@ -110,7 +110,7 @@ All three endpoints read the recorded cassettes, meaning the general topic table
 **Density vs events.** For each lane, the view uses the density counts for the visible window. If the visible events across the lanes number at most 2,000, it fetches them and draws markers. Otherwise it draws density cells. Lanes switch independently.
 
 **Live.**
-- When the window is pinned to now, one `/streams/follow` connection feeds all lanes.
+- When the window is pinned to now, one `/timeline/follow` connection feeds all lanes.
 - Each event is appended to the newest chunk, and its density bucket is incremented on the client.
 - Scrolling back unpins the view, and the Live button re-pins it, matching `/metrics`.
 
