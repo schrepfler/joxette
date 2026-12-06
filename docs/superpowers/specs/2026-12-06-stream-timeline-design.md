@@ -167,3 +167,17 @@ All three endpoints read the recorded cassettes, meaning the general topic table
 - Saved Sets, timeline notes, embed and copy-trace (sub-project 3).
 - Failure and changed-payload flags.
 - StreamView's own server, its storage and its broker adapters.
+
+## Addendum (2026-12-06): StreamView JSON preview in the side panel
+
+The side panel renders the selected event with a port of StreamView's JSON preview (`highlight()`, `index.html` 1565–1590, and its `pre.code` CSS, lines 132–135 and 234–239). It does not use the generic `JsonView` tree. `JsonView` stays unchanged everywhere else.
+
+- **Meta grid** (StreamView's `dt`/`dd` cells): topic, partition, offset, Kafka timestamp, recorded at, key, message type and entity.
+- **Headers**: one line per header, `key: value`. Clicking one adds a `header:<key>` chip.
+- **Payload**: pretty-printed, one line per JSON line, coloured by token type (key, string, number, boolean/null, punctuation).
+  - Every scalar whose path is a valid `json:` path is a button: "Filter the timeline by this value". It adds a dim chip.
+  - When a matching chip is active, the button is marked active, and clicking it removes the chip.
+  - An empty string is not clickable.
+- **Large values**: arrays longer than 50 items show the first 50 and a "+N more" toggle. Rendering is plain lines, not a component tree, so it stays fast.
+- **Copy JSON** copies the record (key, headers, value). **Copy** on the trace header copies all events of the trace as JSON.
+- **Colours and fonts** come only from Joxette's tokens, so dark mode works. StreamView's fonts are not used.
