@@ -109,7 +109,24 @@ describe('eventValue', () => {
   it('reads one topic record by partition and offset', async () => {
     const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
     expect(await streamTimelineApi.eventValue(ev, q.source)).toBe('v')
-    expect(spy).toHaveBeenCalledWith('orders', { partition: 1, offset_from: 7, offset_to: 7, limit: 1 }, undefined)
+    expect(spy).toHaveBeenCalledWith('orders', {
+      partition: 1, offset_from: 7, offset_to: 7, limit: 1, from: '2026-12-06T09:59:59.000Z', to: '2026-12-06T10:00:01.000Z',
+    }, undefined)
+  })
+
+  it.each([
+    ['2026-12-06T10:00:00.123456Z', '2026-12-06T09:59:59.123Z', '2026-12-06T10:00:01.123Z'],
+    ['2026-12-06T10:00:00.999999Z', '2026-12-06T09:59:59.999Z', '2026-12-06T10:00:01.999Z'],
+  ])('bounds a topic lookup by %s to a window that holds it', async (timestamp, from, to) => {
+    const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
+    await streamTimelineApi.eventRecord({ ...ev, timestamp }, q.source)
+    expect(spy.mock.calls[0][1]).toMatchObject({ from, to })
+  })
+
+  it('leaves the window out for an unparsable timestamp', async () => {
+    const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
+    await streamTimelineApi.eventRecord({ ...ev, timestamp: 'nope' }, q.source)
+    expect(spy.mock.calls[0][1]).not.toHaveProperty('from')
   })
 
   it('finds an entity record on a later page', async () => {
@@ -119,6 +136,8 @@ describe('eventValue', () => {
     expect(await streamTimelineApi.eventValue(ev, { kind: 'entity', type: 'order', id: 'o1' })).toBe('v')
     expect(spy).toHaveBeenCalledTimes(2)
     expect(spy.mock.calls[1][2]).toMatchObject({ cursor: 'c1' })
+    // Bounded to the event's millisecond (with bucket pruning on the server), like the topic lookup.
+    expect(spy.mock.calls[0][2]).toMatchObject({ from: '2026-12-06T10:00:00.000Z', to: '2026-12-06T10:00:00.001Z' })
   })
 
   it('returns the headers with the value', async () => {

@@ -122,6 +122,9 @@ async function getJson<T>(href: string, signal?: AbortSignal): Promise<T> {
   throw new Error(`HTTP ${res.status}: ${problem.detail ?? res.statusText}`)
 }
 
+/** Margin around a topic record's Kafka timestamp for its lookup (P1); generous, the window only has to prune files. */
+export const RECORD_LOOKUP_MARGIN_MS = 1000
+
 /** Pages followed while looking for one entity record within its millisecond. */
 const MAX_VALUE_PAGES = 10
 
@@ -160,7 +163,13 @@ export const streamTimelineApi = {
       }
       return null
     }
-    const page = await cassettesApi.getTopicRecords(ev.topic, { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1 }, signal)
+    // P1: the replay query filters `from`/`to` on kafka_timestamp (inclusive), whose per-file min/max stats let
+    // DuckLake skip files; without a bound, an offset lookup may open every file whose offset range overlaps.
+    // The window is whole milliseconds around the event's (possibly microsecond) timestamp, so it always holds it.
+    const t = Date.parse(ev.timestamp)
+    const bounds = Number.isFinite(t) ? { from: iso(t - RECORD_LOOKUP_MARGIN_MS), to: iso(t + RECORD_LOOKUP_MARGIN_MS) } : {}
+    const page = await cassettesApi.getTopicRecords(ev.topic,
+      { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1, ...bounds }, signal)
     return page.data[0] ? of(page.data[0]) : null
   },
 
