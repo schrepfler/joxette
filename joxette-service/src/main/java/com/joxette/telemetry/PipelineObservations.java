@@ -1,5 +1,6 @@
 package com.joxette.telemetry;
 
+import com.joxette.db.SchemaManager;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import io.opentelemetry.api.trace.Span;
@@ -13,7 +14,9 @@ import org.apache.kafka.common.header.Headers;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.stream.StreamSupport;
 
 /**
@@ -31,6 +34,8 @@ public final class PipelineObservations {
     public static final String COMPLETED = "completed";
     public static final String FAILED = "failed";
     public static final int MAX_LINKS = 32;
+    /** Span-only attribute on {@code joxette.write}: sorted, comma-joined lake tables written. */
+    public static final String TABLES = "tables";
 
     private static final TextMapGetter<Headers> KAFKA_HEADERS = new TextMapGetter<>() {
         @Override
@@ -72,6 +77,19 @@ public final class PipelineObservations {
             obs.parentObservation(parent);
         }
         return obs;
+    }
+
+    /**
+     * Lake tables a write batch touches: {@code general_<normalized topic>} when it has general
+     * records, plus {@code entity_<type>} per routed entity type. Sorted, distinct, comma-joined.
+     */
+    public static String tables(String topic, boolean general, Collection<String> entityTypes) {
+        TreeSet<String> tables = new TreeSet<>();
+        if (general) tables.add("general_" + SchemaManager.normalize(topic));
+        for (String type : entityTypes) {
+            if (type != null && !type.isBlank()) tables.add("entity_" + type);
+        }
+        return String.join(",", tables);
     }
 
     /** Valid W3C {@code traceparent} contexts from the records' headers, first {@value #MAX_LINKS} only. */

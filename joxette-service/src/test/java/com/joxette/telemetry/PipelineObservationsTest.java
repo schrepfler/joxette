@@ -50,4 +50,17 @@ class PipelineObservationsTest {
 
         assertThat(PipelineObservations.producerContexts(records)).hasSize(PipelineObservations.MAX_LINKS);
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "orders.events | true  | order;payment;order | entity_order,entity_payment,general_orders_events",
+            "orders.events | false | order               | entity_order",
+            "Audit.Log     | true  | ''                  | general_audit_log",
+            "t             | false | ''                  | ''"
+    })
+    void tables_listsSortedDistinctLakeTables(String topic, boolean general, String entityTypes, String expected) {
+        List<String> types = entityTypes.isEmpty() ? List.of() : List.of(entityTypes.split(";"));
+
+        assertThat(PipelineObservations.tables(topic, general, types)).isEqualTo(expected);
+    }
 }

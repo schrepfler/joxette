@@ -293,7 +293,15 @@ public class DuckLakeWriteChannel {
      * throwing failure callback) is recorded on the span and rethrown unchanged.
      */
     private void processBatch(WriteBatch batch, WriterSet writers) {
-        Observation observation = PipelineObservations.write(observationRegistry, batch.topic(), batch.parent()).start();
+        Observation observation = PipelineObservations.write(observationRegistry, batch.topic(), batch.parent())
+                .highCardinalityKeyValue(PipelineObservations.TABLES, PipelineObservations.tables(
+                        batch.topic(),
+                        !batch.generalRecords().isEmpty(),
+                        batch.entityItems().stream()
+                                .flatMap(item -> item.routes().stream())
+                                .map(route -> route.entityType())
+                                .toList()))
+                .start();
         Throwable escaped = null;
         try (Observation.Scope ignored = observation.openScope()) {
             processBatchUntraced(batch, writers);
