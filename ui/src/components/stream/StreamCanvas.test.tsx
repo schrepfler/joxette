@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import type { StreamEvent } from '../../api/streamTimeline'
 
@@ -10,8 +10,8 @@ const ev = (offset: number, t: number): StreamEvent => ({
 })
 
 const lanes: CanvasLane[] = [
-  { key: '0', label: 'partition 0', colour: '#3182ce', mode: 'events', buckets: [], events: [ev(1, 500), ev(2, 900)], message: null },
-  { key: '1', label: 'partition 1', colour: '#38a169', mode: 'density', buckets: [{ t: 0, count: 3, byColour: {} }], events: [], message: null },
+  { key: '0', label: 'partition 0', colour: '#3182ce', mode: 'events', buckets: [], events: [ev(1, 500), ev(2, 900)], message: null, messageTone: 'error' },
+  { key: '1', label: 'partition 1', colour: '#38a169', mode: 'density', buckets: [{ t: 0, count: 3, byColour: {} }], events: [], message: null, messageTone: 'warn' },
 ]
 
 beforeEach(() => {
@@ -94,15 +94,35 @@ describe('StreamCanvas interactions (index.html 1820-1876)', () => {
   })
   it('does not unpin a live view on a click without a drag', () => {
     const { onView, onSelect, canvas } = setup(true)
-    fireEvent.pointerDown(canvas, { clientX: 500, clientY: 100, button: 0, pointerId: 1 })
-    fireEvent.pointerMove(canvas, { clientX: 502, clientY: 100, pointerId: 1 })
-    fireEvent.pointerUp(canvas, { clientX: 502, clientY: 100, pointerId: 1 })
+    fireEvent.pointerDown(canvas, { clientX: 500, clientY: 50, button: 0, pointerId: 1 })
+    fireEvent.pointerMove(canvas, { clientX: 502, clientY: 50, pointerId: 1 })
+    fireEvent.pointerUp(canvas, { clientX: 502, clientY: 50, pointerId: 1 })
     expect(onView).not.toHaveBeenCalled()
     expect(onSelect).toHaveBeenCalledTimes(1)
   })
+  it('ignores clicks on density lanes and on the axis', () => {
+    const { onSelect, canvas } = setup()
+    for (const y of [100, 10]) {        // lane 1 (density), then the axis
+      fireEvent.pointerDown(canvas, { clientX: 500, clientY: y, button: 0, pointerId: 1 })
+      fireEvent.pointerUp(canvas, { clientX: 500, clientY: y, pointerId: 1 })
+    }
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+  it('zooms a live view on double-click keeping the right edge, without unpinning', () => {
+    const { onView, canvas } = setup(true)
+    const t1 = Number(canvas.dataset.viewTo)
+    fireEvent.doubleClick(canvas, { clientX: 300, clientY: 100 })
+    const [v, how] = onView.mock.calls.at(-1)!
+    expect(Math.round(v.t1)).toBe(t1)
+    expect(v.t1 - v.t0).toBeCloseTo(200)
+    expect(how).toEqual({ remember: false, unpin: false })
+  })
   it('is focusable, labelled, and zooms and pans from the keyboard', () => {
     const { onView, canvas } = setup()
-    expect(canvas.getAttribute('role')).toBe('img')
+    expect(canvas.getAttribute('role')).toBe('application')
+    expect(canvas.getAttribute('aria-roledescription')).toBe('timeline')
+    const tip = document.getElementById(canvas.getAttribute('aria-describedby')!)
+    expect(tip?.getAttribute('role')).toBe('tooltip')
     expect(canvas.tabIndex).toBe(0)
     expect(canvas.getAttribute('aria-label')).toMatch(/2 lanes/)
     canvas.focus()
@@ -139,6 +159,110 @@ describe('StreamCanvas lifecycle', () => {
     document.documentElement.setAttribute('data-theme', 'dark')
     await waitFor(() => expect(spy).toHaveBeenCalledWith(document.documentElement))
     document.documentElement.removeAttribute('data-theme')
+  })
+})
+
+// ---- held live view and per-frame cost ---------------------------------------------------------
+
+/** A recording 2D context per canvas, counting base-layer draws by `save()` calls. */
+function mockContexts() {
+  const ctxs = new Map<HTMLCanvasElement, Record<string, unknown> & { saves: number }>()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+    let c = ctxs.get(this)
+    if (!c) {
+      const noop = () => {}
+      c = {
+        saves: 0, fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'top', globalAlpha: 1,
+        fillRect: noop, clearRect: noop, beginPath: noop, rect: noop, fill: noop, stroke: noop, moveTo: noop, lineTo: noop,
+        fillText: noop, restore: noop, clip: noop, setTransform: noop, arc: noop, roundRect: noop, measureText: () => ({ width: 10 }),
+      }
+      const rec = c
+      rec.save = () => { rec.saves++ }
+      ctxs.set(this, c)
+    }
+    return c as unknown as CanvasRenderingContext2D
+  } as unknown as HTMLCanvasElement['getContext'])
+  return (canvas: HTMLElement) => ctxs.get(canvas as HTMLCanvasElement)?.saves ?? 0
+}
+
+describe('StreamCanvas frame loop (index.html 3061-3083)', () => {
+  const T = 1_000_000
+  let frames: FrameRequestCallback[] = []
+  beforeEach(() => {
+    frames = []
+    vi.spyOn(Date, 'now').mockReturnValue(T)
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+  })
+  const runFrame = () => {
+    const pending = frames
+    frames = []
+    act(() => { for (const f of pending) f(0) })
+  }
+  const base = (over: Partial<React.ComponentProps<typeof StreamCanvas>> = {}): React.ComponentProps<typeof StreamCanvas> => ({
+    lanes, view: { t0: T - 1000, t1: T }, live: true, stepSeconds: 1, laneHeight: 44, scrollTop: 0,
+    limits: { minMs: 100, maxMs: 1e9 }, compact: false, selectedKey: null, trace: [], isDimmed: () => false,
+    colourOfValue: () => '#000000', onView: vi.fn(), onSelect: vi.fn(), ...over,
+  })
+
+  it('does not redraw the base layer for a parent render with unchanged props, nor for a frame whose view did not move', () => {
+    const saves = mockContexts()
+    const props = base({ live: false, view: { t0: 0, t1: 1000 } })
+    const { rerender } = render(<StreamCanvas {...props} />)
+    const canvas = screen.getByTestId('stream-canvas')
+    const n = saves(canvas)
+    expect(n).toBeGreaterThan(0)
+    rerender(<StreamCanvas {...props} />)
+    rerender(<StreamCanvas {...props} view={{ t0: 0, t1: 1000 }} />)    // equal view, new object
+    expect(saves(canvas)).toBe(n)
+
+    cleanup()
+    const live = base()
+    const r = render(<StreamCanvas {...live} />)
+    const c2 = screen.getByTestId('stream-canvas')
+    const m = saves(c2)
+    runFrame()
+    runFrame()
+    expect(saves(c2)).toBe(m)                          // the clock has not moved a device pixel
+    ;(Date.now as unknown as ReturnType<typeof vi.fn>).mockReturnValue(T + 5)
+    runFrame()
+    expect(saves(c2)).toBe(m + 1)
+    expect(c2.dataset.viewTo).toBe(String(T + 5))
+    r.rerender(<StreamCanvas {...live} />)              // a parent render does not restart the loop
+    expect(saves(c2)).toBe(m + 1)
+  })
+
+  it('holds a live view while the pointer is over it, even when the parent passes a later view', () => {
+    const props = base()
+    const { rerender } = render(<StreamCanvas {...props} />)
+    const canvas = screen.getByTestId('stream-canvas')
+    expect(canvas.dataset.viewTo).toBe(String(T))
+    fireEvent.pointerEnter(canvas.parentElement!)
+    ;(Date.now as unknown as ReturnType<typeof vi.fn>).mockReturnValue(T + 5000)
+    rerender(<StreamCanvas {...props} view={{ t0: T + 4000, t1: T + 5000 }} />)
+    runFrame()
+    expect(canvas.dataset.viewFrom).toBe(String(T - 1000))
+    expect(canvas.dataset.viewTo).toBe(String(T))
+  })
+
+  it('keeps the right edge on a wheel zoom while held, and resumes from now when the pointer leaves', () => {
+    const props = base()
+    const { rerender } = render(<StreamCanvas {...props} />)
+    const canvas = screen.getByTestId('stream-canvas')
+    fireEvent.pointerEnter(canvas.parentElement!)
+    ;(Date.now as unknown as ReturnType<typeof vi.fn>).mockReturnValue(T + 5000)
+    fireEvent.wheel(canvas, { deltaY: 400, clientX: 200, clientY: 100 })
+    const [v, how] = (props.onView as ReturnType<typeof vi.fn>).mock.calls.at(-1)!
+    expect(v.t1).toBe(T)
+    expect(how).toEqual({ remember: false, unpin: false })
+    const span = v.t1 - v.t0
+    // The parent (useTimeWindow) re-anchors the new span to its own now.
+    rerender(<StreamCanvas {...props} view={{ t0: T + 5000 - span, t1: T + 5000 }} />)
+    expect(Number(canvas.dataset.viewTo)).toBe(T)
+    expect(Number(canvas.dataset.viewTo) - Number(canvas.dataset.viewFrom)).toBeCloseTo(span, -1)
+    fireEvent.pointerLeave(canvas.parentElement!)
+    expect(Number(canvas.dataset.viewTo)).toBeGreaterThan(T + 5000 - span / 1000 - 1)
+    expect(Number(canvas.dataset.viewTo)).toBeLessThanOrEqual(T + 5000)
   })
 })
 

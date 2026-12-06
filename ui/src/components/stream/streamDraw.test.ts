@@ -4,7 +4,7 @@ import { axisStep, clock, colourIndex, drawLaneDensity, duration, rate, readStre
 
 const colors: StreamColors = {
   bg: '#ffffff', surface: '#f9fafb', grid: '#e5e7eb', rule: '#d1d5db', text: '#030712', muted: '#4b5563', faint: '#9ca3af',
-  accent: '#166df8', error: '#dc2626', palette: ['#3182ce', '#38a169', '#d69e2e'],
+  accent: '#166df8', error: '#dc2626', warn: '#b45309', palette: ['#3182ce', '#38a169', '#d69e2e'],
 }
 
 /** Records fill colours and rect heights per fill. */
@@ -91,6 +91,20 @@ describe('drawLaneDensity (index.html 1040-1085)', () => {
       colourOf: () => '#000', buckets: [] }, { t0: 0, t1: 1000 }, { w: 1000, h: 400, dpr: 1 }, 1000, colors, false)
     expect(scale).toBe(0)
     expect(fills).toHaveLength(0)
+  })
+})
+
+describe('drawLaneDensity live scale hysteresis (index.html 1060-1063)', () => {
+  const lane = (count: number) => ({ top: 28, height: 44, colour: '#3182ce', events: [], isDimmed: () => false,
+    colourOf: () => '#000', buckets: [{ t: 0, count, byColour: {} }] })
+  const draw = (count: number, prev: number | null) => drawLaneDensity(recordingContext().ctx, lane(count),
+    { t0: 0, t1: 100_000 }, { w: 1000, h: 400, dpr: 1 }, 10_000, colors, false, prev)
+  it('drops to a smaller scale only when 1.25x the peak is also below the current one', () => {
+    expect(draw(45, null)).toBe(50)       // no previous scale
+    expect(draw(45, 100)).toBe(100)       // niceCeil(56.25) = 100: hold
+    expect(draw(9, 20)).toBe(20)          // niceCeil(11.25) = 20: hold
+    expect(draw(3, 20)).toBe(5)           // niceCeil(3.75) = 5: drop at once (no easing)
+    expect(draw(150, 100)).toBe(200)      // growing is never held
   })
 })
 

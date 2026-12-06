@@ -1,7 +1,7 @@
 // Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React component over server data; drag pans and shift-drag selects a range.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DensityBucket, StreamEvent } from '../../api/streamTimeline'
 import {
   AXIS_H, eventKey, eventTime, msPerPx, nearestEvent, panView, timeAt, wheelFactor, xAt, zoomView,
@@ -9,7 +9,7 @@ import {
 } from './streamLayout'
 import {
   clock, drawAxis, drawBrush, drawCrosshair, drawLaneDensity, drawLaneMarkers, drawLaneMessage, drawSelection, drawTrace,
-  duration, readStreamColors, type Size, type StreamColors,
+  duration, readStreamColors, type DrawLane, type Size, type StreamColors,
 } from './streamDraw'
 
 export interface CanvasLane {
@@ -21,6 +21,8 @@ export interface CanvasLane {
   events: StreamEvent[]
   /** An inline note drawn in the lane ("not recording", "could not load"). */
   message: string | null
+  /** `warn` for "not recording" / "removed", `error` for a load failure. */
+  messageTone: 'warn' | 'error'
 }
 
 export interface StreamCanvasProps {
@@ -48,23 +50,44 @@ const readMono = () => getComputedStyle(document.documentElement).getPropertyVal
 const KEY_ZOOM = 0.5
 const KEY_PAN = 0.1
 
+const sameView = (a: View, b: View) => a.t0 === b.t0 && a.t1 === b.t1
+
 export function StreamCanvas(props: StreamCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
   const tipRef = useRef<HTMLDivElement>(null)
+  const tipId = useId()
   const [size, setSize] = useState<Size>({ w: 0, h: 0, dpr: 1 })
   const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
   const { colors, mono } = theme
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null)
   const [brush, setBrush] = useState<{ x0: number; x1: number } | null>(null)
-  const [over, setOver] = useState(false)
+  const [over, setOverState] = useState(false)
   const press = useRef<Press | null>(null)
+
+  // Everything the frame loop reads lives in refs, so a parent render never restarts the loop.
   const propsRef = useRef(props)
   propsRef.current = props
+  const sizeRef = useRef(size)
+  sizeRef.current = size
+  const themeRef = useRef(theme)
+  themeRef.current = theme
+  const overRef = useRef(false)
   const drawnView = useRef<View>(props.view)
-  /** The `view` prop seen by the last frame: a held live view keeps its place until the prop itself changes. */
-  const seenView = useRef<View>(props.view)
+  const lastLive = useRef(false)
+  const lastSpan = useRef(props.view.t1 - props.view.t0)
+  const baseDirty = useRef(true)
+  /** Per-lane density scale for the live hysteresis (index.html 1060-1063). */
+  const scales = useRef(new Map<string, { scale: number; stepMs: number }>())
+  const laneIndex = useMemo(() => new Map(props.lanes.map((l, i) => [l.key, i])), [props.lanes])
+  const laneIndexRef = useRef(laneIndex)
+  laneIndexRef.current = laneIndex
+
+  const setOver = useCallback((v: boolean) => {
+    overRef.current = v
+    setOverState(v)
+  }, [])
 
   // index.html 938-949: canvas size follows the stage; backing store in device pixels.
   // ResizeObserver does not fire when only the device pixel ratio changes (window dragged to
@@ -114,39 +137,59 @@ export function StreamCanvas(props: StreamCanvasProps) {
   }, [])
 
   useEffect(() => {
-    for (const c of [baseRef.current, overlayRef.current]) {
+    const base = baseRef.current
+    const overlay = overlayRef.current
+    for (const c of [base, overlay]) {
       if (!c) continue
       c.width = Math.round(size.w * size.dpr)
       c.height = Math.round(size.h * size.dpr)
-      c.getContext('2d')?.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
     }
+    // The base layer is opaque (index.html 686): the browser need not blend it with the page.
+    base?.getContext('2d', { alpha: false })?.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
+    overlay?.getContext('2d')?.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
+    baseDirty.current = true
   }, [size])
 
   /**
-   * index.html 3061-3071, 888-905: a live view advances by whole device pixels. While the
-   * pointer is over the stage it holds where it was last drawn, unless the parent changed the
-   * view (a live wheel zoom), which is then taken as is.
+   * The view to draw. Not live: the prop. Live (index.html 3061-3071, 888-905, 874-883):
+   * - live just switched on: the clock (StreamView `setLive`);
+   * - held (pointer over the stage): the drawn view; a span change (wheel zoom) keeps its right edge;
+   * - otherwise: the clock, advancing in whole device pixels.
+   * While live only the prop's span counts, never its position: the parent recomputes
+   * `now - span` on every render, which must not move a held view.
    */
-  const currentView = useCallback((): View => {
+  const computeView = (): View => {
     const p = propsRef.current
-    const propChanged = p.view.t0 !== seenView.current.t0 || p.view.t1 !== seenView.current.t1
-    seenView.current = p.view
-    if (!p.live) return p.view
-    if (over) return propChanged ? p.view : drawnView.current
+    const s = sizeRef.current
     const span = p.view.t1 - p.view.t0
-    const pixel = span / Math.max(1, Math.round(size.w * size.dpr))
+    if (!p.live) {
+      lastLive.current = false
+      lastSpan.current = span
+      return p.view
+    }
+    const spanChanged = Math.abs(span - lastSpan.current) > 0.5
+    lastSpan.current = span
+    if (lastLive.current && overRef.current) {
+      const d = drawnView.current
+      return spanChanged ? { t0: d.t1 - span, t1: d.t1 } : d
+    }
+    lastLive.current = true
+    const pixel = span / Math.max(1, Math.round(s.w * s.dpr))
     const t0 = Math.floor((Date.now() - span) / pixel) * pixel
     return { t0, t1: t0 + span }
-  }, [over, size])
-
-  const laneTop = useCallback((i: number) => AXIS_H + i * propsRef.current.laneHeight - propsRef.current.scrollTop, [])
+  }
 
   // ---- base layer (index.html 987-1140) ----------------------------------------------------
-  const draw = useCallback(() => {
-    const ctx = baseRef.current?.getContext('2d')
+  const drawBase = (view: View) => {
+    const canvas = baseRef.current
+    if (canvas) {
+      canvas.dataset.viewFrom = String(Math.round(view.t0))
+      canvas.dataset.viewTo = String(Math.round(view.t1))
+    }
+    const ctx = canvas?.getContext('2d', { alpha: false })
     const p = propsRef.current
-    const view = currentView()
-    drawnView.current = view
+    const size = sizeRef.current
+    const { colors, mono } = themeRef.current
     if (!ctx || size.w === 0) return
     ctx.fillStyle = colors.bg
     ctx.fillRect(0, 0, size.w, size.h)
@@ -156,34 +199,57 @@ export function StreamCanvas(props: StreamCanvasProps) {
     ctx.rect(0, AXIS_H, size.w, size.h - AXIS_H)
     ctx.clip()
     ctx.font = `10px ${mono}`
-    const centre = new Map<string, number>()
-    p.lanes.forEach((lane, i) => {
-      const top = laneTop(i)
-      centre.set(lane.key, top + p.laneHeight / 2)
-      if (top + p.laneHeight <= AXIS_H || top >= size.h) return
+    const stepMs = p.stepSeconds * 1000
+    // One scratch lane, reused for every row.
+    const scratch: DrawLane = {
+      top: 0, height: p.laneHeight, colour: '', buckets: [], events: [], isDimmed: p.isDimmed,
+      colourOf: v => (v === null ? scratch.colour : p.colourOfValue(v)),
+    }
+    for (let i = 0; i < p.lanes.length; i++) {
+      const lane = p.lanes[i]
+      const top = AXIS_H + i * p.laneHeight - p.scrollTop
+      if (top + p.laneHeight <= AXIS_H || top >= size.h) continue
       ctx.fillStyle = colors.grid
       ctx.fillRect(0, top + p.laneHeight - 1, size.w, 1)
-      const drawLane = {
-        top, height: p.laneHeight, colour: lane.colour, buckets: lane.buckets, events: lane.events,
-        colourOf: (v: string | null) => (v === null ? lane.colour : p.colourOfValue(v)), isDimmed: p.isDimmed,
+      scratch.top = top
+      scratch.colour = lane.colour
+      scratch.buckets = lane.buckets
+      scratch.events = lane.events
+      if (lane.mode === 'events') {
+        drawLaneMarkers(ctx, scratch, view, size)
+      } else {
+        const prev = scales.current.get(lane.key)
+        const scale = drawLaneDensity(ctx, scratch, view, size, stepMs, colors, p.compact,
+          p.live && prev && prev.stepMs === stepMs ? prev.scale : null)
+        scales.current.set(lane.key, { scale, stepMs })
       }
-      if (lane.mode === 'events') drawLaneMarkers(ctx, drawLane, view, size)
-      else drawLaneDensity(ctx, drawLane, view, size, p.stepSeconds * 1000, colors, p.compact)
-      if (lane.message) drawLaneMessage(ctx, drawLane, size, lane.message, colors.error)
-    })
-    const points = p.trace
-      .filter(s => centre.has(s.event.lane))
-      .map(s => ({ x: xAt(s.t, view, size.w), y: centre.get(s.event.lane)! }))
-    drawTrace(ctx, points, colors)
+      if (lane.message) drawLaneMessage(ctx, scratch, size, lane.message, lane.messageTone === 'warn' ? colors.warn : colors.error)
+    }
+    // index.html 1167-1172: only steps whose lane is on screen.
+    const centreOf = (lane: string): number | null => {
+      const i = laneIndexRef.current.get(lane)
+      if (i === undefined) return null
+      const y = AXIS_H + i * p.laneHeight - p.scrollTop + p.laneHeight / 2
+      return y < AXIS_H || y > size.h ? null : y
+    }
+    if (p.trace.length > 1) {
+      const points: { x: number; y: number }[] = []
+      for (const s of p.trace) {
+        const y = centreOf(s.event.lane)
+        if (y !== null) points.push({ x: xAt(s.t, view, size.w), y })
+      }
+      drawTrace(ctx, points, colors)
+    }
     if (p.selectedKey) {
       for (const lane of p.lanes) {
         if (lane.mode !== 'events') continue
         const e = lane.events.find(ev => eventKey(ev) === p.selectedKey)
-        if (e) drawSelection(ctx, xAt(eventTime(e), view, size.w), centre.get(lane.key)!, colors)
+        const y = e ? centreOf(lane.key) : null
+        if (e && y !== null) drawSelection(ctx, xAt(eventTime(e), view, size.w), y, colors)
       }
     }
     ctx.restore()
-  }, [colors, currentView, laneTop, mono, size])
+  }
 
   // ---- overlay (index.html 1154-1162, 1189-1204, 1206-1284) ------------------------------------
   const laneAt = useCallback((y: number) => {
@@ -245,20 +311,44 @@ export function StreamCanvas(props: StreamCanvasProps) {
   const overlayFn = useRef(drawOverlay)
   overlayFn.current = drawOverlay
 
-  // Base layer: redraw when inputs change; while live and not held, a frame loop follows the clock.
-  useEffect(() => {
-    draw()
+  /**
+   * index.html 3061-3083: one frame. The base layer is redrawn only when its inputs changed
+   * or the (pixel-snapped) view moved; most live frames on a long span draw nothing.
+   */
+  const frameRef = useRef(() => {})
+  frameRef.current = () => {
+    const view = computeView()
+    if (!baseDirty.current && sameView(view, drawnView.current)) return
+    baseDirty.current = false
+    drawnView.current = view
+    drawBase(view)
     overlayFn.current()
+  }
+
+  // Inputs other than the view: mark the base dirty and draw once.
+  useEffect(() => {
+    baseDirty.current = true
+    frameRef.current()
+  }, [props.lanes, props.stepSeconds, props.laneHeight, props.scrollTop, props.compact, props.selectedKey, props.trace,
+    props.isDimmed, props.colourOfValue, theme, size])
+
+  // The view and live: draw only if the resulting view moved (a held live view ignores the prop's position).
+  useEffect(() => {
+    frameRef.current()
+  }, [props.view.t0, props.view.t1, props.live])
+
+  // While live and not held, follow the clock. Depends only on live and the hold.
+  useEffect(() => {
     if (!props.live || over) return
+    frameRef.current()
     let raf = 0
     const tick = () => {
-      draw()
-      overlayFn.current()
+      frameRef.current()
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [draw, props, over])
+  }, [props.live, over])
 
   // Overlay only (hover, brush): the base layer is not redrawn for a pointer move.
   useEffect(() => {
@@ -271,27 +361,38 @@ export function StreamCanvas(props: StreamCanvasProps) {
     return { x: e.clientX - box.left, y: e.clientY - box.top }
   }
 
+  /** Zoom by `factor`: around `x`, or, while live, keeping the right edge and staying live (index.html 874-883). */
+  const zoomBy = (factor: number, x: number, remember: boolean) => {
+    const p = propsRef.current
+    const view = drawnView.current
+    const w = sizeRef.current.w
+    if (p.live) {
+      const z = zoomView(view, factor, w, w, p.limits)
+      p.onView({ t0: view.t1 - (z.t1 - z.t0), t1: view.t1 }, { remember: false, unpin: false })
+    } else {
+      p.onView(zoomView(view, factor, x, w, p.limits), { remember, unpin: remember })
+    }
+  }
+  const zoomRef = useRef(zoomBy)
+  zoomRef.current = zoomBy
+
   useEffect(() => {
     const canvas = baseRef.current
     if (!canvas) return
     // Wheel and trackpad pinch (ctrlKey + deltaY) zoom around the cursor; horizontal scroll pans.
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      const p = propsRef.current
-      const view = drawnView.current
       const box = canvas.getBoundingClientRect()
-      const x = e.clientX - box.left
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        p.onView(panView(view, e.deltaX, size.w), { remember: false, unpin: true })
+        const p = propsRef.current
+        p.onView(panView(drawnView.current, e.deltaX, sizeRef.current.w), { remember: false, unpin: true })
         return
       }
-      // index.html 874-883: zooming a live view changes how much history shows; the right edge stays.
-      const z = zoomView(view, wheelFactor(e.deltaY), p.live ? size.w : x, size.w, p.limits)
-      p.onView(p.live ? { t0: view.t1 - (z.t1 - z.t0), t1: view.t1 } : z, { remember: false, unpin: false })
+      zoomRef.current(wheelFactor(e.deltaY), e.clientX - box.left, false)
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', onWheel)
-  }, [size.w])
+  }, [])
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 || e.ctrlKey) return
@@ -327,7 +428,9 @@ export function StreamCanvas(props: StreamCanvasProps) {
     const p = propsRef.current
     const point = at(e)
     if (!pr.dragging) {
-      p.onSelect(pickAt(point.x, point.y))
+      // index.html 1863-1866: a click selects in an events lane; the axis and density lanes ignore it.
+      const i = laneAt(point.y)
+      if (i >= 0 && p.lanes[i].mode === 'events') p.onSelect(pickAt(point.x, point.y))
       return
     }
     if (pr.shift) {
@@ -340,11 +443,10 @@ export function StreamCanvas(props: StreamCanvasProps) {
   }
 
   const onDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const p = propsRef.current
     const { x, y } = at(e)
     const i = laneAt(y)
-    if (i >= 0 && p.lanes[i].mode === 'events') return
-    p.onView(zoomView(drawnView.current, 0.2, x, size.w, p.limits), { remember: true, unpin: true })
+    if (i >= 0 && propsRef.current.lanes[i].mode === 'events') return
+    zoomBy(0.2, x, true)
   }
 
   /**
@@ -353,17 +455,13 @@ export function StreamCanvas(props: StreamCanvasProps) {
    * Plain arrows and Esc are left to the page, which steps the selection.
    */
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    const p = propsRef.current
-    const view = drawnView.current
     if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
       e.preventDefault()
-      const factor = e.key === '-' || e.key === '_' ? 1 / KEY_ZOOM : KEY_ZOOM
-      const z = zoomView(view, factor, p.live ? size.w : size.w / 2, size.w, p.limits)
-      p.onView(p.live ? { t0: view.t1 - (z.t1 - z.t0), t1: view.t1 } : z, { remember: false, unpin: false })
+      zoomBy(e.key === '-' || e.key === '_' ? 1 / KEY_ZOOM : KEY_ZOOM, size.w / 2, false)
     } else if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault()
       const dx = (e.key === 'ArrowLeft' ? -1 : 1) * size.w * KEY_PAN
-      p.onView(panView(view, dx, size.w), { remember: false, unpin: true })
+      propsRef.current.onView(panView(drawnView.current, dx, size.w), { remember: false, unpin: true })
     }
   }
 
@@ -371,22 +469,25 @@ export function StreamCanvas(props: StreamCanvasProps) {
   const mode = modes.size === 0 ? 'density' : modes.size === 1 ? [...modes][0] : 'mixed'
   const span = props.view.t1 - props.view.t0
   const label = Number.isFinite(span) && span > 0
-    ? `Timeline of ${props.lanes.length} lane${props.lanes.length === 1 ? '' : 's'}, ${duration(span)} from `
-      + `${new Date(props.view.t0).toLocaleString()} to ${new Date(props.view.t1).toLocaleString()}`
-      + `${props.live ? ', live' : ''}. Drag to pan, shift-drag to zoom to a range, wheel or + and - to zoom.`
+    ? `${props.lanes.length} lane${props.lanes.length === 1 ? '' : 's'}, ${duration(span)}`
+      + (props.live ? ', live up to now' : ` from ${new Date(props.view.t0).toLocaleString()} to ${new Date(props.view.t1).toLocaleString()}`)
+      + '. Drag to pan, shift-drag to zoom to a range, wheel or + and - to zoom, click an event to select it.'
     : 'Timeline of events per lane'
 
   return (
-    <div ref={stageRef} className="sv-stage" onPointerEnter={() => setOver(true)} onPointerLeave={() => { setOver(false); setHover(null) }}>
+    <div ref={stageRef} className="sv-stage"
+      onPointerEnter={() => setOver(true)}
+      onPointerMove={() => { if (!overRef.current) setOver(true) }}
+      onPointerLeave={() => { setOver(false); setHover(null) }}>
       <canvas
         ref={baseRef}
         className="sv-canvas"
-        role="img"
+        role="application"
+        aria-roledescription="timeline"
         tabIndex={0}
         aria-label={label}
+        aria-describedby={tipId}
         data-testid="stream-canvas"
-        data-view-from={String(Math.round(props.view.t0))}
-        data-view-to={String(Math.round(props.view.t1))}
         data-step={String(props.stepSeconds)}
         data-mode={mode}
         data-lane-height={String(props.laneHeight)}
@@ -399,7 +500,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
         onKeyDown={onKeyDown}
       />
       <canvas ref={overlayRef} className="sv-canvas sv-overlay" aria-hidden="true" />
-      <div ref={tipRef} className="sv-tip" role="tooltip" />
+      <div ref={tipRef} id={tipId} className="sv-tip" role="tooltip" />
     </div>
   )
 }

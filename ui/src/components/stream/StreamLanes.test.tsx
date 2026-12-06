@@ -1,7 +1,31 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { StreamLanes, type GutterLane } from './StreamLanes'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { dropBefore, StreamLanes, type GutterLane } from './StreamLanes'
+
+// pragmatic-drag-and-drop needs real HTML5 drag events; capture its configs and drive them directly.
+const dnd = vi.hoisted(() => ({
+  draggables: new Map<string, { getInitialData: () => Record<string, unknown> }>(),
+  targets: new Map<string, { onDrop: (a: unknown) => void; canDrop: (a: unknown) => boolean }>(),
+}))
+vi.mock('@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter', () => ({
+  draggable: (cfg: { element: HTMLElement; getInitialData: () => Record<string, unknown> }) => {
+    dnd.draggables.set(cfg.element.dataset.lane!, cfg)
+    return () => dnd.draggables.delete(cfg.element.dataset.lane!)
+  },
+  dropTargetForElements: (cfg: { element: HTMLElement; onDrop: (a: unknown) => void; canDrop: (a: unknown) => boolean }) => {
+    dnd.targets.set(cfg.element.dataset.lane!, cfg)
+    return () => dnd.targets.delete(cfg.element.dataset.lane!)
+  },
+}))
+vi.mock('@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge', () => ({
+  extractClosestEdge: (data: Record<string, unknown>) => data.edge ?? null,
+}))
+
+function drop(source: string, target: string, edge: 'top' | 'bottom') {
+  const data = dnd.draggables.get(source)!.getInitialData()
+  act(() => dnd.targets.get(target)!.onDrop({ source: { data }, self: { data: { edge } } }))
+}
 
 const lane = (key: string, extra: Partial<GutterLane> = {}): GutterLane => ({
   key, label: key, colour: '#3182ce', total: 120, spanMs: 60_000, pinned: false, status: null, error: false,
@@ -44,19 +68,45 @@ describe('StreamLanes (index.html 2299-2330, 2383-2438)', () => {
     fireEvent.click(screen.getByLabelText('Colour 2'))
     expect(h.onColour).toHaveBeenCalledWith('a', '#222222')
     expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(screen.getByLabelText('Choose a colour for a'))
-    fireEvent.keyDown(document, { key: 'Escape' })
+    const opener = screen.getByLabelText('Choose a colour for a')
+    fireEvent.click(opener)
+    expect(document.activeElement).toBe(screen.getByLabelText('Default'))   // focus moves into the menu
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)                             // and returns on close
   })
-  it('reorders a lane by dragging it above another', () => {
-    const h = setup([lane('a'), lane('b')])
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const top = this.dataset.lane === 'a' ? 0 : this.dataset.lane === 'b' ? 44 : 0
-      return { x: 0, y: top, left: 0, top, width: 264, height: 44, right: 264, bottom: top + 44, toJSON: () => ({}) } as DOMRect
-    })
-    fireEvent.pointerDown(screen.getByTestId('stream-lane-b'), { clientY: 60, button: 0 })
-    fireEvent.pointerMove(window, { clientY: 10 })
-    fireEvent.pointerUp(window, { clientY: 10 })
-    expect(h.onReorder).toHaveBeenCalledWith('b', 'a')
+  it('reorders through pragmatic-drag-and-drop: top edge goes before the target, bottom before the next lane', () => {
+    const h = setup([lane('a'), lane('b'), lane('c'), lane('other', { isOther: true, otherValues: 3 })])
+    expect([...dnd.draggables.keys()].sort()).toEqual(['a', 'b', 'c'])     // the other row is not draggable
+    drop('c', 'a', 'top')
+    expect(h.onReorder).toHaveBeenLastCalledWith('c', 'a')
+    drop('a', 'b', 'bottom')
+    expect(h.onReorder).toHaveBeenLastCalledWith('a', 'c')
+    drop('a', 'c', 'bottom')
+    expect(h.onReorder).toHaveBeenLastCalledWith('a', null)
+    h.onReorder.mockClear()
+    drop('a', 'a', 'top')                     // onto itself
+    drop('a', 'b', 'top')                     // a valid drop (moveLane makes it a no-op): still reported
+    expect(h.onReorder).toHaveBeenCalledTimes(1)
+    expect(dnd.targets.get('a')!.canDrop({ source: { data: { other: true } } })).toBe(false)
+  })
+  it('computes no-op drops', () => {
+    expect(dropBefore(['a', 'b'], 'a', 'a', 'top')).toBeNull()
+    expect(dropBefore(['a', 'b'], 'b', 'a', 'bottom')).toBeNull()        // a's bottom = before b = b itself
+    expect(dropBefore(['a', 'b'], 'a', 'b', null)).toBeNull()
+    expect(dropBefore(['a', 'b'], 'b', 'a', 'top')).toEqual({ before: 'a' })
+  })
+  it('moves a focused lane with Alt+Up and Alt+Down', () => {
+    const h = setup([lane('a'), lane('b'), lane('c')])
+    const b = screen.getByTestId('stream-lane-b')
+    b.focus()
+    fireEvent.keyDown(b, { key: 'ArrowUp', altKey: true })
+    expect(h.onReorder).toHaveBeenLastCalledWith('b', 'a')
+    fireEvent.keyDown(b, { key: 'ArrowDown', altKey: true })
+    expect(h.onReorder).toHaveBeenLastCalledWith('b', null)
+    h.onReorder.mockClear()
+    fireEvent.keyDown(b, { key: 'ArrowDown' })             // without Alt: nothing
+    fireEvent.keyDown(screen.getByTestId('stream-lane-a'), { key: 'ArrowUp', altKey: true })   // already first
+    expect(h.onReorder).not.toHaveBeenCalled()
   })
 })

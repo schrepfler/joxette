@@ -45,8 +45,10 @@
 .sv-lanes-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .sv-lane { position: relative; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 20px;
   border-bottom: 1px solid var(--rule); overflow: hidden; cursor: grab; background: var(--surface-paper); }
-.sv-lane.dragging { z-index: 3; background: var(--surface-raised); box-shadow: 0 0 0 1px var(--rule-strong), var(--shadow-md); }
+.sv-lane.dragging { opacity: 0.4; }
 .sv-lane.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.sv-lane.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.sv-lane:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .sv-gutter.reordering, .sv-gutter.reordering .sv-lane { cursor: grabbing; user-select: none; }
 .sv-grip { position: absolute; left: 5px; top: 50%; width: 8px; height: 14px; margin-top: -7px; opacity: 0; color: var(--ink-tertiary);
   transition: opacity var(--duration-quick); pointer-events: none; }

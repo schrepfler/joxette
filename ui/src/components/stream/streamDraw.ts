@@ -3,14 +3,14 @@
 // Modified for Joxette: Joxette tokens; density bars come from server buckets and stack by colour share.
 // No StreamView fonts, logos or broker icons are used.
 import type { DensityBucket, StreamEvent } from '../../api/streamTimeline'
-import { AXIS_H, msPerPx, niceCeil, xAt, type View } from './streamLayout'
+import { AXIS_H, eventTime, msPerPx, niceCeil, xAt, type View } from './streamLayout'
 
 const MINUTE = 60_000
 const HOUR = 3_600_000
 
 export interface StreamColors {
   bg: string; surface: string; grid: string; rule: string; text: string; muted: string; faint: string
-  accent: string; error: string; palette: string[]
+  accent: string; error: string; warn: string; palette: string[]
 }
 
 /** Used only when a `--chart-cat-N` token is missing (e.g. tokens.css not loaded). */
@@ -30,6 +30,7 @@ export function readStreamColors(el: Element = document.documentElement): Stream
     faint: css('--ink-tertiary', '#9ca3af'),
     accent: css('--accent', '#166df8'),
     error: css('--signal-error', '#dc2626'),
+    warn: css('--signal-warn-ink', '#b45309'),
     palette: FALLBACK_PALETTE.map((fallback, i) => css(`--chart-cat-${i + 1}`, fallback)),
   }
 }
@@ -124,7 +125,7 @@ export function drawAxis(ctx: CanvasRenderingContext2D, view: View, size: Size, 
     ctx.fillText(step >= 24 * HOUR ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : clock(t, precision), x + 6, AXIS_H / 2)
   }
   ctx.stroke()
-  ctx.strokeStyle = colors.rule
+  ctx.strokeStyle = colors.grid          // --rule (StreamView: --border)
   ctx.beginPath()
   ctx.moveTo(0, AXIS_H - 0.5)
   ctx.lineTo(size.w, AXIS_H - 0.5)
@@ -142,59 +143,129 @@ export interface DrawLane {
   isDimmed(e: StreamEvent): boolean
 }
 
+const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+
+const sharesCache = new WeakMap<DensityBucket, [string, number][]>()
+/** A bucket's positive colour shares in binary (code-unit) order, like the server and streamLayout; cached per bucket. */
+export function sharesOf(b: DensityBucket): [string, number][] {
+  let hit = sharesCache.get(b)
+  if (!hit) {
+    hit = Object.entries(b.byColour).filter(([, n]) => n > 0).sort(([a], [c]) => cmpStr(a, c))
+    sharesCache.set(b, hit)
+  }
+  return hit
+}
+
+const valuesCache = new WeakMap<DensityBucket[], string[]>()
+/** Every colour value of a lane's buckets, in binary order; cached per bucket array. */
+function valuesOf(buckets: DensityBucket[]): string[] {
+  let hit = valuesCache.get(buckets)
+  if (!hit) {
+    const all = new Set<string>()
+    for (const b of buckets) for (const [v] of sharesOf(b)) all.add(v)
+    hit = [...all].sort(cmpStr)
+    valuesCache.set(buckets, hit)
+  }
+  return hit
+}
+
+/** First index in [0, n] whose bucket satisfies a predicate that is monotone in `t` (buckets sorted by `t`). */
+function firstIndex(buckets: DensityBucket[], pred: (b: DensityBucket) => boolean): number {
+  let lo = 0
+  let hi = buckets.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (pred(buckets[mid])) hi = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
 /**
- * index.html 1040-1085. One bar per server bucket, square-root scaled to the lane's own nice
- * maximum, stacked bottom-up by colour share (sorted by value so stacks do not reorder between
- * frames), with a bright 1.5 px top edge in the lane colour. Returns the scale (events per bar).
+ * index.html 1040-1085. One bar per server bucket (`lane.buckets` sorted by `t`), square-root
+ * scaled to the lane's own nice maximum, stacked bottom-up by colour share (binary order, so
+ * stacks never reorder), with a bright 1.5 px top edge in the lane colour. A missing or empty
+ * bucket draws nothing: a gap is never a zero bar. One path per colour, then one for the edges.
+ *
+ * `prevScale` (live only, same step): index.html 1060-1063 hysteresis. The scale drops to a
+ * smaller nice step only when 1.25× the peak would also be below the current one. StreamView
+ * eases the change over 140 ms; this port switches at once. Returns the scale (events per bar).
  */
 export function drawLaneDensity(ctx: CanvasRenderingContext2D, lane: DrawLane, view: View, size: Size, stepMs: number,
-  colors: StreamColors, compact: boolean): number {
-  const perPx = msPerPx(view, size.w)
-  const visible = lane.buckets.filter(b => b.t + stepMs > view.t0 && b.t < view.t1)
+  colors: StreamColors, compact: boolean, prevScale: number | null = null): number {
+  const buckets = lane.buckets
+  const lo = firstIndex(buckets, b => b.t + stepMs > view.t0)
+  const hi = Math.max(lo, firstIndex(buckets, b => b.t >= view.t1))
   let peak = 0
-  for (const b of visible) peak = Math.max(peak, b.count)
-  if (!peak) return 0
-  const full = niceCeil(peak)
+  for (let i = lo; i < hi; i++) if (buckets[i].count > peak) peak = buckets[i].count
+  if (!(peak > 0)) return 0
+  let full = niceCeil(peak)
+  if (prevScale && full < prevScale && niceCeil(peak * 1.25) >= prevScale) full = prevScale
+  const perPx = msPerPx(view, size.w)
   const bottom = lane.top + lane.height - 3
   const room = lane.height - (compact ? 7 : 16)
   const width = Math.max(1, stepMs / perPx - 1)
-  const byFill = new Map<string, number[][]>()
-  const edges: number[][] = []
-  const add = (style: string, r: number[]) => {
-    const list = byFill.get(style) ?? []
-    list.push(r)
-    byFill.set(style, list)
-  }
-  for (const b of visible) {
-    if (!(b.count > 0)) continue          // an empty bucket draws nothing (index.html 1075: `count ? … : 0`)
-    const x = snap(xAt(b.t, view, size.w), size.dpr)
+
+  // Pass 1, lane colour: buckets without colour shares, and any count the shares do not cover (on top).
+  let any = false
+  ctx.beginPath()
+  for (let i = lo; i < hi; i++) {
+    const b = buckets[i]
+    if (!(b.count > 0)) continue
     const height = Math.max(1.5, Math.min(room, Math.sqrt(b.count / full) * room))
-    // Binary (code-unit) order, like the server and streamLayout, so stacks never reorder.
-    const shares = Object.entries(b.byColour).filter(([, n]) => n > 0).sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))
-    if (shares.length === 0) {
-      add(softOf(lane.colour), [x, bottom - height, width, height])
-    } else {
-      let y = bottom
-      let rest = b.count
-      for (const [value, n] of shares) {
-        const h = height * (Math.min(n, rest) / b.count)
-        if (h > 0) add(softOf(lane.colourOf(value)), [x, y - h, width, h])
-        y -= h
-        rest -= n
-      }
-      // Events without a colour share (should not happen, but never leave the bar hollow).
-      if (rest > 0) add(softOf(lane.colour), [x, y - height * (rest / b.count), width, height * (rest / b.count)])
-    }
-    edges.push([x, bottom - height, width, 1.5])
+    const shares = sharesOf(b)
+    let rest = b.count
+    for (const [, n] of shares) rest -= n
+    if (shares.length === 0) rest = b.count
+    if (rest <= 0) continue
+    ctx.rect(snap(xAt(b.t, view, size.w), size.dpr), bottom - height, width, height * (rest / b.count))
+    any = true
   }
-  for (const [style, rects] of byFill) {
-    ctx.beginPath()
-    for (const [x, y, w, h] of rects) ctx.rect(x, y, w, h)
-    ctx.fillStyle = style
+  if (any) {
+    ctx.fillStyle = softOf(lane.colour)
     ctx.fill()
   }
+
+  // Pass 2, one path per colour value: its slice of each stacked bar.
+  for (const value of valuesOf(buckets)) {
+    any = false
+    ctx.beginPath()
+    for (let i = lo; i < hi; i++) {
+      const b = buckets[i]
+      if (!(b.count > 0)) continue
+      const shares = sharesOf(b)
+      if (shares.length === 0) continue
+      const height = Math.max(1.5, Math.min(room, Math.sqrt(b.count / full) * room))
+      let y = bottom
+      let rest = b.count
+      for (const [v, n] of shares) {
+        const h = height * (Math.min(n, rest) / b.count)
+        if (v === value) {
+          if (h > 0) {
+            ctx.rect(snap(xAt(b.t, view, size.w), size.dpr), y - h, width, h)
+            any = true
+          }
+          break
+        }
+        y -= h
+        rest -= n
+        if (rest <= 0) break
+      }
+    }
+    if (any) {
+      ctx.fillStyle = softOf(lane.colourOf(value))
+      ctx.fill()
+    }
+  }
+
+  // Pass 3: the bright top edges.
   ctx.beginPath()
-  for (const [x, y, w, h] of edges) ctx.rect(x, y, w, h)
+  for (let i = lo; i < hi; i++) {
+    const b = buckets[i]
+    if (!(b.count > 0)) continue
+    const height = Math.max(1.5, Math.min(room, Math.sqrt(b.count / full) * room))
+    ctx.rect(snap(xAt(b.t, view, size.w), size.dpr), bottom - height, width, 1.5)
+  }
   ctx.fillStyle = lane.colour
   ctx.fill()
   if (!compact) {
@@ -212,7 +283,7 @@ export function drawLaneMarkers(ctx: CanvasRenderingContext2D, lane: DrawLane, v
   const markH = Math.min(24, Math.round(lane.height * 0.5))
   const y = lane.top + (lane.height - markH) / 2
   for (const e of lane.events) {
-    const t = Date.parse(e.timestamp)
+    const t = eventTime(e)
     if (t < view.t0 || t >= view.t1) continue
     ctx.globalAlpha = lane.isDimmed(e) ? 0.25 : 1
     ctx.fillStyle = e.colour === null ? lane.colour : lane.colourOf(e.colour)
