@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -88,18 +89,68 @@ public class TelemetryQueryService implements LiveQueries {
         boolean truncated = rows.size() > MAX_TRACE_SPANS;
         if (truncated) rows = rows.subList(0, MAX_TRACE_SPANS);
 
+        // The collector delivers at least once: keep the first row per span id.
+        Map<String, SpanRow> unique = new LinkedHashMap<>();
+        for (SpanRow r : rows) unique.putIfAbsent(r.spanId(), r);
+        rows = new ArrayList<>(unique.values());
+
         Instant start = rows.stream().map(SpanRow::start).min(Comparator.naturalOrder()).orElseThrow();
         long end = rows.stream().mapToLong(r -> nanosSince(start, r.start()) + r.durationNanos()).max().orElse(0);
-        Set<String> ids = new HashSet<>();
-        rows.forEach(r -> ids.add(r.spanId()));
         Map<String, List<SpanRow>> children = new HashMap<>();
         List<SpanRow> roots = new ArrayList<>();
         for (SpanRow r : rows) {
-            if (r.parentSpanId() == null || !ids.contains(r.parentSpanId())) roots.add(r);
-            else children.computeIfAbsent(r.parentSpanId(), k -> new ArrayList<>()).add(r);
+            String parent = r.parentSpanId();
+            if (parent == null || parent.equals(r.spanId()) || !unique.containsKey(parent)) roots.add(r);
+            else children.computeIfAbsent(parent, k -> new ArrayList<>()).add(r);
         }
-        List<SpanNode> rootNodes = roots.stream().sorted(SPAN_ORDER).map(r -> node(r, start, children)).toList();
-        return new TraceView(traceId, start, end, rows.size(), truncated, rootNodes);
+        return new TraceView(traceId, start, end, rows.size(), truncated, buildTree(rows, roots, children, start));
+    }
+
+    /**
+     * Builds the forest iteratively (traces can be thousands of levels deep). Rows not reachable from
+     * a root, such as members of a parent cycle, are promoted to roots so no span disappears.
+     */
+    private List<SpanNode> buildTree(List<SpanRow> rows, List<SpanRow> roots, Map<String, List<SpanRow>> children,
+                                     Instant start) {
+        roots.sort(SPAN_ORDER);
+        List<SpanRow> rootRows = new ArrayList<>();
+        Set<String> visited = new HashSet<>();
+        List<SpanRow> preorder = new ArrayList<>();
+        Map<String, List<SpanRow>> treeKids = new HashMap<>();
+        ArrayDeque<SpanRow> stack = new ArrayDeque<>();
+        List<SpanRow> pending = new ArrayList<>(roots);
+        List<SpanRow> byStart = rows.stream().sorted(SPAN_ORDER).toList();
+        int next = 0;
+        while (true) {
+            for (SpanRow root : pending) {
+                if (!visited.add(root.spanId())) continue;
+                rootRows.add(root);
+                stack.push(root);
+                while (!stack.isEmpty()) {
+                    SpanRow r = stack.pop();
+                    preorder.add(r);
+                    for (SpanRow c : children.getOrDefault(r.spanId(), List.of())) {
+                        if (visited.add(c.spanId())) {
+                            treeKids.computeIfAbsent(r.spanId(), k -> new ArrayList<>()).add(c);
+                            stack.push(c);
+                        }
+                    }
+                }
+            }
+            while (next < byStart.size() && visited.contains(byStart.get(next).spanId())) next++;
+            if (next >= byStart.size()) break;
+            pending = List.of(byStart.get(next));
+        }
+        Map<String, SpanNode> built = new HashMap<>();
+        for (int i = preorder.size() - 1; i >= 0; i--) {
+            SpanRow r = preorder.get(i);
+            List<SpanNode> kids = treeKids.getOrDefault(r.spanId(), List.of()).stream()
+                    .sorted(SPAN_ORDER).map(c -> built.get(c.spanId())).toList();
+            built.put(r.spanId(), new SpanNode(r.spanId(), r.parentSpanId(), r.name(), r.instanceId(), kind(r.kind()),
+                    status(r.status()), blankToNull(r.statusMessage()), r.start(), nanosSince(start, r.start()),
+                    r.durationNanos(), parse(r.attributes(), MAP, Map.of()), parse(r.events(), LIST, List.of()), kids));
+        }
+        return rootRows.stream().sorted(SPAN_ORDER).map(r -> built.get(r.spanId())).toList();
     }
 
     public List<TraceSummary> traces(Instant from, Instant to, String name, int limit) {
@@ -110,7 +161,7 @@ public class TelemetryQueryService implements LiveQueries {
                 out.add(new TraceSummary(rs.getString("trace_id"), rs.getString("name"),
                         rs.getString("service_instance_id"), status(rs.getInt("status_code")),
                         instant(rs, "start_time_unix_nano"), rs.getLong("duration_time_unix_nano"),
-                        runId == null || runId.isBlank() ? null : Long.valueOf(runId)));
+                        parseRunId(runId)));
             }
             return out;
         });
@@ -161,14 +212,6 @@ public class TelemetryQueryService implements LiveQueries {
 
     private static final Comparator<SpanRow> SPAN_ORDER =
             Comparator.comparing(SpanRow::start).thenComparing(SpanRow::spanId);
-
-    private SpanNode node(SpanRow r, Instant traceStart, Map<String, List<SpanRow>> children) {
-        List<SpanNode> kids = children.getOrDefault(r.spanId(), List.of()).stream()
-                .sorted(SPAN_ORDER).map(c -> node(c, traceStart, children)).toList();
-        return new SpanNode(r.spanId(), r.parentSpanId(), r.name(), r.instanceId(), kind(r.kind()), status(r.status()),
-                blankToNull(r.statusMessage()), r.start(), nanosSince(traceStart, r.start()), r.durationNanos(),
-                parse(r.attributes(), MAP, Map.of()), parse(r.events(), LIST, List.of()), kids);
-    }
 
     private static String node(Map<String, FlowNode> nodes, String kind, String label) {
         String id = kind + ":" + label;
@@ -230,6 +273,16 @@ public class TelemetryQueryService implements LiveQueries {
             out.add(b != null ? b : new SeriesBucket(t, null, null, null));
         }
         return out;
+    }
+
+    /** Integer strings only; anything else (e.g. "42.0", "abc") is no run id. */
+    static Long parseRunId(String s) {
+        if (s == null) return null;
+        try {
+            return Long.valueOf(s.strip());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     static Instant instant(ResultSet rs, String col) throws SQLException {

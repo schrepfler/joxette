@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -120,5 +121,94 @@ class TelemetryQueryServiceTraceFlowTest {
     void flowWindowMustBeOrdered() {
         assertThatThrownBy(() -> TelemetryRequests.window(at("10:01:00"), at("10:00:00")))
                 .isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void duplicateSpanRowsAreKeptOnce() throws Exception {
+        lake.span(TRACE, "s1", null, "joxette.batch", "h:1", at("10:00:00"), 1_000, 0, "{}");
+        lake.span(TRACE, "s1", null, "joxette.batch", "h:1", at("10:00:00"), 1_000, 0, "{}");
+        lake.span(TRACE, "s2", "s1", "joxette.write", "h:1", at("10:00:01"), 1_000, 0, "{}");
+
+        TraceView view = service.trace(TRACE);
+        assertThat(view.spanCount()).isEqualTo(2);
+        assertThat(view.roots()).singleElement().satisfies(r -> assertThat(r.children()).hasSize(1));
+    }
+
+    @Test
+    void aSelfParentedSpanIsARoot() throws Exception {
+        lake.span(TRACE, "s1", "s1", "joxette.batch", "h:1", at("10:00:00"), 1_000, 0, "{}");
+
+        assertThat(service.trace(TRACE).roots()).extracting(SpanNode::spanId).containsExactly("s1");
+    }
+
+    @Test
+    void aParentCycleDoesNotLoseSpans() throws Exception {
+        lake.span(TRACE, "a", "b", "joxette.route", "h:1", at("10:00:00"), 1_000, 0, "{}");
+        lake.span(TRACE, "b", "a", "joxette.write", "h:1", at("10:00:01"), 1_000, 0, "{}");
+
+        TraceView view = service.trace(TRACE);
+        assertThat(view.roots()).singleElement().satisfies(r -> {
+            assertThat(r.spanId()).isEqualTo("a");
+            assertThat(r.children()).extracting(SpanNode::spanId).containsExactly("b");
+        });
+    }
+
+    @Test
+    void aDeepChainDoesNotOverflowTheStack() throws Exception {
+        int depth = 5000;
+        for (int i = 0; i < depth; i++) {
+            lake.span(TRACE, "s" + i, i == 0 ? null : "s" + (i - 1), "joxette.route", "h:1",
+                    at("10:00:00").plusMillis(i), 1_000, 0, "{}");
+        }
+
+        TraceView view = service.trace(TRACE);
+        assertThat(view.spanCount()).isEqualTo(depth);
+        int levels = 0;
+        for (SpanNode n = view.roots().getFirst(); n != null; n = n.children().isEmpty() ? null : n.children().getFirst()) {
+            levels++;
+        }
+        assertThat(levels).isEqualTo(depth);
+    }
+
+    @Test
+    void aTraceOverTheSpanCapIsTruncated() throws Exception {
+        for (int i = 0; i <= TelemetryQueryService.MAX_TRACE_SPANS; i++) {
+            lake.span(TRACE, "s" + i, i == 0 ? null : "s0", "joxette.route", "h:1",
+                    at("10:00:00").plusMillis(i), 1_000, 0, "{}");
+        }
+
+        TraceView view = service.trace(TRACE);
+        assertThat(view.truncated()).isTrue();
+        assertThat(view.spanCount()).isEqualTo(10_000);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"42.0", "abc", "", " ", "99999999999999999999"})
+    void aNonIntegerRunIdIsNull(String runId) throws Exception {
+        lake.span(TRACE, "a", null, "joxette.compaction", "h:1", at("10:00:00"), 5_000, 0,
+                "{\"joxette.run.id\":\"" + runId + "\"}");
+
+        assertThat(service.traces(at("09:59:00"), at("10:01:00"), null, 100))
+                .singleElement().satisfies(s -> assertThat(s.runId()).isNull());
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"0,", "1001,", "-1,"})
+    void limitOutOfRangeIsRejected(int limit) {
+        assertThatThrownBy(() -> TelemetryRequests.limit(limit)).isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void limitDefaultsAndAcceptsTheBounds() {
+        assertThat(TelemetryRequests.limit(null)).isEqualTo(100);
+        assertThat(TelemetryRequests.limit(1)).isEqualTo(1);
+        assertThat(TelemetryRequests.limit(1000)).isEqualTo(1000);
+    }
+
+    @Test
+    void windowRejectsNullsAndEqualOrReversedBounds() {
+        assertThatThrownBy(() -> TelemetryRequests.window(null, at("10:00:00"))).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> TelemetryRequests.window(at("10:00:00"), null)).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> TelemetryRequests.window(at("10:00:00"), at("10:00:00"))).isInstanceOf(ValidationException.class);
     }
 }
