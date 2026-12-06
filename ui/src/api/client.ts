@@ -6,7 +6,7 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
  * to a joxette-service endpoint. Non-`com.joxette` paths — Spring Boot Actuator
  * (`/actuator/**`), Swagger UI — are NOT prefixed and must use {@link API_BASE}.
  */
-const API_V1_BASE = `${API_BASE}/v1`
+export const API_V1_BASE = `${API_BASE}/v1`
 
 // ---- Types ----
 
