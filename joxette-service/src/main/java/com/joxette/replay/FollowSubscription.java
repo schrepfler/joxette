@@ -158,6 +158,15 @@ public final class FollowSubscription<R, C extends Comparable<C>> {
         }
     }
 
+    /**
+     * Blocks up to {@code timeout} for the next buffered record and returns it WITHOUT applying the
+     * cursor boundary, or {@code null} on timeout. For consumers (the timeline follow) that merge
+     * partitions whose timestamps interleave and de-duplicate by (topic, partition, offset) instead.
+     */
+    public R pollAny(Duration timeout) throws InterruptedException {
+        return queue.poll(timeout.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
     /** True if the underlying bus subscription dropped a record due to full queue. */
     public boolean isOverflowed() {
         return subscription.isOverflowed();

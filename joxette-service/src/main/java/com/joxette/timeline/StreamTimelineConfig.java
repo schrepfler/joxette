@@ -1,6 +1,10 @@
 package com.joxette.timeline;
 
+import com.joxette.config.JoxetteProperties;
+import com.joxette.lifecycle.BackgroundTaskRegistry;
+import com.joxette.recording.CassetteRecordingBus;
 import com.joxette.replay.MessageRouter;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,5 +38,12 @@ public class StreamTimelineConfig {
     public StreamService streamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql,
                                        EntityAttributor attributor) {
         return new StreamService(catalog, executor, sql, attributor);
+    }
+
+    @Bean
+    public StreamFollowService streamFollowService(StreamCatalog catalog, CassetteRecordingBus bus, LaneStatusHub hub,
+                                                   EntityAttributor attributor, JoxetteProperties properties,
+                                                   ObjectMapper json, BackgroundTaskRegistry tasks) {
+        return new StreamFollowService(catalog, bus, hub, attributor, properties, json, tasks);
     }
 }
