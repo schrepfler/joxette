@@ -1,6 +1,7 @@
 package com.joxette.timeline;
 
-import com.joxette.replay.CassetteRecord;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -11,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The Java mirror of {@link StreamSql}'s expressions, for records that arrive over the
@@ -20,9 +22,14 @@ public final class EventValues {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** What a dimension reads from one record. {@code key} is already text (UTF-8 or base64). */
+    /**
+     * What a dimension reads from one record. {@code key} is already text (UTF-8 or base64).
+     * {@code headers} holds (key, value) pairs exactly as stored in the {@code headers} column, so the
+     * values are raw text, NOT the base64url form of {@code CassetteRecord.Header}. Duplicate keys
+     * are allowed; the first wins, like {@code headers_get}.
+     */
     public record Fields(String topic, int partition, String messageType, String key, byte[] value,
-                         List<CassetteRecord.Header> headers) {}
+                         List<Map.Entry<String, String>> headers) {}
 
     private EventValues() {}
 
@@ -47,28 +54,52 @@ public final class EventValues {
         return true;
     }
 
-    /** {@code TRY(json_extract_string(TRY(decode(value)), path))} for the allowlisted path subset. */
+    /**
+     * {@code TRY(json_extract_string(TRY(decode(value)), path))} for the allowlisted path subset.
+     * Matches DuckDB on invalid JSON (NULL), duplicate keys (first wins) and integers (raw token).
+     * Known gap: floating-point numbers are printed with Java's {@code Double.toString}
+     * ({@code 1.0E21}), DuckDB prints {@code 1e21}; objects and arrays are re-serialised by Jackson.
+     */
     public static String jsonExtractString(byte[] value, String path) {
         String text = utf8OrNull(value);
         if (text == null) return null;
-        JsonNode node;
         try {
-            node = MAPPER.readTree(text);
+            if (MAPPER.readTree(text).isMissingNode()) return null;   // validates the whole document
+            try (JsonParser p = MAPPER.createParser(text)) {
+                p.nextToken();
+                return extract(p, steps(path), 0);
+            }
         } catch (RuntimeException e) {
             return null;
         }
-        for (Object step : steps(path)) {
-            if (node == null) return null;
-            if (step instanceof Integer index) {
-                node = node.isArray() ? node.get(index) : null;
-            } else {
-                node = node.isObject() ? node.get((String) step) : null;
+    }
+
+    /** The parser sits on a value token; returns the text at the remaining steps or null. */
+    private static String extract(JsonParser p, List<Object> steps, int i) {
+        JsonToken t = p.currentToken();
+        if (i == steps.size()) {
+            return switch (t) {
+                case VALUE_NULL -> null;
+                case VALUE_STRING, VALUE_NUMBER_INT, VALUE_TRUE, VALUE_FALSE -> p.getString();
+                case VALUE_NUMBER_FLOAT -> String.valueOf(p.getDoubleValue());
+                default -> MAPPER.writeValueAsString(p.<JsonNode>readValueAsTree());
+            };
+        }
+        Object step = steps.get(i);
+        if (step instanceof Integer index && t == JsonToken.START_ARRAY) {
+            for (int n = 0; p.nextToken() != JsonToken.END_ARRAY; n++) {
+                if (n == index) return extract(p, steps, i + 1);
+                p.skipChildren();
+            }
+        } else if (step instanceof String name && t == JsonToken.START_OBJECT) {
+            while (p.nextToken() == JsonToken.PROPERTY_NAME) {
+                String current = p.currentName();
+                p.nextToken();
+                if (current.equals(name)) return extract(p, steps, i + 1);
+                p.skipChildren();
             }
         }
-        if (node == null || node.isNull() || node.isMissingNode()) return null;
-        if (node.isTextual()) return node.textValue();
-        if (node.isValueNode()) return node.asText();
-        return MAPPER.writeValueAsString(node);
+        return null;
     }
 
     /** {@code left(COALESCE(TRY(decode(value)), base64(value)), 256)}, counting code points. */
@@ -87,10 +118,10 @@ public final class EventValues {
         return text != null ? text : Base64.getEncoder().encodeToString(key);
     }
 
-    private static String header(List<CassetteRecord.Header> headers, String key) {
+    private static String header(List<Map.Entry<String, String>> headers, String key) {
         if (headers == null) return null;
-        for (CassetteRecord.Header h : headers) {
-            if (key.equals(h.key())) return h.value();
+        for (Map.Entry<String, String> h : headers) {
+            if (key.equals(h.getKey())) return h.getValue();
         }
         return null;
     }

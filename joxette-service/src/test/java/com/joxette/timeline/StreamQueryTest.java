@@ -192,4 +192,10 @@ class StreamQueryTest {
     void rejectsBadFind(String raw) {
         assertThatThrownBy(() -> StreamFind.parse(raw)).isInstanceOf(ValidationException.class).hasMessageContaining("find");
     }
+
+    @Test
+    void duplicatePinsCollapseKeepingOrder() {
+        StreamQuery q = StreamQuery.of("a", null, null, null, null, new String[]{"b", "a", "b", "a", "c"}, FROM, TO);
+        assertThat(q.pinned()).containsExactly("b", "a", "c");
+    }
 }

@@ -230,7 +230,7 @@ class StreamSqlTest {
         entity("o-9", "payments.events", 0, 5, 3, "PaymentTaken");
 
         var rows = run(sql.events(both(), query("orders.events,payments.events", "topic", null, null, null),
-                null, 50, StreamFind.parse(find), List.of("order")));
+                null, 50, StreamFind.parse(find), List.of(new StreamSql.EntityTypeBuckets("order", 256))));
 
         assertThat(rows).extracting(r -> r.get("topic") + ":" + r.get("kafka_offset")).containsExactly(expected);
     }
@@ -249,5 +249,29 @@ class StreamSqlTest {
         assertThat(run(sql.entitySourceTopics("order"))).extracting(r -> r.get("topic")).containsExactly("orders.events");
         assertThat(run(sql.entityTypesForTopics(List.of("orders.events")))).extracting(r -> r.get("entity_type")).containsExactly("order");
         assertThat(run(sql.probe())).hasSize(1);
+    }
+
+    @Test
+    void cursorInsideASameTimestampTieAcrossTopicsNeitherSkipsNorRepeats() throws Exception {
+        general("orders.events", 0, 1, 10, "k1", "{}", null, null, null);
+        general("orders.events", 0, 1, 10, "k1", "{}", null, null, null);   // duplicate
+        general("payments.events", 0, 7, 10, "k2", "{}", null, null, null);
+        general("orders.events", 0, 2, 5, "k0", "{}", null, null, null);    // before the cursor instant
+        StreamQuery q = query("orders.events,payments.events", "topic", null, null, null);
+        StreamCursor after = new StreamCursor(T0.plusSeconds(10).toEpochMilli() * 1000, "orders.events", 0, 1);
+
+        var page = run(sql.events(both(), q, after, 1, null, List.of()));
+        assertThat(page).extracting(r -> r.get("topic") + ":" + r.get("kafka_offset")).containsExactly("payments.events:7");
+        var rest = run(sql.events(both(), q, new StreamCursor(T0.plusSeconds(10).toEpochMilli() * 1000, "payments.events", 0, 7), 5, null, List.of()));
+        assertThat(rest).isEmpty();
+    }
+
+    @Test
+    void invalidEntityTypesInFindAreDroppedNotBuiltIntoSql() throws Exception {
+        general("orders.events", 0, 1, 1, "k1", "{}", null, null, null);
+        var bad = List.of(new StreamSql.EntityTypeBuckets("order; DROP TABLE x", 256), new StreamSql.EntityTypeBuckets("Bad-Type", 4));
+        SqlQuery q = sql.events(both(), query("orders.events", "topic", null, null, null), null, 10, StreamFind.parse("entity:o-1"), bad);
+        assertThat(q.sql()).doesNotContain("DROP").doesNotContain("Bad-Type").contains("FALSE");
+        assertThat(run(q)).isEmpty();
     }
 }

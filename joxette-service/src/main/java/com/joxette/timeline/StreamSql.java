@@ -1,5 +1,7 @@
 package com.joxette.timeline;
 
+import com.joxette.replay.MessageRouter;
+
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,6 +13,9 @@ import java.util.regex.Pattern;
  * entity types; every value, header key and JSON path is a bound parameter.
  */
 public final class StreamSql {
+
+    /** An entity type routed from the source topics and its configured bucket count. */
+    public record EntityTypeBuckets(String type, int buckets) {}
 
     static final String EPOCH = "TIMESTAMPTZ '1970-01-01 00:00:00+00'";
     static final String KEY_TEXT = "COALESCE(TRY(decode(kafka_key)), base64(kafka_key))";
@@ -86,13 +91,20 @@ public final class StreamSql {
      * Events after {@code after} (exclusive) in {@code (kafka_timestamp, topic, partition, offset)}
      * order. Callers pass {@code limit + 1} to detect a further page.
      *
-     * @param findEntityTypes entity types routed from the source topics; used by {@code find=entity:}
+     * @param findEntityTypes entity types routed from the source topics, with bucket counts; used by {@code find=entity:}
      */
     public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
-                           List<String> findEntityTypes) {
+                           List<EntityTypeBuckets> findEntityTypes) {
         Sql s = new Sql();
         s.text("WITH src AS (");
-        source(s, src, q.from(), q.to());
+        // duplicates share their kafka_timestamp, so rows before the cursor's instant can be skipped at the scan
+        Instant from = q.from();
+        if (after != null) {
+            Instant cursorTs = Instant.ofEpochSecond(Math.floorDiv(after.timestampMicros(), 1_000_000L),
+                    Math.floorMod(after.timestampMicros(), 1_000_000L) * 1_000L);
+            if (from == null || cursorTs.isAfter(from)) from = cursorTs;
+        }
+        source(s, src, from, q.to());
         s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
                 + " kafka_value, headers, message_type, entity_id, ");
         value(s, q.lanesBy());
@@ -102,7 +114,7 @@ public final class StreamSql {
         where(s, q.hideFilters());
         if (find != null) {
             s.text(" AND ");
-            find(s, src, find, findEntityTypes);
+            find(s, src, find, findEntityTypes, q.from(), q.to());
         }
         s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset ORDER BY recorded_at DESC) = 1)");
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
@@ -174,7 +186,8 @@ public final class StreamSql {
         }
     }
 
-    private static void find(Sql s, ResolvedSource src, StreamFind find, List<String> entityTypes) {
+    private static void find(Sql s, ResolvedSource src, StreamFind find, List<EntityTypeBuckets> entityTypes,
+                             Instant from, Instant to) {
         switch (find.kind()) {
             case KEY -> s.text(KEY_TEXT + " = ").param("CAST(? AS VARCHAR)", find.value());
             case TEXT -> s.text("contains(COALESCE(" + VALUE_TEXT + ", ''), ").param("CAST(? AS VARCHAR)", find.value()).text(")");
@@ -185,7 +198,7 @@ public final class StreamSql {
                     s.text("entity_id = ").param("CAST(? AS VARCHAR)", find.value());
                     return;
                 }
-                List<String> types = entityTypes.stream().filter(t -> ENTITY_TYPE.matcher(t).matches()).toList();
+                List<EntityTypeBuckets> types = entityTypes.stream().filter(t -> ENTITY_TYPE.matcher(t.type()).matches()).toList();
                 if (types.isEmpty()) {
                     s.text("FALSE");
                     return;
@@ -193,8 +206,11 @@ public final class StreamSql {
                 s.text("(topic, kafka_partition, kafka_offset) IN (");
                 for (int i = 0; i < types.size(); i++) {
                     if (i > 0) s.text(" UNION ALL ");
-                    s.text("SELECT topic, kafka_partition, kafka_offset FROM lake.main.entity_" + types.get(i) + " WHERE entity_id = ")
-                     .param("CAST(? AS VARCHAR)", find.value());
+                    EntityTypeBuckets t = types.get(i);
+                    s.text("SELECT topic, kafka_partition, kafka_offset FROM lake.main.entity_" + t.type() + " WHERE bucket = ")
+                     .param("CAST(? AS INTEGER)", MessageRouter.computeBucket(t.type(), find.value(), t.buckets()))
+                     .text(" AND entity_id = ").param("CAST(? AS VARCHAR)", find.value());
+                    window(s, from, to);
                 }
                 s.text(")");
             }

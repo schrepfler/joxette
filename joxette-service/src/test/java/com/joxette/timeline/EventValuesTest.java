@@ -1,6 +1,5 @@
 package com.joxette.timeline;
 
-import com.joxette.replay.CassetteRecord;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -14,6 +13,7 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,6 +63,8 @@ class EventValuesTest {
                 Arguments.of(doc, "$.a"), Arguments.of(doc, "$.n"), Arguments.of(doc, "$.i"), Arguments.of(doc, "$.b"),
                 Arguments.of(doc, "$.o"), Arguments.of(doc, "$.s"), Arguments.of(doc, "$.arr[0].k"),
                 Arguments.of(doc, "$.missing"), Arguments.of(doc, "$.o.y[1]"), Arguments.of(doc, "$.s[0]"),
+                Arguments.of("{\"d\":1,\"d\":2,\"i\":12345678901234567890123}", "$.d"), Arguments.of("{\"i\":12345678901234567890123}", "$.i"),
+                Arguments.of("{\"n\":1.50}", "$.n"),
                 Arguments.of("not json", "$.a"), Arguments.of("[1,2,3]", "$[2]"), Arguments.of("", "$.a"));
     }
 
@@ -97,7 +99,7 @@ class EventValuesTest {
     void dimensionsAndFiltersMatchTheSqlSemantics() {
         var f = new EventValues.Fields("orders", 3, null, "k1",
                 "{\"s\":\"A\"}".getBytes(StandardCharsets.UTF_8),
-                List.of(new CassetteRecord.Header("h", "1"), new CassetteRecord.Header("h", "2")));
+                List.of(Map.entry("h", "1"), Map.entry("h", "2")));
         assertThat(EventValues.value(StreamDimension.TOPIC, f)).isEqualTo("orders");
         assertThat(EventValues.value(StreamDimension.PARTITION, f)).isEqualTo("3");
         assertThat(EventValues.value(new StreamDimension(StreamDimension.Kind.MESSAGE_TYPE, null), f)).isEqualTo(StreamLimits.NONE);
