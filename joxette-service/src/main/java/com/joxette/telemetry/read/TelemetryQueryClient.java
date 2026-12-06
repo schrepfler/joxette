@@ -183,6 +183,16 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         return dup;
     }
 
+    /**
+     * The Quack client speaks TLS to every host except localhost, but joxette-telemetry serves
+     * Quack with {@code disable_ssl := true}; without DISABLE_SSL an attach to e.g.
+     * {@code joxette-telemetry:9494} hangs in the TLS handshake until the query timeout.
+     */
+    static String attachStatement(Settings settings) {
+        return "ATTACH 'quack:" + quote(settings.endpoint()) + "' AS " + ALIAS
+                + " (TOKEN '" + quote(settings.token()) + "', DISABLE_SSL true)";
+    }
+
     private DuckDBConnection attach() throws SQLException {
         DuckDBConnection c = (DuckDBConnection) DriverManager.getConnection("jdbc:duckdb:");
         try {
@@ -190,8 +200,7 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                     "SET TimeZone = 'UTC'",
                     "INSTALL quack",
                     "LOAD quack",
-                    "ATTACH 'quack:" + quote(settings.endpoint()) + "' AS " + ALIAS
-                            + " (TOKEN '" + quote(settings.token()) + "')")) {
+                    attachStatement(settings))) {
                 try (Statement st = c.createStatement()) {
                     st.execute(sql);
                 }
