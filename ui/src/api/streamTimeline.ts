@@ -75,9 +75,21 @@ export function queryParams(q: StreamQueryParams, withPinned: boolean): [string,
   return out
 }
 
-/** Stable identity of what the server is asked; dim chips are not part of it. */
-export function streamQueryId(q: StreamQueryParams): string {
-  return JSON.stringify(queryParams(q, true))
+/**
+ * Stable identity of what the server is asked, independent of the order of topics, pinned
+ * values and hide chips. Dim chips are not part of it. `pinned` is read only by /density,
+ * so it is included only on request (`withPinned`): pinning a lane must not invalidate
+ * the events or follow caches.
+ */
+export function streamQueryId(q: StreamQueryParams, withPinned = false): string {
+  const source = q.source.kind === 'topics'
+    ? { kind: 'topics', topics: [...q.source.topics].sort() }
+    : q.source
+  const hide = q.hide.filter(c => c.mode === 'hide').map(encodeFilter).sort()
+  return JSON.stringify({
+    source, lanesBy: q.lanesBy, colourBy: q.colourBy, hide,
+    ...(withPinned ? { pinned: [...q.pinned].sort() } : {}),
+  })
 }
 
 interface Problem { detail?: string; errorCode?: string }
@@ -108,6 +120,9 @@ async function getJson<T>(href: string, signal?: AbortSignal): Promise<T> {
   throw new Error(`HTTP ${res.status}: ${problem.detail ?? res.statusText}`)
 }
 
+/** Pages followed while looking for one entity record within its millisecond. */
+const MAX_VALUE_PAGES = 10
+
 const iso = (ms: number) => new Date(ms).toISOString()
 
 export const streamTimelineApi = {
@@ -132,9 +147,15 @@ export const streamTimelineApi = {
   async eventValue(ev: StreamEvent, source: StreamSource): Promise<string | null> {
     if (source.kind === 'entity') {
       const t = Date.parse(ev.timestamp)
-      const page = await cassettesApi.getEntityRecords(source.type, source.id, { from: iso(t), to: iso(t + 1), limit: 50, order: 'asc' })
-      const hit = page.data.find(r => r.topic === ev.topic && r.partition === ev.partition && r.offset === ev.offset)
-      return hit?.value ?? null
+      let cursor: string | undefined
+      for (let i = 0; i < MAX_VALUE_PAGES; i++) {
+        const page = await cassettesApi.getEntityRecords(source.type, source.id, { from: iso(t), to: iso(t + 1), limit: 50, order: 'asc', cursor })
+        const hit = page.data.find(r => r.topic === ev.topic && r.partition === ev.partition && r.offset === ev.offset)
+        if (hit) return hit.value ?? null
+        if (!page.hasMore || !page.nextCursor) return null
+        cursor = page.nextCursor
+      }
+      return null
     }
     const page = await cassettesApi.getTopicRecords(ev.topic, { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1 })
     return page.data[0]?.value ?? null
