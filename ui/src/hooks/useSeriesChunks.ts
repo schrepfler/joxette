@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useQueries, type QueryClient } from '@tanstack/react-query'
 import { seriesId, telemetryApi, type MetricKind, type MetricSeries, type SeriesBucket, type SeriesSpec } from '../api/telemetry'
 import {
-  chunkEndFor, chunkRequestStart, chunkSpanSeconds, chunkStartFor, mergeBuckets, seriesChunkKey,
+  chunkEndFor, chunkRequestStart, chunkSpanSeconds, chunkStartFor, mergeBuckets, seriesChunkKey, settleSeconds,
 } from '../lib/telemetryStep'
 
 export interface SeriesChunksResult {
@@ -38,7 +38,7 @@ export function loadedUpToSec(qc: QueryClient, spec: SeriesSpec, step: number): 
  */
 export function useSeriesChunks(spec: SeriesSpec, step: number, chunkStarts: number[], nowSec: number): SeriesChunksResult {
   const newest = chunkStartFor(nowSec, step)
-  const span = chunkSpanSeconds(step)
+  const settledAfter = chunkSpanSeconds(step) + settleSeconds(step)   // offset from the chunk start
   const results = useQueries({
     queries: chunkStarts.map(start => ({
       queryKey: seriesChunkKey(spec, step, start),
@@ -54,27 +54,33 @@ export function useSeriesChunks(spec: SeriesSpec, step: number, chunkStarts: num
     })),
   })
 
-  // A chunk fetched while it was the newest ends before its full width. Once now has passed
-  // its end it is complete only if it was fetched at or after that end; otherwise refetch it once.
+  // A chunk fetched before its end plus the settle time may lack its last buckets (ingestion lags
+  // real time). Once now has passed that point it is complete only if it was fetched after it;
+  // otherwise refetch it. One attempt per data/error state, and after a failure again only once
+  // now has moved on by a step.
   const resultsRef = useRef(results)
   resultsRef.current = results
-  const attempted = useRef(new Map<string, number>())
+  const attempted = useRef(new Map<string, { updatedAt: string; nowSec: number }>())
   const truncated = chunkStarts
     .map((start, i) => ({ start, i, r: results[i] }))
-    .filter(({ start, r }) => r.data && !r.isFetching && start + span <= nowSec && r.data.fetchedAtSec < start + span)
-    .map(({ start, i, r }) => `${i}:${start}:${r.dataUpdatedAt}`)
+    .filter(({ start, r }) => r.data && !r.isFetching && nowSec >= start + settledAfter && r.data.fetchedAtSec < start + settledAfter)
+    .map(({ start, i, r }) => `${i}:${start}:${r.dataUpdatedAt}:${r.errorUpdatedAt}`)
     .join(',')
+  const nowStep = Math.floor(nowSec / step)
   useEffect(() => {
     if (!truncated) return
     for (const token of truncated.split(',')) {
-      const [i, start, updatedAt] = token.split(':').map(Number)
+      const [i, start, dataAt, errorAt] = token.split(':')
       const id = `${seriesId(spec)}|${step}|${start}`
-      if (attempted.current.get(id) === updatedAt) continue   // already retried this very data
-      attempted.current.set(id, updatedAt)
-      void resultsRef.current[i]?.refetch()
+      const updatedAt = `${dataAt}:${errorAt}`
+      const previous = attempted.current.get(id)
+      if (previous && previous.updatedAt === updatedAt) continue                       // already retried this state
+      if (previous && errorAt !== '0' && nowSec - previous.nowSec < step) continue      // failed: wait a step
+      attempted.current.set(id, { updatedAt, nowSec })
+      void resultsRef.current[Number(i)]?.refetch()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [truncated, step])
+  }, [truncated, step, nowStep])
 
   const stamp = results.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}:${r.isLoading}`).join(',')
   return useMemo(() => {

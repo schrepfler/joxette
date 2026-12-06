@@ -22,6 +22,14 @@ export function formatStep(seconds: number): string {
   return `${seconds / 86_400}d`
 }
 
+/**
+ * How long after a chunk's end its last buckets may still be missing: export, Collector batching
+ * and the lake commit all lag real time. A chunk is trusted as complete only after this.
+ */
+export function settleSeconds(step: number): number {
+  return Math.max(2 * step, 90)
+}
+
 export function chunkSpanSeconds(step: number): number {
   return step * CHUNK_POINTS
 }

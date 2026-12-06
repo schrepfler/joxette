@@ -107,6 +107,50 @@ describe('useSeriesChunks truncated live chunk', () => {
   })
 })
 
+describe('useSeriesChunks settle time and retry', () => {
+  const settle = 90   // max(2 * 10, 90)
+
+  it('treats a chunk fetched just after its end as incomplete until the settle time has passed', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_010_000)   // 10 s after the chunk end
+    const spy = vi.spyOn(telemetryApi, 'series').mockResolvedValue(seriesOf([]))
+    const { rerender } = renderHook(({ nowSec }) => useSeriesChunks(SPEC, 10, [995_000], nowSec),
+      { wrapper: wrapper(), initialProps: { nowSec: 1_000_010 } })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+
+    rerender({ nowSec: 1_000_000 + settle - 1 })   // still inside the settle window
+    await flush()
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    now.mockReturnValue((1_000_000 + settle + 5) * 1000)
+    rerender({ nowSec: 1_000_000 + settle + 5 })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    rerender({ nowSec: 1_000_000 + settle + 15 })
+    await flush()
+    expect(spy).toHaveBeenCalledTimes(2)   // fetched after the settle time: complete
+  })
+
+  it('retries a failed truncation refetch once now has moved on by a step', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(997_003_000)
+    const spy = vi.spyOn(telemetryApi, 'series').mockResolvedValueOnce(seriesOf([]))
+      .mockRejectedValueOnce(new Error('boom')).mockResolvedValue(seriesOf([]))
+    const { rerender } = renderHook(({ nowSec }) => useSeriesChunks(SPEC, 10, [995_000], nowSec),
+      { wrapper: wrapper(), initialProps: { nowSec: 997_003 } })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+
+    now.mockReturnValue(1_001_000_000)
+    rerender({ nowSec: 1_001_000 })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))   // fails
+    await flush()
+    expect(spy).toHaveBeenCalledTimes(2)                        // not retried in a hot loop
+
+    rerender({ nowSec: 1_001_010 })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(3))   // a step later: retried and succeeds
+    rerender({ nowSec: 1_001_020 })
+    await flush()
+    expect(spy).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('useLiveSeries on the page-level metrics stream', () => {
   it('opens one connection for every chart and routes buckets by series id', async () => {
     const onWritten = vi.fn()
@@ -221,7 +265,7 @@ describe('useLiveSeries on the page-level metrics stream', () => {
     act(() => es.emit('available', {}))
 
     await waitFor(() => expect(spy).toHaveBeenCalled())
-    expect(spy.mock.calls.map(c => [c[1], c[2]])).toEqual([[500_000, 20_500_000], [20_500_000, 30_010_000]])
+    expect(spy.mock.calls.map(c => [c[1], c[2]])).toEqual([[20_500_000, 30_010_000], [500_000, 20_500_000]])   // newest first, sequential
   })
 
   it('reports keys beyond the 32-series cap as not connected', async () => {
@@ -235,5 +279,21 @@ describe('useLiveSeries on the page-level metrics stream', () => {
     expect(result.current.filter(Boolean)).toHaveLength(32)
     expect(result.current[32]).toBe(false)
     expect(warn).toHaveBeenCalledTimes(1)
+  })
+  it('does not let a refetch overwrite a bucket pushed while it was in flight', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_030_000)
+    const pending = deferred<MetricSeries>()
+    vi.spyOn(telemetryApi, 'series').mockImplementation(() => pending.promise)
+    const onBuckets = vi.fn()
+    renderHook(() => useLiveSeries(SPEC, 10, true, onBuckets), { wrapper: liveWrapper() })
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1))
+    const es = FakeEventSource.latest()
+    act(() => es.open())
+    act(() => { es.fail(); es.open() })           // refetch starts
+
+    act(() => es.emit('bucket', { series: WRITTEN_KEY, ...bucket(1_020, 9) }))
+    await act(async () => { pending.resolve(seriesOf([bucket(1_010, 1), bucket(1_020, 7)])) })
+
+    expect(onBuckets).toHaveBeenLastCalledWith([bucket(1_010, 1)], { historical: true })
   })
 })

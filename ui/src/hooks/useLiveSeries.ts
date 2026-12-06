@@ -24,7 +24,8 @@ export interface BucketsMeta {
  * chart's key (`historical: false`), plus a GET refetch of the gap after every reconnect or
  * key-set change (`historical: true`). The gap runs from the last pushed bucket, else the end
  * of the newest loaded chunk, else the mount time, up to now, in requests of at most 2000
- * points. Null buckets are passed through so the chart can draw them as gaps. A newer refetch,
+ * points, one after another, newest first. A bucket pushed while a refetch was in flight wins over
+ * the refetched copy. Null buckets are passed through so the chart can draw them as gaps. A newer refetch,
  * a key change or unmount discards any response still in flight.
  *
  * `nowSec` passed to `useSeriesChunks` must keep advancing while live (tick once per step).
@@ -36,6 +37,9 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
   const lastT = useRef<number | null>(null)
   const mountedAt = useRef(0)
   const generation = useRef(0)
+  /** Pushes numbered in arrival order; a refetch must not overwrite a bucket pushed after it started. */
+  const pushSeq = useRef(0)
+  const pushedAt = useRef(new Map<number, number>())
   const callback = useRef(onBuckets)
   callback.current = onBuckets
   const specRef = useRef(spec)
@@ -46,6 +50,7 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
     const s = specRef.current
     if (!s) return
     const token = ++generation.current
+    const seqAtStart = pushSeq.current
     const nowSec = Math.floor(Date.now() / 1000)
     const toSec = (Math.floor(nowSec / step) + 1) * step
     const loaded = loadedUpToSec(qc, s, step)
@@ -56,9 +61,16 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
       windows.push([f, Math.min(f + MAX_POINTS * step, toSec)])
     }
     try {
-      const responses = await Promise.all(windows.map(([f, t]) => telemetryApi.series(s, f * 1000, t * 1000, step)))
-      if (token !== generation.current) return   // superseded by a newer refetch, a key change or unmount
-      const buckets = responses.flatMap(r => r.buckets)
+      // One request at a time, newest window first: the server serialises lake reads, and a
+      // burst of parallel requests can time out while queued.
+      const newestFirst: SeriesBucket[][] = []
+      for (const [f, t] of [...windows].reverse()) {
+        const response = await telemetryApi.series(s, f * 1000, t * 1000, step)
+        if (token !== generation.current) return   // superseded by a newer refetch, a key change or unmount
+        newestFirst.push(response.buckets)
+      }
+      const buckets = newestFirst.reverse().flat()
+        .filter(b => (pushedAt.current.get(toSeconds(b.t)) ?? -1) <= seqAtStart)   // keep newer pushes
       if (buckets.length === 0) return
       for (const b of buckets) {
         if (b.value !== null) lastT.current = Math.max(lastT.current ?? 0, toSeconds(b.t))
@@ -73,6 +85,7 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
 
   useEffect(() => {
     if (!key || !live) return
+    pushedAt.current = new Map()
     lastT.current = null   // a new key (e.g. a new step) starts its own gap baseline
     mountedAt.current = Math.floor(Date.now() / 1000)
     const off = registry.register(key, {
@@ -80,6 +93,8 @@ export function useLiveSeries(spec: SeriesSpec | null, step: number, live: boole
         for (const b of buckets) {
           const t = toSeconds(b.t)
           lastT.current = Math.max(lastT.current ?? t, t)
+          pushedAt.current.set(t, ++pushSeq.current)
+          if (pushedAt.current.size > 500) pushedAt.current.delete(pushedAt.current.keys().next().value as number)
         }
         callback.current(buckets, { historical: false })
       },
