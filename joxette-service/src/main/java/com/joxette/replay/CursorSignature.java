@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code MAPPER} field is a static constant today. Package-private: only the two cursor
  * records use it.
  */
-final class CursorSignature {
+public final class CursorSignature {
 
     private static final String ALGORITHM = "HmacSHA256";
     private static final AtomicReference<byte[]> KEY = new AtomicReference<>();
@@ -43,7 +43,7 @@ final class CursorSignature {
     }
 
     /** Appends {@code .<base64url-hmac>} to {@code payload}. */
-    static String sign(String payload) {
+    public static String sign(String payload) {
         return payload + "." + hmac(effectiveKey(), payload);
     }
 
@@ -54,7 +54,7 @@ final class CursorSignature {
      * @throws InvalidCursorException if the input has no signature separator, or the
      *         recomputed HMAC does not match
      */
-    static String verify(String signed) {
+    public static String verify(String signed) {
         int sep = signed.lastIndexOf('.');
         if (sep < 0) {
             throw InvalidCursorException.malformed(

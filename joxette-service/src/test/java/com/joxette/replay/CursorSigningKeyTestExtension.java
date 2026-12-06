@@ -17,7 +17,7 @@ import java.nio.charset.StandardCharsets;
  * {@code IllegalStateException} by design (see {@link CursorSignature}) rather than silently
  * falling back to a known key.
  */
-final class CursorSigningKeyTestExtension implements BeforeAllCallback {
+public final class CursorSigningKeyTestExtension implements BeforeAllCallback {
 
     static final byte[] TEST_KEY =
             "cursor-signing-key-test-extension-key-0".getBytes(StandardCharsets.UTF_8);

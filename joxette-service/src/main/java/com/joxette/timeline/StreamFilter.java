@@ -1,0 +1,35 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.ValidationException;
+
+/** A filter chip, {@code <mode>:<key>:<value>}. Only {@link Mode#HIDE} is applied on the server. */
+public record StreamFilter(Mode mode, StreamDimension key, String value) {
+
+    public enum Mode { DIM, HIDE }
+
+    public static StreamFilter parse(String raw) {
+        if (raw == null) throw ValidationException.field("filter", "is required");
+        int first = raw.indexOf(':');
+        if (first < 0) throw ValidationException.field("filter", "must be <dim|hide>:<key>:<value> (got '" + raw + "')");
+        Mode mode = switch (raw.substring(0, first)) {
+            case "dim" -> Mode.DIM;
+            case "hide" -> Mode.HIDE;
+            default -> throw ValidationException.field("filter", "mode must be dim or hide (got '" + raw + "')");
+        };
+        String rest = raw.substring(first + 1);
+        int keyEnd;
+        if (rest.startsWith("header:") || rest.startsWith("json:")) {
+            int prefix = rest.indexOf(':') + 1;
+            keyEnd = rest.indexOf(':', prefix);
+        } else {
+            keyEnd = rest.indexOf(':');
+        }
+        if (keyEnd < 0) throw ValidationException.field("filter", "must be <dim|hide>:<key>:<value> (got '" + raw + "')");
+        StreamDimension key = StreamDimension.filterKey(rest.substring(0, keyEnd), "filter");
+        String value = rest.substring(keyEnd + 1);
+        if (value.length() > StreamLimits.MAX_VALUE_CHARS) {
+            throw ValidationException.field("filter", "value longer than " + StreamLimits.MAX_VALUE_CHARS + " characters");
+        }
+        return new StreamFilter(mode, key, value);
+    }
+}

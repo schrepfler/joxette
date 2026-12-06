@@ -1,0 +1,33 @@
+package com.joxette.timeline;
+
+import java.time.Duration;
+import java.util.regex.Pattern;
+
+/** The spec's limits for the stream timeline API. */
+public final class StreamLimits {
+
+    public static final int MAX_TOPICS = 20;
+    public static final int MAX_LANES = 50;
+    public static final int MAX_BUCKETS = 2000;
+    public static final int MAX_EVENTS_PER_PAGE = 2000;
+    public static final int MAX_PINNED = 50;
+    public static final int MAX_FILTERS = 20;
+    public static final int PREVIEW_CHARS = 256;
+    public static final int MAX_VALUE_CHARS = 1024;
+    public static final int MAX_LANE_VALUE_CHARS = 512;
+    public static final int MAX_ENTITY_ID_CHARS = 512;
+    public static final int MAX_CONCURRENT_QUERIES = 8;
+    public static final Duration QUERY_TIMEOUT = Duration.ofSeconds(10);
+
+    /** The lane (and colour) value of a NULL dimension value. Shared with the UI. */
+    public static final String NONE = "(none)";
+
+    /** Kafka's legal topic characters. */
+    public static final Pattern TOPIC = Pattern.compile("[A-Za-z0-9._-]{1,249}");
+    /** Header keys we accept in a dimension; no ':' so filter parsing is unambiguous. */
+    public static final Pattern HEADER_KEY = Pattern.compile("[A-Za-z0-9._-]{1,128}");
+    /** A JSONPath subset: $ followed by .name and [index] steps only. */
+    public static final Pattern JSON_PATH = Pattern.compile("\\$(\\.[A-Za-z_][A-Za-z0-9_-]{0,63}|\\[[0-9]{1,4}\\]){1,16}");
+
+    private StreamLimits() {}
+}

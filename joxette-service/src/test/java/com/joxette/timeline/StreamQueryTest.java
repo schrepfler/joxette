@@ -1,0 +1,171 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.ValidationException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.time.Instant;
+import java.util.stream.IntStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class StreamQueryTest {
+
+    private static final Instant FROM = Instant.parse("2026-12-06T10:00:00Z");
+    private static final Instant TO = Instant.parse("2026-12-06T11:00:00Z");
+
+    private static StreamQuery topics(String topics, String lanesBy, String colourBy) {
+        return StreamQuery.of(topics, null, lanesBy, colourBy, null, null, FROM, TO);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "topic             | TOPIC        | ",
+            "partition         | PARTITION    | ",
+            "messageType       | MESSAGE_TYPE | ",
+            "header:__TypeId__ | HEADER       | __TypeId__",
+            "header:x-corr.id  | HEADER       | x-corr.id",
+            "json:$.order_id   | JSON         | $.order_id",
+            "json:$.a.b[0].c   | JSON         | $.a.b[0].c",
+    })
+    void parsesEveryLaneDimension(String raw, StreamDimension.Kind kind, String arg) {
+        StreamQuery q = topics("a,b", raw, raw);
+        assertThat(q.lanesBy()).isEqualTo(new StreamDimension(kind, arg));
+        assertThat(q.colourBy()).isEqualTo(new StreamDimension(kind, arg));
+        assertThat(q.lanesBy().wire()).isEqualTo(raw);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "orders     | PARTITION",
+            "orders,pay | TOPIC",
+    })
+    void defaultsLanesByToPartitionForOneTopicAndTopicOtherwise(String topics, StreamDimension.Kind kind) {
+        assertThat(topics(topics, null, null).lanesBy().kind()).isEqualTo(kind);
+        assertThat(topics(topics, "", null).colourBy()).isNull();
+    }
+
+    @Test
+    void defaultsLanesByToTopicForAnEntity() {
+        StreamQuery q = StreamQuery.of(null, "order:ord:42", null, null, null, null, FROM, TO);
+        assertThat(q.source()).isEqualTo(new StreamSource.Entity("order", "ord:42"));
+        assertThat(q.lanesBy().kind()).isEqualTo(StreamDimension.Kind.TOPIC);
+    }
+
+    @Test
+    void deduplicatesAndTrimsTopicsInOrder() {
+        StreamQuery q = topics(" b , a,b,,a ", null, null);
+        assertThat(q.source()).isEqualTo(new StreamSource.Topics(java.util.List.of("b", "a")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "header:a:b",            // ':' not allowed in a header key
+            "header:",               // empty header key
+            "header:a b",            // space
+            "json:order_id",         // must start with $
+            "json:$.a;DROP TABLE x", // injection attempt
+            "json:$.a'||'b",         // quote
+            "json:$..a",             // recursive descent not allowed
+            "json:$.a[*]",           // wildcard not allowed
+            "key",                   // KEY is a filter key, not a lane dimension
+            "offset",                // unknown
+            "TOPIC",                 // case-sensitive
+    })
+    void rejectsBadLaneDimensions(String raw) {
+        assertThatThrownBy(() -> topics("a", raw, null))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("lanesBy");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "hide:messageType:OrderCreated     | HIDE | MESSAGE_TYPE | | OrderCreated",
+            "dim:partition:3                    | DIM  | PARTITION    | | 3",
+            "hide:key:k:with:colons             | HIDE | KEY          | | k:with:colons",
+            "hide:topic:orders                  | HIDE | TOPIC        | | orders",
+            "hide:header:__TypeId__:com.x.Order | HIDE | HEADER       | __TypeId__ | com.x.Order",
+            "dim:json:$.status:a:b              | DIM  | JSON         | $.status | a:b",
+            "hide:messageType:                  | HIDE | MESSAGE_TYPE | | ''",
+    })
+    void parsesFilters(String raw, StreamFilter.Mode mode, StreamDimension.Kind kind, String arg, String value) {
+        StreamFilter f = StreamFilter.parse(raw);
+        assertThat(f).isEqualTo(new StreamFilter(mode, new StreamDimension(kind, arg), value == null ? "" : value));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"messageType:x", "show:messageType:x", "hide:messageType", "hide:json:$.a'b:x", "hide:header:a b:x", "hide:offset:1"})
+    void rejectsBadFilters(String raw) {
+        assertThatThrownBy(() -> StreamFilter.parse(raw))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("filter");
+    }
+
+    @Test
+    void keepsOnlyHideFiltersForTheServer() {
+        StreamQuery q = StreamQuery.of("a", null, null, null,
+                new String[]{"dim:partition:1", "hide:partition:2"}, null, FROM, TO);
+        assertThat(q.filters()).hasSize(2);
+        assertThat(q.hideFilters()).extracting(StreamFilter::value).containsExactly("2");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "NULL", value = {
+            "NULL      | NULL         | source",
+            "a         | order:1      | source",
+            "a b       | NULL         | topics",
+            "NULL      | Order:1      | entityType",
+            "NULL      | order        | entity",
+            "NULL      | order:       | entity",
+            "''        | NULL         | source",
+    })
+    void rejectsBadSources(String topics, String entity, String field) {
+        assertThatThrownBy(() -> StreamQuery.of(topics, entity, null, null, null, null, FROM, TO))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining(field);
+    }
+
+    @Test
+    void enforcesTheLimits() {
+        String twentyOne = String.join(",", IntStream.range(0, 21).mapToObj(i -> "t" + i).toList());
+        assertThatThrownBy(() -> topics(twentyOne, null, null)).hasMessageContaining("at most 20");
+        String[] pins = IntStream.range(0, 51).mapToObj(i -> "v" + i).toArray(String[]::new);
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, pins, FROM, TO))
+                .hasMessageContaining("pinned");
+        String[] filters = IntStream.range(0, 21).mapToObj(i -> "hide:partition:" + i).toArray(String[]::new);
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, filters, null, FROM, TO))
+                .hasMessageContaining("filter");
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, TO, FROM))
+                .hasMessageContaining("from");
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, TO))
+                .hasMessageContaining("from");
+    }
+
+    @Test
+    void followNeedsNoWindow() {
+        StreamQuery q = StreamQuery.forFollow("a,b", null, "messageType", null, new String[]{"hide:partition:0"});
+        assertThat(q.from()).isNull();
+        assertThat(q.to()).isNull();
+        assertThat(q.hideFilters()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "key:ord-1           | KEY    |          | ord-1",
+            "entity:ord:1        | ENTITY |          | ord:1",
+            "text:payment failed | TEXT   |          | payment failed",
+            "json:$.status:PAID  | JSON   | $.status | PAID",
+    })
+    void parsesFind(String raw, StreamFind.Kind kind, String path, String value) {
+        assertThat(StreamFind.parse(raw)).isEqualTo(new StreamFind(kind, path, value));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"key:", "json:status:x", "json:$.a", "grep:x"})
+    void rejectsBadFind(String raw) {
+        assertThatThrownBy(() -> StreamFind.parse(raw)).isInstanceOf(ValidationException.class).hasMessageContaining("find");
+    }
+}
