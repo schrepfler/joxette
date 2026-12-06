@@ -214,6 +214,74 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   )
 }
 
+/** Replaces `old` with `next` in place, dropping any other chip that already has `next`'s key and value. */
+export function replaceChip(chips: FilterChip[], old: FilterChip, next: FilterChip): FilterChip[] {
+  return chips.filter(x => x === old || !(x.key === next.key && x.value === next.value)).map(x => (x === old ? next : x))
+}
+
+/**
+ * One filter chip, split into its expression (`json:$.status`) and its value. Clicking the value edits it in place:
+ * Enter or leaving the field applies, Escape cancels. An empty or invalid value (e.g. a non-integer partition) is refused.
+ */
+function FilterChipView({ chip: c, support, onReplace, onRemove }: {
+  chip: FilterChip
+  support: DimSupport | null
+  onReplace: (next: FilterChip) => void
+  onRemove: () => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [invalid, setInvalid] = useState(false)
+  const note = dimNote(support)
+  const commit = (keepOpenIfInvalid: boolean) => {
+    if (draft === null) return
+    if (draft === c.value) { setDraft(null); return }
+    const next = parseFilter(`${c.mode}:${c.key}:${draft}`)
+    if (!next) {
+      if (keepOpenIfInvalid) { setInvalid(true); return }
+      setDraft(null)
+      setInvalid(false)
+      return
+    }
+    setDraft(null)
+    setInvalid(false)
+    onReplace(next)
+  }
+  return (
+    <span className={`sv-chip ${c.mode}${note ? ' cant-dim' : ''}${draft !== null ? ' editing' : ''}`} data-testid="stream-chip"
+      data-dim-support={support?.support} title={note ?? undefined}>
+      <span className="k" data-testid="stream-chip-key">{c.key}</span>
+      {draft === null ? (
+        <button type="button" className="v" data-testid="stream-chip-value"
+          aria-label={`Change value of ${c.key} filter, now ${c.value}`} title="Click to change the value"
+          onClick={() => { setDraft(c.value); setInvalid(false) }}>{c.value}</button>
+      ) : (
+        <input className="v" data-testid="stream-chip-value-input" aria-label={`New value for ${c.key} filter`}
+          aria-invalid={invalid || undefined} autoFocus value={draft} size={Math.max(4, Math.min(40, draft.length + 1))}
+          onFocus={e => e.currentTarget.select()}
+          onChange={e => { setDraft(e.target.value); setInvalid(false) }}
+          onKeyDown={e => {
+            if (e.key === 'Enter') { e.preventDefault(); commit(true) }
+            else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(null); setInvalid(false) }
+          }}
+          onBlur={() => commit(false)} />
+      )}
+      {note && (
+        <span className="sv-chip-note" data-testid="stream-chip-note">
+          {support!.support === 'never' ? "can't dim" : `can't dim ${support!.undecided}`}
+        </span>
+      )}
+      <button type="button" className="mode"
+        aria-label={note ? `Use hide for ${c.key}: ${note}` : `Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
+        title={note ? `${note} Click to hide matching events instead.`
+          : c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
+        onClick={() => onReplace({ ...c, mode: c.mode === 'dim' ? 'hide' : 'dim' })}>
+        {note ? 'use hide' : c.mode}
+      </button>
+      <button type="button" aria-label={`Remove ${c.key}:${c.value}`} onClick={onRemove}>×</button>
+    </span>
+  )
+}
+
 export function StreamToolbar(p: StreamToolbarProps) {
   const [chipText, setChipText] = useState('')
   const [chipMode, setChipMode] = useState<'dim' | 'hide'>('dim')
@@ -241,29 +309,12 @@ export function StreamToolbar(p: StreamToolbarProps) {
       <DimensionPicker label="Colour" value={p.colourBy} optional onChange={p.onColourBy} />
 
       <div className="sv-search" role="group" aria-label="Filters">
-        {p.filters.map(c => {
-          const support = c.mode === 'dim' ? p.dimSupport?.(c) ?? null : null
-          const note = dimNote(support)
-          return (
-          <span key={`${c.mode}:${c.key}:${c.value}`} className={`sv-chip ${c.mode}${note ? ' cant-dim' : ''}`} data-testid="stream-chip"
-            data-dim-support={support?.support} title={note ?? undefined}>
-            <span className="k">{c.key}:</span>{c.value}
-            {note && (
-              <span className="sv-chip-note" data-testid="stream-chip-note">
-                {support!.support === 'never' ? "can't dim" : `can't dim ${support!.undecided}`}
-              </span>
-            )}
-            <button type="button"
-              aria-label={note ? `Use hide for ${c.key}: ${note}` : `Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
-              title={note ? `${note} Click to hide matching events instead.`
-                : c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
-              onClick={() => p.onFilters(p.filters.map(x => (x === c ? { ...x, mode: x.mode === 'dim' ? 'hide' : 'dim' } : x)))}>
-              {note ? 'use hide' : c.mode}
-            </button>
-            <button type="button" aria-label={`Remove ${c.key}:${c.value}`} onClick={() => p.onFilters(p.filters.filter(x => x !== c))}>×</button>
-          </span>
-          )
-        })}
+        {p.filters.map(c => (
+          <FilterChipView key={`${c.mode}:${c.key}:${c.value}`} chip={c}
+            support={c.mode === 'dim' ? p.dimSupport?.(c) ?? null : null}
+            onReplace={next => p.onFilters(replaceChip(p.filters, c, next))}
+            onRemove={() => p.onFilters(p.filters.filter(x => x !== c))} />
+        ))}
         {p.hidden.map(l => (
           <span key={`hidden:${l}`} className="sv-chip dim">
             <span className="k">hidden lane:</span>{l}

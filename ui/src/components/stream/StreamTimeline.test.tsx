@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { FC, ReactNode } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
@@ -152,6 +152,43 @@ describe('StreamTimeline', () => {
     fireEvent.click(await screen.findByText('Filter by this key'))
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['dim:key:k2']))
     expect(screen.getAllByTestId('stream-chip')).toHaveLength(1)
+  })
+
+  it('shows a chip as expression and value, and edits the value in place', async () => {
+    const router = mount('/?src=topics:orders&f=dim:json:$.status:PAID&f=hide:partition:3')
+    const fs = () => new URLSearchParams(router.history.location.search).getAll('f')
+    const [json, part] = await screen.findAllByTestId('stream-chip')
+    expect(json.querySelector('[data-testid=stream-chip-key]')!.textContent).toBe('json:$.status')
+    expect(json.querySelector('[data-testid=stream-chip-value]')!.textContent).toBe('PAID')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change value of json:$.status filter, now PAID' }))
+    let input = screen.getByRole('textbox', { name: 'New value for json:$.status filter' })
+    fireEvent.change(input, { target: { value: 'OPEN' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(fs()).toEqual(['dim:json:$.status:OPEN', 'hide:partition:3']))
+
+    // Escape cancels; a non-integer partition is refused on Enter and dropped on blur.
+    fireEvent.click(screen.getByRole('button', { name: 'Change value of partition filter, now 3' }))
+    input = screen.getByRole('textbox', { name: 'New value for partition filter' })
+    fireEvent.change(input, { target: { value: '7' } })
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: 'New value for partition filter' })).toBeNull()
+    fireEvent.click(within(part).getByTestId('stream-chip-value'))
+    input = screen.getByRole('textbox', { name: 'New value for partition filter' })
+    fireEvent.change(input, { target: { value: 'x' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    fireEvent.blur(input)
+    expect(fs()).toEqual(['dim:json:$.status:OPEN', 'hide:partition:3'])
+  })
+
+  it('merges a chip edited into a duplicate of another', async () => {
+    const router = mount('/?src=topics:orders&f=dim:key:a&f=dim:key:b')
+    fireEvent.click(await screen.findByRole('button', { name: 'Change value of key filter, now b' }))
+    const input = screen.getByRole('textbox', { name: 'New value for key filter' })
+    fireEvent.change(input, { target: { value: 'a' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['dim:key:a']))
   })
 })
 

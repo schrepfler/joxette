@@ -25,7 +25,15 @@
 .sv-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 2px 0 7px; border: 1px solid var(--accent);
   border-radius: 5px; background: var(--accent-wash); color: var(--ink-primary); font: 0.75rem var(--font-mono); white-space: nowrap; }
 .sv-chip.dim { border-style: dashed; }
-.sv-chip .k { color: var(--ink-secondary); }
+.sv-chip .k { color: var(--ink-secondary); padding-right: 5px; }
+.sv-root .sv-chip .v { width: auto; height: 100%; margin: 0; padding: 0 6px; border: 0; border-left: 1px solid var(--accent);
+  border-radius: 0; background: var(--surface-paper); color: var(--ink-primary); font: inherit; cursor: text; }
+.sv-root .sv-chip.dim .v { border-left-style: dashed; }
+.sv-root .sv-chip button.v:hover { background: var(--surface-raised); text-decoration: underline dotted; }
+.sv-root .sv-chip button.v:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sv-root .sv-search .sv-chip input.v { flex: none; min-width: 0; height: 100%; outline: 2px solid var(--accent); outline-offset: -2px; }
+.sv-root .sv-search .sv-chip input.v[aria-invalid] { outline-color: var(--signal-warn); }
+.sv-root .sv-chip .v + * { margin-left: 2px; }
 .sv-root .sv-chip button { width: 20px; height: 18px; margin-left: 2px; padding: 0; border: 0; background: none; font-size: 0.6875rem; }
 .sv-suggest { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(560px, 92vw); max-height: 360px; overflow: auto;
   margin: 0; padding: 6px; list-style: none; background: var(--surface-raised); border: 1px solid var(--rule-strong);
@@ -183,7 +191,7 @@
 .sv-legend .n, .sv-legend .more, .sv-legend-empty { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
 .sv-chip.cant-dim { border-color: var(--signal-warn); background: var(--surface-paper); color: var(--ink-secondary); }
 .sv-chip-note { margin-left: 6px; padding: 0 4px; border-radius: 3px; color: var(--signal-warn-ink); font: 0.6875rem var(--font-body); }
-.sv-root .sv-chip.cant-dim button:first-of-type { width: auto; padding: 0 4px; }
+.sv-root .sv-chip.cant-dim button.mode { width: auto; padding: 0 4px; }
 .sv-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* P3: the previous step's density is drawn while the new step loads; it is muted, not blanked. */

@@ -45,7 +45,10 @@ export function parseFilterKey(raw: string): FilterKey | null {
   return raw === 'key' ? 'key' : parseDimension(raw)
 }
 
-/** `<mode>:<key>:<value>`; header/json keys contain one ':' of their own. The value must be non-empty. */
+/**
+ * `<mode>:<key>:<value>`; header/json keys contain one ':' of their own. The value must be non-empty, at most
+ * {@link MAX_FILTER_VALUE} chars, and an integer for `partition`.
+ */
 export function parseFilter(raw: string): FilterChip | null {
   const first = raw.indexOf(':')
   if (first < 0) return null
@@ -56,8 +59,14 @@ export function parseFilter(raw: string): FilterChip | null {
   if (keyEnd < 0) return null
   const key = parseFilterKey(rest.slice(0, keyEnd))
   const value = rest.slice(keyEnd + 1)
-  return key && value !== '' ? { mode, key, value } : null
+  if (!key || value === '' || value.length > MAX_FILTER_VALUE) return null
+  // The server rejects a non-integer partition filter (400), which would fail every query on the page.
+  if (key === 'partition' && !/^\d{1,10}$/.test(value)) return null
+  return { mode, key, value }
 }
+
+/** The server's limit on a filter value. */
+export const MAX_FILTER_VALUE = 1024
 
 export function encodeSource(s: StreamSource): string {
   return s.kind === 'topics' ? `topics:${s.topics.join(',')}` : `entity:${s.type}:${s.id}`

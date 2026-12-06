@@ -45,6 +45,9 @@ describe('streamUrlState', () => {
     expect(parseFilter('dim:key:k1')).toEqual({ mode: 'dim', key: 'key', value: 'k1' })
     expect(parseFilter('show:key:k1')).toBeNull()
     expect(parseFilter('hide:offset:1')).toBeNull()
+    expect(parseFilter('hide:partition:3')).toEqual({ mode: 'hide', key: 'partition', value: '3' })
+    expect(parseFilter('hide:partition:x')).toBeNull()
+    expect(parseFilter(`dim:key:${'a'.repeat(1025)}`)).toBeNull()
   })
 
   it('parses the selected event from the right', () => {
