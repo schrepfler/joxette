@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { telemetryApi, type TraceSummary } from '../api/telemetry'
 import { filterToWindow, traceIdsByRunId, useWindowedHistory } from './useWindowedHistory'
-import { setWindow, goLive } from '../stores/timeWindow'
+import { setWindow, goLive, timeWindowStore } from '../stores/timeWindow'
 
 const T = (iso: string) => Date.parse(iso)
 const rows = [
@@ -72,5 +72,31 @@ describe('windowed history', () => {
     const { result } = renderHook(() => useWindowedHistory(rows, 'joxette.compaction'), { wrapper: wrapper() })
     await waitFor(() => expect(result.current.truncated).toBe(true))
     expect(result.current.missingTraceTitle('2026-12-05T10:30:00Z')).toBe('Trace list truncated at 1000 runs in this window')
+  })
+})
+
+describe('earlier runs hint', () => {
+  it('offers the last 7 days when the window is empty but earlier runs exist', () => {
+    const now = Date.parse('2026-12-05T12:00:00Z')
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    vi.spyOn(telemetryApi, 'traces').mockResolvedValue([])
+    setWindow(now - 3_600_000, now)
+    const old = [{ id: 1, startedAt: '2026-12-05T03:00:00Z' }, { id: 2, startedAt: '2026-12-04T03:00:00Z' }]
+
+    const { result } = renderHook(() => useWindowedHistory(old, 'joxette.compaction'), { wrapper: wrapper() })
+
+    expect(result.current.rows).toEqual([])
+    expect(result.current.earlier?.count).toBe(2)
+    result.current.earlier!.showLast7d()
+    expect(timeWindowStore.state).toMatchObject({ live: false, from: now - 7 * 86_400_000, to: now })
+  })
+
+  it('has no hint when the window has rows or there are no earlier runs', () => {
+    vi.spyOn(telemetryApi, 'traces').mockResolvedValue([])
+    setWindow(T('2026-12-05T10:00:00Z'), T('2026-12-05T11:00:00Z'))
+    const a = renderHook(() => useWindowedHistory(rows, 'x'), { wrapper: wrapper() })
+    expect(a.result.current.earlier).toBeNull()
+    const b = renderHook(() => useWindowedHistory([], 'x'), { wrapper: wrapper() })
+    expect(b.result.current.earlier).toBeNull()
   })
 })

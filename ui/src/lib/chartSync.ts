@@ -13,7 +13,7 @@ export interface SyncMember {
   scrollToRealTime(): void
 }
 
-function near(a: TimeRange, b: TimeRange, tolerance: number): boolean {
+export function near(a: TimeRange, b: TimeRange, tolerance: number): boolean {
   return Math.abs(a.from - b.from) <= tolerance && Math.abs(a.to - b.to) <= tolerance
 }
 
@@ -28,6 +28,8 @@ export class ChartSyncGroup {
   private last: TimeRange | null = null
   private tolerance = 1
   private dispatchingCrosshair = false
+  /** True while we are applying a range to the members: their change events are echoes (or clamps), never intent. */
+  private propagating = false
 
   constructor(onRangeChange: (r: TimeRange) => void) {
     this.onRangeChange = onRangeChange
@@ -49,22 +51,32 @@ export class ChartSyncGroup {
 
   /** A chart's visible range changed (user wheel or drag, or the echo of our own setRange). */
   rangeChanged(sourceId: string, r: TimeRange): void {
-    if (this.last && near(this.last, r, this.tolerance)) return
-    this.last = r
-    for (const [id, m] of this.members) {
-      if (id === sourceId) continue
-      const cur = m.getRange()
-      if (!cur || !near(cur, r, this.tolerance)) m.setRange(r)
+    if (this.propagating) return
+    if (this.last && near(this.last, r, this.tolerance)) {
+      this.last = r   // remember the exact position (no drift against the chart), but nothing to propagate
+      return
     }
+    this.last = r
+    this.applyToMembers(r, sourceId)
     this.onRangeChange(r)
   }
 
   /** A range decided outside the charts (window store, Live, retention clamp). Not reported back. */
   setRange(r: TimeRange): void {
     this.last = r
-    for (const m of this.members.values()) {
-      const cur = m.getRange()
-      if (!cur || !near(cur, r, this.tolerance)) m.setRange(r)
+    this.applyToMembers(r, null)
+  }
+
+  private applyToMembers(r: TimeRange, exceptId: string | null): void {
+    this.propagating = true
+    try {
+      for (const [id, m] of this.members) {
+        if (id === exceptId) continue
+        const cur = m.getRange()
+        if (!cur || !near(cur, r, this.tolerance)) m.setRange(r)
+      }
+    } finally {
+      this.propagating = false
     }
   }
 

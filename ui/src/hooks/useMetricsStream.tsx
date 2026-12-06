@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { refetchErroredTelemetry } from '../lib/telemetryRecovery'
 import { MAX_STREAM_SERIES, telemetryApi, type SeriesBucketEvent } from '../api/telemetry'
 import { SeriesStreamRegistry } from '../lib/seriesStream'
 import { useTelemetryStream } from './useTelemetryStream'
@@ -21,6 +23,7 @@ export const KEY_SET_DEBOUNCE_MS = 300
  */
 export function MetricsStreamProvider({ live, debounceMs = KEY_SET_DEBOUNCE_MS, children }:
   { live: boolean; debounceMs?: number; children: ReactNode }) {
+  const qc = useQueryClient()
   const registryRef = useRef<SeriesStreamRegistry | null>(null)
   if (!registryRef.current) registryRef.current = new SeriesStreamRegistry()
   const registry = registryRef.current
@@ -66,7 +69,7 @@ export function MetricsStreamProvider({ live, debounceMs = KEY_SET_DEBOUNCE_MS, 
         // malformed frame: skip it
       }
     },
-    onReconnect: () => registry.refetchGaps(),
+    onReconnect: () => { registry.refetchGaps(); refetchErroredTelemetry(qc) },
   })
 
   const value = useMemo(() => ({ registry, connected, streamedKeys }), [registry, connected, streamedKeys])

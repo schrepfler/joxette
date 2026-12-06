@@ -9,6 +9,7 @@ import {
 import { useEffect, useRef } from 'react'
 import { retentionApi, type RetentionRun } from '../../api/client'
 import { Layout } from '../../components/Layout'
+import { EarlierRunsHint } from '../../components/EarlierRunsHint'
 import { TimeWindowBar } from '../../components/TimeWindowBar'
 import { TraceLinkCell } from '../../components/telemetry/TraceLinkCell'
 import { useWindowedHistory } from '../../hooks/useWindowedHistory'
@@ -184,7 +185,8 @@ function RetentionPage() {
               ))}
             </tbody>
           </table>
-          {history.rows.length === 0 && (
+          {history.rows.length === 0 && <EarlierRunsHint earlier={history.earlier} />}
+          {history.rows.length === 0 && !history.earlier && (
             <p style={{ padding: '12px 16px', fontSize: 'var(--type-body-sm-size)', color: 'var(--ink-tertiary)' }}>
               No runs in this window.
             </p>

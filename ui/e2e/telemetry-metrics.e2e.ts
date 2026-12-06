@@ -60,9 +60,9 @@ const sse = (body: string) => ({
 
 /**
  * Mocks the Joxette API per the documented contract (docs/openapi.json, docs/telemetry.md "Read side"):
- * series step >= 10 s, <= 1 day, <= 2000 points; /flow window <= 24 h; /traces window <= 7 d; 3 or 4 part stream keys.
+ * series step >= 10 s, <= 1 day, <= 2000 points; /flow window <= 24 h; /traces window <= 7 d; 3 or 4 part stream keys (4th: sum|avg|max), at most 32 keys.
  */
-async function mockTelemetry(page: Page, opts: { unavailable?: boolean } = {}): Promise<Mock> {
+async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStreamUnavailable?: boolean } = {}): Promise<Mock> {
   const mock: Mock = { series: [], violations: [] }
   // registered first, so it matches last
   await page.route(`${API}/**`, route => route.fulfill({ json: [] }))
@@ -71,9 +71,11 @@ async function mockTelemetry(page: Page, opts: { unavailable?: boolean } = {}): 
   await page.route(`${API}/v1/telemetry/metrics/stream**`, route => {
     const keys = new URL(route.request().url()).searchParams.getAll('series')
     let body = ': ok\n\n'
+    if (keys.length > 32) mock.violations.push(`too many stream keys: ${keys.length}`)
     for (const key of keys) {
       const parts = key.split('|')
-      if (parts.length < 3 || parts.length > 4 || !(Number(parts[2]) >= 10)) {
+      if (parts.length < 3 || parts.length > 4 || !(Number(parts[2]) >= 10)
+        || (parts.length === 4 && !['sum', 'avg', 'max'].includes(parts[3]))) {
         mock.violations.push(`bad stream key ${key}`)
         continue
       }
@@ -83,8 +85,9 @@ async function mockTelemetry(page: Page, opts: { unavailable?: boolean } = {}): 
     }
     return route.fulfill(sse(body))
   })
-  await page.route(`${API}/v1/telemetry/flow/stream**`, route =>
-    route.fulfill(sse(`: ok\n\nevent: flow\ndata: ${JSON.stringify(FLOW)}\n\n`)))
+  await page.route(`${API}/v1/telemetry/flow/stream**`, route => route.fulfill(sse(opts.flowStreamUnavailable
+    ? `: ok\n\nevent: unavailable\ndata: ${JSON.stringify({ detail: 'Telemetry unavailable: connection refused' })}\n\n`
+    : `: ok\n\nevent: flow\ndata: ${JSON.stringify(FLOW)}\n\n`)))
 
   await page.route(`${API}/v1/telemetry/metrics/series**`, route => {
     const u = new URL(route.request().url())
@@ -168,6 +171,13 @@ async function wheelOut(page: Page, times = 12) {
   for (let i = 0; i < times; i++) await page.mouse.wheel(0, 400)   // wheel down zooms out
 }
 
+const nowSec = () => Math.floor(Date.now() / 1000)
+
+/** Every chart's right edge is within a minute of now (the live pin, including the 2-bar margin). */
+async function allPinnedToNow(page: Page, minSpan = 0) {
+  return (await visibleRanges(page)).every(r => Math.abs(r.to - nowSec()) <= 60 && r.to - r.from > minSpan)
+}
+
 const CHART_IDS = ['written', 'consumed', 'lag', 'depth', 'write', 'batch']
 
 /** The visible [from, to] (epoch s) and grid step each chart mirrors on its container. */
@@ -233,7 +243,7 @@ test('panning loads the adjacent chunk', async ({ page }) => {
 })
 
 test('Live re-pins the window', async ({ page }) => {
-  await mockTelemetry(page)
+  const mock = await mockTelemetry(page)
   await page.goto('/metrics')
   await expect(canvasOf(page)).toBeVisible()
   await expect(page.getByTestId('time-window-live')).toBeDisabled()
@@ -248,35 +258,49 @@ test('Live re-pins the window', async ({ page }) => {
   await expect(page).not.toHaveURL(/to=/)
   await expect(page.getByTestId('time-window-bar')).toContainText('Live')
   await expect(page.getByTestId('time-window-live')).toBeDisabled()
+  await expect.poll(() => allPinnedToNow(page), { timeout: 15_000 }).toBe(true)
+  expect(mock.violations).toEqual([])
 })
 
 test('while live, a wheel zoom keeps the window pinned', async ({ page }) => {
-  await mockTelemetry(page)
+  const mock = await mockTelemetry(page)
   await page.goto('/metrics')
   await expect(canvasOf(page)).toBeVisible()
 
   await wheelOut(page, 6)
   await expect(page.getByTestId('metrics-step')).not.toHaveText('step 10s')
-  // let the 150 ms range debounce and any re-pin settle
-  await page.waitForTimeout(800)
+  // the 150 ms range debounce and any re-pin settle: every chart ends zoomed out (span over the 1 h default) and pinned to now
+  await expect.poll(() => allPinnedToNow(page, 3600), { timeout: 15_000 }).toBe(true)
 
   await expect(page).not.toHaveURL(/from=/)
   await expect(page.getByTestId('time-window-live')).toBeDisabled()
   await expect(page.getByTestId('time-window-bar')).toContainText('Live')
+  expect(mock.violations).toEqual([])
 })
 
 test('the TradingView attribution logo is visible', async ({ page }) => {
-  await mockTelemetry(page)
+  const mock = await mockTelemetry(page)
   await page.goto('/metrics')
   await expect(canvasOf(page)).toBeVisible()
   await expect(page.getByTestId('metric-chart-written').locator('a#tv-attr-logo')).toBeVisible()
+  expect(mock.violations).toEqual([])
 })
 
 test('shows the telemetry-unavailable banner', async ({ page }) => {
-  await mockTelemetry(page, { unavailable: true })
+  const mock = await mockTelemetry(page, { unavailable: true })
   await page.goto('/metrics')
 
   await expect(page.getByTestId('telemetry-unavailable')).toContainText('Telemetry unavailable')
+  expect(mock.violations).toEqual([])
+})
+
+test('a stream "unavailable" event shows the banner on the telemetry flow tab', async ({ page }) => {
+  const mock = await mockTelemetry(page, { flowStreamUnavailable: true })
+  await page.goto('/cluster')
+  await page.getByRole('button', { name: 'Telemetry Flow' }).click()
+
+  await expect(page.getByTestId('telemetry-unavailable')).toContainText('connection refused')
+  expect(mock.violations).toEqual([])
 })
 
 test('the nav Metrics link opens the new page and /metrics/prometheus still loads', async ({ page }) => {

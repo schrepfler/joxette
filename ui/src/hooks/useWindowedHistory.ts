@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import type { TraceSummary } from '../api/telemetry'
-import { useTimeWindow } from '../stores/timeWindow'
+import { setWindow, useTimeWindow } from '../stores/timeWindow'
 import { MAX_TRACE_WINDOW_MS, useTraceList } from './useTraces'
 
 export function filterToWindow<T extends { startedAt: string }>(rows: T[], fromMs: number, toMs: number): T[] {
@@ -14,6 +14,14 @@ export function traceIdsByRunId(summaries: TraceSummary[]): Map<number, string> 
   const out = new Map<number, string>()
   for (const s of summaries) if (s.runId != null) out.set(s.runId, s.traceId)
   return out
+}
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
+
+export interface EarlierRuns {
+  count: number
+  /** Widens the shared window to the last 7 days. */
+  showLast7d: () => void
 }
 
 const TRACE_LIMIT = 1000 // the server's MAX_TRACE_LIMIT
@@ -30,8 +38,14 @@ export function useWindowedHistory<T extends { id: number; startedAt: string }>(
   // trace lookup only covers the last 7 days of the window
   const lookupFrom = Math.max(win.from, win.to - MAX_TRACE_WINDOW_MS)
   const truncated = (traces.data?.length ?? 0) >= TRACE_LIMIT
+  const inWindow = filterToWindow(rows ?? [], win.from, win.to)
+  const earlierCount = (rows ?? []).filter(r => Date.parse(r.startedAt) < win.from).length
+  const earlier: EarlierRuns | null = inWindow.length === 0 && earlierCount > 0
+    ? { count: earlierCount, showLast7d: () => { const now = Date.now(); setWindow(now - SEVEN_DAYS_MS, now) } }
+    : null
   return {
-    rows: filterToWindow(rows ?? [], win.from, win.to),
+    rows: inWindow,
+    earlier,
     traceIdFor: (id: number): string | null => byRunId.get(id) ?? null,
     truncated,
     /** Tooltip for a row without a trace link, or undefined when there is nothing to explain. */

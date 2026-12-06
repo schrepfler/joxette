@@ -9,6 +9,7 @@ import {
 import { useState, useEffect, useRef } from 'react'
 import { compactionApi, type CompactionRun, type CompactionConfig } from '../../api/client'
 import { Layout } from '../../components/Layout'
+import { EarlierRunsHint } from '../../components/EarlierRunsHint'
 import { TimeWindowBar } from '../../components/TimeWindowBar'
 import { TraceLinkCell } from '../../components/telemetry/TraceLinkCell'
 import { useWindowedHistory } from '../../hooks/useWindowedHistory'
@@ -186,6 +187,7 @@ function CompactionPage() {
               ))}
             </tbody>
           </table>
+          {history.rows.length === 0 && <EarlierRunsHint earlier={history.earlier} />}
         </div>
       )}
     </Layout>

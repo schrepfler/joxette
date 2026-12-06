@@ -3,12 +3,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { telemetryApi, type MetricSeries, type SeriesBucket, type SeriesSpec } from '../api/telemetry'
+import { telemetryApi, TelemetryUnavailableError, type MetricSeries, type SeriesBucket, type SeriesSpec } from '../api/telemetry'
 import type { ChunkData } from './useSeriesChunks'
 import { seriesChunkKey } from '../lib/telemetryStep'
 import { useSeriesChunks } from './useSeriesChunks'
 import { useLiveSeries } from './useLiveSeries'
 import { MetricsStreamProvider } from './useMetricsStream'
+import { TelemetryRecovery } from '../components/TelemetryRecovery'
+import { markTelemetryAvailable, markTelemetryUnavailable } from '../stores/telemetryStatus'
 import { FakeEventSource } from '../test/fakeEventSource'
 
 const SPEC: SeriesSpec = { name: 'joxette.messages.written', tags: { topic: 'orders' } }
@@ -315,5 +317,28 @@ describe('useLiveSeries on the page-level metrics stream', () => {
     await waitFor(() => expect(onBuckets).toHaveBeenCalledTimes(1))
     expect(spy).toHaveBeenCalledTimes(2)
     expect(onBuckets).toHaveBeenCalledWith([bucket(29_990, 5)], { historical: true })
+  })
+})
+
+describe('telemetry recovery', () => {
+  it('refetches a chunk that failed during an outage once telemetry is available again', async () => {
+    markTelemetryAvailable()
+    const spy = vi.spyOn(telemetryApi, 'series')
+      .mockRejectedValueOnce(new TelemetryUnavailableError('down'))
+      .mockResolvedValue(seriesOf([bucket(1000, 7)]))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const w = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={qc}><TelemetryRecovery />{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => useSeriesChunks(SPEC, 10, [0], 1_000_000), { wrapper: w })
+    await waitFor(() => expect(result.current.error).toBeInstanceOf(TelemetryUnavailableError))
+    act(() => { markTelemetryUnavailable('down') })
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    act(() => { markTelemetryAvailable() })
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(result.current.buckets.map(b => b.value)).toEqual([7]))
+    expect(result.current.error).toBeNull()
   })
 })

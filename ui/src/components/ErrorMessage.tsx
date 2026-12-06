@@ -8,7 +8,7 @@ export function ErrorMessage({ message }: ErrorMessageProps) {
       role="alert"
       aria-live="assertive"
       style={{
-        background: '#fee2e2',
+        background: 'color-mix(in srgb, var(--signal-error) 14%, var(--surface-paper))',
         border: '1px solid var(--signal-error)',
         borderRadius: 'var(--radius-sm)',
         padding: '10px 14px',

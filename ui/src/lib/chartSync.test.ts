@@ -95,4 +95,37 @@ describe('ChartSyncGroup', () => {
     expect(b.scrolled).toBe(0)
     expect(b.set).not.toHaveBeenCalled()
   })
+
+  it('records a within-tolerance change as the new position without propagating it', () => {
+    const onChange = vi.fn()
+    const g = new ChartSyncGroup(onChange)
+    g.setTolerance(10)
+    const a = new FakeMember(), b = new FakeMember()
+    g.register('a', a); g.register('b', b)
+    g.rangeChanged('a', R)
+    const nudged = { from: R.from + 5, to: R.to - 5 }
+
+    g.rangeChanged('b', nudged)
+
+    expect(g.currentRange()).toEqual(nudged)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(a.set).not.toHaveBeenCalled()
+  })
+
+  it('does not treat a member clamping during propagation as user intent', () => {
+    const onChange = vi.fn()
+    const g = new ChartSyncGroup(onChange)
+    const a = new FakeMember()
+    const clamped = { from: 2000, to: 4600 }
+    const b = new FakeMember()
+    b.set = vi.fn(() => { b.range = clamped; g.rangeChanged('b', clamped) })   // synchronous clamp echo
+    g.register('a', a); g.register('b', b)
+
+    g.rangeChanged('a', R)
+    g.setRange({ from: 0, to: 3600 })
+
+    expect(g.currentRange()).toEqual({ from: 0, to: 3600 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(a.set).toHaveBeenCalledTimes(1)   // only the programmatic setRange reached a
+  })
 })

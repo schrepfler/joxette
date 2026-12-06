@@ -8,7 +8,7 @@ import { TelemetryUnavailableError, type SeriesAgg, type SeriesBucket, type Seri
 import { useSeriesChunks } from '../../hooks/useSeriesChunks'
 import { useLiveSeries } from '../../hooks/useLiveSeries'
 import { densifyBuckets, gapBucketAt, logicalToTime, mergeBuckets, pruneExtras, timeToLogical, toSeconds } from '../../lib/telemetryStep'
-import type { ChartSyncGroup, SyncMember } from '../../lib/chartSync'
+import { near, type ChartSyncGroup, type SyncMember, type TimeRange } from '../../lib/chartSync'
 import { ErrorMessage } from '../ErrorMessage'
 import { cardStyle } from '../../styles/shared'
 
@@ -76,6 +76,11 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
   liveRef.current = live
   /** When the user last moved the range; a re-pin right after would snap a pan back. */
   const userRangeAtRef = useRef(0)
+  /** The range most recently applied programmatically (setData round trip); echoes of it are not user moves. */
+  const appliedRef = useRef<TimeRange | null>(null)
+  /** Last pointer, wheel or touch activity on the chart; only a change near this is a user move while applying. */
+  const pointerAtRef = useRef(0)
+  const pressedRef = useRef<() => boolean>(() => false)
   const publishRef = useRef<() => void>(() => {})
 
   const { buckets, kind, unit, error, loading } = useSeriesChunks(spec, step, chunks, nowSec)
@@ -142,11 +147,28 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     publishRef.current = publish
     const onLogical = (lr: LogicalRange | null) => {
       if (lr) publish()
-      if (!lr || applyingRef.current) return
-      userRangeAtRef.current = Date.now()
+      if (!lr) return
       const r = member.getRange()
+      if (applyingRef.current) {
+        // Inside the apply window only a real user move counts: an echo (or clamp) of what we just applied is not intent.
+        const applied = appliedRef.current
+        const userActive = pressedRef.current() || Date.now() - pointerAtRef.current < 500
+        if (!userActive || !r || (applied && near(applied, r, stepRef.current))) return
+      }
+      userRangeAtRef.current = Date.now()
       if (r) group.rangeChanged(def.id, r)
     }
+    // A drag counts as user activity from pointerdown until shortly after pointerup (hover alone does not).
+    let pressed = false
+    const markPointer = () => { pointerAtRef.current = Date.now() }
+    const onDown = () => { pressed = true; markPointer() }
+    const onUp = () => { pressed = false; markPointer() }
+    const pointerEvents = ['wheel', 'touchstart', 'touchmove'] as const
+    pointerEvents.forEach(n => container.addEventListener(n, markPointer, { passive: true }))
+    container.addEventListener('pointerdown', onDown, { passive: true })
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    pressedRef.current = () => pressed
     const onCrosshair = (p: MouseEventParams<Time>) => group.crosshairMoved(def.id, p.time === undefined ? null : Number(p.time))
 
     // Re-read the tokens when the theme flips (data-theme / class on <html>, or the OS scheme).
@@ -172,6 +194,10 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     chart.timeScale().subscribeVisibleLogicalRangeChange(onLogical)
     chart.subscribeCrosshairMove(onCrosshair)
     return () => {
+      pointerEvents.forEach(n => container.removeEventListener(n, markPointer))
+      container.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
       mo.disconnect()
       mq?.removeEventListener('change', applyTheme)
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onLogical)
@@ -221,11 +247,14 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
         const now = Math.floor(Date.now() / 1000)
         // Keep the time span, pinned at now, with the usual 2-bar right margin. Not scrollToRealTime():
         // it keeps the bar spacing, which lightweight-charts may have reset after setData.
-        member.setRange({ from: now - (prior.to - prior.from), to: now + 2 * stepRef.current })
+        const target = { from: now - (prior.to - prior.from), to: now + 2 * stepRef.current }
+        appliedRef.current = target
+        member.setRange(target)
       } else {
+        appliedRef.current = null
         chart.timeScale().scrollToRealTime()
       }
-    } else if (prior) member.setRange(prior)
+    } else if (prior) { appliedRef.current = prior; member.setRange(prior) }
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
     publishRef.current()
     rafRef.current = requestAnimationFrame(() => {

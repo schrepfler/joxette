@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { telemetryApi, type FlowGraph } from '../api/telemetry'
 import type { ResolvedWindow } from '../stores/timeWindow'
+import { refetchErroredTelemetry } from '../lib/telemetryRecovery'
 import { useTelemetryStream } from './useTelemetryStream'
 
 /** The server rejects a flow window longer than this with a 400. */
@@ -28,6 +29,7 @@ export function flowRange(win: { from: number; to: number }): { from: number; to
 
 /** Live: the last minute from /flow/stream. Past window: aggregated rates from GET /flow. */
 export function useTelemetryFlow(win: ResolvedWindow): TelemetryFlow {
+  const qc = useQueryClient()
   const [liveGraph, setLiveGraph] = useState<FlowGraph | null>(null)
   const [liveError, setLiveError] = useState<Error | null>(null)
   // Bumped by every stream graph so a slower gap GET never overwrites a newer push.
@@ -58,7 +60,7 @@ export function useTelemetryFlow(win: ResolvedWindow): TelemetryFlow {
       setLiveGraph(JSON.parse(data) as FlowGraph)
       setLiveError(null)
     },
-    onReconnect: fillGap,
+    onReconnect: () => { fillGap(); refetchErroredTelemetry(qc) },
   })
 
   const range = flowRange(win)

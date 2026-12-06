@@ -82,6 +82,8 @@ Config: [`deploy/otel-collector/collector.yaml`](../deploy/otel-collector/collec
 
 Joxette reads the lake over Quack from its own in-memory DuckDB (`TelemetryQueryClient`), never through the recording catalog connection.
 
+The Joxette↔telemetry Quack link is plaintext (the client attaches with `DISABLE_SSL`, because `joxette-telemetry` serves Quack without TLS), so the query token travels in cleartext on the pod network; it relies on the ClusterIP and the NetworkPolicy.
+
 | Property | Default | Compose env |
 |---|---|---|
 | `joxette.telemetry.query.enabled` | `false` | `JOXETTE_TELEMETRY_QUERY_ENABLED` |
