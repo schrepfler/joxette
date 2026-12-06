@@ -93,7 +93,7 @@ describe('earlier runs hint', () => {
 
   it('keeps a live window live when widening to 7 days', () => {
     vi.spyOn(telemetryApi, 'traces').mockResolvedValue([])
-    goLive()
+    goLive(3_600_000)
     const old = [{ id: 1, startedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() }]
     const { result } = renderHook(() => useWindowedHistory(old, 'joxette.compaction'), { wrapper: wrapper() })
     expect(result.current.earlier?.count).toBe(1)
