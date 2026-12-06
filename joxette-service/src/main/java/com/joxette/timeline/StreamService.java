@@ -1,0 +1,164 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.ValidationException;
+import com.joxette.replay.CassetteRecord;
+import com.joxette.replay.TopicReplayService;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/** Density and events for the stream timeline. */
+public class StreamService {
+
+    private final StreamCatalog catalog;
+    private final StreamQueryExecutor executor;
+    private final StreamSql sql;
+    private final EntityAttributor attributor;
+
+    public StreamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql, EntityAttributor attributor) {
+        this.catalog = catalog;
+        this.executor = executor;
+        this.sql = sql;
+        this.attributor = attributor;
+    }
+
+    // ------------------------------------------------------------------ density
+
+    private record Row(String lane, String colour, long t, long n, long otherValues) {}
+
+    private static final class Bucket {
+        long count;
+        final Map<String, Long> byColour = new LinkedHashMap<>();
+    }
+
+    public DensityResponse density(StreamQuery q, long stepSeconds) {
+        if (stepSeconds < 1) throw ValidationException.field("step", "must be at least 1 second");
+        Instant from = floor(q.from(), stepSeconds);
+        Instant to = ceil(q.to(), stepSeconds);
+        long buckets = (to.getEpochSecond() - from.getEpochSecond()) / stepSeconds;
+        if (buckets > StreamLimits.MAX_BUCKETS) {
+            throw ValidationException.field("step", "would return " + buckets + " buckets; at most "
+                    + StreamLimits.MAX_BUCKETS + " (use a larger step or a shorter window)");
+        }
+        ResolvedSource src = catalog.resolve(q);
+        List<Row> rows = executor.query(sql.density(src, q, stepSeconds, from, to), rs -> {
+            List<Row> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(new Row(rs.getString("lane"), rs.getString("colour"), rs.getLong("t"), rs.getLong("n"),
+                        rs.getLong("other_values")));
+            }
+            return out;
+        });
+
+        boolean colours = q.colourBy() != null;
+        Map<String, TreeMap<Long, Bucket>> lanes = new HashMap<>();
+        TreeMap<Long, Bucket> other = new TreeMap<>();
+        long otherValues = 0;
+        for (Row r : rows) {
+            otherValues = r.otherValues();
+            TreeMap<Long, Bucket> target = r.lane() == null ? other : lanes.computeIfAbsent(r.lane(), k -> new TreeMap<>());
+            Bucket b = target.computeIfAbsent(r.t(), k -> new Bucket());
+            b.count += r.n();
+            if (colours) b.byColour.merge(r.colour() == null ? StreamLimits.NONE : r.colour(), r.n(), Long::sum);
+        }
+
+        Set<String> pinned = new LinkedHashSet<>(q.pinned());
+        List<DensityLane> result = new ArrayList<>();
+        for (Map.Entry<String, TreeMap<Long, Bucket>> e : lanes.entrySet()) {
+            List<DensityBucket> list = toBuckets(e.getValue());
+            result.add(new DensityLane(e.getKey(), list.stream().mapToLong(DensityBucket::count).sum(),
+                    pinned.contains(e.getKey()), list));
+        }
+        for (String p : pinned) {
+            if (!lanes.containsKey(p)) result.add(new DensityLane(p, 0, true, List.of()));
+        }
+        List<String> pinOrder = new ArrayList<>(pinned);
+        result.sort(Comparator
+                .comparing((DensityLane l) -> l.pinned() ? pinOrder.indexOf(l.lane()) : Integer.MAX_VALUE)
+                .thenComparing(DensityLane::total, Comparator.reverseOrder())
+                .thenComparing(DensityLane::lane));
+
+        OtherLane otherLane = otherValues == 0 ? null : new OtherLane(
+                other.values().stream().mapToLong(b -> b.count).sum(), otherValues, toBuckets(other));
+        return new DensityResponse(from, to, stepSeconds, q.lanesBy().wire(),
+                q.colourBy() == null ? null : q.colourBy().wire(), result, otherLane);
+    }
+
+    private static List<DensityBucket> toBuckets(TreeMap<Long, Bucket> buckets) {
+        List<DensityBucket> out = new ArrayList<>(buckets.size());
+        buckets.forEach((t, b) -> out.add(new DensityBucket(t, b.count, Map.copyOf(b.byColour))));
+        return out;
+    }
+
+    public static Instant floor(Instant t, long stepSeconds) {
+        return Instant.ofEpochSecond(Math.floorDiv(t.getEpochSecond(), stepSeconds) * stepSeconds);
+    }
+
+    public static Instant ceil(Instant t, long stepSeconds) {
+        Instant floored = floor(t, stepSeconds);
+        return floored.equals(t) ? t : floored.plusSeconds(stepSeconds);
+    }
+
+    // ------------------------------------------------------------------ events
+
+    public StreamEventPage events(StreamQuery q, int limit, String cursor, StreamFind find) {
+        if (limit < 1 || limit > StreamLimits.MAX_EVENTS_PER_PAGE) {
+            throw ValidationException.field("limit", "must be between 1 and " + StreamLimits.MAX_EVENTS_PER_PAGE);
+        }
+        StreamCursor after = cursor == null || cursor.isBlank() ? null : StreamCursor.decode(cursor);
+        ResolvedSource src = catalog.resolve(q);
+        List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY && !src.isEntity()
+                ? catalog.entityTypeBucketsForTopics(src.laneTopics()) : List.of();
+        record Fetched(StreamEvent event, long timestampMicros) {}
+        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes), rs -> {
+            List<Fetched> out = new ArrayList<>();
+            while (rs.next()) out.add(new Fetched(toEvent(rs, src), rs.getLong("ts_us")));
+            return out;
+        });
+        boolean hasMore = rows.size() > limit;
+        List<Fetched> page = hasMore ? rows.subList(0, limit) : rows;
+        String next = null;
+        if (hasMore) {
+            Fetched last = page.get(page.size() - 1);
+            next = new StreamCursor(last.timestampMicros(), last.event().topic(), last.event().partition(),
+                    last.event().offset()).encode();
+        }
+        return new StreamEventPage(page.stream().map(Fetched::event).toList(), next, hasMore);
+    }
+
+    private StreamEvent toEvent(ResultSet rs, ResolvedSource src) throws SQLException {
+        String topic = rs.getString("topic");
+        int partition = rs.getInt("kafka_partition");
+        long offset = rs.getLong("kafka_offset");
+        Instant timestamp = fromMicros(rs.getLong("ts_us"));
+        String key = rs.getString("key_text");
+        StreamEntityRef entity;
+        if (src.isEntity()) {
+            entity = new StreamEntityRef(src.entity().type(), rs.getString("entity_id"));
+        } else {
+            List<CassetteRecord.Header> headers;
+            try {
+                headers = TopicReplayService.mapHeaders(rs.getObject("headers"));
+            } catch (SQLException | RuntimeException e) {
+                headers = List.of();
+            }
+            entity = attributor.attribute(topic, partition, offset, timestamp, key, rs.getBytes("kafka_value"), headers);
+        }
+        return new StreamEvent(topic, partition, offset, timestamp, fromMicros(rs.getLong("ra_us")), key,
+                rs.getString("message_type"), rs.getString("lane"), rs.getString("colour"), entity, rs.getString("preview"));
+    }
+
+    static Instant fromMicros(long micros) {
+        return Instant.ofEpochSecond(Math.floorDiv(micros, 1_000_000L), Math.floorMod(micros, 1_000_000L) * 1_000L);
+    }
+}

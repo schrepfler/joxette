@@ -431,4 +431,22 @@ class MessageRouterTest {
                 .counter();
         return counter == null ? 0.0 : counter.count();
     }
+
+    @Test
+    void resolveEntityRoutes_agreesWithRoute_andNeverCountsFailures() {
+        StubConfigRepository repo = new StubConfigRepository();
+        repo.addTopic("orders.events", TopicMode.BOTH);
+        repo.addEntityType("order", 256);
+        repo.addSource("order", "orders.events", TopicMode.ENTITY_ONLY,
+                List.of(matcher("order", IdSource.VALUE, "$.order_id")));
+        MessageRouter router = routerFor(repo);
+
+        KafkaMessage ok = jsonMessage("orders.events", "{\"order_id\":\"ORD-5\"}");
+        assertThat(router.resolveEntityRoutes(ok)).isEqualTo(router.route(ok).entityRoutes());
+
+        double before = TEST_METRICS.entityExtractionFailures("orders.events", "order").count();
+        assertThat(router.resolveEntityRoutes(jsonMessage("orders.events", "not json"))).isEmpty();
+        assertThat(TEST_METRICS.entityExtractionFailures("orders.events", "order").count()).isEqualTo(before);
+        assertThat(router.resolveEntityRoutes(jsonMessage("unrouted.topic", "{\"order_id\":\"x\"}"))).isEmpty();
+    }
 }

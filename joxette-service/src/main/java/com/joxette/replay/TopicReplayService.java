@@ -717,7 +717,7 @@ public class TopicReplayService implements CassetteSource {
      * verbatim in the response so callers can detect and decode if needed.
      */
     @SuppressWarnings("unchecked")
-    static List<CassetteRecord.Header> mapHeaders(Object headersObj) throws SQLException {
+    public static List<CassetteRecord.Header> mapHeaders(Object headersObj) throws SQLException {
         if (headersObj == null) return List.of();
         Object[] arr;
         if (headersObj instanceof Array sqlArray) {

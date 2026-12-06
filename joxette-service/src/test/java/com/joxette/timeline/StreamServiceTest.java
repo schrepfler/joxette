@@ -1,0 +1,204 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.ValidationException;
+import com.joxette.replay.EntityRoute;
+import com.joxette.replay.KafkaMessage;
+import com.joxette.replay.MessageRouter;
+import com.joxette.support.DuckDBTestSupport;
+import org.duckdb.DuckDBConnection;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class StreamServiceTest {
+
+    static final Instant T0 = Instant.parse("2026-12-06T10:00:00Z");
+    static final Instant T1 = Instant.parse("2026-12-06T11:00:00Z");
+
+    Connection shared;
+    StreamQueryExecutor executor;
+    MessageRouter router;
+    StreamService service;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        shared = DuckDBTestSupport.newConnection();
+        executor = new StreamQueryExecutor(((DuckDBConnection) shared).duplicate(), Duration.ofSeconds(5), 8);
+        router = mock(MessageRouter.class);
+        when(router.resolveEntityRoutes(any())).thenReturn(List.of());
+        StreamSql sql = new StreamSql();
+        service = new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router));
+        DuckDBTestSupport.createGeneralCassetteTable(shared, "orders.events");
+        DuckDBTestSupport.createGeneralCassetteTable(shared, "payments.events");
+        DuckDBTestSupport.createEntityTable(shared, "order");
+        try (var st = shared.createStatement()) {
+            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('orders.events', 'both', false), ('payments.events', 'general', false)");
+            st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('order', 256)");
+            st.execute("INSERT INTO entity_source_mappings (entity_type, topic) VALUES ('order', 'orders.events')");
+        }
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        executor.close();
+        shared.close();
+    }
+
+    void row(String topic, int partition, long offset, int seconds, String messageType, String json) throws Exception {
+        DuckDBTestSupport.insertCassetteRow(shared, topic, partition, offset, T0.plusSeconds(seconds), T0.plusSeconds(seconds),
+                "k" + offset, json.getBytes(StandardCharsets.UTF_8), messageType);
+    }
+
+    static StreamQuery q(String topics, String lanesBy, String colourBy, String[] pinned) {
+        return StreamQuery.of(topics, null, lanesBy, colourBy, null, pinned, T0, T1);
+    }
+
+    @Test
+    void foldsDensityRowsIntoLanesWithColourSharesAndAddsEmptyPinnedLanes() throws Exception {
+        row("orders.events", 0, 1, 5, "Created", "{}");
+        row("orders.events", 1, 2, 10, "Created", "{}");
+        row("orders.events", 1, 3, 70, "Paid", "{}");
+        row("payments.events", 0, 1, 20, null, "{}");
+
+        DensityResponse d = service.density(q("orders.events,payments.events", "topic", "messageType", new String[]{"ghost.topic"}), 60);
+
+        assertThat(d.stepSeconds()).isEqualTo(60);
+        assertThat(d.lanesBy()).isEqualTo("topic");
+        assertThat(d.colourBy()).isEqualTo("messageType");
+        assertThat(d.lanes()).extracting(DensityLane::lane).containsExactly("ghost.topic", "orders.events", "payments.events");
+        DensityLane ghost = d.lanes().get(0);
+        assertThat(ghost.pinned()).isTrue();
+        assertThat(ghost.total()).isZero();
+        assertThat(ghost.buckets()).isEmpty();
+        DensityLane orders = d.lanes().get(1);
+        assertThat(orders.total()).isEqualTo(3);
+        assertThat(orders.buckets()).containsExactly(
+                new DensityBucket(T0.toEpochMilli(), 2, Map.of("Created", 2L)),
+                new DensityBucket(T0.plusSeconds(60).toEpochMilli(), 1, Map.of("Paid", 1L)));
+        assertThat(d.lanes().get(2).buckets().get(0).byColour()).isEqualTo(Map.of(StreamLimits.NONE, 1L));
+        assertThat(d.other()).isNull();
+    }
+
+    @Test
+    void returnsAnOtherLaneWithItsTotalAndDistinctValues() throws Exception {
+        long offset = 0;
+        for (int type = 0; type < 55; type++) {
+            for (int copy = 0; copy <= 55 - type; copy++) row("orders.events", 0, offset++, (int) (offset % 3000), "t" + type, "{}");
+        }
+        DensityResponse d = service.density(q("orders.events", "messageType", null, null), 3600);
+
+        assertThat(d.lanes()).hasSize(50);
+        assertThat(d.other()).isNotNull();
+        assertThat(d.other().values()).isEqualTo(5);
+        long expected = 0;
+        for (int type = 50; type < 55; type++) expected += 56 - type;
+        assertThat(d.other().total()).isEqualTo(expected);
+        assertThat(d.lanes().get(0).buckets().get(0).byColour()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "2026-12-06T10:00:30Z | 2026-12-06T10:59:10Z | 60 | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",
+            "2026-12-06T10:00:00Z | 2026-12-06T10:00:01Z | 1  | 2026-12-06T10:00:00Z | 2026-12-06T10:00:01Z",
+    })
+    void alignsTheWindowToTheStep(Instant from, Instant to, long step, Instant alignedFrom, Instant alignedTo) {
+        DensityResponse d = service.density(StreamQuery.of("orders.events", null, null, null, null, null, from, to), step);
+        assertThat(d.from()).isEqualTo(alignedFrom);
+        assertThat(d.to()).isEqualTo(alignedTo);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "0    | step",
+            "1    | 2000",   // 3600 buckets
+            "-5   | step",
+    })
+    void rejectsBadSteps(long step, String message) {
+        assertThatThrownBy(() -> service.density(q("orders.events", null, null, null), step))
+                .isInstanceOf(ValidationException.class).hasMessageContaining(message);
+    }
+
+    @Test
+    void anUnknownTopicIs404() {
+        assertThatThrownBy(() -> service.density(q("nope", null, null, null), 60)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void pagesEventsWithACursorAndAttributesEntities() throws Exception {
+        for (int i = 0; i < 5; i++) row("orders.events", 0, i, i, null, "{\"order_id\":\"o-" + i + "\"}");
+        when(router.resolveEntityRoutes(any(KafkaMessage.class))).thenAnswer(inv -> {
+            KafkaMessage m = inv.getArgument(0);
+            String json = new String(m.value(), StandardCharsets.UTF_8);
+            String id = json.substring(json.indexOf("o-"), json.lastIndexOf('"'));
+            return List.of(new EntityRoute("order", id, 0, "order", m.topic()));
+        });
+        StreamQuery query = q("orders.events", null, null, null);
+
+        List<StreamEvent> all = new ArrayList<>();
+        String cursor = null;
+        int pages = 0;
+        do {
+            StreamEventPage page = service.events(query, 2, cursor, null);
+            all.addAll(page.events());
+            cursor = page.cursor();
+            pages++;
+            assertThat(page.hasMore()).isEqualTo(cursor != null);
+        } while (cursor != null);
+
+        assertThat(pages).isEqualTo(3);
+        assertThat(all).extracting(StreamEvent::offset).containsExactly(0L, 1L, 2L, 3L, 4L);
+        assertThat(all).extracting(e -> e.entity().id()).containsExactly("o-0", "o-1", "o-2", "o-3", "o-4");
+        StreamEvent first = all.get(0);
+        assertThat(first.lane()).isEqualTo("0");
+        assertThat(first.colour()).isNull();
+        assertThat(first.key()).isEqualTo("k0");
+        assertThat(first.timestamp()).isEqualTo(T0);
+        assertThat(first.preview()).isEqualTo("{\"order_id\":\"o-0\"}");
+    }
+
+    @Test
+    void anEntitySourceAttributesEveryEventToThatEntity() throws Exception {
+        String id = "o-7";
+        DuckDBTestSupport.insertEntityRow(shared, "order", id, MessageRouter.computeBucket("order", id, 256), "OrderCreated",
+                "orders.events", 0, 3, T0.plusSeconds(1), T0.plusSeconds(1), "k3", "{}".getBytes(StandardCharsets.UTF_8));
+        StreamEventPage page = service.events(StreamQuery.of(null, "order:" + id, null, null, null, null, T0, T1), 10, null, null);
+        assertThat(page.events()).singleElement().satisfies(e -> {
+            assertThat(e.entity()).isEqualTo(new StreamEntityRef("order", id));
+            assertThat(e.lane()).isEqualTo("orders.events");
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "2001"})
+    void rejectsBadLimits(int limit) {
+        assertThatThrownBy(() -> service.events(q("orders.events", null, null, null), limit, null, null))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("limit");
+    }
+
+    @Test
+    void findsAnEntityAcrossTheTopicsRoutedTables() throws Exception {
+        row("orders.events", 0, 1, 1, null, "{}");
+        row("orders.events", 0, 2, 2, null, "{}");
+        DuckDBTestSupport.insertEntityRow(shared, "order", "o-2", MessageRouter.computeBucket("order", "o-2", 256), "x",
+                "orders.events", 0, 2, T0.plusSeconds(2), T0.plusSeconds(2), "k2", "{}".getBytes(StandardCharsets.UTF_8));
+        StreamEventPage page = service.events(q("orders.events", null, null, null), 50, null, StreamFind.parse("entity:o-2"));
+        assertThat(page.events()).extracting(StreamEvent::offset).containsExactly(2L);
+    }
+}

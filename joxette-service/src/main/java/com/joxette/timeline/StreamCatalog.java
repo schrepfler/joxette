@@ -111,6 +111,19 @@ public class StreamCatalog {
         });
     }
 
+    /** Entity types routed from {@code topics} with the bucket counts the recorder uses (0/NULL falls back to the default). */
+    public List<StreamSql.EntityTypeBuckets> entityTypeBucketsForTopics(List<String> topics) {
+        if (topics.isEmpty()) return List.of();
+        return executor.query(sql.entityTypeBucketsForTopics(topics), rs -> {
+            List<StreamSql.EntityTypeBuckets> out = new ArrayList<>();
+            while (rs.next()) {
+                String type = rs.getString("entity_type");
+                out.add(new StreamSql.EntityTypeBuckets(type, safeBuckets(type, rs.getInt("bucket_count"))));
+            }
+            return out;
+        });
+    }
+
     private Map<String, TopicRow> topicRows(List<String> topics) {
         if (topics.isEmpty()) return Map.of();
         return executor.query(sql.topicConfigs(topics), rs -> {

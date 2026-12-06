@@ -42,6 +42,14 @@ public final class StreamSql {
                 + placeholders(topics.size()) + ") ORDER BY entity_type", new ArrayList<>(topics));
     }
 
+    /** Entity types routed from {@code topics}, with their configured bucket counts (NULL when unset). */
+    public SqlQuery entityTypeBucketsForTopics(List<String> topics) {
+        return new SqlQuery("SELECT m.entity_type AS entity_type, max(c.bucket_count) AS bucket_count"
+                + " FROM entity_source_mappings m LEFT JOIN entity_type_configs c ON c.entity_type = m.entity_type"
+                + " WHERE m.topic IN (" + placeholders(topics.size()) + ") GROUP BY m.entity_type ORDER BY m.entity_type",
+                new ArrayList<>(topics));
+    }
+
     /** A cheap read of the config tables: the follow stream's catalog health probe. */
     public SqlQuery probe() {
         return new SqlQuery("SELECT count(*) AS n FROM topic_configs", List.of());

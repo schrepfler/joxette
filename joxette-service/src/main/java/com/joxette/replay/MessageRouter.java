@@ -153,31 +153,7 @@ public class MessageRouter {
                     t.topicSourceEntries().getOrDefault(message.topic(), List.of());
 
             for (EntitySourceEntry entry : entries) {
-                // Try each matcher in declaration order; stop at first match
-                for (EntitySourceConfig.MatcherConfig matcher : entry.matchers()) {
-                    EntityIdExtractor.Extraction extraction =
-                            extractor.extractDetailed(message, matcher.idSource(), matcher.idExpression());
-                    if (extraction.failed()) {
-                        log.warn("MessageRouter: entity-id extraction failed topic='{}' entityType='{}' " +
-                                        "messageType='{}' source={} expression='{}': {}",
-                                message.topic(), entry.entityType(), matcher.messageType(),
-                                matcher.idSource(), matcher.idExpression(), extraction.failureReason());
-                        metrics.entityExtractionFailures(message.topic(), entry.entityType()).increment();
-                        continue;
-                    }
-                    Optional<String> entityId = extraction.value();
-                    if (entityId.isPresent()) {
-                        int bucketCount = t.entityBuckets().getOrDefault(entry.entityType(), 256);
-                        int bucket = computeBucket(entry.entityType(), entityId.get(), bucketCount);
-                        entityRoutes.add(new EntityRoute(
-                                entry.entityType(),
-                                entityId.get(),
-                                bucket,
-                                matcher.messageType(),
-                                message.topic()));
-                        break; // one route per entity-source entry per message
-                    }
-                }
+                matchEntry(t, entry, message, true).ifPresent(entityRoutes::add);
                 // Per-mapping mode promotion
                 if (entry.mappingMode() == TopicMode.BOTH) {
                     routeToGeneral = true;
@@ -204,6 +180,49 @@ public class MessageRouter {
                     message.topic(), message.partition(), message.offset());
         }
         return new RouteDecision(message, generalRoute, List.copyOf(entityRoutes));
+    }
+
+    /**
+     * The entity routes {@link #route} produces for {@code message}, without logging or
+     * counting extraction failures. Read paths (the stream timeline) use it to attribute
+     * recorded events to entities with exactly the recorder's rules.
+     */
+    public List<EntityRoute> resolveEntityRoutes(KafkaMessage message) {
+        RoutingTables t = this.tables;
+        TopicMode topicMode = t.topicModes().getOrDefault(message.topic(), TopicMode.GENERAL);
+        if (!topicMode.writesEntities()) return List.of();
+        List<EntityRoute> routes = new ArrayList<>();
+        for (EntitySourceEntry entry : t.topicSourceEntries().getOrDefault(message.topic(), List.of())) {
+            matchEntry(t, entry, message, false).ifPresent(routes::add);
+        }
+        return List.copyOf(routes);
+    }
+
+    /** Tries the entry's matchers in declaration order; the first extracted id wins. */
+    private Optional<EntityRoute> matchEntry(RoutingTables t, EntitySourceEntry entry, KafkaMessage message,
+                                             boolean recordFailures) {
+        for (EntitySourceConfig.MatcherConfig matcher : entry.matchers()) {
+            EntityIdExtractor.Extraction extraction =
+                    extractor.extractDetailed(message, matcher.idSource(), matcher.idExpression());
+            if (extraction.failed()) {
+                if (recordFailures) {
+                    log.warn("MessageRouter: entity-id extraction failed topic='{}' entityType='{}' " +
+                                    "messageType='{}' source={} expression='{}': {}",
+                            message.topic(), entry.entityType(), matcher.messageType(),
+                            matcher.idSource(), matcher.idExpression(), extraction.failureReason());
+                    metrics.entityExtractionFailures(message.topic(), entry.entityType()).increment();
+                }
+                continue;
+            }
+            Optional<String> entityId = extraction.value();
+            if (entityId.isPresent()) {
+                int bucketCount = t.entityBuckets().getOrDefault(entry.entityType(), 256);
+                int bucket = computeBucket(entry.entityType(), entityId.get(), bucketCount);
+                return Optional.of(new EntityRoute(entry.entityType(), entityId.get(), bucket,
+                        matcher.messageType(), message.topic()));
+            }
+        }
+        return Optional.empty();
     }
 
     /**
