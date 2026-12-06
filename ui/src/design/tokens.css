@@ -153,7 +153,7 @@
   --shadow-lg: 0 10px 15px rgba(0, 0, 0, 0.08);
   --shadow-xl: 0 20px 25px rgba(0, 0, 0, 0.08);
 
-  /* ── chart categorical palette — CassetteTimeline canvas + legend ──── */
+  /* ── chart categorical palette — stream timeline lanes and charts ──── */
   --chart-cat-1:  #3182ce;
   --chart-cat-2:  #38a169;
   --chart-cat-3:  #d69e2e;

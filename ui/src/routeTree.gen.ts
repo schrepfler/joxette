@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as TimelineRouteImport } from './routes/timeline'
 import { Route as AboutRouteImport } from './routes/about'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as TracesIndexRouteImport } from './routes/traces/index'
@@ -37,6 +38,11 @@ import { Route as EntitiesEntityTypeEntityIdTimelineRouteImport } from './routes
 import { Route as BrokersBrokerIdTopicsTopicRouteImport } from './routes/brokers/$brokerId_.topics.$topic'
 import { Route as BrokersBrokerIdTopicsTopicPlaygroundRouteImport } from './routes/brokers/$brokerId_.topics.$topic_.playground'
 
+const TimelineRoute = TimelineRouteImport.update({
+  id: '/timeline',
+  path: '/timeline',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AboutRoute = AboutRouteImport.update({
   id: '/about',
   path: '/about',
@@ -180,6 +186,7 @@ const BrokersBrokerIdTopicsTopicPlaygroundRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/timeline': typeof TimelineRoute
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
@@ -209,6 +216,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/timeline': typeof TimelineRoute
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
@@ -239,6 +247,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/timeline': typeof TimelineRoute
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
@@ -270,6 +279,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/about'
+    | '/timeline'
     | '/brokers/$brokerId'
     | '/metrics/prometheus'
     | '/streams/$streamId'
@@ -299,6 +309,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/about'
+    | '/timeline'
     | '/brokers/$brokerId'
     | '/metrics/prometheus'
     | '/streams/$streamId'
@@ -328,6 +339,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/about'
+    | '/timeline'
     | '/brokers/$brokerId'
     | '/metrics/prometheus'
     | '/streams/$streamId'
@@ -358,6 +370,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRoute: typeof AboutRoute
+  TimelineRoute: typeof TimelineRoute
   BrokersBrokerIdRoute: typeof BrokersBrokerIdRoute
   MetricsPrometheusRoute: typeof MetricsPrometheusRoute
   StreamsStreamIdRoute: typeof StreamsStreamIdRoute
@@ -387,6 +400,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/timeline': {
+      id: '/timeline'
+      path: '/timeline'
+      fullPath: '/timeline'
+      preLoaderRoute: typeof TimelineRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/about': {
       id: '/about'
       path: '/about'
@@ -582,6 +602,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
+  TimelineRoute: TimelineRoute,
   BrokersBrokerIdRoute: BrokersBrokerIdRoute,
   MetricsPrometheusRoute: MetricsPrometheusRoute,
   StreamsStreamIdRoute: StreamsStreamIdRoute,
