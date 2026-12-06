@@ -6,6 +6,8 @@ import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.api.sse.SseEventWriter;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
@@ -96,7 +98,7 @@ public class TelemetryController {
         // getParameterValues, not a List<String> binding: Spring would split a single value on its commas
         Map<String, LiveKey.Series> keys = SeriesStreamRequest.parse(request.getParameterValues("series"));
         SseEmitter emitter = new SseEmitter(0L);
-        SseEventWriter writer = new SseEventWriter(emitter, tasks);
+        SseEventWriter writer = telemetryWriter(emitter);
         MultiplexedStream stream = new MultiplexedStream(MultiplexedStream.sse(writer), json, System::nanoTime);
         LiveSubscription all;
         try {
@@ -118,9 +120,14 @@ public class TelemetryController {
         return subscribe(LiveKey.FLOW);
     }
 
+    private SseEventWriter telemetryWriter(SseEmitter emitter) {
+        return new SseEventWriter(emitter, tasks, "telemetry-sse-writer",
+                () -> UpstreamUnavailableException.telemetry("live streams are shutting down", null));
+    }
+
     private SseEmitter subscribe(LiveKey key) {
         SseEmitter emitter = new SseEmitter(0L);
-        SseEventWriter writer = new SseEventWriter(emitter, tasks);
+        SseEventWriter writer = telemetryWriter(emitter);
         LiveSubscription subscription;
         try {
             subscription = hub.subscribe(key, new SseLiveSubscriber(writer, json));

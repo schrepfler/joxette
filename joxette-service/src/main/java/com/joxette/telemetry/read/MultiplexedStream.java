@@ -1,5 +1,6 @@
 package com.joxette.telemetry.read;
 
+import com.joxette.api.sse.SseEventWriter;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;

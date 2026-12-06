@@ -1,4 +1,4 @@
-package com.joxette.telemetry.read;
+package com.joxette.api.sse;
 
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -37,7 +37,7 @@ class SseEventWriterTest {
     @Test
     void offerReturnsImmediatelyWhileTheEmitterBlocks() throws Exception {
         emitter.blockSends = true;
-        SseEventWriter writer = new SseEventWriter(emitter, registry);
+        SseEventWriter writer = writer();
 
         writer.event("a", "1");                       // taken by the writer, which then blocks in send
         await().atMost(java.time.Duration.ofSeconds(5)).until(() -> emitter.sendStarted.get() == 1);
@@ -49,7 +49,7 @@ class SseEventWriterTest {
     @Test
     void overflowClosesTheWriterAndLaterOffersThrow() throws Exception {
         emitter.blockSends = true;
-        SseEventWriter writer = new SseEventWriter(emitter, registry);
+        SseEventWriter writer = writer();
         writer.event("first", "x");
         await().atMost(java.time.Duration.ofSeconds(5)).until(() -> emitter.sendStarted.get() == 1);
 
@@ -63,7 +63,7 @@ class SseEventWriterTest {
 
     @Test
     void writesEventsInOrder() throws Exception {
-        SseEventWriter writer = new SseEventWriter(emitter, registry);
+        SseEventWriter writer = writer();
         List<SseEmitter.SseEventBuilder> sent = new java.util.ArrayList<>();
         for (int i = 0; i < 50; i++) {
             SseEmitter.SseEventBuilder b = SseEmitter.event().name("n" + i).data("d");
@@ -77,7 +77,7 @@ class SseEventWriterTest {
     @Test
     void aFailedWriteClosesTheWriterAndCompletesTheEmitter() throws Exception {
         emitter.failSends = true;
-        SseEventWriter writer = new SseEventWriter(emitter, registry);
+        SseEventWriter writer = writer();
         writer.event("a", "1");
 
         await().atMost(java.time.Duration.ofSeconds(5)).until(writer::isClosed);
@@ -87,7 +87,7 @@ class SseEventWriterTest {
 
     @Test
     void closeIsIdempotent() throws Exception {
-        SseEventWriter writer = new SseEventWriter(emitter, registry);
+        SseEventWriter writer = writer();
 
         writer.close();
         writer.close();
@@ -96,6 +96,20 @@ class SseEventWriterTest {
         assertThat(emitter.completed.get()).isEqualTo(1);
         assertThatThrownBy(() -> writer.comment("x")).isInstanceOf(IOException.class);
         await().atMost(java.time.Duration.ofSeconds(5)).until(() -> registry.getRunningTasks().isEmpty());
+    }
+
+    private SseEventWriter writer() {
+        return new SseEventWriter(emitter, registry, "test-sse-writer",
+                () -> new IllegalStateException("shutting down"));
+    }
+
+    @Test
+    void aStoppedRegistryRaisesTheInjectedShutdownError() {
+        registry.stop();
+        assertThatThrownBy(() -> new SseEventWriter(emitter, registry, "test-sse-writer",
+                () -> new IllegalStateException("shutting down")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("shutting down");
     }
 
     static final class StubEmitter extends SseEmitter {
