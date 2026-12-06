@@ -25,6 +25,7 @@ export const xAt = (t: number, v: View, w: number): number => (t - v.t0) / msPer
 
 /** index.html 874-886: zoom by `factor` keeping the time under `anchorX` in place. */
 export function zoomView(v: View, factor: number, anchorX: number, width: number, limits: SpanLimits): View {
+  if (!Number.isFinite(factor) || !Number.isFinite(v.t0) || !Number.isFinite(v.t1)) return v
   const anchor = timeAt(anchorX, v, width)
   const span = Math.min(limits.maxMs, Math.max(limits.minMs, (v.t1 - v.t0) * factor))
   const t0 = anchor - (anchorX / Math.max(1, width)) * span
@@ -38,7 +39,7 @@ export function panView(v: View, dxPx: number, width: number): View {
 }
 
 /** index.html 1824: wheel delta → zoom factor. */
-export const wheelFactor = (deltaY: number): number => Math.exp(deltaY * 0.0018)
+export const wheelFactor = (deltaY: number): number => (Number.isFinite(deltaY) ? Math.exp(deltaY * 0.0018) : 1)
 
 /** index.html 867-871: rows share the height within limits; compact rows are as small as stays readable. */
 export function laneHeight(heightPx: number, laneCount: number, compact: boolean): number {
@@ -62,12 +63,12 @@ export function chunkEndFor(chunkStart: number, step: number, nowMs: number): nu
   const end = chunkStart + chunkWidthMs(step)
   if (nowMs >= end) return end
   const bucket = step * 1000
-  return Math.max(chunkStart + bucket, Math.floor(nowMs / bucket) * bucket + bucket)
+  return Math.max(chunkStart + bucket, Math.ceil(nowMs / bucket) * bucket)
 }
 
 /** Chunk starts covering [fromMs, toMs) up to now, plus the neighbour chunk near an edge. */
 export function streamChunks(fromMs: number, toMs: number, step: number, nowMs: number): number[] {
-  if (fromMs > nowMs) return []
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > nowMs) return []
   const w = chunkWidthMs(step)
   const end = Math.max(fromMs + 1, Math.min(toMs, nowMs))
   const starts: number[] = []
@@ -84,6 +85,8 @@ export interface LaneTotal { lane: string; total: number }
 export interface LaneOrderState { pinned: string[]; hidden: string[]; order: string[] }
 
 const cmp = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0)
+/** Code-unit order, matching DuckDB's binary collation (not locale-aware). */
+const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
 /** Pinned first (in pin order), then the manual order, then count, then name; hidden removed. */
 export function orderLanes(lanes: LaneTotal[], s: LaneOrderState): string[] {
@@ -98,7 +101,7 @@ export function orderLanes(lanes: LaneTotal[], s: LaneOrderState): string[] {
       cmp(pin.get(a) ?? Infinity, pin.get(b) ?? Infinity)
       || cmp(manual.get(a) ?? Infinity, manual.get(b) ?? Infinity)
       || cmp(totals.get(b) ?? 0, totals.get(a) ?? 0)
-      || a.localeCompare(b))
+      || cmpStr(a, b))
 }
 
 export function capLanes(ordered: string[], max = MAX_LANES): { visible: string[]; overflow: string[] } {
@@ -137,8 +140,15 @@ export function niceCeil(n: number): number {
 export const eventKey = (e: Pick<StreamEvent, 'topic' | 'partition' | 'offset'>): string => `${e.topic}:${e.partition}:${e.offset}`
 export const eventTime = (e: StreamEvent): number => Date.parse(e.timestamp)
 
+/** Whole microseconds since the epoch, from the ISO instant (fraction of 0-9 digits, truncated to 6). */
+export function eventMicros(e: StreamEvent): number {
+  const frac = /\.(\d+)/.exec(e.timestamp)?.[1] ?? ''
+  const whole = Date.parse(e.timestamp.replace(/\.\d+/, ''))
+  return whole * 1000 + Number(frac.padEnd(6, '0').slice(0, 6))
+}
+
 export function compareEvents(a: StreamEvent, b: StreamEvent): number {
-  return cmp(eventTime(a), eventTime(b)) || a.topic.localeCompare(b.topic) || cmp(a.partition, b.partition) || cmp(a.offset, b.offset)
+  return cmp(eventMicros(a), eventMicros(b)) || cmpStr(a.topic, b.topic) || cmp(a.partition, b.partition) || cmp(a.offset, b.offset)
 }
 
 export function mergeEvents(lists: StreamEvent[][]): StreamEvent[] {
@@ -170,16 +180,20 @@ export function nearestEvent(sortedLaneEvents: StreamEvent[], t: number, toleran
   return best
 }
 
-/** ← → : the previous / next event across lanes in time order. */
+/** ← → : the previous / next event across lanes in time order. A null key starts at the ends; an unknown key returns null. */
 export function nextEvent(sorted: StreamEvent[], selectedKey: string | null, dir: 1 | -1): StreamEvent | null {
   if (sorted.length === 0) return null
   if (selectedKey === null) return dir > 0 ? sorted[0] : sorted[sorted.length - 1]
   const i = sorted.findIndex(e => eventKey(e) === selectedKey)
-  if (i < 0) return dir > 0 ? sorted[0] : sorted[sorted.length - 1]
+  if (i < 0) return null
   return sorted[i + dir] ?? null
 }
 
-/** ↑ ↓ : the event nearest in time in the next lane (in display order) that has one. */
+/**
+ * ↑ ↓ : the event nearest in time in the next lane (in display order) that has one.
+ * If `selected.lane` is not in `laneOrder` its index is -1: dir 1 starts from the first lane,
+ * and dir -1 has no lane before it, so it returns null.
+ */
 export function adjacentLaneEvent(sorted: StreamEvent[], selected: StreamEvent, laneOrder: string[], dir: 1 | -1): StreamEvent | null {
   const t = eventTime(selected)
   for (let i = laneOrder.indexOf(selected.lane) + dir; i >= 0 && i < laneOrder.length; i += dir) {

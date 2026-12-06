@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { StreamEvent } from '../../api/streamTimeline'
 import {
-  adjacentLaneEvent, buildTrace, capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, eventKey,
-  laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil, orderLanes, panView, streamChunks,
-  timeAt, wantsEvents, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S,
+  adjacentLaneEvent, buildTrace, capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, compareEvents,
+  eventKey, eventMicros, eventTime, laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil,
+  orderLanes, panView, streamChunks, timeAt, wantsEvents, wheelFactor, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S,
 } from './streamLayout'
 
 const T0 = Date.UTC(2026, 11, 6, 10)
@@ -128,5 +128,90 @@ describe('events, keyboard and trace', () => {
   it('builds a trace with the time since the first and the previous step', () => {
     const trace = buildTrace([ev('a', 50, 9, 'pay', 'o1'), ev('b', 10, 1, 'orders', 'o1'), ev('b', 10, 1, 'orders', 'o1')])
     expect(trace.map(s => [s.event.offset, s.sinceFirstMs, s.sincePrevMs])).toEqual([[1, 0, 0], [9, 40, 40]])
+  })
+})
+
+describe('review fixes', () => {
+  const withTs = (timestamp: string, offset: number, topic = 'orders', partition = 0): StreamEvent => ({
+    ...ev('a', 0, offset, topic), partition, timestamp,
+  })
+  const baseMicros = T0 * 1000   // 10:00:00.000000
+
+  it('reads fractional seconds of 0, 3, 6 and 9 digits as microseconds', () => {
+    expect(eventMicros(withTs('2026-12-06T10:00:00Z', 1))).toBe(baseMicros)
+    expect(eventMicros(withTs('2026-12-06T10:00:00.123Z', 1))).toBe(baseMicros + 123_000)
+    expect(eventMicros(withTs('2026-12-06T10:00:00.123456Z', 1))).toBe(baseMicros + 123_456)
+    expect(eventMicros(withTs('2026-12-06T10:00:00.123456789Z', 1))).toBe(baseMicros + 123_456)   // truncated
+  })
+
+  it('orders events in the same millisecond by microseconds', () => {
+    const late = withTs('2026-12-06T10:00:00.123900Z', 2)
+    const early = withTs('2026-12-06T10:00:00.123100Z', 1)
+    expect(eventTime(late)).toBe(eventTime(early))
+    expect(compareEvents(early, late)).toBeLessThan(0)
+    expect(mergeEvents([[late, early]]).map(e => e.offset)).toEqual([1, 2])
+  })
+
+  it('breaks ties by topic in code-unit order, then partition, then offset', () => {
+    const t = '2026-12-06T10:00:00.000Z'
+    expect(compareEvents(withTs(t, 1, 'B'), withTs(t, 1, 'a'))).toBeLessThan(0)   // 'B' (66) < 'a' (97)
+    expect(compareEvents(withTs(t, 1, 'orders', 0), withTs(t, 1, 'orders', 1))).toBeLessThan(0)
+    expect(compareEvents(withTs(t, 1, 'orders', 1), withTs(t, 2, 'orders', 1))).toBeLessThan(0)
+  })
+
+  it('keeps pinned lanes first and in the visible set when capping', () => {
+    const lanes = Array.from({ length: 53 }, (_, i) => ({ lane: `l${i}`, total: i }))
+    const ordered = orderLanes(lanes, { pinned: ['l0'], hidden: [], order: [] })
+    const { visible, overflow } = capLanes(ordered)
+    expect(visible[0]).toBe('l0')
+    expect(visible).toHaveLength(50)
+    expect(overflow).toHaveLength(3)
+    expect(overflow).not.toContain('l0')
+  })
+
+  it('zooms without dividing by zero at width 0 and on a degenerate view', () => {
+    const limits = { minMs: 100, maxMs: 10_000 }
+    const z0 = zoomView({ t0: T0, t1: T0 + 1000 }, 0.5, 0, 0, limits)
+    expect(Number.isFinite(z0.t0) && Number.isFinite(z0.t1)).toBe(true)
+    expect(z0.t1 - z0.t0).toBe(500)
+    const d = zoomView({ t0: T0, t1: T0 }, 2, 0, 1000, limits)
+    expect(d.t1 - d.t0).toBe(100)   // span clamped to minMs
+    expect(Number.isFinite(d.t0)).toBe(true)
+  })
+
+  it('returns the view unchanged for a non-finite factor, and wheel delta counts as 1', () => {
+    const v = { t0: T0, t1: T0 + 1000 }
+    expect(zoomView(v, Number.NaN, 250, 1000, { minMs: 100, maxMs: 10_000 })).toBe(v)
+    expect(wheelFactor(Number.NaN)).toBe(1)
+  })
+
+  it('requests no chunks for a non-finite bound', () => {
+    expect(streamChunks(Number.NaN, T0, 60, T0 + 1e9)).toEqual([])
+    expect(streamChunks(T0, Number.POSITIVE_INFINITY, 60, T0 + 1e9)).toEqual([])
+  })
+
+  it('ends a chunk exactly at now when now sits on a bucket boundary', () => {
+    const step = 60
+    const w = chunkWidthMs(step)
+    expect(chunkEndFor(w * 10, step, w * 10 + 120_000)).toBe(w * 10 + 120_000)
+    expect(chunkEndFor(w * 10, step, w * 10)).toBe(w * 10 + 60_000)   // at least one bucket
+  })
+
+  it('nextEvent returns null for an unknown key and has nothing before the first event', () => {
+    const evs = mergeEvents([[ev('p0', 10, 1), ev('p1', 20, 2)]])
+    expect(nextEvent(evs, 'orders:0:999', 1)).toBeNull()
+    expect(nextEvent(evs, 'orders:0:999', -1)).toBeNull()
+    expect(nextEvent(evs, eventKey(evs[0]), -1)).toBeNull()
+  })
+
+  it('gives equal timestamps from different lanes zero deltas', () => {
+    const trace = buildTrace([ev('a', 10, 1), ev('b', 10, 2)])
+    expect(trace.map(s => [s.event.lane, s.sinceFirstMs, s.sincePrevMs])).toEqual([['a', 0, 0], ['b', 0, 0]])
+  })
+
+  it('keeps the last payload when two events share a key', () => {
+    const merged = mergeEvents([[{ ...ev('a', 10, 1), preview: 'old' }], [{ ...ev('a', 10, 1), preview: 'new' }]])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].preview).toBe('new')
   })
 })
