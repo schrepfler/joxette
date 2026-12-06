@@ -2,6 +2,7 @@ package com.joxette.telemetry.read;
 
 import com.joxette.api.error.ValidationException;
 
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -17,6 +18,7 @@ import java.util.regex.Pattern;
 public record MetricSeriesQuery(String name, Map<String, String> tags, Instant from, Instant to, long stepSeconds) {
 
     public static final long MIN_STEP_SECONDS = 10;
+    public static final long MAX_STEP_SECONDS = 86_400;
     public static final int MAX_POINTS = 2000;
     public static final String INSTANCE_TAG = "instance";
 
@@ -35,9 +37,16 @@ public record MetricSeriesQuery(String name, Map<String, String> tags, Instant f
         if (from == null) throw ValidationException.field("from", "is required (ISO-8601 instant)");
         if (to == null) throw ValidationException.field("to", "is required (ISO-8601 instant)");
         if (!from.isBefore(to)) throw ValidationException.field("from", "must be before 'to'");
-        Instant alignedFrom = floor(from, s);
-        Instant alignedTo = ceil(to, s);
-        long points = Duration.between(alignedFrom, alignedTo).toSeconds() / s;
+        Instant alignedFrom;
+        Instant alignedTo;
+        long points;
+        try {
+            alignedFrom = floor(from, s);
+            alignedTo = ceil(to, s);
+            points = Duration.between(alignedFrom, alignedTo).toSeconds() / s;
+        } catch (DateTimeException | ArithmeticException e) {
+            throw ValidationException.field("from", "range is out of bounds");
+        }
         if (points > MAX_POINTS) {
             throw ValidationException.field("step", "range/step gives " + points + " points; the maximum is "
                     + MAX_POINTS + " — use a larger step or a shorter range");
@@ -55,6 +64,7 @@ public record MetricSeriesQuery(String name, Map<String, String> tags, Instant f
     public static long requireStep(Long step) {
         if (step == null) throw ValidationException.field("step", "is required (seconds)");
         if (step < MIN_STEP_SECONDS) throw ValidationException.field("step", "must be at least 10 seconds");
+        if (step > MAX_STEP_SECONDS) throw ValidationException.field("step", "must be at most 86400 seconds");
         return step;
     }
 

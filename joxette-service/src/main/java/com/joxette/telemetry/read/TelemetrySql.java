@@ -62,11 +62,16 @@ public final class TelemetrySql {
                          coalesce(m.double_value, CAST(m.int_value AS DOUBLE)) AS v
                   FROM %s.otlp_metrics_sum m%s
                 ), deltas AS (%s)
-                SELECT time_bucket(to_seconds(%s), ts, %s) AS t,
-                       sum(d) / %s AS value, CAST(NULL AS DOUBLE) AS min, CAST(NULL AS DOUBLE) AS max
-                FROM deltas WHERE ts >= %s AND d IS NOT NULL
+                , per_series AS (
+                  SELECT time_bucket(to_seconds(%s), ts, %s) AS t, sid, attrs,
+                         sum(d) / nullif(sum(elapsed), 0) AS rate
+                  FROM deltas WHERE ts >= %s AND d IS NOT NULL
+                  GROUP BY ALL
+                )
+                SELECT t, sum(rate) AS value, CAST(NULL AS DOUBLE) AS min, CAST(NULL AS DOUBLE) AS max
+                FROM per_series WHERE rate IS NOT NULL
                 GROUP BY 1 ORDER BY 1
-                """.formatted(prefix, where, deltas("v", "d"), ref("step"), EPOCH, ref("step"), ref("from"));
+                """.formatted(prefix, where, deltas("v", "d"), ref("step"), EPOCH, ref("from"));
         return new SqlQuery(sql, p);
     }
 
@@ -111,7 +116,7 @@ public final class TelemetrySql {
                          WHEN c < prev_c OR st IS DISTINCT FROM prev_st THEN s
                          ELSE s - prev_s END AS ds
                   FROM (SELECT *, lag(c) OVER w AS prev_c, lag(s) OVER w AS prev_s, lag(st) OVER w AS prev_st
-                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts))
+                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st))
                 )
                 SELECT time_bucket(to_seconds(%s), ts, %s) AS t,
                        sum(ds) / nullif(sum(dc), 0) AS value, CAST(NULL AS DOUBLE) AS min, CAST(NULL AS DOUBLE) AS max
@@ -199,9 +204,11 @@ public final class TelemetrySql {
                   SELECT sid, attrs, ts,
                          CASE WHEN prev_v IS NULL THEN CASE WHEN st >= %3$s THEN %1$s END
                               WHEN %1$s < prev_v OR st IS DISTINCT FROM prev_st THEN %1$s
-                              ELSE %1$s - prev_v END AS %2$s
-                  FROM (SELECT *, lag(%1$s) OVER w AS prev_v, lag(st) OVER w AS prev_st FROM pts
-                        WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts))
+                              ELSE %1$s - prev_v END AS %2$s,
+                         CASE WHEN prev_v IS NULL THEN CASE WHEN st >= %3$s THEN epoch(ts) - epoch(st) END
+                              ELSE epoch(ts) - epoch(prev_ts) END AS elapsed
+                  FROM (SELECT *, lag(%1$s) OVER w AS prev_v, lag(st) OVER w AS prev_st, lag(ts) OVER w AS prev_ts
+                        FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st))
                 """.formatted(value, delta, ref("scan_from"));
     }
 

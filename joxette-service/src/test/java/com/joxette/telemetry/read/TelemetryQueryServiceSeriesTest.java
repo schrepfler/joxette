@@ -141,4 +141,49 @@ class TelemetryQueryServiceSeriesTest {
                 new SeriesBucket(at("10:00:10"), 10.0, null, null),
                 new SeriesBucket(at("10:00:20"), 5.0, null, null));
     }
+
+    @Test
+    void counterRateIsTrueRateWhenTheExportIntervalExceedsTheStep() throws Exception {
+        String attrs = "{\"topic\":\"orders\"}";
+        // exported every 60 s at 5 records/s: +300 per export
+        lake.sum(at("09:58:30"), OLD_START, WRITTEN, 0, "h:1", attrs, true);
+        lake.sum(at("09:59:30"), OLD_START, WRITTEN, 300, "h:1", attrs, true);
+        lake.sum(at("10:00:30"), OLD_START, WRITTEN, 600, "h:1", attrs, true);
+        lake.sum(at("10:01:30"), OLD_START, WRITTEN, 900, "h:1", attrs, true);
+
+        MetricSeries s = service.series(MetricSeriesQuery.of(WRITTEN, "topic=orders", FROM, at("10:02:00"), 10L));
+
+        // only the interval ending in bucket 10:00:30 and the one ending in 10:01:30 have data
+        assertThat(s.buckets().stream().filter(b -> b.value() != null))
+                .extracting(SeriesBucket::t, SeriesBucket::value)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(at("10:00:30"), 5.0),
+                        org.assertj.core.groups.Tuple.tuple(at("10:01:30"), 5.0));
+    }
+
+    @Test
+    void aDeltaWhosePreviousPointIsInAnEarlierBucketUsesTheRealElapsedTime() throws Exception {
+        String attrs = "{}";
+        lake.sum(at("10:00:02"), OLD_START, WRITTEN, 100, "h:1", attrs, true);
+        lake.sum(at("10:00:32"), OLD_START, WRITTEN, 190, "h:1", attrs, true); // +90 over 30 s = 3/s
+
+        MetricSeries s = service.series(MetricSeriesQuery.of(WRITTEN, null, FROM, TO, 10L));
+
+        assertThat(values(s)).containsExactly(null, null, null, 3.0, null, null);
+    }
+
+    @Test
+    void seriesTailOfAPartiallyFilledBucketIsTheTrueRate() throws Exception {
+        String attrs = "{\"topic\":\"orders\"}";
+        lake.sum(at("09:59:55"), OLD_START, WRITTEN, 0, "h:1", attrs, true);
+        lake.sum(at("10:00:05"), OLD_START, WRITTEN, 10, "h:1", attrs, true);
+        lake.sum(at("10:00:15"), OLD_START, WRITTEN, 20, "h:1", attrs, true);
+        lake.sum(at("10:00:21"), OLD_START, WRITTEN, 26, "h:1", attrs, true); // 6 s into the bucket, 1/s
+
+        List<SeriesBucket> tail = service.seriesTail(
+                new LiveKey.Series(WRITTEN, Map.of("topic", "orders"), 10), at("10:00:22"));
+
+        assertThat(tail).containsExactly(
+                new SeriesBucket(at("10:00:10"), 1.0, null, null),
+                new SeriesBucket(at("10:00:20"), 1.0, null, null));
+    }
 }

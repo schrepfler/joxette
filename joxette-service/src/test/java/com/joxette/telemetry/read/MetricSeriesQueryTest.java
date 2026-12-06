@@ -75,4 +75,27 @@ class MetricSeriesQueryTest {
     void rejectsBadNames(String name) {
         assertThatThrownBy(() -> MetricSeriesQuery.requireName(name)).isInstanceOf(ValidationException.class);
     }
+
+    @ParameterizedTest
+    @ValueSource(longs = {86_401, Long.MAX_VALUE})
+    void rejectsAStepAboveOneDay(long step) {
+        assertThatThrownBy(() -> MetricSeriesQuery.of("m", null, FROM, TO, step))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("'step'");
+    }
+
+    @Test
+    void acceptsAOneDayStep() {
+        assertThat(MetricSeriesQuery.of("m", null, FROM, TO, 86_400L).stepSeconds()).isEqualTo(86_400);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "-1000000000-01-01T00:00:00Z, 2026-12-05T10:00:57Z",
+            "2026-12-05T10:00:03Z,        +1000000000-12-31T23:59:59Z"
+    })
+    void rejectsRangesThatOverflowInsteadOfFailingWith500(Instant from, Instant to) {
+        assertThatThrownBy(() -> MetricSeriesQuery.of("m", null, from, to, 10L))
+                .isInstanceOf(ValidationException.class);
+    }
 }
