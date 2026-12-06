@@ -194,8 +194,11 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     const all = densifyBuckets(merged, stepRef.current)   // holes become gaps: a regular grid by construction
     const stepChanged = gridStepRef.current !== stepRef.current
     const hadRange = member.getRange() !== null
-    // The old grid's range is meaningless on a new step; the group holds the intended time range.
-    const prior = stepChanged ? group.currentRange() : (member.getRange() ?? group.currentRange())
+    // The group holds the intended range: every user move reports to it and so does every programmatic set.
+    // The chart's own range is not reliable here: while the data does not yet reach the requested range (the
+    // newest chunk is still loading) lightweight-charts clamps setVisibleLogicalRange, and reading that back
+    // would turn the clamp into the new intent.
+    const prior = group.currentRange() ?? member.getRange()
     applyingRef.current = true
     gridStepRef.current = stepRef.current
     dataRef.current = new Map(all.map(b => [toSeconds(b.t), b]))
@@ -205,12 +208,13 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
     max.setData(kindRef.current === 'GAUGE' ? all.map(b => point(b, 'max')) : [])
     const userMoving = Date.now() - userRangeAtRef.current < 500
     if (liveRef.current && (hadRange || stepChanged) && !userMoving) {
-      if (stepChanged && prior) {
+      if (prior) {
         const now = Math.floor(Date.now() / 1000)
-        // keep the time span, pinned at now, with the usual 2-bar right margin
+        // Keep the time span, pinned at now, with the usual 2-bar right margin. Not scrollToRealTime():
+        // it keeps the bar spacing, which lightweight-charts may have reset after setData.
         member.setRange({ from: now - (prior.to - prior.from), to: now + 2 * stepRef.current })
       } else {
-        chart.timeScale().scrollToRealTime()   // pinned: keep the width, stay at now
+        chart.timeScale().scrollToRealTime()
       }
     } else if (prior) member.setRange(prior)
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
