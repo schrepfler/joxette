@@ -40,6 +40,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.awaitility.Awaitility.await;
 
 /**
@@ -98,10 +99,8 @@ class TelemetryReadSideIT {
             List<Double> values = new ArrayList<>();
             body.get("buckets").forEach(b -> { if (!b.get("value").isNull()) values.add(b.get("value").asDouble()); });
             assertThat(values).isNotEmpty();
-            // The rate is delta / elapsed since the counter's start time, and the elapsed time of a
-            // just-created counter is a few milliseconds, so the exact value is timing dependent.
-            // The shutdown export repeats the cumulative 100 (delta 0) and adds no rate.
-            assertThat(values.stream().mapToDouble(Double::doubleValue).sum()).isGreaterThanOrEqualTo(10.0);
+            // 100 records in one 10 s bucket; the shutdown export repeats the cumulative 100 (delta 0)
+            assertThat(values.stream().mapToDouble(Double::doubleValue).sum()).isCloseTo(10.0, within(0.01));
         });
     }
 
@@ -111,6 +110,10 @@ class TelemetryReadSideIT {
         String first = "joxette.messages.written|topic=stream-it|10";
         String second = "joxette.messages.written|topic=stream-it-2|10";
         List<String> lines = openStream(base() + "/metrics/stream?series=" + enc(first) + "&series=" + enc(second));
+
+        // the initial (empty) tick has passed: the pushes below come from snapshot change -> re-query
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(lines).anySatisfy(l -> assertThat(l).startsWith(":heartbeat")));
 
         exportWritten("stream-it", 42);
         exportWritten("stream-it-2", 7);
