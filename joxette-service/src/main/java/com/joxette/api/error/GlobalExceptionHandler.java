@@ -44,7 +44,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         body.setType(ex.type());
         body.setTitle(ex.title());
         decorate(body, ex.errorCode(), request.getRequestURI());
-        if (ex.status().is5xxServerError()) {
+        if (ex instanceof UpstreamUnavailableException u && u.telemetryKind() != UpstreamUnavailableException.Telemetry.NONE) {
+            // expected and polled by the UI: no stack trace, and a disabled read side stays at debug
+            if (u.telemetryKind() == UpstreamUnavailableException.Telemetry.DISABLED) {
+                log.debug("Telemetry read side disabled [{}]: {}", ex.errorCode(), ex.detail());
+            } else {
+                log.warn("Telemetry unavailable [{}]: {}", ex.errorCode(), ex.detail());
+            }
+        } else if (ex.status().is5xxServerError()) {
             log.error("Joxette server error [{}]: {}", ex.errorCode(), ex.detail(), ex);
         } else {
             log.debug("Joxette client error [{}]: {}", ex.errorCode(), ex.detail());

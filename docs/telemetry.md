@@ -85,8 +85,8 @@ Joxette reads the lake over Quack from its own in-memory DuckDB (`TelemetryQuery
 | Property | Default | Compose env |
 |---|---|---|
 | `joxette.telemetry.query.enabled` | `false` | `JOXETTE_TELEMETRY_QUERY_ENABLED` |
-| `joxette.telemetry.query.endpoint` | `localhost:9494` | `joxette-telemetry:9494` |
-| `joxette.telemetry.query.token` | empty | `TELEMETRY_QUERY_TOKEN` (same value as the server) |
+| `joxette.telemetry.query.endpoint` | `localhost:9494` | `JOXETTE_TELEMETRY_QUERY_ENDPOINT` (compose sets `joxette-telemetry:9494`) |
+| `joxette.telemetry.query.token` | empty | `JOXETTE_TELEMETRY_QUERY_TOKEN`, filled from host `TELEMETRY_QUERY_TOKEN` (default `local-query-token-00001`, the same as the server's) |
 | `joxette.telemetry.query.timeout` | `5s` | — |
 
 ```bash
@@ -97,19 +97,22 @@ curl -N localhost:8080/v1/telemetry/flow/stream
 ```
 
 - Endpoints: `GET /v1/telemetry/metrics/series`, `/traces`, `/traces/{traceId}`, `/flow`; SSE `/metrics/stream`, `/flow/stream`. Disabled or unreachable gives 503 `ERR_UPSTREAM_UNAVAILABLE`; streams send `event: unavailable` and later `event: available`.
-- Query client: one query runs at a time per Quack attachment, because concurrent queries on duplicates of one attachment abort each other ("superseded by a new query"). A query that times out while *running*, or fails with an SQL error, drops its attachment and the next query re-attaches; a query that times out while *queued* does not. The 503 detail says "queued" or "running".
+- Query client: one query runs at a time per Quack attachment, because concurrent queries on duplicates of one attachment abort each other ("superseded by a new query"). A query that times out while *running*, or fails with an SQL or I/O error, drops its attachment and the next query re-attaches; a query that times out while *queued* does not. The 503 detail says "queued" or "running"; "queued" also covers waiting for, or performing, the attach. A queued timeout is not an outage: live pollers skip that tick without sending `unavailable`.
 - `/metrics/stream` is multiplexed: repeat `series=<name>|<tags>|<step>` (URL-encoded, 1–32 per connection), e.g. `curl -N "localhost:8080/v1/telemetry/metrics/stream?series=joxette.consumer.lag%7C%7C10&series=joxette.messages.written%7Ctopic%3Dorders%7C10"`. Each `bucket` event is `{series, t, value, min, max}` with `series` echoing the request value.
-- SSE delivery: every connection writes through `SseEventWriter`, a bounded queue of 256 events drained by its own virtual thread. A client that falls 256 events behind, or a failed write, closes that connection only; other clients are unaffected. Heartbeats go out at most every 2 s per connection. `unavailable` is sent once per connection when the first series fails, and `available` only once all failed series have recovered.
+- SSE delivery: every connection writes through `SseEventWriter`, a bounded queue of 256 events drained by its own virtual thread. A client that falls 256 events behind, or a failed write, closes that connection only; other clients are unaffected. Heartbeats go out at most every 2 s per connection. `unavailable` is sent once per outage on a connection (again after a later failure), when the first series fails, and `available` only once all failed series have recovered.
+- Window limits: `/flow` accepts at most 24 hours and `/traces` at most 7 days between `from` and `to`; a longer window is 400 `ERR_VALIDATION`. Unparseable `from`/`to`/`step`/`limit` is 400 `ERR_TYPE_MISMATCH`; out-of-range values are 400 `ERR_VALIDATION`.
 - Series limits: step ≥ 10 s, step ≤ 86400 s (1 day) and ≤ 2000 points. Anything else, including unparseable or overflowing `from`/`to`, is 400 (not clamped).
-- Series values: counters are per-second rates, computed time-weighted per series (`sum(delta)/sum(elapsed)`) and then summed across matching series. A bucket that contains a series' first point reports records divided by the full step (Micrometer starts each meter's clock at creation, so this avoids a spike). Zero elapsed gives null. Duplicate cumulative points are dropped and resets handled. Gauges are avg/min/max, histograms the mean; empty buckets are `null`.
-- Live streams: one poller per (name, tags, step) per node, every 5 s, querying only when `max(snapshot_id)` of the lake changed; stopped 30 s after the last subscriber leaves.
+- Series values: counters are per-second rates, computed time-weighted per series (`sum(delta)/sum(elapsed)`) and then summed across matching series. A bucket that contains a first point (or a counter reset) reports records divided by the larger of the step and the elapsed time (Micrometer starts each meter's clock at creation, so this avoids a spike); a first point counts only if the series started within 60 s before `from`, otherwise it is only the baseline. After a reset, elapsed time is measured from the counter's new start time, so the live tail and history agree even after downtime. Zero elapsed gives null. Duplicate cumulative points are dropped and resets handled. Gauges are avg/min/max, histograms the mean; empty buckets are `null`.
+- Live streams: one poller per (name, tags, step) per node, plus one flow poller. Every 5 s each poller reads `max(snapshot_id)` of the lake (one query per poller) and runs the series or flow query only when it changed, or after an outage; stopped 30 s after the last subscriber leaves.
 - Flow edges come from `joxette.write` spans (`topic`, `tables`) over at least the last 15 minutes (spans are tail-sampled); rates come from the `joxette.messages.written` counter.
 - Quack does not accept bound JDBC parameters or READ_ONLY attachments: parameters are bound as `SET VARIABLE` + `getvariable()`, and the client accepts only SELECT/WITH.
 
 ## Known limits
 
-- Read-side throughput is bounded by serialised reads per node (one query at a time per attachment): roughly 60–120 distinct live series keys per node before queued queries hit the 5 s timeout. Sharing the snapshot read and pooling attachments are possible later improvements.
+- Read-side throughput is bounded by serialised reads per node (one query at a time per attachment): an estimate of roughly 60–120 distinct live series keys per node before queued queries hit the 5 s timeout (assuming ~15–25 ms per query over Quack and 3 queries per key per tick). GET requests share the same lane, so a single slow request delays all live pollers. Sharing the snapshot read and pooling attachments are possible later improvements.
 - Up to about 5 s of acknowledged data can be lost if the receiver is killed with `kill -9`, or if it is stopped with SIGKILL before its grace period ends. Graceful shutdown stops ingest and commits buffered data first, before waiting (at most 5 s) for housekeeping, so SIGTERM loses nothing as long as the platform allows about 30 s: compose sets `stop_grace_period: 30s`, and Kubernetes needs `terminationGracePeriodSeconds: 30` or more.
+- Quack (beta) runs as a native extension inside the Joxette JVM, so a native crash there takes recording down with it.
+- `INSTALL quack` downloads the extension, so a fresh attach needs network access to the DuckDB extension repository. Air-gapped deployments will see 503 until the extension is pre-installed (sub-project 4).
 - The Quack token is an admin credential. Do not expose `:9494` beyond trusted networks.
 - The Collector must run as a single replica, because tail sampling needs all spans of a trace on one instance.
 - In compose the Collector runs as `user: "0:0"`: the image is scratch-based and non-root, and a fresh named volume is root-owned, so the queue directory would otherwise not be writable. It has no healthcheck (no shell or curl in the image).

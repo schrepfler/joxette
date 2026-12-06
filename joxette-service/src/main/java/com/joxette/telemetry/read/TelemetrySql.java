@@ -203,7 +203,9 @@ public final class TelemetrySql {
     /**
      * Per-series deltas of a cumulative value column. A point with no predecessor counts in
      * full only if its series started inside the scan window; a drop or a new start time is
-     * a reset, whose delta is the new value.
+     * a reset, whose delta is the new value. A reset's elapsed time runs from the counter's new
+     * start (never from the last point before a restart), and a reset is treated like a first
+     * point (step floor), so a live tail that cannot see the pre-restart point agrees with history.
      */
     private static String deltas(String value, String delta) {
         return """
@@ -212,8 +214,10 @@ public final class TelemetrySql {
                               WHEN %1$s < prev_v OR st IS DISTINCT FROM prev_st THEN %1$s
                               ELSE %1$s - prev_v END AS %2$s,
                          CASE WHEN prev_v IS NULL THEN CASE WHEN st >= %3$s THEN epoch(ts) - epoch(st) END
+                              WHEN %1$s < prev_v OR st IS DISTINCT FROM prev_st
+                                   THEN epoch(ts) - epoch(greatest(st, prev_ts))
                               ELSE epoch(ts) - epoch(prev_ts) END AS elapsed,
-                         prev_v IS NULL AS first_pt
+                         prev_v IS NULL OR %1$s < prev_v OR st IS DISTINCT FROM prev_st AS first_pt
                   FROM (SELECT *, lag(%1$s) OVER w AS prev_v, lag(st) OVER w AS prev_st, lag(ts) OVER w AS prev_ts
                         FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st))
                 """.formatted(value, delta, ref("scan_from"));

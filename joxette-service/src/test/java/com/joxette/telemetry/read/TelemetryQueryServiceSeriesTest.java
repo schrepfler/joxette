@@ -209,4 +209,26 @@ class TelemetryQueryServiceSeriesTest {
                 new SeriesBucket(at("10:00:10"), 1.0, null, null),
                 new SeriesBucket(at("10:00:20"), 1.0, null, null));
     }
+
+    @Test
+    void aResetAfterDowntimeMeasuresElapsedFromTheNewStartAndLiveAgreesWithHistory() throws Exception {
+        String attrs = "{\"topic\":\"orders\"}";
+        // 5 minutes of downtime: the last pre-restart point is at 10:00:05, the counter restarts at 10:05:00
+        lake.sum(at("10:00:05"), OLD_START, WRITTEN, 1000, "h:1", attrs, true);
+        lake.sum(at("10:05:03"), at("10:05:00"), WRITTEN, 30, "h:1", attrs, true);    // 30 records in 3 s
+        lake.sum(at("10:05:13"), at("10:05:00"), WRITTEN, 130, "h:1", attrs, true);   // +100 in 10 s
+
+        MetricSeries history = service.series(MetricSeriesQuery.of(WRITTEN, "topic=orders", at("10:00:00"), at("10:05:20"), 10L));
+        List<SeriesBucket> tail = service.seriesTail(
+                new LiveKey.Series(WRITTEN, Map.of("topic", "orders"), 10), at("10:05:15"));
+
+        SeriesBucket postRestart = new SeriesBucket(at("10:05:00"), 3.0, null, null);   // 30 / max(3 s, step 10 s)
+        assertThat(history.buckets()).filteredOn(b -> b.t().equals(at("10:05:00"))).containsExactly(postRestart);
+        assertThat(history.buckets()).filteredOn(b -> b.t().equals(at("10:05:10"))).extracting(SeriesBucket::value).containsExactly(10.0);
+        assertThat(tail).contains(postRestart);
+        // the live tail and the history GET give the same value for every bucket they share
+        for (SeriesBucket live : tail) {
+            assertThat(history.buckets()).filteredOn(b -> b.t().equals(live.t())).containsExactly(live);
+        }
+    }
 }

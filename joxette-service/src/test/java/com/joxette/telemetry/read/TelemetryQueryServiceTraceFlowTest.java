@@ -119,7 +119,7 @@ class TelemetryQueryServiceTraceFlowTest {
 
     @Test
     void flowWindowMustBeOrdered() {
-        assertThatThrownBy(() -> TelemetryRequests.window(at("10:01:00"), at("10:00:00")))
+        assertThatThrownBy(() -> TelemetryRequests.window(at("10:01:00"), at("10:00:00"), TelemetryRequests.MAX_FLOW_WINDOW))
                 .isInstanceOf(ValidationException.class);
     }
 
@@ -207,8 +207,8 @@ class TelemetryQueryServiceTraceFlowTest {
 
     @Test
     void windowRejectsNullsAndEqualOrReversedBounds() {
-        assertThatThrownBy(() -> TelemetryRequests.window(null, at("10:00:00"))).isInstanceOf(ValidationException.class);
-        assertThatThrownBy(() -> TelemetryRequests.window(at("10:00:00"), null)).isInstanceOf(ValidationException.class);
-        assertThatThrownBy(() -> TelemetryRequests.window(at("10:00:00"), at("10:00:00"))).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> TelemetryRequests.window(null, at("10:00:00"), TelemetryRequests.MAX_FLOW_WINDOW)).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> TelemetryRequests.window(at("10:00:00"), null, TelemetryRequests.MAX_FLOW_WINDOW)).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> TelemetryRequests.window(at("10:00:00"), at("10:00:00"), TelemetryRequests.MAX_FLOW_WINDOW)).isInstanceOf(ValidationException.class);
     }
 }

@@ -106,6 +106,18 @@ class TelemetryControllerTest {
            .andExpect(jsonPath("$.detail").value("Telemetry unavailable: connection refused"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "/telemetry/flow,   2026-12-06T10:00:00Z, 200",
+            "/telemetry/flow,   2026-12-06T10:00:01Z, 400",
+            "/telemetry/traces, 2026-12-12T10:00:00Z, 200",
+            "/telemetry/traces, 2026-12-12T10:00:01Z, 400"})
+    void flowAndTraceWindowsAreCapped(String path, String to, int expected) throws Exception {
+        // flow is capped at 24 h and traces at 7 days, counted from 2026-12-05T10:00:00Z
+        mvc.perform(get(path).param("from", "2026-12-05T10:00:00Z").param("to", to))
+           .andExpect(status().is(expected));
+    }
+
     @Test
     void traceValidatesTheIdAndMapsNotFound() throws Exception {
         mvc.perform(get("/telemetry/traces/not-a-trace"))

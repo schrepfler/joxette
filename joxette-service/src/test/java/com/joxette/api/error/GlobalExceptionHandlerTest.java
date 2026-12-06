@@ -12,6 +12,12 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
+
 import java.net.URI;
 import java.util.stream.Stream;
 
@@ -84,5 +90,37 @@ class GlobalExceptionHandlerTest {
                 .isEqualTo("Entity type not found: order");
         assertThat(ConflictException.topicAlreadyExists("orders").detail())
                 .isEqualTo("Topic already registered: orders");
+    }
+
+    static Stream<Arguments> upstreamLogging() {
+        return Stream.of(
+                Arguments.of(UpstreamUnavailableException.telemetryDisabled(), null, false),
+                Arguments.of(UpstreamUnavailableException.telemetry("connection refused", new RuntimeException("x")), Level.WARN, false),
+                Arguments.of(new UpstreamUnavailableException("kafka down", new RuntimeException("x")), Level.ERROR, true));
+    }
+
+    @ParameterizedTest
+    @MethodSource("upstreamLogging")
+    void telemetry503sAreNotLoggedAtErrorWithAStackTrace(UpstreamUnavailableException ex, Level level, boolean stack) {
+        Logger logger = (Logger) LoggerFactory.getLogger(GlobalExceptionHandler.class);
+        Level before = logger.getLevel();
+        logger.setLevel(Level.INFO);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            handler.handleJoxette(ex, new MockHttpServletRequest("GET", "/v1/telemetry/flow"));
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(before);
+        }
+        if (level == null) {
+            assertThat(appender.list).isEmpty();
+        } else {
+            assertThat(appender.list).singleElement().satisfies(e -> {
+                assertThat(e.getLevel()).isEqualTo(level);
+                assertThat(e.getThrowableProxy() != null).isEqualTo(stack);
+            });
+        }
     }
 }

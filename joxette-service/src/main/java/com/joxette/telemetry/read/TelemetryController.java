@@ -56,13 +56,13 @@ public class TelemetryController {
         return queries.series(MetricSeriesQuery.of(name, tags, from, to, step));
     }
 
-    @Operation(summary = "Root spans in a window", description = "Newest first. runId is joxette.run.id on maintenance spans.")
+    @Operation(summary = "Root spans in a window", description = "Newest first. runId is joxette.run.id on maintenance spans. The window is at most 7 days, otherwise 400.")
     @GetMapping("/traces")
     public List<TraceSummary> traces(@RequestParam(required = false) Instant from,
                                      @RequestParam(required = false) Instant to,
                                      @RequestParam(required = false) String name,
                                      @RequestParam(required = false) Integer limit) {
-        TelemetryRequests.window(from, to);
+        TelemetryRequests.window(from, to, TelemetryRequests.MAX_TRACES_WINDOW);
         return queries.traces(from, to, TelemetryRequests.spanName(name), TelemetryRequests.limit(limit));
     }
 
@@ -73,10 +73,10 @@ public class TelemetryController {
     }
 
     @Operation(summary = "Flow map for a window",
-               description = "Nodes are instances, topics and lake tables. instance→topic edges carry the write rate.")
+               description = "Nodes are instances, topics and lake tables. instance→topic edges carry the write rate. The window is at most 24 hours, otherwise 400.")
     @GetMapping("/flow")
     public FlowGraph flow(@RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to) {
-        TelemetryRequests.window(from, to);
+        TelemetryRequests.window(from, to, TelemetryRequests.MAX_FLOW_WINDOW);
         return queries.flow(from, to);
     }
 

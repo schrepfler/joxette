@@ -222,6 +222,16 @@ public class TelemetryLiveHub implements SmartLifecycle {
                     }
                 }
                 snapshot = s;
+            } catch (TelemetryQueuedTimeoutException e) {
+                // the query never ran, it only waited behind another one (a heavy GET, other
+                // pollers): not an outage. Skip the tick without touching availability or state.
+                log.debug("Telemetry live poller {} skipped a tick: {}", key.label(), e.detail());
+                List<Entry> targets;
+                synchronized (this) {
+                    targets = List.copyOf(entries.values());
+                }
+                deliver(targets, List.of(LiveEvent.HEARTBEAT));
+                return;
             } catch (UpstreamUnavailableException e) {
                 failure = e.detail();
             } catch (RuntimeException e) {

@@ -20,7 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -58,6 +58,10 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
      */
     private record Attachment(DuckDBConnection conn, ReentrantLock lock) {}
 
+    private static final int QUEUED = 0;
+    private static final int RUNNING = 1;
+    private static final int ABANDONED = 2;
+
     private final Settings settings;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicReference<Attachment> base = new AtomicReference<>();
@@ -75,7 +79,9 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
 
         AtomicReference<Statement> running = new AtomicReference<>();
         AtomicReference<Attachment> used = new AtomicReference<>();
-        AtomicBoolean acquired = new AtomicBoolean();
+        // QUEUED -> RUNNING is claimed by the task once it holds the lock, QUEUED -> ABANDONED by a
+        // caller that timed out first. Exactly one wins, so a task can never run unobserved.
+        AtomicInteger state = new AtomicInteger(QUEUED);
         Future<T> future = executor.submit(() -> {
             Attachment a;
             while (true) {
@@ -85,7 +91,10 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                 if (base.get() == a) break;
                 a.lock().unlock();               // dropped while queued: re-attach, bounded by the caller's timeout
             }
-            acquired.set(true);
+            if (!state.compareAndSet(QUEUED, RUNNING)) {
+                a.lock().unlock();               // the caller gave up while this task took the lock
+                return null;
+            }
             try (Connection conn = connection(a)) {
                 SqlVariables.bind(conn, query.params());
                 try (Statement st = conn.createStatement()) {
@@ -106,12 +115,16 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         try {
             return future.get(settings.timeout().toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            cancelQuietly(running.get());
-            future.cancel(true);
             // a task that only queued never touched the attachment: do not drop a healthy one
-            if (acquired.get()) invalidate(used.get());
-            throw UpstreamUnavailableException.telemetry("query timed out after " + settings.timeout().toMillis()
-                    + " ms (" + (acquired.get() ? "running" : "queued") + ")", e);
+            boolean queued = state.compareAndSet(QUEUED, ABANDONED);
+            if (!queued) {
+                cancelQuietly(running.get());
+                invalidate(used.get());
+            }
+            future.cancel(true);
+            String detail = "query timed out after " + settings.timeout().toMillis()
+                    + " ms (" + (queued ? "queued" : "running") + ")";
+            throw queued ? new TelemetryQueuedTimeoutException(detail, e) : UpstreamUnavailableException.telemetry(detail, e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             // SQL/IO failures already invalidated their attachment inside the task, under its lock

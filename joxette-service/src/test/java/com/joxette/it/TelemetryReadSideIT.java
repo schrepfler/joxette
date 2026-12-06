@@ -122,6 +122,33 @@ class TelemetryReadSideIT {
                 .anySatisfy(l -> assertThat(l).startsWith("data:").contains("\"series\":\"" + first + "\""))
                 .anySatisfy(l -> assertThat(l).startsWith("data:").contains("\"series\":\"" + second + "\"")));
         assertThat(lines).anySatisfy(l -> assertThat(l).startsWith("event:bucket"));
+
+        // the pushed value is the true rate (42 records in a 10 s bucket, 7 in the other), and the
+        // live point equals the history point for the same bucket
+        assertPushedBucketEqualsHistory(lines, first, "stream-it", 4.2);
+        assertPushedBucketEqualsHistory(lines, second, "stream-it-2", 0.7);
+    }
+
+    private void assertPushedBucketEqualsHistory(List<String> lines, String series, String topic, double expected) throws Exception {
+        JsonNode pushed = null;
+        for (String l : List.copyOf(lines)) {
+            if (!l.startsWith("data:") || !l.contains("\"series\":\"" + series + "\"")) continue;
+            JsonNode n = JSON.readTree(l.substring("data:".length()));
+            if (n.get("value") != null && !n.get("value").isNull()) pushed = n;
+        }
+        assertThat(pushed).as("a non-null bucket pushed for " + series).isNotNull();
+        assertThat(pushed.get("value").asDouble()).isCloseTo(expected, within(0.001));
+
+        Instant t = Instant.parse(pushed.get("t").asText());
+        String url = base() + "/metrics/series?name=joxette.messages.written&tags=topic%3D" + topic + "&step=10"
+                + "&from=" + t.minus(Duration.ofSeconds(30)) + "&to=" + t.plus(Duration.ofSeconds(30));
+        JsonNode history = getJson(url, 200);
+        JsonNode match = null;
+        for (JsonNode b : history.get("buckets")) {
+            if (Instant.parse(b.get("t").asText()).equals(t)) match = b;
+        }
+        assertThat(match).as("history bucket at " + t).isNotNull();
+        assertThat(match.get("value").asDouble()).isCloseTo(pushed.get("value").asDouble(), within(0.001));
     }
 
     @Test

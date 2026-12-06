@@ -231,6 +231,33 @@ class TelemetryLiveHubTest {
         assertThat(sub.ofType(LiveEvent.Available.class)).hasSize(1);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"snapshot", "series"})
+    void aQueuedTimeoutSkipsTheTickWithoutReportingAnOutage(String where) {
+        RecordingSubscriber sub = new RecordingSubscriber();
+        hub.subscribe(SERIES, sub);
+        queries.tail = List.of(bucket(0, 1.0));
+        scheduler.tickAll();
+
+        UpstreamUnavailableException queued = new TelemetryQueuedTimeoutException("query timed out after 5000 ms (queued)", null);
+        if (where.equals("snapshot")) queries.failure = queued; else queries.seriesFailure = queued;
+        queries.snapshot.incrementAndGet();
+        scheduler.tickAll();
+        scheduler.tickAll();
+
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).isEmpty();
+        assertThat(sub.ofType(LiveEvent.Available.class)).isEmpty();
+
+        queries.failure = null;
+        queries.seriesFailure = null;
+        scheduler.tickAll();
+
+        // the changed snapshot was not consumed by the skipped ticks, so the series is re-read
+        assertThat(sub.ofType(LiveEvent.Unavailable.class)).isEmpty();
+        assertThat(sub.ofType(LiveEvent.Available.class)).isEmpty();
+        assertThat(queries.seriesCalls.get()).isGreaterThanOrEqualTo(2);
+    }
+
     @Test
     void noQueriesRunDuringTheIdleGraceAndASubscribeReusesThePoller() {
         LiveSubscription first = hub.subscribe(SERIES, new RecordingSubscriber());

@@ -2686,7 +2686,7 @@
       "get" : {
         "tags" : [ "Telemetry" ],
         "summary" : "Root spans in a window",
-        "description" : "Newest first. runId is joxette.run.id on maintenance spans.",
+        "description" : "Newest first. runId is joxette.run.id on maintenance spans. The window is at most 7 days, otherwise 400.",
         "operationId" : "traces",
         "parameters" : [ {
           "name" : "from",
@@ -2865,7 +2865,7 @@
       "get" : {
         "tags" : [ "Telemetry" ],
         "summary" : "Flow map for a window",
-        "description" : "Nodes are instances, topics and lake tables. instance→topic edges carry the write rate.",
+        "description" : "Nodes are instances, topics and lake tables. instance→topic edges carry the write rate. The window is at most 24 hours, otherwise 400.",
         "operationId" : "flow",
         "parameters" : [ {
           "name" : "from",
