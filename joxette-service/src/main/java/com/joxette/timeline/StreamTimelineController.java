@@ -1,0 +1,111 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.api.sse.SseEventWriter;
+import com.joxette.lifecycle.BackgroundTaskRegistry;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.Parameters;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.time.Instant;
+
+@Tag(name = "Stream Timeline", description = "Density, events and live follow over recorded topics or one entity, "
+        + "for the unified stream timeline. Reads the cassettes on a duplicated connection with a 10 s timeout.")
+@RestController
+@RequestMapping("/timeline")
+public class StreamTimelineController {
+
+    private final StreamService service;
+    private final StreamFollowService follow;
+    private final BackgroundTaskRegistry tasks;
+
+    public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks) {
+        this.service = service;
+        this.follow = follow;
+        this.tasks = tasks;
+    }
+
+    @Operation(summary = "Event counts per lane, colour and bucket",
+            description = "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). "
+                    + "Bucket t is epoch milliseconds; empty buckets are omitted.")
+    @Parameters({
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+                    array = @ArraySchema(schema = @Schema(type = "string"))),
+            @Parameter(in = ParameterIn.QUERY, name = "pinned", description = "Repeatable lane value that is always returned",
+                    array = @ArraySchema(schema = @Schema(type = "string")))
+    })
+    @GetMapping("/density")
+    public DensityResponse density(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
+            @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "topic | partition | messageType | header:<key> | json:<path>") @RequestParam(required = false) String lanesBy,
+            @Parameter(description = "Same dimensions as lanesBy; optional") @RequestParam(required = false) String colourBy,
+            @RequestParam Instant from,
+            @RequestParam Instant to,
+            @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
+            HttpServletRequest request) {
+        StreamQuery q = StreamQuery.of(topics, entity, lanesBy, colourBy,
+                request.getParameterValues("filter"), request.getParameterValues("pinned"), from, to);
+        return service.density(q, step);
+    }
+
+    @Operation(summary = "Events in time order, paged",
+            description = "At most 2000 per page; pass cursor back for the next page. find = key:<v> | entity:<id> | text:<v> | json:<path>:<v>.")
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+            array = @ArraySchema(schema = @Schema(type = "string")))
+    @GetMapping("/events")
+    public StreamEventPage events(
+            @RequestParam(required = false) String topics,
+            @RequestParam(required = false) String entity,
+            @RequestParam(required = false) String lanesBy,
+            @RequestParam(required = false) String colourBy,
+            @RequestParam Instant from,
+            @RequestParam Instant to,
+            @RequestParam(defaultValue = "2000") int limit,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) String find,
+            HttpServletRequest request) {
+        StreamQuery q = StreamQuery.of(topics, entity, lanesBy, colourBy, request.getParameterValues("filter"), null, from, to);
+        return service.events(q, limit, cursor, StreamFind.parse(find));
+    }
+
+    @Operation(summary = "Live events for every lane of a source (SSE)",
+            description = "event: event (StreamEvent), event: lane-status ({topic, state}), event: unavailable ({detail}), "
+                    + "event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.")
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+            array = @ArraySchema(schema = @Schema(type = "string")))
+    @GetMapping(value = "/follow", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter follow(
+            @RequestParam(required = false) String topics,
+            @RequestParam(required = false) String entity,
+            @RequestParam(required = false) String lanesBy,
+            @RequestParam(required = false) String colourBy,
+            HttpServletRequest request) {
+        StreamQuery q = StreamQuery.forFollow(topics, entity, lanesBy, colourBy, request.getParameterValues("filter"));
+        SseEmitter emitter = new SseEmitter(0L);
+        SseEventWriter writer = new SseEventWriter(emitter, tasks, "stream-follow-writer",
+                () -> new UpstreamUnavailableException("live streams are shutting down"));
+        StreamFollowSession session;
+        try {
+            session = follow.open(q, writer);
+        } catch (RuntimeException e) {
+            writer.close();
+            throw e;
+        }
+        emitter.onCompletion(session::close);
+        emitter.onTimeout(session::close);
+        emitter.onError(t -> session.close());
+        return emitter;
+    }
+}

@@ -1,0 +1,198 @@
+package com.joxette.timeline;
+
+import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.GlobalExceptionHandler;
+import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.lifecycle.BackgroundTaskRegistry;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
+class StreamTimelineControllerTest {
+
+    static final Instant T0 = Instant.parse("2026-12-06T10:00:00Z");
+
+    @Mock StreamService service;
+    @Mock StreamFollowService follow;
+    final BackgroundTaskRegistry registry = new BackgroundTaskRegistry();
+    MockMvc mvc;
+
+    @BeforeEach
+    void setUp() {
+        registry.start();
+        mvc = MockMvcBuilders.standaloneSetup(new StreamTimelineController(service, follow, registry))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+    }
+
+    @AfterEach
+    void tearDown() {
+        registry.stop();
+    }
+
+    @Test
+    void densityReturnsTheContractShape() throws Exception {
+        when(service.density(any(), eq(60L))).thenReturn(new DensityResponse(T0, T0.plusSeconds(3600), 60, "topic", null,
+                List.of(new DensityLane("orders", 3, false, List.of(new DensityBucket(T0.toEpochMilli(), 3, Map.of()))),
+                        new DensityLane("ghost", 0, true, List.of())),
+                null));
+
+        mvc.perform(get("/timeline/density").param("topics", "orders,payments").param("lanesBy", "topic")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z").param("step", "60")
+                        .param("filter", "hide:json:$.note:a,b").param("pinned", "ghost").param("pinned", "x,y"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.from").value("2026-12-06T10:00:00Z"))
+           .andExpect(jsonPath("$.stepSeconds").value(60))
+           .andExpect(jsonPath("$.colourBy").value(nullValue()))
+           .andExpect(jsonPath("$.other").value(nullValue()))
+           .andExpect(jsonPath("$.lanes[0].lane").value("orders"))
+           .andExpect(jsonPath("$.lanes[0].buckets[0].t").value(T0.toEpochMilli()))
+           .andExpect(jsonPath("$.lanes[0].buckets[0].byColour").isMap())
+           .andExpect(jsonPath("$.lanes[1].pinned").value(true));
+
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).density(q.capture(), eq(60L));
+        assertThat(q.getValue().filters()).singleElement().satisfies(f -> assertThat(f.value()).isEqualTo("a,b"));
+        assertThat(q.getValue().pinned()).containsExactly("ghost", "x,y");
+    }
+
+    @Test
+    void eventsReturnsAPageWithExplicitNulls() throws Exception {
+        when(service.events(any(), eq(2000), eq(null), eq(null))).thenReturn(new StreamEventPage(List.of(
+                new StreamEvent("orders", 1, 42, T0, T0.plusMillis(5), "k", null, "1", null, null, "{}")), null, false));
+
+        mvc.perform(get("/timeline/events").param("topics", "orders")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.events[0].offset").value(42))
+           .andExpect(jsonPath("$.events[0].timestamp").value("2026-12-06T10:00:00Z"))
+           .andExpect(jsonPath("$.events[0].entity").value(nullValue()))
+           .andExpect(jsonPath("$.events[0].colour").value(nullValue()))
+           .andExpect(jsonPath("$.cursor").value(nullValue()))
+           .andExpect(jsonPath("$.hasMore").value(false));
+    }
+
+    @Test
+    void eventsPassesLimitCursorAndFind() throws Exception {
+        when(service.events(any(), anyInt(), any(), any())).thenReturn(new StreamEventPage(List.of(), null, false));
+        mvc.perform(get("/timeline/events").param("entity", "order:o-1").param("limit", "50").param("cursor", "abc")
+                        .param("find", "json:$.status:PAID")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk());
+        verify(service).events(any(), eq(50), eq("abc"), eq(new StreamFind(StreamFind.Kind.JSON, "$.status", "PAID")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "NULL", value = {
+            "NULL   | NULL    | NULL                | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",
+            "orders | order:1 | NULL                | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",
+            "orders | NULL    | offset              | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",
+            "orders | NULL    | json:$.a;DROP TABLE | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",
+            "orders | NULL    | header:a:b          | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",
+            "orders | NULL    | NULL                | 2026-12-06T11:00:00Z | 2026-12-06T10:00:00Z",
+    })
+    void invalidRequestsAre400Validation(String topics, String entity, String lanesBy, String from, String to) throws Exception {
+        var req = get("/timeline/density").param("from", from).param("to", to).param("step", "60");
+        if (topics != null) req.param("topics", topics);
+        if (entity != null) req.param("entity", entity);
+        if (lanesBy != null) req.param("lanesBy", lanesBy);
+        mvc.perform(req)
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errorCode").value("ERR_VALIDATION"));
+    }
+
+    @Test
+    void notFoundAndUnavailableAreRenderedByTheHandler() throws Exception {
+        when(service.density(any(), anyLong())).thenThrow(ResourceNotFoundException.topic("nope"));
+        mvc.perform(get("/timeline/density").param("topics", "nope")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z").param("step", "60"))
+           .andExpect(status().isNotFound())
+           .andExpect(jsonPath("$.errorCode").value("ERR_NOT_FOUND"));
+
+        when(service.events(any(), anyInt(), any(), any()))
+                .thenThrow(UpstreamUnavailableException.database("stream query timed out after 10000 ms", null));
+        mvc.perform(get("/timeline/events").param("topics", "orders")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isServiceUnavailable())
+           .andExpect(jsonPath("$.errorCode").value("ERR_UPSTREAM_UNAVAILABLE"));
+    }
+
+    @Test
+    void followStartsAnSseStream() throws Exception {
+        when(follow.open(any(), any())).thenReturn(new StreamFollowSession(new StreamFollowSession.Sink() {
+            @Override public void event(String name, String data) { }
+            @Override public void comment(String text) { }
+            @Override public void close() { }
+        }, new tools.jackson.databind.ObjectMapper(), List.of(), List.of(), Map::of, java.time.Duration.ofSeconds(15), registry));
+        mvc.perform(get("/timeline/follow").param("topics", "a,b").param("lanesBy", "topic"))
+           .andExpect(request().asyncStarted());
+    }
+
+    @Test
+    void followCapacityIs409() throws Exception {
+        when(follow.open(any(), any())).thenThrow(ConflictException.followCapacityReached(64));
+        mvc.perform(get("/timeline/follow").param("topics", "a"))
+           .andExpect(status().isConflict())
+           .andExpect(jsonPath("$.errorCode").value("ERR_CONFLICT"));
+    }
+
+    @Test
+    void filterValueWithCommaAndColonRoundTripsIntact() throws Exception {
+        when(service.events(any(), anyInt(), any(), any())).thenReturn(new StreamEventPage(List.of(), null, false));
+        mvc.perform(get("/timeline/events").param("topics", "orders").param("filter", "hide:json:$.note:a,b:c")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).events(q.capture(), anyInt(), any(), any());
+        assertThat(q.getValue().filters()).singleElement().satisfies(f -> assertThat(f.value()).isEqualTo("a,b:c"));
+    }
+
+    @Test
+    void followValidationFailureIs400ProblemJsonEvenWithEventStreamAccept() throws Exception {
+        mvc.perform(get("/timeline/follow").param("topics", "a").param("lanesBy", "bogus")
+                        .accept(org.springframework.http.MediaType.TEXT_EVENT_STREAM))
+           .andExpect(status().isBadRequest())
+           .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                   .contentTypeCompatibleWith(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON))
+           .andExpect(jsonPath("$.errorCode").value("ERR_VALIDATION"));
+        org.mockito.Mockito.verifyNoInteractions(follow);
+    }
+
+    @Test
+    void streamsPathStillRoutesToTheSavedStreamController() throws Exception {
+        var sc = org.mockito.Mockito.mock(com.joxette.streams.StreamController.class);
+        var m = MockMvcBuilders.standaloneSetup(new StreamTimelineController(service, follow, registry), sc).build();
+        m.perform(get("/streams/abc"));
+        verify(sc).getStream(eq("abc"));
+    }
+}
