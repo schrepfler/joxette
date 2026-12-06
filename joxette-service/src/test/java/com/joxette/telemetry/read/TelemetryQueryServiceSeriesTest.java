@@ -54,6 +54,16 @@ class TelemetryQueryServiceSeriesTest {
     }
 
     @Test
+    void aCounterCreatedMillisBeforeItsFirstPointDoesNotSpikeTheRate() throws Exception {
+        // Micrometer's OTLP counter starts its clock at creation: 100 records, 5 ms of elapsed time
+        lake.sum(at("10:00:05.005"), at("10:00:05"), WRITTEN, 100, "h:1", "{\"topic\":\"fresh\"}", true);
+
+        MetricSeries s = service.series(MetricSeriesQuery.of(WRITTEN, "topic=fresh", FROM, TO, 10L));
+
+        assertThat(values(s).get(0)).isEqualTo(10.0);
+    }
+
+    @Test
     void counterIsAPerSecondRateWithDuplicatesDroppedResetsHandledAndGaps() throws Exception {
         seedCounter("h:1", "orders", 0);
 

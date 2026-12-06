@@ -64,14 +64,15 @@ public final class TelemetrySql {
                 ), deltas AS (%s)
                 , per_series AS (
                   SELECT time_bucket(to_seconds(%s), ts, %s) AS t, sid, attrs,
-                         sum(d) / nullif(sum(elapsed), 0) AS rate
+                         sum(d) / greatest(sum(elapsed),
+                              CASE WHEN bool_or(first_pt) THEN CAST(%s AS DOUBLE) ELSE 0 END) AS rate
                   FROM deltas WHERE ts >= %s AND d IS NOT NULL
                   GROUP BY ALL
                 )
                 SELECT t, sum(rate) AS value, CAST(NULL AS DOUBLE) AS min, CAST(NULL AS DOUBLE) AS max
                 FROM per_series WHERE rate IS NOT NULL
                 GROUP BY 1 ORDER BY 1
-                """.formatted(prefix, where, deltas("v", "d"), ref("step"), EPOCH, ref("from"));
+                """.formatted(prefix, where, deltas("v", "d"), ref("step"), EPOCH, ref("step"), ref("from"));
         return new SqlQuery(sql, p);
     }
 
@@ -206,7 +207,8 @@ public final class TelemetrySql {
                               WHEN %1$s < prev_v OR st IS DISTINCT FROM prev_st THEN %1$s
                               ELSE %1$s - prev_v END AS %2$s,
                          CASE WHEN prev_v IS NULL THEN CASE WHEN st >= %3$s THEN epoch(ts) - epoch(st) END
-                              ELSE epoch(ts) - epoch(prev_ts) END AS elapsed
+                              ELSE epoch(ts) - epoch(prev_ts) END AS elapsed,
+                         prev_v IS NULL AS first_pt
                   FROM (SELECT *, lag(%1$s) OVER w AS prev_v, lag(st) OVER w AS prev_st, lag(ts) OVER w AS prev_ts
                         FROM pts WINDOW w AS (PARTITION BY sid, attrs ORDER BY ts, st))
                 """.formatted(value, delta, ref("scan_from"));

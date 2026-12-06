@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -49,16 +50,19 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         }
     }
 
+    /**
+     * The attached base connection plus its query lock. Quack aborts an in-flight query with
+     * "superseded by a new query" when another starts on a duplicate of the same attachment, so
+     * one query runs at a time per attachment. The lock lives here, not on the client: a wedged
+     * native read that ignores cancel keeps holding it, and dropping the attachment strands
+     * that holder on the old lock while new queries attach afresh.
+     */
+    private record Attachment(DuckDBConnection conn, ReentrantLock lock) {}
+
     private final Settings settings;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    private final AtomicReference<DuckDBConnection> base = new AtomicReference<>();
+    private final AtomicReference<Attachment> base = new AtomicReference<>();
     private final ReentrantLock attachLock = new ReentrantLock();
-    /**
-     * One query in flight at a time over the attachment: Quack aborts an in-flight query with
-     * "superseded by a new query" when another starts on a duplicate of the same attached
-     * connection, so concurrent live pollers would cancel each other forever.
-     */
-    private final ReentrantLock queryLock = new ReentrantLock(true);
     private volatile boolean closed;
 
     public TelemetryQueryClient(Settings settings) {
@@ -71,10 +75,14 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         if (closed) throw UpstreamUnavailableException.telemetry("client closed", null);
 
         AtomicReference<Statement> running = new AtomicReference<>();
-        AtomicReference<DuckDBConnection> used = new AtomicReference<>();
+        AtomicReference<Attachment> used = new AtomicReference<>();
+        AtomicBoolean acquired = new AtomicBoolean();
         Future<T> future = executor.submit(() -> {
-            queryLock.lockInterruptibly();       // waiting counts toward the caller's timeout
-            try (Connection conn = connection(used)) {
+            Attachment a = attachment();
+            used.set(a);
+            a.lock().lockInterruptibly();        // waiting counts toward the caller's timeout
+            acquired.set(true);
+            try (Connection conn = connection(a)) {
                 SqlVariables.bind(conn, query.params());
                 try (Statement st = conn.createStatement()) {
                     running.set(st);
@@ -83,7 +91,7 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                     }
                 }
             } finally {
-                queryLock.unlock();
+                a.lock().unlock();
             }
         });
         try {
@@ -92,8 +100,8 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
             cancelQuietly(running.get());
             future.cancel(true);
             invalidate(used.get());
-            throw UpstreamUnavailableException.telemetry(
-                    "query timed out after " + settings.timeout().toMillis() + " ms", e);
+            throw UpstreamUnavailableException.telemetry("query timed out after " + settings.timeout().toMillis()
+                    + " ms (" + (acquired.get() ? "running" : "queued") + ")", e);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             if (cause instanceof SQLException || cause instanceof IOException || cause instanceof UncheckedIOException) {
@@ -107,22 +115,25 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         }
     }
 
-    private Connection connection(AtomicReference<DuckDBConnection> used) throws SQLException, InterruptedException {
-        DuckDBConnection b = base.get();
-        if (b == null) {
+    private Attachment attachment() throws SQLException, InterruptedException {
+        Attachment a = base.get();
+        if (a == null) {
             attachLock.lockInterruptibly();      // runs on the query VT, bounded by the caller's timeout
             try {
-                b = base.get();
-                if (b == null) {
-                    b = attach();
-                    base.set(b);
+                a = base.get();
+                if (a == null) {
+                    a = new Attachment(attach(), new ReentrantLock());
+                    base.set(a);
                 }
             } finally {
                 attachLock.unlock();
             }
         }
-        used.set(b);
-        Connection dup = (Connection) b.duplicate();
+        return a;
+    }
+
+    private Connection connection(Attachment a) throws SQLException {
+        Connection dup = (Connection) a.conn().duplicate();
         try (Statement st = dup.createStatement()) {
             st.execute("SET TimeZone = 'UTC'");   // SET is per connection
         } catch (SQLException | RuntimeException e) {
@@ -154,17 +165,17 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
     }
 
     /** Drops the attachment without blocking the caller; the next query re-attaches. */
-    private void invalidate(DuckDBConnection failed) {
+    private void invalidate(Attachment failed) {
         if (failed != null && base.compareAndSet(failed, null) && !closed) {
-            DuckDBConnection b = failed;
-            executor.execute(() -> closeQuietly(b));
+            executor.execute(() -> closeQuietly(failed.conn()));
         }
     }
 
     @Override
     public void close() {
         closed = true;
-        closeQuietly(base.getAndSet(null));
+        Attachment a = base.getAndSet(null);
+        if (a != null) closeQuietly(a.conn());
         executor.shutdownNow();
     }
 
