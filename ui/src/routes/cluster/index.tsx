@@ -6,13 +6,16 @@ import { Layout } from '../../components/Layout'
 import { LoadingSpinner } from '../../components/LoadingSpinner'
 import { ErrorMessage } from '../../components/ErrorMessage'
 import { ClusterFlowMapObjects } from '../../components/ClusterFlowMapObjects'
+import { TelemetryFlowMap } from '../../components/telemetry/TelemetryFlowMap'
+import { TimeWindowBar } from '../../components/TimeWindowBar'
+import { TelemetryUnavailableBanner } from '../../components/TelemetryUnavailableBanner'
 import { pageTitle, cardStyle } from '../../styles/shared'
 
 export const Route = createFileRoute('/cluster/')({
   component: ClusterPage,
 })
 
-type Tab = 'map' | 'detail'
+type Tab = 'map' | 'telemetry' | 'detail'
 
 function pekkoStatusTone(status: string | null): { bg: string; text: string } {
   if (status === 'up') return { bg: '#dcfce7', text: 'var(--signal-live-ink)' }
@@ -53,7 +56,7 @@ function ClusterPage() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
         <h1 style={pageTitle}>Cluster</h1>
         <div style={{ display: 'flex', gap: 2, marginLeft: 8 }}>
-          {(['map', 'detail'] as Tab[]).map(t => (
+          {(['map', 'telemetry', 'detail'] as Tab[]).map(t => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -71,13 +74,21 @@ function ClusterPage() {
                 transition: 'all var(--duration-quick)',
               }}
             >
-              {t === 'map' ? 'Flow Map' : 'Detail'}
+              {t === 'map' ? 'Flow Map' : t === 'telemetry' ? 'Telemetry Flow' : 'Detail'}
             </button>
           ))}
         </div>
       </div>
 
       {tab === 'map' && <ClusterFlowMapObjects />}
+
+      {tab === 'telemetry' && (
+        <>
+          <TimeWindowBar />
+          <TelemetryUnavailableBanner />
+          <TelemetryFlowMap />
+        </>
+      )}
 
       {tab === 'detail' && (
         <>
