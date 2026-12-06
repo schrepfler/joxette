@@ -277,7 +277,7 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
               <h3>
                 <span>Trace · {p.traceLoading ? 'loading…' : `${p.trace.length} events`}
                   {p.trace.length > 1 && ` · ${duration(p.trace[p.trace.length - 1].t - p.trace[0].t)}`}
-                  {!p.traceLoading && p.traceTruncated && <span data-testid="stream-trace-truncated"> · more not shown (busy entity: the events around this one)</span>}</span>
+                  {!p.traceLoading && p.traceTruncated && <span data-testid="stream-trace-truncated"> · more not shown (busy entity: showing events near this one; the trace is longer)</span>}</span>
                 <span className="sv-h3-tools">
                   {p.trace.length > 0 && (
                     <button type="button" title="Copy this trace's events as JSON (previews, not full values)" onClick={() => void copyTrace()}

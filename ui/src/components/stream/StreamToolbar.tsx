@@ -54,7 +54,9 @@ export function ColourLegend({ dimension, entries }: { dimension: LaneDimension;
         {shown.map(e => (
           <li key={e.value} data-testid="stream-legend-entry"
             title={e.value === NONE_LANE ? 'No value: drawn in the lane colour where events are shown' : undefined}>
-            <span className="sv-swatch" aria-hidden="true" style={{ background: `var(--chart-cat-${colourIndex(e.value, PALETTE_SIZE) + 1})` }} />
+            <span className="sv-swatch" aria-hidden="true" data-none={e.value === NONE_LANE ? 'true' : undefined}
+              style={e.value === NONE_LANE ? { background: 'transparent', borderColor: 'var(--ink-tertiary)', borderStyle: 'dashed' }
+                : { background: `var(--chart-cat-${colourIndex(e.value, PALETTE_SIZE) + 1})` }} />
             <span className="v">{e.value}</span>
             <span className="n">{short(e.count)}</span>
           </li>
@@ -252,7 +254,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
               </span>
             )}
             <button type="button"
-              aria-label={note ? `Switch ${c.key} to hide: ${note}` : `Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
+              aria-label={note ? `Use hide for ${c.key}: ${note}` : `Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
               title={note ? `${note} Click to hide matching events instead.`
                 : c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
               onClick={() => p.onFilters(p.filters.map(x => (x === c ? { ...x, mode: x.mode === 'dim' ? 'hide' : 'dim' } : x)))}>

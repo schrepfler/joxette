@@ -179,3 +179,18 @@ describe('StreamSidePanel tabs', () => {
     expect(screen.getByTestId('stream-tab-message').getAttribute('aria-selected')).toBe('true')
   })
 })
+
+describe('StreamSidePanel trace note', () => {
+  it('m5: a truncated trace does not claim to be around the selected event', () => {
+    const qc = new QueryClient()
+    render(<QueryClientProvider client={qc}>
+      <StreamSidePanel event={WITH} source={{ kind: 'topics', topics: ['orders'] }} trace={buildTrace([WITH, WITH2])} traceLoading={false} traceTruncated
+        width={440} onWidth={() => {}} onClose={() => {}} filters={[]} onAddChip={() => {}} onToggleChip={() => {}} onSelect={() => {}} />
+    </QueryClientProvider>)
+    fireEvent.click(screen.getByTestId('stream-tab-trace'))
+    const note = screen.getByTestId('stream-trace-truncated').textContent ?? ''
+    expect(note).toContain('events near this one')
+    expect(note).toContain('the trace is longer')
+    expect(note).not.toContain('around')
+  })
+})

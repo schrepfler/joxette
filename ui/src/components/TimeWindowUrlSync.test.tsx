@@ -65,6 +65,33 @@ describe('TimeWindowUrlSync', () => {
     await waitFor(() => expect(router.history.location.search).not.toContain('from='))
   })
 
+  it('m1: back navigation drops a pending pinned move instead of writing it onto the restored entry', async () => {
+    const router = renderAt(`/?from=${FROM}&to=${TO}`)
+    await waitFor(() => expect(timeWindowStore.state.live).toBe(false))
+    act(() => router.history.push('/other?x=1'))
+    await waitFor(() => expect(router.history.location.pathname).toBe('/other'))
+    const W2 = [Date.parse(FROM) + 600_000, Date.parse(TO) + 600_000] as const
+    act(() => setWindow(W2[0], W2[1]))   // pending: the settle delay has not elapsed
+    act(() => router.history.back())
+    await waitFor(() => expect(router.history.location.pathname).toBe('/'))
+    vi.useFakeTimers()
+    try { await act(async () => { await vi.advanceTimersByTimeAsync(1000) }) } finally { vi.useRealTimers() }
+    const q = new URLSearchParams(router.history.location.search)
+    expect(q.get('from')).toBe(FROM)
+    expect(q.get('to')).toBe(TO)
+    expect(timeWindowStore.state.from).toBe(Date.parse(FROM))
+  })
+
+  it('m1: unmounting flushes a pending move', async () => {
+    const r = renderAtQ(`/?from=${FROM}&to=${TO}`)
+    await waitFor(() => expect(timeWindowStore.state.live).toBe(false))
+    const W2 = new Date(Date.parse(FROM) + 600_000).toISOString()
+    act(() => setWindow(Date.parse(W2), Date.parse(TO) + 600_000))
+    expect(new URLSearchParams(r.router.history.location.search).get('from')).toBe(FROM)
+    r.unmount()
+    expect(new URLSearchParams(r.router.history.location.search).get('from')).toBe(W2)
+  })
+
   it('keeps a past window when navigating to a page without params', async () => {
     const router = renderAt(`/?from=${FROM}&to=${TO}`)
     await waitFor(() => expect(timeWindowStore.state.live).toBe(false))

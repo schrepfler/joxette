@@ -84,6 +84,27 @@ describe('StreamTimeline', () => {
     await waitFor(() => expect(sel(router)).toBeNull())   // the ?sel= write follows once stepping settles (I1)
   })
 
+  it('m1: back navigation drops a pending ?sel= write instead of landing it on the restored entry', async () => {
+    const router = mount('/?src=topics:orders&sel=orders:0:2')
+    await screen.findByTestId('stream-side-panel')
+    act(() => router.history.push('/?src=topics:orders&sel=orders:0:2&x=1'))
+    fireEvent.keyDown(window, { key: 'ArrowRight' })   // pending write of orders:0:3
+    act(() => router.history.back())
+    await waitFor(() => expect(router.history.location.search).not.toContain('x=1'))
+    vi.useFakeTimers()
+    try { await act(async () => { await vi.advanceTimersByTimeAsync(1000) }) } finally { vi.useRealTimers() }
+    expect(sel(router)).toBe('orders:0:2')
+  })
+
+  it('m1: unmounting flushes a pending ?sel= write', async () => {
+    const router = mount('/?src=topics:orders&sel=orders:0:2')
+    await screen.findByTestId('stream-side-panel')
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(sel(router)).toBe('orders:0:2')
+    cleanup()
+    expect(sel(router)).toBe('orders:0:3')
+  })
+
   it.each([
     ['Shift', { shiftKey: true }], ['Alt', { altKey: true }], ['Meta', { metaKey: true }], ['Ctrl', { ctrlKey: true }],
   ])('leaves %s+arrow alone', async (_, mods) => {
@@ -277,9 +298,13 @@ describe('StreamTimeline final-review fixes', () => {
 
   it('#24: a stage with no width asks for nothing', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0)
-    mount('/?src=topics:orders')
-    await screen.findByTestId('stream-canvas')
-    await act(async () => { await new Promise(r => setTimeout(r, 50)) })
+    // Fake clock from before the mount (it still ticks, so findBy works), then advanced past every debounce and query tick.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      mount('/?src=topics:orders')
+      await screen.findByTestId('stream-canvas')
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    } finally { vi.useRealTimers() }
     expect(densitySpy).not.toHaveBeenCalled()
     expect(eventsSpy).not.toHaveBeenCalled()
   })
@@ -314,7 +339,7 @@ describe('StreamTimeline final-review fixes', () => {
     const chip = await screen.findByTestId('stream-chip')
     await waitFor(() => expect(chip.getAttribute('data-dim-support')).toBe('never'))
     expect(screen.getByTestId('stream-chip-note').textContent).toBe("can't dim")
-    fireEvent.click(screen.getByRole('button', { name: /Switch header:__TypeId__ to hide/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Use hide for header:__TypeId__/ }))
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['hide:header:__TypeId__:Order']))
     expect(screen.queryByTestId('stream-chip-note')).toBeNull()
   })
@@ -333,6 +358,17 @@ describe('StreamTimeline final-review fixes', () => {
     mount('/?src=topics:orders&colour=messageType')
     await waitFor(() => expect(screen.getAllByTestId('stream-legend-entry').map(li => li.textContent)).toEqual(['PAID2', 'NEW1']))
     expect(screen.getByTestId('stream-legend').getAttribute('aria-label')).toBe('Colour legend: messageType')
+  })
+
+  it('m3: the (none) legend swatch is neutral and outlined, not a palette colour', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? '(none)' : 'PAID' })), cursor: null, hasMore: false }))
+    mount('/?src=topics:orders&colour=messageType')
+    await waitFor(() => expect(screen.getAllByTestId('stream-legend-entry')).toHaveLength(2))
+    const swatch = (text: string) => screen.getAllByTestId('stream-legend-entry').find(li => li.textContent?.startsWith(text))!.querySelector<HTMLElement>('.sv-swatch')!
+    expect(swatch('(none)').getAttribute('data-none')).toBe('true')
+    expect(swatch('(none)').style.background).not.toContain('--chart-cat')
+    expect(swatch('(none)').style.borderStyle).toBe('dashed')
+    expect(swatch('PAID').style.background).toContain('--chart-cat')
   })
 
   it('#19: a busy entity\'s trace is fetched around the selected event', async () => {

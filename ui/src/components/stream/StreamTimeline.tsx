@@ -1,6 +1,7 @@
 // Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React composition over chunked server data, the shared time window and URL state.
+import { useRouter } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Debouncer } from '@tanstack/pacer'
@@ -215,7 +216,16 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     }, { wait: URL_WRITE_SETTLE_MS })
   }
   const selWriter = selWriterRef.current
-  useEffect(() => () => selWriter.cancel(), [selWriter])
+  // Unmount keeps the user's last step; back / forward / go own the entry they return to, so a pending
+  // write must not land on it.
+  useEffect(() => () => selWriter.flush(), [selWriter])
+  const routerForSel = useRouter()
+  useEffect(() => routerForSel.history.subscribe(({ action }) => {
+    if (action.type === 'BACK' || action.type === 'FORWARD' || action.type === 'GO') {
+      selWriter.cancel()
+      pendingSel.current = null
+    }
+  }), [routerForSel, selWriter])
   /** Every other URL write: the pending selection goes first, so it cannot later overwrite this update. */
   const setUrlNow = useCallback((update: (s: StreamUrlState) => StreamUrlState) => {
     selWriter.flush()

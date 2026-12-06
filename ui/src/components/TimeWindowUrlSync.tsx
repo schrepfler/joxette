@@ -100,9 +100,19 @@ export function TimeWindowUrlSync() {
       window.removeEventListener('pointerup', flush)
       window.removeEventListener('pointercancel', flush)
       window.removeEventListener('pagehide', flush)
-      writer.cancel()
+      // The last move of a gesture is not lost when the page unmounts (a pending write lands on this entry).
+      writer.flush()
     }
   }, [writer, router])
+
+  // Back / forward / go: the entry returned to is the user's, not ours. A pending write would land the
+  // newer window on it, and an equal lastWritten would make the URL → store effect ignore it.
+  useEffect(() => router.history.subscribe(({ action }) => {
+    if (action.type === 'BACK' || action.type === 'FORWARD' || action.type === 'GO') {
+      writer.cancel()
+      lastWritten.current = null
+    }
+  }), [writer, router])
 
   return null
 }

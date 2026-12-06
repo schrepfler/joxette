@@ -399,7 +399,7 @@ test('a dim chip the timeline cannot judge says so, and one click makes it a ser
   const chip = page.getByTestId('stream-chip')
   await expect(chip).toHaveAttribute('data-dim-support', 'never')
   await expect(chip.getByTestId('stream-chip-note')).toHaveText("can't dim")
-  await chip.getByRole('button', { name: /Switch header:__TypeId__ to hide/ }).click()
+  await chip.getByRole('button', { name: /Use hide for header:__TypeId__/ }).click()
   await expect(page).toHaveURL(/f=hide%3Aheader%3A__TypeId__%3AOrder/)
   await expect.poll(() => mock.events.some(u => u.searchParams.getAll('filter').includes('hide:header:__TypeId__:Order'))).toBe(true)
   await expect(chip.getByTestId('stream-chip-note')).toHaveCount(0)
