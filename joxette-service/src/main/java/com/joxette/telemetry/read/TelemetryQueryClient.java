@@ -53,6 +53,12 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicReference<DuckDBConnection> base = new AtomicReference<>();
     private final ReentrantLock attachLock = new ReentrantLock();
+    /**
+     * One query in flight at a time over the attachment: Quack aborts an in-flight query with
+     * "superseded by a new query" when another starts on a duplicate of the same attached
+     * connection, so concurrent live pollers would cancel each other forever.
+     */
+    private final ReentrantLock queryLock = new ReentrantLock(true);
     private volatile boolean closed;
 
     public TelemetryQueryClient(Settings settings) {
@@ -67,6 +73,7 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
         AtomicReference<Statement> running = new AtomicReference<>();
         AtomicReference<DuckDBConnection> used = new AtomicReference<>();
         Future<T> future = executor.submit(() -> {
+            queryLock.lockInterruptibly();       // waiting counts toward the caller's timeout
             try (Connection conn = connection(used)) {
                 SqlVariables.bind(conn, query.params());
                 try (Statement st = conn.createStatement()) {
@@ -75,6 +82,8 @@ public final class TelemetryQueryClient implements TelemetryQueryExecutor, AutoC
                         return mapper.map(rs);
                     }
                 }
+            } finally {
+                queryLock.unlock();
             }
         });
         try {
