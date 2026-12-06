@@ -26,6 +26,7 @@ import { Route as CatalogIndexRouteImport } from './routes/catalog/index'
 import { Route as BrokersIndexRouteImport } from './routes/brokers/index'
 import { Route as TopicsTopicRouteImport } from './routes/topics/$topic'
 import { Route as StreamsStreamIdRouteImport } from './routes/streams/$streamId'
+import { Route as MetricsPrometheusRouteImport } from './routes/metrics/prometheus'
 import { Route as BrokersBrokerIdRouteImport } from './routes/brokers/$brokerId'
 import { Route as EntitiesEntityTypeIndexRouteImport } from './routes/entities/$entityType/index'
 import { Route as TopicsTopicTimelineRouteImport } from './routes/topics/$topic_.timeline'
@@ -119,6 +120,11 @@ const StreamsStreamIdRoute = StreamsStreamIdRouteImport.update({
   path: '/streams/$streamId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MetricsPrometheusRoute = MetricsPrometheusRouteImport.update({
+  id: '/metrics/prometheus',
+  path: '/metrics/prometheus',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const BrokersBrokerIdRoute = BrokersBrokerIdRouteImport.update({
   id: '/brokers/$brokerId',
   path: '/brokers/$brokerId',
@@ -163,6 +169,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
+  '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
   '/topics/$topic': typeof TopicsTopicRoute
   '/brokers/': typeof BrokersIndexRoute
@@ -189,6 +196,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
+  '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
   '/topics/$topic': typeof TopicsTopicRoute
   '/brokers': typeof BrokersIndexRoute
@@ -216,6 +224,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
+  '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
   '/topics/$topic': typeof TopicsTopicRoute
   '/brokers/': typeof BrokersIndexRoute
@@ -244,6 +253,7 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/brokers/$brokerId'
+    | '/metrics/prometheus'
     | '/streams/$streamId'
     | '/topics/$topic'
     | '/brokers/'
@@ -270,6 +280,7 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/brokers/$brokerId'
+    | '/metrics/prometheus'
     | '/streams/$streamId'
     | '/topics/$topic'
     | '/brokers'
@@ -296,6 +307,7 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/brokers/$brokerId'
+    | '/metrics/prometheus'
     | '/streams/$streamId'
     | '/topics/$topic'
     | '/brokers/'
@@ -323,6 +335,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRoute: typeof AboutRoute
   BrokersBrokerIdRoute: typeof BrokersBrokerIdRoute
+  MetricsPrometheusRoute: typeof MetricsPrometheusRoute
   StreamsStreamIdRoute: typeof StreamsStreamIdRoute
   TopicsTopicRoute: typeof TopicsTopicRoute
   BrokersIndexRoute: typeof BrokersIndexRoute
@@ -467,6 +480,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StreamsStreamIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/metrics/prometheus': {
+      id: '/metrics/prometheus'
+      path: '/metrics/prometheus'
+      fullPath: '/metrics/prometheus'
+      preLoaderRoute: typeof MetricsPrometheusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/brokers/$brokerId': {
       id: '/brokers/$brokerId'
       path: '/brokers/$brokerId'
@@ -523,6 +543,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
   BrokersBrokerIdRoute: BrokersBrokerIdRoute,
+  MetricsPrometheusRoute: MetricsPrometheusRoute,
   StreamsStreamIdRoute: StreamsStreamIdRoute,
   TopicsTopicRoute: TopicsTopicRoute,
   BrokersIndexRoute: BrokersIndexRoute,
