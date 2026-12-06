@@ -1,5 +1,6 @@
 package com.joxette.timeline;
 
+import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.replay.CassetteRecord;
 import com.joxette.replay.TopicReplayService;
@@ -8,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -24,12 +26,22 @@ public class StreamService {
     private final StreamQueryExecutor executor;
     private final StreamSql sql;
     private final EntityAttributor attributor;
+    private final StreamQueryExecutor lookups;
+    private final StreamCatalog lookupCatalog;
 
     public StreamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql, EntityAttributor attributor) {
+        this(catalog, executor, sql, attributor, executor);
+    }
+
+    /** @param lookups the pool for {@link #record} (its config read too), kept apart from density and events queries */
+    public StreamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql, EntityAttributor attributor,
+                         StreamQueryExecutor lookups) {
         this.catalog = catalog;
         this.executor = executor;
         this.sql = sql;
         this.attributor = attributor;
+        this.lookups = lookups;
+        this.lookupCatalog = lookups == executor ? catalog : new StreamCatalog(lookups, sql);
     }
 
     // ------------------------------------------------------------------ density
@@ -139,6 +151,41 @@ public class StreamService {
                     last.event().offset()).encode();
         }
         return new StreamEventPage(page.stream().map(Fetched::event).toList(), next, hasMore);
+    }
+
+    // ------------------------------------------------------------------ record
+
+    /** Margin around the event's Kafka timestamp for {@link #record}; it only has to let DuckLake prune files. */
+    static final java.time.Duration RECORD_MARGIN = java.time.Duration.ofSeconds(1);
+
+    /**
+     * The full value and headers of one event of {@code source}, looked up by its position and Kafka timestamp
+     * ({@code at}). Runs on its own pool of duplicate connections, so it waits neither behind the recorder's writes
+     * nor behind density and events queries.
+     *
+     * @throws ResourceNotFoundException when no such record is within a second of {@code at}
+     */
+    public StreamRecord record(StreamSource source, String topic, int partition, long offset, Instant at) {
+        if (topic == null || topic.isBlank()) throw ValidationException.field("topic", "is required");
+        if (partition < 0) throw ValidationException.field("partition", "must be >= 0");
+        if (offset < 0) throw ValidationException.field("offset", "must be >= 0");
+        if (at == null) throw ValidationException.field("at", "is required");
+        ResolvedSource src = lookupCatalog.resolve(new StreamQuery(source, StreamDimension.TOPIC, null, List.of(), List.of(), null, null));
+        if (!src.isEntity()) {
+            ResolvedSource.TopicTable table = src.topics().stream().filter(t -> t.topic().equals(topic)).findFirst()
+                    .orElseThrow(() -> ValidationException.field("topic", "must be one of the source topics"));
+            src = new ResolvedSource(src.source(), List.of(table), null, src.paused());
+        }
+        StreamRecord found = lookups.query(sql.record(src, topic, partition, offset, at.minus(RECORD_MARGIN), at.plus(RECORD_MARGIN)), rs -> {
+            if (!rs.next()) return null;
+            byte[] value = rs.getBytes("kafka_value");
+            return new StreamRecord(value == null ? null : Base64.getUrlEncoder().withoutPadding().encodeToString(value),
+                    TopicReplayService.mapHeaders(rs.getObject("headers")));
+        });
+        if (found == null) {
+            throw new ResourceNotFoundException("No record " + topic + "/" + partition + "/" + offset + " near " + at);
+        }
+        return found;
     }
 
     private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute) throws SQLException {

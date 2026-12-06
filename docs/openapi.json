@@ -2685,6 +2685,76 @@
         }
       }
     },
+    "/v1/timeline/record" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "One event's full value and headers",
+        "description" : "Looks the record up by (topic, partition, offset) within a second of its Kafka timestamp `at`, on the timeline's own connections. 404 when it is not there.",
+        "operationId" : "record",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "topic",
+          "in" : "query",
+          "description" : "The event's topic; for a topics source, one of them",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "partition",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }, {
+          "name" : "offset",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }, {
+          "name" : "at",
+          "in" : "query",
+          "description" : "The event's Kafka timestamp (ISO-8601)",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/timeline/follow" : {
       "get" : {
         "tags" : [ "Stream Timeline" ],
@@ -8687,6 +8757,23 @@
           }
         },
         "required" : [ "brokerId" ]
+      },
+      "StreamRecord" : {
+        "type" : "object",
+        "description" : "The full value and headers of one recorded event",
+        "properties" : {
+          "value" : {
+            "type" : "string",
+            "description" : "Base64url-encoded value (no padding); null when the value was null"
+          },
+          "headers" : {
+            "type" : "array",
+            "description" : "Headers; header values are the stored text (UTF-8, or standard base64 for non-UTF-8 bytes)",
+            "items" : {
+              "$ref" : "#/components/schemas/Header"
+            }
+          }
+        }
       },
       "LaneStatus" : {
         "type" : "object",

@@ -186,6 +186,54 @@ class StreamServiceTest {
         });
     }
 
+    @Test
+    void readsOneTopicRecordsValueAndHeadersByPositionNearItsTimestamp() throws Exception {
+        row("orders.events", 0, 7, 5, null, "{\"a\":1}");
+        row("orders.events", 1, 7, 5, null, "{\"b\":2}");
+        StreamRecord r = service.record(new StreamSource.Topics(List.of("orders.events", "payments.events")),
+                "orders.events", 1, 7, T0.plusSeconds(5));
+        assertThat(new String(java.util.Base64.getUrlDecoder().decode(r.value()), StandardCharsets.UTF_8)).isEqualTo("{\"b\":2}");
+        assertThat(r.headers()).isEmpty();
+    }
+
+    @Test
+    void recordLookupsRunOnTheirOwnPoolNotTheDensityAndEventsOne() throws Exception {
+        row("orders.events", 0, 7, 5, null, "{}");
+        StreamQueryExecutor busy = mock(StreamQueryExecutor.class);
+        when(busy.query(any(), any())).thenThrow(new AssertionError("record used the density/events pool"));
+        StreamSql sql = new StreamSql();
+        StreamService split = new StreamService(new StreamCatalog(busy, sql), busy, sql, new EntityAttributor(router), executor);
+        assertThat(split.record(new StreamSource.Topics(List.of("orders.events")), "orders.events", 0, 7, T0.plusSeconds(5)).value())
+                .isNotNull();
+    }
+
+    @Test
+    void readsAnEntityRecordFromTheEntityTable() throws Exception {
+        String id = "o-9";
+        DuckDBTestSupport.insertEntityRow(shared, "order", id, MessageRouter.computeBucket("order", id, 256), "x",
+                "orders.events", 2, 4, T0.plusSeconds(3), T0.plusSeconds(3), "k4", "{\"e\":1}".getBytes(StandardCharsets.UTF_8));
+        StreamRecord r = service.record(new StreamSource.Entity("order", id), "orders.events", 2, 4, T0.plusSeconds(3));
+        assertThat(new String(java.util.Base64.getUrlDecoder().decode(r.value()), StandardCharsets.UTF_8)).isEqualTo("{\"e\":1}");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "orders.events, 0, 8, 5",   // no such offset
+            "orders.events, 0, 7, 9",   // right record, but more than a second away from at
+    })
+    void aMissingRecordIsNotFound(String topic, int partition, long offset, int atSeconds) throws Exception {
+        row("orders.events", 0, 7, 5, null, "{}");
+        assertThatThrownBy(() -> service.record(new StreamSource.Topics(List.of("orders.events")), topic, partition, offset,
+                T0.plusSeconds(atSeconds))).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"payments.events, 0, 1, topic", "orders.events, -1, 1, partition", "orders.events, 0, -1, offset"})
+    void rejectsARecordOutsideTheSourceOrWithBadCoordinates(String topic, int partition, long offset, String field) {
+        assertThatThrownBy(() -> service.record(new StreamSource.Topics(List.of("orders.events")), topic, partition, offset, T0))
+                .isInstanceOf(ValidationException.class).hasMessageContaining(field);
+    }
+
     @ParameterizedTest
     @CsvSource({"0", "2001"})
     void rejectsBadLimits(int limit) {

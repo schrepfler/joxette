@@ -216,7 +216,7 @@ async function mockBackend(page: Page): Promise<Mock> {
     dimensions: { partition: [{ value: '0', count: 50 }, { value: '1', count: 50 }] } } }))
   await page.route(`${API}/v1/cassettes/entities/*/*/summary**`, route => route.fulfill({ json: {
     totalRecords: 10, from: new Date(FROM).toISOString(), to: new Date(FROM + HOUR).toISOString(), dimensions: {} } }))
-  // The full value of one record (the side panel, and the ?sel= restore).
+  // One record by offset (the ?sel= restore finds its time here).
   await page.route(/\/v1\/cassettes\/topics\/(orders|payments)\?/, route => {
     const u = new URL(route.request().url())
     const topic = /topics\/([^/?]+)/.exec(u.pathname)![1]
@@ -226,6 +226,11 @@ async function mockBackend(page: Page): Promise<Mock> {
       topic, partition, offset, timestamp: micro(offset * SECOND), recordedAt: micro(offset * SECOND + 5), key: `k${offset % 7}`,
       value: JSON.stringify({ order_id: entityIdOf(offset), status: 'PAID', amount: 99.5 }), headers: [], messageType: typeOf(offset),
     }], hasMore: false } })
+  })
+  // The side panel's record lookup.
+  await page.route(`${API}/v1/timeline/record**`, route => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
+    return route.fulfill({ json: { value: JSON.stringify({ order_id: entityIdOf(offset), status: 'PAID', amount: 99.5 }), headers: [] } })
   })
   return mock
 }

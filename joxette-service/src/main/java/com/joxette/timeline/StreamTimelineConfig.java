@@ -24,8 +24,14 @@ public class StreamTimelineConfig {
         return new StreamQueryExecutor(base, StreamLimits.QUERY_TIMEOUT, StreamLimits.MAX_CONCURRENT_QUERIES);
     }
 
+    /** One-record lookups (the side panel) get their own small pool, so a busy density view never delays them. */
+    @Bean(destroyMethod = "close")
+    public StreamQueryExecutor streamLookupExecutor(@Qualifier("streamsDuckDbConnection") Connection base) {
+        return new StreamQueryExecutor(base, StreamLimits.QUERY_TIMEOUT, StreamLimits.MAX_CONCURRENT_LOOKUPS);
+    }
+
     @Bean
-    public StreamCatalog streamCatalog(StreamQueryExecutor executor, StreamSql sql) {
+    public StreamCatalog streamCatalog(@Qualifier("streamQueryExecutor") StreamQueryExecutor executor, StreamSql sql) {
         return new StreamCatalog(executor, sql);
     }
 
@@ -35,9 +41,10 @@ public class StreamTimelineConfig {
     }
 
     @Bean
-    public StreamService streamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql,
-                                       EntityAttributor attributor) {
-        return new StreamService(catalog, executor, sql, attributor);
+    public StreamService streamService(StreamCatalog catalog, @Qualifier("streamQueryExecutor") StreamQueryExecutor executor,
+                                       StreamSql sql, EntityAttributor attributor,
+                                       @Qualifier("streamLookupExecutor") StreamQueryExecutor lookups) {
+        return new StreamService(catalog, executor, sql, attributor, lookups);
     }
 
     @Bean

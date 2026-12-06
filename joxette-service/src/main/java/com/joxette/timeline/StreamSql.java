@@ -145,6 +145,22 @@ public final class StreamSql {
         return s.build();
     }
 
+    /**
+     * One record's value and headers by {@code (topic, partition, offset)}, read from the source's table and bounded to
+     * {@code [from, to)} on {@code kafka_timestamp} so DuckLake can prune files by their statistics. For a topic source,
+     * {@code src} must hold only the record's topic.
+     */
+    public SqlQuery record(ResolvedSource src, String topic, int partition, long offset, Instant from, Instant to) {
+        Sql s = new Sql();
+        s.text("SELECT kafka_value, headers FROM (");
+        source(s, src, from, to);
+        s.text(") WHERE topic = ").param("CAST(? AS VARCHAR)", topic)
+         .text(" AND kafka_partition = ").param("CAST(? AS INTEGER)", partition)
+         .text(" AND kafka_offset = ").param("CAST(? AS BIGINT)", offset)
+         .text(" ORDER BY recorded_at DESC LIMIT 1");
+        return s.build();
+    }
+
     // ------------------------------------------------------------------ pieces
 
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {

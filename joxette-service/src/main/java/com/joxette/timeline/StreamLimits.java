@@ -17,6 +17,8 @@ public final class StreamLimits {
     public static final int MAX_LANE_VALUE_CHARS = 512;
     public static final int MAX_ENTITY_ID_CHARS = 512;
     public static final int MAX_CONCURRENT_QUERIES = 8;
+    /** Slots in the separate pool for one-record lookups, so they never queue behind density and events queries. */
+    public static final int MAX_CONCURRENT_LOOKUPS = 2;
     public static final Duration QUERY_TIMEOUT = Duration.ofSeconds(10);
 
     /** The lane (and colour) value of a NULL dimension value. Shared with the UI. */

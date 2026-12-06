@@ -3,7 +3,6 @@ import {
   encodeFilter, queryParams, streamQueryId, streamTimelineApi, StreamUnavailableError,
   type StreamQueryParams,
 } from './streamTimeline'
-import { cassettesApi } from './client'
 import { streamStatusStore } from '../stores/streamStatus'
 
 const q: StreamQueryParams = {
@@ -99,61 +98,35 @@ describe('streamTimeline api', () => {
   })
 })
 
-describe('eventValue', () => {
+describe('eventRecord', () => {
   const ev = {
-    topic: 'orders', partition: 1, offset: 7, timestamp: '2026-12-06T10:00:00.000Z', recordedAt: '', key: null,
+    topic: 'orders', partition: 1, offset: 7, timestamp: '2026-12-06T10:00:00.123456Z', recordedAt: '', key: null,
     messageType: null, lane: 'orders', colour: null, entity: null, preview: null,
   }
-  const rec = (offset: number, value: string) => ({ topic: 'orders', partition: 1, offset, value }) as never
 
-  it('reads one topic record by partition and offset', async () => {
-    const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
-    expect(await streamTimelineApi.eventValue(ev, q.source)).toBe('v')
-    expect(spy).toHaveBeenCalledWith('orders', {
-      partition: 1, offset_from: 7, offset_to: 7, limit: 1, from: '2026-12-06T09:59:59.000Z', to: '2026-12-06T10:00:01.000Z',
-    }, undefined)
-  })
-
-  it.each([
-    ['2026-12-06T10:00:00.123456Z', '2026-12-06T09:59:59.123Z', '2026-12-06T10:00:01.123Z'],
-    ['2026-12-06T10:00:00.999999Z', '2026-12-06T09:59:59.999Z', '2026-12-06T10:00:01.999Z'],
-  ])('bounds a topic lookup by %s to a window that holds it', async (timestamp, from, to) => {
-    const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
-    await streamTimelineApi.eventRecord({ ...ev, timestamp }, q.source)
-    expect(spy.mock.calls[0][1]).toMatchObject({ from, to })
-  })
-
-  it('leaves the window out for an unparsable timestamp', async () => {
-    const spy = vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [rec(7, 'v')], hasMore: false })
-    await streamTimelineApi.eventRecord({ ...ev, timestamp: 'nope' }, q.source)
-    expect(spy.mock.calls[0][1]).not.toHaveProperty('from')
-  })
-
-  it('finds an entity record on a later page', async () => {
-    const spy = vi.spyOn(cassettesApi, 'getEntityRecords')
-      .mockResolvedValueOnce({ data: [rec(1, 'a')], nextCursor: 'c1', hasMore: true })
-      .mockResolvedValueOnce({ data: [rec(7, 'v')], hasMore: false })
-    expect(await streamTimelineApi.eventValue(ev, { kind: 'entity', type: 'order', id: 'o1' })).toBe('v')
-    expect(spy).toHaveBeenCalledTimes(2)
-    expect(spy.mock.calls[1][2]).toMatchObject({ cursor: 'c1' })
-    // Bounded to the event's millisecond (with bucket pruning on the server), like the topic lookup.
-    expect(spy.mock.calls[0][2]).toMatchObject({ from: '2026-12-06T10:00:00.000Z', to: '2026-12-06T10:00:00.001Z' })
-  })
-
-  it('returns the headers with the value', async () => {
+  it('reads one record by position and its exact Kafka timestamp from /timeline/record', async () => {
     const headers = [{ key: 'h', value: 'v1' }]
-    vi.spyOn(cassettesApi, 'getTopicRecords').mockResolvedValue({ data: [{ ...(rec(7, 'v') as object), headers } as never], hasMore: false })
+    const fetchFn = mockFetch(200, { value: 'v', headers })
     expect(await streamTimelineApi.eventRecord(ev, q.source)).toEqual({ value: 'v', headers })
+    const u = new URL(String(fetchFn.mock.calls[0][0]))
+    expect(u.pathname).toMatch(/\/timeline\/record$/)
+    expect([...u.searchParams]).toEqual([
+      ['topics', 'orders,payments'], ['topic', 'orders'], ['partition', '1'], ['offset', '7'], ['at', '2026-12-06T10:00:00.123456Z'],
+    ])
   })
 
-  it('gives up after 10 pages and when pages run out', async () => {
-    const entity = { kind: 'entity', type: 'order', id: 'o1' } as const
-    const spy = vi.spyOn(cassettesApi, 'getEntityRecords')
-      .mockResolvedValue({ data: [rec(1, 'a')], nextCursor: 'c', hasMore: true })
-    expect(await streamTimelineApi.eventValue(ev, entity)).toBeNull()
-    expect(spy).toHaveBeenCalledTimes(10)
-    spy.mockReset().mockResolvedValue({ data: [], hasMore: false })
-    expect(await streamTimelineApi.eventValue(ev, entity)).toBeNull()
-    expect(spy).toHaveBeenCalledTimes(1)
+  it('names an entity source and returns the value alone through eventValue', async () => {
+    const fetchFn = mockFetch(200, { value: null, headers: null })
+    expect(await streamTimelineApi.eventRecord(ev, { kind: 'entity', type: 'order', id: 'o:1' })).toEqual({ value: null, headers: [] })
+    expect(new URL(String(fetchFn.mock.calls[0][0])).searchParams.get('entity')).toBe('order:o:1')
+    mockFetch(200, { value: 'v', headers: [] })
+    expect(await streamTimelineApi.eventValue(ev, q.source)).toBe('v')
+  })
+
+  it('returns null for a 404 and still throws other errors', async () => {
+    mockFetch(404, { detail: 'No record', errorCode: 'ERR_NOT_FOUND' })
+    expect(await streamTimelineApi.eventRecord(ev, q.source)).toBeNull()
+    mockFetch(500, { detail: 'boom' })
+    await expect(streamTimelineApi.eventRecord(ev, q.source)).rejects.toThrow('HTTP 500: boom')
   })
 })

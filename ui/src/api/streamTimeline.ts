@@ -1,4 +1,4 @@
-import { API_V1_BASE, cassettesApi, type Header } from './client'
+import { API_V1_BASE, type Header } from './client'
 import { markStreamAvailable, markStreamUnavailable } from '../stores/streamStatus'
 
 /** The lane of a NULL dimension value; the backend uses the same literal. */
@@ -119,14 +119,12 @@ async function getJson<T>(href: string, signal?: AbortSignal): Promise<T> {
     markStreamUnavailable(detail)
     throw new StreamUnavailableError(detail)
   }
+  if (res.status === 404) throw new NotFoundError(`HTTP 404: ${problem.detail ?? res.statusText}`)
   throw new Error(`HTTP ${res.status}: ${problem.detail ?? res.statusText}`)
 }
 
-/** Margin around a topic record's Kafka timestamp for its lookup (P1); generous, the window only has to prune files. */
-export const RECORD_LOOKUP_MARGIN_MS = 1000
-
-/** Pages followed while looking for one entity record within its millisecond. */
-const MAX_VALUE_PAGES = 10
+/** A 404 from a timeline endpoint. */
+export class NotFoundError extends Error {}
 
 const iso = (ms: number) => new Date(ms).toISOString()
 
@@ -149,28 +147,22 @@ export const streamTimelineApi = {
   },
 
   /** The full record (value as base64url or text, and headers) through the existing cassette replay endpoints. */
+  /**
+   * One event's full value and headers from `/timeline/record`: by position, within a second of its Kafka timestamp
+   * (so DuckLake prunes files), on the timeline's own connections so it never waits behind the recorder. Null when
+   * the record is not there (404).
+   */
   async eventRecord(ev: StreamEvent, source: StreamSource, signal?: AbortSignal): Promise<StreamRecord | null> {
-    const of = (r: { value: string | null; headers?: Header[] | null }): StreamRecord => ({ value: r.value ?? null, headers: r.headers ?? [] })
-    if (source.kind === 'entity') {
-      const t = Date.parse(ev.timestamp)
-      let cursor: string | undefined
-      for (let i = 0; i < MAX_VALUE_PAGES; i++) {
-        const page = await cassettesApi.getEntityRecords(source.type, source.id, { from: iso(t), to: iso(t + 1), limit: 50, order: 'asc', cursor }, signal)
-        const hit = page.data.find(r => r.topic === ev.topic && r.partition === ev.partition && r.offset === ev.offset)
-        if (hit) return of(hit)
-        if (!page.hasMore || !page.nextCursor) return null
-        cursor = page.nextCursor
-      }
-      return null
+    const src: [string, string] = source.kind === 'topics' ? ['topics', source.topics.join(',')] : ['entity', `${source.type}:${source.id}`]
+    const href = url('/timeline/record', [src, ['topic', ev.topic], ['partition', String(ev.partition)],
+      ['offset', String(ev.offset)], ['at', ev.timestamp]])
+    try {
+      const r = await getJson<{ value: string | null; headers?: Header[] | null }>(href, signal)
+      return { value: r.value ?? null, headers: r.headers ?? [] }
+    } catch (e) {
+      if (e instanceof NotFoundError) return null
+      throw e
     }
-    // P1: the replay query filters `from`/`to` on kafka_timestamp (inclusive), whose per-file min/max stats let
-    // DuckLake skip files; without a bound, an offset lookup may open every file whose offset range overlaps.
-    // The window is whole milliseconds around the event's (possibly microsecond) timestamp, so it always holds it.
-    const t = Date.parse(ev.timestamp)
-    const bounds = Number.isFinite(t) ? { from: iso(t - RECORD_LOOKUP_MARGIN_MS), to: iso(t + RECORD_LOOKUP_MARGIN_MS) } : {}
-    const page = await cassettesApi.getTopicRecords(ev.topic,
-      { partition: ev.partition, offset_from: ev.offset, offset_to: ev.offset, limit: 1, ...bounds }, signal)
-    return page.data[0] ? of(page.data[0]) : null
   },
 
   /** The full value only (see eventRecord). */

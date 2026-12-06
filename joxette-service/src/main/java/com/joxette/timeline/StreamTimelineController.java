@@ -82,6 +82,20 @@ public class StreamTimelineController {
         return service.events(q, limit, cursor, StreamFind.parse(find));
     }
 
+    @Operation(summary = "One event's full value and headers",
+            description = "Looks the record up by (topic, partition, offset) within a second of its Kafka timestamp `at`, "
+                    + "on the timeline's own connections. 404 when it is not there.")
+    @GetMapping("/record")
+    public StreamRecord record(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
+            @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "The event's topic; for a topics source, one of them") @RequestParam String topic,
+            @RequestParam int partition,
+            @RequestParam long offset,
+            @Parameter(description = "The event's Kafka timestamp (ISO-8601)") @RequestParam Instant at) {
+        return service.record(StreamSource.parse(topics, entity), topic, partition, offset, at);
+    }
+
     @Operation(summary = "Live events for every lane of a source (SSE)",
             description = "event: event (StreamEvent), event: lane-status ({topic, state}), event: unavailable ({detail}), "
                     + "event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.")

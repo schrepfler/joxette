@@ -6,12 +6,13 @@ entity tables (plus the config tables), never the telemetry lake.
 
 ## Query execution
 
-Every density, events and find query, and the follow stream's catalog reads and heartbeat probe, runs on its own
+Every density, events, find and record query, and the follow stream's catalog reads and heartbeat probe, runs on its own
 `duplicate()` of the `streamsDuckDbConnection` bean, never on the shared connection and never inside
 `synchronized(duckDB)`, so a slow read cannot block recording. Follow *events* come from the in-memory recording bus,
 not from DuckDB.
 
 - A fixed pool of 8 platform threads (JNI calls pin virtual-thread carriers) caps concurrency at 8 queries.
+  Record lookups (`/record`) have a separate pool of 2, so the side panel never waits behind density or events queries.
 - Each query has a 10 s budget. Waiting for a free slot counts towards it.
 - Each duplicate gets `SET TimeZone = 'UTC'`, `SET http_retries = 1` and `SET http_timeout = 10` (settings are per connection).
   The timeout bounds a wedged object-storage read that `Statement.cancel()` cannot unblock.
@@ -26,6 +27,7 @@ not from DuckDB.
 | `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
 | `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`. `preview` is the first 256 chars of the value. Optional `find`. |
 | `GET /v1/timeline/follow` | SSE, see below. |
+| `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=` or `entity=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:
 

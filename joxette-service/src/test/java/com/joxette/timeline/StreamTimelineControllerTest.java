@@ -61,6 +61,22 @@ class StreamTimelineControllerTest {
     }
 
     @Test
+    void recordReturnsValueAndHeadersAnd404WhenMissing() throws Exception {
+        when(service.record(any(), eq("orders"), eq(1), eq(7L), eq(T0)))
+                .thenReturn(new StreamRecord("e30", List.of(new com.joxette.replay.CassetteRecord.Header("h", "v"))));
+        when(service.record(any(), eq("orders"), eq(1), eq(8L), any()))
+                .thenThrow(new ResourceNotFoundException("No record"));
+        mvc.perform(get("/timeline/record").param("topics", "orders").param("topic", "orders").param("partition", "1")
+                        .param("offset", "7").param("at", "2026-12-06T10:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.value").value("e30"))
+           .andExpect(jsonPath("$.headers[0].key").value("h"));
+        mvc.perform(get("/timeline/record").param("topics", "orders").param("topic", "orders").param("partition", "1")
+                        .param("offset", "8").param("at", "2026-12-06T10:00:00Z"))
+           .andExpect(status().isNotFound());
+    }
+
+    @Test
     void densityReturnsTheContractShape() throws Exception {
         when(service.density(any(), eq(60L))).thenReturn(new DensityResponse(T0, T0.plusSeconds(3600), 60, "topic", null,
                 List.of(new DensityLane("orders", 3, false, List.of(new DensityBucket(T0.toEpochMilli(), 3, Map.of()))),
