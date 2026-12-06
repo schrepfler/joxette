@@ -1,0 +1,186 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { FilterChip, StreamEvent } from '../../api/streamTimeline'
+import {
+  chipForJsonSelect, chipMatches, fitRange, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf, toggleSummaryChip, toJsonPath,
+} from './streamView'
+import { cassettesApi } from '../../api/client'
+import type { CanvasLane } from './StreamCanvas'
+
+const e = (lane: string, ms: number, offset: number, extra: Partial<StreamEvent> = {}): StreamEvent => ({
+  topic: 'orders', partition: 1, offset, timestamp: new Date(ms).toISOString(), recordedAt: new Date(ms).toISOString(),
+  key: 'k1', messageType: 'Created', lane, colour: null, entity: null, preview: '{"status":"PAID","n":{"v":2}}', ...extra,
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('filter chips on the client', () => {
+  it.each<[FilterChip, boolean | null]>([
+    [{ mode: 'dim', key: 'partition', value: '1' }, true],
+    [{ mode: 'dim', key: 'topic', value: 'payments' }, false],
+    [{ mode: 'dim', key: 'messageType', value: 'Created' }, true],
+    [{ mode: 'dim', key: 'key', value: 'k1' }, true],
+    [{ mode: 'dim', key: 'json:$.status', value: 'PAID' }, true],
+    [{ mode: 'dim', key: 'json:$.n.v', value: '2' }, true],
+    [{ mode: 'dim', key: 'header:x', value: 'y' }, null],
+  ])('%o matches → %s', (chip, expected) => {
+    expect(chipMatches(e('1', 0, 1), chip, 'partition', null)).toBe(expected)
+  })
+  it('matches header chips through the lane or colour dimension', () => {
+    const ev = e('com.x.Order', 0, 1, { colour: 'eu' })
+    expect(chipMatches(ev, { mode: 'dim', key: 'header:__TypeId__', value: 'com.x.Order' }, 'header:__TypeId__', null)).toBe(true)
+    expect(chipMatches(ev, { mode: 'dim', key: 'header:region', value: 'eu' }, 'topic', 'header:region')).toBe(true)
+  })
+  it.each<[string, `header:${string}` | 'topic', `header:${string}` | null]>([
+    ['neither dimension is a header', 'topic', null],
+    ['the lanes are a different header', 'header:other', null],
+    ['the colour is a different header', 'topic', 'header:other'],
+  ])('cannot tell a header chip when %s', (_, lanesBy, colourBy) => {
+    const ev = e('orders', 0, 1, { colour: 'eu' })
+    expect(chipMatches(ev, { mode: 'dim', key: 'header:region', value: 'eu' }, lanesBy, colourBy)).toBeNull()
+  })
+  it('cannot tell a JSON chip from a truncated or missing preview', () => {
+    const chip: FilterChip = { mode: 'dim', key: 'json:$.status', value: 'PAID' }
+    expect(chipMatches(e('1', 0, 1, { preview: '{"status":"PA' }), chip, 'partition', null)).toBeNull()
+    expect(chipMatches(e('1', 0, 1, { preview: null }), chip, 'partition', null)).toBeNull()
+  })
+  it('dims events that miss any dim chip; unknown matches never dim', () => {
+    const dimmed = isDimmedBy([{ mode: 'dim', key: 'messageType', value: 'Paid' }, { mode: 'dim', key: 'header:x', value: 'y' }], 'topic', null)
+    expect(dimmed(e('orders', 0, 1))).toBe(true)
+    expect(dimmed(e('orders', 0, 1, { messageType: 'Paid' }))).toBe(false)
+    expect(isDimmedBy([], 'topic', null)(e('orders', 0, 1))).toBe(false)
+  })
+  it('ignores hide chips when dimming', () => {
+    const dimmed = isDimmedBy([{ mode: 'hide', key: 'messageType', value: 'Paid' }], 'topic', null)
+    expect(dimmed(e('orders', 0, 1))).toBe(false)
+  })
+})
+
+describe('json values → chips', () => {
+  it('builds JSON paths from react-json-view namespaces', () => {
+    expect(toJsonPath(['order', 'lines', 0, 'sku'])).toBe('$.order.lines[0].sku')
+    expect(toJsonPath(['order', '3'])).toBe('$.order[3]')
+    expect(toJsonPath(['bad key'])).toBeNull()
+    expect(chipForJsonSelect(['status'], 'PAID')).toEqual({ mode: 'dim', key: 'json:$.status', value: 'PAID' })
+    expect(chipForJsonSelect(['n'], 2)).toEqual({ mode: 'dim', key: 'json:$.n', value: '2' })
+    expect(chipForJsonSelect(['o'], { a: 1 })).toBeNull()
+  })
+  it.each<[(string | number)[], string | null]>([
+    [[], null],                              // the root itself is not a path
+    [['a.b'], null],                         // a dot inside a key
+    [['a[0]'], null],                        // brackets inside a key
+    [['$x'], null],                          // not an identifier
+    [['1abc'], null],                        // starts with a digit but is not an index
+    [['é'], null],                           // outside the allowlist
+    [['x'.repeat(65)], null],                // longer than 64
+    [['items', 12345], null],                // index wider than 4 digits
+    [Array.from({ length: 17 }, () => 'a'), null], // deeper than 16 steps
+    [['snake_case', 'kebab-key', 9999], '$.snake_case.kebab-key[9999]'],
+    [['_x'], '$._x'],
+  ])('toJsonPath(%j) → %s', (path, expected) => {
+    expect(toJsonPath(path)).toBe(expected)
+  })
+  it('maps a null value to the none lane and refuses odd keys', () => {
+    expect(chipForJsonSelect(['gone'], null)).toEqual({ mode: 'dim', key: 'json:$.gone', value: '(none)' })
+    expect(chipForJsonSelect(['flag'], false)).toEqual({ mode: 'dim', key: 'json:$.flag', value: 'false' })
+    expect(chipForJsonSelect(['bad key'], 'x')).toBeNull()
+  })
+})
+
+describe('dataset summary ↔ dim chips', () => {
+  it('maps the summary selection to one dim chip and back', () => {
+    const chips = toggleSummaryChip([], 'sourceTopic', 'orders')
+    expect(chips).toEqual([{ mode: 'dim', key: 'topic', value: 'orders' }])
+    expect(summarySelectionOf(chips)).toEqual({ dimension: 'sourceTopic', value: 'orders' })
+    expect(toggleSummaryChip(chips, 'sourceTopic', 'orders')).toEqual([])
+    expect(toggleSummaryChip([], 'messageType', null)).toEqual([{ mode: 'dim', key: 'messageType', value: '(none)' }])
+  })
+  it('replaces the previous summary chip and keeps the others', () => {
+    const other: FilterChip = { mode: 'dim', key: 'json:$.status', value: 'PAID' }
+    const chips = toggleSummaryChip([other, { mode: 'dim', key: 'partition', value: '1' }], 'messageType', 'Paid')
+    expect(chips).toEqual([other, { mode: 'dim', key: 'messageType', value: 'Paid' }])
+    expect(toggleSummaryChip(chips, 'unknown', 'x')).toBe(chips)
+    expect(summarySelectionOf([other])).toBeNull()
+  })
+})
+
+describe('keyboard (← → ↑ ↓ Esc)', () => {
+  const events = [e('p0', 10, 1), e('p1', 20, 2), e('p0', 30, 3)]
+  it('steps across lanes in time order and changes lane', () => {
+    expect(keyAction('ArrowRight', events, null, ['p0', 'p1'])).toBe(events[0])
+    expect(keyAction('ArrowRight', events, events[0], ['p0', 'p1'])).toBe(events[1])
+    expect(keyAction('ArrowLeft', events, events[1], ['p0', 'p1'])).toBe(events[0])
+    expect(keyAction('ArrowDown', events, events[0], ['p0', 'p1'])).toBe(events[1])
+    expect(keyAction('ArrowUp', events, events[1], ['p0', 'p1'])).toBe(events[0])   // tie: the earlier one
+    expect(keyAction('Escape', events, events[1], ['p0', 'p1'])).toBe('close')
+    expect(keyAction('x', events, events[1], ['p0', 'p1'])).toBeUndefined()
+  })
+  it('returns null past either end and with nothing loaded', () => {
+    expect(keyAction('ArrowRight', events, events[2], ['p0', 'p1'])).toBeNull()
+    expect(keyAction('ArrowLeft', events, events[0], ['p0', 'p1'])).toBeNull()
+    expect(keyAction('ArrowRight', [], null, [])).toBeNull()
+  })
+  it.each(['shiftKey', 'altKey', 'metaKey', 'ctrlKey'] as const)('leaves %s + arrow or Esc to others', mod => {
+    const mods = { shiftKey: false, altKey: false, metaKey: false, ctrlKey: false, [mod]: true }
+    for (const key of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Escape']) {
+      expect(keyAction(key, events, events[0], ['p0', 'p1'], mods)).toBeUndefined()
+    }
+  })
+  it('handles keys without modifiers when given a modifier object', () => {
+    expect(keyAction('ArrowRight', events, events[0], ['p0', 'p1'], { shiftKey: false, altKey: false, metaKey: false, ctrlKey: false }))
+      .toBe(events[1])
+  })
+})
+
+describe('Fit', () => {
+  it('spans the union of the topic summaries', async () => {
+    vi.spyOn(cassettesApi, 'getTopicSummary')
+      .mockResolvedValueOnce({ totalRecords: 1, from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', dimensions: {} })
+      .mockResolvedValueOnce({ totalRecords: 1, from: '2026-11-30T00:00:00Z', to: '2026-12-01T12:00:00Z', dimensions: {} })
+    const v = await fitRange({ kind: 'topics', topics: ['a', 'b'] })
+    expect(v!.t0).toBeLessThan(Date.parse('2026-11-30T00:00:00Z'))
+    expect(v!.t1).toBeGreaterThan(Date.parse('2026-12-02T00:00:00Z'))
+  })
+  it.each(['HTTP 404 Not Found: ', 'HTTP 503 Service Unavailable: '])('is null when the summary fails (%s)', async message => {
+    vi.spyOn(cassettesApi, 'getEntitySummary').mockRejectedValueOnce(new Error(message))
+    await expect(fitRange({ kind: 'entity', type: 'order', id: '1' })).resolves.toBeNull()
+  })
+  it('uses the summaries that load when another topic 404s', async () => {
+    vi.spyOn(cassettesApi, 'getTopicSummary')
+      .mockRejectedValueOnce(new Error('HTTP 404 Not Found: '))
+      .mockResolvedValueOnce({ totalRecords: 1, from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', dimensions: {} })
+    const v = await fitRange({ kind: 'topics', topics: ['gone', 'b'] })
+    expect(v!.t0).toBeLessThan(Date.parse('2026-12-01T00:00:00Z'))
+    expect(v!.t1).toBeGreaterThan(Date.parse('2026-12-02T00:00:00Z'))
+  })
+  it('is null for an empty recording', async () => {
+    vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValueOnce({ totalRecords: 0, from: null, to: null, dimensions: {} })
+    await expect(fitRange({ kind: 'topics', topics: ['a'] })).resolves.toBeNull()
+  })
+})
+
+describe('canvas lanes identity', () => {
+  const buckets = [{ t: 0, count: 1, byColour: {} }]
+  const ev = e('p0', 10, 1)
+  const lane = (extra: Partial<CanvasLane> = {}): CanvasLane => ({
+    key: 'p0', label: 'p0', colour: '#000', mode: 'events', buckets, events: [ev], message: null, messageTone: 'warn', ...extra,
+  })
+  it('treats rebuilt lanes with the same buckets and events as the same', () => {
+    expect(sameCanvasLanes([lane()], [lane()])).toBe(true)
+  })
+  it.each<[string, Partial<CanvasLane>]>([
+    ['colour', { colour: '#111' }],
+    ['mode', { mode: 'density' }],
+    ['message', { message: 'not recording' }],
+    ['tone', { messageTone: 'error' }],
+    ['buckets', { buckets: [...buckets] }],
+    ['events', { events: [e('p0', 10, 1)] }],
+    ['event count', { events: [] }],
+  ])('sees a change of %s', (_, change) => {
+    expect(sameCanvasLanes([lane()], [lane(change)])).toBe(false)
+  })
+  it('sees a lane added', () => {
+    expect(sameCanvasLanes([lane()], [lane(), lane({ key: 'p1', label: 'p1' })])).toBe(false)
+  })
+})

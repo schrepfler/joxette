@@ -1,0 +1,235 @@
+// Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
+// Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
+// Modified for Joxette: React toolbar on Joxette's URL state, TimeWindowBar, dim/hide chips and server-side Find.
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { topicsApi } from '../../api/client'
+import type { FilterChip, LaneDimension, StreamEvent, StreamSource } from '../../api/streamTimeline'
+import { TimeWindowBar } from '../TimeWindowBar'
+import { clock } from './streamDraw'
+import { parseDimension, parseFilter, parseSource } from './streamUrlState'
+import { eventKey } from './streamLayout'
+
+export interface StreamToolbarProps {
+  source: StreamSource | null
+  lockSource: boolean
+  onSource(s: StreamSource): void
+  lanesBy: LaneDimension
+  colourBy: LaneDimension | null
+  onLanesBy(d: LaneDimension): void
+  onColourBy(d: LaneDimension | null): void
+  filters: FilterChip[]
+  onFilters(f: FilterChip[]): void
+  hidden: string[]
+  onUnhide(lane: string): void
+  onFind(find: string): void
+  findResults: StreamEvent[] | null
+  findError: string | null
+  onPickFind(e: StreamEvent): void
+  /** Close the find results (Esc, an outside click). */
+  onClearFind(): void
+  canBack: boolean
+  onBack(): void
+  onFit(): void
+  onLive(): void
+  error: string | null
+}
+
+const BASIC: { value: string; label: string }[] = [
+  { value: 'topic', label: 'Topic' }, { value: 'partition', label: 'Partition' }, { value: 'messageType', label: 'Message type' },
+  { value: 'header:', label: 'Header…' }, { value: 'json:', label: 'JSON path…' },
+]
+
+/**
+ * Closes a popup on Esc or a pointer press outside `ref`. Esc is claimed (preventDefault) so the
+ * page's own Esc (closing the side panel) does not also fire.
+ */
+function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    if (!open) return
+    const onPointer = (e: PointerEvent) => {
+      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) close.current()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      close.current()
+    }
+    document.addEventListener('pointerdown', onPointer)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [ref, open])
+}
+
+/** A lanes / colour dimension: a select, plus a text box for a header key or JSON path. */
+function DimensionPicker({ label, value, optional, onChange }: {
+  label: string; value: LaneDimension | null; optional: boolean; onChange(d: LaneDimension | null): void
+}) {
+  const kind = value === null ? '' : value.startsWith('header:') ? 'header:' : value.startsWith('json:') ? 'json:' : value
+  const [arg, setArg] = useState(value && (kind === 'header:' || kind === 'json:') ? value.slice(kind.length) : '')
+  const [pending, setPending] = useState<string | null>(null)
+  const current = pending ?? kind
+  const commit = (k: string, a: string) => {
+    if (k === '') return onChange(null)
+    const d = parseDimension(k === 'header:' || k === 'json:' ? k + a : k)
+    if (d) {
+      setPending(null)
+      onChange(d)
+    }
+  }
+  return (
+    <label>
+      {label}
+      <select aria-label={label} value={current} onChange={e => {
+        const k = e.target.value
+        if (k === 'header:' || k === 'json:') {
+          if (k !== kind) setArg('')
+          setPending(k)
+        } else commit(k, '')
+      }}>
+        {optional && <option value="">None</option>}
+        {BASIC.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+      {(current === 'header:' || current === 'json:') && (
+        <input aria-label={`${label} ${current === 'header:' ? 'header key' : 'JSON path'}`} value={arg}
+          placeholder={current === 'header:' ? '__TypeId__' : '$.order.id'} size={14}
+          onChange={e => setArg(e.target.value)}
+          onBlur={() => commit(current, arg)}
+          onKeyDown={e => { if (e.key === 'Enter') commit(current, arg) }} />
+      )}
+    </label>
+  )
+}
+
+function SourcePicker({ source, onSource }: { source: StreamSource | null; onSource(s: StreamSource): void }) {
+  const topics = useQuery({ queryKey: ['topics'], queryFn: topicsApi.list, staleTime: 30_000 })
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLSpanElement>(null)
+  useDismiss(box, open, () => setOpen(false))
+  const [entity, setEntity] = useState(source?.kind === 'entity' ? `${source.type}:${source.id}` : '')
+  const chosen = source?.kind === 'topics' ? source.topics : []
+  const toggle = (t: string) => {
+    const next = chosen.includes(t) ? chosen.filter(x => x !== t) : [...chosen, t].slice(0, 20)
+    if (next.length) onSource({ kind: 'topics', topics: next })
+  }
+  return (
+    <span className="sv-source" ref={box}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} data-testid="stream-source">
+        {source?.kind === 'topics' ? `${source.topics.length} topic${source.topics.length === 1 ? '' : 's'}`
+          : source?.kind === 'entity' ? `${source.type} / ${source.id}` : 'Choose topics…'}
+      </button>
+      {open && (
+        <ul className="sv-suggest" role="listbox" aria-label="Recorded topics" aria-multiselectable="true">
+          {(topics.data ?? []).filter(t => t.mode !== 'entity_only').map(t => (
+            <li key={t.topic} role="option" aria-selected={chosen.includes(t.topic)} onClick={() => toggle(t.topic)}>
+              <input type="checkbox" readOnly checked={chosen.includes(t.topic)} tabIndex={-1} /> {t.topic}
+              {t.paused && <span className="hint">paused</span>}
+            </li>
+          ))}
+          <li className="hint" aria-disabled="true">
+            <form onSubmit={(e: FormEvent) => {
+              e.preventDefault()
+              const s = parseSource(`entity:${entity}`)
+              if (s) {
+                onSource(s)
+                setOpen(false)
+              }
+            }}>
+              <input aria-label="Entity type:id" placeholder="entity type:id" value={entity} onChange={e => setEntity(e.target.value)} />
+              <button type="submit">Open entity</button>
+            </form>
+          </li>
+        </ul>
+      )}
+    </span>
+  )
+}
+
+export function StreamToolbar(p: StreamToolbarProps) {
+  const [chipText, setChipText] = useState('')
+  const [chipMode, setChipMode] = useState<'dim' | 'hide'>('dim')
+  const [findKind, setFindKind] = useState<'key' | 'entity' | 'json' | 'text'>('key')
+  const [findPath, setFindPath] = useState('$.')
+  const [findText, setFindText] = useState('')
+  const findBox = useRef<HTMLDivElement>(null)
+  useDismiss(findBox, p.findResults !== null, p.onClearFind)
+
+  const addChip = () => {
+    const chip = parseFilter(`${chipMode}:${chipText}`)
+    if (!chip) return
+    p.onFilters([...p.filters.filter(c => !(c.key === chip.key && c.value === chip.value)), chip])
+    setChipText('')
+  }
+  const find = () => {
+    if (!findText) return
+    p.onFind(findKind === 'json' ? `json:${findPath}:${findText}` : `${findKind}:${findText}`)
+  }
+
+  return (
+    <div className="sv-toolbar" data-testid="stream-toolbar">
+      {!p.lockSource && <SourcePicker source={p.source} onSource={p.onSource} />}
+      <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} onChange={d => d && p.onLanesBy(d)} />
+      <DimensionPicker label="Colour" value={p.colourBy} optional onChange={p.onColourBy} />
+
+      <div className="sv-search" role="group" aria-label="Filters">
+        {p.filters.map(c => (
+          <span key={`${c.mode}:${c.key}:${c.value}`} className={`sv-chip ${c.mode}`} data-testid="stream-chip">
+            <span className="k">{c.key}:</span>{c.value}
+            <button type="button" aria-label={`Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
+              title={c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
+              onClick={() => p.onFilters(p.filters.map(x => (x === c ? { ...x, mode: x.mode === 'dim' ? 'hide' : 'dim' } : x)))}>
+              {c.mode}
+            </button>
+            <button type="button" aria-label={`Remove ${c.key}:${c.value}`} onClick={() => p.onFilters(p.filters.filter(x => x !== c))}>×</button>
+          </span>
+        ))}
+        {p.hidden.map(l => (
+          <span key={`hidden:${l}`} className="sv-chip dim">
+            <span className="k">hidden lane:</span>{l}
+            <button type="button" aria-label={`Show lane ${l}`} onClick={() => p.onUnhide(l)}>×</button>
+          </span>
+        ))}
+        <select aria-label="New filter mode" value={chipMode} onChange={e => setChipMode(e.target.value as 'dim' | 'hide')}>
+          <option value="dim">dim</option>
+          <option value="hide">hide</option>
+        </select>
+        <input aria-label="Add filter" placeholder="messageType:OrderPaid  ·  json:$.status:PAID" value={chipText}
+          onChange={e => setChipText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addChip() }} />
+      </div>
+
+      <div className="sv-search" role="search" aria-label="Find" ref={findBox}>
+        <select aria-label="Find by" value={findKind} onChange={e => setFindKind(e.target.value as typeof findKind)}>
+          <option value="key">key</option>
+          <option value="entity">entity ID</option>
+          <option value="json">JSON path</option>
+          <option value="text">text</option>
+        </select>
+        {findKind === 'json' && <input aria-label="Find JSON path" value={findPath} size={12} onChange={e => setFindPath(e.target.value)} />}
+        <input aria-label="Find" placeholder="Find in this window" value={findText}
+          onChange={e => setFindText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') find() }} />
+        {p.findError && <span className="sv-error">{p.findError}</span>}
+        {p.findResults && (
+          <ul className="sv-suggest sv-suggest-fit" role="listbox" aria-label="Find results">
+            {p.findResults.length === 0 && <li aria-disabled="true">No matches in this window</li>}
+            {p.findResults.map(e => (
+              <li key={eventKey(e)} role="option" aria-selected="false" data-testid="stream-find-result" onClick={() => p.onPickFind(e)}>
+                {e.topic}:{e.partition}:{e.offset}<span className="hint">{clock(Date.parse(e.timestamp), 'milli')} · {e.lane}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <button type="button" className="sv-back" onClick={p.onBack} disabled={!p.canBack} aria-label="Back to the previous view"
+        title="Back to the previous view" data-testid="stream-back">←</button>
+      <button type="button" onClick={p.onFit} data-testid="stream-fit" title="Fit the whole recording">Fit</button>
+      <TimeWindowBar onLive={p.onLive} />
+      {p.error && <span className="sv-error" role="alert">{p.error}</span>}
+    </div>
+  )
+}

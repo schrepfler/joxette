@@ -1,9 +1,13 @@
-import ReactJson from '@microlink/react-json-view'
+import ReactJson, { type OnSelectProps } from '@microlink/react-json-view'
 
 interface JsonViewProps {
   src: object
   /** Collapse depth — default 2 */
   collapsed?: number | boolean
+  /** Called with the path (keys / indices) and value of a clicked entry. */
+  onSelect?: (path: (string | number)[], value: unknown) => void
+  /** Use the design tokens (follows dark mode) instead of the fixed light theme. */
+  themed?: boolean
 }
 
 // Custom base16 theme for a light background.
@@ -39,7 +43,35 @@ const JOXETTE_THEME = {
   base0F: '#0f766e', // INTEGERS — dark teal
 }
 
-export function JsonView({ src, collapsed = 2 }: JsonViewProps) {
+/** The same slots on design tokens, so the viewer follows dark mode (inline styles accept var()). */
+const TOKEN_THEME = {
+  base00: 'var(--surface-sunken)',
+  base01: 'var(--surface-raised)',
+  base02: 'var(--rule-strong)',
+  base03: 'var(--ink-tertiary)',
+  base04: 'var(--ink-secondary)',
+  base05: 'var(--ink-secondary)',
+  base06: 'var(--ink-primary)',
+  base07: 'var(--ink-primary)',
+  base08: 'var(--signal-error)',
+  base09: 'var(--chart-cat-1)',
+  base0A: 'var(--chart-cat-5)',
+  base0B: 'var(--chart-cat-2)',
+  base0C: 'var(--ink-tertiary)',
+  base0D: 'var(--accent)',
+  base0E: 'var(--chart-cat-5)',
+  base0F: 'var(--chart-cat-9)',
+}
+
+export function JsonView({ src, collapsed = 2, onSelect, themed = false }: JsonViewProps) {
+  const handleSelect = onSelect
+    ? (s: OnSelectProps) => {
+        // The root's own name is already shifted off `namespace`; array indices may arrive as strings or numbers.
+        const path = ([...(s.namespace ?? []), s.name] as unknown[])
+          .filter((p): p is string | number => (typeof p === 'string' && p !== '') || typeof p === 'number')
+        onSelect(path.map(p => (typeof p === 'string' && /^\d+$/.test(p) ? Number(p) : p)), s.value)
+      }
+    : false
   return (
     <div style={wrap}>
       <ReactJson
@@ -50,8 +82,9 @@ export function JsonView({ src, collapsed = 2 }: JsonViewProps) {
         displayDataTypes={false}
         displayObjectSize={false}
         enableClipboard
-        theme={JOXETTE_THEME}
-        style={style}
+        theme={themed ? TOKEN_THEME : JOXETTE_THEME}
+        style={{ ...style, background: themed ? 'var(--surface-sunken)' : '#f3f4f6' }}
+        onSelect={handleSelect}
       />
     </div>
   )
@@ -73,5 +106,4 @@ const style: React.CSSProperties = {
   textRendering: 'auto',
   WebkitFontSmoothing: 'auto',
   padding: '8px 12px',
-  background: '#f3f4f6', // surface-sunken literal — matches base00
 }

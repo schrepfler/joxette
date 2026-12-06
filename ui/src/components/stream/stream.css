@@ -123,3 +123,12 @@
 }
 @media (max-width: 860px) { .sv-gutter { width: 160px; } }
 @media (prefers-reduced-motion: reduce) { .sv-root * { transition: none !important; animation: none !important; } }
+
+/* Task 6 composition: source picker anchor, find results under their box, summary column, TimeWindowBar inside the toolbar. */
+.sv-source { position: relative; display: inline-flex; }
+.sv-suggest.sv-suggest-fit { left: -1px; right: -1px; width: auto; }
+.sv-toolbar > * { min-width: 0; max-width: 100%; }
+.sv-toolbar [data-testid="time-window-bar"] { margin-bottom: 0 !important; }
+.sv-summary { flex: none; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 8px; overflow: auto;
+  border-left: 1px solid var(--rule); background: var(--surface-raised); }
+.sv-root .sv-summary-toggle { align-self: flex-start; width: 28px; padding: 0; }
