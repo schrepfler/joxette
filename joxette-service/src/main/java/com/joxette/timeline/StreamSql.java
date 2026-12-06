@@ -1,0 +1,232 @@
+package com.joxette.timeline;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * Builds every stream timeline statement. Identifiers in the SQL text come only from
+ * validated topic names (via {@link com.joxette.db.SchemaManager#normalize}) and validated
+ * entity types; every value, header key and JSON path is a bound parameter.
+ */
+public final class StreamSql {
+
+    static final String EPOCH = "TIMESTAMPTZ '1970-01-01 00:00:00+00'";
+    static final String KEY_TEXT = "COALESCE(TRY(decode(kafka_key)), base64(kafka_key))";
+    static final String VALUE_TEXT = "TRY(decode(kafka_value))";
+    private static final Pattern ENTITY_TYPE = Pattern.compile("[a-z][a-z0-9_]*");
+
+    // ------------------------------------------------------------------ config tables
+
+    public SqlQuery topicConfigs(List<String> topics) {
+        return new SqlQuery("SELECT topic, mode, paused FROM topic_configs WHERE topic IN (" + placeholders(topics.size()) + ")",
+                new ArrayList<>(topics));
+    }
+
+    public SqlQuery entityTypeBuckets(String type) {
+        return new SqlQuery("SELECT bucket_count FROM entity_type_configs WHERE entity_type = ?", List.of(type));
+    }
+
+    public SqlQuery entitySourceTopics(String type) {
+        return new SqlQuery("SELECT DISTINCT topic FROM entity_source_mappings WHERE entity_type = ? ORDER BY topic", List.of(type));
+    }
+
+    public SqlQuery entityTypesForTopics(List<String> topics) {
+        return new SqlQuery("SELECT DISTINCT entity_type FROM entity_source_mappings WHERE topic IN ("
+                + placeholders(topics.size()) + ") ORDER BY entity_type", new ArrayList<>(topics));
+    }
+
+    /** A cheap read of the config tables: the follow stream's catalog health probe. */
+    public SqlQuery probe() {
+        return new SqlQuery("SELECT count(*) AS n FROM topic_configs", List.of());
+    }
+
+    // ------------------------------------------------------------------ density
+
+    public SqlQuery density(ResolvedSource src, StreamQuery q, long stepSeconds, Instant alignedFrom, Instant alignedTo) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src, alignedFrom, alignedTo);
+        s.text("), keyed AS (SELECT ");
+        value(s, q.lanesBy());
+        s.text(" AS lane, ");
+        colour(s, q.colourBy());
+        s.text(" AS colour, epoch_ms(time_bucket(to_seconds(").param("CAST(? AS BIGINT)", stepSeconds)
+         .text("), kafka_timestamp, " + EPOCH + ")) AS t FROM src");
+        where(s, q.hideFilters());
+        s.text("), counted AS (SELECT lane, colour, t, count(*) AS n FROM keyed GROUP BY lane, colour, t)");
+        s.text(", totals AS (SELECT lane, sum(n) AS total, ");
+        if (q.pinned().isEmpty()) {
+            s.text("FALSE");
+        } else {
+            s.text("(lane IN (");
+            for (int i = 0; i < q.pinned().size(); i++) {
+                if (i > 0) s.text(", ");
+                s.param("CAST(? AS VARCHAR)", q.pinned().get(i));
+            }
+            s.text("))");
+        }
+        s.text(" AS is_pinned FROM counted GROUP BY lane)");
+        s.text(", ranked AS (SELECT lane, total, is_pinned,"
+                + " row_number() OVER (PARTITION BY is_pinned ORDER BY total DESC, lane) AS rnk FROM totals)");
+        // pinned values take their slots even when they have no events, so the rest share what is left
+        s.text(", kept AS (SELECT lane, total, is_pinned OR rnk <= ")
+         .param("CAST(? AS INTEGER)", StreamLimits.MAX_LANES - q.pinned().size()).text(" AS keep FROM ranked)");
+        s.text(" SELECT CASE WHEN k.keep THEN c.lane END AS lane, c.colour, c.t, CAST(sum(c.n) AS BIGINT) AS n,"
+                + " (SELECT count(*) FROM kept WHERE NOT keep) AS other_values"
+                + " FROM counted c JOIN kept k ON c.lane = k.lane"
+                + " GROUP BY 1, 2, 3 ORDER BY 1 NULLS LAST, 3, 2");
+        return s.build();
+    }
+
+    // ------------------------------------------------------------------ events
+
+    /**
+     * Events after {@code after} (exclusive) in {@code (kafka_timestamp, topic, partition, offset)}
+     * order. Callers pass {@code limit + 1} to detect a further page.
+     *
+     * @param findEntityTypes entity types routed from the source topics; used by {@code find=entity:}
+     */
+    public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
+                           List<String> findEntityTypes) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src, q.from(), q.to());
+        s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
+                + " kafka_value, headers, message_type, entity_id, ");
+        value(s, q.lanesBy());
+        s.text(" AS lane, ");
+        colour(s, q.colourBy());
+        s.text(" AS colour FROM src");
+        where(s, q.hideFilters());
+        if (find != null) {
+            s.text(" AND ");
+            find(s, src, find, findEntityTypes);
+        }
+        s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset ORDER BY recorded_at DESC) = 1)");
+        s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
+                + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
+                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview, kafka_value, headers FROM keyed");
+        if (after != null) {
+            s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset) > (")
+             .param("CAST(? AS BIGINT)", after.timestampMicros()).text(", ")
+             .param("CAST(? AS VARCHAR)", after.topic()).text(", ")
+             .param("CAST(? AS INTEGER)", after.partition()).text(", ")
+             .param("CAST(? AS BIGINT)", after.offset()).text(")");
+        }
+        s.text(" ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset LIMIT ").param("CAST(? AS INTEGER)", limit);
+        return s.build();
+    }
+
+    // ------------------------------------------------------------------ pieces
+
+    private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {
+        if (src.isEntity()) {
+            ResolvedSource.EntityTable e = src.entity();
+            s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
+                    + " headers, message_type, entity_id FROM " + e.table() + " WHERE bucket = ")
+             .param("CAST(? AS INTEGER)", e.bucket())
+             .text(" AND entity_id = ").param("CAST(? AS VARCHAR)", e.id());
+            window(s, from, to);
+            return;
+        }
+        List<ResolvedSource.TopicTable> topics = src.topics();
+        for (int i = 0; i < topics.size(); i++) {
+            if (i > 0) s.text(" UNION ALL ");
+            s.text("SELECT ").param("CAST(? AS VARCHAR)", topics.get(i).topic())
+             .text(" AS topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
+                     + " headers, message_type, CAST(NULL AS VARCHAR) AS entity_id FROM " + topics.get(i).table() + " WHERE TRUE");
+            window(s, from, to);
+        }
+    }
+
+    private static void window(Sql s, Instant from, Instant to) {
+        if (from != null) s.text(" AND kafka_timestamp >= make_timestamptz(").param("CAST(? AS BIGINT)", micros(from)).text(")");
+        if (to != null) s.text(" AND kafka_timestamp < make_timestamptz(").param("CAST(? AS BIGINT)", micros(to)).text(")");
+    }
+
+    /** {@code COALESCE(CAST(<expr> AS VARCHAR), '(none)')}. */
+    private static void value(Sql s, StreamDimension d) {
+        s.text("COALESCE(CAST(");
+        switch (d.kind()) {
+            case TOPIC -> s.text("topic");
+            case PARTITION -> s.text("kafka_partition");
+            case MESSAGE_TYPE -> s.text("message_type");
+            case KEY -> s.text(KEY_TEXT);
+            case HEADER -> s.text("headers_get(headers, ").param("CAST(? AS VARCHAR)", d.arg()).text(")");
+            case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", d.arg()).text("))");
+        }
+        s.text(" AS VARCHAR), '" + StreamLimits.NONE + "')");
+    }
+
+    private static void colour(Sql s, StreamDimension d) {
+        if (d == null) s.text("CAST(NULL AS VARCHAR)");
+        else value(s, d);
+    }
+
+    private static void where(Sql s, List<StreamFilter> hide) {
+        s.text(" WHERE TRUE");
+        for (StreamFilter f : hide) {
+            s.text(" AND ");
+            value(s, f.key());
+            s.text(" <> ").param("CAST(? AS VARCHAR)", f.value());
+        }
+    }
+
+    private static void find(Sql s, ResolvedSource src, StreamFind find, List<String> entityTypes) {
+        switch (find.kind()) {
+            case KEY -> s.text(KEY_TEXT + " = ").param("CAST(? AS VARCHAR)", find.value());
+            case TEXT -> s.text("contains(COALESCE(" + VALUE_TEXT + ", ''), ").param("CAST(? AS VARCHAR)", find.value()).text(")");
+            case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", find.path())
+                          .text(")) = ").param("CAST(? AS VARCHAR)", find.value());
+            case ENTITY -> {
+                if (src.isEntity()) {
+                    s.text("entity_id = ").param("CAST(? AS VARCHAR)", find.value());
+                    return;
+                }
+                List<String> types = entityTypes.stream().filter(t -> ENTITY_TYPE.matcher(t).matches()).toList();
+                if (types.isEmpty()) {
+                    s.text("FALSE");
+                    return;
+                }
+                s.text("(topic, kafka_partition, kafka_offset) IN (");
+                for (int i = 0; i < types.size(); i++) {
+                    if (i > 0) s.text(" UNION ALL ");
+                    s.text("SELECT topic, kafka_partition, kafka_offset FROM lake.main.entity_" + types.get(i) + " WHERE entity_id = ")
+                     .param("CAST(? AS VARCHAR)", find.value());
+                }
+                s.text(")");
+            }
+        }
+    }
+
+    static long micros(Instant t) {
+        return Math.addExact(Math.multiplyExact(t.getEpochSecond(), 1_000_000L), t.getNano() / 1_000L);
+    }
+
+    private static String placeholders(int n) {
+        return String.join(", ", java.util.Collections.nCopies(n, "?"));
+    }
+
+    /** Text and parameters appended together, so their order always agrees. */
+    private static final class Sql {
+        private final StringBuilder sb = new StringBuilder();
+        private final List<Object> params = new ArrayList<>();
+
+        Sql text(String text) {
+            sb.append(text);
+            return this;
+        }
+
+        Sql param(String placeholderSql, Object value) {
+            sb.append(placeholderSql);
+            params.add(value);
+            return this;
+        }
+
+        SqlQuery build() {
+            return new SqlQuery(sb.toString(), params);
+        }
+    }
+}
