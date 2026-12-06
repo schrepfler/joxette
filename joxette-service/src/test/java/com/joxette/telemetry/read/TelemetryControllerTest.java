@@ -4,6 +4,7 @@ import com.joxette.api.error.GlobalExceptionHandler;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -42,10 +43,16 @@ class TelemetryControllerTest {
     @Mock TelemetryQueryService queries;
     @Mock TelemetryLiveHub hub;
     MockMvc mvc;
+    final BackgroundTaskRegistry registry = new BackgroundTaskRegistry();
+
+    @AfterEach
+    void stopWriters() {
+        registry.stop();
+    }
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.standaloneSetup(new TelemetryController(queries, hub, JsonMapper.builder().build(), new BackgroundTaskRegistry()))
+        mvc = MockMvcBuilders.standaloneSetup(new TelemetryController(queries, hub, JsonMapper.builder().build(), registry))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
         when(hub.subscribe(any(), any())).thenReturn(() -> { });

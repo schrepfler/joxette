@@ -1,5 +1,6 @@
 package com.joxette.telemetry.read;
 
+import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import org.springframework.http.MediaType;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -27,7 +28,12 @@ public final class SseEventWriter {
 
     public SseEventWriter(SseEmitter emitter, BackgroundTaskRegistry registry) {
         this.emitter = emitter;
-        this.handle = registry.submit("telemetry-sse-writer", this::drain);
+        try {
+            this.handle = registry.submit("telemetry-sse-writer", this::drain);
+        } catch (IllegalStateException e) {
+            // registry no longer accepts tasks: the node is shutting down -> typed 503, not 500
+            throw new UpstreamUnavailableException("Telemetry live streams are shutting down");
+        }
     }
 
     /** Queues an event without blocking; throws once the writer is closed or when the buffer is full. */
@@ -37,6 +43,8 @@ public final class SseEventWriter {
             close();
             throw new IOException("SSE client too slow: " + CAPACITY + " events buffered");
         }
+        // a concurrent close() may have cleared the queue just before our offer landed
+        if (closed.get()) throw new IOException("SSE stream closed");
     }
 
     public void event(String name, String data) throws IOException {
