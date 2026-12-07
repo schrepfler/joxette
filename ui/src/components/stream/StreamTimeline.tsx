@@ -24,6 +24,7 @@ import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { ColourLegend, StreamToolbar } from './StreamToolbar'
+import type { ValueSuggest } from './streamSuggest'
 import { clock, colourIndex, readStreamColors, short, type StreamColors } from './streamDraw'
 import {
   buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
@@ -433,6 +434,14 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
 
   // ---- chips and summary -----------------------------------------------------------------------
   const setFilters = (filters: FilterChip[]) => setUrlNow(s => ({ ...s, filters }))
+  // Suggestions for filter values and lane pins: this panel's source, hide chips and window.
+  const suggestValues = useCallback<ValueSuggest>(async (dim, prefix, signal) => {
+    if (!source) return []
+    const hide = url.filters.filter(f => f.mode === 'hide')
+    const values = await streamTimelineApi.values(source, hide, dim, view.t0, view.t1, { prefix, limit: 20 }, signal)
+    return values.map(v => ({ value: v.value, hint: short(v.count) }))
+  }, [source, url.filters, view.t0, view.t1])
+
   const isDimmed = useMemo(() => isDimmedBy(url.filters, lanesBy, colourBy), [url.filters, lanesBy, colourBy])
   // I3: a dim chip the client cannot judge must not look active: the toolbar says so and offers hide.
   const chipSupport = useMemo(() => {
@@ -493,6 +502,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         onLive={() => { setHistory([]); goLive(spanMs, URL_SPAN_BOUNDS) }}
         error={dataError ?? fitError}
         dimSupport={c => chipSupport.get(c) ?? null}
+        suggestValues={suggestValues}
       />
       {colourBy && legend && <ColourLegend dimension={colourBy} entries={legend} />}
       {data.unattributed && unattributedType ? (
@@ -513,6 +523,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
           onHide={lane => setUrlNow(u => ({ ...u, hidden: [...u.hidden, lane] }))}
           onReorder={(lane, before) => setUrlNow(u => ({ ...u, order: moveLane(visible, lane, before === '__other__' ? null : before) }))}
           onRetry={data.retry}
+          lanesBy={lanesBy} suggestValues={suggestValues}
         />
         <div ref={stageRef} className="sv-stage" data-stale={data.stale ? 'true' : undefined} aria-busy={data.stale || undefined}
           style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex' }}>

@@ -6,7 +6,9 @@ import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-d
 import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge'
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge'
 import type { Edge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/types'
-import type { LaneState } from '../../api/streamTimeline'
+import type { LaneDimension, LaneState } from '../../api/streamTimeline'
+import { StreamCombobox } from './StreamCombobox'
+import type { ValueSuggest } from './streamSuggest'
 import { rate, short } from './streamDraw'
 
 export interface GutterLane {
@@ -33,6 +35,9 @@ interface StreamLanesProps {
   onHide(lane: string): void
   onReorder(lane: string, before: string | null): void
   onRetry(): void
+  /** The current lanes dimension: the "Pin a lane" box suggests its values. */
+  lanesBy: LaneDimension
+  suggestValues?: ValueSuggest
 }
 
 const LANE_DND_TYPE = 'joxette:stream-lane'
@@ -55,6 +60,7 @@ export function StreamLanes(props: StreamLanesProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const menuOpener = useRef<HTMLElement | null>(null)
   const [menu, setMenu] = useState<{ lane: string; left: number; top: number } | null>(null)
+  const [pinText, setPinText] = useState('')
   const propsRef = useRef(props)
   propsRef.current = props
   const order = props.lanes.filter(l => !l.isOther).map(l => l.key)
@@ -107,7 +113,18 @@ export function StreamLanes(props: StreamLanesProps) {
 
   return (
     <div className="sv-gutter">
-      <div className="sv-axis-gap"><span>Lanes</span></div>
+      <div className="sv-axis-gap">
+        <span>Lanes</span>
+        <StreamCombobox label="Pin a lane" placeholder="Pin…" size={10} className="sv-pin-box" value={pinText} onChange={setPinText}
+          onCommit={v => {
+            if (!v) return
+            // onPin toggles: a lane already pinned stays pinned.
+            if (!props.lanes.some(l => l.key === v && l.pinned)) props.onPin(v)
+            setPinText('')
+          }}
+          suggest={(t, s) => props.suggestValues?.(props.lanesBy, t, s) ?? Promise.resolve([])}
+          suggestKey={['stream', 'pin', props.lanesBy]} />
+      </div>
       <div ref={scroller} className="sv-lanes-scroll" onScroll={e => props.onScroll(e.currentTarget.scrollTop)}>
         {props.lanes.map(lane => (
           <LaneRow key={lane.key} lane={lane} height={props.laneHeight} orderRef={orderRef} propsRef={propsRef}

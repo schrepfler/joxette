@@ -248,19 +248,19 @@ describe('StreamTimeline', () => {
     expect(json.querySelector('[data-testid=stream-chip-value]')!.textContent).toBe('PAID')
 
     fireEvent.click(screen.getByRole('button', { name: 'Change value of json:$.status filter, now PAID' }))
-    let input = screen.getByRole('textbox', { name: 'New value for json:$.status filter' })
+    let input = screen.getByRole('combobox', { name: 'New value for json:$.status filter' })
     fireEvent.change(input, { target: { value: 'OPEN' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(fs()).toEqual(['dim:json:$.status:OPEN', 'hide:partition:3']))
 
     // Escape cancels; a non-integer partition is refused on Enter and dropped on blur.
     fireEvent.click(screen.getByRole('button', { name: 'Change value of partition filter, now 3' }))
-    input = screen.getByRole('textbox', { name: 'New value for partition filter' })
+    input = screen.getByRole('combobox', { name: 'New value for partition filter' })
     fireEvent.change(input, { target: { value: '7' } })
     fireEvent.keyDown(input, { key: 'Escape' })
-    expect(screen.queryByRole('textbox', { name: 'New value for partition filter' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'New value for partition filter' })).toBeNull()
     fireEvent.click(within(part).getByTestId('stream-chip-value'))
-    input = screen.getByRole('textbox', { name: 'New value for partition filter' })
+    input = screen.getByRole('combobox', { name: 'New value for partition filter' })
     fireEvent.change(input, { target: { value: 'x' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(input.getAttribute('aria-invalid')).toBe('true')
@@ -268,10 +268,23 @@ describe('StreamTimeline', () => {
     expect(fs()).toEqual(['dim:json:$.status:OPEN', 'hide:partition:3'])
   })
 
+  it('suggests values for a chip being edited and applies the picked one', async () => {
+    const valuesSpy = vi.spyOn(streamTimelineApi, 'values').mockResolvedValue([{ value: 'OPEN', count: 4 }])
+    const router = mount('/?src=topics:orders&lanes=topic&f=dim:json:$.status:PAID')
+    fireEvent.click(await screen.findByRole('button', { name: 'Change value of json:$.status filter, now PAID' }))
+    const input = screen.getByRole('combobox', { name: 'New value for json:$.status filter' })
+    fireEvent.change(input, { target: { value: 'O' } })
+    const option = await screen.findByRole('option', { name: /OPEN/ })
+    expect(valuesSpy).toHaveBeenLastCalledWith({ kind: 'topics', topics: ['orders'] }, [], 'json:$.status', T0, T1,
+      { prefix: 'O', limit: 20 }, expect.any(AbortSignal))
+    fireEvent.mouseDown(option)
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['dim:json:$.status:OPEN']))
+  })
+
   it('merges a chip edited into a duplicate of another', async () => {
     const router = mount('/?src=topics:orders&f=dim:key:a&f=dim:key:b')
     fireEvent.click(await screen.findByRole('button', { name: 'Change value of key filter, now b' }))
-    const input = screen.getByRole('textbox', { name: 'New value for key filter' })
+    const input = screen.getByRole('combobox', { name: 'New value for key filter' })
     fireEvent.change(input, { target: { value: 'a' } })
     fireEvent.blur(input)
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['dim:key:a']))

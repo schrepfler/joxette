@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ValueSuggest } from './streamSuggest'
 import { dropBefore, StreamLanes, type GutterLane } from './StreamLanes'
 
 // pragmatic-drag-and-drop needs real HTML5 drag events; capture its configs and drive them directly.
@@ -37,9 +39,14 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function setup(lanes: GutterLane[]) {
+function setup(lanes: GutterLane[], suggestValues?: ValueSuggest) {
   const handlers = { onScroll: vi.fn(), onColour: vi.fn(), onPin: vi.fn(), onHide: vi.fn(), onReorder: vi.fn(), onRetry: vi.fn() }
-  render(<StreamLanes lanes={lanes} laneHeight={44} scrollTop={0} palette={['#111111', '#222222']} {...handlers} />)
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <StreamLanes lanes={lanes} laneHeight={44} scrollTop={0} palette={['#111111', '#222222']} lanesBy="topic"
+        suggestValues={suggestValues} {...handlers} />
+    </QueryClientProvider>,
+  )
   return handlers
 }
 
@@ -95,6 +102,19 @@ describe('StreamLanes (index.html 2299-2330, 2383-2438)', () => {
     expect(dropBefore(['a', 'b'], 'b', 'a', 'bottom')).toBeNull()        // a's bottom = before b = b itself
     expect(dropBefore(['a', 'b'], 'a', 'b', null)).toBeNull()
     expect(dropBefore(['a', 'b'], 'b', 'a', 'top')).toEqual({ before: 'a' })
+  })
+  it('pins a lane picked from the values of the lanes dimension, leaving one already pinned alone', async () => {
+    const suggest = vi.fn<ValueSuggest>(async () => [{ value: 'payments' }, { value: 'orders' }])
+    const h = setup([lane('orders', { pinned: true })], suggest)
+    const box = screen.getByRole('combobox', { name: 'Pin a lane' })
+    fireEvent.focus(box)
+    fireEvent.mouseDown(await screen.findByRole('option', { name: 'payments' }))
+    expect(suggest).toHaveBeenCalledWith('topic', '', expect.any(AbortSignal))
+    expect(h.onPin).toHaveBeenCalledWith('payments')
+    expect((box as HTMLInputElement).value).toBe('')
+    fireEvent.change(box, { target: { value: 'orders' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(h.onPin).toHaveBeenCalledTimes(1)
   })
   it('moves a focused lane with Alt+Up and Alt+Down', () => {
     const h = setup([lane('a'), lane('b'), lane('c')])

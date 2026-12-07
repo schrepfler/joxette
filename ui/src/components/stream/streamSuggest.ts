@@ -1,0 +1,19 @@
+import { LOW_CARDINALITY, type FieldsResponse, type FilterKey } from '../../api/streamTimeline'
+
+/** One suggestion in a {@link StreamCombobox} list. */
+export interface ComboOption { value: string; label?: string; hint?: string; group?: string; mark?: string }
+/** Values of `dim` starting with `prefix`, in the current source, hide chips and window. */
+export type ValueSuggest = (dim: FilterKey, prefix: string, signal: AbortSignal) => Promise<ComboOption[]>
+
+const DETECTED = 'Detected fields'
+
+/** Detected JSON paths containing `text`: low-cardinality first (a good lane), then by how often they are present. */
+export function pathOptions(fields: Pick<FieldsResponse, 'paths'> | null | undefined, text: string): ComboOption[] {
+  if (!fields) return []
+  const hint = (present: number, distinct: number) => `${Math.round(present * 100)}% · ${distinct}${distinct >= 1000 ? '+' : ''} values`
+  return fields.paths
+    .filter(p => p.path.includes(text))
+    .map(p => ({ p, low: p.distinct <= LOW_CARDINALITY }))
+    .sort((a, b) => Number(b.low) - Number(a.low))   // stable: keeps the server's present-descending order within each group
+    .map(({ p, low }) => ({ value: p.path, group: DETECTED, hint: hint(p.present, p.distinct), ...(low ? { mark: 'good lane' } : {}) }))
+}

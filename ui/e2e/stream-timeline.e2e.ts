@@ -232,6 +232,8 @@ async function mockBackend(page: Page): Promise<Mock> {
     const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
     return route.fulfill({ json: { value: JSON.stringify({ order_id: entityIdOf(offset), status: 'PAID', amount: 99.5 }), headers: [] } })
   })
+  // Filter-value and lane-pin suggestions.
+  await page.route(`${API}/v1/timeline/values**`, route => route.fulfill({ json: { values: [{ value: 'PAID', count: 7 }, { value: 'OPEN', count: 3 }] } }))
   // The first-visit lanes default and the lanes / colour pickers' entity options.
   await page.route(`${API}/v1/timeline/fields**`, route => route.fulfill({ json: {
     paths: [{ path: '$.status', present: 1, distinct: 2, sampleValues: ['PAID', 'OPEN'] }], entityTypes: [], messageTypes: true, sampled: 10 } }))
@@ -354,8 +356,8 @@ test('a copied URL reopens the same view', async ({ page, context }) => {
   const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + 10_000)}&${src('orders,payments')}`)
   await eventsMode(page)
-  await page.getByLabel('Add filter').fill('messageType:OrderPaid')
-  await page.getByLabel('Add filter').press('Enter')
+  await page.getByRole('combobox', { name: 'Add filter' }).fill('messageType:OrderPaid')
+  await page.getByRole('combobox', { name: 'Add filter' }).press('Enter')
   await expect(page.getByTestId('stream-chip')).toHaveCount(1)
   await clickEvent(page, FROM + 3000, 1)
   await expect(page.getByTestId('stream-side-panel')).toBeVisible()
@@ -403,8 +405,8 @@ test('a dim chip the timeline cannot judge says so, and one click makes it a ser
   const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + 10_000)}&${src('orders,payments')}`)
   await eventsMode(page)
-  await page.getByLabel('Add filter').fill('header:__TypeId__:Order')
-  await page.getByLabel('Add filter').press('Enter')
+  await page.getByRole('combobox', { name: 'Add filter' }).fill('header:__TypeId__:Order')
+  await page.getByRole('combobox', { name: 'Add filter' }).press('Enter')
   const chip = page.getByTestId('stream-chip')
   await expect(chip).toHaveAttribute('data-dim-support', 'never')
   await expect(chip.getByTestId('stream-chip-note')).toHaveText("can't dim")
@@ -434,4 +436,14 @@ test('P5: leaving live mode does not move the canvas (the toolbar keeps its heig
   await expect(page.getByTestId('time-window-live')).toBeEnabled()
   await expect.poll(async () => (await canvasBox(page)).y).toBe(liveBox.y)
   expect(mock.violations).toEqual([])
+})
+
+test('autocomplete a JSON path into lanes', async ({ page }) => {
+  await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}`)
+  await page.getByRole('combobox', { name: 'Lanes', exact: true }).selectOption('json:')
+  const box = page.getByRole('combobox', { name: 'Lanes JSON path' })
+  await box.fill('$.st')
+  await page.getByRole('option', { name: /\$\.status/ }).click()
+  await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('json:$.status')
 })
