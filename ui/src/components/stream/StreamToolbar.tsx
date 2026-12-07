@@ -6,9 +6,10 @@ import { useQuery } from '@tanstack/react-query'
 import { entitiesApi, topicsApi } from '../../api/client'
 import { NONE_LANE, type FieldsResponse, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { clock, colourIndex, short } from './streamDraw'
-import { parseDimension, parseFilter, parseFilterKey, parseSource } from './streamUrlState'
+import { parseFilter, parseFilterKey, parseSource } from './streamUrlState'
 import { StreamCombobox } from './StreamCombobox'
-import { entityOptions, pathOptions, type ValueSuggest } from './streamSuggest'
+import { DimensionPicker } from './StreamDimensionPicker'
+import { entityOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { eventKey } from './streamLayout'
 import type { DimSupport, LegendEntry } from './streamView'
 
@@ -43,6 +44,8 @@ export interface StreamToolbarProps {
   fields?: FieldsResponse | null
   /** Values of a filter key in this panel's source and window, for the chip and "Add filter" suggestions. */
   suggestValues?: ValueSuggest
+  /** Header keys of this panel's source and window, for the Lanes and Colour boxes. */
+  suggestHeaderKeys?: HeaderKeySuggest
 }
 
 /** Palette slots: the same `--chart-cat-N` tokens and hash the canvas uses for a colour value. */
@@ -80,11 +83,6 @@ function dimNote(s: DimSupport | null): string | null {
   if (s.support === 'never') return 'Cannot dim: the timeline\'s events do not carry header values. Hide filters are applied by the server.'
   return `Cannot dim ${s.undecided} of ${s.total} events in view: their preview is cut at 256 characters or is not JSON. Hide filters are applied by the server.`
 }
-
-const BASIC: { value: string; label: string }[] = [
-  { value: 'topic', label: 'Topic' }, { value: 'partition', label: 'Partition' }, { value: 'messageType', label: 'Message type' },
-  { value: 'header:', label: 'Header…' }, { value: 'json:', label: 'JSON path…' },
-]
 
 /**
  * Closes a popup on Esc or a pointer press outside `ref`. Esc is claimed (preventDefault) so the
@@ -126,61 +124,6 @@ function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>) {
   const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
     : i < 0 ? 0 : Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))
   items[next].focus()
-}
-
-/** A lanes / colour dimension: a select, plus a text box for a header key or JSON path. */
-function DimensionPicker({ label, value, optional, entityTypes, fields, onChange }: {
-  label: string; value: LaneDimension | null; optional: boolean; entityTypes: string[]; fields: FieldsResponse | null
-  onChange(d: LaneDimension | null): void
-}) {
-  const kind = value === null ? '' : value.startsWith('header:') ? 'header:' : value.startsWith('json:') ? 'json:' : value
-  const [arg, setArg] = useState(value && (kind === 'header:' || kind === 'json:') ? value.slice(kind.length) : '')
-  const [pending, setPending] = useState<string | null>(null)
-  // M7: the URL value can change under the picker (back navigation, a pasted link): follow it.
-  useEffect(() => {
-    setArg(value && (value.startsWith('header:') || value.startsWith('json:')) ? value.slice(value.indexOf(':') + 1) : '')
-    setPending(null)
-  }, [value])
-  const current = pending ?? kind
-  // The current value stays an option even when /fields does not (yet) list its type.
-  const entityOptions = [...new Set([...entityTypes.map(t => `entity:${t}`), ...(value?.startsWith('entity:') ? [value] : [])])]
-    .map(v => ({ value: v, label: `Entity · ${v.slice(7)}` }))
-  const commit = (k: string, a: string) => {
-    if (k === '') return onChange(null)
-    const d = parseDimension(k === 'header:' || k === 'json:' ? k + a : k)
-    if (d) {
-      setPending(null)
-      onChange(d)
-    }
-  }
-  return (
-    <label>
-      {label}
-      <select aria-label={label} value={current} onChange={e => {
-        const k = e.target.value
-        if (k === 'header:' || k === 'json:') {
-          if (k !== kind) setArg('')
-          setPending(k)
-        } else commit(k, '')
-      }}>
-        {optional && <option value="">None</option>}
-        {BASIC.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-        {entityOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-      {current === 'header:' && (
-        <input aria-label={`${label} header key`} value={arg} placeholder="__TypeId__" size={14}
-          onChange={e => setArg(e.target.value)}
-          onBlur={() => commit(current, arg)}
-          onKeyDown={e => { if (e.key === 'Enter') commit(current, arg) }} />
-      )}
-      {current === 'json:' && (
-        // Detected paths from /timeline/fields, no request of its own; free text still commits.
-        <StreamCombobox label={`${label} JSON path`} value={arg} placeholder="$.order.id" size={14}
-          onChange={setArg} onCommit={a => commit('json:', a)} onBlur={() => commit(current, arg)}
-          localOptions={t => pathOptions(fields, t)} />
-      )}
-    </label>
-  )
 }
 
 function SourcePicker({ source, onSource }: { source: StreamSource | null; onSource(s: StreamSource): void }) {
@@ -380,10 +323,9 @@ export function StreamToolbar(p: StreamToolbarProps) {
     <div className="sv-toolbar" data-testid="stream-toolbar">
       {!p.lockSource && <SourcePicker source={p.source} onSource={p.onSource} />}
       <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} entityTypes={p.entityTypes ?? []} fields={p.fields ?? null}
-        onChange={d => d && p.onLanesBy(d)} />
+        headerKeys={p.suggestHeaderKeys} onChange={d => d && p.onLanesBy(d)} />
       <DimensionPicker label="Colour" value={p.colourBy} optional entityTypes={p.colourEntityTypes ?? p.entityTypes ?? []}
-        fields={p.fields ?? null}
-        onChange={p.onColourBy} />
+        fields={p.fields ?? null} headerKeys={p.suggestHeaderKeys} onChange={p.onColourBy} />
 
       <div className="sv-search" role="group" aria-label="Filters">
         {p.filters.map(c => (

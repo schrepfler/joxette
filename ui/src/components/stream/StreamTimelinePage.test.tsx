@@ -65,6 +65,12 @@ function mountPage(path: string) {
 }
 const params = (r: ReturnType<typeof mountPage>) => new URLSearchParams(r.history.location.search)
 const TWO = '/?p0.src=topics:orders&p0.lanes=topic&p1.src=topics:payments&p1.lanes=topic'
+/** Types a dimension into a Lanes / Colour box and commits it with Enter. */
+const commitText = (box: HTMLElement, text: string) => {
+  fireEvent.focus(box)
+  fireEvent.change(box, { target: { value: text } })
+  fireEvent.keyDown(box, { key: 'Enter' })
+}
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
@@ -75,6 +81,7 @@ beforeEach(() => {
   vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: EVENTS, cursor: null, hasMore: false })
   vi.spyOn(streamTimelineApi, 'eventRecord').mockResolvedValue(null)
   vi.spyOn(streamTimelineApi, 'fields').mockResolvedValue({ paths: [], entityTypes: [], messageTypes: false, sampled: 0 })
+  vi.spyOn(streamTimelineApi, 'headerKeys').mockResolvedValue({ keys: [], sampled: 0 })
   vi.spyOn(topicsApi, 'list').mockResolvedValue([])
   localStorage.clear()
   setWindow(T0, T1, URL_SPAN_BOUNDS)
@@ -173,7 +180,7 @@ describe('StreamTimelinePage', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' })
     fireEvent.keyDown(within(p1).getByTestId('stream-canvas'), { key: 'ArrowRight' })
     // A URL write in panel 2 lands its selection at once; panel 1's pending write must not land after it.
-    fireEvent.change(within(p1).getByRole('combobox', { name: 'Lanes' }), { target: { value: 'partition' } })
+    commitText(within(p1).getByRole('combobox', { name: 'Lanes' }), 'partition')
     await act(async () => { await new Promise(r => setTimeout(r, URL_WRITE_SETTLE_MS * 3)) })
     expect(params(router).get('p0.sel')).toBeNull()
     expect(params(router).get('p1.sel')).toBe('orders:0:1')
@@ -243,7 +250,7 @@ describe('StreamTimelinePage', () => {
     startDrag(d)
     act(() => targetOn(roots[1])!.onDragEnter!({ source: { data: d } }))
     expect(roots[1].classList.contains('split-target')).toBe(true)
-    fireEvent.change(within(roots[1]).getByRole('combobox', { name: 'Lanes' }), { target: { value: 'partition' } })
+    commitText(within(roots[1]).getByRole('combobox', { name: 'Lanes' }), 'partition')
     await waitFor(() => expect(roots[1].classList.contains('split-target')).toBe(false))
   })
 })

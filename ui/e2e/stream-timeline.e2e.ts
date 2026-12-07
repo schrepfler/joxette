@@ -10,6 +10,14 @@ const MAX_EVENTS = 2000
 const MAX_LANES = 50
 const MAX_TOPICS = 20
 const MAX_STEP_S = 366 * 86_400
+const MAX_HEADER_KEYS = 50
+const MAX_HEADER_KEY_QUERY = 128
+/** The only params /timeline/header-keys takes. */
+const HEADER_KEYS_PARAMS = new Set(['topics', 'entity', 'entityType', 'from', 'to', 'q', 'limit'])
+const HEADER_KEYS = [
+  { key: 'status-code', present: 0.98, distinct: 3, sampleValues: ['200', '404'] },
+  { key: 'trace-id', present: 1, distinct: 1000, sampleValues: [] },
+]
 
 /** Topic data: one event per second per lane from here on (so a live view has data too). */
 const TOPIC_FROM = FROM - 2 * HOUR
@@ -25,6 +33,7 @@ interface Mock {
   events: URL[]
   follow: URL[]
   range: URL[]
+  headerKeys: URL[]
   /** Requests that broke the documented server contract (the real server answers 400). */
   violations: string[]
 }
@@ -177,7 +186,7 @@ function mockEvents(q: Query, from: number, to: number, limit: number, start: nu
 }
 
 async function mockBackend(page: Page): Promise<Mock> {
-  const mock: Mock = { density: [], events: [], follow: [], range: [], violations: [] }
+  const mock: Mock = { density: [], events: [], follow: [], range: [], headerKeys: [], violations: [] }
   await page.route(`${API}/**`, route => route.fulfill({ json: [] }))      // registered first, matches last
   await page.route(`${API}/v1/topics`, route => route.fulfill({ json: [
     { topic: 'orders', mode: 'both', paused: false, active: true },
@@ -268,6 +277,25 @@ async function mockBackend(page: Page): Promise<Mock> {
   })
   // Filter-value and lane-pin suggestions.
   await page.route(`${API}/v1/timeline/values**`, route => route.fulfill({ json: { values: [{ value: 'PAID', count: 7 }, { value: 'OPEN', count: 3 }] } }))
+  // The Lanes / Colour box's header keys: only the documented params (the real server answers 400 otherwise).
+  await page.route(`${API}/v1/timeline/header-keys**`, route => {
+    const u = new URL(route.request().url())
+    mock.headerKeys.push(u)
+    const q = parseQuery(u, mock)
+    for (const name of new Set(u.searchParams.keys())) {
+      if (!HEADER_KEYS_PARAMS.has(name)) mock.violations.push(`header-keys: unexpected param ${name}`)
+    }
+    const from = Date.parse(u.searchParams.get('from') ?? '')
+    const to = Date.parse(u.searchParams.get('to') ?? '')
+    if (!(from < to)) mock.violations.push(`header-keys: from/to missing or from >= to: ${u.search}`)
+    const text = u.searchParams.get('q')
+    if (text !== null && (text === '' || text.length > MAX_HEADER_KEY_QUERY)) mock.violations.push(`header-keys: bad q: ${text}`)
+    const limit = Number(u.searchParams.get('limit') ?? 20)
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_HEADER_KEYS) mock.violations.push(`header-keys: bad limit: ${u.search}`)
+    if (q.topics.some(t => ENTITY_ONLY.has(t))) return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'entity_only topic' } })
+    const keys = HEADER_KEYS.filter(k => text === null || k.key.toLowerCase().includes(text.toLowerCase()))
+    return route.fulfill({ json: { keys: keys.slice(0, limit), sampled: 2000 } })
+  })
   // The first-visit lanes default and the lanes / colour pickers' entity options.
   await page.route(`${API}/v1/timeline/fields**`, route => {
     const entityType = new URL(route.request().url()).searchParams.get('entityType')
@@ -505,13 +533,29 @@ test('P5: leaving live mode does not move the canvas (the toolbar keeps its heig
 })
 
 test('autocomplete a JSON path into lanes', async ({ page }) => {
-  await mockBackend(page)
+  const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}`)
-  await page.getByRole('combobox', { name: 'Lanes', exact: true }).selectOption('json:')
-  const box = page.getByRole('combobox', { name: 'Lanes JSON path' })
+  const box = page.getByRole('combobox', { name: 'Lanes', exact: true })
+  await box.click()
   await box.fill('$.st')
   await page.getByRole('option', { name: /\$\.status/ }).click()
   await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('json:$.status')
+  expect(mock.violations).toEqual([])
+})
+
+test('pick a header key into lanes', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}`)
+  const box = page.getByRole('combobox', { name: 'Lanes', exact: true })
+  await expect(box).toHaveValue('Topic')
+  await box.click()
+  await box.fill('stat')
+  await expect.poll(() => mock.headerKeys.at(-1)?.searchParams.get('q') ?? null).toBe('stat')
+  await page.getByRole('option', { name: /status-code/ }).click()
+  await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('header:status-code')
+  await expect.poll(() => lastDensityParam(mock, 'lanesBy')).toBe('header:status-code')
+  await expect(box).toHaveValue('Header · status-code')
+  expect(mock.violations).toEqual([])
 })
 
 test('two stacked timelines share zoom and Live', async ({ page }) => {

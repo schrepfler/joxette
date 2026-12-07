@@ -31,6 +31,7 @@ let eventsSpy: MockInstance<typeof streamTimelineApi.events>
 let densitySpy: MockInstance<typeof streamTimelineApi.density>
 let recordSpy: MockInstance<typeof streamTimelineApi.eventRecord>
 let fieldsSpy: MockInstance<typeof streamTimelineApi.fields>
+let headerKeysSpy: MockInstance<typeof streamTimelineApi.headerKeys>
 /** jsdom lays nothing out: give elements a width, as a browser would before the first paint. */
 const STAGE_W = 1200
 
@@ -67,6 +68,18 @@ const sel = (router: ReturnType<typeof mount>) => {
   const q = new URLSearchParams(router.history.location.search)
   return q.get('p0.sel') ?? q.get('sel')
 }
+/** Types `text` into a combobox (Lanes, Colour, an entity type) and commits it with Enter. */
+const commitText = (box: HTMLElement, text: string) => {
+  fireEvent.focus(box)
+  fireEvent.change(box, { target: { value: text } })
+  fireEvent.keyDown(box, { key: 'Enter' })
+}
+/** The options a combobox lists once focused (each option's text). */
+const optionsOf = (box: HTMLElement) => {
+  fireEvent.focus(box)
+  return within(screen.getByRole('listbox', { name: `${box.getAttribute('aria-label')} suggestions` }))
+    .getAllByRole('option').map(o => o.textContent ?? '')
+}
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
@@ -79,6 +92,7 @@ beforeEach(() => {
   recordSpy = vi.spyOn(streamTimelineApi, 'eventRecord').mockResolvedValue(null)
   vi.spyOn(topicsApi, 'list').mockResolvedValue([])
   fieldsSpy = vi.spyOn(streamTimelineApi, 'fields').mockResolvedValue({ paths: [], entityTypes: [], messageTypes: false, sampled: 0 })
+  headerKeysSpy = vi.spyOn(streamTimelineApi, 'headerKeys').mockResolvedValue({ keys: [], sampled: 0 })
   localStorage.clear()
   setWindow(T0, T1, URL_SPAN_BOUNDS)
 })
@@ -143,7 +157,7 @@ describe('StreamTimeline', () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
     mount('/?src=topics:orders')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('entity:order'))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Lanes' }), { target: { value: 'messageType' } })
+    commitText(screen.getByRole('combobox', { name: 'Lanes' }), 'messageType')
     expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'messageType', colourBy: null })
   })
 
@@ -158,7 +172,7 @@ describe('StreamTimeline', () => {
     localStorage.setItem('joxette.timeline.grouping.orders', '{"lanesBy":"messageType","colourBy":"partition"}')
     mount('/?src=topics:orders')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'messageType', colourBy: 'partition' }))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Colour' }), { target: { value: 'topic' } })
+    commitText(screen.getByRole('combobox', { name: 'Colour' }), 'topic')
     expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'messageType', colourBy: 'topic' })
   })
 
@@ -186,7 +200,7 @@ describe('StreamTimeline', () => {
     localStorage.setItem('joxette.timeline.grouping.orders,payments', '{"lanesBy":"messageType","colourBy":"partition"}')
     mount('/?src=topics:orders')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('partition'))
-    fireEvent.change(screen.getByRole('combobox', { name: 'Lanes' }), { target: { value: 'topic' } })
+    commitText(screen.getByRole('combobox', { name: 'Lanes' }), 'topic')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('topic'))
 
     fireEvent.click(screen.getByTestId('stream-source'))
@@ -197,18 +211,29 @@ describe('StreamTimeline', () => {
     // Back to the first source: its density is still cached, so the pickers show the grouping.
     fireEvent.click(screen.getByRole('button', { name: /payments/ }))
     await waitFor(() => expect(screen.getByTestId('stream-source').textContent).toBe('1 topic'))
-    expect((screen.getByRole('combobox', { name: 'Lanes' }) as HTMLSelectElement).value).toBe('topic')
-    expect((screen.getByRole('combobox', { name: 'Colour' }) as HTMLSelectElement).value).toBe('')
+    expect((screen.getByRole('combobox', { name: 'Lanes' }) as HTMLInputElement).value).toBe('Topic')
+    expect((screen.getByRole('combobox', { name: 'Colour' }) as HTMLInputElement).value).toBe('None')
   })
 
   it('offers the routed entity types as lanes and colour options', async () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order', 'customer'], messageTypes: false, sampled: 1 })
     mount('/?src=topics:orders&lanes=topic')
     const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
-    await waitFor(() => expect(within(lanes).getByRole('option', { name: 'Entity · customer' })).toBeTruthy())
-    expect(within(screen.getByRole('combobox', { name: 'Colour' })).getByRole('option', { name: 'Entity · order' })).toBeTruthy()
-    fireEvent.change(lanes, { target: { value: 'entity:customer' } })
+    await waitFor(() => expect(optionsOf(lanes)).toContain('Entity · customer'))
+    expect(optionsOf(screen.getByRole('combobox', { name: 'Colour' }))).toContain('Entity · order')
+    commitText(lanes, 'entity:customer')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('entity:customer'))
+  })
+
+  it('the Lanes box lists the source\'s header keys and a picked key becomes the lanes', async () => {
+    headerKeysSpy.mockResolvedValue({ keys: [{ key: 'status-code', present: 0.98, distinct: 3, sampleValues: ['200'] }], sampled: 10 })
+    mount('/?src=topics:orders&lanes=topic')
+    const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
+    fireEvent.focus(lanes)
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /status-code/ }))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('header:status-code'))
+    expect(headerKeysSpy).toHaveBeenCalledWith({ kind: 'topics', topics: ['orders'] }, expect.any(Number), expect.any(Number),
+      { limit: 20 }, expect.anything())
   })
 
   it('notes the events in the loaded range that have no entity of the lanes type', async () => {
@@ -715,26 +740,24 @@ describe('StreamTimeline final-review fixes', () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
     mount('/?src=entities:order')
     const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
-    await waitFor(() => expect((lanes as HTMLSelectElement).value).toBe('entity:order'))
-    expect(within(lanes).getAllByRole('option').map(o => (o as HTMLOptionElement).value)).toContain('entity:order')
+    await waitFor(() => expect((lanes as HTMLInputElement).value).toBe('Entity · order'))
+    expect(optionsOf(lanes)).toContain('Entity · order')
   })
 
   it('with entity lanes the colour offers only that entity type', async () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order', 'customer'], messageTypes: false, sampled: 1 })
     mount('/?src=topics:orders&lanes=entity:order')
     const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
-    await waitFor(() => expect(within(lanes).getByRole('option', { name: 'Entity · customer' })).toBeTruthy())
-    const colourValues = () => within(screen.getByRole('combobox', { name: 'Colour' })).getAllByRole('option')
-      .map(o => (o as HTMLOptionElement).value).filter(v => v.startsWith('entity:'))
-    expect(colourValues()).toEqual(['entity:order'])
+    await waitFor(() => expect(optionsOf(lanes)).toContain('Entity · customer'))
+    expect(optionsOf(screen.getByRole('combobox', { name: 'Colour' })).filter(o => o.startsWith('Entity ·'))).toEqual(['Entity · order'])
   })
 
   it('changing lanes to another entity type clears a colour of a different entity type', async () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order', 'customer'], messageTypes: false, sampled: 1 })
     const router = mount('/?src=topics:orders&lanes=entity:order&colour=entity:order')
     const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
-    await waitFor(() => expect(within(lanes).getByRole('option', { name: 'Entity · customer' })).toBeTruthy())
-    fireEvent.change(lanes, { target: { value: 'entity:customer' } })
+    await waitFor(() => expect(optionsOf(lanes)).toContain('Entity · customer'))
+    commitText(lanes, 'entity:customer')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'entity:customer', colourBy: null }))
     expect(new URLSearchParams(router.history.location.search).get('p0.colour')).toBeNull()
     expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'entity:customer', colourBy: null })

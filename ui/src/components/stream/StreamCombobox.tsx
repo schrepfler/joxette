@@ -25,13 +25,16 @@ interface ComboboxCommon {
   testId?: string
 }
 
-/** Suggestions from a request (debounced, cached under `suggestKey`), or computed at once from data in hand. */
+/**
+ * Suggestions from a request (debounced, cached under `suggestKey`), computed at once from data in hand, or both:
+ * the local options are listed first and the requested ones follow once the typed text has settled.
+ */
 export type StreamComboboxProps = ComboboxCommon & (
   | {
     suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>
     /** Cache key for the suggestions, scoped to what they depend on; the debounced text is appended. */
     suggestKey: readonly unknown[]
-    localOptions?: never
+    localOptions?(text: string): ComboOption[]
   }
   | { localOptions(text: string): ComboOption[]; suggest?: never; suggestKey?: never }
 )
@@ -41,7 +44,9 @@ const NO_OPTIONS: ComboOption[] = []
 
 /** ARIA 1.2 combobox: a text box with a listbox of suggestions; free text always commits. */
 export function StreamCombobox(p: StreamComboboxProps) {
-  return p.localOptions ? <LocalCombobox {...p} localOptions={p.localOptions} /> : <QueryCombobox {...p} />
+  return p.suggest
+    ? <QueryCombobox {...p} suggest={p.suggest} suggestKey={p.suggestKey} />
+    : <LocalCombobox {...p} localOptions={p.localOptions} />
 }
 
 function LocalCombobox(p: ComboboxCommon & { localOptions(text: string): ComboOption[] }) {
@@ -52,6 +57,7 @@ function LocalCombobox(p: ComboboxCommon & { localOptions(text: string): ComboOp
 
 function QueryCombobox(p: ComboboxCommon & {
   suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>; suggestKey: readonly unknown[]
+  localOptions?(text: string): ComboOption[]
 }) {
   const [open, setOpen] = useState(false)
   const text = useDebounce(p.value, SUGGEST_DEBOUNCE_MS)
@@ -64,7 +70,9 @@ function QueryCombobox(p: ComboboxCommon & {
   })
   // Suggestions for older text are not offered while the debounce catches up: a pick would undo the typing.
   const settled = text === p.value
-  const options = settled ? q.data ?? NO_OPTIONS : NO_OPTIONS
+  const remote = settled ? q.data ?? NO_OPTIONS : NO_OPTIONS
+  const local = open && p.localOptions ? p.localOptions(p.value) : NO_OPTIONS
+  const options = local.length === 0 ? remote : [...local, ...remote]
   const status: Status = q.isError ? (q.error instanceof StreamUnavailableError ? 'unavailable' : 'failed')
     : !settled || q.isFetching ? 'loading' : 'idle'
   return <ComboboxView p={p} open={open} setOpen={setOpen} options={options} status={status} />

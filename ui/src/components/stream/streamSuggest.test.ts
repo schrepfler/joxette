@@ -76,6 +76,10 @@ describe('parseDimensionText', () => {
   it.each(['header:bad key', 'json:status', '$', 'entity:customer', 'key', 'None', ''])('rejects %j for Lanes', text =>
     expect(parseDimensionText(text, lanes)).toEqual({ ok: false }))
 
+  it.each([['Header:X-Trace', 'header:X-Trace'], ['JSON:$.a.B', 'json:$.a.B'], ['ENTITY:order', 'entity:order']])(
+    'takes the prefix of %j in any case, keeping the rest as typed: %s', (text, d) =>
+      expect(parseDimensionText(text, lanes)).toEqual({ ok: true, value: d }))
+
   it('takes None or an empty box as no colour', () => {
     expect(parseDimensionText('none', colour)).toEqual({ ok: true, value: null })
     expect(parseDimensionText('', colour)).toEqual({ ok: true, value: null })

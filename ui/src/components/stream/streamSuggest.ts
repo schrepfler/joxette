@@ -105,11 +105,19 @@ export function dimensionOptions(c: DimensionChoices, text: string): ComboOption
   return [...basic, ...entity, ...json].filter(containing(text))
 }
 
+const DIMENSION_PREFIXES = ['header:', 'json:', 'entity:'] as const
+/** `Header:x-id` → `header:x-id`: the prefix in any case, the key, path or type after it as typed. */
+const withLowerCasePrefix = (t: string) => {
+  const prefix = DIMENSION_PREFIXES.find(p => t.toLowerCase().startsWith(p))
+  return prefix ? prefix + t.slice(prefix.length) : t
+}
+
 export type ParsedDimension = { ok: true; value: LaneDimension | null } | { ok: false }
 
 /**
  * Free text typed into a Lanes / Colour box: `header:<key>`, `json:<path>`, a bare `$…` path, a basic name or label
  * (any case), a shown label (`Header · <key>` …), `entity:<type>` for an offered type, and for Colour `None` or nothing.
+ * The `header:` / `json:` / `entity:` prefixes are taken in any case; what follows them keeps its case.
  * Validated by {@link parseDimension}; anything else is `{ ok: false }`.
  */
 export function parseDimensionText(text: string, c: Pick<DimensionChoices, 'optional' | 'entityTypes' | 'current'>): ParsedDimension {
@@ -122,7 +130,7 @@ export function parseDimensionText(text: string, c: Pick<DimensionChoices, 'opti
     : t.startsWith(HEADER_PREFIX) ? `header:${t.slice(HEADER_PREFIX.length)}`
     : t.startsWith(JSON_PREFIX) ? `json:${t.slice(JSON_PREFIX.length)}`
     : t.startsWith(ENTITY_PREFIX) ? `entity:${t.slice(ENTITY_PREFIX.length)}`
-    : t
+    : withLowerCasePrefix(t)
   const d = parseDimension(raw)
   if (d === null) return { ok: false }
   if (d.startsWith('entity:') && d !== c.current && !c.entityTypes.includes(d.slice(7))) return { ok: false }

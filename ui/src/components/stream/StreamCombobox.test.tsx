@@ -40,6 +40,30 @@ describe('StreamCombobox', () => {
     expect(onCommit).toHaveBeenCalledWith('ab2')
   })
 
+  it('lists the local options first and the requested ones after them once the text settles', async () => {
+    vi.useFakeTimers()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const suggest = vi.fn(async (t: string) => [{ value: `r-${t}`, group: 'Remote' }])
+    function Both() {
+      const [v, setV] = useState('')
+      return (
+        <QueryClientProvider client={client}>
+          <StreamCombobox label="Both" value={v} onChange={setV} onCommit={() => {}}
+            localOptions={t => [{ value: `l-${t}`, group: 'Local' }]} suggest={t => suggest(t)} suggestKey={['both']} />
+        </QueryClientProvider>
+      )
+    }
+    render(<Both />)
+    const box = screen.getByRole('combobox', { name: 'Both' })
+    fireEvent.focus(box)
+    fireEvent.change(box, { target: { value: 'x' } })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['l-x'])
+    await act(async () => { await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['l-x', 'r-x'])
+    expect([...document.querySelectorAll('.sv-combo-group')].map(g => g.textContent)).toEqual(['Local', 'Remote'])
+  })
+
   it('clears the active option when the options change under it', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const two = async () => [{ value: 'x1' }, { value: 'x2' }]
