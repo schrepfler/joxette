@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NONE_LANE, type FilterChip, type LaneDimension } from '../../api/streamTimeline'
 import { short, swatchCss } from './streamDraw'
 import type { LegendEntry } from './streamView'
@@ -25,7 +25,8 @@ export interface ColourLegendProps {
 /**
  * I2 and spec §2: what each colour means, as buttons. Hover or focus highlights a group on every lane, a click pins
  * it as a dim chip, the canvas pointer marks its event's entry. Counts are not in the buttons' names, so live
- * updates are not announced.
+ * updates are not announced. Hover and focus are tracked apart (the highlight is `hover ?? focus`), and an entry that
+ * leaves the list (filtered out, collapsed, out of view) drops its hover or focus, as it gets no leave or blur.
  */
 export function ColourLegend({ dimension, entries, filters, current, onHighlight, onToggleDim }: ColourLegendProps) {
   const [expanded, setExpanded] = useState(false)
@@ -34,6 +35,28 @@ export function ColourLegend({ dimension, entries, filters, current, onHighlight
   const shown = expanded ? entries.filter(e => e.value.toLowerCase().includes(lower)) : entries.slice(0, LEGEND_MAX)
   const rest = Math.max(0, entries.length - LEGEND_MAX)
   const pinned = (value: string) => filters.some(c => c.mode === 'dim' && c.key === dimension && c.value === value)
+  const hover = useRef<string | null>(null)
+  const focus = useRef<string | null>(null)
+  const reported = useRef<string | null>(null)
+  const onHighlightRef = useRef(onHighlight)
+  onHighlightRef.current = onHighlight
+  const report = () => {
+    const next = hover.current ?? focus.current
+    if (next === reported.current) return
+    reported.current = next
+    onHighlightRef.current(next)
+  }
+  const shownKey = shown.map(e => e.value).join('\u0000')
+  useEffect(() => {
+    const visible = new Set(shownKey === '' ? [] : shownKey.split('\u0000'))
+    if (hover.current !== null && !visible.has(hover.current)) hover.current = null
+    if (focus.current !== null && !visible.has(focus.current)) focus.current = null
+    report()
+  }, [shownKey])
+  // An unmounted legend (a new colour dimension, no colour) leaves no highlight behind.
+  useEffect(() => () => {
+    if (reported.current !== null) onHighlightRef.current(null)
+  }, [])
   return (
     <div className="sv-legend" role="group" aria-label={`Colour legend: ${dimension}`} data-testid="stream-legend"
       data-expanded={expanded ? 'true' : undefined}>
@@ -51,9 +74,11 @@ export function ColourLegend({ dimension, entries, filters, current, onHighlight
             <li key={e.value}>
               <button type="button" className="sv-legend-entry" data-testid="stream-legend-entry"
                 aria-pressed={isPinned} aria-current={current === e.value ? 'true' : undefined}
-                title={`${none ? `${NONE_TITLE}. ` : ''}${short(e.count)} in view. Click to ${isPinned ? 'unpin' : 'pin'} a highlight.`}
-                onPointerEnter={() => onHighlight(e.value)} onPointerLeave={() => onHighlight(null)}
-                onFocus={() => onHighlight(e.value)} onBlur={() => onHighlight(null)}
+                title={`${none ? `${NONE_TITLE}. ` : ''}Click to ${isPinned ? 'unpin' : 'pin'} a highlight.`}
+                onPointerEnter={() => { hover.current = e.value; report() }}
+                onPointerLeave={() => { if (hover.current === e.value) hover.current = null; report() }}
+                onFocus={() => { focus.current = e.value; report() }}
+                onBlur={() => { if (focus.current === e.value) focus.current = null; report() }}
                 onClick={() => onToggleDim(e.value)}>
                 <span className="sv-swatch" aria-hidden="true" data-none={none ? 'true' : undefined} style={swatchCss(e.value)} />
                 <span className="v">{e.value}</span>

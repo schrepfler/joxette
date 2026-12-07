@@ -188,7 +188,6 @@
 .sv-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 16px; border-bottom: 1px solid var(--rule);
   background: var(--surface-raised); font: 0.75rem var(--font-mono); color: var(--ink-secondary); }
 .sv-legend-title { font: 600 0.6875rem var(--font-body); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-tertiary); }
-.sv-legend { position: relative; }
 .sv-legend ul { display: contents; list-style: none; }
 .sv-legend li { display: inline-flex; align-items: center; }
 .sv-legend .sv-swatch { width: 10px; height: 10px; border-radius: 3px; }

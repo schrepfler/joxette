@@ -11,7 +11,7 @@ import { FakeEventSource } from '../../test/fakeEventSource'
 import { StreamTimeline, type SummaryContext } from './StreamTimeline'
 import { DatasetSummaryPanel } from '../DatasetSummaryPanel'
 import { TRACE_RADIUS_MS } from './streamView'
-import { chooseStreamStep } from './streamLayout'
+import { AXIS_H, chooseStreamStep } from './streamLayout'
 
 const Provider = RouterProvider as unknown as FC<{ router: unknown }>
 
@@ -703,6 +703,22 @@ describe('StreamTimeline final-review fixes', () => {
     fireEvent.focus(screen.getByRole('button', { name: 'NEW' }))
     await waitFor(() => expect(canvas.dataset.highlight).toBe('NEW'))
     expect(router.history.location.search).toBe(before)
+  })
+
+  it('the event under the canvas pointer marks its legend entry (aria-current); leaving the canvas clears it', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? 'NEW' : 'PAID' })), cursor: null, hasMore: false }))
+    mount('/?src=topics:orders&lanes=topic&colour=messageType')
+    const fresh = await screen.findByRole('button', { name: 'NEW' })
+    const canvas = screen.getByTestId('stream-canvas')
+    await waitFor(() => expect(canvas.dataset.lanes).toBe('1'))
+    // jsdom lays nothing out: sweep the lane left to right until the first event (offset 1, NEW) is under the pointer.
+    for (let x = 0; x < STAGE_W && fresh.getAttribute('aria-current') !== 'true'; x += 2) {
+      fireEvent.pointerMove(canvas, { clientX: x, clientY: AXIS_H + 20, pointerId: 1 })
+    }
+    expect(fresh.getAttribute('aria-current')).toBe('true')
+    expect(screen.getByRole('button', { name: 'PAID' }).getAttribute('aria-current')).toBeNull()
+    fireEvent.pointerLeave(canvas.parentElement!)
+    await waitFor(() => expect(fresh.getAttribute('aria-current')).toBeNull())
   })
 
   it('clicking a legend entry pins a dim chip on its colour value; a second click removes it', async () => {

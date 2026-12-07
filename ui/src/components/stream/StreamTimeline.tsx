@@ -541,15 +541,15 @@ export function StreamTimeline({
   // I2: the colour legend of what is in view.
   const legend = useMemo(() => (colourBy ? colourLegend(canvasLanes, view, data.bucketStep) : null), [colourBy, canvasLanes, view, data.bucketStep])
   // Spec §2: the legend's transient highlight (hover / focus, never in the URL) and the colour value under the canvas
-  // pointer (a store only the legend reads). A new colour dimension drops both; a highlight whose group left the view
-  // (its entry unmounted without a leave or blur) is not drawn.
+  // pointer (a store only the legend reads). A new colour dimension drops both; the legend clears a highlight whose
+  // entry leaves it.
   const [legendHighlight, setLegendHighlight] = useState<string | null>(null)
   const [hoverColour] = useState(() => valueStore<string | null>(null))
   useEffect(() => {
     setLegendHighlight(null)
     hoverColour.set(null)
   }, [colourBy, hoverColour])
-  const highlight = colourBy && legendHighlight != null && legend?.some(e => e.value === legendHighlight) ? legendHighlight : null
+  const highlight = colourBy ? legendHighlight : null
   /** 'auto' collapses the summary when it would squeeze the canvas; the toggle makes it explicit. */
   const [summaryPref, setSummaryPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [panelWidth, setPanelWidth] = useState(storedPanelWidth)
