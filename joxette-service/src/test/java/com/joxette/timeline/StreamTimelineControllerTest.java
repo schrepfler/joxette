@@ -350,11 +350,14 @@ class StreamTimelineControllerTest {
 
     @Test
     void headerKeysPassesAnExplicitLimitTheEntityTypeSourceAndTheServicesErrors() throws Exception {
-        when(service.headerKeys(any(), org.mockito.ArgumentMatchers.isNull(), eq(50))).thenReturn(new HeaderKeysResponse(List.of(), 0));
+        // A search reads every row of the window: more than an int can count.
+        when(service.headerKeys(any(), org.mockito.ArgumentMatchers.isNull(), eq(50)))
+                .thenReturn(new HeaderKeysResponse(List.of(), 3_000_000_000L));
         mvc.perform(get("/timeline/header-keys").param("entityType", "order").param("limit", "50")
                         .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
            .andExpect(status().isOk())
-           .andExpect(jsonPath("$.keys").isEmpty());
+           .andExpect(jsonPath("$.keys").isEmpty())
+           .andExpect(jsonPath("$.sampled").value(3_000_000_000L));
         ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
         verify(service).headerKeys(q.capture(), org.mockito.ArgumentMatchers.isNull(), eq(50));
         assertThat(q.getValue().source()).isEqualTo(new StreamSource.EntityType("order"));

@@ -25,9 +25,9 @@ Parameters: exactly one of `topics=`, `entity=<type>:<id>`, `entityType=<type>` 
 
 `DimensionPicker`'s `<select>` plus its header/JSON inputs become one `StreamCombobox`.
 
-- **Shown value:** the current dimension's label: `Topic`, `Partition`, `Message type`, `Key`, `Entity · <type>`, `Header · <key>`, `JSON · <path>`, or `None` for an unset colour.
+- **Shown value:** the current dimension's label: `Topic`, `Partition`, `Message type`, `Entity · <type>`, `Header · <key>`, `JSON · <path>`, or `None` for an unset colour.
 - **Options while typing,** grouped and filtered by a case-insensitive "contains" match on the typed text:
-  - **Basic:** Topic, Partition, Message type, Key (the existing `BASIC` list), plus None for Colour.
+  - **Basic:** Topic, Partition, Message type, plus None for Colour. `key` is a filter key only (`key:<value>` chips and Find by key): the server rejects it as a lane or colour, so it is neither offered nor shown here.
   - **Entity:** `entity:<type>` for the routed entity types, with the existing restriction that while lanes are `entity:X`, Colour offers only `entity:X`.
   - **JSON paths:** from the already-loaded `/fields` response, available at once, with `present` as a percentage and `distinct`.
   - **Headers:** from `/timeline/header-keys`. An empty box shows the top 20; typed text is sent as `q` after the 200 ms debounce. Each option shows `present` and `distinct`. Requests are cached per source, window and text, scoped as other suggestion queries are.

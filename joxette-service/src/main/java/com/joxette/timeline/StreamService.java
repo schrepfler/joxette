@@ -106,10 +106,10 @@ public class StreamService {
         }
         ResolvedSource src = catalog.resolve(q);
         return executor.query(sql.headerKeys(src, q.from(), q.to(), text, limit), rs -> {
-            int sampled = 0;
+            long sampled = 0;   // with a search every row of the window is read: may pass an int
             List<HeaderKey> keys = new ArrayList<>();
             while (rs.next()) {
-                sampled = (int) rs.getLong("sampled");
+                sampled = rs.getLong("sampled");
                 String key = rs.getString("header_key");
                 if (key == null) continue;
                 long rows = rs.getLong("row_count");

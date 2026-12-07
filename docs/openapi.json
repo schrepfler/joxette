@@ -9153,7 +9153,7 @@
           },
           "sampled" : {
             "type" : "integer",
-            "format" : "int32",
+            "format" : "int64",
             "description" : "Rows read: the newest-rows sample without q, every row of the window with q"
           }
         }
