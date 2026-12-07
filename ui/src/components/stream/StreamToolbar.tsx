@@ -3,13 +3,13 @@
 // Modified for Joxette: React toolbar on Joxette's URL state, TimeWindowBar, dim/hide chips and server-side Find.
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { topicsApi } from '../../api/client'
+import { entitiesApi, topicsApi } from '../../api/client'
 import { NONE_LANE, type FieldsResponse, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { TimeWindowBar } from '../TimeWindowBar'
 import { clock, colourIndex, short } from './streamDraw'
 import { parseDimension, parseFilter, parseFilterKey, parseSource } from './streamUrlState'
 import { StreamCombobox } from './StreamCombobox'
-import { pathOptions, type ValueSuggest } from './streamSuggest'
+import { entityOptions, pathOptions, type ValueSuggest } from './streamSuggest'
 import { eventKey } from './streamLayout'
 import type { DimSupport, LegendEntry } from './streamView'
 
@@ -189,9 +189,22 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLSpanElement>(null)
   useDismiss(box, open, () => setOpen(false))
+  const types = useQuery({ queryKey: ['entities'], queryFn: entitiesApi.list, staleTime: 30_000 })
   const sourceEntity = source?.kind === 'entity' ? `${source.type}:${source.id}` : ''
-  const [entity, setEntity] = useState(sourceEntity)
-  useEffect(() => setEntity(sourceEntity), [sourceEntity])   // M7: follow the URL
+  const sourceType = source?.kind === 'entity' ? source.type : ''
+  const sourceId = source?.kind === 'entity' ? source.id : ''
+  const [entityType, setEntityType] = useState(sourceType)
+  const [entityId, setEntityId] = useState(sourceId)
+  useEffect(() => { setEntityType(sourceType); setEntityId(sourceId) }, [sourceEntity, sourceType, sourceId])   // M7: follow the URL
+  const typeNames = [...new Set([...(types.data ?? []).map(t => t.entityType), ...(sourceType ? [sourceType] : [])])]
+  const type = entityType || typeNames[0] || ''
+  const openEntity = (id: string) => {
+    const s = id && type ? parseSource(`entity:${type}:${id}`) : null
+    if (s) {
+      onSource(s)
+      setOpen(false)
+    }
+  }
   const chosen = source?.kind === 'topics' ? source.topics : []
   const toggle = (t: string) => {
     const next = chosen.includes(t) ? chosen.filter(x => x !== t) : [...chosen, t].slice(0, 20)
@@ -214,15 +227,12 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
             </li>
           ))}
           <li className="hint">
-            <form onSubmit={(e: FormEvent) => {
-              e.preventDefault()
-              const s = parseSource(`entity:${entity}`)
-              if (s) {
-                onSource(s)
-                setOpen(false)
-              }
-            }}>
-              <input aria-label="Entity type:id" placeholder="entity type:id" value={entity} onChange={e => setEntity(e.target.value)} />
+            <form onSubmit={(e: FormEvent) => { e.preventDefault(); openEntity(entityId) }}>
+              <select aria-label="Entity type" value={type} onChange={e => setEntityType(e.target.value)}>
+                {typeNames.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <StreamCombobox label="Entity id" placeholder="entity id" value={entityId} onChange={setEntityId} onCommit={openEntity}
+                suggest={t => (type ? entityOptions(type, t) : Promise.resolve([]))} suggestKey={['stream', 'entity-ids', type]} />
               <button type="submit">Open entity</button>
             </form>
           </li>
@@ -324,6 +334,8 @@ export function StreamToolbar(p: StreamToolbarProps) {
   const [findKind, setFindKind] = useState<'key' | 'entity' | 'json' | 'text'>('key')
   const [findPath, setFindPath] = useState('$.')
   const [findText, setFindText] = useState('')
+  const [findTypeChoice, setFindType] = useState('')
+  const findType = p.entityTypes?.includes(findTypeChoice) ? findTypeChoice : p.entityTypes?.[0] ?? ''
   const findBox = useRef<HTMLDivElement>(null)
   useDismiss(findBox, p.findResults !== null, p.onClearFind)
 
@@ -381,8 +393,21 @@ export function StreamToolbar(p: StreamToolbarProps) {
           <option value="text">text</option>
         </select>
         {findKind === 'json' && <input aria-label="Find JSON path" value={findPath} size={12} onChange={e => setFindPath(e.target.value)} />}
-        <input aria-label="Find" placeholder="Find in this window" value={findText}
+        {findKind === 'entity' ? (
+          <>
+            {(p.entityTypes?.length ?? 0) > 1 && (
+              <select aria-label="Entity type for find" value={findType} onChange={e => setFindType(e.target.value)}>
+                {p.entityTypes!.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            )}
+            <StreamCombobox label="Find" placeholder="Find in this window" value={findText} onChange={setFindText}
+              onCommit={id => { setFindText(id); if (id) p.onFind(`entity:${id}`) }}
+              suggest={t => (findType ? entityOptions(findType, t) : Promise.resolve([]))} suggestKey={['stream', 'find-entity', findType]} />
+          </>
+        ) : (
+                  <input aria-label="Find" placeholder="Find in this window" value={findText}
           onChange={e => setFindText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') find() }} />
+        )}
         {p.findError && <span className="sv-error">{p.findError}</span>}
         {p.findResults && (
           <ul className="sv-suggest sv-suggest-fit" aria-label="Find results">

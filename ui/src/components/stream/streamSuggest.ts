@@ -1,3 +1,5 @@
+import { cassettesApi } from '../../api/client'
+import { clock } from './streamDraw'
 import { LOW_CARDINALITY, type FieldsResponse, type FilterKey } from '../../api/streamTimeline'
 
 /** One suggestion in a {@link StreamCombobox} list. */
@@ -19,4 +21,13 @@ export function pathOptions(fields: Pick<FieldsResponse, 'paths'> | null | undef
     .map(p => ({ p, low: p.distinct <= LOW_CARDINALITY }))
     .sort((a, b) => Number(b.low) - Number(a.low))   // stable: keeps the server's present-descending order within each group
     .map(({ p, low }) => ({ value: p.path, group: DETECTED, hint: hint(p.present, p.distinct), ...(low ? { mark: 'good lane' } : {}) }))
+}
+
+/** Entity ids of `type` containing `text` (case-insensitive), most recently active first. */
+export async function entityOptions(type: string, text: string): Promise<ComboOption[]> {
+  const page = await cassettesApi.searchEntities(type, { q: text, limit: 20, sortBy: 'lastActive' })
+  return page.data.map(e => {
+    const t = Date.parse(e.lastSeen)
+    return { value: e.entityId, ...(Number.isFinite(t) ? { hint: `last seen ${clock(t, 'second')}` } : {}) }
+  })
 }

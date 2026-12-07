@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { FC, ReactNode } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { streamTimelineApi, type DensityResponse, type StreamEvent } from '../../api/streamTimeline'
-import { cassettesApi, topicsApi } from '../../api/client'
+import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
 import { DEFAULT_SPAN_MS, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { FakeEventSource } from '../../test/fakeEventSource'
 import { StreamTimeline, type SummaryContext } from './StreamTimeline'
@@ -606,5 +606,18 @@ describe('StreamTimeline final-review fixes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByTestId('stream-side-panel')).toBeNull())
     expect(document.activeElement).toBe(screen.getByTestId('stream-canvas'))
+  })
+
+  it('opens an entity picked from the source picker suggestions', async () => {
+    vi.spyOn(entitiesApi, 'list').mockResolvedValue([{ entityType: 'order' }] as never)
+    vi.spyOn(cassettesApi, 'searchEntities').mockResolvedValue({ data: [{ entityType: 'order', entityId: 'o-7', lastSeen: '' }], hasMore: false } as never)
+    const router = mount('/?src=topics:orders&lanes=topic')
+    fireEvent.click(await screen.findByTestId('stream-source'))
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Entity type' }), { target: { value: 'order' } })
+    const id = screen.getByRole('combobox', { name: 'Entity id' })
+    fireEvent.focus(id)
+    fireEvent.change(id, { target: { value: 'o-' } })
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /o-7/ }))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('entity:order:o-7'))
   })
 })

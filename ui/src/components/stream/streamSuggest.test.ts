@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { pathOptions } from './streamSuggest'
+import { describe, expect, it, vi } from 'vitest'
+import { cassettesApi } from '../../api/client'
+import { entityOptions, pathOptions } from './streamSuggest'
 
 const fields = { entityTypes: [], messageTypes: false, sampled: 10, paths: [
   { path: '$.id', present: 1, distinct: 1000, sampleValues: ['1'] },
@@ -15,5 +16,15 @@ describe('pathOptions', () => {
     expect(pathOptions(fields, '$.or').map(o => o.value)).toEqual(['$.order.state'])
     expect(pathOptions(fields, '').find(o => o.value === '$.id')!.hint).toBe('100% · 1000+ values')
     expect(pathOptions(null, '')).toEqual([])
+  })
+
+  it('searches entity ids by the typed text, most recently active first', async () => {
+    const spy = vi.spyOn(cassettesApi, 'searchEntities').mockResolvedValue({
+      data: [{ entityType: 'order', entityId: 'o-12', firstSeen: '', lastSeen: '2026-12-06T10:00:00Z', messageCount: 3,
+        sourceTopics: [], lastMessageType: null }], hasMore: false } as never)
+    const opts = await entityOptions('order', 'o-1')
+    expect(spy).toHaveBeenCalledWith('order', { q: 'o-1', limit: 20, sortBy: 'lastActive' })
+    expect(opts.map(o => o.value)).toEqual(['o-12'])
+    expect(opts[0].hint).toMatch(/^last seen /)
   })
 })
