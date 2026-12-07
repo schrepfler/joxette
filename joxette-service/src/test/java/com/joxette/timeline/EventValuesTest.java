@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.charset.StandardCharsets;
@@ -119,5 +120,12 @@ class EventValuesTest {
         assertThat(EventValues.keyText("k".getBytes(StandardCharsets.UTF_8))).isEqualTo("k");
         assertThat(EventValues.keyText(new byte[]{(byte) 0xff})).isEqualTo("/w==");
         assertThat(EventValues.keyText(null)).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"fixture | 42", "order | (none)"})
+    void readsTheEntityOfATypeFromTheRoutes(String type, String expected) {
+        EventValues.Fields f = new EventValues.Fields("t", 0, null, null, null, List.of(), Map.of("fixture", "42"));
+        assertThat(EventValues.value(new StreamDimension(StreamDimension.Kind.ENTITY, type), f)).isEqualTo(expected);
     }
 }

@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -101,12 +102,12 @@ public class StreamFollowService {
     }
 
     private static EventValues.Fields fields(String topic, int partition, String messageType, String key, byte[] value,
-                                             List<CassetteRecord.Header> headers) {
+                                             List<CassetteRecord.Header> headers, Map<String, String> entities) {
         // header values stay the raw stored text, exactly as the SQL path sees them
         List<Map.Entry<String, String>> raw = headers == null ? List.of() : headers.stream()
                 .<Map.Entry<String, String>>map(h -> new AbstractMap.SimpleImmutableEntry<>(h.key(), h.value()))
                 .toList();
-        return new EventValues.Fields(topic, partition, messageType, key, value, raw);
+        return new EventValues.Fields(topic, partition, messageType, key, value, raw, entities);
     }
 
     private static byte[] decode(String base64Url) {
@@ -115,13 +116,31 @@ public class StreamFollowService {
 
     // The bus carries the key as the raw consumer string (only the value is base64url encoded).
 
-    /** A bus record as a stream event, or null when a hide filter matches. */
+    /** A bus record as a stream event, or null when a hide filter matches or the lane's entity type has no route. */
     public static StreamEvent toEvent(CassetteRecord r, StreamQuery q, EntityAttributor attributor) {
         byte[] value = decode(r.value());
-        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers());
+        String laneType = q.entityDimensionType();
+        boolean entityValues = laneType != null || !q.entityFilterTypes().isEmpty();
+        List<StreamEntityRef> routes = null;
+        Map<String, String> byType = Map.of();
+        if (entityValues && attributor != null) {
+            routes = attributor.attributeAll(r.topic(), r.partition(), r.offset(), r.timestamp(), r.key(), value, r.headers());
+            Map<String, String> m = new LinkedHashMap<>();
+            for (StreamEntityRef ref : routes) m.putIfAbsent(ref.type(), ref.id());
+            byType = m;
+        }
+        if (laneType != null && !byType.containsKey(laneType)) return null;   // history has no row for it either
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), byType);
         if (!EventValues.passes(q.hideFilters(), f)) return null;
-        StreamEntityRef entity = attributor == null ? null
-                : attributor.attribute(r.topic(), r.partition(), r.offset(), r.timestamp(), f.key(), value, r.headers());
+        StreamEntityRef entity;
+        if (laneType != null) {
+            entity = new StreamEntityRef(laneType, byType.get(laneType));
+        } else if (routes != null) {
+            entity = routes.isEmpty() ? null : routes.get(0);
+        } else {
+            entity = attributor == null ? null
+                    : attributor.attribute(r.topic(), r.partition(), r.offset(), r.timestamp(), f.key(), value, r.headers());
+        }
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
                 EventValues.value(q.lanesBy(), f), q.colourBy() == null ? null : EventValues.value(q.colourBy(), f),
                 entity, EventValues.preview(value));
@@ -129,7 +148,7 @@ public class StreamFollowService {
 
     public static StreamEvent toEvent(EntityRecord r, String entityType, StreamQuery q) {
         byte[] value = decode(r.value());
-        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers());
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), Map.of(entityType, r.entityId()));
         if (!EventValues.passes(q.hideFilters(), f)) return null;
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
                 EventValues.value(q.lanesBy(), f), q.colourBy() == null ? null : EventValues.value(q.colourBy(), f),

@@ -50,4 +50,21 @@ class EntityAttributorTest {
         when(router.resolveEntityRoutes(any())).thenReturn(List.of());
         assertThat(new EntityAttributor(router).attribute("t", 0, 1, TS, null, null, null)).isNull();
     }
+
+    @Test
+    void attributeAllReturnsEveryRouteInOrder() {
+        MessageRouter router = mock(MessageRouter.class);
+        when(router.resolveEntityRoutes(any())).thenReturn(List.of(
+                new EntityRoute("fixture", "1", 0, null, "t"), new EntityRoute("sport", "s", 0, null, "t"),
+                new EntityRoute("fixture", "2", 0, null, "t")));
+        assertThat(new EntityAttributor(router).attributeAll("t", 0, 1, TS, "k", "{}".getBytes(StandardCharsets.UTF_8), List.of()))
+                .containsExactly(new StreamEntityRef("fixture", "1"), new StreamEntityRef("sport", "s"), new StreamEntityRef("fixture", "2"));
+    }
+
+    @Test
+    void attributeAllIsEmptyWhenRoutingFails() {
+        MessageRouter router = mock(MessageRouter.class);
+        when(router.resolveEntityRoutes(any())).thenThrow(new IllegalStateException("boom"));
+        assertThat(new EntityAttributor(router).attributeAll("t", 0, 1, TS, "k", null, List.of())).isEmpty();
+    }
 }

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.ObjectMapper;
 
+import com.joxette.replay.CassetteRecord;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,6 +21,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -106,5 +109,21 @@ class StreamFollowServiceTest {
         tasks.stop();
         await().atMost(java.time.Duration.ofSeconds(5)).until(session::isClosed);
         assertThat(bus.activeSubscriptionCount()).isZero();
+    }
+
+    @Test
+    void liveEntityLanesUseTheRoutedIdAndDropEventsWithoutOne() {
+        EntityAttributor attributor = mock(EntityAttributor.class);
+        StreamQuery q = StreamQuery.forFollow("t", null, "entity:fixture", null, null);
+        CassetteRecord r = new CassetteRecord("t", 0, 7, java.time.Instant.parse("2026-12-06T10:00:00Z"),
+                java.time.Instant.parse("2026-12-06T10:00:01Z"), "k", null, List.of(), null);
+        when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(List.of(new StreamEntityRef("sport", "s"), new StreamEntityRef("fixture", "42")));
+        StreamEvent e = StreamFollowService.toEvent(r, q, attributor);
+        assertThat(e.lane()).isEqualTo("42");
+        assertThat(e.entity()).isEqualTo(new StreamEntityRef("fixture", "42"));
+
+        when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any())).thenReturn(List.of());
+        assertThat(StreamFollowService.toEvent(r, q, attributor)).isNull();
     }
 }

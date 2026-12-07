@@ -26,10 +26,20 @@ public final class EventValues {
      * What a dimension reads from one record. {@code key} is already text (UTF-8 or base64).
      * {@code headers} holds (key, value) pairs exactly as stored in the {@code headers} column, so the
      * values are raw text, NOT the base64url form of {@code CassetteRecord.Header}. Duplicate keys
-     * are allowed; the first wins, like {@code headers_get}.
+     * are allowed; the first wins, like {@code headers_get}. {@code entities} maps an entity type to
+     * the first routed id of that type.
      */
     public record Fields(String topic, int partition, String messageType, String key, byte[] value,
-                         List<Map.Entry<String, String>> headers) {}
+                         List<Map.Entry<String, String>> headers, Map<String, String> entities) {
+        public Fields {
+            entities = entities == null ? Map.of() : Map.copyOf(entities);
+        }
+
+        public Fields(String topic, int partition, String messageType, String key, byte[] value,
+                      List<Map.Entry<String, String>> headers) {
+            this(topic, partition, messageType, key, value, headers, Map.of());
+        }
+    }
 
     private EventValues() {}
 
@@ -42,7 +52,7 @@ public final class EventValues {
             case KEY -> f.key();
             case HEADER -> header(f.headers(), d.arg());
             case JSON -> jsonExtractString(f.value(), d.arg());
-            case ENTITY -> null;
+            case ENTITY -> f.entities().get(d.arg());
         };
         return v == null ? StreamLimits.NONE : v;
     }
