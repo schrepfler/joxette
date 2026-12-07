@@ -124,6 +124,28 @@ function decode(v: string): string | null {
 }
 
 export const MAX_PANELS = 6
+/** The manual lane order kept in a URL: at most this many lanes and this many encoded characters. */
+export const MAX_ORDER_VALUES = 50
+const MAX_ORDER_CHARS = 2048
+
+function splitOrder(joined: string): string[] {
+  return joined.split(',').flatMap(v => {
+    const d = v === '' ? null : decode(v)
+    return d ? [d] : []
+  })
+}
+
+function joinOrder(order: readonly string[]): string {
+  const out: string[] = []
+  let chars = 0
+  for (const lane of order.slice(0, MAX_ORDER_VALUES)) {
+    const enc = encodeURIComponent(lane)
+    chars += enc.length + 1
+    if (chars > MAX_ORDER_CHARS) break
+    out.push(enc)
+  }
+  return out.join(',')
+}
 const FIELDS = new Set(['src', 'lanes', 'colour', 'f', 'pin', 'hide', 'ord', 'lc', 'sel'])
 const PREFIXED = /^p(\d+)\.(src|lanes|colour|f|pin|hide|ord|lc|sel)$/
 
@@ -169,12 +191,18 @@ export function parsePanels(search: string): StreamUrlState[] {
   }
   const prefixed = named.some(n => n.panel !== null)
   const panels: StreamUrlState[] = []
+  const ordCount: number[] = []
   for (const n of named) {
     const i = prefixed ? n.panel : 0
     if (i === null || i >= MAX_PANELS) continue
     while (panels.length <= i) panels.push(emptyStreamState())
     applyField(panels[i], n.field, n.value)
+    if (n.field === 'ord') ordCount[i] = (ordCount[i] ?? 0) + 1
   }
+  // One `ord` param is the compact form (comma-separated, each value percent-encoded); several are the legacy
+  // repeated form, one lane each.
+  panels.forEach((p, i) => { if (ordCount[i] === 1) p.order = splitOrder(p.order[0]) })
+  panels.forEach(p => { p.order = p.order.slice(0, MAX_ORDER_VALUES) })
   return panels.length ? panels : [emptyStreamState()]
 }
 
@@ -192,7 +220,8 @@ function ownedSegments(s: StreamUrlState): string[] {
   for (const f of s.filters) add('f', `${f.mode}:${f.key}:${f.value}`)
   for (const p of s.pinned) add('pin', p)
   for (const h of s.hidden) add('hide', h)
-  for (const o of s.order) add('ord', o)
+  const ord = joinOrder(s.order)
+  if (ord) add('ord', ord)
   for (const [lane, colour] of Object.entries(s.colours)) add('lc', `${colour.replace(/^#/, '').toLowerCase()}:${lane}`)
   if (s.selected) add('sel', `${s.selected.topic}:${s.selected.partition}:${s.selected.offset}`)
   return out

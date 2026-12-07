@@ -97,3 +97,21 @@ describe('ChoiceCombobox', () => {
     expect(box().value).toBe('customer')
   })
 })
+
+describe('ChoiceCombobox pill clearing', () => {
+  function Pilled() {
+    const [v, setV] = useState('order')
+    return <ChoiceCombobox label="Entity type" value={v} choices={TYPES} onPick={setV} onClear={() => setV('')} />
+  }
+  it('× moves focus to the search box', () => {
+    render(<Pilled />)
+    fireEvent.click(screen.getByRole('button', { name: 'Clear entity type' }))
+    expect(document.activeElement).toBe(box())
+  })
+  it('Backspace on the empty search box moves focus to the search box', () => {
+    render(<Pilled />)
+    fireEvent.click(screen.getByRole('button', { name: 'Entity type: order' }))
+    fireEvent.keyDown(box(), { key: 'Backspace' })
+    expect(document.activeElement).toBe(box())
+  })
+})

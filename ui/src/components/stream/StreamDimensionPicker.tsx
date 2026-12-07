@@ -45,7 +45,7 @@ export function DimensionPicker({ label, value, optional, entityTypes, fields, h
     <div role="group" aria-label={label} className="sv-dim">
       <span aria-hidden="true">{label}</span>
       <PillField pill={value === null ? null : shown} pillName={`${label}: ${shown}`}
-        clearLabel={`${optional ? 'Clear' : 'Reset'} ${label}`} onClear={clear}>
+        clearLabel={`${optional ? 'Clear' : 'Reset'} ${label}`} onClear={clearTo === value ? undefined : clear}>
         {({ fromPill, done, clear: clearNow }) => (
           <StreamCombobox label={label} value={draft ?? ''} invalid={invalid} selectOnFocus size={18} autoFocus={fromPill}
             placeholder={value === null ? 'None · header:key · $.path' : 'header:key · $.path'}

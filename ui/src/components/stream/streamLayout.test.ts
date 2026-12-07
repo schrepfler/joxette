@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { StreamEvent } from '../../api/streamTimeline'
 import {
   adjacentLaneEvent, buildTrace, capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, compareEvents,
-  eventKey, eventMicros, eventsInRange, eventTime, laneHeight, laneMode, mergeEvents, moveLane, nearestEvent, nextEvent, niceCeil,
+  eventKey, eventMicros, eventsInRange, eventTime, laneHeight, laneMode, mergeEvents, minimalManualOrder, moveLane, nearestEvent, nextEvent, niceCeil,
   mergeSortedEvents, orderLanes, panView, stableLaneOrder, SortedLiveEvents, streamChunks, timeAt, wantsEvents, wheelFactor, xAt, zoomView, EVENT_MODE_MAX, STEP_LADDER_S, type LiveEntry,
 } from './streamLayout'
 
@@ -294,5 +294,15 @@ describe('I4: live merge cost', () => {
     expect(sorter.update(kept).map(e => e.offset)).toEqual([3, 4])
     kept.push(entry(ev('p0', 1, 9)))
     expect(sorter.update(kept).map(e => e.offset)).toEqual([9, 3, 4])
+  })
+})
+
+describe('minimalManualOrder', () => {
+  const lanes = ['a', 'b', 'c', 'd', 'e'].map((lane, i) => ({ lane, total: 10 - i }))
+  const resolve = (manual: string[]) => orderLanes(lanes, { pinned: [], hidden: [], order: manual })
+  it('stores only what had to move', () => {
+    expect(minimalManualOrder(['a', 'b', 'c', 'd', 'e'], resolve)).toEqual([])
+    expect(minimalManualOrder(moveLane(['a', 'b', 'c', 'd', 'e'], 'd', 'a'), resolve)).toEqual(['d'])
+    expect(minimalManualOrder(moveLane(['a', 'b', 'c', 'd', 'e'], 'e', 'c'), resolve)).toEqual(['a', 'b', 'e'])
   })
 })

@@ -7,7 +7,8 @@ export interface PillFieldProps {
   pillName: string
   /** Accessible name of its × button, e.g. "Clear Colour". */
   clearLabel: string
-  onClear(): void
+  /** Omitted when there is nothing to clear to (the pill is the default): no × is shown. */
+  onClear?(): void
   /**
    * The search box. `fromPill` is true while it replaces a pill (focus it, show the whole list, Escape and leaving the box
    * go back to the pill via `done`, Backspace on empty text clears).
@@ -29,12 +30,12 @@ export function PillField({ pill, pillName, clearLabel, onClear, children }: Pil
   useEffect(() => {
     if (!refocus.current) return
     refocus.current = false
-    box.current?.querySelector<HTMLElement>('button.v')?.focus()
+    box.current?.querySelector<HTMLElement>('button.v, input')?.focus()
   })
   const clear = () => {
     refocus.current = true
     setEditing(false)
-    onClear()
+    onClear?.()
   }
   if (pill === null || editing) {
     return <span ref={box}>{children({ fromPill: pill !== null, done: () => setEditing(false), clear })}</span>
@@ -42,7 +43,7 @@ export function PillField({ pill, pillName, clearLabel, onClear, children }: Pil
   return (
     <span ref={box} className="sv-chip sv-pill">
       <button type="button" className="v" aria-label={pillName} onClick={() => setEditing(true)}>{pill}</button>
-      <button type="button" aria-label={clearLabel} onClick={clear}>×</button>
+      {onClear ? <button type="button" aria-label={clearLabel} onClick={clear}>×</button> : null}
     </span>
   )
 }

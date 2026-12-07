@@ -136,6 +136,20 @@ export function moveLane(order: string[], lane: string, before: string | null): 
   return rest
 }
 
+/**
+ * The shortest manual order that still yields `target`: the smallest prefix of it that `resolve` (the ordering
+ * with that manual order) turns back into `target`. Lanes the user did not need to move are left to the
+ * automatic order, which keeps the URL short.
+ */
+export function minimalManualOrder(target: readonly string[], resolve: (manual: string[]) => string[]): string[] {
+  for (let k = 0; k < target.length; k++) {
+    const manual = target.slice(0, k)
+    const got = resolve(manual)
+    if (target.every((l, i) => got[i] === l)) return manual
+  }
+  return [...target]
+}
+
 // ---- density vs events (index.html 1000-1008) ------------------------------------------
 /** A live view near the limit would flip back and forth, so it returns to events only clearly below it. */
 export function wantsEvents(visibleTotal: number, wasEvents: boolean, live: boolean): boolean {

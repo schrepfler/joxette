@@ -258,6 +258,23 @@ describe('DimensionPicker', () => {
       expect(screen.queryByRole('button', { name: /^Colour: / })).toBeNull()
     })
 
+    it('hides Reset on Lanes while it is already the default', () => {
+      mount(<Picker label="Lanes" initial="topic" suggest={headerKeys('a')} onChange={vi.fn()} />)
+      expect(pillText('Lanes')).toBe('Topic')
+      expect(screen.queryByRole('button', { name: 'Reset Lanes' })).toBeNull()
+    })
+
+    it('× and Backspace on Colour move focus to the search box', () => {
+      mount(<Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Colour' }))
+      expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Colour' }))
+      cleanup()
+      mount(<Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={vi.fn()} />)
+      fireEvent.click(pill('Colour'))
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Colour' }), { key: 'Backspace' })
+      expect(document.activeElement).toBe(screen.getByRole('combobox', { name: 'Colour' }))
+    })
+
     it('Backspace with text typed only edits the text', () => {
       const onChange = vi.fn()
       mount(<Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={onChange} />)

@@ -34,7 +34,7 @@ import { StreamWindowControls } from './StreamWindowControls'
 import { HEADER_KEYS_LIMIT, HEADER_KEYS_SCOPE_MS, headerKeyOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { clock, colourIndex, readStreamColors, short, type StreamColors } from './streamDraw'
 import {
-  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
+  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, minimalManualOrder, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
 } from './streamLayout'
 import { applyPanelsToSearch, encodeSource, MAX_PANELS, parseStreamSearch, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
@@ -652,7 +652,13 @@ export function StreamTimeline({
           })}
           onPin={lane => setUrlNow(u => ({ ...u, pinned: u.pinned.includes(lane) ? u.pinned.filter(x => x !== lane) : [...u.pinned, lane].slice(0, 50) }))}
           onHide={lane => setUrlNow(u => ({ ...u, hidden: [...u.hidden, lane] }))}
-          onReorder={(lane, before) => setUrlNow(u => ({ ...u, order: moveLane(visible, lane, before === '__other__' ? null : before) }))}
+          onReorder={(lane, before) => setUrlNow(u => {
+            // Only the lanes that had to move are stored (the rest keep the automatic order, which is not URL state).
+            const target = moveLane(visible, lane, before === '__other__' ? null : before)
+            const order = minimalManualOrder(target, manual =>
+              capLanes(orderLanes(laneTotals, { pinned: u.pinned, hidden: u.hidden, order: manual }, auto)).visible)
+            return { ...u, order }
+          })}
           onRetry={data.retry}
           lanesBy={lanesBy} pinned={url.pinned} suggestValues={suggestValues}
           split={splitInfo} snapshot={lane => snapshotRef.current?.(lane) ?? null}

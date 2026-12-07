@@ -382,6 +382,17 @@ test('zooming in switches lanes from density to events', async ({ page }) => {
   expect(mock.violations).toEqual([])
 })
 
+test('zooming writes no lane order into the URL', async ({ page }) => {
+  await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders,payments')}`)
+  await expect(page.getByTestId('stream-canvas')).toHaveAttribute('data-lanes', '2')
+  const box = await canvasBox(page)
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -500)
+  await eventsMode(page)
+  expect(new URL(page.url()).search).not.toMatch(/[?&](?:[^=&]*\.)?ord=/)
+})
+
 test('panning loads the adjacent chunk', async ({ page }) => {
   const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders,payments')}`)
@@ -722,7 +733,7 @@ test('alt-drag a lane onto the drop zone opens it in a new timeline; a plain dra
     const b = (await first.getByTestId('stream-lane-0').boundingBox())!
     return { x: b.x + 20, y: b.y + 3 }
   }, false)
-  await expect.poll(() => new URL(page.url()).searchParams.getAll('p0.ord')).toEqual(['1', '0'])
+  await expect.poll(() => new URL(page.url()).searchParams.getAll('p0.ord')).toEqual(['1'])
   expect(new URL(page.url()).searchParams.get('p2.src')).toBeNull()
   expect(mock.violations).toEqual([])
   expect(errors).toEqual([])

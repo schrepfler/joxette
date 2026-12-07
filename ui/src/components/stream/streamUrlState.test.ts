@@ -16,6 +16,42 @@ const full: StreamUrlState = {
   selected: { topic: 'orders.events', partition: 3, offset: 4567 },
 }
 
+describe('lane order (ord)', () => {
+  const withOrder = (order: string[]) => ({ ...emptyStreamState(), source: { kind: 'topics' as const, topics: ['t'] }, order })
+
+  it('writes a manual order as one compact p0.ord param', () => {
+    const written = applyPanelsToSearch('', [withOrder(['b', 'a'])])
+    expect(written.match(/ord=/g)).toHaveLength(1)
+    expect(written).toContain('p0.ord=b%2Ca')
+    expect(parsePanels(written)[0].order).toEqual(['b', 'a'])
+  })
+
+  it('round-trips values with commas, percent signs and spaces', () => {
+    const order = ['a,b', '100%', 'x y', ',', '%2C']
+    expect(parsePanels(applyPanelsToSearch('', [withOrder(order)]))[0].order).toEqual(order)
+  })
+
+  it('reads the legacy repeated form and rewrites it compactly on the next write', () => {
+    const legacy = '?p0.src=topics%3At&p0.ord=a&p0.ord=b%2Cc&p0.ord=d'
+    expect(parsePanels(legacy)[0].order).toEqual(['a', 'b,c', 'd'])
+    expect(applyPanelsToSearch(legacy, parsePanels(legacy))).toBe(legacy)
+    const next = applyPanelsToSearch(legacy, [{ ...parsePanels(legacy)[0], hidden: ['z'] }])
+    expect(next.match(/ord=/g)).toHaveLength(1)
+    expect(parsePanels(next)[0].order).toEqual(['a', 'b,c', 'd'])
+  })
+
+  it('caps the stored order at 50 values and about 2 KB', () => {
+    const many = Array.from({ length: 80 }, (_, i) => `lane${i}`)
+    expect(parsePanels(applyPanelsToSearch('', [withOrder(many)]))[0].order).toEqual(many.slice(0, 50))
+    const long = Array.from({ length: 10 }, (_, i) => `${i}${'x'.repeat(500)}`)
+    const written = applyPanelsToSearch('', [withOrder(long)])
+    expect(written.length).toBeLessThan(2200)
+    expect(parsePanels(written)[0].order.length).toBeLessThan(10)
+    const legacy = `?${many.map(l => `p0.ord=${l}`).join('&')}`
+    expect(parsePanels(legacy)[0].order).toHaveLength(50)
+  })
+})
+
 describe('streamUrlState', () => {
   it('round-trips the whole view and keeps from/to and unknown params byte-for-byte', () => {
     const base = '?from=2026-12-06T10:00:00.000Z&to=2026-12-06T11:00:00.000Z&x=%7Bkeep%7D'

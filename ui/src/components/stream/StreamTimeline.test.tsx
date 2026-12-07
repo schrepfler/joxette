@@ -651,6 +651,18 @@ describe('StreamTimeline final-review fixes', () => {
     await waitFor(() => expect(order()).toEqual(['b', 'a', 'c']))   // reset: by count in view (b 1 + 9, a 5 + 1, c 3)
   })
 
+  it('window changes never write ord to the URL', async () => {
+    const lane = (name: string, n: number) => ({ lane: name, total: n, pinned: false, buckets: [{ t: T0 + 1_000, count: n, byColour: {} }] })
+    densitySpy.mockImplementation(async () => ({ ...DENSITY, lanes: [lane('a', 5), lane('b', 9), lane('c', 3)] }))
+    eventsSpy.mockImplementation(async () => ({ events: [], cursor: null, hasMore: false }))
+    setWindow(T0 - 3_600_000, T0, URL_SPAN_BOUNDS)
+    const router = mount('/?src=topics:orders&lanes=topic')
+    await waitFor(() => expect(screen.queryAllByTestId(/^stream-lane-/).length).toBe(3))
+    act(() => setWindow(T0, T1, URL_SPAN_BOUNDS))
+    await waitFor(() => expect(densitySpy.mock.calls.length).toBeGreaterThan(1))
+    expect(router.history.location.search).not.toMatch(/[?&](?:[^=&]*\.)?ord=/)
+  })
+
   it('I3: a dim chip the client cannot judge says so and switches to hide in one click', async () => {
     const router = mount('/?src=topics:orders&f=dim:header:__TypeId__:Order')
     await waitFor(() => expect(eventsSpy).toHaveBeenCalled())
