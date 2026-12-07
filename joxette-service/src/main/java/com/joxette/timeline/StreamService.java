@@ -81,7 +81,7 @@ public class StreamService {
         StreamDimension lanes = dim.kind() == StreamDimension.Kind.ENTITY ? dim : StreamDimension.TOPIC;
         StreamQuery q = new StreamQuery(source, lanes, null, filters, List.of(), from, to);
         ResolvedSource src = catalog.resolve(q);
-        List<ValueCount> out = executor.query(sql.values(src, dim, q.hideFilters(), prefix, limit, from, to), rs -> {
+        List<ValueCount> out = executor.query(sql.values(src, dim, q.serverFilters(), prefix, limit, from, to), rs -> {
             List<ValueCount> list = new ArrayList<>();
             while (rs.next()) list.add(new ValueCount(rs.getString("v"), rs.getLong("n")));
             return list;

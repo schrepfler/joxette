@@ -13,6 +13,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -113,6 +114,29 @@ class EventValuesTest {
         assertThat(EventValues.passes(List.of(StreamFilter.parse("hide:messageType:(none)")), f)).isFalse();
         assertThat(EventValues.passes(List.of(StreamFilter.parse("hide:header:nope:(none)")), f)).isFalse();
         assertThat(EventValues.passes(List.of(StreamFilter.parse("hide:header:h:(none)")), f)).isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "only:partition:3                       | true",
+            "only:partition:4                       | false",
+            "only:partition:4;only:partition:3      | true",
+            "only:partition:3;only:topic:payments   | false",
+            "only:partition:3;only:topic:orders     | true",
+            "only:messageType:(none)                | true",
+            "only:header:h:1                        | true",
+            "only:header:h:2                        | false",
+            "only:entity:order:o-1                  | true",
+            "only:entity:order:o-2                  | false",
+            "only:entity:fixture:(none)             | true",
+            "only:partition:3;hide:key:k1           | false",
+            "dim:partition:4                        | true",
+    })
+    void onlyFiltersAreOrEdWithinAKeyAndAndedAcrossKeys(String filters, boolean passes) {
+        var f = new EventValues.Fields("orders", 3, null, "k1", "{\"s\":\"A\"}".getBytes(StandardCharsets.UTF_8),
+                List.of(Map.entry("h", "1"), Map.entry("h", "2")), Map.of("order", "o-1"));
+        List<StreamFilter> parsed = Arrays.stream(filters.split(";")).map(StreamFilter::parse).toList();
+        assertThat(EventValues.passes(parsed, f)).isEqualTo(passes);
     }
 
     @Test

@@ -75,13 +75,18 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
         return null;
     }
 
-    /** Entity types named by hide filters, distinct, in order. */
+    /** Entity types named by hide and only filters, distinct, in order. */
     public List<String> entityFilterTypes() {
-        return hideFilters().stream().map(StreamFilter::key)
+        return serverFilters().stream().map(StreamFilter::key)
                 .filter(k -> k.kind() == StreamDimension.Kind.ENTITY).map(StreamDimension::arg).distinct().toList();
     }
 
-    /** The filters the server applies. */
+    /** The filters the server applies: hide and only, in request order ({@code dim} is the browser's). */
+    public List<StreamFilter> serverFilters() {
+        return filters.stream().filter(f -> f.mode() != StreamFilter.Mode.DIM).toList();
+    }
+
+    /** The hide filters. */
     public List<StreamFilter> hideFilters() {
         return filters.stream().filter(f -> f.mode() == StreamFilter.Mode.HIDE).toList();
     }

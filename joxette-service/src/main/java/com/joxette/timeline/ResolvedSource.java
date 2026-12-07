@@ -9,7 +9,7 @@ import java.util.Map;
 /**
  * A source checked against the config tables: the tables to read, the entity bucket, the
  * topics whose lanes it shows, and which of those topics are paused. With an entity:<type>
- * dimension the rows come from that type's entity table; hide filters on entities carry their
+ * dimension the rows come from that type's entity table; hide and only filters on entities carry their
  * types' bucket counts. An entity type source reads its whole entity table ({@link #entityType()}).
  */
 public record ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused,
@@ -52,7 +52,7 @@ public record ResolvedSource(StreamSource source, List<TopicTable> topics, Entit
         return new ResolvedSource(source, topics, entity, paused, lanes, filterBuckets, entityType);
     }
 
-    /** Bucket counts of the entity types named by hide filters, for bucket pruning. */
+    /** Bucket counts of the entity types named by hide and only filters, for bucket pruning. */
     public ResolvedSource withFilterBuckets(Map<String, Integer> buckets) {
         return new ResolvedSource(source, topics, entity, paused, entityLanes, buckets, entityType);
     }

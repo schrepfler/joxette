@@ -42,7 +42,7 @@ public class StreamTimelineController {
             description = "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). "
                     + "Bucket t is epoch milliseconds; empty buckets are omitted.")
     @Parameters({
-            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
                     array = @ArraySchema(schema = @Schema(type = "string"))),
             @Parameter(in = ParameterIn.QUERY, name = "pinned", description = "Repeatable lane value that is always returned",
                     array = @ArraySchema(schema = @Schema(type = "string")))
@@ -65,7 +65,7 @@ public class StreamTimelineController {
 
     @Operation(summary = "Events in time order, paged",
             description = "At most 2000 per page; pass cursor back for the next page. find = key:<v> | entity:<id> | text:<v> | json:<path>:<v>.")
-    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
             array = @ArraySchema(schema = @Schema(type = "string")))
     @GetMapping("/events")
     public StreamEventPage events(
@@ -103,7 +103,7 @@ public class StreamTimelineController {
     @Operation(summary = "Most common values of one dimension",
             description = "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type>. "
                     + "Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.")
-    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
             array = @ArraySchema(schema = @Schema(type = "string")))
     @GetMapping("/values")
     public ValuesResponse values(
@@ -168,7 +168,7 @@ public class StreamTimelineController {
     @Operation(summary = "Live events for every lane of a source (SSE)",
             description = "event: event (StreamEvent), event: lane-status ({topic, state}), event: unavailable ({detail}), "
                     + "event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.")
-    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
             array = @ArraySchema(schema = @Schema(type = "string")))
     @ApiResponse(responseCode = "200", description = "SSE stream; lane-status events carry a LaneStatus",
             content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(implementation = LaneStatus.class)))

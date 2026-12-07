@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -178,6 +179,51 @@ class StreamSqlTest {
         assertThat(rows.stream().mapToLong(r -> ((Number) r.get("n")).longValue()).sum()).isEqualTo(expected);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "only:messageType:OrderCreated                                         | 1",
+            "only:partition:1                                                      | 1",
+            "only:key:k1                                                           | 1",
+            "only:topic:payments.events                                            | 1",
+            "only:header:__TypeId__:com.x.Ord                                      | 1",
+            "only:json:$.s:A                                                       | 2",
+            "only:messageType:(none)                                               | 2",
+            "only:header:__TypeId__:(none)                                         | 2",
+            "only:json:$.missing:(none)                                            | 3",
+            "only:messageType:x' OR '1'='1                                         | 0",
+            "only:partition:0;only:partition:1                                     | 3",
+            "only:topic:orders.events;only:partition:0                             | 1",
+            "only:topic:orders.events;only:topic:payments.events;only:partition:0  | 2",
+            "only:topic:orders.events;hide:partition:1                             | 1",
+            "only:messageType:(none);hide:topic:payments.events                    | 1",
+            "dim:messageType:OrderCreated                                          | 3",
+    })
+    void appliesOnlyFiltersOrWithinAKeyAndAcrossKeysUnderHide(String filters, long expected) throws Exception {
+        general("orders.events", 0, 1, 1, "k1", "{\"s\":\"A\"}", "OrderCreated", "__TypeId__", "com.x.Ord");
+        general("orders.events", 1, 2, 2, "k2", "{\"s\":\"A\"}", null, null, null);
+        general("payments.events", 0, 1, 3, "k3", "{\"s\":\"B\"}", null, null, null);
+        StreamQuery q = query("orders.events,payments.events", "topic", null, filters.split(";"), null);
+
+        long density = run(sql.density(both(), q, 3600, T0, T1)).stream().mapToLong(r -> ((Number) r.get("n")).longValue()).sum();
+        long events = run(sql.events(both(), q, null, 100, null, List.of())).size();
+        long values = run(sql.values(both(), StreamDimension.TOPIC, q.serverFilters(), null, 50, T0, T1)).stream()
+                .mapToLong(r -> ((Number) r.get("n")).longValue()).sum();
+        assertThat(List.of(density, events, values)).containsOnly(expected);
+    }
+
+    @Test
+    void entityOnlyFiltersAreOrEdExistsSubqueriesPrunedByBucketAndBoundedByTheWindow() {
+        StreamQuery q = query("orders.events", "topic", null, new String[]{"only:entity:order:o-1", "only:entity:order:o-2"}, null);
+        ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of()).withFilterBuckets(Map.of("order", 256));
+        SqlQuery s = sql.density(src, q, 60, T0, T1);
+        assertThat(s.sql()).contains(" AND (EXISTS (SELECT 1 FROM lake.main.entity_order x WHERE x.bucket = CAST(? AS INTEGER)"
+                + " AND x.entity_id = CAST(? AS VARCHAR) AND x.topic = src.topic AND x.kafka_partition = src.kafka_partition"
+                + " AND x.kafka_offset = src.kafka_offset AND x.kafka_timestamp >= make_timestamptz(CAST(? AS BIGINT))"
+                + " AND x.kafka_timestamp < make_timestamptz(CAST(? AS BIGINT))) OR EXISTS (SELECT 1 FROM lake.main.entity_order x");
+        assertThat(s.params()).contains("o-1", "o-2",
+                MessageRouter.computeBucket("order", "o-1", 256), MessageRouter.computeBucket("order", "o-2", 256));
+    }
+
     @Test
     void eventsArePagedInTimeOrderWithoutDuplicates() throws Exception {
         general("orders.events", 0, 1, 10, "k1", "{\"s\":\"A\"}", null, null, null);
@@ -296,9 +342,10 @@ class StreamSqlTest {
                 + " AND x.kafka_timestamp < make_timestamptz(CAST(? AS BIGINT)))");
     }
 
-    @Test
-    void anEntityHideWithoutItsBucketCountIsAProgrammingError() {
-        StreamQuery q = query("orders.events", "topic", null, new String[]{"hide:entity:order:o-1"}, null);
+    @ParameterizedTest
+    @ValueSource(strings = {"hide:entity:order:o-1", "only:entity:order:o-1"})
+    void anEntityFilterWithoutItsBucketCountIsAProgrammingError(String filter) {
+        StreamQuery q = query("orders.events", "topic", null, new String[]{filter}, null);
         ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of());
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> sql.density(src, q, 60, T0, T1))
                 .isInstanceOf(IllegalStateException.class);

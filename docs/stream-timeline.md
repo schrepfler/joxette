@@ -29,7 +29,7 @@ not from DuckDB.
 | `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`, plus `entity_id` for row-per-entity sources (an entity type source, or `entity:<type>` lanes), so a message routed to two entities shows once per entity. `preview` is the first 256 chars of the value. Optional `find`. |
 | `GET /v1/timeline/follow` | SSE, see below. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
-| `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide filters apply. |
+| `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide and only filters apply. |
 | `GET /v1/timeline/header-keys` | Header keys in the window, for the Lanes and Colour box: `{keys: [{key, present, distinct, sampleValues}], sampled}`. Without `q` the newest 2000 rows of the window are read (the `/fields` sample and order); with `q` (at most 128 characters, else 400; a case-insensitive substring of the key, `\`, `%` and `_` matched literally, bound) every row of the window is scanned. Top `limit` (default 20, 1 to 50) keys by the rows carrying them, then key. `present` is the share of the rows read carrying the key (a key repeated in one row counts once), `distinct` its distinct values over every occurrence, capped at 1000, and `sampleValues` up to 5 distinct values (sorted) of at most 128 characters; `sampled` is the number of rows read. Same source params and checks as the other reads (400/404, `entity_only` topics only via their entity type). Runs on the density/events pool. |
 | `GET /v1/timeline/range` | The source's recorded span, `{from, to}`: its first and last Kafka timestamps (ISO instants), both `null` when it has no rows. Same source params (`topics=`, `entity=` or `entityType=`) and checks as the other reads (400/404, `entity_only` topics only via their entity type); unbounded in time, an entity source still prunes by its bucket. Runs on the density/events pool. Fit uses it. |
 | `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=`, `entity=` or `entityType=`). `topic` must be a source topic for a topics source. 404 when not there. |
@@ -38,7 +38,9 @@ Common parameters:
 
 - `topics=a,b` (1 to 20 recorded topics, none `entity_only`) **or** `entity=<type>:<id>` (split at the first `:`, id 1 to 512 chars) **or** `entityType=<type>` (see Entity type source). Exactly one.
 - `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type>` (see Entity dimensions). Default `lanesBy` is `partition` for a single topic, `entity:<type>` for an entity type source, else `topic`.
-- `filter`, repeatable (at most 20): `<dim|hide>:<key>:<value>`. Key is a lane dimension, `key`, or `entity:<type>` (value is the entity id). Only `hide` is applied on the server; `dim` is accepted and ignored.
+- `filter`, repeatable (at most 20): `<dim|hide|only>:<key>:<value>`. Key is a lane dimension, `key`, or `entity:<type>` (value is the entity id).
+  `hide` drops matching events and `only` keeps only matching events, both on the server (`/density`, `/events`, `/values`,
+  `/follow`); several `only` filters on one key are OR-ed, keys are AND-ed, and hide filters apply on top. `dim` is accepted and ignored.
   Empty values are rejected (400); use `(none)` to match NULL or missing values. A `partition` filter value must be an integer.
 - `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
@@ -70,7 +72,7 @@ dimensions must name the same type) reads `lake.main.entity_<type>` for the sour
 message routed to several entities of the type counts once per entity. Events with no row for the type leave the view;
 `/density` returns their count in the window as `unattributed` (hide filters not applied; `null` without an entity
 dimension). Events carry `entity` from the row. A hide filter `entity:<type>:<id>` drops that entity's events
-(`NOT EXISTS` against the entity table, pruned by bucket). Live events take the dimension from the recorder's routing
+(`NOT EXISTS` against the entity table, pruned by bucket). An only filter `entity:<type>:<id>` keeps only that entity's events (`EXISTS`, pruned by bucket and bounded by the window; `entity_id = ?` on the type's own table), and `entity:<type>:(none)` keeps the events with no row for the type. Live events take the dimension from the recorder's routing
 rules: the first entity of the type when a message has several (history shows one event per entity).
 
 ### Entity type source

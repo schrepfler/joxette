@@ -57,11 +57,11 @@ public class StreamFollowService {
                 String type = src.entityType().type();
                 FollowSubscription<EntityRecord, ?> follow = FollowSubscription.forEntity(
                         bus.subscribeEntityType(type, src.entityType().routedTopics().size()));
-                feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q)));
+                feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q, attributor)));
             } else if (src.isEntity()) {
                 String type = src.entity().type();
                 FollowSubscription<EntityRecord, ?> follow = FollowSubscription.forEntity(bus.subscribeEntity(type, src.entity().id()));
-                feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q)));
+                feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q, attributor)));
             } else {
                 for (ResolvedSource.TopicTable t : src.topics()) {
                     FollowSubscription<CassetteRecord, ?> follow = FollowSubscription.forTopic(bus.subscribeTopic(t.topic()));
@@ -122,7 +122,7 @@ public class StreamFollowService {
 
     // The bus carries the key as the raw consumer string (only the value is base64url encoded).
 
-    /** A bus record as a stream event, or null when a hide filter matches or the lane's entity type has no route. */
+    /** A bus record as a stream event, or null when a hide or only filter drops it or the lane's entity type has no route. */
     public static StreamEvent toEvent(CassetteRecord r, StreamQuery q, EntityAttributor attributor) {
         byte[] value = decode(r.value());
         String laneType = q.entityDimensionType();
@@ -137,7 +137,7 @@ public class StreamFollowService {
         }
         if (laneType != null && !byType.containsKey(laneType)) return null;   // history has no row for it either
         EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), byType);
-        if (!EventValues.passes(q.hideFilters(), f)) return null;
+        if (!EventValues.passes(q.serverFilters(), f)) return null;
         StreamEntityRef entity;
         if (laneType != null) {
             entity = new StreamEntityRef(laneType, byType.get(laneType));
@@ -153,9 +153,25 @@ public class StreamFollowService {
     }
 
     public static StreamEvent toEvent(EntityRecord r, String entityType, StreamQuery q) {
+        return toEvent(r, entityType, q, null);
+    }
+
+    /**
+     * An entity bus record as a stream event, or null when a hide or only filter drops it. An entity filter on another
+     * entity type reads that type's route from the recorder's routing rules, as history reads its entity table.
+     */
+    public static StreamEvent toEvent(EntityRecord r, String entityType, StreamQuery q, EntityAttributor attributor) {
         byte[] value = decode(r.value());
-        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), Map.of(entityType, r.entityId()));
-        if (!EventValues.passes(q.hideFilters(), f)) return null;
+        Map<String, String> byType = new LinkedHashMap<>();
+        byType.put(entityType, r.entityId());
+        if (attributor != null && q.entityFilterTypes().stream().anyMatch(t -> !t.equals(entityType))) {
+            for (StreamEntityRef ref : attributor.attributeAll(r.topic(), r.partition(), r.offset(), r.timestamp(), r.key(),
+                    value, r.headers())) {
+                byType.putIfAbsent(ref.type(), ref.id());
+            }
+        }
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), byType);
+        if (!EventValues.passes(q.serverFilters(), f)) return null;
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
                 EventValues.value(q.lanesBy(), f), q.colourBy() == null ? null : EventValues.value(q.colourBy(), f),
                 new StreamEntityRef(entityType, r.entityId()), EventValues.preview(value));

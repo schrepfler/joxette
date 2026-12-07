@@ -15,6 +15,8 @@ import com.joxette.replay.KafkaMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.ObjectMapper;
 
@@ -159,6 +161,53 @@ class StreamFollowServiceTest {
         StreamQuery other = StreamQuery.forFollow("t", null, null, null, null, new String[] {"hide:entity:fixture:7"});
         assertThat(StreamFollowService.toEvent(liveRecord(), hidden, attributor)).isNull();
         assertThat(StreamFollowService.toEvent(liveRecord(), other, attributor)).isNotNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "only:partition:0                   | true",
+            "only:partition:1                   | false",
+            "only:partition:1;only:partition:0  | true",
+            "only:partition:0;only:topic:other  | false",
+            "only:partition:0;hide:key:k        | false",
+    })
+    void liveOnlyFiltersKeepMatchingEventsOrWithinAKeyAndAcrossKeys(String filters, boolean kept) {
+        StreamQuery q = StreamQuery.forFollow("t", null, null, null, null, filters.split(";"));
+        assertThat(StreamFollowService.toEvent(liveRecord(), q, null) != null).isEqualTo(kept);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "only:entity:fixture:42                        | true",
+            "only:entity:fixture:7                         | false",
+            "only:entity:fixture:7;only:entity:fixture:42  | true",
+            "only:entity:fixture:(none)                    | false",
+            "only:entity:sport:(none)                      | true",
+    })
+    void liveEntityOnlyFilterKeepsEventsOfThatEntity(String filters, boolean kept) {
+        EntityAttributor attributor = mock(EntityAttributor.class);
+        when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(List.of(new StreamEntityRef("fixture", "42")));
+        StreamQuery q = StreamQuery.forFollow("t", null, null, null, null, filters.split(";"));
+        assertThat(StreamFollowService.toEvent(liveRecord(), q, attributor) != null).isEqualTo(kept);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "only:entity:order:o-1       | fixture | 42 | true",
+            "only:entity:order:o-2       | fixture | 42 | false",
+            "only:entity:fixture:42      | fixture | 42 | true",
+            "only:entity:fixture:42      | fixture | 7  | false",
+            "only:entity:fixture:(none)  | sport   | 1  | true",
+    })
+    void aTypeWideRecordTakesOtherEntityTypesFromTheRoutingRules(String filter, String routedType, String routedId, boolean kept) {
+        EntityAttributor attributor = mock(EntityAttributor.class);
+        when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(List.of(new StreamEntityRef(routedType, routedId)));
+        StreamQuery q = StreamQuery.forFollow(null, null, "order", null, null, new String[]{filter});
+        EntityRecord r = new EntityRecord("o-1", null, "orders.events", 0, 7, Instant.parse("2026-12-06T10:00:00Z"),
+                Instant.parse("2026-12-06T10:00:01Z"), "k", null, List.of());
+        assertThat(StreamFollowService.toEvent(r, "order", q, attributor) != null).isEqualTo(kept);
     }
 
     /** Collects the data of every SSE event the session sends. */

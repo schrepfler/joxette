@@ -2757,7 +2757,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -3026,7 +3026,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -3203,7 +3203,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -3299,7 +3299,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
           "schema" : {
             "type" : "array",
             "items" : {

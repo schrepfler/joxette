@@ -7,6 +7,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -91,6 +93,8 @@ class StreamQueryTest {
             "hide:header:__TypeId__:com.x.Order | HIDE | HEADER       | __TypeId__ | com.x.Order",
             "dim:json:$.status:a:b              | DIM  | JSON         | $.status | a:b",
             "hide:partition:0                   | HIDE | PARTITION    | | 0",
+            "only:messageType:OrderPaid         | ONLY | MESSAGE_TYPE | | OrderPaid",
+            "only:entity:order:o:1              | ONLY | ENTITY       | order | o:1",
     })
     void parsesFilters(String raw, StreamFilter.Mode mode, StreamDimension.Kind kind, String arg, String value) {
         StreamFilter f = StreamFilter.parse(raw);
@@ -135,6 +139,18 @@ class StreamQueryTest {
                 new String[]{"dim:partition:1", "hide:partition:2"}, null, FROM, TO);
         assertThat(q.filters()).hasSize(2);
         assertThat(q.hideFilters()).extracting(StreamFilter::value).containsExactly("2");
+    }
+
+    @Test
+    void sendsHideAndOnlyFiltersToTheServerAndGroupsOnlyFiltersByKey() {
+        StreamQuery q = StreamQuery.of("a", null, null, null, null, new String[]{"dim:partition:1", "hide:partition:2",
+                "only:partition:3", "only:entity:order:o-1", "only:partition:4", "dim:entity:sport:5"}, null, FROM, TO);
+        assertThat(q.serverFilters()).extracting(StreamFilter::value).containsExactly("2", "3", "o-1", "4");
+        assertThat(q.hideFilters()).extracting(StreamFilter::value).containsExactly("2");
+        assertThat(q.entityFilterTypes()).containsExactly("order");
+        assertThat(StreamFilter.onlyByKey(q.filters())).containsExactly(
+                Map.entry(StreamDimension.PARTITION, List.of("3", "4")),
+                Map.entry(new StreamDimension(StreamDimension.Kind.ENTITY, "order"), List.of("o-1")));
     }
 
     @ParameterizedTest

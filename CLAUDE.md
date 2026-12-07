@@ -483,6 +483,8 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 
 Source: `topics=a,b`, `entity=<type>:<id>` or `entityType=<type>` (every entity of one type, whole `entity_<type>` table, lanes default `entity:<type>`, follow via `CassetteRecordingBus.subscribeEntityType`).
 
+Filters: repeatable `filter=<dim|hide|only>:<key>:<value>` on density, events, values and follow. `hide` drops and `only` keeps matching events on the server (`only` values of one key OR-ed, keys AND-ed, hide on top; entity keys via `EXISTS` pruned by bucket); `dim` is the browser's.
+
 All of them run on per-query `duplicate()`s of `streamsDuckDbConnection` (10 s timeout including queue wait, 503 on timeout), never on the shared connection: density, events, `/fields`, `/values`, `/range` and follow probes share 8 platform threads; `/record` has its own 2.
 
 Entity replay shaping params:

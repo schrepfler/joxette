@@ -57,10 +57,13 @@ public final class EventValues {
         return v == null ? StreamLimits.NONE : v;
     }
 
-    /** True when no hide filter matches. */
-    public static boolean passes(List<StreamFilter> hide, Fields f) {
-        for (StreamFilter filter : hide) {
+    /** True when no hide filter matches and, for every key with only filters, one of its values matches (as in SQL). */
+    public static boolean passes(List<StreamFilter> filters, Fields f) {
+        for (StreamFilter filter : filters) {
             if (filter.mode() == StreamFilter.Mode.HIDE && value(filter.key(), f).equals(filter.value())) return false;
+        }
+        for (Map.Entry<StreamDimension, List<String>> only : StreamFilter.onlyByKey(filters).entrySet()) {
+            if (!only.getValue().contains(value(only.getKey(), f))) return false;
         }
         return true;
     }

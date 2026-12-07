@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -325,9 +326,10 @@ class StreamServiceTest {
                 .isInstanceOf(ValidationException.class).hasMessageContaining("topics source");
     }
 
-    @Test
-    void anUnknownEntityTypeInAHideFilterIsNotFound() {
-        StreamQuery q = StreamQuery.of("orders.events", null, null, "topic", null, new String[]{"hide:entity:ghost:1"}, null, T0, T1);
+    @ParameterizedTest
+    @ValueSource(strings = {"hide:entity:ghost:1", "only:entity:ghost:1"})
+    void anUnknownEntityTypeInAFilterIsNotFound(String filter) {
+        StreamQuery q = StreamQuery.of("orders.events", null, null, "topic", null, new String[]{filter}, null, T0, T1);
         assertThatThrownBy(() -> service.density(q, 60)).isInstanceOf(ResourceNotFoundException.class);
     }
 
@@ -366,6 +368,56 @@ class StreamServiceTest {
                     .isEqualTo(Map.of("o-1", 2L, "o-2", 1L));
         });
         assertThat(d.unattributed()).isEqualTo(1L);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "only:entity:order:o-1                                              | 1",
+            "only:entity:order:o-2                                              | 2",
+            "only:entity:order:o-1;only:entity:order:o-2                        | 1,2",
+            "only:entity:order:(none)                                           | 3",
+            "only:entity:order:o-1;only:messageType:Paid                        | -",
+            "only:entity:order:o-2;only:messageType:Paid                        | 2",
+            "only:entity:order:o-1;only:entity:order:o-2;hide:messageType:Paid  | 1",
+    })
+    void entityOnlyFiltersOnATopicViewAgreeAcrossDensityEventsAndValues(String filters, String offsets) throws Exception {
+        row("orders.events", 0, 1, 5, "Created", "{}");
+        row("orders.events", 0, 2, 6, "Paid", "{}");
+        row("orders.events", 0, 3, 7, "Created", "{}");
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-2", 0, 2, 6);
+        StreamQuery q = StreamQuery.of("orders.events", null, null, "topic", null, filters.split(";"), null, T0, T1);
+        List<Long> expected = offsets.equals("-") ? List.of() : java.util.Arrays.stream(offsets.split(",")).map(Long::valueOf).toList();
+
+        assertThat(service.events(q, 10, null, null).events()).extracting(StreamEvent::offset).containsExactlyElementsOf(expected);
+        assertThat(service.density(q, 60).lanes().stream().mapToLong(DensityLane::total).sum()).isEqualTo(expected.size());
+        assertThat(service.values(q.source(), StreamDimension.filterKey("messageType", "dim"), q.filters(), null, 50, T0, T1)
+                .values().stream().mapToLong(ValueCount::count).sum()).isEqualTo(expected.size());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "topics     | only:entity:order:o-1                       | 1:o-1,2:o-1",
+            "topics     | only:entity:order:o-1;only:entity:order:o-2 | 1:o-1,2:o-1,2:o-2",
+            "topics     | only:entity:order:(none)                    | -",
+            "entityType | only:entity:order:o-2                       | 2:o-2",
+            "entityType | only:entity:order:(none)                    | -",
+    })
+    void sameTableOnlyFiltersTestTheEntityId(String kind, String filters, String expected) throws Exception {
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("orders.events", 0, 2, 6, null, "{}");
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        String[] f = filters.split(";");
+        StreamQuery q = kind.equals("topics")
+                ? StreamQuery.of("orders.events", null, null, "entity:order", null, f, null, T0, T1)
+                : StreamQuery.of(null, null, "order", null, null, f, null, T0, T1);
+        List<String> want = expected.equals("-") ? List.of() : List.of(expected.split(","));
+
+        assertThat(service.events(q, 10, null, null).events()).extracting(e -> e.offset() + ":" + e.entity().id())
+                .containsExactlyElementsOf(want);
+        assertThat(service.density(q, 60).lanes().stream().mapToLong(DensityLane::total).sum()).isEqualTo(want.size());
     }
 
     @ParameterizedTest
