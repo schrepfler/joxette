@@ -1,0 +1,83 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
+import { StreamToolbar, type StreamToolbarProps } from './StreamToolbar'
+
+function renderToolbar(extra: Partial<StreamToolbarProps> = {}): StreamToolbarProps {
+  const props: StreamToolbarProps = {
+    source: { kind: 'topics', topics: ['orders'] }, lockSource: false, onSource: vi.fn(),
+    lanesBy: 'topic', colourBy: null, onLanesBy: vi.fn(), onColourBy: vi.fn(),
+    filters: [], onFilters: vi.fn(), hidden: [], onUnhide: vi.fn(),
+    onFind: vi.fn(), findResults: null, findError: null, onPickFind: vi.fn(), onClearFind: vi.fn(), error: null,
+    ...extra,
+  }
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <StreamToolbar {...props} />
+    </QueryClientProvider>,
+  )
+  return props
+}
+
+/** The option texts of a combobox's open list. */
+const listed = (label: string) =>
+  within(screen.getByRole('listbox', { name: `${label} suggestions` })).getAllByRole('option').map(o => o.textContent)
+
+beforeEach(() => {
+  vi.spyOn(topicsApi, 'list').mockResolvedValue([])
+  vi.spyOn(entitiesApi, 'list').mockResolvedValue([{ entityType: 'order' }, { entityType: 'payment' }] as never)
+})
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('StreamToolbar entity type boxes', () => {
+  it('the source picker lists a type in use even when the list lacks it, and a new type clears the entity id', async () => {
+    renderToolbar({ source: { kind: 'entity', type: 'legacy', id: 'l-1' } })
+    fireEvent.click(screen.getByTestId('stream-source'))
+    const type = screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement
+    expect(type.value).toBe('legacy')
+    expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('l-1')
+    fireEvent.focus(type)
+    await waitFor(() => expect(listed('Entity type')).toEqual(['order', 'payment', 'legacy']))
+    fireEvent.change(type, { target: { value: 'PAY' } })
+    fireEvent.keyDown(type, { key: 'Enter' })
+    expect(type.value).toBe('payment')
+    expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('')
+  })
+
+  it('the entity type timeline row filters its types and opens the picked one', async () => {
+    const p = renderToolbar()
+    fireEvent.click(screen.getByTestId('stream-source'))
+    const type = screen.getByRole('combobox', { name: 'Entity type timeline' }) as HTMLInputElement
+    await waitFor(() => expect(type.value).toBe('order'))
+    fireEvent.focus(type)
+    fireEvent.change(type, { target: { value: 'pa' } })
+    expect(listed('Entity type timeline')).toEqual(['payment'])
+    fireEvent.keyDown(type, { key: 'ArrowDown' })
+    fireEvent.keyDown(type, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: 'Open type' }))
+    expect(p.onSource).toHaveBeenCalledWith({ kind: 'entityType', type: 'payment' })
+  })
+
+  it('Find\'s entity type is a combobox, and the entity id search follows the picked type', async () => {
+    const search = vi.spyOn(cassettesApi, 'searchEntities').mockResolvedValue({ data: [], hasMore: false } as never)
+    renderToolbar({ entityTypes: ['order', 'customer', 'payment'] })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Find by' }), { target: { value: 'entity' } })
+    const type = screen.getByRole('combobox', { name: 'Entity type for find' }) as HTMLInputElement
+    expect(type.value).toBe('order')
+    fireEvent.focus(type)
+    fireEvent.change(type, { target: { value: 'CUS' } })
+    expect(listed('Entity type for find')).toEqual(['customer'])
+    fireEvent.keyDown(type, { key: 'ArrowDown' })
+    fireEvent.keyDown(type, { key: 'Enter' })
+    expect(type.value).toBe('customer')
+    const find = screen.getByRole('combobox', { name: 'Find' })
+    fireEvent.focus(find)
+    fireEvent.change(find, { target: { value: 'c-1' } })
+    await waitFor(() => expect(search).toHaveBeenCalledWith('customer', expect.objectContaining({ q: 'c-1' })))
+  })
+})

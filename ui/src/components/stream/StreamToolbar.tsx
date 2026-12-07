@@ -9,6 +9,7 @@ import { clock, colourIndex, short } from './streamDraw'
 import { parseFilter, parseFilterKey, parseSource } from './streamUrlState'
 import { StreamCombobox } from './StreamCombobox'
 import { DimensionPicker } from './StreamDimensionPicker'
+import { ChoiceCombobox } from './StreamChoiceCombobox'
 import { entityOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { eventKey } from './streamLayout'
 import type { DimSupport, LegendEntry } from './streamView'
@@ -184,13 +185,11 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
           ))}
           <li className="hint">
             <form onSubmit={(e: FormEvent) => { e.preventDefault(); openEntity(entityId) }}>
-              <select aria-label="Entity type" value={type} onChange={e => {
+              <ChoiceCombobox label="Entity type" value={type} choices={typeNames} size={12} onPick={t => {
                 // An id belongs to its type: a new type starts with an empty id.
-                setEntityType(e.target.value)
+                setEntityType(t)
                 setEntityId('')
-              }}>
-                {typeNames.map(t => <option key={t} value={t}>{t}</option>)}
-              </select>
+              }} />
               <StreamCombobox label="Entity id" placeholder="entity id" value={entityId} onChange={setEntityId} onCommit={openEntity}
                 suggest={t => (type ? entityOptions(type, t) : Promise.resolve([]))} suggestKey={['stream', 'entity-ids', type]} />
               <button type="submit">Open entity</button>
@@ -199,9 +198,7 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
           <li className="hint">
             <form onSubmit={(e: FormEvent) => { e.preventDefault(); openType() }}>
               Entity type{' '}
-              <select aria-label="Entity type timeline" value={pickedAllType} onChange={e => setAllType(e.target.value)}>
-                {allTypeNames.map(t => <option key={t} value={t}>{t}</option>)}
-              </select>
+              <ChoiceCombobox label="Entity type timeline" value={pickedAllType} choices={allTypeNames} size={12} onPick={setAllType} />
               <button type="submit" disabled={!pickedAllType}>Open type</button>
             </form>
           </li>
@@ -365,9 +362,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
         {findKind === 'entity' ? (
           <>
             {(p.entityTypes?.length ?? 0) > 1 && (
-              <select aria-label="Entity type for find" value={findType} onChange={e => setFindType(e.target.value)}>
-                {p.entityTypes!.map(t => <option key={t} value={t}>{t}</option>)}
-              </select>
+              <ChoiceCombobox label="Entity type for find" value={findType} choices={p.entityTypes!} size={12} onPick={setFindType} />
             )}
             <StreamCombobox label="Find" placeholder="Find in this window" value={findText} onChange={setFindText}
               onCommit={id => { setFindText(id); if (id) p.onFind(`entity:${id}`) }}
