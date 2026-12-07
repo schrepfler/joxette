@@ -9,7 +9,7 @@ title Joxette — Compaction Pipeline
 
 |Trigger|
 start
-:POST /compaction/trigger\nOR cron (CompactionScheduler);
+:POST /compaction/trigger\nOR cron (CompactionSingletonActor)\nOR threshold (CassetteFileCountMonitor);
 
 |CompactionService|
 :AtomicBoolean.compareAndSet(false, true)\n[skip if already running];

@@ -862,6 +862,61 @@ class CompactionServiceTest {
     }
 
     @Test
+    void thresholdRun_flushOnlyTargets_areFlushedButNeverMerged_andSkipSnapshotCleanup() throws Exception {
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionService svc = new CompactionService(conn.connection(), testProperties(), configRepo,
+                TEST_METRICS, newLockManager());
+        List<String> targets = List.of(CompactionService.FLUSH_ONLY_PREFIX + ENTITY_TYPE,
+                CompactionService.FLUSH_ONLY_PREFIX + CompactionService.GENERAL_TARGET_PREFIX + "orders.events");
+
+        CompactionRun run = svc.beginRun(TriggerSource.THRESHOLD, targets);
+        svc.executeRun(run.id(), targets, TriggerSource.THRESHOLD);
+
+        assertThat(conn.sql())
+                .contains("CALL ducklake_flush_inlined_data('lake', table_name => 'entity_order')",
+                          "CALL ducklake_flush_inlined_data('lake', table_name => 'general_orders_events')")
+                .noneMatch(sql -> sql.startsWith("CALL ducklake_merge_adjacent_files"))
+                .noneMatch(sql -> sql.contains("ducklake_expire_snapshots") || sql.contains("ducklake_cleanup_old_files"))
+                .doesNotContain("CALL ducklake_flush_inlined_data('lake')");
+        assertThat(svc.getRunById(run.id()).status()).isEqualTo(RunStatus.COMPLETED);
+    }
+
+    @Test
+    void thresholdRun_mixedTargets_mergeOnlyTheFileCountOnes() throws Exception {
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionService svc = new CompactionService(conn.connection(), testProperties(), configRepo,
+                TEST_METRICS, newLockManager());
+        List<String> targets = List.of(ENTITY_TYPE,
+                CompactionService.FLUSH_ONLY_PREFIX + CompactionService.GENERAL_TARGET_PREFIX + "orders.events");
+
+        CompactionRun run = svc.beginRun(TriggerSource.THRESHOLD, targets);
+        svc.executeRun(run.id(), targets, TriggerSource.THRESHOLD);
+
+        assertThat(conn.sql())
+                .filteredOn(sql -> sql.startsWith("CALL ducklake_merge_adjacent_files"))
+                .isNotEmpty()
+                .allMatch(sql -> sql.contains("'entity_order'"));
+        assertThat(conn.sql()).anyMatch(sql -> sql.contains("ducklake_expire_snapshots"));
+    }
+
+    @Test
+    void executeRun_usesTheSuppliedTrigger_notTheRunRow() throws Exception {
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionService svc = new CompactionService(conn.connection(), testProperties(), configRepo,
+                TEST_METRICS, newLockManager());
+        CompactionRun run = svc.beginRun(TriggerSource.MANUAL, List.of(ENTITY_TYPE));
+        int queriesBefore = conn.sql().size();
+
+        svc.executeRun(run.id(), List.of(ENTITY_TYPE), TriggerSource.THRESHOLD);
+
+        List<String> runSql = conn.sql().subList(queriesBefore, conn.sql().size());
+        assertThat(runSql).as("threshold behaviour: no global flush")
+                .doesNotContain("CALL ducklake_flush_inlined_data('lake')");
+        assertThat(runSql).as("trigger not re-read from compaction_history")
+                .noneMatch(sql -> sql.contains("FROM compaction_history WHERE id"));
+    }
+
+    @Test
     void thresholdRun_withLookbackMinutes_passesThemAsOlderThan() throws Exception {
         JoxetteProperties props = testProperties();
         props.getCompaction().getThreshold().setLookbackMinutes(15);

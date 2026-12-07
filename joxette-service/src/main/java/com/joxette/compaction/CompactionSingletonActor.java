@@ -21,7 +21,8 @@ import java.util.concurrent.Executor;
 /**
  * Pekko ClusterSingleton behavior for compaction.
  *
- * <p>It owns the compaction schedule (replacing {@code CompactionScheduler}) and, in
+ * <p>It is the only owner of the compaction cron ({@code joxette.compaction.schedule}; no Spring
+ * {@code @Scheduled} job runs it, see {@code CompactionCronOwnershipTest}) and, in
  * {@code joxette.clustering.mode: catalog} (the default), serialises compaction runs
  * <em>within this process</em> — each process programmatically self-joins its own
  * one-member Pekko cluster (see {@code PekkoConfig}), so "exactly one instance of this
@@ -124,6 +125,8 @@ public class CompactionSingletonActor {
             ActorContext<CompactionCommand> ctx,
             TimerScheduler<CompactionCommand> timers,
             long runId,
+            TriggerSource runningTrigger,
+            boolean cronPending,
             CompactionService service,
             JoxetteProperties props,
             Executor vtExecutor) {
@@ -133,25 +136,44 @@ public class CompactionSingletonActor {
                     return Behaviors.same();
                 })
                 .onMessage(ScheduledRun.class, msg -> {
-                    // Missed scheduled slot while running — just re-schedule.
                     scheduleNext(timers, props);
+                    if (runningTrigger == TriggerSource.THRESHOLD && !cronPending) {
+                        // A threshold run is scoped to a few tables; don't let it cost the
+                        // daily run a whole day. Run the cron as soon as it finishes.
+                        log.info("Compaction singleton: scheduled run deferred until threshold run {} finishes", runId);
+                        return running(ctx, timers, runId, runningTrigger, true, service, props, vtExecutor);
+                    }
+                    // Missed scheduled slot while a cron/manual run is still going — skip it.
                     return Behaviors.same();
                 })
                 .onMessage(RunCompleted.class, msg -> {
                     if (msg.runId() == runId) {
                         log.info("Compaction singleton: run {} completed", runId);
-                        return idle(ctx, timers, service, props, vtExecutor);
+                        return afterRun(ctx, timers, cronPending, service, props, vtExecutor);
                     }
                     return Behaviors.same();
                 })
                 .onMessage(RunErrored.class, msg -> {
                     if (msg.runId() == runId) {
                         log.error("Compaction singleton: run {} errored", runId, msg.cause());
-                        return idle(ctx, timers, service, props, vtExecutor);
+                        return afterRun(ctx, timers, cronPending, service, props, vtExecutor);
                     }
                     return Behaviors.same();
                 })
                 .build();
+    }
+
+    private static Behavior<CompactionCommand> afterRun(
+            ActorContext<CompactionCommand> ctx,
+            TimerScheduler<CompactionCommand> timers,
+            boolean cronPending,
+            CompactionService service,
+            JoxetteProperties props,
+            Executor vtExecutor) {
+        if (cronPending) {
+            return beginRun(ctx, timers, TriggerSource.SCHEDULED, null, null, null, service, props, vtExecutor);
+        }
+        return idle(ctx, timers, service, props, vtExecutor);
     }
 
     // -------------------------------------------------------------------------
@@ -174,11 +196,11 @@ public class CompactionSingletonActor {
             run = service.beginRun(triggeredBy, targets);
         } catch (com.joxette.api.error.ConflictException e) {
             if (replyTo != null) replyTo.tell(new CompactionBusy());
-            return Behaviors.same();
+            return idle(ctx, timers, service, props, vtExecutor);
         } catch (SQLException e) {
             log.error("Compaction singleton: failed to insert run record ({}); skipping", e.getMessage());
             if (replyTo != null) replyTo.tell(new CompactionBusy());
-            return Behaviors.same();
+            return idle(ctx, timers, service, props, vtExecutor);
         }
 
         if (replyTo != null) replyTo.tell(new CompactionAccepted(run));
@@ -190,17 +212,22 @@ public class CompactionSingletonActor {
                     // Attaching the caller's traceparent on this VT makes joxette.compaction its child,
                     // whether the trigger came from this node or another one.
                     try (io.opentelemetry.context.Scope ignored = TraceParent.attach(traceparent)) {
-                        service.executeRun(runId, finalTargets);
+                        service.executeRun(runId, finalTargets, triggeredBy);
                     }
                     return new RunCompleted(runId);
                 }, vtExecutor),
                 (result, ex) -> ex != null ? new RunErrored(runId, ex) : result
         );
 
-        return running(ctx, timers, runId, service, props, vtExecutor);
+        return running(ctx, timers, runId, triggeredBy, false, service, props, vtExecutor);
     }
 
     private static void scheduleNext(TimerScheduler<CompactionCommand> timers, JoxetteProperties props) {
+        if (!props.getCompaction().isEnabled()) {
+            log.info("Compaction singleton: joxette.compaction.enabled=false on this node; no scheduled runs "
+                    + "(POST /compaction/trigger still works)");
+            return;
+        }
         String expr = props.getCompaction().getSchedule();
         try {
             CronExpression cron = CronExpression.parse(expr);

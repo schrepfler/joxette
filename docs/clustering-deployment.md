@@ -138,7 +138,7 @@ by `@ConditionalOnRole("<role>")` (backed by `OnRoleCondition`, a Spring
 |---|---|---|
 | `recorder` | Kafka consumers writing to general cassettes | `RecordingStartupRunner` |
 | `entity-router` | Entity extraction/routing within the recording pipeline (**requires `recorder`**) | recording pipeline |
-| `compaction` | Cron compaction + retention jobs and `POST /compaction/trigger` | `CompactionScheduler`, `RetentionScheduler` |
+| `compaction` | Cron compaction + retention jobs and `POST /compaction/trigger` | `CompactionSingletonActor` (cron timer), `CassetteFileCountMonitor`, `RetentionScheduler` |
 | `replay` | The `GET/POST /cassettes/**` replay API | replay controllers |
 | `all` | Synthetic alias → all four roles (default) | — |
 

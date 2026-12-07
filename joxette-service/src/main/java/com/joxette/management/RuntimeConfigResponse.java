@@ -34,12 +34,9 @@ public record RuntimeConfigResponse(
             String s3Endpoint,
             @Schema(description = "AWS S3 region passed to DuckDB", example = "us-east-1")
             String s3Region,
-            @Schema(description = "Deprecated: joxette.inline.threshold-mb has no effect", example = "4",
-                    deprecated = true)
-            int inlineThresholdMb,
             @Schema(description = "A cassette table's inlined rows are flushed to Parquet once more than this many "
                     + "are buffered (joxette.compaction.threshold.inlined-flush-rows)", example = "50000")
-            long inlineThresholdRecords,
+            long compactionInlinedFlushRows,
             @Schema(description = "Cron expression for the scheduled compaction run (Spring 6-field format)",
                     example = "0 0 3 * * *")
             String compactionSchedule,

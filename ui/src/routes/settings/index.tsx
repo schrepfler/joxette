@@ -51,7 +51,7 @@ function SettingsPage() {
   )
 }
 
-function DeploymentSection({ deployment: d }: { deployment: DeploymentConfig }) {
+export function DeploymentSection({ deployment: d }: { deployment: DeploymentConfig }) {
   return (
     <>
       <ConfigCard title="Kafka">
@@ -66,8 +66,8 @@ function DeploymentSection({ deployment: d }: { deployment: DeploymentConfig }) 
         <KV label="Region" value={d.s3Region} mono />
       </ConfigCard>
       <ConfigCard title="Inline Buffering">
-        <KV label="Flush Threshold" value={`${d.inlineThresholdMb} MB`} />
-        <KV label="Flush Threshold (records)" value={d.inlineThresholdRecords.toLocaleString()} />
+        <KV label="Inlining Row Limit" value={d.inliningRowLimit == null ? 'catalog value' : d.inliningRowLimit.toLocaleString()} />
+        <KV label="Flush Above (inlined rows per table)" value={d.compactionInlinedFlushRows.toLocaleString()} />
       </ConfigCard>
       <ConfigCard title="Recording">
         <KV label="Batch Size" value={d.recordingBatchSize.toLocaleString()} />
@@ -81,6 +81,7 @@ function DeploymentSection({ deployment: d }: { deployment: DeploymentConfig }) 
         <KV label="Min Files Per Bucket" value={String(d.compactionEntityMinFilesPerBucket)} />
         <KV label="Target File Size" value={`${d.compactionEntityTargetFileSizeMb} MB`} />
         <KV label="Lookback" value={`${d.compactionEntityLookbackDays} days`} />
+        <KV label="Threshold Run Above" value={`${d.compactionEntityMaxFiles.toLocaleString()} files`} />
       </ConfigCard>
       <ConfigCard title="General Compaction">
         <KV label="Enabled" value={d.compactionGeneralEnabled ? 'Yes' : 'No'} valueColor={d.compactionGeneralEnabled ? 'var(--signal-live)' : 'var(--ink-tertiary)'} />

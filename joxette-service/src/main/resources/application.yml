@@ -148,8 +148,8 @@ joxette:
     #       level:
     #         com.joxette.catalog.ducklake: DEBUG
 
-  # joxette.inline.threshold-mb / threshold-records are deprecated and do nothing (a WARN is
-  # logged if set): use catalog.inlining-row-limit and compaction.threshold.inlined-flush-rows.
+  # joxette.inline.threshold-mb / threshold-records were removed (a WARN is logged if set):
+  # use catalog.inlining-row-limit and compaction.threshold.inlined-flush-rows.
 
   retention:
     schedule: "0 0 1 * * *"
@@ -167,18 +167,24 @@ joxette:
     #   merge can legitimately block the heartbeat thread past 90s (see docs/clustering-deployment.md §4.2).
     snapshot-retention-hours: 24
     # File-count-triggered compaction (CassetteFileCountMonitor), on top of the cron run.
-    # Every check-interval the catalog metadata is read (no object-storage I/O) and a
-    # "threshold" run is requested for each cassette table over entity/general.max-files live
-    # data files or over inlined-flush-rows inlined rows. It goes through the same compaction
-    # singleton and catalog locks as the cron run, so the two never overlap (a busy singleton
-    # means "try again next check"). Gauge: joxette_cassette_data_files{table_type,entity_type|topic}.
+    # Every check-interval (on its own thread) the catalog metadata is read (no object-storage
+    # I/O) and one "threshold" run is requested: tables over entity/general.max-files live data
+    # files are flushed + merged, tables only over inlined-flush-rows inlined rows are just
+    # flushed. It goes through the compaction singleton, the only owner of the cron, so runs
+    # never overlap (busy = try again next check; a cron slot during a threshold run runs right
+    # after it). Gauge: joxette_cassette_data_files{table_type,entity_type|topic}.
     threshold:
       enabled: true
       check-interval: PT5M        # ISO-8601 duration (also used by @Scheduled)
-      lookback-minutes: 0         # threshold runs merge files of any age (the cron's lookback-days
-      #   is what leaves a catch-up burst fragmented for a day). Cost: files in still-hot
-      #   partitions are merged now and again later; inserts never conflict with merges/flushes.
-      inlined-flush-rows: 50000   # flush a table's inlined rows once more than this are buffered
+      lookback-minutes: 0         # threshold merges take files of any age (the cron's lookback-days
+      #   is what leaves a catch-up burst fragmented for a day). Cost: a merge rewrites the
+      #   partition's existing sub-target-size files with the new ones, so hot partitions are
+      #   rewritten each time; hence merges only for tables over max-files, with back-off below.
+      #   Inserts never conflict with merges/flushes.
+      retrigger-growth-files: 5000 # after a merge requested at N files that didn't bring the count
+      #   below N, don't merge that table again until it reaches N + this (0 = no back-off)
+      inlined-flush-rows: 50000   # flush (no merge) a table's inlined rows once more than this are
+      #   buffered. Counting inlined rows only works with the embedded catalog (__ducklake_metadata_lake).
     entity:
       max-files: 20000  # live data files per entity table that trigger a threshold run (0 = off)
       min-files-per-bucket: 10

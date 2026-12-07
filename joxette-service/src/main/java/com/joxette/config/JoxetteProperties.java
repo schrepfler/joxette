@@ -13,7 +13,6 @@ public class JoxetteProperties {
 
     private Clustering clustering = new Clustering();
     private Catalog catalog = new Catalog();
-    private Inline inline = new Inline();
     private Compaction compaction = new Compaction();
     private Retention retention = new Retention();
     private Reconciliation reconciliation = new Reconciliation();
@@ -219,26 +218,6 @@ public class JoxetteProperties {
     // Inline buffering
     // -----------------------------------------------------------------------
 
-    /**
-     * @deprecated {@code joxette.inline.*} was never wired to DuckLake. The inlining limit is
-     * {@code joxette.catalog.inlining-row-limit}; when inlined rows are flushed is
-     * {@code joxette.compaction.threshold.inlined-flush-rows}. Kept only so the runtime-config
-     * response keeps its shape; setting either key logs a WARN at startup
-     * ({@code DeprecatedConfigWarner}).
-     */
-    @Deprecated
-    public static class Inline {
-        /** Unused (see class javadoc). */
-        private int thresholdMb = 4;
-        /** Unused (see class javadoc). */
-        private int thresholdRecords = 50_000;
-
-        public int getThresholdMb() { return thresholdMb; }
-        public void setThresholdMb(int thresholdMb) { this.thresholdMb = thresholdMb; }
-
-        public int getThresholdRecords() { return thresholdRecords; }
-        public void setThresholdRecords(int thresholdRecords) { this.thresholdRecords = thresholdRecords; }
-    }
 
     // -----------------------------------------------------------------------
     // Compaction
@@ -347,17 +326,34 @@ public class JoxetteProperties {
             /** How often the catalog is checked. */
             private Duration checkInterval = Duration.ofMinutes(5);
             /**
-             * {@code older_than} for threshold runs, in minutes; {@code 0} merges every file
-             * regardless of age. The cron's day-scale lookback is what leaves a catch-up burst
-             * fragmented for a day, so threshold runs merge recent files too. Trade-off: files
-             * still accumulating in a hot partition are merged now and again later (write
-             * amplification bounded by {@code target-file-size-mb}); DuckLake inserts never
-             * conflict with a merge or flush, so ingestion is unaffected.
+             * {@code older_than} for threshold merges, in minutes; {@code 0} merges every file
+             * regardless of age. Only tables over a file-count limit are merged (tables over
+             * {@link #inlinedFlushRows} alone are just flushed). The cron's day-scale lookback is
+             * what leaves a catch-up burst fragmented for a day, so threshold merges take recent
+             * files too. Trade-off: {@code ducklake_merge_adjacent_files} rewrites a partition's
+             * existing files below {@code target-file-size-mb} together with the new ones, so a
+             * hot current-month/day partition is rewritten on every threshold merge; that is why
+             * merges are limited to tables over the file-count limit and backed off by
+             * {@link #retriggerGrowthFiles}. DuckLake inserts never conflict with a merge or
+             * flush, so ingestion is unaffected.
              */
             private int lookbackMinutes = 0;
             /**
+             * Back-off for tables a threshold merge can't bring under the limit (e.g. more
+             * partitions than {@code max-files}, held locks, failing batches): once a merge was
+             * requested at N files and the count has not dropped below N since, the table is not
+             * merged again until it has grown to N + this many files. Its inlined rows are still
+             * flushed. {@code 0} re-triggers on every check.
+             */
+            private long retriggerGrowthFiles = 5_000;
+
+            public long getRetriggerGrowthFiles() { return retriggerGrowthFiles; }
+            public void setRetriggerGrowthFiles(long retriggerGrowthFiles) {
+                this.retriggerGrowthFiles = Math.max(0, retriggerGrowthFiles);
+            }
+            /**
              * A table whose inlined (not yet flushed) rows exceed this is flushed to Parquet by
-             * a threshold run (one file per partition touched). Bounds catalog growth from
+             * a threshold run (one file per partition touched; no merge). Bounds catalog growth from
              * {@code joxette.catalog.inlining-row-limit}; everything else is flushed by the
              * daily compaction run. {@code 0} disables row-count-triggered flushes.
              */
@@ -1289,8 +1285,6 @@ public class JoxetteProperties {
     public Catalog getCatalog() { return catalog; }
     public void setCatalog(Catalog catalog) { this.catalog = catalog; }
 
-    public Inline getInline() { return inline; }
-    public void setInline(Inline inline) { this.inline = inline; }
 
     public Compaction getCompaction() { return compaction; }
     public void setCompaction(Compaction compaction) { this.compaction = compaction; }

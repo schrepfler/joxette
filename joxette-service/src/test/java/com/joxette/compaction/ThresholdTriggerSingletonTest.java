@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -22,6 +23,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,7 +50,7 @@ class ThresholdTriggerSingletonTest {
                 releaseCronRun.await();
             }
             return null;
-        }).when(service).executeRun(anyLong(), any());
+        }).when(service).executeRun(anyLong(), any(), any());
     }
 
     @AfterEach
@@ -74,6 +76,40 @@ class ThresholdTriggerSingletonTest {
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                 assertThat(trigger.trigger(List.of("fixture"))).isEqualTo(ThresholdCompactionTrigger.Outcome.ACCEPTED));
         verify(service, atLeastOnce()).beginRun(TriggerSource.THRESHOLD, List.of("fixture"));
+    }
+
+    @Test
+    void cronFiringDuringAThresholdRun_runsAsSoonAsTheThresholdRunFinishes() throws Exception {
+        // Cron fires exactly once, ~3 s from now; a threshold run is already in progress then.
+        LocalDateTime fireAt = LocalDateTime.now().plusSeconds(3).withNano(0);
+        var props = new JoxetteProperties();
+        props.getCompaction().setSchedule(fireAt.getSecond() + " " + fireAt.getMinute() + " " + fireAt.getHour()
+                + " " + fireAt.getDayOfMonth() + " " + fireAt.getMonthValue() + " *");
+        var singleton = kit.spawn(CompactionSingletonActor.create(service, props,
+                Executors.newVirtualThreadPerTaskExecutor()));
+        var trigger = new SingletonThresholdCompactionTrigger(singleton, kit.system());
+
+        assertThat(trigger.trigger(List.of("fixture"))).isEqualTo(ThresholdCompactionTrigger.Outcome.ACCEPTED);
+        await().atMost(Duration.ofSeconds(5)).untilTrue(cronRunStarted); // the threshold run is blocked
+        await().atMost(Duration.ofSeconds(10)).until(() -> LocalDateTime.now().isAfter(fireAt.plusSeconds(1)));
+        verify(service, never()).beginRun(eq(TriggerSource.SCHEDULED), any());
+
+        releaseCronRun.countDown();
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                verify(service).beginRun(eq(TriggerSource.SCHEDULED), isNull()));
+        verify(service).executeRun(anyLong(), isNull(), eq(TriggerSource.SCHEDULED));
+    }
+
+    @Test
+    void compactionDisabled_singletonSchedulesNoCronRuns() throws Exception {
+        var props = new JoxetteProperties();
+        props.getCompaction().setEnabled(false);
+        props.getCompaction().setSchedule("* * * * * *");
+        kit.spawn(CompactionSingletonActor.create(service, props, Executors.newVirtualThreadPerTaskExecutor()));
+
+        await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(3)).untilAsserted(() ->
+                verify(service, never()).beginRun(any(), any()));
     }
 
     private static CompactionRun run(TriggerSource source) {

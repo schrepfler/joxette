@@ -56,7 +56,6 @@ public class ConfigController {
                 properties.getCatalog().getObjectStoragePath(),
                 s3.getEndpoint(),
                 s3.getRegion(),
-                properties.getInline().getThresholdMb(),
                 comp.getThreshold().getInlinedFlushRows(),
                 comp.getSchedule(),
                 properties.getRetention().getSchedule(),

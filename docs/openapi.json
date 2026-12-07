@@ -7682,7 +7682,7 @@
           "triggeredBy" : {
             "type" : "string",
             "description" : "What triggered the run",
-            "enum" : [ "scheduled", "manual" ],
+            "enum" : [ "scheduled", "manual", "threshold" ],
             "example" : "scheduled"
           },
           "targets" : {
@@ -7744,7 +7744,7 @@
           },
           "triggeredBy" : {
             "type" : "string",
-            "enum" : [ "scheduled", "manual" ]
+            "enum" : [ "scheduled", "manual", "threshold" ]
           },
           "entityRowsDeleted" : {
             "type" : "integer",
@@ -7807,7 +7807,7 @@
           },
           "triggeredBy" : {
             "type" : "string",
-            "enum" : [ "scheduled", "manual" ]
+            "enum" : [ "scheduled", "manual", "threshold" ]
           },
           "targets" : {
             "type" : "array",
@@ -10117,16 +10117,10 @@
             "description" : "AWS S3 region passed to DuckDB",
             "example" : "us-east-1"
           },
-          "inlineThresholdMb" : {
+          "compactionInlinedFlushRows" : {
             "type" : "integer",
-            "format" : "int32",
-            "description" : "Flush inlined data to Parquet once this many MB are buffered",
-            "example" : 4
-          },
-          "inlineThresholdRecords" : {
-            "type" : "integer",
-            "format" : "int32",
-            "description" : "Flush inlined data to Parquet once this many records are buffered",
+            "format" : "int64",
+            "description" : "A cassette table's inlined rows are flushed to Parquet once more than this many are buffered (joxette.compaction.threshold.inlined-flush-rows)",
             "example" : 50000
           },
           "compactionSchedule" : {
@@ -10185,6 +10179,24 @@
             "format" : "int32",
             "description" : "General compaction: target Parquet file size in MB",
             "example" : 256
+          },
+          "inliningRowLimit" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32",
+            "description" : "DuckLake data_inlining_row_limit applied at startup (joxette.catalog.inlining-row-limit); null leaves the catalog's value",
+            "example" : 2000
+          },
+          "compactionEntityMaxFiles" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Live data files per entity cassette table that trigger a threshold compaction run",
+            "example" : 20000
+          },
+          "compactionGeneralMaxFiles" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Live data files per general cassette table that trigger a threshold compaction run",
+            "example" : 20000
           }
         }
       },

@@ -173,10 +173,34 @@ public class CompactionService {
      *
      * <p>This method is safe to call from any thread; DuckDB access is
      * serialised via {@code synchronized(duckDB)}.
+     *
+     * <p>Reads the trigger back from {@code compaction_history}; callers that know it use
+     * {@link #executeRun(long, List, TriggerSource)}.
      */
     public void executeRun(long runId, List<String> targets) {
-        TriggerSource trigger = triggerOf(runId);
+        executeRun(runId, targets, triggerOf(runId));
+    }
+
+    /**
+     * As {@link #executeRun(long, List)} with the run's trigger supplied by the caller.
+     *
+     * <p>{@link TriggerSource#THRESHOLD} runs (from {@link CassetteFileCountMonitor}) differ:
+     * <ul>
+     *   <li>targets prefixed {@value #FLUSH_ONLY_PREFIX} only have their inlined rows flushed —
+     *       no merge, because {@code ducklake_merge_adjacent_files} would rewrite the partition's
+     *       existing files together with the freshly flushed ones;</li>
+     *   <li>the other targets (over a file-count limit) are flushed, then merged with
+     *       {@code threshold.lookback-minutes};</li>
+     *   <li>snapshot expiry/cleanup only runs if something was merged, and the global inline
+     *       flush at the end is skipped.</li>
+     * </ul>
+     */
+    public void executeRun(long runId, List<String> targets, TriggerSource trigger) {
         boolean thresholdRun = trigger == TriggerSource.THRESHOLD;
+        // What this run merges: everything for cron/manual runs, only non-flush-only targets
+        // for threshold runs.
+        List<String> mergeTargets = thresholdRun ? mergeTargetsOf(targets) : targets;
+        boolean merges = !thresholdRun || !mergeTargets.isEmpty();
         int entityTypes = 0;
         int generalTopics = 0;
         FileStats totalFileStats = FileStats.EMPTY;
@@ -206,15 +230,17 @@ public class CompactionService {
                     flushInlinedData(targetTableNames(targets));
                 }
 
-                CompactionResult entityResult = compactEntityTypes(targets, thresholdRun);
-                entityTypes    = entityResult.unitsProcessed();
-                totalFileStats = totalFileStats.add(entityResult.fileStats());
+                if (merges) {
+                    CompactionResult entityResult = compactEntityTypes(mergeTargets, thresholdRun);
+                    entityTypes    = entityResult.unitsProcessed();
+                    totalFileStats = totalFileStats.add(entityResult.fileStats());
 
-                CompactionResult generalResult = compactGeneralIfEnabled(targets, thresholdRun);
-                generalTopics  = generalResult.unitsProcessed();
-                totalFileStats = totalFileStats.add(generalResult.fileStats());
+                    CompactionResult generalResult = compactGeneralIfEnabled(mergeTargets, thresholdRun);
+                    generalTopics  = generalResult.unitsProcessed();
+                    totalFileStats = totalFileStats.add(generalResult.fileStats());
 
-                expireSnapshotsAndCleanup();
+                    expireSnapshotsAndCleanup();
+                }
 
                 // A threshold run only flushes its own targets (above); flushing every table
                 // here would turn each table's small inlined buffer into one file per partition
@@ -261,7 +287,8 @@ public class CompactionService {
     }
 
     /**
-     * Convenience entry point used by the scheduler.
+     * Runs a scheduled compaction synchronously on the calling thread (tests and tooling;
+     * production cron runs go through {@link CompactionSingletonActor}).
      * If a run is already in progress the call is silently skipped.
      */
     public void runScheduled() {
@@ -277,7 +304,7 @@ public class CompactionService {
             log.error("Failed to insert compaction run record", e);
             return;
         }
-        executeRun(runId, null);
+        executeRun(runId, null, TriggerSource.SCHEDULED);
     }
 
     public CompactionStatus getStatus() throws SQLException {
@@ -461,7 +488,8 @@ public class CompactionService {
                     .toList();
         }
         return targets.stream()
-                .filter(t -> !t.equals("general") && !t.startsWith(GENERAL_TARGET_PREFIX))
+                .filter(t -> !t.equals("general") && !t.startsWith(GENERAL_TARGET_PREFIX)
+                        && !t.startsWith(FLUSH_ONLY_PREFIX))
                 .toList();
     }
 
@@ -472,11 +500,24 @@ public class CompactionService {
      */
     public static final String GENERAL_TARGET_PREFIX = "general:";
 
+    /**
+     * Threshold-run target prefix: flush this target's inlined rows, don't merge it
+     * ({@code "flush:order"}, {@code "flush:general:orders.events"}).
+     */
+    public static final String FLUSH_ONLY_PREFIX = "flush:";
+
+    /** {@code targets} without the {@value #FLUSH_ONLY_PREFIX} entries (never null). */
+    static List<String> mergeTargetsOf(List<String> targets) {
+        if (targets == null) return List.of();
+        return targets.stream().filter(t -> !t.startsWith(FLUSH_ONLY_PREFIX)).toList();
+    }
+
     /** Lake table names a run's explicit targets resolve to ({@code entity_<type>}, {@code general_<topic>}). */
     static List<String> targetTableNames(List<String> targets) {
         if (targets == null) return List.of();
         List<String> tables = new ArrayList<>();
-        for (String t : targets) {
+        for (String target : targets) {
+            String t = target.startsWith(FLUSH_ONLY_PREFIX) ? target.substring(FLUSH_ONLY_PREFIX.length()) : target;
             if (t.equals("general")) continue;
             if (t.startsWith(GENERAL_TARGET_PREFIX)) {
                 tables.add("general_" + normalizeTopicName(t.substring(GENERAL_TARGET_PREFIX.length())));

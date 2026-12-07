@@ -47,7 +47,7 @@ DuckLake buffers small writes in the catalog database (DuckDB file) before flush
 - Queries transparently read from both inlined data and Parquet files — no application-level UNION needed
 - Replay cursors must be logical (timestamp, partition, offset), not physical (file path, row number), because the same row may move from inlined to Parquet between queries
 
-Configuration (single source of truth): `joxette.catalog.inlining-row-limit` (default **2000**), applied by `DuckLakeManager` as `CALL lake.set_option('data_inlining_row_limit', N)` (persisted in the catalog, global scope; `0` disables inlining, `null` keeps the catalog's value). An insert of ≤ N rows stays inlined; a larger one is written to Parquet directly. Without it DuckLake's default of 10 applies, and every write batch fans out into one tiny file per `(bucket, month)` partition it touches (a 140-row batch → ~75 one-row files). Inlined rows reach Parquet via `ducklake_flush_inlined_data` — per table in a threshold run once a table holds more than `joxette.compaction.threshold.inlined-flush-rows` (default 50000), and for every table at the end of each cron/manual compaction run. `joxette.inline.threshold-mb/-records` were never wired; they are deprecated and `DeprecatedConfigWarner` logs a WARN if set.
+Configuration (single source of truth): `joxette.catalog.inlining-row-limit` (default **2000**), applied by `DuckLakeManager` as `CALL lake.set_option('data_inlining_row_limit', N)` (persisted in the catalog, global scope; `0` disables inlining, `null` keeps the catalog's value). An insert of ≤ N rows stays inlined; a larger one is written to Parquet directly. Without it DuckLake's default of 10 applies, and every write batch fans out into one tiny file per `(bucket, month)` partition it touches (a 140-row batch → ~75 one-row files). Inlined rows reach Parquet via `ducklake_flush_inlined_data` — per table in a threshold run once a table holds more than `joxette.compaction.threshold.inlined-flush-rows` (default 50000), and for every table at the end of each cron/manual compaction run. `joxette.inline.threshold-mb/-records` were never wired and have been removed (properties, `/config/runtime`, UI); `DeprecatedConfigWarner` logs a WARN if either is still set.
 
 ### DuckDB as Catalog
 
@@ -380,7 +380,7 @@ joxette:
 
 ### What Gets Compacted
 
-- **Inlined data flush** — `ducklake_flush_inlined_data`: per table in threshold runs (inlined rows > `threshold.inlined-flush-rows`), for all tables at the end of cron/manual runs
+- **Inlined data flush** — `ducklake_flush_inlined_data`: per table in threshold runs (inlined rows > `threshold.inlined-flush-rows`, flush only), for all tables at the end of cron/manual runs
 - **General cassette compaction** — off by default, only needed if service restarts leave undersized files
 - **Entity cassette compaction** — most important; merges small files per bucket into larger ones
 
@@ -396,7 +396,12 @@ joxette:
 - **Cron** — configurable schedule (default: daily at 3am)
 - **REST** — `POST /compaction/trigger` with optional body to scope to specific targets
 - **Lookback** — only merge files that entered the lake more than N days ago (default: 1), via `ducklake_merge_adjacent_files(older_than => …)`, so files still being added to are left alone
-- **File-count threshold** — `CassetteFileCountMonitor` checks the catalog every `threshold.check-interval` (default 5 min) on `healthDuckDbConnection` (a `duplicate()`, metadata only: `ducklake_table_info` + the inlined-data tables, via `CassetteCatalogStats`). A table with more than `entity.max-files` / `general.max-files` (default 20000) live data files, or more than `threshold.inlined-flush-rows` inlined rows, gets a `triggered_by=threshold` run scoped to it (targets: entity types and `general:<topic>`), sent through the compaction singleton (`SingletonThresholdCompactionTrigger`): busy while any run (cron, manual, threshold) is in progress, so they never overlap; the monitor retries next tick. Threshold runs flush only their targets' inlined rows, merge with `threshold.lookback-minutes` (default 0 = files of any age; cost: hot partitions are merged again later) and compact named general topics even when `general.enabled=false`. INFO logs give before/after live file counts. Gauge `joxette.cassette.data.files{table_type, entity_type|topic}`. A cron slot that falls inside a threshold run is skipped until the next slot.
+- **File-count threshold** — `CassetteFileCountMonitor` checks the catalog every `threshold.check-interval` (default 5 min) on its own thread (never the shared `compactionTaskScheduler`), reading `healthDuckDbConnection` (a `duplicate()`, metadata only: `ducklake_table_info` + the inlined-data tables, via `CassetteCatalogStats`). It requests one `triggered_by=threshold` run through the compaction singleton (`SingletonThresholdCompactionTrigger`; busy while any run is in progress → retried next tick):
+  - tables over `entity.max-files` / `general.max-files` (default 20000) live data files are flushed and merged (targets `order`, `general:<topic>`) with `threshold.lookback-minutes` (default 0 = files of any age). `ducklake_merge_adjacent_files` rewrites a partition's existing sub-target-size files together with the new ones, so a hot partition is rewritten on every such merge — hence merges only for the file-count limit, plus back-off: once a merge was requested at N files and the count hasn't dropped below N, the table isn't merged again until it reaches N + `threshold.retrigger-growth-files` (default 5000). Named general topics are merged even when `general.enabled=false`. Snapshot expiry/cleanup runs only when something was merged.
+  - tables only over `threshold.inlined-flush-rows` inlined rows are just flushed (`flush:<target>`, no merge).
+  - INFO logs give before/after live file counts; gauge `joxette.cassette.data.files{table_type, entity_type|topic}`.
+  - Inlined-row counting reads `__ducklake_metadata_lake.*` directly, i.e. the embedded-catalog naming; on another catalog backend it reports 0 inlined rows (so only the file-count trigger works there).
+- **Exclusivity** — `CompactionSingletonActor` is the only owner of the cron (there is no `@Scheduled` compaction job) and runs one compaction at a time: per process in `clustering.mode: catalog`, cluster-wide in `pekko-management`. Across processes in catalog mode, per-table `compaction_locks` keep two merges off the same table. A cron slot that fires during a threshold run runs as soon as that run finishes; one that fires during a cron/manual run is skipped. `compaction.enabled=false` stops this node's singleton from scheduling cron runs and the monitor from starting.
 
 ### Configuration
 
@@ -408,6 +413,7 @@ joxette:
       enabled: true
       check-interval: PT5M
       lookback-minutes: 0
+      retrigger-growth-files: 5000
       inlined-flush-rows: 50000
     entity:
       max-files: 20000
@@ -748,7 +754,7 @@ joxette/
 │   │   │       │   └── HeadersHelper.java
 │   │   │       ├── compaction/
 │   │   │       │   ├── CompactionService.java
-│   │   │       │   ├── CompactionScheduler.java
+│   │   │       │   ├── CompactionSingletonActor.java
 │   │   │       │   ├── CompactionStrategy.java
 │   │   │       │   └── CompactionHistory.java
 │   │   │       ├── api/

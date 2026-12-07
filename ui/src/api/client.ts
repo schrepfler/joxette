@@ -1157,8 +1157,8 @@ export interface DeploymentConfig {
   objectStoragePath: string | null
   s3Endpoint: string
   s3Region: string
-  inlineThresholdMb: number
-  inlineThresholdRecords: number
+  /** A table's inlined rows are flushed to Parquet above this (compaction.threshold.inlined-flush-rows). */
+  compactionInlinedFlushRows: number
   compactionSchedule: string
   retentionSchedule: string
   recordingBatchSize: number
@@ -1169,6 +1169,10 @@ export interface DeploymentConfig {
   compactionGeneralEnabled: boolean
   compactionGeneralMinFilesPerPartition: number
   compactionGeneralTargetFileSizeMb: number
+  /** DuckLake data_inlining_row_limit applied at startup; null keeps the catalog's value. */
+  inliningRowLimit: number | null
+  compactionEntityMaxFiles: number
+  compactionGeneralMaxFiles: number
 }
 
 export interface DomainSummary {

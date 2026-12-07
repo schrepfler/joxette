@@ -5,20 +5,27 @@ import com.joxette.config.JoxetteProperties;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.TopicConfig;
 import com.joxette.metrics.JoxetteMetrics;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -28,20 +35,26 @@ import java.util.concurrent.atomic.AtomicLong;
  * <ul>
  *   <li>publishes {@code joxette.cassette.data.files} per table (tags: {@code table_type} plus
  *       {@code entity_type} or {@code topic});</li>
- *   <li>asks for a {@link TriggerSource#THRESHOLD} compaction run over every table whose files
- *       exceed {@code compaction.entity.max-files} / {@code compaction.general.max-files}, or
- *       whose inlined rows exceed {@code compaction.threshold.inlined-flush-rows}.</li>
+ *   <li>asks for a {@link TriggerSource#THRESHOLD} run: tables over
+ *       {@code compaction.entity.max-files} / {@code compaction.general.max-files} are flushed and
+ *       merged (target {@code fixture}, {@code general:<topic>}); tables only over
+ *       {@code compaction.threshold.inlined-flush-rows} are just flushed
+ *       ({@value CompactionService#FLUSH_ONLY_PREFIX} prefix).</li>
  * </ul>
  *
- * <p>A catch-up burst that writes hundreds of thousands of small files is therefore merged
- * within minutes instead of waiting a day for the cron run, whose {@code lookback-days} skips
- * fresh files. The run goes through the compaction singleton (see
- * {@link SingletonThresholdCompactionTrigger}); if any run is already in progress (cron, manual
- * or a previous threshold run) the singleton says busy and the next tick tries again.
+ * <h2>Back-off</h2>
+ * A merge is requested at N files. While the table's count stays at or above N, it is not merged
+ * again until it reaches N + {@code threshold.retrigger-growth-files}; a table that more partitions,
+ * held locks or failing batches keep over the limit therefore can't re-trigger a full sweep every
+ * check and starve the cron and retention. A count below N (progress) clears that.
  *
- * <p>Catalog reads run on {@code healthDuckDbConnection} — a {@code duplicate()} of the shared
- * connection used for catalog metrics — never on the shared connection itself. The topic list
- * (to map {@code general_*} tables back to topic names) comes from {@link ConfigRepository}.
+ * <p>The run goes through the compaction singleton ({@link SingletonThresholdCompactionTrigger});
+ * if any run is already in progress it answers busy and the next check tries again.
+ *
+ * <p>Checks run on the monitor's own thread, never on the shared {@code compactionTaskScheduler},
+ * so a slow catalog read or singleton ask can't delay retention or reconciliation. Catalog reads use
+ * {@code healthDuckDbConnection} (a {@code duplicate()} of the shared connection), never the shared
+ * connection itself.
  */
 @Component
 @ConditionalOnProperty(name = "joxette.compaction.enabled", matchIfMissing = true)
@@ -57,6 +70,12 @@ public class CassetteFileCountMonitor {
 
     /** Gauge state per table name; held strongly here (and in JoxetteMetrics). */
     private final Map<String, AtomicLong> fileGauges = new ConcurrentHashMap<>();
+    /** File count at the last accepted merge request, per table (back-off baseline). */
+    private final Map<String, Long> mergeRequestedAt = new HashMap<>();
+    /** Tables currently held back, so the back-off is logged once per episode. */
+    private final Set<String> backedOff = new HashSet<>();
+
+    private ScheduledExecutorService executor;
 
     public CassetteFileCountMonitor(@Qualifier("healthDuckDbConnection") Connection conn,
                                     JoxetteProperties props,
@@ -70,9 +89,28 @@ public class CassetteFileCountMonitor {
         this.trigger = trigger;
     }
 
-    @Scheduled(fixedDelayString = "${joxette.compaction.threshold.check-interval:PT5M}",
-               initialDelayString = "${joxette.compaction.threshold.check-interval:PT5M}")
-    public void scheduledCheck() {
+    @PostConstruct
+    void start() {
+        Duration interval = props.getCompaction().getThreshold().getCheckInterval();
+        if (interval == null || interval.isZero() || interval.isNegative()) {
+            log.warn("compaction.threshold.check-interval must be positive (was {}); file-count monitor off", interval);
+            return;
+        }
+        executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "joxette-file-count-monitor");
+            t.setDaemon(true);
+            return t;
+        });
+        executor.scheduleWithFixedDelay(this::scheduledCheck, interval.toMillis(), interval.toMillis(),
+                TimeUnit.MILLISECONDS);
+    }
+
+    @PreDestroy
+    void stop() {
+        if (executor != null) executor.shutdownNow();
+    }
+
+    void scheduledCheck() {
         try {
             check();
         } catch (RuntimeException e) {
@@ -83,10 +121,10 @@ public class CassetteFileCountMonitor {
     /**
      * One check: refresh gauges, then trigger a threshold run if any table is over a limit.
      *
-     * @return the targets a run was requested for (empty when nothing was over a threshold,
-     *         the monitor is disabled, or the catalog couldn't be read)
+     * @return the targets a run was requested for (empty when nothing was over a threshold, the
+     *         monitor is disabled, the catalog couldn't be read, or the singleton was busy)
      */
-    public List<String> check() {
+    public synchronized List<String> check() {
         var threshold = props.getCompaction().getThreshold();
         if (!threshold.isEnabled()) return List.of();
 
@@ -100,28 +138,41 @@ public class CassetteFileCountMonitor {
         updateGauges(stats, topicsByTable);
 
         List<String> targets = new ArrayList<>();
+        Map<String, Long> mergeCounts = new HashMap<>();
         List<String> reasons = new ArrayList<>();
         long entityMax = props.getCompaction().getEntity().getMaxFiles();
         long generalMax = props.getCompaction().getGeneral().getMaxFiles();
         long inlinedMax = threshold.getInlinedFlushRows();
+        long growth = threshold.getRetriggerGrowthFiles();
         stats.forEach((table, s) -> {
-            boolean entity = table.startsWith("entity_");
-            long maxFiles = entity ? entityMax : generalMax;
-            boolean tooManyFiles = maxFiles > 0 && s.dataFiles() > maxFiles;
-            boolean tooManyInlined = inlinedMax > 0 && s.inlinedRows() > inlinedMax;
-            if (!tooManyFiles && !tooManyInlined) return;
+            long maxFiles = table.startsWith("entity_") ? entityMax : generalMax;
+            boolean overFiles = maxFiles > 0 && s.dataFiles() > maxFiles;
+            boolean overInlined = inlinedMax > 0 && s.inlinedRows() > inlinedMax;
+            if (!overFiles) {
+                mergeRequestedAt.remove(table);
+                backedOff.remove(table);
+            }
+            boolean merge = overFiles && !backOff(table, s.dataFiles(), growth);
+            if (!merge && !overInlined) return;
             String target = targetFor(table, topicsByTable);
             if (target == null) {
                 log.debug("Cassette table {} is over a compaction threshold but has no configured topic; skipping", table);
                 return;
             }
-            targets.add(target);
-            reasons.add(table + "(files=" + s.dataFiles() + ", inlined_rows=" + s.inlinedRows() + ")");
+            if (merge) {
+                targets.add(target);
+                mergeCounts.put(table, s.dataFiles());
+            } else {
+                targets.add(CompactionService.FLUSH_ONLY_PREFIX + target);
+            }
+            reasons.add(table + "(files=" + s.dataFiles() + ", inlined_rows=" + s.inlinedRows()
+                    + (merge ? ", merge" : ", flush only") + ")");
         });
         if (targets.isEmpty()) return List.of();
 
         ThresholdCompactionTrigger.Outcome outcome = trigger.trigger(targets);
         if (outcome == ThresholdCompactionTrigger.Outcome.ACCEPTED) {
+            mergeRequestedAt.putAll(mergeCounts);
             log.info("Threshold compaction requested for {} (entity max-files={}, general max-files={}, "
                     + "inlined-flush-rows={})", reasons, entityMax, generalMax, inlinedMax);
             return targets;
@@ -129,6 +180,27 @@ public class CassetteFileCountMonitor {
         log.info("Threshold compaction wanted for {} but a compaction run is in progress; retrying next check",
                 reasons);
         return List.of();
+    }
+
+    /** True when {@code table} was already merged at a count it hasn't come back below, and hasn't grown enough since. */
+    private boolean backOff(String table, long files, long growth) {
+        Long requestedAt = mergeRequestedAt.get(table);
+        if (requestedAt == null || files < requestedAt) {
+            // First time over the limit, or the last merge made progress.
+            mergeRequestedAt.remove(table);
+            backedOff.remove(table);
+            return false;
+        }
+        if (files >= requestedAt + growth) {
+            backedOff.remove(table);
+            return false;
+        }
+        if (backedOff.add(table)) {
+            log.info("Cassette table {} is still at {} live data files after a threshold merge requested at {}; "
+                    + "not merging it again until it reaches {} (compaction.threshold.retrigger-growth-files) "
+                    + "or the cron run", table, files, requestedAt, requestedAt + growth);
+        }
+        return true;
     }
 
     private void updateGauges(Map<String, TableStats> stats, Map<String, String> topicsByTable) {

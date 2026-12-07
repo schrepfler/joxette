@@ -87,7 +87,8 @@ class CassetteFileCountMonitorTest {
             "11   | 1000 | 1000 | fixture",                                // 12 > 11
             "12   | 1000 | 1000 | ",                                       // not strictly over
             "1000 | 2    | 1000 | general:orders.events",                  // 3 > 2
-            "1000 | 1000 | 39   | general:orders.events",                  // 40 inlined > 39
+            "1000 | 1000 | 39   | flush:general:orders.events",            // 40 inlined > 39: flush only
+            "1000 | 2    | 39   | general:orders.events",                  // over both: flush + merge
             "11   | 2    | 1000 | fixture,general:orders.events",
             "0    | 0    | 0    | ",                                       // 0 = trigger off
     })
@@ -117,6 +118,41 @@ class CassetteFileCountMonitorTest {
         assertThat(monitor.check()).as("busy: nothing started").isEmpty();
         assertThat(monitor.check()).containsExactly("fixture");
         assertThat(triggered).containsExactly(List.of("fixture"), List.of("fixture"));
+    }
+
+    @Test
+    void check_backsOffATableThatAMergeDidNotShrink_untilItGrows() throws SQLException {
+        props.getCompaction().getEntity().setMaxFiles(11);
+        props.getCompaction().getThreshold().setRetriggerGrowthFiles(3);
+
+        assertThat(monitor.check()).containsExactly("fixture");     // requested at 12 files
+        assertThat(monitor.check()).as("no progress: backed off").isEmpty();
+        exec(lake, "CALL lake.set_option('data_inlining_row_limit', 0)");
+        exec(lake, entityInsert(14));                               // buckets 0..13 -> 14 more files = 26
+        assertThat(monitor.check()).as("grew by >= 3").containsExactly("fixture");
+        assertThat(triggered).hasSize(2);
+    }
+
+    @Test
+    void check_aMergeThatMadeProgress_isRetriggeredWhileStillOverTheLimit() throws SQLException {
+        props.getCompaction().getEntity().setMaxFiles(5);
+        props.getCompaction().getThreshold().setRetriggerGrowthFiles(1_000);
+        assertThat(monitor.check()).containsExactly("fixture");     // requested at 12 files
+
+        // Stand-in for a merge that made progress: whole files retired, 12 -> 8 live files.
+        exec(lake, "DELETE FROM lake.main.entity_fixture WHERE bucket >= 8");
+        assertThat(monitor.check()).as("8 < 12: progress, still over 5").containsExactly("fixture");
+    }
+
+    @Test
+    void check_backedOffTableIsStillFlushedWhenItsInlinedRowsAreOver() {
+        props.getCompaction().getGeneral().setMaxFiles(2);
+        props.getCompaction().getThreshold().setRetriggerGrowthFiles(1_000);
+        assertThat(monitor.check()).containsExactly("general:orders.events");
+
+        props.getCompaction().getThreshold().setInlinedFlushRows(39);
+
+        assertThat(monitor.check()).containsExactly("flush:general:orders.events");
     }
 
     @Test
