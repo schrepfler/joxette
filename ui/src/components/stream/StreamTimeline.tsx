@@ -37,7 +37,7 @@ import {
 } from './streamLayout'
 import { encodeSource, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
-  colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
+  applyFit, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
   toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
 } from './streamView'
 import { useMergedBuckets } from './useMergedBuckets'
@@ -521,6 +521,16 @@ export function StreamTimeline({
   // The entity type the density's `unattributed` count is about: the lanes', else the colour's.
   const unattributedType = entityTypeOf(lanesBy) ?? (colourBy ? entityTypeOf(colourBy) : null)
   const empty = source !== null && grouping !== null && measured && !data.loading && !data.error && canvasLanes.length === 0
+  // A locked single source opens on the shared window, which may miss every recorded message: when the first
+  // settled load of a source shows nothing, Fit once (as the Fit button does). Never again for that source.
+  const autoFitted = useRef<string | null>(null)
+  const sourceKey = source ? encodeSource(source) : null
+  const settledFirst = source !== null && grouping !== null && measured && !data.loading
+  useEffect(() => {
+    if (!lockSource || !source || sourceKey === null || !settledFirst || autoFitted.current === sourceKey) return
+    autoFitted.current = sourceKey
+    if (empty) void applyFit([source], () => mounted.current)
+  }, [lockSource, source, sourceKey, settledFirst, empty])
   const dataError = data.error && !failed ? data.error.message : data.error && failed && canvasLanes.length === 0 ? data.error.message : null
 
   return (

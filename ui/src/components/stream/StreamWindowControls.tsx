@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { StreamSource } from '../../api/streamTimeline'
-import { goLive, resolveWindow, setWindow, timeWindowStore, URL_SPAN_BOUNDS, useTimeWindowState } from '../../stores/timeWindow'
-import { clearViewHistory, popView, pushView, useCanGoBack } from '../../stores/streamViewHistory'
+import { goLive, setWindow, URL_SPAN_BOUNDS, useTimeWindowState } from '../../stores/timeWindow'
+import { clearViewHistory, popView, useCanGoBack } from '../../stores/streamViewHistory'
 import { TimeWindowBar } from '../TimeWindowBar'
-import { fitRangeOutcomeAll } from './streamView'
+import { applyFit } from './streamView'
 
 export interface StreamWindowControlsProps {
   sources: StreamSource[]
@@ -34,16 +34,9 @@ export function StreamWindowControls({ sources, error: otherError = null }: Stre
   const fit = async () => {
     if (sources.length === 0 || noRange) return
     setError(null)
-    // The view Fit was pressed on (resolved now: a live window moves with the clock), for Back.
-    const { from, to } = resolveWindow(timeWindowStore.state, Date.now())
-    const { view, unavailable } = await fitRangeOutcomeAll(sources)
+    const { applied, unavailable } = await applyFit(sources, () => mounted.current)
     if (!mounted.current) return
-    if (view) {
-      pushView({ t0: from, t1: to })
-      setWindow(view.t0, view.t1, URL_SPAN_BOUNDS)
-    } else {
-      setError(unavailable ? 'Recordings are unavailable right now; try Fit again later' : 'No recorded range to fit')
-    }
+    if (!applied) setError(unavailable ? 'Recordings are unavailable right now; try Fit again later' : 'No recorded range to fit')
   }
   return (
     <>

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { FC, ReactNode } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
-import { streamTimelineApi, type DensityResponse, type StreamEvent } from '../../api/streamTimeline'
+import { streamTimelineApi, type DensityResponse, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
 import { DEFAULT_SPAN_MS, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { FakeEventSource } from '../../test/fakeEventSource'
@@ -48,6 +48,20 @@ function mount(path: string, summary?: (ctx: SummaryContext) => ReactNode) {
   return router
 }
 
+function mountLocked(source: StreamSource) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const Page = () => (
+    <QueryClientProvider client={qc}>
+      <StreamTimeline initialSource={source} lockSource defaultLanesBy="topic" />
+    </QueryClientProvider>
+  )
+  const root = createRootRoute()
+  const index = createRoute({ getParentRoute: () => root, path: '/', component: Page })
+  const router = createRouter({ routeTree: root.addChildren([index]), history: createMemoryHistory({ initialEntries: ['/'] }) })
+  render(<Provider router={router} />)
+  return router
+}
+
 // Panel 0's selection: `p0.sel` once written; a legacy `sel` mount URL stays as it is until the first write.
 const sel = (router: ReturnType<typeof mount>) => {
   const q = new URLSearchParams(router.history.location.search)
@@ -76,6 +90,52 @@ afterEach(() => {
 })
 
 describe('StreamTimeline', () => {
+  describe('automatic Fit on a locked source', () => {
+    const OLD_FROM = Date.UTC(2025, 10, 1)
+    const OLD_TO = Date.UTC(2025, 10, 2)
+    const entity: StreamSource = { kind: 'entity', type: 'fixture', id: '13375496' }
+    const EMPTY: DensityResponse = { ...DENSITY, lanes: [] }
+    const summary = () => vi.spyOn(cassettesApi, 'getEntitySummary').mockResolvedValue(
+      { from: new Date(OLD_FROM).toISOString(), to: new Date(OLD_TO).toISOString() } as never)
+
+    it('moves an empty first load onto the recorded range', async () => {
+      const sum = summary()
+      // Nothing in the opening window; the old range has events.
+      densitySpy.mockImplementation(async (_q, from) => (from >= Date.UTC(2026, 0, 1) ? EMPTY : DENSITY))
+      eventsSpy.mockImplementation(async (_q, from) => ({ events: from >= Date.UTC(2026, 0, 1) ? [] : EVENTS, cursor: null, hasMore: false }))
+      mountLocked(entity)
+      await waitFor(() => expect(sum).toHaveBeenCalledWith('fixture', '13375496'))
+      // Chunk-aligned requests inside the fitted range, not only the opening window.
+      await waitFor(() => expect(densitySpy.mock.calls.some(c => c[1] >= OLD_FROM - 86_400_000 && c[1] <= OLD_TO)).toBe(true))
+      await waitFor(() => expect(screen.queryByText(/No events in this range/)).toBeNull())
+    })
+
+    it('does not fit when the first load has events', async () => {
+      const sum = summary()
+      mountLocked(entity)
+      await waitFor(() => expect(densitySpy).toHaveBeenCalled())
+      await new Promise(r => setTimeout(r, 50))
+      expect(screen.queryByText(/No events in this range/)).toBeNull()
+      expect(sum).not.toHaveBeenCalled()
+    })
+
+    it('fits once only: a later empty window does not fit again', async () => {
+      // No recorded range (404): the first empty load tries Fit, nothing moves, the empty message stays.
+      const sum = vi.spyOn(cassettesApi, 'getEntitySummary').mockRejectedValue(new Error('HTTP 404'))
+      densitySpy.mockResolvedValue(EMPTY)
+      eventsSpy.mockResolvedValue({ events: [], cursor: null, hasMore: false })
+      mountLocked(entity)
+      await waitFor(() => expect(sum).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(screen.getByText(/No events in this range/)).toBeTruthy())
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => setWindow(T0 - 7_200_000, T0 - 3_600_000, URL_SPAN_BOUNDS))
+      await waitFor(() => expect(densitySpy.mock.calls.at(-1)![1]).toBeLessThan(T0 - 3_600_000))
+      await new Promise(r => setTimeout(r, 100))
+      expect(screen.getByText(/No events in this range/)).toBeTruthy()
+      expect(sum).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('first visit groups by the routed entity type, and a lanes change is remembered per source', async () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
     mount('/?src=topics:orders')

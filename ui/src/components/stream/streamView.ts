@@ -7,6 +7,8 @@ import {
   type DensityBucket, type FilterChip, type LaneDimension, type StreamEvent, type StreamQueryParams, type StreamSource,
 } from '../../api/streamTimeline'
 import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
+import { resolveWindow, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
+import { pushView } from '../../stores/streamViewHistory'
 import type { CanvasLane } from './StreamCanvas'
 import { adjacentLaneEvent, eventKey, eventTime, nextEvent, type View } from './streamLayout'
 import { parseDimension, type SelectedRef } from './streamUrlState'
@@ -215,6 +217,20 @@ export async function fitRangeOutcomeAll(sources: StreamSource[]): Promise<{ vie
     view: views.length ? { t0: Math.min(...views.map(v => v.t0)), t1: Math.max(...views.map(v => v.t1)) } : null,
     unavailable: outcomes.some(o => o.unavailable),
   }
+}
+
+/**
+ * Fit across `sources` and move the shared window onto the range, remembering the view Fit was asked from (resolved
+ * now: a live window moves with the clock) for Back. Shared by the Fit button and a locked timeline's automatic Fit.
+ * `stillWanted` is checked after the summaries answer (a caller unmounted meanwhile applies nothing).
+ */
+export async function applyFit(sources: StreamSource[], stillWanted: () => boolean = () => true): Promise<{ applied: boolean; unavailable: boolean }> {
+  const { from, to } = resolveWindow(timeWindowStore.state, Date.now())
+  const { view, unavailable } = await fitRangeOutcomeAll(sources)
+  if (!stillWanted() || !view) return { applied: false, unavailable }
+  pushView({ t0: from, t1: to })
+  setWindow(view.t0, view.t1, URL_SPAN_BOUNDS)
+  return { applied: true, unavailable }
 }
 
 /**

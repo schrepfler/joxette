@@ -85,6 +85,11 @@ the entity type page at `/entities/<type>/timeline` (locked, one panel, no summa
 "Entity type" row on `/timeline`. Fit has no range for it: no endpoint gives the type's earliest `firstSeen`, so Fit is
 disabled when every panel is an entity type source, and such panels are left out of a Fit across stacked panels.
 
+A locked single-source timeline (topic, entity, entity type pages) opens on the shared time window. If its first load
+shows no events, it runs Fit once, exactly as the Fit button does (Back returns to the previous window); it never
+repeats that for the source, and does nothing when Fit finds no range (an entity type source, a 404 or 503 summary).
+The stacked `/timeline` page does not auto-fit.
+
 ### Follow
 
 SSE events: `event` (a `StreamEvent`), `lane-status {topic, state}` (`recording | paused | removed`), `unavailable {detail}`,
