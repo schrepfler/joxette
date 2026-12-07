@@ -141,6 +141,29 @@ describe('StreamTimelinePage', () => {
     expect(timeWindowStore.state).toMatchObject({ from: T0, to: T1 })
   })
 
+  it('Fit on a single entity type timeline is disabled and says why', async () => {
+    const topic = vi.spyOn(cassettesApi, 'getTopicSummary')
+    mountPage('/?p0.src=entities:order')
+    const fit = await screen.findByTestId('stream-fit') as HTMLButtonElement
+    expect(fit.disabled).toBe(true)
+    expect(fit.title).toBe('No time range for an entity type source yet')
+    fireEvent.click(fit)
+    expect(topic).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('Fit on an entity type stacked with topics fits the topics range without an alert', async () => {
+    vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValue({ from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' } as never)
+    mountPage('/?p0.src=entities:order&p1.src=topics:payments&p1.lanes=topic')
+    await screen.findAllByTestId(/^stream-panel-\d$/)
+    const fit = screen.getByTestId('stream-fit') as HTMLButtonElement
+    expect(fit.disabled).toBe(false)
+    fireEvent.click(fit)
+    await waitFor(() => expect(timeWindowStore.state.to).toBeGreaterThan(Date.parse('2025-12-02T01:00:00Z')))
+    expect(timeWindowStore.state.from).toBeLessThan(Date.parse('2025-12-02T00:00:00Z'))
+    expect(screen.queryByText('No recorded range to fit')).toBeNull()
+  })
+
   it('one side panel at a time: the latest selection wins even when an older panel\'s ?sel= write is still pending', async () => {
     const router = mountPage(`${TWO}&p0.sel=orders:0:1`)
     const [p0, p1] = await screen.findAllByTestId(/^stream-panel-\d$/)

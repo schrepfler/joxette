@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DensityBucket, FilterChip, StreamEvent } from '../../api/streamTimeline'
+import type { DensityBucket, FilterChip, StreamEvent, StreamSource } from '../../api/streamTimeline'
 import {
   busyTraceRadius, centredTraceWindow, chipForJsonSelect, chipMatches, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRange, fitRangeOutcome, fitRangeOutcomeAll, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
   summarySelectionOf, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
@@ -250,6 +250,21 @@ describe('Fit outcome', () => {
     const { view } = await fitRangeOutcomeAll([{ kind: 'topics', topics: ['a'] }, { kind: 'topics', topics: ['b'] }])
     expect(view!.t0).toBeLessThan(Date.parse('2026-01-01T00:00:00Z'))
     expect(view!.t1).toBeGreaterThan(Date.parse('2026-01-01T03:00:00Z'))
+  })
+})
+
+describe('Fit across sources leaves entity type sources out', () => {
+  const order: StreamSource = { kind: 'entityType', type: 'order' }
+  it.each<[StreamSource[], number]>([
+    [[order], 0],
+    [[order, { kind: 'topics', topics: ['a'] }], 1],
+  ])('%j asks %i topic summaries', async (sources, calls) => {
+    const topic = vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValue({ from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' } as never)
+    const entity = vi.spyOn(cassettesApi, 'getEntitySummary')
+    const { view } = await fitRangeOutcomeAll(sources)
+    expect(topic).toHaveBeenCalledTimes(calls)
+    expect(entity).not.toHaveBeenCalled()
+    expect(view === null).toBe(calls === 0)
   })
 })
 

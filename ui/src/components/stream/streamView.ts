@@ -204,9 +204,12 @@ export async function fitRangeOutcome(source: StreamSource): Promise<{ view: Vie
   return { view: { t0: first - room, t1: last + room }, unavailable }
 }
 
-/** Fit across sources (the stacked timelines): the union of their recorded ranges. */
+/**
+ * Fit across sources (the stacked timelines): the union of their recorded ranges. Entity type sources have no range
+ * yet (see fitRangeOutcome) and are left out, so they never turn a Fit into "No recorded range".
+ */
 export async function fitRangeOutcomeAll(sources: StreamSource[]): Promise<{ view: View | null; unavailable: boolean }> {
-  const outcomes = await Promise.all(sources.map(fitRangeOutcome))
+  const outcomes = await Promise.all(sources.filter(s => s.kind !== 'entityType').map(fitRangeOutcome))
   const views = outcomes.flatMap(o => (o.view ? [o.view] : []))
   return {
     view: views.length ? { t0: Math.min(...views.map(v => v.t0)), t1: Math.max(...views.map(v => v.t1)) } : null,

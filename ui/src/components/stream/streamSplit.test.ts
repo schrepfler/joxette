@@ -21,6 +21,16 @@ describe('panelFromLane', () => {
     expect(panelFromLane(drag(lanesBy, lane))).toEqual({ ...emptyStreamState(), ...expected })
   })
 
+  it.each([
+    ['entity', { kind: 'entity', type: 'order', id: 'o-1' }],
+    ['entityType', { kind: 'entityType', type: 'order' }],
+  ] as const)('a topic lane of an %s source keeps the source, pinned and dimmed to the topic', (_, source) => {
+    const d: LaneDrag = { type: SPLIT_DND_TYPE, panel: 0, lane: 'orders', lanesBy: 'topic', source }
+    expect(panelFromLane(d)).toEqual({
+      ...emptyStreamState(), source, lanesBy: 'topic', pinned: ['orders'], filters: [{ mode: 'dim', key: 'topic', value: 'orders' }],
+    })
+  })
+
   it('an entity lane of an entity type timeline opens that entity', () => {
     const d: LaneDrag = { type: SPLIT_DND_TYPE, panel: 0, lane: 'o-1', lanesBy: 'entity:order', source: { kind: 'entityType', type: 'order' } }
     expect(panelFromLane(d)).toEqual({ ...emptyStreamState(), source: { kind: 'entity', type: 'order', id: 'o-1' }, lanesBy: 'topic' })

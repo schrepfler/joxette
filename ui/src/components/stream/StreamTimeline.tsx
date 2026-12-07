@@ -25,6 +25,7 @@ import { clearViewHistory, pushView } from '../../stores/streamViewHistory'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
+import { colourEntityTypes, colourForLanes } from './streamGrouping'
 import { dropOnPanel, isLaneDrag } from './streamSplit'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { ColourLegend, StreamToolbar } from './StreamToolbar'
@@ -155,6 +156,9 @@ export function StreamTimeline({
   const { grouping, fields, remember: rememberGrouping } = useStreamGrouping(source, url, defaultLanesBy, view)
   const lanesBy = grouping?.lanesBy ?? defaultLanesBy
   const colourBy = grouping?.colourBy ?? null
+  // An entity:<type> dimension is a 400 on an entity source; an entity type source offers its own type only.
+  const entityTypes = useMemo(() => (source?.kind === 'topics' ? fields?.entityTypes ?? []
+    : source?.kind === 'entityType' ? [source.type] : []), [source, fields])
 
   const mainRef = useRef<HTMLDivElement>(null)
   const mainWidth = useElementWidth(mainRef) ?? 0
@@ -525,20 +529,20 @@ export function StreamTimeline({
       <StreamToolbar
         source={source} lockSource={lockSource} onSource={s => setUrlNow(u => ({
           // The new source's remembered grouping or first-visit default applies, not this one's lanes and colour.
-          ...u, source: s, lanesBy: null, colourBy: null, pinned: [], hidden: [], order: [], selected: null,
+          ...u, source: s, lanesBy: null, colourBy: null, pinned: [], hidden: [], order: [], colours: {}, selected: null,
         }))}
         lanesBy={lanesBy} colourBy={colourBy}
         onLanesBy={d => {
-          setUrlNow(u => ({ ...u, lanesBy: d, colourBy, pinned: [], hidden: [], order: [], colours: {} }))
-          rememberGrouping({ lanesBy: d, colourBy })
+          // Lanes and colour of different entity types are a 400: the colour gives way.
+          const c = colourForLanes(d, colourBy)
+          setUrlNow(u => ({ ...u, lanesBy: d, colourBy: c, pinned: [], hidden: [], order: [], colours: {} }))
+          rememberGrouping({ lanesBy: d, colourBy: c })
         }}
         onColourBy={d => {
           setUrlNow(u => ({ ...u, lanesBy, colourBy: d }))
           rememberGrouping({ lanesBy, colourBy: d })
         }}
-        // An entity:<type> dimension is a 400 on an entity source.
-        // An entity type source offers its own type only (another type's is a 400 there too).
-        entityTypes={source?.kind === 'topics' ? fields?.entityTypes ?? [] : source?.kind === 'entityType' ? [source.type] : []} fields={fields}
+        entityTypes={entityTypes} colourEntityTypes={colourEntityTypes(entityTypes, lanesBy)} fields={fields}
         filters={url.filters} onFilters={setFilters}
         hidden={url.hidden} onUnhide={l => setUrlNow(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}

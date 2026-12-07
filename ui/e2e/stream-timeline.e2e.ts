@@ -17,6 +17,8 @@ const TOPIC_FROM = FROM - 2 * HOUR
 const ENTITY_FROM = FROM - 10 * 60_000
 const ENTITY_TO = FROM + 10 * 60_000
 const ENTITY_MOD = 3
+/** Topics recorded `entity_only`: never a topics source (the server answers 400), but a topic lane of an entity type. */
+const ENTITY_ONLY = new Set(['refunds'])
 
 interface Mock {
   density: URL[]
@@ -66,6 +68,7 @@ function parseQuery(u: URL, m: Mock): Query {
     if (entityType !== null && d?.startsWith('entity:') && d !== `entity:${entityType}`) m.violations.push(`foreign entity dimension: ${d}`)
   }
   if (topics.length > MAX_TOPICS) m.violations.push(`too many topics: ${topics.length}`)
+  for (const t of topics) if (ENTITY_ONLY.has(t)) m.violations.push(`entity_only topic as a topics source: ${t}`)
   const filters = p.getAll('filter').map(raw => {
     const [mode, key, ...rest] = raw.split(':')
     const value = rest.join(':')
@@ -85,7 +88,7 @@ function parseQuery(u: URL, m: Mock): Query {
 
 function lanesFor(q: Query): string[] {
   // One lane per entity (n % ENTITY_MOD gives the entity), else the topics its events come from.
-  if (q.entityType) return q.lanesBy === `entity:${q.entityType}` ? ['o-1', 'o-2'] : ['orders', 'payments']
+  if (q.entityType) return q.lanesBy === `entity:${q.entityType}` ? ['o-1', 'o-2'] : ['orders', 'payments', 'refunds']
   if (q.entity) return q.lanesBy === 'topic' ? ['orders', 'payments'] : ['0']
   if (q.lanesBy === 'partition') return ['0', '1']
   if (q.lanesBy === 'topic') return q.topics
@@ -183,6 +186,7 @@ async function mockBackend(page: Page): Promise<Mock> {
     const u = new URL(route.request().url())
     mock.density.push(u)
     const q = parseQuery(u, mock)
+    if (q.topics.some(t => ENTITY_ONLY.has(t))) return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'entity_only topic' } })
     const rawFrom = Date.parse(u.searchParams.get('from') ?? '')
     const rawTo = Date.parse(u.searchParams.get('to') ?? '')
     const step = Number(u.searchParams.get('step'))
@@ -209,6 +213,7 @@ async function mockBackend(page: Page): Promise<Mock> {
     const u = new URL(route.request().url())
     mock.events.push(u)
     const q = parseQuery(u, mock)
+    if (q.topics.some(t => ENTITY_ONLY.has(t))) return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'entity_only topic' } })
     const from = Date.parse(u.searchParams.get('from') ?? '')
     const to = Date.parse(u.searchParams.get('to') ?? '')
     if (!(from < to)) mock.violations.push(`from >= to: ${u.search}`)
@@ -554,4 +559,27 @@ test('alt-drag a lane onto the drop zone opens it in a new timeline; a plain dra
   expect(new URL(page.url()).searchParams.get('p2.src')).toBeNull()
   expect(mock.violations).toEqual([])
   expect(errors).toEqual([])
+})
+
+test('alt-drag a topic lane out of an entity type timeline keeps the entity type source', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&p0.src=${encodeURIComponent('entities:order')}&p0.lanes=topic`)
+  // An entity_only topic: opening it as a topics source would be a 400.
+  await expect(page.getByTestId('stream-lane-refunds')).toBeVisible()
+  const zone = page.getByTestId('stream-split-zone')
+  await dragLane(page, page.getByTestId('stream-lane-refunds'), async () => {
+    await expect(zone).toBeVisible()
+    const z = (await zone.boundingBox())!
+    return { x: z.x + z.width / 2, y: z.y + z.height / 2 }
+  }, true)
+  await expect(page.getByTestId(/^stream-panel-\d$/)).toHaveCount(2)
+  const u = new URL(page.url())
+  expect(u.searchParams.get('p1.src')).toBe('entities:order')
+  expect(u.searchParams.get('p1.lanes')).toBe('topic')
+  expect(u.searchParams.getAll('p1.pin')).toEqual(['refunds'])
+  expect(u.searchParams.getAll('p1.f')).toEqual(['dim:topic:refunds'])
+  const second = page.getByTestId('stream-panel-1')
+  await expect(second.getByTestId('stream-lane-refunds')).toBeVisible()
+  await expect(second.getByRole('alert')).toHaveCount(0)
+  expect(mock.violations).toEqual([])
 })

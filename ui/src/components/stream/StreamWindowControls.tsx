@@ -29,8 +29,10 @@ export function StreamWindowControls({ sources, error: otherError = null }: Stre
     const v = popView()
     if (v) setWindow(v.t0, v.t1, URL_SPAN_BOUNDS)
   }
+  // No endpoint gives an entity type's recorded range yet: with only such sources there is nothing to fit.
+  const noRange = sources.length > 0 && sources.every(s => s.kind === 'entityType')
   const fit = async () => {
-    if (sources.length === 0) return
+    if (sources.length === 0 || noRange) return
     setError(null)
     // The view Fit was pressed on (resolved now: a live window moves with the clock), for Back.
     const { from, to } = resolveWindow(timeWindowStore.state, Date.now())
@@ -47,7 +49,8 @@ export function StreamWindowControls({ sources, error: otherError = null }: Stre
     <>
       <button type="button" className="sv-back" onClick={back} disabled={!canBack} aria-label="Back to the previous view"
         title="Back to the previous view" data-testid="stream-back">←</button>
-      <button type="button" onClick={() => void fit()} data-testid="stream-fit" title="Fit the whole recording">Fit</button>
+      <button type="button" onClick={() => void fit()} data-testid="stream-fit" disabled={noRange}
+        title={noRange ? 'No time range for an entity type source yet' : 'Fit the whole recording'}>Fit</button>
       {/* TimeWindowBar's goLive() runs before onLive and clamps to the metrics span limits; restore the timeline's
           span, read from the window state as rendered (the span does not depend on the clock). */}
       <TimeWindowBar compact onLive={() => { clearViewHistory(); goLive(span, URL_SPAN_BOUNDS) }} />

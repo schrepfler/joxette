@@ -15,13 +15,15 @@ export function isLaneDrag(data: Record<string | symbol, unknown>): data is Lane
 /**
  * The timeline a dragged lane opens: an entity, a topic, or the same source and lanes with the lane pinned on top and
  * a dim chip on it. The lanes are kept so the chip matches through the lane (events carry no headers to match it by).
- * The entity dimension's `(none)` lane names no entity, so it takes the last form.
+ * The entity dimension's `(none)` lane names no entity, and a topic lane of an entity (type) source may name an
+ * entity_only topic (not a valid topics source), so both take the last form.
  */
 export function panelFromLane(d: LaneDrag): StreamUrlState {
   const s = emptyStreamState()
   const type = entityTypeOf(d.lanesBy)
   if (type !== null && d.lane !== NONE_LANE) return { ...s, source: { kind: 'entity', type, id: d.lane }, lanesBy: 'topic' }
-  if (d.lanesBy === 'topic') return { ...s, source: { kind: 'topics', topics: [d.lane] } }
+  // Only a topics source opens a lone topic: an entity_only topic is no topics source, so an entity (type) source keeps itself.
+  if (d.lanesBy === 'topic' && d.source.kind === 'topics') return { ...s, source: { kind: 'topics', topics: [d.lane] } }
   return { ...s, source: d.source, lanesBy: d.lanesBy, pinned: [d.lane], filters: [{ mode: 'dim', key: d.lanesBy, value: d.lane }] }
 }
 

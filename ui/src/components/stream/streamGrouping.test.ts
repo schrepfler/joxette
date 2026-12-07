@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  firstVisitLanes, GROUPING_KEY_PREFIX, readGrouping, resolveGrouping, sourceKey, writeGrouping, type Grouping,
+  colourEntityTypes, colourForLanes, firstVisitLanes, GROUPING_KEY_PREFIX, readGrouping, resolveGrouping, sourceKey, writeGrouping, type Grouping,
 } from './streamGrouping'
 
 const topics = (...t: string[]) => ({ kind: 'topics', topics: t }) as const
@@ -55,6 +55,10 @@ describe('streamGrouping', () => {
     ['remembered colour', { lanesBy: null, colourBy: null }, remembered, null, false, remembered],
     ['stale remembered entity type', { lanesBy: null, colourBy: null }, remembered,
       { entityTypes: [], messageTypes: false }, true, { lanesBy: 'partition', colourBy: null }],
+    ['a remembered colour of another entity type than the lanes is dropped', { lanesBy: null, colourBy: null },
+      { lanesBy: 'entity:fixture', colourBy: 'entity:sport' }, null, false, { lanesBy: 'entity:fixture', colourBy: null }],
+    ['a remembered colour of the lanes entity type is kept', { lanesBy: null, colourBy: null },
+      { lanesBy: 'entity:fixture', colourBy: 'entity:fixture' }, null, false, { lanesBy: 'entity:fixture', colourBy: 'entity:fixture' }],
     ['waits for fields', { lanesBy: null, colourBy: null }, null, null, false, null],
     ['first visit', { lanesBy: null, colourBy: null }, null, { entityTypes: ['order'], messageTypes: false }, true,
       { lanesBy: 'entity:order', colourBy: null }],
@@ -64,5 +68,23 @@ describe('streamGrouping', () => {
 
   it('uses the route default before a source is chosen', () => {
     expect(resolveGrouping(null, { lanesBy: null, colourBy: null }, null, null, false, 'topic')).toEqual({ lanesBy: 'topic', colourBy: null })
+  })
+
+  it.each([
+    ['entity:order', ['order', 'customer'], ['order']],
+    ['entity:order', ['customer'], []],
+    ['topic', ['order', 'customer'], ['order', 'customer']],
+  ] as const)('with lanes %s the colour offers entity types %j of %j', (lanesBy, types, expected) => {
+    expect(colourEntityTypes(types, lanesBy)).toEqual(expected)
+  })
+
+  it.each([
+    ['entity:customer', 'entity:order', null],
+    ['entity:order', 'entity:order', 'entity:order'],
+    ['topic', 'entity:order', 'entity:order'],
+    ['entity:order', 'messageType', 'messageType'],
+    ['entity:order', null, null],
+  ] as const)('lanes %s keep colour %s as %s', (lanesBy, colourBy, expected) => {
+    expect(colourForLanes(lanesBy, colourBy)).toBe(expected)
   })
 })

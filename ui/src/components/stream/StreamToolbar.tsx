@@ -37,6 +37,8 @@ export interface StreamToolbarProps {
   dimSupport?(chip: FilterChip): DimSupport | null
   /** Entity types routed from the source's topics (/timeline/fields): offered as `entity:<type>` lanes and colours. */
   entityTypes?: string[]
+  /** The entity types offered as colours: with entity lanes only the lanes' own type. Defaults to `entityTypes`. */
+  colourEntityTypes?: string[]
   /** The source's sampled fields (/timeline/fields), null until it answers. */
   fields?: FieldsResponse | null
   /** Values of a filter key in this panel's source and window, for the chip and "Add filter" suggestions. */
@@ -239,7 +241,11 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
           ))}
           <li className="hint">
             <form onSubmit={(e: FormEvent) => { e.preventDefault(); openEntity(entityId) }}>
-              <select aria-label="Entity type" value={type} onChange={e => setEntityType(e.target.value)}>
+              <select aria-label="Entity type" value={type} onChange={e => {
+                // An id belongs to its type: a new type starts with an empty id.
+                setEntityType(e.target.value)
+                setEntityId('')
+              }}>
                 {typeNames.map(t => <option key={t} value={t}>{t}</option>)}
               </select>
               <StreamCombobox label="Entity id" placeholder="entity id" value={entityId} onChange={setEntityId} onCommit={openEntity}
@@ -375,7 +381,8 @@ export function StreamToolbar(p: StreamToolbarProps) {
       {!p.lockSource && <SourcePicker source={p.source} onSource={p.onSource} />}
       <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} entityTypes={p.entityTypes ?? []} fields={p.fields ?? null}
         onChange={d => d && p.onLanesBy(d)} />
-      <DimensionPicker label="Colour" value={p.colourBy} optional entityTypes={p.entityTypes ?? []} fields={p.fields ?? null}
+      <DimensionPicker label="Colour" value={p.colourBy} optional entityTypes={p.colourEntityTypes ?? p.entityTypes ?? []}
+        fields={p.fields ?? null}
         onChange={p.onColourBy} />
 
       <div className="sv-search" role="group" aria-label="Filters">

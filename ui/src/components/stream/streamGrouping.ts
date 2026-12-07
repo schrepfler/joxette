@@ -61,6 +61,19 @@ const routedOrUnknown = (d: LaneDimension | null, fields: FieldsLike | null) => 
   return type === null || fields === null || fields.entityTypes.includes(type)
 }
 
+/** The entity types the colour may use: with entity lanes only theirs (another type's colour is a 400). */
+export function colourEntityTypes(entityTypes: readonly string[], lanesBy: LaneDimension): string[] {
+  const type = entityTypeOf(lanesBy)
+  return type === null ? [...entityTypes] : entityTypes.filter(t => t === type)
+}
+
+/** The colour kept with these lanes: an entity colour of a different type than entity lanes is dropped. */
+export function colourForLanes(lanesBy: LaneDimension, colourBy: LaneDimension | null): LaneDimension | null {
+  const lanesType = entityTypeOf(lanesBy)
+  const colourType = colourBy ? entityTypeOf(colourBy) : null
+  return lanesType !== null && colourType !== null && lanesType !== colourType ? null : colourBy
+}
+
 /**
  * The panel's grouping: the URL wins, then the remembered choice, then the first-visit default.
  * Null while the default still waits for /timeline/fields.
@@ -71,7 +84,8 @@ export function resolveGrouping(source: StreamSource | null, url: { lanesBy: Lan
   if (url.lanesBy) return { lanesBy: url.lanesBy, colourBy: url.colourBy }
   if (!source) return { lanesBy: routeDefault, colourBy: url.colourBy }
   if (remembered && routedOrUnknown(remembered.lanesBy, fields)) {
-    const colourBy = url.colourBy ?? (routedOrUnknown(remembered.colourBy, fields) ? remembered.colourBy : null)
+    const colourBy = url.colourBy
+      ?? (routedOrUnknown(remembered.colourBy, fields) ? colourForLanes(remembered.lanesBy, remembered.colourBy) : null)
     return { lanesBy: remembered.lanesBy, colourBy }
   }
   if (!fieldsSettled) return null
