@@ -219,6 +219,19 @@ describe('StreamTimeline', () => {
     await screen.findByText('No recorded range to fit')
   })
 
+  it('shows one alert: a data error wins over a Fit error', async () => {
+    densitySpy.mockRejectedValue(new Error('density boom'))
+    eventsSpy.mockRejectedValue(new Error('density boom'))
+    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValue(new Error('HTTP 404 Not Found: '))
+    mount('/?src=topics:orders&lanes=topic')
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('density boom'))
+    fireEvent.click(screen.getByTestId('stream-fit'))
+    await waitFor(() => expect(cassettesApi.getTopicSummary).toHaveBeenCalled())
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(screen.getAllByRole('alert')).toHaveLength(1)
+    expect(screen.getByRole('alert').textContent).toContain('density boom')
+  })
+
   it('lists find results and selects the one clicked', async () => {
     const router = mount('/?src=topics:orders')
     await waitFor(() => expect(eventsSpy).toHaveBeenCalled())

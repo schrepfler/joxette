@@ -3,7 +3,7 @@
 // Modified for Joxette: React component over server data; drag pans and shift-drag selects a range.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NONE_LANE, type DensityBucket, type StreamEvent } from '../../api/streamTimeline'
-import { setHover as setSharedHover, streamHoverStore, useStreamHover } from '../../stores/streamHover'
+import { setHover as setSharedHover, streamHoverStore } from '../../stores/streamHover'
 import {
   AXIS_H, eventKey, eventTime, msPerPx, nearestEvent, panView, timeAt, wheelFactor, xAt, zoomView,
   type SpanLimits, type TraceStep, type View,
@@ -70,13 +70,8 @@ export function StreamCanvas(props: StreamCanvasProps) {
   const [brush, setBrush] = useState<{ x0: number; x1: number } | null>(null)
   const [over, setOverState] = useState(false)
   const press = useRef<Press | null>(null)
-  const shared = useStreamHover()
-  // A removed or collapsed panel leaves no crosshair behind in the others.
-  useEffect(() => {
-    const panelId = props.panelId
-    if (panelId === undefined) return
-    return () => { if (streamHoverStore.state.panel === panelId) setSharedHover(panelId, null) }
-  }, [props.panelId])
+  /** Another stacked panel's hover, kept out of React state: a pointer move there redraws only this overlay. */
+  const sharedRef = useRef(streamHoverStore.state)
 
   // Everything the frame loop reads lives in refs, so a parent render never restarts the loop.
   const propsRef = useRef(props)
@@ -288,6 +283,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
       if (brush) drawBrush(octx, brush.x0, brush.x1, view, size, colors, `11.5px ${mono}`)
       if (hover && !press.current?.dragging) drawCrosshair(octx, hover.x, size, colors)
       const panelId = propsRef.current.panelId
+      const shared = sharedRef.current
       if (!hover && panelId !== undefined && shared.t !== null && shared.panel !== panelId) {
         const x = xAt(shared.t, view, size.w)
         if (x >= 0 && x <= size.w) drawCrosshair(octx, x, size, colors)
@@ -327,10 +323,28 @@ export function StreamCanvas(props: StreamCanvasProps) {
     tip.style.transform = hover.x > size.w * 0.6
       ? `translate(${hover.x - 12}px, ${y}px) translateX(-100%)`
       : `translate(${hover.x + 12}px, ${y}px)`
-  }, [brush, colors, hover, laneAt, mono, pickAt, shared, size])
+  }, [brush, colors, hover, laneAt, mono, pickAt, size])
 
   const overlayFn = useRef(drawOverlay)
   overlayFn.current = drawOverlay
+
+  // Stacked panels: another panel's hover redraws this overlay from the store subscription (no render).
+  // A removed or collapsed panel leaves no crosshair behind in the others.
+  useEffect(() => {
+    const panelId = props.panelId
+    if (panelId === undefined) return
+    sharedRef.current = streamHoverStore.state
+    const sub = streamHoverStore.subscribe(() => {
+      const prev = sharedRef.current
+      const next = streamHoverStore.state
+      sharedRef.current = next
+      if (next !== prev && (next.panel !== panelId || prev.panel !== panelId)) overlayFn.current()
+    })
+    return () => {
+      sub.unsubscribe()
+      if (streamHoverStore.state.panel === panelId) setSharedHover(panelId, null)
+    }
+  }, [props.panelId])
 
   /**
    * index.html 3061-3083: one frame. The base layer is redrawn only when its inputs changed

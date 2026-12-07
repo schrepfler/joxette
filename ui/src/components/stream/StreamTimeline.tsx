@@ -130,8 +130,8 @@ export function StreamTimeline({
   }, [])
   // A timeline with its own window controls owns the Back history: it starts empty.
   useEffect(() => { if (windowControls) clearViewHistory() }, [windowControls])
-  /** Stacked use (on a page with other panels): the crosshair is shared through streamHoverStore. */
-  const stacked = header !== undefined || !windowControls
+  /** On a page with other panels (they have headers): the crosshair is shared through streamHoverStore. */
+  const stacked = header !== undefined
   const rootRef = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useStreamUrlState(panel)
   const source = lockSource ? initialSource : url.source ?? initialSource
@@ -515,8 +515,9 @@ export function StreamTimeline({
         hidden={url.hidden} onUnhide={l => setUrlNow(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}
         onPickFind={e => { clearFind(); showEvent(e) }} onClearFind={clearFind}
-        windowControls={windowControls ? <StreamWindowControls sources={fitSources} /> : undefined}
-        error={dataError}
+        // One alert slot: with the window controls here, the data error goes in theirs (and wins over Fit's).
+        windowControls={windowControls ? <StreamWindowControls sources={fitSources} error={dataError} /> : undefined}
+        error={windowControls ? null : dataError}
         dimSupport={c => chipSupport.get(c) ?? null}
         suggestValues={suggestValues}
       />

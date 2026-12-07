@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Profiler } from 'react'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
+import { streamHoverStore } from '../../stores/streamHover'
 import type { StreamEvent } from '../../api/streamTimeline'
 
 const ev = (offset: number, t: number): StreamEvent => ({
@@ -266,3 +268,53 @@ describe('StreamCanvas frame loop (index.html 3061-3083)', () => {
   })
 })
 
+describe('StreamCanvas shared crosshair (stacked panels)', () => {
+  afterEach(() => streamHoverStore.setState(() => ({ t: null, panel: null })))
+
+  /** Overlay crosshair x positions per canvas: drawCrosshair's moveTo(x + 0.5, AXIS_H). */
+  function mockCrosshairs() {
+    const xs = new Map<HTMLCanvasElement, number[]>()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      const canvas = this
+      const noop = () => {}
+      return {
+        fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'top', globalAlpha: 1,
+        fillRect: noop, clearRect: noop, beginPath: noop, rect: noop, fill: noop, stroke: noop, lineTo: noop, save: noop,
+        fillText: noop, restore: noop, clip: noop, setTransform: noop, arc: noop, roundRect: noop, measureText: () => ({ width: 10 }),
+        moveTo: (x: number, y: number) => { if (y === 28) xs.set(canvas, [...(xs.get(canvas) ?? []), x]) },
+      } as unknown as CanvasRenderingContext2D
+    } as unknown as HTMLCanvasElement['getContext'])
+    return (overlay: Element) => xs.get(overlay as HTMLCanvasElement) ?? []
+  }
+  const props = (panelId: number): React.ComponentProps<typeof StreamCanvas> => ({
+    lanes, view: { t0: 0, t1: 1000 }, live: false, stepSeconds: 1, laneHeight: 44, scrollTop: 0,
+    limits: { minMs: 100, maxMs: 1e9 }, compact: false, selectedKey: null, trace: [], isDimmed: () => false,
+    colourOfValue: () => '#000000', onView: () => {}, onSelect: () => {}, panelId,
+  })
+
+  it('draws the other panel\'s hover as a crosshair without re-rendering the canvas', () => {
+    const crosshairs = mockCrosshairs()
+    let commits = 0
+    render(<>
+      <StreamCanvas {...props(0)} />
+      <Profiler id="other" onRender={() => { commits++ }}><StreamCanvas {...props(1)} /></Profiler>
+    </>)
+    const [c0] = screen.getAllByTestId('stream-canvas')
+    const overlay1 = document.querySelectorAll('.sv-overlay')[1]
+    const before = commits
+    fireEvent.pointerMove(c0, { clientX: 250, clientY: 100, pointerId: 1 })
+    fireEvent.pointerMove(c0, { clientX: 400, clientY: 100, pointerId: 1 })
+    expect(streamHoverStore.state).toEqual({ t: 400, panel: 0 })
+    expect(crosshairs(overlay1).slice(-2)).toEqual([250.5, 400.5])
+    expect(commits).toBe(before)
+    fireEvent.pointerLeave(c0.parentElement!)
+    expect(streamHoverStore.state).toEqual({ t: null, panel: 0 })
+  })
+
+  it('a single canvas (no panelId) never publishes its hover', () => {
+    mockCrosshairs()
+    render(<StreamCanvas {...props(0)} panelId={undefined} />)
+    fireEvent.pointerMove(screen.getByTestId('stream-canvas'), { clientX: 250, clientY: 100, pointerId: 1 })
+    expect(streamHoverStore.state).toEqual({ t: null, panel: null })
+  })
+})

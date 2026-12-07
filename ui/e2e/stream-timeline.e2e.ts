@@ -26,8 +26,8 @@ interface Mock {
   violations: string[]
 }
 
-/** The `topics` of the density requests overlapping [from, to). */
-const densityTopicsFor = (m: Mock, from: number, to: number) => [...new Set(m.density
+/** The `topics` of the density requests made after the first `since` that overlap [from, to). */
+const densityTopicsSince = (m: Mock, since: number, from: number, to: number) => [...new Set(m.density.slice(since)
   .filter(u => Date.parse(u.searchParams.get('from')!) < to && Date.parse(u.searchParams.get('to')!) > from)
   .map(u => u.searchParams.get('topics') ?? ''))]
 
@@ -463,12 +463,16 @@ test('two stacked timelines share zoom and Live', async ({ page }) => {
   const canvas = page.getByTestId('stream-panel-0').getByTestId('stream-canvas')
   await expect.poll(() => canvas.getAttribute('data-mode')).toBe('density')
   const before = urlWindow(page)
+  // Both panels have loaded the first window; only requests made after the zoom count.
+  await expect.poll(() => densityTopicsSince(mock, 0, before.from, before.to)).toEqual(expect.arrayContaining(['orders', 'payments']))
+  await page.waitForLoadState('networkidle')
+  const since = mock.density.length
   const box = (await canvas.boundingBox())!
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.wheel(0, -400)
   await expect.poll(() => urlWindow(page).to - urlWindow(page).from).toBeLessThan(before.to - before.from)
   const { from, to } = urlWindow(page)
-  await expect.poll(() => densityTopicsFor(mock, from, to)).toEqual(expect.arrayContaining(['orders', 'payments']))
+  await expect.poll(() => densityTopicsSince(mock, since, from, to)).toEqual(expect.arrayContaining(['orders', 'payments']))
   await page.getByTestId('time-window-live').click()
   await expect(page).not.toHaveURL(/from=/)
   await expect(page.getByTestId('time-window-live')).toBeDisabled()
