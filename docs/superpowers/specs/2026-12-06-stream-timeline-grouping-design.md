@@ -23,14 +23,14 @@ The default view stays a single timeline.
 | Split gesture | Alt-drag (Option on macOS) a lane from the gutter onto the "drop to split into a new timeline" zone. A plain drag still reorders lanes. Built with `@atlaskit/pragmatic-drag-and-drop`. |
 | Drag preview | Alt-drag: a custom native drag preview (`setCustomNativeDragPreview`) showing a snapshot of that lane, at about 60 % opacity. Plain reorder drag: the existing lighter row preview. |
 | Autocomplete | Entity IDs from the existing known-entities listing. Detected JSON paths and field values from two new bounded endpoints. |
-| Default grouping | The last `lanesBy`/`colourBy` per source, kept in `localStorage`. First visit: the source's first routed entity type, otherwise `messageType` if any rows have one, otherwise `partition`. An explicit `lanes=` in the URL always wins. |
+| Default grouping | The last `lanesBy`/`colourBy` per source, kept in `localStorage`. First visit: the source's first routed entity type, otherwise `messageType` if any rows have one, otherwise `partition` for a single topic and `topic` for several (the backend's own default). An explicit `lanes=` in the URL always wins. |
 
 ## Backend
 
 ### `entity:<type>` dimension
 - **Parsing.** `StreamDimension` gains `Kind.ENTITY`, written `entity:<type>`. `<type>` is validated with `SchemaManager.validateEntityType` and must be a configured entity type.
 - **Allowed as a lane dimension:** `lanesBy=entity:<type>` is allowed for a topics source when at least one source topic is routed to `<type>`. Otherwise the request is a 400.
-- **Allowed as a colour dimension:** `colourBy=entity:<type>` is allowed under the same condition.
+- **Allowed as a colour dimension:** `colourBy=entity:<type>` is allowed under the same condition. When `lanesBy` and `colourBy` are both entity dimensions they must name the same type. Either way the rows come from the entity table, so events with no row for `<type>` leave the view (counted in `unattributed`).
 - **Density.** The `src` rows come from `lake.main.entity_<type>` with `topic IN (<source topics>)` and the window predicates. The lane expression is `entity_id`. Top-50 + pinned + `other` folding is unchanged.
   - Messages routed to several entities of the same type count once per entity, which is the entity table's semantics.
   - Messages not routed to `<type>` do not appear. The response gains `unattributed: number`, the count in the window of source-topic events with no row for `<type>`, so the UI can say "N events have no fixture".
@@ -66,8 +66,8 @@ The default view stays a single timeline.
 - **Response.** `{ values: [{ value, count }] }`, the top values by count. `(none)` is included for NULL.
 
 ### Entity autocomplete
-- Reuse `GET /cassettes/entities/{entity_type}?prefix=&limit=`, the known-entities listing.
-- Add `active_since` when the timeline window is in the past, so suggestions favour entities active in the window. The endpoint already accepts that parameter.
+- Reuse `GET /cassettes/entities/{entity_type}/search?q=&sortBy=lastActive&limit=20`, the known-entities search. It matches anywhere in the id, ignoring case, and lists the most recently active entities first.
+- (Correction during planning: the listing endpoint accepts neither `prefix` nor `active_since`; search covers both needs.)
 
 ## Frontend
 
@@ -138,3 +138,24 @@ The default view stays a single timeline.
 - Server-side saved panel layouts (that belongs to Saved Sets in sub-project 3).
 - Autocomplete on header names. These can be added to `/timeline/fields` later.
 - Kafka-direct sources for panels (sub-project 2).
+
+## Addendum: entity type timeline (2026-12-07)
+
+A timeline over every entity of one type, beside the per-entity timeline.
+
+- **Source kind.** `entityType=<type>` (UI `src=entities:<type>`), exactly one of `topics`, `entity` or `entityType`. The type must be configured (404 otherwise).
+  - **Rows:** `lake.main.entity_<type>` with the window predicates, every topic, so `entity_only` topics are covered.
+  - **Lane-status topics:** the type's routed topics.
+- **Dimensions.**
+  - The default `lanesBy` is `entity:<type>`: one lane per `entity_id`, with top-50, pinned and `other` folding.
+  - `entity:<other type>` is a 400.
+  - The usual dimensions work too: topic, partition, messageType, header, json.
+- **Events.** De-duplicated per `(topic, partition, offset, entity_id)`, like entity lanes. A message routed to two entities shows once per entity, and `entity` comes from the row. `unattributed` is `null` (every row has an entity).
+- **Follow.** A new type-wide subscription on the recording bus, `subscribeEntityType(type)`, receives every routed record of the type. It counts as one subscription towards the follow capacity.
+  - **Known limit:** live, a message routed to two entities of the type shows once, because follow de-duplicates per (topic, partition) offset. History shows it once per entity.
+- **`/fields` and `/values`** accept the new source.
+- **UI.**
+  - **New page** `/entities/<type>/timeline`: single panel, source locked, linked from the entity type page. The static `timeline` segment wins over `$entityId`, so an entity whose id is literally `timeline` can't be opened at `/entities/<type>/timeline` (known limit).
+  - **Source picker on `/timeline`:** offers "Entity type …", so type timelines can be stacked and split there.
+  - **Remembered grouping:** `sourceKey` is `entities:<type>`, and the first-visit default is `entity:<type>`.
+  - **Alt-drag:** dragging an entity lane out opens that entity's own timeline (`entity=<type>:<id>`), per the existing split rule.
