@@ -50,6 +50,15 @@ describe('streamUrlState', () => {
     expect(parseDimension(raw)).toBe(expected)
   })
 
+  it('caps the entity dimension and filter type at 64 chars but not the entity source type', () => {
+    const t64 = 'a'.repeat(64), t65 = 'a'.repeat(65)
+    expect(parseDimension(`entity:${t64}`)).toBe(`entity:${t64}`)
+    expect(parseDimension(`entity:${t65}`)).toBeNull()
+    expect(parseFilter(`hide:entity:${t64}:1`)).toEqual({ mode: 'hide', key: `entity:${t64}`, value: '1' })
+    expect(parseFilter(`hide:entity:${t65}:1`)).toBeNull()
+    expect(parseSource(`entity:${t65}:1`)).toEqual({ kind: 'entity', type: t65, id: '1' })
+  })
+
   it('parses an entity filter whose id has colons', () => {
     expect(parseFilter('hide:entity:fixture:12:34')).toEqual({ mode: 'hide', key: 'entity:fixture', value: '12:34' })
   })

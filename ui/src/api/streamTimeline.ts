@@ -174,7 +174,6 @@ export const streamTimelineApi = {
     return url('/timeline/follow', queryParams(q, false))
   },
 
-  /** The full record (value as base64url or text, and headers) through the existing cassette replay endpoints. */
   /**
    * One event's full value and headers from `/timeline/record`: by position, within a second of its Kafka timestamp
    * (so DuckLake prunes files), on the timeline's own connections so it never waits behind the recorder. Null when

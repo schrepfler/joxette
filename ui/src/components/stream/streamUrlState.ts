@@ -29,7 +29,10 @@ const OWNED = new Set(['src', 'lanes', 'colour', 'f', 'pin', 'hide', 'ord', 'lc'
 const TOPIC = /^[A-Za-z0-9._-]{1,249}$/
 const HEADER_KEY = /^[A-Za-z0-9._-]{1,128}$/
 const JSON_PATH = /^\$(\.[A-Za-z_][A-Za-z0-9_-]{0,63}|\[[0-9]{1,4}\]){1,16}$/
-const ENTITY_TYPE = /^[a-z][a-z0-9_]{0,63}$/
+// The dimension / filter key `entity:<type>` is capped like the backend's StreamLimits.ENTITY_TYPE;
+// an entity source's type is validated by SchemaManager.validateEntityType, which has no cap.
+const ENTITY_DIMENSION_TYPE = /^[a-z][a-z0-9_]{0,63}$/
+const ENTITY_SOURCE_TYPE = /^[a-z][a-z0-9_]*$/
 const HEX6 = /^[0-9a-fA-F]{6}$/
 const UINT = /^\d{1,15}$/
 
@@ -38,7 +41,7 @@ export function parseDimension(raw: string | null): LaneDimension | null {
   if (raw === 'topic' || raw === 'partition' || raw === 'messageType') return raw
   if (raw.startsWith('header:') && HEADER_KEY.test(raw.slice(7))) return raw as LaneDimension
   if (raw.startsWith('json:') && JSON_PATH.test(raw.slice(5))) return raw as LaneDimension
-  if (raw.startsWith('entity:') && ENTITY_TYPE.test(raw.slice(7))) return raw as LaneDimension
+  if (raw.startsWith('entity:') && ENTITY_DIMENSION_TYPE.test(raw.slice(7))) return raw as LaneDimension
   return null
 }
 
@@ -86,7 +89,7 @@ export function parseSource(raw: string | null): StreamSource | null {
     const colon = rest.indexOf(':')
     if (colon <= 0 || colon === rest.length - 1) return null
     const type = rest.slice(0, colon)
-    return ENTITY_TYPE.test(type) ? { kind: 'entity', type, id: rest.slice(colon + 1) } : null
+    return ENTITY_SOURCE_TYPE.test(type) ? { kind: 'entity', type, id: rest.slice(colon + 1) } : null
   }
   return null
 }
