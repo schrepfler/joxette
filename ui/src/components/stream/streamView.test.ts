@@ -5,7 +5,7 @@ import {
   summarySelectionOf, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
 } from './streamView'
 import { cassettesApi } from '../../api/client'
-import { streamTimelineApi } from '../../api/streamTimeline'
+import { NotFoundError, StreamUnavailableError, streamTimelineApi } from '../../api/streamTimeline'
 import type { CanvasLane } from './StreamCanvas'
 
 const e = (lane: string, ms: number, offset: number, extra: Partial<StreamEvent> = {}): StreamEvent => ({
@@ -153,36 +153,33 @@ describe('keyboard (← → ↑ ↓ Esc)', () => {
 })
 
 describe('Fit', () => {
-  it('spans the union of the topic summaries', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary')
-      .mockResolvedValueOnce({ totalRecords: 1, from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', dimensions: {} })
-      .mockResolvedValueOnce({ totalRecords: 1, from: '2026-11-30T00:00:00Z', to: '2026-12-01T12:00:00Z', dimensions: {} })
-    const v = await fitRange({ kind: 'topics', topics: ['a', 'b'] })
-    expect(v!.t0).toBeLessThan(Date.parse('2026-11-30T00:00:00Z'))
-    expect(v!.t1).toBeGreaterThan(Date.parse('2026-12-02T00:00:00Z'))
+  const range = () => vi.spyOn(streamTimelineApi, 'range')
+  it.each<[StreamSource]>([
+    [{ kind: 'topics', topics: ['a', 'b'] }],
+    [{ kind: 'entity', type: 'order', id: '1' }],
+    [{ kind: 'entityType', type: 'order' }],
+  ])('spans the recorded range of %j with 2 percent room either side', async source => {
+    const spy = range().mockResolvedValueOnce({ from: '2026-11-30T00:00:00Z', to: '2026-12-10T00:00:00Z' })
+    const v = await fitRange(source)
+    expect(spy).toHaveBeenCalledWith(source)
+    const span = Date.parse('2026-12-10T00:00:00Z') - Date.parse('2026-11-30T00:00:00Z')
+    expect(v).toEqual({ t0: Date.parse('2026-11-30T00:00:00Z') - span * 0.02, t1: Date.parse('2026-12-10T00:00:00Z') + span * 0.02 })
   })
-  it.each(['HTTP 404 Not Found: ', 'HTTP 503 Service Unavailable: '])('is null when the summary fails (%s)', async message => {
-    vi.spyOn(cassettesApi, 'getEntitySummary').mockRejectedValueOnce(new Error(message))
+  it('gives a single-instant range at least 2 s of room', async () => {
+    range().mockResolvedValueOnce({ from: '2026-12-01T00:00:00Z', to: '2026-12-01T00:00:00Z' })
+    const t = Date.parse('2026-12-01T00:00:00Z')
+    await expect(fitRange({ kind: 'entity', type: 'order', id: '1' })).resolves.toEqual({ t0: t - 2000, t1: t + 2000 })
+  })
+  it.each([
+    ['a 404', new NotFoundError('HTTP 404: gone')],
+    ['a 503', new StreamUnavailableError('timed out')],
+  ])('is null when the range fails (%s)', async (_, err) => {
+    range().mockRejectedValueOnce(err)
     await expect(fitRange({ kind: 'entity', type: 'order', id: '1' })).resolves.toBeNull()
   })
-  it('uses the summaries that load when another topic 404s', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary')
-      .mockRejectedValueOnce(new Error('HTTP 404 Not Found: '))
-      .mockResolvedValueOnce({ totalRecords: 1, from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', dimensions: {} })
-    const v = await fitRange({ kind: 'topics', topics: ['gone', 'b'] })
-    expect(v!.t0).toBeLessThan(Date.parse('2026-12-01T00:00:00Z'))
-    expect(v!.t1).toBeGreaterThan(Date.parse('2026-12-02T00:00:00Z'))
-  })
-  it('has no range for an entity type: no endpoint gives its earliest firstSeen', async () => {
-    const topic = vi.spyOn(cassettesApi, 'getTopicSummary')
-    const entity = vi.spyOn(cassettesApi, 'getEntitySummary')
-    await expect(fitRangeOutcome({ kind: 'entityType', type: 'order' })).resolves.toEqual({ view: null, unavailable: false })
-    expect(topic).not.toHaveBeenCalled()
-    expect(entity).not.toHaveBeenCalled()
-  })
   it('is null for an empty recording', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValueOnce({ totalRecords: 0, from: null, to: null, dimensions: {} })
-    await expect(fitRange({ kind: 'topics', topics: ['a'] })).resolves.toBeNull()
+    range().mockResolvedValueOnce({ from: null, to: null })
+    await expect(fitRange({ kind: 'entityType', type: 'order' })).resolves.toBeNull()
   })
 })
 
@@ -238,33 +235,31 @@ describe('trace window', () => {
 
 describe('Fit outcome', () => {
   it('tells an unavailable catalog (503) from an empty recording', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable: '))
+    vi.spyOn(streamTimelineApi, 'range').mockRejectedValueOnce(new StreamUnavailableError('timed out'))
     await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: true })
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValueOnce(new Error('HTTP 404 Not Found: '))
+    vi.spyOn(streamTimelineApi, 'range').mockRejectedValueOnce(new NotFoundError('HTTP 404: gone'))
+    await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: false })
+    vi.spyOn(streamTimelineApi, 'range').mockResolvedValueOnce({ from: null, to: null })
     await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: false })
   })
 
-  it('fits the union of every source', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockImplementation(async t => (t === 'a'
-      ? { from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' } : { from: '2026-01-01T02:00:00Z', to: '2026-01-01T03:00:00Z' }) as never)
-    const { view } = await fitRangeOutcomeAll([{ kind: 'topics', topics: ['a'] }, { kind: 'topics', topics: ['b'] }])
+  it('fits the union of every source, entity type sources included', async () => {
+    const spy = vi.spyOn(streamTimelineApi, 'range').mockImplementation(async s => (s.kind === 'entityType'
+      ? { from: '2026-01-01T04:00:00Z', to: '2026-01-01T05:00:00Z' }
+      : s.kind === 'topics' && s.topics[0] === 'a'
+        ? { from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' } : { from: null, to: null }))
+    const sources: StreamSource[] = [{ kind: 'topics', topics: ['a'] }, { kind: 'topics', topics: ['b'] }, { kind: 'entityType', type: 'order' }]
+    const { view, unavailable } = await fitRangeOutcomeAll(sources)
+    expect(spy).toHaveBeenCalledTimes(3)
     expect(view!.t0).toBeLessThan(Date.parse('2026-01-01T00:00:00Z'))
-    expect(view!.t1).toBeGreaterThan(Date.parse('2026-01-01T03:00:00Z'))
+    expect(view!.t1).toBeGreaterThan(Date.parse('2026-01-01T05:00:00Z'))
+    expect(unavailable).toBe(false)
   })
-})
 
-describe('Fit across sources leaves entity type sources out', () => {
-  const order: StreamSource = { kind: 'entityType', type: 'order' }
-  it.each<[StreamSource[], number]>([
-    [[order], 0],
-    [[order, { kind: 'topics', topics: ['a'] }], 1],
-  ])('%j asks %i topic summaries', async (sources, calls) => {
-    const topic = vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValue({ from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' } as never)
-    const entity = vi.spyOn(cassettesApi, 'getEntitySummary')
-    const { view } = await fitRangeOutcomeAll(sources)
-    expect(topic).toHaveBeenCalledTimes(calls)
-    expect(entity).not.toHaveBeenCalled()
-    expect(view === null).toBe(calls === 0)
+  it('fits an entity type source on its own', async () => {
+    vi.spyOn(streamTimelineApi, 'range').mockResolvedValue({ from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' })
+    const { view } = await fitRangeOutcomeAll([{ kind: 'entityType', type: 'order' }])
+    expect(view).not.toBeNull()
   })
 })
 

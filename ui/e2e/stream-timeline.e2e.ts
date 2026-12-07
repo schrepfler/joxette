@@ -24,6 +24,7 @@ interface Mock {
   density: URL[]
   events: URL[]
   follow: URL[]
+  range: URL[]
   /** Requests that broke the documented server contract (the real server answers 400). */
   violations: string[]
 }
@@ -176,7 +177,7 @@ function mockEvents(q: Query, from: number, to: number, limit: number, start: nu
 }
 
 async function mockBackend(page: Page): Promise<Mock> {
-  const mock: Mock = { density: [], events: [], follow: [], violations: [] }
+  const mock: Mock = { density: [], events: [], follow: [], range: [], violations: [] }
   await page.route(`${API}/**`, route => route.fulfill({ json: [] }))      // registered first, matches last
   await page.route(`${API}/v1/topics`, route => route.fulfill({ json: [
     { topic: 'orders', mode: 'both', paused: false, active: true },
@@ -234,6 +235,15 @@ async function mockBackend(page: Page): Promise<Mock> {
     return route.fulfill(sse(
       `: ok\n\nevent: lane-status\ndata: ${JSON.stringify({ topic: 'orders', state: 'recording' })}\n\n`
       + `event: lane-status\ndata: ${JSON.stringify({ topic: 'payments', state: 'paused' })}\n\n`))
+  })
+  // Fit: the source's recorded range (topic data runs on to now; the mock ends it two hours after FROM).
+  await page.route(`${API}/v1/timeline/range**`, route => {
+    const u = new URL(route.request().url())
+    mock.range.push(u)
+    const q = parseQuery(u, mock)
+    if (q.topics.some(t => ENTITY_ONLY.has(t))) return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'entity_only topic' } })
+    const [lo, hi] = dataRange(q)
+    return route.fulfill({ json: { from: micro(lo), to: micro(Number.isFinite(hi) ? hi - SECOND : FROM + 2 * HOUR) } })
   })
   await page.route(`${API}/v1/cassettes/topics/*/summary**`, route => route.fulfill({ json: {
     totalRecords: 100, from: new Date(FROM - 2 * HOUR).toISOString(), to: new Date(FROM + 2 * HOUR).toISOString(),
@@ -438,6 +448,22 @@ test('the entity type timeline shows one lane per entity', async ({ page }) => {
   await expect(page.getByTestId('stream-source')).toHaveCount(0)         // locked: no source picker
   await expect(page.getByTestId('stream-summary')).toHaveCount(0)        // no summary for a whole type
   await expect(page.getByText('Timeline · all order')).toBeVisible()
+  expect(mock.violations).toEqual([])
+})
+
+test('an entity type timeline opened on an empty window fits onto its recorded range once', async ({ page }) => {
+  const mock = await mockBackend(page)
+  const empty = FROM + 5 * HOUR
+  await page.goto(`/entities/order/timeline?${windowQuery(empty, empty + HOUR)}`)
+  await expect.poll(() => mock.range.map(u => u.searchParams.get('entityType'))).toEqual(['order'])
+  await expect.poll(() => urlWindow(page).from).toBeLessThan(ENTITY_FROM)
+  expect(urlWindow(page).to).toBeGreaterThan(ENTITY_TO - SECOND)
+  expect(urlWindow(page).to).toBeLessThan(empty)
+  await expect(page.getByTestId('stream-lane-o-1')).toBeVisible()
+  await expect(page.getByTestId('stream-fit')).toBeEnabled()
+  await page.getByTestId('stream-back').click()
+  await expect.poll(() => urlWindow(page).from).toBe(empty)
+  expect(mock.range).toHaveLength(1)
   expect(mock.violations).toEqual([])
 })
 

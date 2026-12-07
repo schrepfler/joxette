@@ -204,6 +204,24 @@ public class StreamService {
         return new StreamEventPage(page.stream().map(Fetched::event).toList(), next, hasMore);
     }
 
+    // ------------------------------------------------------------------ range
+
+    /**
+     * The first and last Kafka timestamps of {@code source} (null/null when it has no rows), for the timeline's Fit.
+     * Checked against the config tables like the other reads; runs on the density and events pool.
+     */
+    public StreamRange range(StreamSource source) {
+        ResolvedSource src = catalog.resolve(new StreamQuery(source, StreamDimension.TOPIC, null, List.of(), List.of(), null, null));
+        return executor.query(sql.range(src), rs -> {
+            if (!rs.next()) return new StreamRange(null, null);
+            long from = rs.getLong("from_us");
+            Instant first = rs.wasNull() ? null : fromMicros(from);
+            long to = rs.getLong("to_us");
+            Instant last = rs.wasNull() ? null : fromMicros(to);
+            return new StreamRange(first, last);
+        });
+    }
+
     // ------------------------------------------------------------------ record
 
     /** Margin around the event's Kafka timestamp for {@link #record}; it only has to let DuckLake prune files. */

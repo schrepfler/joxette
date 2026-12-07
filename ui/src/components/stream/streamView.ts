@@ -1,7 +1,7 @@
 // Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: pure helpers for client-side dim chips, JSON-path chips, keyboard steps and Fit from cassette summaries.
-import { cassettesApi, type CassetteSummary } from '../../api/client'
+import { cassettesApi } from '../../api/client'
 import {
   entityTypeOf, NONE_LANE, streamTimelineApi, StreamUnavailableError,
   type DensityBucket, type FilterChip, type LaneDimension, type StreamEvent, type StreamQueryParams, type StreamSource,
@@ -185,33 +185,26 @@ const isUnavailable = (e: unknown) =>
   e instanceof StreamUnavailableError || (e instanceof Error && /^HTTP 503\b/.test(e.message))
 
 /**
- * Fit with the reason when there is no range: `unavailable` when a summary failed with 503
- * (the catalog could not be read), so the caller can tell that from an empty recording.
+ * Fit with the reason when there is no range: `unavailable` when `/timeline/range` failed with 503 (the catalog could
+ * not be read), so the caller can tell that from an empty recording or a 404.
  */
 export async function fitRangeOutcome(source: StreamSource): Promise<{ view: View | null; unavailable: boolean }> {
-  // An entity type's range is min(firstSeen)..max(lastSeen) over its entities; no endpoint gives the earliest
-  // firstSeen (the entity list sorts by id, lastActive or mostMessages only), so there is no range to fit.
-  if (source.kind === 'entityType') return { view: null, unavailable: false }
-  const settled = await Promise.allSettled<CassetteSummary>(source.kind === 'topics'
-    ? source.topics.map(t => cassettesApi.getTopicSummary(t))
-    : [cassettesApi.getEntitySummary(source.type, source.id)])
-  const summaries = settled.flatMap(s => (s.status === 'fulfilled' && s.value ? [s.value] : []))
-  const unavailable = settled.some(s => s.status === 'rejected' && isUnavailable(s.reason))
-  const froms = summaries.map(s => (s.from ? Date.parse(s.from) : NaN)).filter(Number.isFinite)
-  const tos = summaries.map(s => (s.to ? Date.parse(s.to) : NaN)).filter(Number.isFinite)
-  if (froms.length === 0 || tos.length === 0) return { view: null, unavailable }
-  const first = Math.min(...froms)
-  const last = Math.max(...tos)
+  let range
+  try {
+    range = await streamTimelineApi.range(source)
+  } catch (e) {
+    return { view: null, unavailable: isUnavailable(e) }
+  }
+  const first = range.from ? Date.parse(range.from) : NaN
+  const last = range.to ? Date.parse(range.to) : NaN
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return { view: null, unavailable: false }
   const room = Math.max(2000, (last - first) * 0.02)
-  return { view: { t0: first - room, t1: last + room }, unavailable }
+  return { view: { t0: first - room, t1: last + room }, unavailable: false }
 }
 
-/**
- * Fit across sources (the stacked timelines): the union of their recorded ranges. Entity type sources have no range
- * yet (see fitRangeOutcome) and are left out, so they never turn a Fit into "No recorded range".
- */
+/** Fit across sources (the stacked timelines): the union of their recorded ranges. */
 export async function fitRangeOutcomeAll(sources: StreamSource[]): Promise<{ view: View | null; unavailable: boolean }> {
-  const outcomes = await Promise.all(sources.filter(s => s.kind !== 'entityType').map(fitRangeOutcome))
+  const outcomes = await Promise.all(sources.map(fitRangeOutcome))
   const views = outcomes.flatMap(o => (o.view ? [o.view] : []))
   return {
     view: views.length ? { t0: Math.min(...views.map(v => v.t0)), t1: Math.max(...views.map(v => v.t1)) } : null,
@@ -222,7 +215,7 @@ export async function fitRangeOutcomeAll(sources: StreamSource[]): Promise<{ vie
 /**
  * Fit across `sources` and move the shared window onto the range, remembering the view Fit was asked from (resolved
  * now: a live window moves with the clock) for Back. Shared by the Fit button and a locked timeline's automatic Fit.
- * `stillWanted` is checked after the summaries answer (a caller unmounted meanwhile applies nothing).
+ * `stillWanted` is checked after the ranges answer (a caller unmounted meanwhile applies nothing).
  */
 export async function applyFit(sources: StreamSource[], stillWanted: () => boolean = () => true): Promise<{ applied: boolean; unavailable: boolean }> {
   const { from, to } = resolveWindow(timeWindowStore.state, Date.now())
@@ -234,9 +227,9 @@ export async function applyFit(sources: StreamSource[], stillWanted: () => boole
 }
 
 /**
- * Fit: the whole recorded range of the source, with 2 % room either side (index.html 758-770).
- * A summary that fails (404 for a topic or entity with no recording, 503 while the catalog is
- * unavailable) is skipped; null when none answers with a range.
+ * Fit: the whole recorded range of the source, with 2 % room either side (at least 2 s) (index.html 758-770).
+ * Null when `/timeline/range` fails (404 for an unknown source, 503 while the catalog is unavailable) or the
+ * source has no rows.
  */
 export async function fitRange(source: StreamSource): Promise<View | null> {
   return (await fitRangeOutcome(source)).view

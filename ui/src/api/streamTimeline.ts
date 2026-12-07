@@ -142,6 +142,9 @@ async function getJson<T>(href: string, signal?: AbortSignal, opts: { quiet?: bo
   throw new Error(`HTTP ${res.status}: ${problem.detail ?? res.statusText}`)
 }
 
+/** `GET /timeline/range`: ISO instants, null/null when the source has no rows. */
+export interface StreamRange { from: string | null; to: string | null }
+
 /** A 404 from a timeline endpoint. */
 export class NotFoundError extends Error {}
 
@@ -173,6 +176,14 @@ export const streamTimelineApi = {
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
     for (const c of hide) if (c.mode === 'hide') p.push(['filter', encodeFilter(c)])
     return (await getJson<{ values: ValueCount[] }>(url('/timeline/values', p), signal, { quiet: true })).values
+  },
+
+  /**
+   * The source's recorded span from `/timeline/range`: its first and last Kafka timestamps, both null when it has no
+   * rows. Not quiet: Fit reports a 503 as recordings being unavailable.
+   */
+  range(source: StreamSource, signal?: AbortSignal): Promise<StreamRange> {
+    return getJson(url('/timeline/range', sourceParams(source)), signal)
   },
 
   followUrl(q: StreamQueryParams): string {

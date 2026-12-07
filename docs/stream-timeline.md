@@ -7,7 +7,7 @@ entity tables (plus the config tables), never the telemetry lake.
 
 ## Query execution
 
-Every density, events, find and record query, and the follow stream's catalog reads and heartbeat probe, runs on its own
+Every density, events, find, range and record query, and the follow stream's catalog reads and heartbeat probe, runs on its own
 `duplicate()` of the `streamsDuckDbConnection` bean, never on the shared connection and never inside
 `synchronized(duckDB)`, so a slow read cannot block recording. Follow *events* come from the in-memory recording bus,
 not from DuckDB.
@@ -30,6 +30,7 @@ not from DuckDB.
 | `GET /v1/timeline/follow` | SSE, see below. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
 | `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide filters apply. |
+| `GET /v1/timeline/range` | The source's recorded span, `{from, to}`: its first and last Kafka timestamps (ISO instants), both `null` when it has no rows. Same source params (`topics=`, `entity=` or `entityType=`) and checks as the other reads (400/404, `entity_only` topics only via their entity type); unbounded in time, an entity source still prunes by its bucket. Runs on the density/events pool. Fit uses it. |
 | `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=`, `entity=` or `entityType=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:
@@ -82,12 +83,15 @@ to two entities of the type shows once (follow de-duplicates per (topic, partiti
 
 In the UI the source is `entities:<type>` (`p<i>.src`; its remembered grouping is keyed `entities:<type>`), opened from
 the entity type page at `/entities/<type>/timeline` (locked, one panel, no summary) or from the source picker's
-"Entity type" row on `/timeline`. Fit has no range for it: no endpoint gives the type's earliest `firstSeen`, so Fit is
-disabled when every panel is an entity type source, and such panels are left out of a Fit across stacked panels.
+"Entity type" row on `/timeline`. Fit works for it like any other source: `/timeline/range?entityType=<type>` spans
+every entity of the type.
 
 A locked single-source timeline (topic, entity, entity type pages) opens on the shared time window. If its first load
 shows no events, it runs Fit once, exactly as the Fit button does (Back returns to the previous window); it never
-repeats that for the source, and does nothing when Fit finds no range (an entity type source, a 404 or 503 summary).
+repeats that for the source, and does nothing when Fit finds no range (a source with no rows, a 404 or 503 range).
+
+Fit reads `/timeline/range` for every panel's source and spans the union, with 2 % room either side (at least 2 s).
+A 503 from it shows the "unavailable" notice, as before.
 The stacked `/timeline` page does not auto-fit.
 
 ### Follow

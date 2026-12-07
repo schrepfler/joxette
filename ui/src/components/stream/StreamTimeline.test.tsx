@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { FC, ReactNode } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
-import { streamTimelineApi, type DensityResponse, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import { NotFoundError, streamTimelineApi, StreamUnavailableError, type DensityResponse, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
 import { DEFAULT_SPAN_MS, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { FakeEventSource } from '../../test/fakeEventSource'
@@ -95,16 +95,19 @@ describe('StreamTimeline', () => {
     const OLD_TO = Date.UTC(2025, 10, 2)
     const entity: StreamSource = { kind: 'entity', type: 'fixture', id: '13375496' }
     const EMPTY: DensityResponse = { ...DENSITY, lanes: [] }
-    const summary = () => vi.spyOn(cassettesApi, 'getEntitySummary').mockResolvedValue(
-      { from: new Date(OLD_FROM).toISOString(), to: new Date(OLD_TO).toISOString() } as never)
+    const summary = () => vi.spyOn(streamTimelineApi, 'range').mockResolvedValue(
+      { from: new Date(OLD_FROM).toISOString(), to: new Date(OLD_TO).toISOString() })
 
-    it('moves an empty first load onto the recorded range', async () => {
+    it.each<[string, StreamSource]>([
+      ['an entity', entity],
+      ['an entity type', { kind: 'entityType', type: 'fixture' }],
+    ])('moves an empty first load of %s onto the recorded range', async (_, source) => {
       const sum = summary()
       // Nothing in the opening window; the old range has events.
       densitySpy.mockImplementation(async (_q, from) => (from >= Date.UTC(2026, 0, 1) ? EMPTY : DENSITY))
       eventsSpy.mockImplementation(async (_q, from) => ({ events: from >= Date.UTC(2026, 0, 1) ? [] : EVENTS, cursor: null, hasMore: false }))
-      mountLocked(entity)
-      await waitFor(() => expect(sum).toHaveBeenCalledWith('fixture', '13375496'))
+      mountLocked(source)
+      await waitFor(() => expect(sum).toHaveBeenCalledWith(source))
       // Chunk-aligned requests inside the fitted range, not only the opening window.
       await waitFor(() => expect(densitySpy.mock.calls.some(c => c[1] >= OLD_FROM - 86_400_000 && c[1] <= OLD_TO)).toBe(true))
       await waitFor(() => expect(screen.queryByText(/No events in this range/)).toBeNull())
@@ -120,8 +123,8 @@ describe('StreamTimeline', () => {
     })
 
     it('fits once only: a later empty window does not fit again', async () => {
-      // No recorded range (404): the first empty load tries Fit, nothing moves, the empty message stays.
-      const sum = vi.spyOn(cassettesApi, 'getEntitySummary').mockRejectedValue(new Error('HTTP 404'))
+      // No recorded range: the first empty load tries Fit, nothing moves, the empty message stays.
+      const sum = vi.spyOn(streamTimelineApi, 'range').mockResolvedValue({ from: null, to: null })
       densitySpy.mockResolvedValue(EMPTY)
       eventsSpy.mockResolvedValue({ events: [], cursor: null, hasMore: false })
       mountLocked(entity)
@@ -273,7 +276,7 @@ describe('StreamTimeline', () => {
   })
 
   it('reports a Fit with no recorded range instead of failing', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValue(new Error('HTTP 404 Not Found: '))
+    vi.spyOn(streamTimelineApi, 'range').mockRejectedValue(new NotFoundError('HTTP 404: gone'))
     mount('/?src=topics:orders')
     fireEvent.click(await screen.findByTestId('stream-fit'))
     await screen.findByText('No recorded range to fit')
@@ -282,11 +285,11 @@ describe('StreamTimeline', () => {
   it('shows one alert: a data error wins over a Fit error', async () => {
     densitySpy.mockRejectedValue(new Error('density boom'))
     eventsSpy.mockRejectedValue(new Error('density boom'))
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValue(new Error('HTTP 404 Not Found: '))
+    const range = vi.spyOn(streamTimelineApi, 'range').mockRejectedValue(new NotFoundError('HTTP 404: gone'))
     mount('/?src=topics:orders&lanes=topic')
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('density boom'))
     fireEvent.click(screen.getByTestId('stream-fit'))
-    await waitFor(() => expect(cassettesApi.getTopicSummary).toHaveBeenCalled())
+    await waitFor(() => expect(range).toHaveBeenCalled())
     await act(async () => { await new Promise(r => setTimeout(r, 20)) })
     expect(screen.getAllByRole('alert')).toHaveLength(1)
     expect(screen.getByRole('alert').textContent).toContain('density boom')
@@ -509,7 +512,7 @@ describe('StreamTimeline review fixes', () => {
   })
 
   it('says when Fit failed because recordings are unavailable, and clears it when the view changes', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValue(new Error('HTTP 503 Service Unavailable: '))
+    vi.spyOn(streamTimelineApi, 'range').mockRejectedValue(new StreamUnavailableError('timed out'))
     mount('/?src=topics:orders')
     fireEvent.click(await screen.findByTestId('stream-fit'))
     await screen.findByText(/unavailable right now/)

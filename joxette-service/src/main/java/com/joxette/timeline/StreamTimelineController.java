@@ -120,6 +120,17 @@ public class StreamTimelineController {
         return service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to);
     }
 
+    @Operation(summary = "The recorded time span of a source",
+            description = "First and last Kafka timestamps of the source's recorded rows, for fitting the view; "
+                    + "both null when it has none. Same source params and checks as the other timeline reads.")
+    @GetMapping("/range")
+    public StreamRange range(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
+            @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType) {
+        return service.range(StreamSource.parse(topics, entity, entityType));
+    }
+
     @Operation(summary = "One event's full value and headers",
             description = "Looks the record up by (topic, partition, offset) within a second of its Kafka timestamp `at`, "
                     + "on the timeline's own connections. 404 when it is not there.")

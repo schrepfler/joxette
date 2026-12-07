@@ -2857,6 +2857,51 @@
         }
       }
     },
+    "/v1/timeline/range" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "The recorded time span of a source",
+        "description" : "First and last Kafka timestamps of the source's recorded rows, for fitting the view; both null when it has none. Same source params and checks as the other timeline reads.",
+        "operationId" : "range",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamRange"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/timeline/follow" : {
       "get" : {
         "tags" : [ "Stream Timeline" ],
@@ -8997,6 +9042,22 @@
             "items" : {
               "$ref" : "#/components/schemas/Header"
             }
+          }
+        }
+      },
+      "StreamRange" : {
+        "type" : "object",
+        "description" : "The recorded time span of a source: its first and last Kafka timestamps; both null when it has no rows",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Earliest kafka_timestamp, or null when the source has no rows"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Latest kafka_timestamp, or null when the source has no rows"
           }
         }
       },

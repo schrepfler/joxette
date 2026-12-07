@@ -531,4 +531,53 @@ class StreamServiceTest {
         }
         assertThat(seen).containsExactly("2:o-1", "2:o-2", "2:o-3", "3:o-1");
     }
+
+    static StreamSource source(String kind) {
+        return switch (kind) {
+            case "topics" -> new StreamSource.Topics(List.of("orders.events", "payments.events"));
+            case "entity" -> new StreamSource.Entity("order", "o-1");
+            default -> new StreamSource.EntityType("order");
+        };
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "topics     | 5 | 70",
+            "entity     | 6 | 40",
+            "entityType | 6 | 90",   // its latest row is from an entity_only topic
+    })
+    void rangeIsTheFirstAndLastKafkaTimestampOfTheSource(String kind, int first, int last) throws Exception {
+        try (var st = shared.createStatement()) {
+            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('orders.only', 'entity_only', false)");
+            st.execute("INSERT INTO entity_source_mappings (entity_type, topic) VALUES ('order', 'orders.only')");
+        }
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("payments.events", 0, 1, 70, null, "{}");
+        entityRow("o-1", 0, 1, 6);
+        entityRow("o-1", 0, 2, 40);
+        DuckDBTestSupport.insertEntityRow(shared, "order", "o-2", MessageRouter.computeBucket("order", "o-2", 256), "x",
+                "orders.only", 0, 3, T0.plusSeconds(90), T0.plusSeconds(90), "k3", "{}".getBytes(StandardCharsets.UTF_8));
+
+        StreamRange r = service.range(source(kind));
+
+        assertThat(r.from()).isEqualTo(T0.plusSeconds(first));
+        assertThat(r.to()).isEqualTo(T0.plusSeconds(last));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"topics", "entity", "entityType"})
+    void rangeOfAnEmptySourceIsNullNull(String kind) {
+        assertThat(service.range(source(kind))).isEqualTo(new StreamRange(null, null));
+    }
+
+    @Test
+    void rangeChecksTheSourceLikeTheOtherReads() throws Exception {
+        try (var st = shared.createStatement()) {
+            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('orders.only', 'entity_only', false)");
+        }
+        assertThatThrownBy(() -> service.range(new StreamSource.Topics(List.of("nope")))).isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.range(new StreamSource.EntityType("ghost"))).isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.range(new StreamSource.Topics(List.of("orders.only"))))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("entity_only");
+    }
 }

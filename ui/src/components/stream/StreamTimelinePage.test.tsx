@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { FC } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { streamTimelineApi, type DensityResponse, type StreamEvent } from '../../api/streamTimeline'
-import { cassettesApi, topicsApi } from '../../api/client'
+import { topicsApi } from '../../api/client'
 import { DEFAULT_SPAN_MS, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { URL_WRITE_SETTLE_MS } from '../TimeWindowUrlSync'
 import { FakeEventSource } from '../../test/fakeEventSource'
@@ -128,8 +128,8 @@ describe('StreamTimelinePage', () => {
   })
 
   it('Fit spans every panel\'s source and Back returns to the shared view before it', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockImplementation(async t => (t === 'orders'
-      ? { from: '2025-12-01T00:00:00Z', to: '2025-12-01T01:00:00Z' } : { from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' }) as never)
+    vi.spyOn(streamTimelineApi, 'range').mockImplementation(async s => (s.kind === 'topics' && s.topics[0] === 'orders'
+      ? { from: '2025-12-01T00:00:00Z', to: '2025-12-01T01:00:00Z' } : { from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' }))
     mountPage(TWO)
     await screen.findAllByTestId(/^stream-panel-\d$/)
     expect((screen.getByTestId('stream-back') as HTMLButtonElement).disabled).toBe(true)
@@ -141,26 +141,27 @@ describe('StreamTimelinePage', () => {
     expect(timeWindowStore.state).toMatchObject({ from: T0, to: T1 })
   })
 
-  it('Fit on a single entity type timeline is disabled and says why', async () => {
-    const topic = vi.spyOn(cassettesApi, 'getTopicSummary')
+  it('Fit on a single entity type timeline fits that type\'s recorded range', async () => {
+    const range = vi.spyOn(streamTimelineApi, 'range').mockResolvedValue({ from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' })
     mountPage('/?p0.src=entities:order')
     const fit = await screen.findByTestId('stream-fit') as HTMLButtonElement
-    expect(fit.disabled).toBe(true)
-    expect(fit.title).toBe('No time range for an entity type source yet')
-    fireEvent.click(fit)
-    expect(topic).not.toHaveBeenCalled()
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
-  it('Fit on an entity type stacked with topics fits the topics range without an alert', async () => {
-    vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValue({ from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' } as never)
-    mountPage('/?p0.src=entities:order&p1.src=topics:payments&p1.lanes=topic')
-    await screen.findAllByTestId(/^stream-panel-\d$/)
-    const fit = screen.getByTestId('stream-fit') as HTMLButtonElement
     expect(fit.disabled).toBe(false)
+    expect(fit.title).toBe('Fit the whole recording')
     fireEvent.click(fit)
     await waitFor(() => expect(timeWindowStore.state.to).toBeGreaterThan(Date.parse('2025-12-02T01:00:00Z')))
     expect(timeWindowStore.state.from).toBeLessThan(Date.parse('2025-12-02T00:00:00Z'))
+    expect(range).toHaveBeenCalledWith({ kind: 'entityType', type: 'order' })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('Fit on an entity type stacked with topics spans both ranges', async () => {
+    vi.spyOn(streamTimelineApi, 'range').mockImplementation(async s => (s.kind === 'entityType'
+      ? { from: '2025-11-30T00:00:00Z', to: '2025-11-30T01:00:00Z' } : { from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' }))
+    mountPage('/?p0.src=entities:order&p1.src=topics:payments&p1.lanes=topic')
+    await screen.findAllByTestId(/^stream-panel-\d$/)
+    fireEvent.click(screen.getByTestId('stream-fit'))
+    await waitFor(() => expect(timeWindowStore.state.to).toBeGreaterThan(Date.parse('2025-12-02T01:00:00Z')))
+    expect(timeWindowStore.state.from).toBeLessThan(Date.parse('2025-11-30T00:00:00Z'))
     expect(screen.queryByText('No recorded range to fit')).toBeNull()
   })
 

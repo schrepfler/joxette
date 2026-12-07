@@ -290,4 +290,42 @@ class StreamTimelineControllerTest {
         verify(follow).open(q.capture(), any());
         assertThat(q.getValue().source()).isEqualTo(new StreamSource.EntityType("order"));
     }
+
+    @Test
+    void rangeReturnsTheRecordedSpanWithExplicitNulls() throws Exception {
+        when(service.range(eq(new StreamSource.Entity("order", "o-1"))))
+                .thenReturn(new StreamRange(T0, T0.plusSeconds(90)));
+        when(service.range(eq(new StreamSource.EntityType("order")))).thenReturn(new StreamRange(null, null));
+        when(service.range(eq(new StreamSource.Topics(List.of("nope"))))).thenThrow(ResourceNotFoundException.topic("nope"));
+        when(service.range(eq(new StreamSource.Topics(List.of("slow")))))
+                .thenThrow(UpstreamUnavailableException.database("stream query timed out after 10000 ms", null));
+
+        mvc.perform(get("/timeline/range").param("entity", "order:o-1"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.from").value("2026-12-06T10:00:00Z"))
+           .andExpect(jsonPath("$.to").value("2026-12-06T10:01:30Z"));
+        mvc.perform(get("/timeline/range").param("entityType", "order"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.from").value(nullValue()))
+           .andExpect(jsonPath("$.to").value(nullValue()));
+        mvc.perform(get("/timeline/range").param("topics", "nope")).andExpect(status().isNotFound());
+        mvc.perform(get("/timeline/range").param("topics", "slow")).andExpect(status().isServiceUnavailable());
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "NULL", value = {
+            "NULL,   NULL,      NULL",
+            "orders, order:o-1, NULL",
+            "NULL,   order,     NULL",
+            "NULL,   NULL,      Bad-Type",
+    })
+    void rangeRejectsAnythingButExactlyOneValidSource(String topics, String entity, String entityType) throws Exception {
+        var req = get("/timeline/range");
+        if (topics != null) req.param("topics", topics);
+        if (entity != null) req.param("entity", entity);
+        if (entityType != null) req.param("entityType", entityType);
+        mvc.perform(req)
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errorCode").value("ERR_VALIDATION"));
+    }
 }

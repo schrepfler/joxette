@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  encodeFilter, queryParams, streamQueryId, streamTimelineApi, StreamUnavailableError,
-  type StreamQueryParams,
+  encodeFilter, NotFoundError, queryParams, streamQueryId, streamTimelineApi, StreamUnavailableError,
+  type StreamQueryParams, type StreamSource,
 } from './streamTimeline'
 import { streamStatusStore } from '../stores/streamStatus'
 
@@ -129,6 +129,31 @@ describe('eventRecord', () => {
     expect(await streamTimelineApi.eventRecord(ev, q.source)).toBeNull()
     mockFetch(500, { detail: 'boom' })
     await expect(streamTimelineApi.eventRecord(ev, q.source)).rejects.toThrow('HTTP 500: boom')
+  })
+})
+
+describe('range', () => {
+  it.each<[StreamSource, [string, string][]]>([
+    [{ kind: 'topics', topics: ['b', 'a'] }, [['topics', 'b,a']]],
+    [{ kind: 'entity', type: 'order', id: 'o:1' }, [['entity', 'order:o:1']]],
+    [{ kind: 'entityType', type: 'order' }, [['entityType', 'order']]],
+  ])('asks /timeline/range for %j', async (source, params) => {
+    const fetchFn = mockFetch(200, { from: '2026-12-01T00:00:00Z', to: null })
+    await expect(streamTimelineApi.range(source)).resolves.toEqual({ from: '2026-12-01T00:00:00Z', to: null })
+    const u = new URL(String(fetchFn.mock.calls[0][0]))
+    expect(u.pathname).toMatch(/\/timeline\/range$/)
+    expect([...u.searchParams]).toEqual(params)
+  })
+
+  it('a 503 marks the stream unavailable, like the other reads Fit stands in for', async () => {
+    mockFetch(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'timed out' })
+    await expect(streamTimelineApi.range({ kind: 'topics', topics: ['a'] })).rejects.toThrow(StreamUnavailableError)
+    expect(streamStatusStore.state.available).toBe(false)
+  })
+
+  it('a 404 is a NotFoundError', async () => {
+    mockFetch(404, { detail: 'no topic' })
+    await expect(streamTimelineApi.range({ kind: 'topics', topics: ['a'] })).rejects.toThrow(NotFoundError)
   })
 })
 

@@ -312,4 +312,30 @@ class StreamSqlTest {
         assertThat(sql.sql()).contains("starts_with(v, CAST(? AS VARCHAR))").doesNotContain("a'b");
         assertThat(sql.params()).contains("a'b", 50);
     }
+
+    @Test
+    void rangeBindsTheEntityIdAndPrunesByBucket() throws Exception {
+        String id = "x' OR 1=1 --";
+        ResolvedSource src = ResolvedSource.ofEntity("order", id, 256, List.of("orders.events"), Map.of());
+        SqlQuery q = sql.range(src);
+        assertThat(q.sql()).contains("bucket = CAST(? AS INTEGER) AND entity_id = CAST(? AS VARCHAR)")
+                .contains("min(kafka_timestamp)").contains("max(kafka_timestamp)").doesNotContain("OR 1=1");
+        assertThat(q.params()).containsExactly(MessageRouter.computeBucket("order", id, 256), id);
+        assertThat(run(q)).singleElement().satisfies(r -> {
+            assertThat(r.get("from_us")).isNull();
+            assertThat(r.get("to_us")).isNull();
+        });
+    }
+
+    @Test
+    void rangeSpansEveryTopicOfATopicsSourceWithTheTopicNamesBound() throws Exception {
+        general("orders.events", 0, 1, 7, "k1", "{}", null, null, null);
+        general("payments.events", 0, 5, 99999, "k2", "{}", null, null, null);
+        SqlQuery q = sql.range(both());
+        assertThat(q.params()).containsExactly("orders.events", "payments.events");
+        assertThat(run(q)).singleElement().satisfies(r -> {
+            assertThat(r.get("from_us")).isEqualTo(StreamSql.micros(T0.plusSeconds(7)));
+            assertThat(r.get("to_us")).isEqualTo(StreamSql.micros(T0.plusSeconds(99999)));
+        });
+    }
 }

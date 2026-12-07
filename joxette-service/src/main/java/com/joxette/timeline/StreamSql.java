@@ -182,6 +182,18 @@ public final class StreamSql {
         return s.build();
     }
 
+    /**
+     * The source's first and last {@code kafka_timestamp} as epoch microseconds ({@code from_us}, {@code to_us}),
+     * both NULL when it has no rows. Unbounded in time; an entity source still prunes by its bucket.
+     */
+    public SqlQuery range(ResolvedSource src) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src, null, null);
+        s.text(") SELECT epoch_us(min(kafka_timestamp)) AS from_us, epoch_us(max(kafka_timestamp)) AS to_us FROM src");
+        return s.build();
+    }
+
     /** The newest {@code sample} values in the window (text, or NULL when not UTF-8 or too large) and their message types. */
     public SqlQuery fieldsSample(ResolvedSource src, Instant from, Instant to, int sample) {
         Sql s = new Sql();
