@@ -36,7 +36,7 @@ import { clock, colourIndex, readStreamColors, short, type StreamColors } from '
 import {
   buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
 } from './streamLayout'
-import { applyPanelsToSearch, encodeSource, parseStreamSearch, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
+import { applyPanelsToSearch, encodeSource, MAX_PANELS, parseStreamSearch, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
   applyFit, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
   toggleLegendChip, toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
@@ -65,6 +65,8 @@ export interface StreamTimelineProps {
   header?: ReactNode
   /** /timeline: Alt-drag a lane out into a new timeline, and take lanes dropped from other timelines. */
   split?: boolean
+  /** /timeline: the legend's "Open in a new timeline" adds this panel (like a drop on the zone); null when the page is full. */
+  onAddPanel?: ((s: StreamUrlState) => void) | null
 }
 
 const LIMITS = { minMs: ABS_MIN_SPAN_MS, maxMs: ABS_MAX_SPAN_MS }
@@ -155,7 +157,7 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 export function StreamTimeline({
-  initialSource, defaultLanesBy, summary, lockSource = false, panel = 0, windowControls = true, header, split = false,
+  initialSource, defaultLanesBy, summary, lockSource = false, panel = 0, windowControls = true, header, split = false, onAddPanel = null,
 }: StreamTimelineProps) {
   const mounted = useRef(true)
   useEffect(() => {
@@ -559,6 +561,10 @@ export function StreamTimeline({
     const search = applyPanelsToSearch(loc.search, [here, panelFromLegend({ source, lanesBy, dimension: colourBy, value })])
     routerForSel.history.push(`/timeline${search}`)
   }, [source, colourBy, lanesBy, panel, selWriter, routerForSel])
+  const openInSplit = useCallback((value: string) => {
+    if (!source || !colourBy || !onAddPanel) return
+    onAddPanel(panelFromLegend({ source, lanesBy, dimension: colourBy, value }))
+  }, [source, colourBy, lanesBy, onAddPanel])
   /** 'auto' collapses the summary when it would squeeze the canvas; the toggle makes it explicit. */
   const [summaryPref, setSummaryPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [panelWidth, setPanelWidth] = useState(storedPanelWidth)
@@ -627,7 +633,8 @@ export function StreamTimeline({
       {colourBy && legend && (
         <HoverColourLegend key={colourBy} dimension={colourBy} entries={legend} filters={url.filters} hover={hoverColour}
           onHighlight={setLegendHighlight} onToggleDim={v => setFilters(toggleLegendChip(url.filters, colourBy, v))}
-          drag={splitInfo} onOpenInNewTimeline={split ? undefined : openInNewTimeline} />
+          drag={splitInfo} onOpenInNewTimeline={split ? openInSplit : openInNewTimeline}
+          openDisabledReason={split && !onAddPanel ? `At most ${MAX_PANELS} timelines` : null} />
       )}
       {data.unattributed && unattributedType ? (
         <div className="sv-unattributed" role="note" data-testid="stream-unattributed">

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { draggable } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
 import { pointerOutsideOfPreview } from '@atlaskit/pragmatic-drag-and-drop/element/pointer-outside-of-preview'
 import { setCustomNativeDragPreview } from '@atlaskit/pragmatic-drag-and-drop/element/set-custom-native-drag-preview'
@@ -29,8 +29,10 @@ export interface ColourLegendProps {
   onToggleDim(value: string): void
   /** /timeline: entries drag out into a new timeline (`stream-legend-group`, no modifier key). */
   drag?: LegendDragContext | null
-  /** Single-source pages: "Open in a new timeline", the entry's context action. */
+  /** "Open in a new timeline", the entry's context action (context-menu key, Shift+F10, right-click). */
   onOpenInNewTimeline?: (value: string) => void
+  /** Set when the action cannot run now (/timeline at its panel limit): the item is disabled and this explains why. */
+  openDisabledReason?: string | null
 }
 
 interface EntryProps {
@@ -53,7 +55,7 @@ interface EntryProps {
 function LegendEntryButton({
   entry, dimension, pinned, current, drag, hint, onEnter, onLeave, onFocus, onBlur, onDragStart, onToggleDim, onContextAction,
 }: EntryProps) {
-  const ref = useRef<HTMLButtonElement>(null)
+  const ref = useRef<HTMLSpanElement>(null)
   // Read at drag start: a re-render (live counts, a new callback) must not re-register the draggable.
   const dragRef = useRef(drag)
   dragRef.current = drag
@@ -75,13 +77,25 @@ function LegendEntryButton({
     })
   }, [draggableOn, dimension, entry.value])
   const none = entry.value === NONE_LANE
+  // Not a <button>: Firefox does not start a native drag from a button (or inside one). A role=button span drags everywhere.
+  const activate = () => onToggleDim(entry.value)
   return (
-    <button ref={ref} type="button" className="sv-legend-entry" data-testid="stream-legend-entry"
+    <span ref={ref} role="button" tabIndex={0} className="sv-legend-entry" data-testid="stream-legend-entry"
       aria-pressed={pinned} aria-current={current ? 'true' : undefined}
       title={`${none ? `${NONE_TITLE}. ` : ''}Click to ${pinned ? 'unpin' : 'pin'} a highlight.${hint}`}
       onPointerEnter={() => onEnter(entry.value)} onPointerLeave={() => onLeave(entry.value)}
       onFocus={() => onFocus(entry.value)} onBlur={() => onBlur(entry.value)}
-      onClick={() => onToggleDim(entry.value)}
+      onClick={activate}
+      onKeyDown={e => {
+        if (e.target !== e.currentTarget) return
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          activate()
+        } else if (onContextAction && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+          e.preventDefault()
+          onContextAction(entry.value, e.currentTarget)
+        }
+      }}
       onContextMenu={e => {
         if (!onContextAction) return
         e.preventDefault()
@@ -90,24 +104,27 @@ function LegendEntryButton({
       <span className="sv-swatch" aria-hidden="true" data-none={none ? 'true' : undefined} style={swatchCss(entry.value)} />
       <span className="v">{entry.value}</span>
       <span className="n" aria-hidden="true">{short(entry.count)}</span>
-    </button>
+    </span>
   )
 }
 
 /**
  * I2 and spec §2-3: what each colour means, as buttons. Hover or focus highlights a group on every lane, a click pins
  * it as a dim chip, the canvas pointer marks its event's entry. On /timeline an entry drags out into a new timeline;
- * on a single-source page its context menu (right-click, the context-menu key) opens one. Counts are not in the
+ * on both, its context menu (right-click, the context-menu key, Shift+F10) opens one, next to the entry. Counts are not in the
  * buttons' names, so live updates are not announced. Hover and focus are tracked apart (the highlight is `hover ?? focus`), and an entry that
  * leaves the list (filtered out, collapsed, out of view) drops its hover or focus, as it gets no leave or blur.
  */
 export function ColourLegend({
-  dimension, entries, filters, current, onHighlight, onToggleDim, drag = null, onOpenInNewTimeline,
+  dimension, entries, filters, current, onHighlight, onToggleDim, drag = null, onOpenInNewTimeline, openDisabledReason = null,
 }: ColourLegendProps) {
   const [expanded, setExpanded] = useState(false)
   const [needle, setNeedle] = useState('')
   const [menu, setMenu] = useState<string | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const legendRef = useRef<HTMLDivElement>(null)
+  /** Where the menu sits, in the legend's coordinates: below its entry, kept inside the legend and the viewport. */
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null)
   /** The entry the menu was opened on: Escape gives it focus back. */
   const menuTrigger = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -133,9 +150,32 @@ export function ColourLegend({
     reported.current = next
     onHighlightRef.current(next)
   }
-  const contextAction = !drag && onOpenInNewTimeline
-    ? (value: string, trigger: HTMLElement) => { menuTrigger.current = trigger; setMenu(value) } : null
-  const hint = drag ? ' Drag out to open it in a new timeline.' : contextAction ? ' Right-click to open it in a new timeline.' : ''
+  const contextAction = onOpenInNewTimeline
+    ? (value: string, trigger: HTMLElement) => {
+      menuTrigger.current = trigger
+      const box = legendRef.current?.getBoundingClientRect()
+      const t = trigger.getBoundingClientRect()
+      setMenuPos({ left: t.left - (box?.left ?? 0), top: t.bottom - (box?.top ?? 0) + 2 })
+      setMenu(value)
+    } : null
+  const hint = drag ? ' Drag out, or right-click, to open it in a new timeline.'
+    : contextAction ? ' Right-click to open it in a new timeline.' : ''
+  // Measured once rendered: keep the menu inside the legend's width, and above its entry when there is no room below.
+  useLayoutEffect(() => {
+    const m = menuRef.current
+    const box = legendRef.current?.getBoundingClientRect()
+    const t = menuTrigger.current?.getBoundingClientRect()
+    if (menu === null || !m || !box || !t) return
+    const w = m.offsetWidth
+    const h = m.offsetHeight
+    setMenuPos(p => {
+      if (!p) return p
+      let { left, top } = p
+      if (w > 0) left = Math.max(0, Math.min(left, box.width - w))
+      if (h > 0 && t.bottom + 2 + h > window.innerHeight && t.top - 2 - h >= 0) top = t.top - box.top - 2 - h
+      return left === p.left && top === p.top ? p : { left, top }
+    })
+  }, [menu])
   const shownKey = shown.map(e => e.value).join('\u0000')
   useEffect(() => {
     const visible = new Set(shownKey === '' ? [] : shownKey.split('\u0000'))
@@ -150,7 +190,7 @@ export function ColourLegend({
     if (reported.current !== null) onHighlightRef.current(null)
   }, [])
   return (
-    <div className="sv-legend" role="group" aria-label={`Colour legend: ${dimension}`} data-testid="stream-legend"
+    <div ref={legendRef} className="sv-legend" role="group" aria-label={`Colour legend: ${dimension}`} data-testid="stream-legend"
       data-expanded={expanded ? 'true' : undefined}>
       <span className="sv-legend-title">Colour · {dimension}</span>
       {entries.length === 0 && <span className="sv-legend-empty">no values in view</span>}
@@ -184,6 +224,7 @@ export function ColourLegend({
       )}
       {menu !== null && onOpenInNewTimeline && (
         <div ref={menuRef} className="sv-legend-menu" role="menu" aria-label={`Actions for ${menu}`} data-testid="stream-legend-menu"
+          style={menuPos ?? undefined}
           // A mouse press must not move focus (Safari does not focus buttons): the blur below would close the menu.
           onMouseDown={e => e.preventDefault()}
           onBlur={e => {
@@ -195,11 +236,13 @@ export function ColourLegend({
             setMenu(null)
             menuTrigger.current?.focus()
           }}>
-          <button type="button" role="menuitem" autoFocus onClick={() => {
-            const value = menu
-            setMenu(null)
-            onOpenInNewTimeline(value)
-          }}>Open in a new timeline</button>
+          <button type="button" role="menuitem" autoFocus aria-disabled={openDisabledReason ? true : undefined}
+            title={openDisabledReason ?? undefined} onClick={() => {
+              if (openDisabledReason) return
+              const value = menu
+              setMenu(null)
+              onOpenInNewTimeline(value)
+            }}>Open in a new timeline</button>
         </div>
       )}
     </div>

@@ -192,22 +192,25 @@
 .sv-legend li { display: inline-flex; align-items: center; }
 .sv-legend .sv-swatch { width: 10px; height: 10px; border-radius: 3px; }
 .sv-legend .n, .sv-legend-empty { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
-.sv-root .sv-legend button.sv-legend-entry { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px;
+.sv-root .sv-legend span.sv-legend-entry { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px;
   border: 1px solid transparent; border-radius: var(--radius-md); background: none; font: 0.75rem var(--font-mono);
   color: var(--ink-secondary); cursor: pointer; }
-.sv-root .sv-legend button.sv-legend-entry:hover,
-.sv-root .sv-legend button.sv-legend-entry[aria-current=true] { background: var(--ink-wash); color: var(--ink-primary); }
-.sv-root .sv-legend button.sv-legend-entry[aria-pressed=true] { border-color: var(--accent); border-style: dashed; }
+.sv-root .sv-legend span.sv-legend-entry { user-select: none; }
+.sv-root .sv-legend span.sv-legend-entry:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sv-root .sv-legend span.sv-legend-entry:hover,
+.sv-root .sv-legend span.sv-legend-entry[aria-current=true] { background: var(--ink-wash); color: var(--ink-primary); }
+.sv-root .sv-legend span.sv-legend-entry[aria-pressed=true] { border-color: var(--accent); border-style: dashed; }
 .sv-root .sv-legend button.sv-legend-more { height: 22px; padding: 0 6px; font: 0.75rem var(--font-body); color: var(--ink-tertiary); }
 .sv-legend-filter { height: 22px; padding: 0 6px; border: 1px solid var(--rule-strong); border-radius: var(--radius-md);
   background: var(--surface-paper); color: var(--ink-primary); font: 0.75rem var(--font-mono); }
 /* Expanded: one entry per row, scrolling past 12 rows. */
 .sv-legend[data-expanded=true] .sv-legend-list { display: flex; flex-direction: column; flex-basis: 100%;
   max-height: calc(12 * 24px); overflow-y: auto; }
-/* An entry's context menu (single-source pages): below the legend, which anchors it. */
+/* An entry's context menu: placed next to its entry (inline left/top, relative to the legend). */
 .sv-legend { position: relative; }
 .sv-legend-menu { position: absolute; z-index: 20; top: 100%; left: 16px; padding: 4px; border: 1px solid var(--rule-strong);
   border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-lg); }
+.sv-root .sv-legend-menu button[aria-disabled=true] { opacity: 0.5; cursor: not-allowed; }
 .sv-root .sv-legend-menu button { width: 100%; height: 26px; padding: 0 10px; text-align: left; }
 .sv-chip.cant-dim { border-color: var(--signal-warn); background: var(--surface-paper); color: var(--ink-secondary); }
 .sv-chip-note { margin-left: 6px; padding: 0 4px; border-radius: 3px; color: var(--signal-warn-ink); font: 0.6875rem var(--font-body); }

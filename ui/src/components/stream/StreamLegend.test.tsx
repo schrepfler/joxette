@@ -28,7 +28,8 @@ describe('ColourLegend', () => {
     const group = screen.getByRole('group', { name: 'Colour legend: messageType' })
     expect(group).toBeTruthy()
     expect(screen.getAllByTestId('stream-legend-entry').map(b => b.textContent)).toEqual(['v00100', 'v0199', 'v0298'])
-    expect(screen.getByRole('button', { name: 'v01' }).tagName).toBe('BUTTON')
+    // Not a <button>: Firefox does not start a native drag from one.
+    expect(screen.getByRole('button', { name: 'v01' }).tagName).toBe('SPAN')
   })
 
   it('highlights an entry on hover and on focus, and clears it on leave and blur', () => {
@@ -125,7 +126,7 @@ describe('ColourLegend', () => {
     expect(screen.getByRole('button', { name: 'PAID' }).querySelector<HTMLElement>('.sv-swatch')!.style.background).toContain('--chart-cat')
   })
 
-  it('on /timeline every entry drags as stream-legend-group data, and has no context menu', () => {
+  it('on /timeline every entry drags as stream-legend-group data (a non-button element)', () => {
     const source: StreamSource = { kind: 'topics', topics: ['orders'] }
     renderLegend({ drag: { panel: 1, source, lanesBy: 'topic' } })
     const v01 = screen.getByRole('button', { name: 'v01' })
@@ -133,9 +134,56 @@ describe('ColourLegend', () => {
     expect(cfg.getInitialData({ input: {} })).toEqual({
       type: 'stream-legend-group', panel: 1, source, lanesBy: 'topic', dimension: 'messageType', value: 'v01',
     })
-    expect(v01.title).toContain('Drag out to open it in a new timeline')
-    fireEvent.contextMenu(v01)
+    expect(v01.title).toContain('Drag out')
+    expect(v01.tagName).not.toBe('BUTTON')
+    expect(screen.getAllByTestId('stream-legend-entry')).toHaveLength(dnd.drags.length)
+  })
+
+  it('on /timeline the context menu adds a panel (keyboard: context-menu key, Shift+F10), and drag stays registered', () => {
+    const source: StreamSource = { kind: 'topics', topics: ['orders'] }
+    const onOpenInNewTimeline = vi.fn()
+    renderLegend({ drag: { panel: 0, source, lanesBy: 'topic' }, onOpenInNewTimeline })
+    const v01 = screen.getByRole('button', { name: 'v01' })
+    expect(dnd.drags).toHaveLength(3)
+    fireEvent.keyDown(v01, { key: 'ContextMenu' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open in a new timeline' }))
+    expect(onOpenInNewTimeline).toHaveBeenCalledWith('v01')
     expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'v02' }), { key: 'F10', shiftKey: true })
+    expect(screen.getByRole('menu', { name: 'Actions for v02' })).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menuitem'), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('on /timeline at the panel limit the menu item is disabled with a reason and does nothing', () => {
+    const source: StreamSource = { kind: 'topics', topics: ['orders'] }
+    const onOpenInNewTimeline = vi.fn()
+    renderLegend({ drag: { panel: 0, source, lanesBy: 'topic' }, onOpenInNewTimeline, openDisabledReason: 'At most 6 timelines' })
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'v01' }))
+    const item = screen.getByRole('menuitem', { name: 'Open in a new timeline' })
+    expect(item.getAttribute('aria-disabled')).toBe('true')
+    expect(item.title).toBe('At most 6 timelines')
+    fireEvent.click(item)
+    expect(onOpenInNewTimeline).not.toHaveBeenCalled()
+  })
+
+  it('the menu opens next to its entry, in the legend\'s coordinates, kept inside the legend', () => {
+    const rect = (l: number, t: number, w: number, h: number) =>
+      ({ left: l, top: t, width: w, height: h, right: l + w, bottom: t + h, x: l, y: t, toJSON: () => ({}) }) as DOMRect
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'stream-legend') return rect(100, 50, 400, 40)
+      if (this.textContent?.startsWith('v02')) return rect(450, 60, 60, 22)
+      return rect(0, 0, 0, 0)
+    })
+    const w = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(150)
+    try {
+      renderLegend({ onOpenInNewTimeline: vi.fn() })
+      fireEvent.contextMenu(screen.getByRole('button', { name: 'v02' }))
+      const menu = screen.getByRole('menu')
+      // Entry at x=450 (legend x=350) would overflow the 400px legend by 100px: clamped to 400-150.
+      expect(menu.style.left).toBe('250px')
+      expect(menu.style.top).toBe('34px') // entry bottom 82 - legend top 50 + 2
+    } finally { spy.mockRestore(); w.mockRestore() }
   })
 
   it('on a single-source page the context action opens the group in a new timeline; Escape closes it', () => {

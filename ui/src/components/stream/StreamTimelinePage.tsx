@@ -77,7 +77,8 @@ export function StreamTimelinePage() {
             <section key={`${i}:${p.source ? encodeSource(p.source) : ''}`} className={`sv-stack-panel${isCollapsed ? ' collapsed' : ''}`}
               aria-label={`Timeline ${n}`} data-testid={`stream-panel-${i}`}>
               {isCollapsed ? header : (
-                <StreamTimeline panel={i} initialSource={null} defaultLanesBy="topic" windowControls={false} header={header} split />
+                <StreamTimeline panel={i} initialSource={null} defaultLanesBy="topic" windowControls={false} header={header} split
+                  onAddPanel={full ? null : next => setPanels(ps => addPanel(ps, next) ?? ps)} />
               )}
             </section>
           )
