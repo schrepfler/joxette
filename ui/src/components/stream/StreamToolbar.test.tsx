@@ -146,6 +146,23 @@ describe('StreamToolbar topic filter', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('Escape with a resolvable entity type typed cancels it: the type and id are unchanged when reopened', async () => {
+    const p = renderToolbar({ source: { kind: 'entity', type: 'order', id: 'o-1' } })
+    const trigger = screen.getByTestId('stream-source')
+    fireEvent.click(trigger)
+    const type = screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement
+    type.focus()
+    await waitFor(() => expect(listed('Entity type')).toEqual(['order', 'payment']))
+    fireEvent.change(type, { target: { value: 'pay' } })
+    fireEvent.keyDown(type, { key: 'Escape' })
+    expect(screen.queryByRole('list', { name: 'Recorded topics' })).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    fireEvent.click(trigger)
+    expect((screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement).value).toBe('order')
+    expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('o-1')
+    expect(p.onSource).not.toHaveBeenCalled()
+  })
+
   it('a resolvable entity type typed and left (Tab) is taken before "Open entity"', async () => {
     const p = renderToolbar({ source: { kind: 'entity', type: 'order', id: 'o-1' } })
     fireEvent.click(screen.getByTestId('stream-source'))

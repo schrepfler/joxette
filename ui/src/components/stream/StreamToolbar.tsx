@@ -148,11 +148,19 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   const box = useRef<HTMLSpanElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const topicFilterBox = useRef<HTMLInputElement>(null)
+  // Esc from inside the popup would leave focus on nothing once it closes: give it back to the button, but only after
+  // the popup is gone. Focusing it while a box inside still has focus would blur that box, and a blur takes its text.
+  const returnFocus = useRef(false)
   useDismiss(box, open, by => {
-    // Esc from inside the popup would leave focus on nothing once it closes: give it back to the button.
-    if (by === 'escape' && box.current?.contains(document.activeElement)) trigger.current?.focus()
+    if (by === 'escape' && box.current?.contains(document.activeElement)) returnFocus.current = true
     setOpen(false)
   })
+  useEffect(() => {
+    if (!open && returnFocus.current) {
+      returnFocus.current = false
+      trigger.current?.focus()
+    }
+  }, [open])
   const types = useQuery({ queryKey: ['entities'], queryFn: entitiesApi.list, staleTime: 30_000 })
   const sourceEntity = source?.kind === 'entity' ? `${source.type}:${source.id}` : ''
   const sourceType = source?.kind === 'entity' ? source.type : ''
