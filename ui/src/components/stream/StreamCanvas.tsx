@@ -3,6 +3,7 @@
 // Modified for Joxette: React component over server data; drag pans and shift-drag selects a range.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NONE_LANE, type DensityBucket, type StreamEvent } from '../../api/streamTimeline'
+import { setHover as setSharedHover, streamHoverStore, useStreamHover } from '../../stores/streamHover'
 import {
   AXIS_H, eventKey, eventTime, msPerPx, nearestEvent, panView, timeAt, wheelFactor, xAt, zoomView,
   type SpanLimits, type TraceStep, type View,
@@ -42,6 +43,8 @@ export interface StreamCanvasProps {
   colourBy?: string | null
   onView: (v: View, how: { remember: boolean; unpin: boolean }) => void
   onSelect: (e: StreamEvent | null) => void
+  /** A stacked panel's index: its hover time is shared, and other panels' hover draws a crosshair here. */
+  panelId?: number
 }
 
 interface Press { x: number; y: number; view: View; shift: boolean; dragging: boolean }
@@ -67,6 +70,13 @@ export function StreamCanvas(props: StreamCanvasProps) {
   const [brush, setBrush] = useState<{ x0: number; x1: number } | null>(null)
   const [over, setOverState] = useState(false)
   const press = useRef<Press | null>(null)
+  const shared = useStreamHover()
+  // A removed or collapsed panel leaves no crosshair behind in the others.
+  useEffect(() => {
+    const panelId = props.panelId
+    if (panelId === undefined) return
+    return () => { if (streamHoverStore.state.panel === panelId) setSharedHover(panelId, null) }
+  }, [props.panelId])
 
   // Everything the frame loop reads lives in refs, so a parent render never restarts the loop.
   const propsRef = useRef(props)
@@ -277,6 +287,11 @@ export function StreamCanvas(props: StreamCanvasProps) {
       octx.clearRect(0, 0, size.w, size.h)
       if (brush) drawBrush(octx, brush.x0, brush.x1, view, size, colors, `11.5px ${mono}`)
       if (hover && !press.current?.dragging) drawCrosshair(octx, hover.x, size, colors)
+      const panelId = propsRef.current.panelId
+      if (!hover && panelId !== undefined && shared.t !== null && shared.panel !== panelId) {
+        const x = xAt(shared.t, view, size.w)
+        if (x >= 0 && x <= size.w) drawCrosshair(octx, x, size, colors)
+      }
     }
     if (!tip) return
     const i = hover ? laneAt(hover.y) : -1
@@ -312,7 +327,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
     tip.style.transform = hover.x > size.w * 0.6
       ? `translate(${hover.x - 12}px, ${y}px) translateX(-100%)`
       : `translate(${hover.x + 12}px, ${y}px)`
-  }, [brush, colors, hover, laneAt, mono, pickAt, size])
+  }, [brush, colors, hover, laneAt, mono, pickAt, shared, size])
 
   const overlayFn = useRef(drawOverlay)
   overlayFn.current = drawOverlay
@@ -414,6 +429,8 @@ export function StreamCanvas(props: StreamCanvasProps) {
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const point = at(e)
     setHover(point)
+    const panelId = propsRef.current.panelId
+    if (panelId !== undefined) setSharedHover(panelId, timeAt(point.x, drawnView.current, sizeRef.current.w))
     const pr = press.current
     if (!pr) return
     if (!pr.dragging && Math.abs(point.x - pr.x) <= 3) return
@@ -484,7 +501,11 @@ export function StreamCanvas(props: StreamCanvasProps) {
     <div ref={stageRef} className="sv-stage"
       onPointerEnter={() => setOver(true)}
       onPointerMove={() => { if (!overRef.current) setOver(true) }}
-      onPointerLeave={() => { setOver(false); setHover(null) }}>
+      onPointerLeave={() => {
+        setOver(false)
+        setHover(null)
+        if (props.panelId !== undefined) setSharedHover(props.panelId, null)
+      }}>
       <canvas
         ref={baseRef}
         className="sv-canvas"

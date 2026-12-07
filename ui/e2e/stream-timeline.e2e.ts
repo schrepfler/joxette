@@ -26,6 +26,11 @@ interface Mock {
   violations: string[]
 }
 
+/** The `topics` of the density requests overlapping [from, to). */
+const densityTopicsFor = (m: Mock, from: number, to: number) => [...new Set(m.density
+  .filter(u => Date.parse(u.searchParams.get('from')!) < to && Date.parse(u.searchParams.get('to')!) > from)
+  .map(u => u.searchParams.get('topics') ?? ''))]
+
 const sse = (body: string) => ({ status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' }, body })
 
 /** Microsecond ISO instants, as the backend writes them. */
@@ -446,4 +451,26 @@ test('autocomplete a JSON path into lanes', async ({ page }) => {
   await box.fill('$.st')
   await page.getByRole('option', { name: /\$\.status/ }).click()
   await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('json:$.status')
+})
+
+test('two stacked timelines share zoom and Live', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&p0.src=${encodeURIComponent('topics:orders')}&p0.lanes=topic`
+    + `&p1.src=${encodeURIComponent('topics:payments')}&p1.lanes=topic`)
+  await expect(page.getByTestId(/^stream-panel-\d$/)).toHaveCount(2)
+  await expect(page.getByTestId('stream-fit')).toHaveCount(1)
+  await expect(page.getByTestId('time-window-live')).toHaveCount(1)
+  const canvas = page.getByTestId('stream-panel-0').getByTestId('stream-canvas')
+  await expect.poll(() => canvas.getAttribute('data-mode')).toBe('density')
+  const before = urlWindow(page)
+  const box = (await canvas.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, -400)
+  await expect.poll(() => urlWindow(page).to - urlWindow(page).from).toBeLessThan(before.to - before.from)
+  const { from, to } = urlWindow(page)
+  await expect.poll(() => densityTopicsFor(mock, from, to)).toEqual(expect.arrayContaining(['orders', 'payments']))
+  await page.getByTestId('time-window-live').click()
+  await expect(page).not.toHaveURL(/from=/)
+  await expect(page.getByTestId('time-window-live')).toBeDisabled()
+  expect(mock.violations).toEqual([])
 })

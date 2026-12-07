@@ -201,6 +201,16 @@ export async function fitRangeOutcome(source: StreamSource): Promise<{ view: Vie
   return { view: { t0: first - room, t1: last + room }, unavailable }
 }
 
+/** Fit across sources (the stacked timelines): the union of their recorded ranges. */
+export async function fitRangeOutcomeAll(sources: StreamSource[]): Promise<{ view: View | null; unavailable: boolean }> {
+  const outcomes = await Promise.all(sources.map(fitRangeOutcome))
+  const views = outcomes.flatMap(o => (o.view ? [o.view] : []))
+  return {
+    view: views.length ? { t0: Math.min(...views.map(v => v.t0)), t1: Math.max(...views.map(v => v.t1)) } : null,
+    unavailable: outcomes.some(o => o.unavailable),
+  }
+}
+
 /**
  * Fit: the whole recorded range of the source, with 2 % room either side (index.html 758-770).
  * A summary that fails (404 for a topic or entity with no recording, 503 while the catalog is

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DensityBucket, FilterChip, StreamEvent } from '../../api/streamTimeline'
 import {
-  busyTraceRadius, centredTraceWindow, chipForJsonSelect, chipMatches, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRange, fitRangeOutcome, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
+  busyTraceRadius, centredTraceWindow, chipForJsonSelect, chipMatches, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRange, fitRangeOutcome, fitRangeOutcomeAll, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
   summarySelectionOf, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
 } from './streamView'
 import { cassettesApi } from '../../api/client'
@@ -235,6 +235,14 @@ describe('Fit outcome', () => {
     await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: true })
     vi.spyOn(cassettesApi, 'getTopicSummary').mockRejectedValueOnce(new Error('HTTP 404 Not Found: '))
     await expect(fitRangeOutcome({ kind: 'topics', topics: ['a'] })).resolves.toEqual({ view: null, unavailable: false })
+  })
+
+  it('fits the union of every source', async () => {
+    vi.spyOn(cassettesApi, 'getTopicSummary').mockImplementation(async t => (t === 'a'
+      ? { from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' } : { from: '2026-01-01T02:00:00Z', to: '2026-01-01T03:00:00Z' }) as never)
+    const { view } = await fitRangeOutcomeAll([{ kind: 'topics', topics: ['a'] }, { kind: 'topics', topics: ['b'] }])
+    expect(view!.t0).toBeLessThan(Date.parse('2026-01-01T00:00:00Z'))
+    expect(view!.t1).toBeGreaterThan(Date.parse('2026-01-01T03:00:00Z'))
   })
 })
 

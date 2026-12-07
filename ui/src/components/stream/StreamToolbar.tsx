@@ -1,11 +1,10 @@
 // Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React toolbar on Joxette's URL state, TimeWindowBar, dim/hide chips and server-side Find.
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { entitiesApi, topicsApi } from '../../api/client'
 import { NONE_LANE, type FieldsResponse, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
-import { TimeWindowBar } from '../TimeWindowBar'
 import { clock, colourIndex, short } from './streamDraw'
 import { parseDimension, parseFilter, parseFilterKey, parseSource } from './streamUrlState'
 import { StreamCombobox } from './StreamCombobox'
@@ -31,10 +30,8 @@ export interface StreamToolbarProps {
   onPickFind(e: StreamEvent): void
   /** Close the find results (Esc, an outside click). */
   onClearFind(): void
-  canBack: boolean
-  onBack(): void
-  onFit(): void
-  onLive(): void
+  /** Back, Fit and the time window (StreamWindowControls); a stacked page shows them once, above its panels. */
+  windowControls?: ReactNode
   error: string | null
   /** Whether a dim chip can be judged on the events in view (null: not known, treated as fine). */
   dimSupport?(chip: FilterChip): DimSupport | null
@@ -423,10 +420,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
         )}
       </div>
 
-      <button type="button" className="sv-back" onClick={p.onBack} disabled={!p.canBack} aria-label="Back to the previous view"
-        title="Back to the previous view" data-testid="stream-back">←</button>
-      <button type="button" onClick={p.onFit} data-testid="stream-fit" title="Fit the whole recording">Fit</button>
-      <TimeWindowBar onLive={p.onLive} compact />
+      {p.windowControls}
       {p.error && <span className="sv-error" role="alert">{p.error}</span>}
     </div>
   )

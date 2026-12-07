@@ -19,11 +19,14 @@ import { useElementWidth } from '../../hooks/useElementWidth'
 import { useStreamData } from '../../hooks/useStreamData'
 import { useStreamGrouping } from '../../hooks/useStreamGrouping'
 import { useStreamUrlState } from '../../hooks/useStreamUrlState'
+import { claimSelection, streamSelectionOwner, useSelectionOwner } from '../../stores/streamSelection'
+import { clearViewHistory, pushView } from '../../stores/streamViewHistory'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { ColourLegend, StreamToolbar } from './StreamToolbar'
+import { StreamWindowControls } from './StreamWindowControls'
 import type { ValueSuggest } from './streamSuggest'
 import { clock, colourIndex, readStreamColors, short, type StreamColors } from './streamDraw'
 import {
@@ -31,7 +34,7 @@ import {
 } from './streamLayout'
 import { encodeSource, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
-  colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRangeOutcome, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
+  colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
   toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
 } from './streamView'
 import { useMergedBuckets } from './useMergedBuckets'
@@ -52,6 +55,10 @@ export interface StreamTimelineProps {
   lockSource?: boolean
   /** Which stacked timeline this is: its URL params are `p<panel>.*`. */
   panel?: number
+  /** Back, Fit and the time window in the toolbar; false when the page shows them once for every panel. */
+  windowControls?: boolean
+  /** Shown above the toolbar (a stacked panel's title and controls). */
+  header?: ReactNode
 }
 
 const LIMITS = { minMs: ABS_MIN_SPAN_MS, maxMs: ABS_MAX_SPAN_MS }
@@ -113,12 +120,19 @@ function isEditable(target: EventTarget | null): boolean {
     || target.closest('[contenteditable=""], [contenteditable="true"]') !== null
 }
 
-export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSource = false, panel = 0 }: StreamTimelineProps) {
+export function StreamTimeline({
+  initialSource, defaultLanesBy, summary, lockSource = false, panel = 0, windowControls = true, header,
+}: StreamTimelineProps) {
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  // A timeline with its own window controls owns the Back history: it starts empty.
+  useEffect(() => { if (windowControls) clearViewHistory() }, [windowControls])
+  /** Stacked use (on a page with other panels): the crosshair is shared through streamHoverStore. */
+  const stacked = header !== undefined || !windowControls
+  const rootRef = useRef<HTMLDivElement>(null)
   const [url, setUrl] = useStreamUrlState(panel)
   const source = lockSource ? initialSource : url.source ?? initialSource
   const colors = useStreamColors()
@@ -137,7 +151,6 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const { grouping, fields, remember: rememberGrouping } = useStreamGrouping(source, url, defaultLanesBy, view)
   const lanesBy = grouping?.lanesBy ?? defaultLanesBy
   const colourBy = grouping?.colourBy ?? null
-  const [history, setHistory] = useState<View[]>([])
 
   const mainRef = useRef<HTMLDivElement>(null)
   const mainWidth = useElementWidth(mainRef) ?? 0
@@ -249,6 +262,8 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   }, [selWriter, setUrl])
 
   const urlSelKey = url.selected ? eventKey(url.selected) : null
+  const urlSelKeyRef = useRef(urlSelKey)
+  urlSelKeyRef.current = urlSelKey
   const selKey = pendingSel.current ? pendingSel.current.key : urlSelKey
   const selHit = selKey ? data.events.find(e => eventKey(e) === selKey) ?? null : null
   // ?sel= of an event that is not loaded (density mode, a shared link, back navigation): fetch that one event.
@@ -279,10 +294,24 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const select = useCallback((e: StreamEvent | null, opts: { unpin?: boolean } = {}) => {
     setSelected(e)
     pendingSel.current = { key: e ? eventKey(e) : null }
+    if (e) claimSelection(panel)
     selWriter.maybeExecute(e ? selectedRefOf(e) : null)
     // Clicking an event unpins (index.html 1857).
     if (e && resolved.live && opts.unpin !== false) setWindow(view.t0, view.t1, URL_SPAN_BOUNDS)
-  }, [selWriter, resolved.live, view.t0, view.t1])
+  }, [selWriter, panel, resolved.live, view.t0, view.t1])
+
+  // One side panel at a time (stacked timelines): a newer selection in another panel closes this one now, and
+  // drops this panel's ?sel= write if it is still waiting, so it cannot land later and reopen this panel.
+  const owner = useSelectionOwner()
+  const ownerSeqAtMount = useRef(streamSelectionOwner.state.seq)
+  useEffect(() => {
+    if (owner.seq <= ownerSeqAtMount.current || owner.panel === null || owner.panel === panel) return
+    selWriter.cancel()
+    const wasPending = pendingSel.current !== null
+    pendingSel.current = null
+    setSelected(null)
+    if (wasPending || urlSelKeyRef.current) setUrlRef.current(s => (s.selected ? { ...s, selected: null } : s))
+  }, [owner, panel, selWriter])
 
   // Keyed by the entity and a slot of the selected time: stepping within an entity reuses the fetch.
   // A busy entity (a truncated page) is fetched in narrower windows centred on the selected event, keyed
@@ -337,7 +366,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     stageRef.current?.querySelector<HTMLElement>('[data-testid="stream-canvas"]')?.focus()
   }, [selected])
 
-  const remember = useCallback(() => setHistory(h => [...h.slice(-49), view]), [view])
+  const remember = useCallback(() => pushView(view), [view])
   const showEvent = useCallback((e: StreamEvent) => {
     const t = eventTime(e)
     if (t < view.t0 || t >= view.t1) {
@@ -360,6 +389,13 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
       // Popups, and lists with their own arrow keys (find and source suggestions, the side panel), keep their keys (ledger #23).
       if (ev.target instanceof Element && ev.target.closest('.sv-colour-menu, [role="dialog"], [role="menu"], .sv-suggest, .sv-panel')) return
       const s = keyState.current
+      // Stacked timelines: a key pressed inside one panel is that panel's. From outside every panel, the panel
+      // with the open selection steps; with none open, the first one does.
+      const root = rootRef.current
+      const inside = ev.target instanceof Element ? ev.target.closest('[data-testid="stream-timeline"]') : null
+      if (inside && inside !== root) return
+      if (!inside && !s.selected && (document.querySelector('[data-testid="stream-side-panel"]')
+        || document.querySelector('[data-testid="stream-timeline"]') !== root)) return
       const action = keyAction(ev.key, s.events, s.selected, s.visible, ev)
       if (action === undefined || action === null) return
       if (action === 'close') {
@@ -382,28 +418,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
     else setWindow(v.t0, v.t1, URL_SPAN_BOUNDS)
   }, [remember, resolved.live])
 
-  const back = () => {
-    const previous = history[history.length - 1]
-    if (!previous) return
-    setHistory(h => h.slice(0, -1))
-    setWindow(previous.t0, previous.t1, URL_SPAN_BOUNDS)
-  }
-  const [fitError, setFitError] = useState<string | null>(null)
-  const sourceId = source ? encodeSource(source) : ''
-  // A Fit message is about the view it was asked from: clear it once the window or the source changes.
-  useEffect(() => setFitError(null), [win.live, win.from, win.to, win.spanMs, sourceId])
-  const fit = async () => {
-    if (!source) return
-    setFitError(null)
-    const { view: v, unavailable } = await fitRangeOutcome(source)
-    if (!mounted.current) return
-    if (v) {
-      remember()
-      setWindow(v.t0, v.t1, URL_SPAN_BOUNDS)
-    } else {
-      setFitError(unavailable ? 'Recordings are unavailable right now; try Fit again later' : 'No recorded range to fit')
-    }
-  }
+  const fitSources = useMemo(() => (source ? [source] : []), [source])
 
   // ---- find --------------------------------------------------------------------------------------
   const [findResults, setFindResults] = useState<StreamEvent[] | null>(null)
@@ -478,7 +493,8 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const dataError = data.error && !failed ? data.error.message : data.error && failed && canvasLanes.length === 0 ? data.error.message : null
 
   return (
-    <div className="sv-root" data-testid="stream-timeline">
+    <div className="sv-root" data-testid="stream-timeline" ref={rootRef}>
+      {header}
       <StreamToolbar
         source={source} lockSource={lockSource} onSource={s => setUrlNow(u => ({
           // The new source's remembered grouping or first-visit default applies, not this one's lanes and colour.
@@ -499,10 +515,8 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         hidden={url.hidden} onUnhide={l => setUrlNow(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}
         onPickFind={e => { clearFind(); showEvent(e) }} onClearFind={clearFind}
-        canBack={history.length > 0} onBack={back} onFit={() => void fit()}
-        // TimeWindowBar's goLive() keeps only the metrics span limits; keep the timeline's span.
-        onLive={() => { setHistory([]); goLive(spanMs, URL_SPAN_BOUNDS) }}
-        error={dataError ?? fitError}
+        windowControls={windowControls ? <StreamWindowControls sources={fitSources} /> : undefined}
+        error={dataError}
         dimSupport={c => chipSupport.get(c) ?? null}
         suggestValues={suggestValues}
       />
@@ -533,6 +547,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
             lanes={canvasLanes} view={view} live={resolved.live} stepSeconds={data.bucketStep} laneHeight={lh} scrollTop={scrollTop}
             limits={LIMITS} compact={false} selectedKey={selected ? eventKey(selected) : null} trace={trace}
             isDimmed={isDimmed} colourOfValue={colourOfValue} colourBy={colourBy} onView={onView} onSelect={select}
+            panelId={stacked ? panel : undefined}
           />
           {source === null && <div className="sv-empty">Choose one or more recorded topics to begin.</div>}
           {source !== null && !grouping && <div className="sv-empty">Choosing lanes…</div>}
