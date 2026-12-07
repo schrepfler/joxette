@@ -8,11 +8,17 @@ import java.util.Map;
 
 /**
  * A source checked against the config tables: the tables to read, the entity bucket, the
- * topics whose lanes it shows, and which of those topics are paused.
+ * topics whose lanes it shows, and which of those topics are paused. With an entity:<type>
+ * dimension the rows come from that type's entity table; hide filters on entities carry their
+ * types' bucket counts.
  */
-public record ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused) {
+public record ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused,
+                             EntityLanes entityLanes, Map<String, Integer> filterBuckets) {
 
     public record TopicTable(String topic, String table) {}
+
+    /** A topics source read through one entity type's table: lanes or colour by entity:<type>. */
+    public record EntityLanes(String type, String table) {}
 
     public record EntityTable(String type, String id, String table, int bucket, List<String> routedTopics) {
         public EntityTable {
@@ -23,6 +29,20 @@ public record ResolvedSource(StreamSource source, List<TopicTable> topics, Entit
     public ResolvedSource {
         topics = List.copyOf(topics);
         paused = Map.copyOf(paused);
+        filterBuckets = filterBuckets == null ? Map.of() : Map.copyOf(filterBuckets);
+    }
+
+    public ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused) {
+        this(source, topics, entity, paused, null, Map.of());
+    }
+
+    public ResolvedSource withEntityLanes(EntityLanes lanes) {
+        return new ResolvedSource(source, topics, entity, paused, lanes, filterBuckets);
+    }
+
+    /** Bucket counts of the entity types named by hide filters, for bucket pruning. */
+    public ResolvedSource withFilterBuckets(Map<String, Integer> buckets) {
+        return new ResolvedSource(source, topics, entity, paused, entityLanes, buckets);
     }
 
     public static ResolvedSource ofTopics(List<String> topics, Map<String, Boolean> paused) {

@@ -36,10 +36,37 @@ public class StreamCatalog {
     }
 
     public ResolvedSource resolve(StreamQuery q) {
-        return switch (q.source()) {
+        ResolvedSource base = switch (q.source()) {
             case StreamSource.Topics t -> resolveTopics(t.topics());
             case StreamSource.Entity e -> resolveEntity(e.type(), e.id());
         };
+        String laneType = q.entityDimensionType();
+        if (laneType != null) {
+            String field = q.lanesBy().kind() == StreamDimension.Kind.ENTITY ? "lanesBy" : "colourBy";
+            if (base.isEntity()) {
+                throw ValidationException.field(field, "entity:<type> needs a topics source; an entity source is one entity");
+            }
+            if (!entityTypesForTopics(base.laneTopics()).contains(laneType)) {
+                throw ValidationException.field(field, "no source topic is routed to entity type '" + laneType + "'");
+            }
+            base = base.withEntityLanes(new ResolvedSource.EntityLanes(laneType, "lake.main.entity_" + laneType));
+        }
+        Map<String, Integer> buckets = new LinkedHashMap<>();
+        for (String type : q.entityFilterTypes()) buckets.put(type, entityBuckets(type));
+        return buckets.isEmpty() ? base : base.withFilterBuckets(buckets);
+    }
+
+    /** The configured bucket count of {@code type} (0/NULL falls back to the default); 404 when the type is unknown. */
+    public int entityBuckets(String type) {
+        // Distinguish "no such type" (404) from a NULL/non-positive bucket_count (fallback).
+        record Found(boolean exists, int buckets) {}
+        Found found = executor.query(sql.entityTypeBuckets(type), rs -> {
+            if (!rs.next()) return new Found(false, 0);
+            int b = rs.getInt(1);
+            return new Found(true, rs.wasNull() ? 0 : b);
+        });
+        if (!found.exists()) throw ResourceNotFoundException.entityType(type);
+        return safeBuckets(type, found.buckets());
     }
 
     private ResolvedSource resolveTopics(List<String> topics) {
@@ -58,15 +85,7 @@ public class StreamCatalog {
     }
 
     private ResolvedSource resolveEntity(String type, String id) {
-        // Distinguish "no such type" (404) from a NULL/non-positive bucket_count (fallback).
-        record Found(boolean exists, int buckets) {}
-        Found found = executor.query(sql.entityTypeBuckets(type), rs -> {
-            if (!rs.next()) return new Found(false, 0);
-            int b = rs.getInt(1);
-            return new Found(true, rs.wasNull() ? 0 : b);
-        });
-        if (!found.exists()) throw ResourceNotFoundException.entityType(type);
-        int buckets = safeBuckets(type, found.buckets());
+        int buckets = entityBuckets(type);
         List<String> routed = executor.query(sql.entitySourceTopics(type), rs -> {
             List<String> out = new ArrayList<>();
             while (rs.next()) out.add(rs.getString(1));

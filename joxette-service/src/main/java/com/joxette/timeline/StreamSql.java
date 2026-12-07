@@ -67,7 +67,7 @@ public final class StreamSql {
         colour(s, q.colourBy());
         s.text(" AS colour, epoch_ms(time_bucket(to_seconds(").param("CAST(? AS BIGINT)", stepSeconds)
          .text("), kafka_timestamp, " + EPOCH + ")) AS t FROM src");
-        where(s, q.hideFilters());
+        where(s, src, q.hideFilters());
         s.text("), counted AS (SELECT lane, colour, t, count(*) AS n FROM keyed GROUP BY lane, colour, t)");
         s.text(", totals AS (SELECT lane, sum(n) AS total, ");
         if (q.pinned().isEmpty()) {
@@ -90,6 +90,20 @@ public final class StreamSql {
                 + " (SELECT count(*) FROM kept WHERE NOT keep) AS other_values"
                 + " FROM counted c JOIN kept k ON c.lane = k.lane"
                 + " GROUP BY 1, 2, 3 ORDER BY 1 NULLS LAST, 3, 2");
+        return s.build();
+    }
+
+    /**
+     * Source-topic events in [from, to) with no row in {@code src.entityLanes()}'s table. Hide filters are not applied.
+     */
+    public SqlQuery unattributed(ResolvedSource src, Instant from, Instant to) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src.withEntityLanes(null), from, to);
+        s.text(") SELECT count(*) AS n FROM src WHERE NOT EXISTS (SELECT 1 FROM " + src.entityLanes().table()
+                + " x WHERE x.topic = src.topic AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset");
+        window(s, from, to);   // unqualified kafka_timestamp binds to x here: prunes the entity table's files
+        s.text(")");
         return s.build();
     }
 
@@ -125,12 +139,12 @@ public final class StreamSql {
         s.text(" AS lane, ");
         colour(s, q.colourBy());
         s.text(" AS colour FROM src");
-        where(s, q.hideFilters());
+        where(s, src, q.hideFilters());
         if (find != null) {
             s.text(" AND ");
             find(s, src, find, findEntityTypes, q.from(), q.to());
         }
-        s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset ORDER BY recorded_at DESC) = 1)");
+        s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset, entity_id ORDER BY recorded_at DESC) = 1)");
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
@@ -164,6 +178,18 @@ public final class StreamSql {
     // ------------------------------------------------------------------ pieces
 
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {
+        if (src.entityLanes() != null) {
+            List<String> topics = src.laneTopics();
+            s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
+                    + " headers, message_type, entity_id FROM " + src.entityLanes().table() + " WHERE topic IN (");
+            for (int i = 0; i < topics.size(); i++) {
+                if (i > 0) s.text(", ");
+                s.param("CAST(? AS VARCHAR)", topics.get(i));
+            }
+            s.text(")");
+            window(s, from, to);
+            return;
+        }
         if (src.isEntity()) {
             ResolvedSource.EntityTable e = src.entity();
             s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
@@ -208,13 +234,39 @@ public final class StreamSql {
         else value(s, d);
     }
 
-    private static void where(Sql s, List<StreamFilter> hide) {
+    private static void where(Sql s, ResolvedSource src, List<StreamFilter> hide) {
         s.text(" WHERE TRUE");
         for (StreamFilter f : hide) {
             s.text(" AND ");
+            if (f.key().kind() == StreamDimension.Kind.ENTITY) {
+                entityHide(s, src, f.key().arg(), f.value());
+                continue;
+            }
             value(s, f.key());
             s.text(" <> ").param("CAST(? AS VARCHAR)", f.value());
         }
+    }
+
+    /**
+     * Rows routed to entity {@code id} of {@code type} are dropped: a plain {@code entity_id} test when the rows are that
+     * type's entity table, else a {@code NOT EXISTS} against it, pruned by the id's bucket. Must sit in a query over the
+     * {@code src} CTE. {@code type} matched {@link StreamLimits#ENTITY_TYPE}.
+     */
+    private static void entityHide(Sql s, ResolvedSource src, String type, String id) {
+        if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) {
+            throw new IllegalArgumentException("invalid entity type in a hide filter: " + type);
+        }
+        boolean sameTable = (src.entityLanes() != null && src.entityLanes().type().equals(type))
+                || (src.isEntity() && src.entity().type().equals(type));
+        if (sameTable) {
+            s.text("entity_id <> ").param("CAST(? AS VARCHAR)", id);
+            return;
+        }
+        int buckets = src.filterBuckets().getOrDefault(type, StreamCatalog.DEFAULT_BUCKETS);
+        s.text("NOT EXISTS (SELECT 1 FROM lake.main.entity_" + type + " x WHERE x.bucket = ")
+         .param("CAST(? AS INTEGER)", MessageRouter.computeBucket(type, id, buckets))
+         .text(" AND x.entity_id = ").param("CAST(? AS VARCHAR)", id)
+         .text(" AND x.topic = src.topic AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset)");
     }
 
     private static void find(Sql s, ResolvedSource src, StreamFind find, List<EntityTypeBuckets> entityTypes,

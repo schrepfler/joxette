@@ -1,5 +1,6 @@
 package com.joxette.timeline;
 
+import com.joxette.replay.MessageRouter;
 import com.joxette.support.DuckDBTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -273,5 +274,16 @@ class StreamSqlTest {
         SqlQuery q = sql.events(both(), query("orders.events", "topic", null, null, null), null, 10, StreamFind.parse("entity:o-1"), bad);
         assertThat(q.sql()).doesNotContain("DROP").doesNotContain("Bad-Type").contains("FALSE");
         assertThat(run(q)).isEmpty();
+    }
+
+    @Test
+    void entityFiltersBindTheIdAndPruneByBucket() {
+        StreamQuery q = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:order:x' OR 1=1 --"}, null,
+                Instant.parse("2026-12-06T10:00:00Z"), Instant.parse("2026-12-06T11:00:00Z"));
+        ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of()).withFilterBuckets(Map.of("order", 256));
+        SqlQuery sql = new StreamSql().density(src, q, 60, q.from(), q.to());
+        assertThat(sql.sql()).contains("NOT EXISTS (SELECT 1 FROM lake.main.entity_order x WHERE x.bucket = ")
+                .doesNotContain("OR 1=1");
+        assertThat(sql.params()).contains("x' OR 1=1 --", MessageRouter.computeBucket("order", "x' OR 1=1 --", 256));
     }
 }

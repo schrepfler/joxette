@@ -23,6 +23,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -260,5 +261,71 @@ class StreamServiceTest {
             assertThat(e.preview()).isEqualTo("{\"order_id\":\"o-1\"}");
         });
         org.mockito.Mockito.verify(router, org.mockito.Mockito.never()).resolveEntityRoutes(any());
+    }
+
+    void entityRow(String id, int partition, long offset, int seconds) throws Exception {
+        DuckDBTestSupport.insertEntityRow(shared, "order", id, MessageRouter.computeBucket("order", id, 256), "x",
+                "orders.events", partition, offset, T0.plusSeconds(seconds), T0.plusSeconds(seconds), "k" + offset,
+                "{}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void entityLanesCountPerEntityAndReportUnattributedEvents() throws Exception {
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("orders.events", 0, 2, 6, null, "{}");
+        row("orders.events", 0, 3, 7, null, "{}");          // routed to no order
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);                          // offset 2 belongs to two orders
+
+        DensityResponse d = service.density(q("orders.events", "entity:order", null, null), 60);
+
+        assertThat(d.lanes()).extracting(DensityLane::lane, DensityLane::total)
+                .containsExactly(tuple("o-1", 2L), tuple("o-2", 1L));
+        assertThat(d.unattributed()).isEqualTo(1L);
+        assertThat(service.density(q("orders.events", "topic", null, null), 60).unattributed()).isNull();
+    }
+
+    @Test
+    void entityLaneEventsCarryTheirEntityAndAppearOncePerEntity() throws Exception {
+        row("orders.events", 0, 2, 6, null, "{}");
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        StreamEventPage page = service.events(q("orders.events", "entity:order", null, null), 10, null, null);
+        assertThat(page.events()).extracting(StreamEvent::lane, e -> e.entity().id())
+                .containsExactlyInAnyOrder(tuple("o-1", "o-1"), tuple("o-2", "o-2"));
+        org.mockito.Mockito.verify(router, org.mockito.Mockito.never()).resolveEntityRoutes(any());
+    }
+
+    @Test
+    void aHideEntityFilterDropsThatEntitysEventsOnATopicView() throws Exception {
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("orders.events", 0, 2, 6, null, "{}");
+        entityRow("o-1", 0, 1, 5);
+        StreamQuery hide = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:order:o-1"}, null, T0, T1);
+        assertThat(service.events(hide, 10, null, null).events()).extracting(StreamEvent::offset).containsExactly(2L);
+        assertThat(service.density(hide, 60).lanes().get(0).total()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "payments.events | entity:order | lanesBy",    // payments.events is not routed to order
+            "orders.events   | entity:ghost | lanesBy",    // no such entity type routed
+    })
+    void rejectsEntityLanesForUnroutedTopics(String topics, String lanes, String field) {
+        assertThatThrownBy(() -> service.density(q(topics, lanes, null, null), 60))
+                .isInstanceOf(ValidationException.class).hasMessageContaining(field);
+    }
+
+    @Test
+    void rejectsEntityLanesOnAnEntitySource() {
+        assertThatThrownBy(() -> service.density(StreamQuery.of(null, "order:o-1", "entity:order", null, null, null, T0, T1), 60))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("topics source");
+    }
+
+    @Test
+    void anUnknownEntityTypeInAHideFilterIsNotFound() {
+        StreamQuery q = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:ghost:1"}, null, T0, T1);
+        assertThatThrownBy(() -> service.density(q, 60)).isInstanceOf(ResourceNotFoundException.class);
     }
 }

@@ -105,8 +105,10 @@ public class StreamService {
 
         OtherLane otherLane = otherValues == 0 ? null : new OtherLane(
                 other.values().stream().mapToLong(b -> b.count).sum(), otherValues, toBuckets(other));
+        Long unattributed = src.entityLanes() == null ? null
+                : executor.query(sql.unattributed(src, from, to), rs -> rs.next() ? rs.getLong("n") : 0L);
         return new DensityResponse(from, to, stepSeconds, q.lanesBy().wire(),
-                q.colourBy() == null ? null : q.colourBy().wire(), result, otherLane);
+                q.colourBy() == null ? null : q.colourBy().wire(), result, otherLane, unattributed);
     }
 
     private static List<DensityBucket> toBuckets(TreeMap<Long, Bucket> buckets) {
@@ -132,9 +134,10 @@ public class StreamService {
         }
         StreamCursor after = cursor == null || cursor.isBlank() ? null : StreamCursor.decode(cursor);
         ResolvedSource src = catalog.resolve(q);
-        // Only topic sources need attribution, and only when some entity type routes their topics.
+        // Only topic sources need attribution, only when some entity type routes their topics, and not when
+        // entity lanes already give each row its entity.
         List<StreamSql.EntityTypeBuckets> routed = src.isEntity() ? List.of() : catalog.entityTypeBucketsForTopics(src.laneTopics());
-        boolean attribute = !routed.isEmpty();
+        boolean attribute = !routed.isEmpty() && src.entityLanes() == null;
         List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY ? routed : List.of();
         record Fetched(StreamEvent event, long timestampMicros) {}
         List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, attribute), rs -> {
@@ -197,6 +200,8 @@ public class StreamService {
         StreamEntityRef entity;
         if (src.isEntity()) {
             entity = new StreamEntityRef(src.entity().type(), rs.getString("entity_id"));
+        } else if (src.entityLanes() != null) {
+            entity = new StreamEntityRef(src.entityLanes().type(), rs.getString("entity_id"));
         } else if (!attribute) {
             entity = null;
         } else {

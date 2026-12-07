@@ -32,8 +32,8 @@ not from DuckDB.
 Common parameters:
 
 - `topics=a,b` (1 to 20 recorded topics, none `entity_only`) **or** `entity=<type>:<id>` (split at the first `:`, id 1 to 512 chars). Exactly one.
-- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path>`. Default `lanesBy` is `partition` for a single topic, else `topic`.
-- `filter`, repeatable (at most 20): `<dim|hide>:<key>:<value>`. Key is a lane dimension or `key`. Only `hide` is applied on the server; `dim` is accepted and ignored.
+- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type>` (see Entity dimensions). Default `lanesBy` is `partition` for a single topic, else `topic`.
+- `filter`, repeatable (at most 20): `<dim|hide>:<key>:<value>`. Key is a lane dimension, `key`, or `entity:<type>` (value is the entity id). Only `hide` is applied on the server; `dim` is accepted and ignored.
   Empty values are rejected (400); use `(none)` to match NULL or missing values. A `partition` filter value must be an integer.
 - `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
@@ -57,6 +57,16 @@ Matches come back in time order like any page. `entity:` find prunes by entity b
 For topic sources, each event may carry `entity {type, id}`. It is computed with the recorder's own routing rules via the
 side-effect-free `MessageRouter.resolveEntityRoutes`, and extraction failures are never logged. Entity sources take the
 entity from the entity table.
+
+### Entity dimensions
+
+`lanesBy` / `colourBy` = `entity:<type>` (topics sources only; at least one source topic routed to `<type>`, else 400; both
+dimensions must name the same type) reads `lake.main.entity_<type>` for the source topics: one lane per `entity_id`, and a
+message routed to several entities of the type counts once per entity. Events with no row for the type leave the view;
+`/density` returns their count in the window as `unattributed` (hide filters not applied; `null` without an entity
+dimension). Events carry `entity` from the row. A hide filter `entity:<type>:<id>` drops that entity's events
+(`NOT EXISTS` against the entity table, pruned by bucket). Live events take the dimension from the recorder's routing
+rules: the first entity of the type when a message has several (history shows one event per entity).
 
 ### Follow
 
