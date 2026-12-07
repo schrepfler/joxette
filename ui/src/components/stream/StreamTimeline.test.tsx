@@ -2,14 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { FC, ReactNode } from 'react'
+import type { FC } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { NotFoundError, queryParams, streamTimelineApi, StreamUnavailableError, type DensityResponse, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
 import { DEFAULT_SPAN_MS, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { FakeEventSource } from '../../test/fakeEventSource'
-import { StreamTimeline, type SummaryContext } from './StreamTimeline'
-import { DatasetSummaryPanel } from '../DatasetSummaryPanel'
+import { StreamTimeline } from './StreamTimeline'
 import { TRACE_RADIUS_MS } from './streamView'
 import { AXIS_H, chooseStreamStep } from './streamLayout'
 
@@ -35,11 +34,11 @@ let headerKeysSpy: MockInstance<typeof streamTimelineApi.headerKeys>
 /** jsdom lays nothing out: give elements a width, as a browser would before the first paint. */
 const STAGE_W = 1200
 
-function mount(path: string, summary?: (ctx: SummaryContext) => ReactNode) {
+function mount(path: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const Page = () => (
     <QueryClientProvider client={qc}>
-      <StreamTimeline initialSource={null} defaultLanesBy="topic" summary={summary} />
+      <StreamTimeline initialSource={null} defaultLanesBy="topic" />
     </QueryClientProvider>
   )
   const root = createRootRoute()
@@ -453,18 +452,10 @@ describe('StreamTimeline review fixes', () => {
     expect(w.to!).toBeGreaterThan(t)
   })
 
-  it('a drag asks the summary once, after the view settles', async () => {
-    const summarySpy = vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValue({ totalRecords: 3, from: null, to: null, dimensions: {} })
-    mount('/?src=topics:orders', ctx => <DatasetSummaryPanel kind="topic" topic="orders" {...ctx} />)
-    await waitFor(() => expect(summarySpy).toHaveBeenCalledTimes(1))
-    const canvas = screen.getByTestId('stream-canvas')
-    fireEvent.pointerDown(canvas, { button: 0, clientX: 40, clientY: 40, pointerId: 1 })
-    for (let x = 36; x >= 0; x -= 4) fireEvent.pointerMove(canvas, { clientX: x, clientY: 40, pointerId: 1 })
-    fireEvent.pointerUp(canvas, { clientX: 0, clientY: 40, pointerId: 1 })
-    expect(windowState().to).toBeGreaterThan(T1)   // the drag moved the view
-    await waitFor(() => expect(summarySpy).toHaveBeenCalledTimes(2))
-    await new Promise(r => setTimeout(r, 400))
-    expect(summarySpy).toHaveBeenCalledTimes(2)
+  it('renders no dataset summary column: the canvas takes the width', async () => {
+    mount('/?src=topics:orders')
+    await screen.findByTestId('stream-canvas')
+    expect(screen.queryByTestId('stream-summary')).toBeNull()
   })
 
   it('stepping through one entity reuses the trace fetch', async () => {

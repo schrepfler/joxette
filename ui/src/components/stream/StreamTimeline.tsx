@@ -13,7 +13,6 @@ import {
 import {
   ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS, goLive, resolveWindow, setWindow, URL_SPAN_BOUNDS, useTimeWindowState,
 } from '../../stores/timeWindow'
-import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
 import { URL_WRITE_SETTLE_MS } from '../TimeWindowUrlSync'
 import { useDebounce } from '../../hooks/useDebounce'
 import { useElementWidth } from '../../hooks/useElementWidth'
@@ -38,23 +37,14 @@ import {
 } from './streamLayout'
 import { applyPanelsToSearch, encodeSource, MAX_PANELS, parseStreamSearch, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
-  applyFit, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
-  toggleLegendChip, toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
+  applyFit, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes,
+  toggleLegendChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
 } from './streamView'
 import { useMergedBuckets } from './useMergedBuckets'
-
-export interface SummaryContext {
-  from: string
-  to: string
-  selected: DatasetSummarySelection | null
-  onSelect: (dimension: string, value: string | null) => void
-}
 
 export interface StreamTimelineProps {
   initialSource: StreamSource | null
   defaultLanesBy: LaneDimension
-  /** The collapsible dataset summary panel, driven by the same window and chips. */
-  summary?: (ctx: SummaryContext) => ReactNode
   /** Topic and entity pages fix their source; /timeline lets the user choose. */
   lockSource?: boolean
   /** Which stacked timeline this is: its URL params are `p<panel>.*`. */
@@ -75,15 +65,9 @@ interface TraceData { steps: TraceStep[]; truncated: boolean }
 /** `nowMs` ticks: at least once per second while live (useStreamData's contract), slowly otherwise. */
 const LIVE_TICK_MS = 1000
 const IDLE_TICK_MS = 10_000
-/** A live summary window moves in whole minutes, so the summary is not refetched every tick. */
-const SUMMARY_LIVE_QUANTUM_MS = 60_000
-/** A pinned summary window follows the view once it has settled (a drag would refetch on every move). */
-const SUMMARY_SETTLE_MS = 300
 
-// Layout widths (px): stream.css's gutter, the summary column, and the canvas room kept beside the panels.
+// Layout widths (px): stream.css's gutter and the canvas room kept beside the panels.
 const GUTTER_W = 264
-const SUMMARY_W = 260
-const SUMMARY_COLLAPSED_W = 36
 const MIN_STAGE_W = 320
 /** stream.css turns the side panel into an overlay at this width, so it takes no room in the row. */
 const OVERLAY_PANEL_QUERY = '(max-width: 1000px)'
@@ -157,7 +141,7 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 export function StreamTimeline({
-  initialSource, defaultLanesBy, summary, lockSource = false, panel = 0, windowControls = true, header, split = false, onAddPanel = null,
+  initialSource, defaultLanesBy, lockSource = false, panel = 0, windowControls = true, header, split = false, onAddPanel = null,
 }: StreamTimelineProps) {
   const mounted = useRef(true)
   useEffect(() => {
@@ -509,7 +493,7 @@ export function StreamTimeline({
     setFindResults(null)
   }, [])
 
-  // ---- chips and summary -----------------------------------------------------------------------
+  // ---- chips ------------------------------------------------------------------------
   const setFilters = (filters: FilterChip[]) => setUrlNow(s => ({ ...s, filters }))
   // Suggestions for filter values and lane pins: this panel's source, hide chips and window. The scope (cache key)
   // leaves the window out: a live window moves every tick.
@@ -565,24 +549,12 @@ export function StreamTimeline({
     if (!source || !colourBy || !onAddPanel) return
     onAddPanel(panelFromLegend({ source, lanesBy, dimension: colourBy, value }))
   }, [source, colourBy, lanesBy, onAddPanel])
-  /** 'auto' collapses the summary when it would squeeze the canvas; the toggle makes it explicit. */
-  const [summaryPref, setSummaryPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [panelWidth, setPanelWidth] = useState(storedPanelWidth)
   const overlayPanel = useMediaQuery(OVERLAY_PANEL_QUERY)
 
   // Room for the docked panels: at ~1280 px with the app nav the canvas would otherwise be squeezed out.
-  const hasSummary = !!summary && !!source
-  const panelDocked = !!selected && !!source && !overlayPanel
   const room = mainWidth - GUTTER_W - MIN_STAGE_W
-  const summaryFits = mainWidth === 0 || room - (panelDocked ? PANEL_MIN : 0) >= SUMMARY_W
-  const summaryExpanded = summaryPref === 'open' || (summaryPref === 'auto' && summaryFits)
-  const summaryWidth = hasSummary ? (summaryExpanded ? SUMMARY_W : SUMMARY_COLLAPSED_W) : 0
-  const shownPanelWidth = mainWidth === 0 ? panelWidth : Math.max(PANEL_MIN, Math.min(panelWidth, room - summaryWidth))
-
-  const summaryQuantum = resolved.live ? SUMMARY_LIVE_QUANTUM_MS : 1
-  const summaryNow = `${Math.floor(view.t0 / summaryQuantum) * summaryQuantum}|${Math.floor(view.t1 / summaryQuantum) * summaryQuantum}`
-  const summarySettled = useDebounce(summaryNow, SUMMARY_SETTLE_MS)
-  const [summaryFrom, summaryTo] = (resolved.live ? summaryNow : summarySettled).split('|').map(Number)
+  const shownPanelWidth = mainWidth === 0 ? panelWidth : Math.max(PANEL_MIN, Math.min(panelWidth, room))
 
   // The entity type the density's `unattributed` count is about: the lanes', else the colour's.
   const unattributedType = entityTypeOf(lanesBy) ?? (colourBy ? entityTypeOf(colourBy) : null)
@@ -684,18 +656,6 @@ export function StreamTimeline({
             onToggleChip={chip => setFilters(toggleValueChip(url.filters, chip))}
             onSelect={showEvent}
           />
-        )}
-        {hasSummary && (
-          <div className="sv-summary" style={{ width: summaryWidth }} data-testid="stream-summary">
-            <button type="button" className="sv-summary-toggle" aria-expanded={summaryExpanded}
-              aria-label={summaryExpanded ? 'Collapse dataset summary' : 'Expand dataset summary'}
-              onClick={() => setSummaryPref(summaryExpanded ? 'closed' : 'open')}>{summaryExpanded ? '›' : '‹'}</button>
-            {summaryExpanded && summary!({
-              from: new Date(summaryFrom).toISOString(), to: new Date(summaryTo).toISOString(),
-              selected: summarySelectionOf(url.filters),
-              onSelect: (dimension, value) => setFilters(toggleSummaryChip(url.filters, dimension, value)),
-            })}
-          </div>
         )}
       </div>
       {/* M5: stepping with the arrows is announced. */}

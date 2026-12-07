@@ -501,12 +501,13 @@ test('the topic and entity timeline pages render the new component', async ({ pa
   await expect(page.getByTestId('stream-timeline')).toBeVisible()
   await expect(page.getByTestId('stream-lane-0')).toBeVisible()          // lanesBy=partition
   await expect(page.getByTestId('stream-lane-1')).toBeVisible()
-  await expect(page.getByTestId('stream-summary')).toBeVisible()
+  await expect(page.getByTestId('stream-summary')).toHaveCount(0)       // no summary column: the canvas has the width
 
   await page.goto(`/entities/order/o-1/timeline?${windowQuery(FROM, FROM + HOUR)}&lanes=topic`)
   await expect(page.getByTestId('stream-timeline')).toBeVisible()
   await expect(page.getByTestId('stream-lane-orders')).toBeVisible()     // lanesBy=topic
   await expect(page.getByTestId('stream-lane-payments')).toBeVisible()
+  await expect(page.getByTestId('stream-summary')).toHaveCount(0)
   expect(mock.violations).toEqual([])
 })
 
@@ -518,7 +519,7 @@ test('the entity type timeline shows one lane per entity', async ({ page }) => {
   await expect(page.getByTestId('stream-lane-o-1')).toBeVisible()
   await expect(page.getByTestId('stream-lane-o-2')).toBeVisible()
   await expect(page.getByTestId('stream-source')).toHaveCount(0)         // locked: no source picker
-  await expect(page.getByTestId('stream-summary')).toHaveCount(0)        // no summary for a whole type
+  await expect(page.getByTestId('stream-summary')).toHaveCount(0)        // no summary column anywhere
   await expect(page.getByText('Timeline · all order')).toBeVisible()
   expect(mock.violations).toEqual([])
 })

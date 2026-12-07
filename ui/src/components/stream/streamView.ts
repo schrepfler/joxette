@@ -6,7 +6,6 @@ import {
   dimKeyOf, entityTypeOf, NONE_LANE, serverDimmed, streamTimelineApi, StreamUnavailableError,
   type DensityBucket, type FilterChip, type LaneDimension, type StreamEvent, type StreamQueryParams, type StreamSource,
 } from '../../api/streamTimeline'
-import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
 import { resolveWindow, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { pushView } from '../../stores/streamViewHistory'
 import type { CanvasLane } from './StreamCanvas'
@@ -163,24 +162,6 @@ export function chipForJsonSelect(path: (string | number)[], value: unknown): Fi
   if (value === '') return null
   const p = toJsonPath(path)
   return p ? { mode: 'dim', key: `json:${p}` as FilterChip['key'], value: value === null ? NONE_LANE : String(value) } : null
-}
-
-const SUMMARY_KEYS: Record<string, FilterChip['key']> = { partition: 'partition', messageType: 'messageType', sourceTopic: 'topic' }
-const SUMMARY_DIMENSIONS: Record<string, string> = { partition: 'partition', messageType: 'messageType', topic: 'sourceTopic' }
-
-export function summarySelectionOf(chips: FilterChip[]): DatasetSummarySelection | null {
-  const c = chips.find(x => x.mode === 'dim' && SUMMARY_DIMENSIONS[x.key])
-  return c ? { dimension: SUMMARY_DIMENSIONS[c.key], value: c.value === NONE_LANE ? null : c.value } : null
-}
-
-/** The dataset summary panel drives one dim chip (the old highlight predicate). */
-export function toggleSummaryChip(chips: FilterChip[], dimension: string, value: string | null): FilterChip[] {
-  const key = SUMMARY_KEYS[dimension]
-  if (!key) return chips
-  const v = value ?? NONE_LANE
-  const rest = chips.filter(c => !(c.mode === 'dim' && SUMMARY_DIMENSIONS[c.key]))
-  const same = chips.some(c => c.mode === 'dim' && c.key === key && c.value === v)
-  return same ? rest : [...rest, { mode: 'dim', key, value: v }]
 }
 
 export interface KeyModifiers { shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DensityBucket, FilterChip, StreamEvent, StreamSource } from '../../api/streamTimeline'
 import {
   busyTraceRadius, centredTraceWindow, chipForJsonSelect, chipMatches, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRange, fitRangeOutcome, fitRangeOutcomeAll, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
-  summarySelectionOf, toggleLegendChip, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
+ toggleLegendChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
 } from './streamView'
 import { cassettesApi } from '../../api/client'
 import { NotFoundError, StreamUnavailableError, streamTimelineApi } from '../../api/streamTimeline'
@@ -104,23 +104,6 @@ describe('json values → chips', () => {
     expect(chipForJsonSelect(['flag'], false)).toEqual({ mode: 'dim', key: 'json:$.flag', value: 'false' })
     expect(chipForJsonSelect(['bad key'], 'x')).toBeNull()
     expect(chipForJsonSelect(['blank'], '')).toBeNull()   // not "(none)": an empty string is a value, but not a chip
-  })
-})
-
-describe('dataset summary ↔ dim chips', () => {
-  it('maps the summary selection to one dim chip and back', () => {
-    const chips = toggleSummaryChip([], 'sourceTopic', 'orders')
-    expect(chips).toEqual([{ mode: 'dim', key: 'topic', value: 'orders' }])
-    expect(summarySelectionOf(chips)).toEqual({ dimension: 'sourceTopic', value: 'orders' })
-    expect(toggleSummaryChip(chips, 'sourceTopic', 'orders')).toEqual([])
-    expect(toggleSummaryChip([], 'messageType', null)).toEqual([{ mode: 'dim', key: 'messageType', value: '(none)' }])
-  })
-  it('replaces the previous summary chip and keeps the others', () => {
-    const other: FilterChip = { mode: 'dim', key: 'json:$.status', value: 'PAID' }
-    const chips = toggleSummaryChip([other, { mode: 'dim', key: 'partition', value: '1' }], 'messageType', 'Paid')
-    expect(chips).toEqual([other, { mode: 'dim', key: 'messageType', value: 'Paid' }])
-    expect(toggleSummaryChip(chips, 'unknown', 'x')).toBe(chips)
-    expect(summarySelectionOf([other])).toBeNull()
   })
 })
 

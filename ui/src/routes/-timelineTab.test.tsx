@@ -12,7 +12,8 @@ import { ToastProvider } from '../components/Toast'
 vi.mock('../components/stream/StreamTimeline', () => ({
   StreamTimeline: (p: { lockSource?: boolean }) => <div data-testid="stream-timeline" data-locked={String(!!p.lockSource)} />,
 }))
-// Stand-in for the page-level facet column; the timeline brings its own window-aware summary.
+
+// Stand-in for the Records tab's facet column (the timelines no longer have one).
 vi.mock('../components/DatasetSummaryPanel', () => ({ DatasetSummaryPanel: () => <aside data-testid="page-summary" /> }))
 
 // The first test of a file pulls in a whole route chunk; under a parallel full run that outlasts 5 s.

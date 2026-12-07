@@ -1,6 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { StreamSource } from '../../api/streamTimeline'
-import { DatasetSummaryPanel } from '../DatasetSummaryPanel'
 import { StreamTimeline } from './StreamTimeline'
 
 /** The timeline of one entity, as the full-page route and the entity page's Timeline tab both show it. */
@@ -11,10 +10,6 @@ export function EntityTimeline({ entityType, entityId }: { entityType: string; e
       initialSource={source}
       defaultLanesBy="topic"
       lockSource
-      summary={ctx => (
-        <DatasetSummaryPanel kind="entity" entityType={entityType} entityId={entityId} from={ctx.from} to={ctx.to}
-          selected={ctx.selected} onSelect={ctx.onSelect} />
-      )}
     />
   )
 }
@@ -27,10 +22,6 @@ export function TopicTimeline({ topic }: { topic: string }) {
       initialSource={source}
       defaultLanesBy="partition"
       lockSource
-      summary={ctx => (
-        <DatasetSummaryPanel kind="topic" topic={topic} from={ctx.from} to={ctx.to}
-          selected={ctx.selected} onSelect={ctx.onSelect} />
-      )}
     />
   )
 }
