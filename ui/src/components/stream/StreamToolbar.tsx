@@ -127,9 +127,13 @@ function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>) {
   items[next].focus()
 }
 
+/** The modes a new filter chip can take; a list so another mode is one more entry. */
+const FILTER_MODES = ['dim', 'hide'] as const
+
 function SourcePicker({ source, onSource }: { source: StreamSource | null; onSource(s: StreamSource): void }) {
   const topics = useQuery({ queryKey: ['topics'], queryFn: topicsApi.list, staleTime: 30_000 })
   const [open, setOpen] = useState(false)
+  const [topicFilter, setTopicFilter] = useState('')
   const box = useRef<HTMLSpanElement>(null)
   useDismiss(box, open, () => setOpen(false))
   const types = useQuery({ queryKey: ['entities'], queryFn: entitiesApi.list, staleTime: 30_000 })
@@ -162,20 +166,31 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
     }
   }
   const chosen = source?.kind === 'topics' ? source.topics : []
+  // entity_only topics are never a topics source; the filter is a case-insensitive "contains" on the name.
+  const recordable = (topics.data ?? []).filter(t => t.mode !== 'entity_only')
+  const needle = topicFilter.trim().toLowerCase()
+  const listedTopics = recordable.filter(t => t.topic.toLowerCase().includes(needle))
   const toggle = (t: string) => {
     const next = chosen.includes(t) ? chosen.filter(x => x !== t) : [...chosen, t].slice(0, 20)
     if (next.length) onSource({ kind: 'topics', topics: next })
   }
   return (
     <span className="sv-source" ref={box}>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} data-testid="stream-source">
+      <button type="button" aria-expanded={open} onClick={() => { if (!open) setTopicFilter(''); setOpen(!open) }}
+        data-testid="stream-source">
         {source?.kind === 'topics' ? `${source.topics.length} topic${source.topics.length === 1 ? '' : 's'}`
           : source?.kind === 'entity' ? `${source.type} / ${source.id}`
           : source?.kind === 'entityType' ? `${source.type} (all)` : 'Choose topics…'}
       </button>
       {open && (
         <ul className="sv-suggest" aria-label="Recorded topics" onKeyDown={moveOptionFocus}>
-          {(topics.data ?? []).filter(t => t.mode !== 'entity_only').map(t => (
+          <li className="sv-topic-filter">
+            {/* Focused when the list opens; ↓ moves into the topics (moveOptionFocus). */}
+            <input aria-label="Filter topics" placeholder="Filter topics" value={topicFilter} autoFocus autoComplete="off"
+              spellCheck={false} onChange={e => setTopicFilter(e.target.value)} />
+          </li>
+          {recordable.length > 0 && listedTopics.length === 0 && <li className="hint">No topics match</li>}
+          {listedTopics.map(t => (
             <li key={t.topic} className="sv-option-row">
               <button type="button" className="sv-option" aria-pressed={chosen.includes(t.topic)} onClick={() => toggle(t.topic)}>
                 <span className="sv-check" aria-hidden="true">{chosen.includes(t.topic) ? '✓' : ''}</span> {t.topic}
@@ -296,7 +311,7 @@ export function splitFilterText(text: string): { keyPart: string; key: FilterKey
 
 export function StreamToolbar(p: StreamToolbarProps) {
   const [chipText, setChipText] = useState('')
-  const [chipMode, setChipMode] = useState<'dim' | 'hide'>('dim')
+  const [chipMode, setChipMode] = useState<(typeof FILTER_MODES)[number]>('dim')
   const [findKind, setFindKind] = useState<'key' | 'entity' | 'json' | 'text'>('key')
   const [findPath, setFindPath] = useState('$.')
   const [findText, setFindText] = useState('')
@@ -337,10 +352,14 @@ export function StreamToolbar(p: StreamToolbarProps) {
             <button type="button" aria-label={`Show lane ${l}`} onClick={() => p.onUnhide(l)}>×</button>
           </span>
         ))}
-        <select aria-label="New filter mode" value={chipMode} onChange={e => setChipMode(e.target.value as 'dim' | 'hide')}>
-          <option value="dim">dim</option>
-          <option value="hide">hide</option>
-        </select>
+        <span className="sv-mode-toggle" role="group" aria-label="New filter mode">
+          {FILTER_MODES.map(m => (
+            <button key={m} type="button" aria-pressed={chipMode === m} onClick={() => setChipMode(m)}
+              title={m === 'dim' ? 'New filters dim: other events fade' : 'New filters hide: matching events are removed'}>
+              {m}
+            </button>
+          ))}
+        </span>
         <StreamCombobox label="Add filter" placeholder="messageType:OrderPaid  ·  json:$.status:PAID" value={chipText}
           onChange={setChipText} onCommit={addChip}
           suggest={async (t, s) => {

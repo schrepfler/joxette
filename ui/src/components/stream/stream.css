@@ -244,3 +244,15 @@
 .sv-split-zone.over { background: var(--surface-raised); }
 .sv-split-zone[aria-disabled=true] { border-color: var(--rule-strong); color: var(--ink-tertiary); background: none; }
 .sv-root.split-target { box-shadow: 0 0 0 2px var(--accent); }
+
+/* Source picker: the topic filter row at the top of the list. */
+.sv-suggest li.sv-topic-filter { min-height: 0; padding: 4px; }
+.sv-suggest li.sv-topic-filter input { width: 100%; }
+
+/* "New filter mode": a dim / hide toggle. */
+.sv-mode-toggle { display: inline-flex; flex: none; overflow: hidden; border: 1px solid var(--rule-strong); border-radius: var(--radius-sm); }
+.sv-root .sv-mode-toggle button { height: 30px; padding: 0 10px; border: 0; border-radius: 0; background: var(--surface-paper);
+  color: var(--ink-secondary); font: 0.75rem var(--font-body); cursor: pointer; }
+.sv-root .sv-mode-toggle button + button { border-left: 1px solid var(--rule-strong); }
+.sv-root .sv-mode-toggle button[aria-pressed="true"] { background: var(--accent-wash); color: var(--ink-primary); }
+.sv-root .sv-mode-toggle button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }

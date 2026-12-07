@@ -81,3 +81,61 @@ describe('StreamToolbar entity type boxes', () => {
     await waitFor(() => expect(search).toHaveBeenCalledWith('customer', expect.objectContaining({ q: 'c-1' })))
   })
 })
+
+describe('StreamToolbar topic filter', () => {
+  beforeEach(() => {
+    vi.spyOn(topicsApi, 'list').mockResolvedValue([
+      { topic: 'orders', mode: 'both', paused: false }, { topic: 'payments', mode: 'general', paused: false },
+      { topic: 'refunds', mode: 'entity_only', paused: false }, { topic: 'order-audit', mode: 'general', paused: true },
+    ] as never)
+  })
+
+  it('focuses a filter when the list opens and narrows the topics by a case-insensitive contains', async () => {
+    renderToolbar()
+    fireEvent.click(screen.getByTestId('stream-source'))
+    const filter = screen.getByRole('textbox', { name: 'Filter topics' })
+    expect(document.activeElement).toBe(filter)
+    const list = screen.getByRole('list', { name: 'Recorded topics' })
+    await waitFor(() => expect(within(list).getByRole('button', { name: /order-audit/ })).toBeTruthy())
+    expect(within(list).queryByRole('button', { name: /refunds/ })).toBeNull()
+    fireEvent.change(filter, { target: { value: 'ORD' } })
+    expect(within(list).queryByRole('button', { name: /payments/ })).toBeNull()
+    expect(within(list).getByRole('button', { name: 'orders' })).toBeTruthy()
+    fireEvent.change(filter, { target: { value: 'zzz' } })
+    expect(within(list).getByText('No topics match')).toBeTruthy()
+  })
+
+  it('↓ moves from the filter into the list, toggling still adds the topic, and reopening clears the filter', async () => {
+    const p = renderToolbar()
+    fireEvent.click(screen.getByTestId('stream-source'))
+    const list = screen.getByRole('list', { name: 'Recorded topics' })
+    await waitFor(() => expect(within(list).getByRole('button', { name: /order-audit/ })).toBeTruthy())
+    const filter = screen.getByRole('textbox', { name: 'Filter topics' })
+    fireEvent.change(filter, { target: { value: 'ord' } })
+    fireEvent.keyDown(filter, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(within(list).getByRole('button', { name: 'orders' }))
+    fireEvent.click(within(list).getByRole('button', { name: /order-audit/ }))
+    expect(p.onSource).toHaveBeenCalledWith({ kind: 'topics', topics: ['orders', 'order-audit'] })
+    fireEvent.click(screen.getByTestId('stream-source'))
+    fireEvent.click(screen.getByTestId('stream-source'))
+    expect((screen.getByRole('textbox', { name: 'Filter topics' }) as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('StreamToolbar new filter mode', () => {
+  it('is a dim / hide toggle of aria-pressed buttons, and the next added filter uses it', () => {
+    const p = renderToolbar()
+    const group = screen.getByRole('group', { name: 'New filter mode' })
+    const dim = within(group).getByRole('button', { name: 'dim' })
+    const hide = within(group).getByRole('button', { name: 'hide' })
+    expect(dim.getAttribute('aria-pressed')).toBe('true')
+    expect(hide.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(hide)
+    expect(hide.getAttribute('aria-pressed')).toBe('true')
+    expect(dim.getAttribute('aria-pressed')).toBe('false')
+    const add = screen.getByRole('combobox', { name: 'Add filter' })
+    fireEvent.change(add, { target: { value: 'messageType:OrderPaid' } })
+    fireEvent.keyDown(add, { key: 'Enter' })
+    expect(p.onFilters).toHaveBeenCalledWith([{ mode: 'hide', key: 'messageType', value: 'OrderPaid' }])
+  })
+})
