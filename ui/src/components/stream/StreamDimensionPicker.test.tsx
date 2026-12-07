@@ -6,7 +6,7 @@ import { useState, type ReactNode } from 'react'
 import type { FieldsResponse, LaneDimension } from '../../api/streamTimeline'
 import { SUGGEST_DEBOUNCE_MS } from './StreamCombobox'
 import { DimensionPicker } from './StreamDimensionPicker'
-import { dimensionLabel, type ComboOption } from './streamSuggest'
+import { dimensionLabel, type ComboOption, type HeaderKeySuggest } from './streamSuggest'
 
 const FIELDS: FieldsResponse = {
   entityTypes: ['order'], messageTypes: true, sampled: 10,
@@ -18,7 +18,7 @@ function headerKeys(scope: string) {
   const fn = vi.fn(async (text: string, _signal: AbortSignal): Promise<ComboOption[]> =>
     ['status-code', 'trace-id'].filter(k => k.includes(text.toLowerCase()))
       .map(k => ({ value: `header:${k}`, label: k, group: 'Headers', hint: '50% · 2 values' })))
-  return Object.assign(fn, { scope })
+  return Object.assign(fn, { scope, sourceScope: scope })
 }
 
 function Picker({ label, initial, optional = false, entityTypes = ['order'], suggest, onChange }: {
@@ -92,6 +92,58 @@ describe('DimensionPicker', () => {
     }
     expect(a).toHaveBeenLastCalledWith('tr', expect.anything())
     expect(b).toHaveBeenLastCalledWith('tr', expect.anything())
+  })
+
+  it.each(['$.st', 'json:x', 'entity:o', 'Topic', 'JSON · $.x'])('sends no header search for %j', async text => {
+    vi.useFakeTimers()
+    const suggest = headerKeys('a')
+    mount(<Picker label="Lanes" initial="partition" suggest={suggest} onChange={vi.fn()} />)
+    type('Lanes', text)
+    await settle()
+    expect(suggest.mock.calls.map(c => c[0]).filter(t => t !== '')).toEqual([])
+    expect(groups()).not.toContain('Headers')
+  })
+
+  it('stat, header:stat and Header · stat share one header search; Lanes and Colour share the empty one', async () => {
+    vi.useFakeTimers()
+    const suggest = headerKeys('a')
+    const qc = client()
+    mount(<>
+      <Picker label="Lanes" initial="topic" suggest={suggest} onChange={vi.fn()} />
+      <Picker label="Colour" initial={null} optional suggest={suggest} onChange={vi.fn()} />
+    </>, qc)
+    for (const label of ['Lanes', 'Colour']) {
+      fireEvent.focus(box(label))
+      await settle()
+    }
+    for (const text of ['stat', 'header:stat', 'Header · stat']) {
+      type('Lanes', text)
+      await settle()
+    }
+    expect(suggest.mock.calls.map(c => c[0])).toEqual(['', 'stat'])
+    expect(labels()).toContain('status-code')
+  })
+
+  it('keeps the header options while only the window moves, never across a source change', async () => {
+    vi.useFakeTimers()
+    const first: HeaderKeySuggest = Object.assign(headerKeys('a|w1'), { sourceScope: 'a' })
+    const qc = client()
+    const view = (s: HeaderKeySuggest) => (
+      <QueryClientProvider client={qc}>
+        <DimensionPicker label="Lanes" value="topic" optional={false} entityTypes={[]} fields={FIELDS} headerKeys={s} onChange={vi.fn()} />
+      </QueryClientProvider>
+    )
+    const r = render(view(first))
+    fireEvent.focus(box('Lanes'))
+    await settle()
+    expect(labels()).toContain('status-code')
+    const pending = () => vi.fn((_t: string, _s: AbortSignal) => new Promise<ComboOption[]>(() => {}))
+    r.rerender(view(Object.assign(pending(), { scope: 'a|w2', sourceScope: 'a' })))
+    await settle()
+    expect(labels()).toContain('status-code')   // the next minute's keys are loading: the last ones stay
+    r.rerender(view(Object.assign(pending(), { scope: 'b|w2', sourceScope: 'b' })))
+    await settle()
+    expect(labels()).not.toContain('status-code')
   })
 
   it('picking an option commits it', async () => {

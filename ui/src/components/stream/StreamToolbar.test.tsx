@@ -120,6 +120,46 @@ describe('StreamToolbar topic filter', () => {
     fireEvent.click(screen.getByTestId('stream-source'))
     expect((screen.getByRole('textbox', { name: 'Filter topics' }) as HTMLInputElement).value).toBe('')
   })
+
+  it('↑ on the first topic goes back to the filter, and ↑ in the filter stays there', async () => {
+    renderToolbar()
+    fireEvent.click(screen.getByTestId('stream-source'))
+    const list = screen.getByRole('list', { name: 'Recorded topics' })
+    await waitFor(() => expect(within(list).getByRole('button', { name: /order-audit/ })).toBeTruthy())
+    const filter = screen.getByRole('textbox', { name: 'Filter topics' })
+    fireEvent.keyDown(filter, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(filter)
+    fireEvent.keyDown(filter, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(within(list).getByRole('button', { name: 'orders' }))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(filter)
+  })
+
+  it('Escape inside the source picker closes it and returns focus to its button', async () => {
+    renderToolbar()
+    const trigger = screen.getByTestId('stream-source')
+    fireEvent.click(trigger)
+    const filter = screen.getByRole('textbox', { name: 'Filter topics' })
+    expect(document.activeElement).toBe(filter)
+    fireEvent.keyDown(filter, { key: 'Escape' })
+    expect(screen.queryByRole('list', { name: 'Recorded topics' })).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('a resolvable entity type typed and left (Tab) is taken before "Open entity"', async () => {
+    const p = renderToolbar({ source: { kind: 'entity', type: 'order', id: 'o-1' } })
+    fireEvent.click(screen.getByTestId('stream-source'))
+    const type = screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement
+    fireEvent.focus(type)
+    await waitFor(() => expect(listed('Entity type')).toEqual(['order', 'payment']))
+    fireEvent.change(type, { target: { value: 'pay' } })
+    fireEvent.blur(type)
+    expect(type.value).toBe('payment')
+    const id = screen.getByRole('combobox', { name: 'Entity id' })
+    fireEvent.change(id, { target: { value: 'p-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Open entity' }))
+    expect(p.onSource).toHaveBeenCalledWith({ kind: 'entity', type: 'payment', id: 'p-1' })
+  })
 })
 
 describe('StreamToolbar new filter mode', () => {
@@ -137,5 +177,13 @@ describe('StreamToolbar new filter mode', () => {
     fireEvent.change(add, { target: { value: 'messageType:OrderPaid' } })
     fireEvent.keyDown(add, { key: 'Enter' })
     expect(p.onFilters).toHaveBeenCalledWith([{ mode: 'hide', key: 'messageType', value: 'OrderPaid' }])
+  })
+
+  it('gives every mode a hover title', () => {
+    renderToolbar()
+    const group = screen.getByRole('group', { name: 'New filter mode' })
+    expect(within(group).getAllByRole('button').map(b => b.title)).toEqual([
+      'New filters dim: other events fade', 'New filters hide: matching events are removed',
+    ])
   })
 })

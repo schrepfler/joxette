@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
 import { StreamCombobox } from './StreamCombobox'
 import { choiceOptions } from './streamSuggest'
+import { useDraftValue } from './useDraftValue'
 
 export interface ChoiceComboboxProps {
   label: string
@@ -14,36 +14,35 @@ export interface ChoiceComboboxProps {
 
 /**
  * A search-as-you-type `<select>` over a fixed list: the list is filtered by a case-insensitive "contains" on the typed
- * text. Enter takes the exact name (any case), else the only match; other text is marked invalid and not taken. Escape
- * or leaving the box shows the chosen value again.
+ * text. Enter, or leaving the box, takes the exact name (any case), else the only match. Enter on other text marks it
+ * invalid and takes nothing; leaving the box with it, or Escape, shows the chosen value again.
  */
 export function ChoiceCombobox({ label, value, choices, onPick, placeholder, size }: ChoiceComboboxProps) {
-  const [draft, setDraft] = useState<string | null>(null)
-  const [invalid, setInvalid] = useState(false)
-  // The chosen value can change under the box (the URL, the list loading): show it.
-  useEffect(() => {
-    setDraft(null)
-    setInvalid(false)
-  }, [value])
-  const restore = () => {
-    setDraft(null)
-    setInvalid(false)
-  }
-  const commit = (text: string) => {
+  const { draft, invalid, edit, restore, markInvalid } = useDraftValue(value)
+  /** The choice `text` names: the exact name in any case, else the only one containing it. */
+  const resolve = (text: string) => {
     const t = text.trim().toLowerCase()
     const matches = choiceOptions(choices, t).map(o => o.value)
-    const hit = choices.find(c => c.toLowerCase() === t) ?? (matches.length === 1 ? matches[0] : undefined)
-    if (hit === undefined) {
-      setInvalid(true)
-      return
-    }
+    return choices.find(c => c.toLowerCase() === t) ?? (matches.length === 1 ? matches[0] : undefined)
+  }
+  const take = (hit: string) => {
     restore()
     if (hit !== value) onPick(hit)
   }
+  const commit = (text: string) => {
+    const hit = resolve(text)
+    if (hit === undefined) markInvalid()
+    else take(hit)
+  }
+  // Leaving the box (Tab to a button) takes what Enter would, so the next action uses it; anything else is dropped.
+  const leave = () => {
+    const hit = draft === null ? undefined : resolve(draft)
+    if (hit === undefined) restore()
+    else take(hit)
+  }
   return (
     <StreamCombobox label={label} value={draft ?? value} invalid={invalid} selectOnFocus placeholder={placeholder} size={size}
-      onChange={t => { setDraft(t); setInvalid(false) }}
-      onCommit={commit} onCancel={restore} onBlur={restore}
+      onChange={edit} onCommit={commit} onCancel={restore} onBlur={leave}
       // Until something is typed the whole list shows: the chosen value is not a filter.
       localOptions={() => choiceOptions(choices, draft ?? '')} />
   )

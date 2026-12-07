@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { entitiesApi, topicsApi } from '../../api/client'
-import { NONE_LANE, type FieldsResponse, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import { NONE_LANE, type FieldsResponse, type FilterChip, type FilterKey, type FilterMode, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { clock, colourIndex, short } from './streamDraw'
 import { parseFilter, parseFilterKey, parseSource } from './streamUrlState'
 import { StreamCombobox } from './StreamCombobox'
@@ -86,21 +86,21 @@ function dimNote(s: DimSupport | null): string | null {
 }
 
 /**
- * Closes a popup on Esc or a pointer press outside `ref`. Esc is claimed (preventDefault) so the
+ * Closes a popup on Esc or a pointer press outside `ref`, saying which. Esc is claimed (preventDefault) so the
  * page's own Esc (closing the side panel) does not also fire.
  */
-function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
+function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: (by: 'escape' | 'pointer') => void) {
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
     if (!open) return
     const onPointer = (e: PointerEvent) => {
-      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) close.current()
+      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) close.current('pointer')
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       e.preventDefault()
-      close.current()
+      close.current('escape')
     }
     document.addEventListener('pointerdown', onPointer)
     window.addEventListener('keydown', onKey, true)
@@ -111,8 +111,11 @@ function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, onClose: 
   }, [ref, open])
 }
 
-/** ↑ ↓ (and Home / End) move focus between the option buttons of a popup list. */
-function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>) {
+/**
+ * ↑ ↓ (and Home / End) move focus between the option buttons of a popup list. With a `head` (a filter box above the
+ * options) ↑ on the first option goes back to it, and ↑ in it stays.
+ */
+function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>, head?: HTMLElement | null) {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
   const target = e.target as HTMLElement
   const onOption = target.classList.contains('sv-option')
@@ -122,20 +125,34 @@ function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>) {
   if (items.length === 0) return
   e.preventDefault()   // also keeps the page's ↑ ↓ (lane change) out of it
   const i = items.indexOf(document.activeElement as HTMLButtonElement)
+  if (head && e.key === 'ArrowUp' && (target === head || i === 0)) {
+    head.focus()
+    return
+  }
   const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
     : i < 0 ? 0 : Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))
   items[next].focus()
 }
 
-/** The modes a new filter chip can take; a list so another mode is one more entry. */
-const FILTER_MODES = ['dim', 'hide'] as const
+/** The modes a new filter chip can take, with their hover titles: a record, so another mode must get a title. */
+const FILTER_MODE_TITLES: Record<FilterMode, string> = {
+  dim: 'New filters dim: other events fade',
+  hide: 'New filters hide: matching events are removed',
+}
+const FILTER_MODES = Object.keys(FILTER_MODE_TITLES) as FilterMode[]
 
 function SourcePicker({ source, onSource }: { source: StreamSource | null; onSource(s: StreamSource): void }) {
   const topics = useQuery({ queryKey: ['topics'], queryFn: topicsApi.list, staleTime: 30_000 })
   const [open, setOpen] = useState(false)
   const [topicFilter, setTopicFilter] = useState('')
   const box = useRef<HTMLSpanElement>(null)
-  useDismiss(box, open, () => setOpen(false))
+  const trigger = useRef<HTMLButtonElement>(null)
+  const topicFilterBox = useRef<HTMLInputElement>(null)
+  useDismiss(box, open, by => {
+    // Esc from inside the popup would leave focus on nothing once it closes: give it back to the button.
+    if (by === 'escape' && box.current?.contains(document.activeElement)) trigger.current?.focus()
+    setOpen(false)
+  })
   const types = useQuery({ queryKey: ['entities'], queryFn: entitiesApi.list, staleTime: 30_000 })
   const sourceEntity = source?.kind === 'entity' ? `${source.type}:${source.id}` : ''
   const sourceType = source?.kind === 'entity' ? source.type : ''
@@ -176,17 +193,17 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   }
   return (
     <span className="sv-source" ref={box}>
-      <button type="button" aria-expanded={open} onClick={() => { if (!open) setTopicFilter(''); setOpen(!open) }}
+      <button type="button" ref={trigger} aria-expanded={open} onClick={() => { if (!open) setTopicFilter(''); setOpen(!open) }}
         data-testid="stream-source">
         {source?.kind === 'topics' ? `${source.topics.length} topic${source.topics.length === 1 ? '' : 's'}`
           : source?.kind === 'entity' ? `${source.type} / ${source.id}`
           : source?.kind === 'entityType' ? `${source.type} (all)` : 'Choose topics…'}
       </button>
       {open && (
-        <ul className="sv-suggest" aria-label="Recorded topics" onKeyDown={moveOptionFocus}>
+        <ul className="sv-suggest" aria-label="Recorded topics" onKeyDown={e => moveOptionFocus(e, topicFilterBox.current)}>
           <li className="sv-topic-filter">
             {/* Focused when the list opens; ↓ moves into the topics (moveOptionFocus). */}
-            <input aria-label="Filter topics" placeholder="Filter topics" value={topicFilter} autoFocus autoComplete="off"
+            <input ref={topicFilterBox} aria-label="Filter topics" placeholder="Filter topics" value={topicFilter} autoFocus autoComplete="off"
               spellCheck={false} onChange={e => setTopicFilter(e.target.value)} />
           </li>
           {recordable.length > 0 && listedTopics.length === 0 && <li className="hint">No topics match</li>}
@@ -311,7 +328,7 @@ export function splitFilterText(text: string): { keyPart: string; key: FilterKey
 
 export function StreamToolbar(p: StreamToolbarProps) {
   const [chipText, setChipText] = useState('')
-  const [chipMode, setChipMode] = useState<(typeof FILTER_MODES)[number]>('dim')
+  const [chipMode, setChipMode] = useState<FilterMode>('dim')
   const [findKind, setFindKind] = useState<'key' | 'entity' | 'json' | 'text'>('key')
   const [findPath, setFindPath] = useState('$.')
   const [findText, setFindText] = useState('')
@@ -355,7 +372,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
         <span className="sv-mode-toggle" role="group" aria-label="New filter mode">
           {FILTER_MODES.map(m => (
             <button key={m} type="button" aria-pressed={chipMode === m} onClick={() => setChipMode(m)}
-              title={m === 'dim' ? 'New filters dim: other events fade' : 'New filters hide: matching events are removed'}>
+              title={FILTER_MODE_TITLES[m]}>
               {m}
             </button>
           ))}

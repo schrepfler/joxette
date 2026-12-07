@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
 import type { FieldsResponse, LaneDimension } from '../../api/streamTimeline'
 import { StreamCombobox } from './StreamCombobox'
+import { useDraftValue } from './useDraftValue'
 import { dimensionLabel, dimensionOptions, headerQuery, parseDimensionText, type HeaderKeySuggest } from './streamSuggest'
 
 export interface DimensionPickerProps {
@@ -25,22 +25,13 @@ export interface DimensionPickerProps {
  */
 export function DimensionPicker({ label, value, optional, entityTypes, fields, headerKeys, onChange }: DimensionPickerProps) {
   const shown = dimensionLabel(value)
-  const [draft, setDraft] = useState<string | null>(null)
-  const [invalid, setInvalid] = useState(false)
-  // M7: the URL value can change under the picker (back navigation, a pasted link): follow it.
-  useEffect(() => {
-    setDraft(null)
-    setInvalid(false)
-  }, [value])
+  // M7: the URL value can change under the picker (back navigation, a pasted link): useDraftValue follows it.
+  const { draft, invalid, edit, restore, markInvalid } = useDraftValue(value)
   const choices = { optional, entityTypes, current: value, fields }
-  const restore = () => {
-    setDraft(null)
-    setInvalid(false)
-  }
   const commit = (text: string) => {
     const parsed = parseDimensionText(text, choices)
     if (!parsed.ok) {
-      setInvalid(true)
+      markInvalid()
       return
     }
     restore()
@@ -51,12 +42,15 @@ export function DimensionPicker({ label, value, optional, entityTypes, fields, h
       {label}
       <StreamCombobox label={label} value={draft ?? shown} invalid={invalid} selectOnFocus size={18}
         placeholder="header:key · $.path"
-        onChange={t => { setDraft(t); setInvalid(false) }}
+        onChange={edit}
         onCommit={commit} onCancel={restore} onBlur={restore}
         // Until something is typed the whole list shows: the shown label is not a filter.
         localOptions={() => dimensionOptions(choices, draft ?? '')}
-        suggest={(t, signal) => (headerKeys ? headerKeys(headerQuery(t === shown ? '' : t), signal) : Promise.resolve([]))}
-        suggestKey={['stream', 'header-keys', headerKeys?.scope ?? '']} />
+        // The shown label is not a search: it asks for the most common keys, the same answer for Lanes and Colour.
+        suggestText={t => (t === shown ? '' : headerQuery(t))}
+        suggest={(q, signal) => (headerKeys ? headerKeys(q, signal) : Promise.resolve([]))}
+        suggestKey={['stream', 'header-keys', headerKeys?.scope ?? '']}
+        suggestKeepKey={['stream', 'header-keys', headerKeys?.sourceScope ?? '']} />
     </label>
   )
 }

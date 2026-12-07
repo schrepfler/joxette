@@ -15,8 +15,12 @@ export type ValueSuggest = ((dim: FilterKey, prefix: string, signal: AbortSignal
 /**
  * Header keys for the Lanes / Colour box; `text` is the search (empty: the most common keys). `scope` names the source
  * and the window to the minute: suggestion caches are keyed by it, so panels on different sources never share.
+ * `sourceScope` is its source part alone: while only the window moves, the last keys stay shown until the new ones come.
  */
-export type HeaderKeySuggest = ((text: string, signal: AbortSignal) => Promise<ComboOption[]>) & { readonly scope: string }
+export type HeaderKeySuggest = ((text: string, signal: AbortSignal) => Promise<ComboOption[]>) & {
+  readonly scope: string
+  readonly sourceScope: string
+}
 
 /** Header keys asked for per request (the server allows 1 to 50). */
 export const HEADER_KEYS_LIMIT = 20
@@ -144,11 +148,23 @@ export function headerKeyOptions(keys: readonly HeaderKey[]): ComboOption[] {
     .map(k => ({ value: `header:${k.key}`, label: k.key, group: GROUP_HEADERS, hint: statsHint(k.present, k.distinct) }))
 }
 
-/** The header key search for typed text: without a `header:` or `Header · ` prefix, at most the server's 128 characters. */
-export function headerQuery(text: string): string {
+/** The texts that name something other than a header: a JSON path or entity, typed or shown, and the basic labels. */
+const NOT_HEADER_PREFIXES = ['$', 'json:', 'entity:', JSON_PREFIX.toLowerCase(), ENTITY_PREFIX.toLowerCase()]
+const NOT_HEADER_LABELS = new Set([NONE_LABEL, ...BASIC_DIMENSIONS.map(b => b.label)])
+/** The characters a header key in a dimension may hold (`parseDimension`). */
+const HEADER_KEY_CHARS = /^[A-Za-z0-9._-]*$/
+
+/**
+ * The header key search for typed text: without a `header:` or `Header · ` prefix, at most the server's 128 characters.
+ * Null for text that cannot be a header key (a JSON path, an entity, a basic label, characters outside
+ * `[A-Za-z0-9._-]`): no search is sent for it, since a search reads every row of the window.
+ */
+export function headerQuery(text: string): string | null {
   const t = text.trim()
-  const key = t.toLowerCase().startsWith('header:') ? t.slice(7) : t.startsWith(HEADER_PREFIX) ? t.slice(HEADER_PREFIX.length) : t
-  return key.trim().slice(0, MAX_HEADER_KEY_QUERY)
+  const lower = t.toLowerCase()
+  if (NOT_HEADER_LABELS.has(t) || NOT_HEADER_PREFIXES.some(p => lower.startsWith(p))) return null
+  const key = (lower.startsWith('header:') ? t.slice(7) : t.startsWith(HEADER_PREFIX) ? t.slice(HEADER_PREFIX.length) : t).trim()
+  return HEADER_KEY_CHARS.test(key) ? key.slice(0, MAX_HEADER_KEY_QUERY) : null
 }
 
 /** A fixed list's entries containing `text`, case-insensitively, in list order. */

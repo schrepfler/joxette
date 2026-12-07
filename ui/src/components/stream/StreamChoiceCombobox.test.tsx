@@ -69,6 +69,27 @@ describe('ChoiceCombobox', () => {
     expect(box().getAttribute('aria-invalid')).toBeNull()
   })
 
+  it.each([
+    ['CUSTOMER', 'customer'], ['cust', 'customer'], ['line', 'order_line'],
+  ])('leaving the box with %j picks %j, as Enter would', (text, picked) => {
+    const onPick = vi.fn()
+    render(<Host onPick={onPick} />)
+    type(text)
+    fireEvent.blur(box())
+    expect(onPick).toHaveBeenCalledWith(picked)
+    expect(box().value).toBe(picked)
+  })
+
+  it.each(['ord', 'nope'])('leaving the box with unresolvable %j shows the chosen value again', text => {
+    const onPick = vi.fn()
+    render(<Host onPick={onPick} />)
+    type(text)
+    fireEvent.blur(box())
+    expect(onPick).not.toHaveBeenCalled()
+    expect(box().value).toBe('order')
+    expect(box().getAttribute('aria-invalid')).toBeNull()
+  })
+
   it('follows a value changed elsewhere, dropping unfinished text', () => {
     render(<Host onPick={vi.fn()} />)
     type('cu')

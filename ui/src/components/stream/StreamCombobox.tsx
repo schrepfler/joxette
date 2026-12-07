@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState, type KeyboardEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { hashKey, useQuery } from '@tanstack/react-query'
 import { StreamUnavailableError } from '../../api/streamTimeline'
 import { useDebounce } from '../../hooks/useDebounce'
 import type { ComboOption } from './streamSuggest'
@@ -32,11 +32,21 @@ interface ComboboxCommon {
 export type StreamComboboxProps = ComboboxCommon & (
   | {
     suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>
-    /** Cache key for the suggestions, scoped to what they depend on; the debounced text is appended. */
+    /** Cache key for the suggestions, scoped to what they depend on; the debounced (normalised) text is appended. */
     suggestKey: readonly unknown[]
+    /**
+     * The search for the typed text, given to `suggest` and used in the cache key, so texts meaning the same search
+     * share one answer; null sends no request. Defaults to the text itself.
+     */
+    suggestText?(text: string): string | null
+    /**
+     * The part of `suggestKey` the answer really depends on: while it and the search are unchanged, the last answer
+     * stays shown while a new key (e.g. a moved window) loads. Without it, nothing is carried across keys.
+     */
+    suggestKeepKey?: readonly unknown[]
     localOptions?(text: string): ComboOption[]
   }
-  | { localOptions(text: string): ComboOption[]; suggest?: never; suggestKey?: never }
+  | { localOptions(text: string): ComboOption[]; suggest?: never; suggestKey?: never; suggestText?: never; suggestKeepKey?: never }
 )
 
 type Status = 'idle' | 'loading' | 'unavailable' | 'failed'
@@ -45,7 +55,7 @@ const NO_OPTIONS: ComboOption[] = []
 /** ARIA 1.2 combobox: a text box with a listbox of suggestions; free text always commits. */
 export function StreamCombobox(p: StreamComboboxProps) {
   return p.suggest
-    ? <QueryCombobox {...p} suggest={p.suggest} suggestKey={p.suggestKey} />
+    ? <QueryCombobox {...p} suggest={p.suggest} suggestKey={p.suggestKey} suggestText={p.suggestText} suggestKeepKey={p.suggestKeepKey} />
     : <LocalCombobox {...p} localOptions={p.localOptions} />
 }
 
@@ -57,16 +67,22 @@ function LocalCombobox(p: ComboboxCommon & { localOptions(text: string): ComboOp
 
 function QueryCombobox(p: ComboboxCommon & {
   suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>; suggestKey: readonly unknown[]
+  suggestText?(text: string): string | null; suggestKeepKey?: readonly unknown[]
   localOptions?(text: string): ComboOption[]
 }) {
   const [open, setOpen] = useState(false)
   const text = useDebounce(p.value, SUGGEST_DEBOUNCE_MS)
+  const search = p.suggestText ? p.suggestText(text) : text
+  const keep = p.suggestKeepKey ? hashKey([...p.suggestKeepKey, search]) : null
   const q = useQuery({
-    queryKey: [...p.suggestKey, text],
-    queryFn: ({ signal }) => p.suggest(text, signal),
-    enabled: open,
+    queryKey: [...p.suggestKey, search],
+    queryFn: ({ signal }) => p.suggest(search ?? '', signal),
+    enabled: open && search !== null,
     staleTime: 30_000,
     retry: false,
+    meta: { keep },
+    // Only the same search with the same keep key: never another source's or another text's answer.
+    placeholderData: (prev, prevQuery) => (keep !== null && search !== null && prevQuery?.meta?.keep === keep ? prev : undefined),
   })
   // Suggestions for older text are not offered while the debounce catches up: a pick would undo the typing.
   const settled = text === p.value

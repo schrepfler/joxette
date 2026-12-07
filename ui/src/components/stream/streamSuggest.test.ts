@@ -106,6 +106,11 @@ describe('header key options', () => {
   it.each([
     ['', ''], ['  stat ', 'stat'], ['header:sta', 'sta'], ['Header · sta', 'sta'], ['x'.repeat(200), 'x'.repeat(128)],
   ])('searches %j as %j', (text, q) => expect(headerQuery(text)).toBe(q))
+
+  it.each([
+    '$.st', 'json:x', 'JSON:x', 'entity:o', 'Entity:o', 'JSON · $.x', 'Entity · order', 'Topic', 'Partition', 'Message type',
+    'None', 'has space', 'header:a b', 'Header · $.x', 'a/b',
+  ])('does not search header keys for %j', text => expect(headerQuery(text)).toBeNull())
 })
 
 describe('choiceOptions', () => {

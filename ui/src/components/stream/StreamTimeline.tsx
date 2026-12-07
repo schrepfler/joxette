@@ -491,14 +491,16 @@ export function StreamTimeline({
   }, { scope: suggestScope }), [source, suggestHide, suggestScope, view.t0, view.t1])
   // Header keys for the Lanes / Colour boxes: this panel's source and window. The scope holds the window to the minute,
   // so a live window (moving every tick) refetches at most once a minute; header keys do not depend on hide chips.
-  const headerScope = JSON.stringify([source ? encodeSource(source) : null,
+  // The source part alone lets the last keys stay shown while the next minute's load (never across sources).
+  const headerSourceScope = JSON.stringify(source ? encodeSource(source) : null)
+  const headerScope = JSON.stringify([headerSourceScope,
     Math.floor(view.t0 / HEADER_KEYS_SCOPE_MS), Math.floor(view.t1 / HEADER_KEYS_SCOPE_MS)])
   const suggestHeaderKeys = useMemo<HeaderKeySuggest>(() => Object.assign(async (text: string, signal: AbortSignal) => {
     if (!source) return []
     const r = await streamTimelineApi.headerKeys(source, view.t0, view.t1,
       text ? { q: text, limit: HEADER_KEYS_LIMIT } : { limit: HEADER_KEYS_LIMIT }, signal)
     return headerKeyOptions(r.keys)
-  }, { scope: headerScope }), [source, headerScope, view.t0, view.t1])
+  }, { scope: headerScope, sourceScope: headerSourceScope }), [source, headerScope, headerSourceScope, view.t0, view.t1])
 
   const isDimmed = useMemo(() => isDimmedBy(url.filters, lanesBy, colourBy), [url.filters, lanesBy, colourBy])
   // I3: a dim chip the client cannot judge must not look active: the toolbar says so and offers hide.
