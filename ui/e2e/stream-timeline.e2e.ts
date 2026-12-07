@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 const API = 'http://localhost:8080'
 const FROM = Date.UTC(2026, 11, 6, 10, 0, 0)
@@ -477,4 +477,49 @@ test('two stacked timelines share zoom and Live', async ({ page }) => {
   await expect(page).not.toHaveURL(/from=/)
   await expect(page.getByTestId('time-window-live')).toBeDisabled()
   expect(mock.violations).toEqual([])
+})
+
+/** Drags gutter row `lane` to `to` with the real mouse (Chromium fires native HTML5 drag events). */
+async function dragLane(page: Page, lane: Locator, to: () => Promise<{ x: number; y: number }>, alt: boolean) {
+  const box = (await lane.boundingBox())!
+  if (alt) await page.keyboard.down('Alt')
+  await page.mouse.move(box.x + 20, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 20, box.y + box.height / 2 + 30, { steps: 5 })
+  const p = await to()
+  await page.mouse.move(p.x, p.y, { steps: 5 })
+  await page.mouse.up()
+  if (alt) await page.keyboard.up('Alt')
+}
+
+test('alt-drag a lane onto the drop zone opens it in a new timeline; a plain drag still reorders', async ({ page }) => {
+  const mock = await mockBackend(page)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.message))   // e.g. the lane preview's bitmap copy
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&src=${encodeURIComponent('topics:orders')}&lanes=partition`)
+  await expect(page.getByTestId('stream-lane-1')).toBeVisible()
+  const zone = page.getByTestId('stream-split-zone')
+  await dragLane(page, page.getByTestId('stream-lane-1'), async () => {
+    await expect(zone).toBeVisible()
+    await expect(zone).toHaveText('Drop to open in a new timeline')
+    const z = (await zone.boundingBox())!
+    return { x: z.x + z.width / 2, y: z.y + z.height / 2 }
+  }, true)
+  await expect(page.getByTestId(/^stream-panel-\d$/)).toHaveCount(2)
+  await expect(zone).toHaveCount(0)
+  const u = new URL(page.url())
+  expect(u.searchParams.getAll('p1.f')).toEqual(['dim:partition:1'])
+  expect(u.searchParams.get('p1.src')).toBe('topics:orders')
+
+  // A plain drag of the first timeline's lane 1 onto the top of lane 0 reorders, and shows no drop zone.
+  const first = page.getByTestId('stream-panel-0')
+  await dragLane(page, first.getByTestId('stream-lane-1'), async () => {
+    await expect(zone).toHaveCount(0)
+    const b = (await first.getByTestId('stream-lane-0').boundingBox())!
+    return { x: b.x + 20, y: b.y + 3 }
+  }, false)
+  await expect.poll(() => new URL(page.url()).searchParams.getAll('p0.ord')).toEqual(['1', '0'])
+  expect(new URL(page.url()).searchParams.get('p2.src')).toBeNull()
+  expect(mock.violations).toEqual([])
+  expect(errors).toEqual([])
 })

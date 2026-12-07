@@ -12,6 +12,31 @@ import { FakeEventSource } from '../../test/fakeEventSource'
 import { StreamTimelinePage } from './StreamTimelinePage'
 import { encodeSource } from './streamUrlState'
 
+// pragmatic-drag-and-drop needs real HTML5 drag events; record its configs and drive them directly.
+type DndArgs = { source: { data: Record<string, unknown> } }
+interface TargetCfg { element: HTMLElement; canDrop?(a: DndArgs): boolean; onDragEnter?(a: DndArgs): void; onDrop?(a: DndArgs): void }
+interface MonitorCfg { canMonitor?(a: DndArgs): boolean; onDragStart?(a: DndArgs): void; onDrop?(a: DndArgs): void }
+const dnd = vi.hoisted(() => ({ targets: new Set<unknown>(), monitors: new Set<unknown>() }))
+vi.mock('@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter', () => ({
+  draggable: () => () => {},
+  dropTargetForElements: (cfg: unknown) => { dnd.targets.add(cfg); return () => { dnd.targets.delete(cfg) } },
+  monitorForElements: (cfg: unknown) => { dnd.monitors.add(cfg); return () => { dnd.monitors.delete(cfg) } },
+}))
+const targetOn = (el: HTMLElement) => [...dnd.targets as Set<TargetCfg>].find(t => t.element === el)
+/** A split drag in progress: the monitors that accept it see it start. */
+function startDrag(data: Record<string, unknown>) {
+  act(() => { for (const m of dnd.monitors as Set<MonitorCfg>) if (m.canMonitor?.({ source: { data } }) !== false) m.onDragStart?.({ source: { data } }) })
+}
+function endDrag(target: HTMLElement | null, data: Record<string, unknown>) {
+  act(() => {
+    const t = target ? targetOn(target) : undefined
+    if (t && t.canDrop?.({ source: { data } }) !== false) t.onDrop?.({ source: { data } })
+    for (const m of dnd.monitors as Set<MonitorCfg>) if (m.canMonitor?.({ source: { data } }) !== false) m.onDrop?.({ source: { data } })
+  })
+}
+const split = (panel: number, lanesBy: string, lane: string, source = { kind: 'topics', topics: ['orders'] }) =>
+  ({ type: 'stream-lane-split', panel, lane, lanesBy, source })
+
 const Provider = RouterProvider as unknown as FC<{ router: unknown }>
 
 const T1 = Date.UTC(2026, 0, 1, 12)
@@ -134,5 +159,48 @@ describe('StreamTimelinePage', () => {
     await waitFor(() => expect(params(router).get('p1.sel')).toBe('orders:0:2'))
     expect(params(router).get('p0.sel')).toBeNull()
     expect(screen.getAllByTestId('stream-side-panel')).toHaveLength(1)
+  })
+
+  it('a split drag shows the drop zone; dropping there opens the lane in a new timeline', async () => {
+    const router = mountPage('/?p0.src=topics:orders&p0.lanes=partition')
+    await screen.findAllByTestId(/^stream-panel-\d$/)
+    expect(screen.queryByTestId('stream-split-zone')).toBeNull()
+    startDrag({ 'joxette:stream-lane': true, lane: '1' })                  // a reorder shows no zone
+    expect(screen.queryByTestId('stream-split-zone')).toBeNull()
+    const d = split(0, 'partition', '1')
+    startDrag(d)
+    const zone = screen.getByTestId('stream-split-zone')
+    expect(zone.textContent).toBe('Drop to open in a new timeline')
+    endDrag(zone, d)
+    await waitFor(() => expect(params(router).get('p1.src')).toBe('topics:orders'))
+    expect(params(router).getAll('p1.f')).toEqual(['dim:partition:1'])
+    expect(screen.queryByTestId('stream-split-zone')).toBeNull()
+    expect(await screen.findAllByTestId(/^stream-panel-\d$/)).toHaveLength(2)
+  })
+
+  it('the drop zone is disabled with 6 timelines', async () => {
+    const router = mountPage(`/?${[0, 1, 2, 3, 4, 5].map(i => `p${i}.src=topics:orders&p${i}.lanes=topic`).join('&')}`)
+    expect(await screen.findAllByTestId(/^stream-panel-\d$/)).toHaveLength(6)
+    const d = split(0, 'topic', 'orders')
+    startDrag(d)
+    const zone = screen.getByTestId('stream-split-zone')
+    expect(zone.getAttribute('aria-disabled')).toBe('true')
+    expect(zone.title).toBe('At most 6 timelines')
+    endDrag(zone, d)
+    expect(params(router).get('p6.src')).toBeNull()
+  })
+
+  it('a lane dropped on another timeline pins there with the same lanes, else adds a dim chip; never on its own', async () => {
+    const router = mountPage('/?p0.src=topics:orders&p0.lanes=partition&p1.src=topics:payments&p1.lanes=partition&p2.src=topics:payments&p2.lanes=topic')
+    const roots = await screen.findAllByTestId('stream-timeline')
+    expect(roots).toHaveLength(3)
+    const d = split(0, 'partition', '3')
+    startDrag(d)
+    expect(targetOn(roots[0])!.canDrop!({ source: { data: d } })).toBe(false)
+    endDrag(roots[1], d)
+    await waitFor(() => expect(params(router).getAll('p1.pin')).toEqual(['3']))
+    endDrag(roots[2], d)
+    await waitFor(() => expect(params(router).getAll('p2.f')).toEqual(['dim:partition:3']))
+    expect(params(router).getAll('p0.pin')).toEqual([])
   })
 })

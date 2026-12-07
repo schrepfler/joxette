@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Profiler } from 'react'
+import { createRef, Profiler, type MutableRefObject } from 'react'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { streamHoverStore } from '../../stores/streamHover'
+import { AXIS_H } from './streamLayout'
 import type { StreamEvent } from '../../api/streamTimeline'
 
 const ev = (offset: number, t: number): StreamEvent => ({
@@ -316,5 +317,31 @@ describe('StreamCanvas shared crosshair (stacked panels)', () => {
     render(<StreamCanvas {...props(0)} panelId={undefined} />)
     fireEvent.pointerMove(screen.getByTestId('stream-canvas'), { clientX: 250, clientY: 100, pointerId: 1 })
     expect(streamHoverStore.state).toEqual({ t: null, panel: null })
+  })
+})
+
+describe('StreamCanvas lane snapshot (Alt-drag preview)', () => {
+  it('copies the lane strip from the base canvas, at most 480 x 64 CSS px; null when the lane is unknown or out of view', () => {
+    const drawImage = vi.fn()
+    // jsdom has no 2D context: give one only to the detached snapshot canvas.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      return (this.isConnected ? null : { drawImage }) as unknown as CanvasRenderingContext2D
+    } as unknown as HTMLCanvasElement['getContext'])
+    const snapshotRef = createRef<((lane: string) => HTMLCanvasElement | null) | null>() as MutableRefObject<((lane: string) => HTMLCanvasElement | null) | null>
+    const el = (scrollTop: number, laneHeight = 44) => (
+      <StreamCanvas lanes={lanes} view={{ t0: 0, t1: 1000 }} live={false} stepSeconds={1} laneHeight={laneHeight} scrollTop={scrollTop}
+        limits={{ minMs: 100, maxMs: 1e9 }} compact={false} selectedKey={null} trace={[]} isDimmed={() => false}
+        colourOfValue={() => '#000000'} onView={vi.fn()} onSelect={vi.fn()} snapshotRef={snapshotRef} />)
+    const { rerender, unmount } = render(el(0))
+    const out = snapshotRef.current!('1')!
+    expect([out.width, out.height, out.style.width, out.style.height]).toEqual([480, 44, '480px', '44px'])
+    expect(drawImage).toHaveBeenCalledWith(screen.getByTestId('stream-canvas'), 0, AXIS_H + 44, 1000, 44, 0, 0, 480, 44)
+    expect(snapshotRef.current!('nope')).toBeNull()
+    rerender(el(0, 100))
+    expect(snapshotRef.current!('0')!.height).toBe(64)                 // capped at 64 CSS px
+    rerender(el(30))
+    expect(snapshotRef.current!('0')).toBeNull()                       // scrolled above the axis
+    unmount()
+    expect(snapshotRef.current).toBeNull()
   })
 })

@@ -3,15 +3,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ValueSuggest } from './streamSuggest'
-import { dropBefore, StreamLanes, type GutterLane } from './StreamLanes'
+import { dropBefore, laneDragData, StreamLanes, type GutterLane, type StreamLanesProps } from './StreamLanes'
+import { isLaneDrag } from './streamSplit'
 
 // pragmatic-drag-and-drop needs real HTML5 drag events; capture its configs and drive them directly.
 const dnd = vi.hoisted(() => ({
-  draggables: new Map<string, { getInitialData: () => Record<string, unknown> }>(),
+  draggables: new Map<string, { getInitialData: (a: { input: { altKey: boolean } }) => Record<string, unknown> }>(),
   targets: new Map<string, { onDrop: (a: unknown) => void; canDrop: (a: unknown) => boolean }>(),
 }))
 vi.mock('@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter', () => ({
-  draggable: (cfg: { element: HTMLElement; getInitialData: () => Record<string, unknown> }) => {
+  draggable: (cfg: { element: HTMLElement; getInitialData: (a: { input: { altKey: boolean } }) => Record<string, unknown> }) => {
     dnd.draggables.set(cfg.element.dataset.lane!, cfg)
     return () => dnd.draggables.delete(cfg.element.dataset.lane!)
   },
@@ -24,10 +25,13 @@ vi.mock('@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-e
   extractClosestEdge: (data: Record<string, unknown>) => data.edge ?? null,
 }))
 
-function drop(source: string, target: string, edge: 'top' | 'bottom') {
-  const data = dnd.draggables.get(source)!.getInitialData()
+function drop(source: string, target: string, edge: 'top' | 'bottom', altKey = false) {
+  const data = dragData(source, altKey)
+  if (!dnd.targets.get(target)!.canDrop({ source: { data } })) return
   act(() => dnd.targets.get(target)!.onDrop({ source: { data }, self: { data: { edge } } }))
 }
+
+const dragData = (lane: string, altKey = false) => dnd.draggables.get(lane)!.getInitialData({ input: { altKey } })
 
 const lane = (key: string, extra: Partial<GutterLane> = {}): GutterLane => ({
   key, label: key, colour: '#3182ce', total: 120, spanMs: 60_000, pinned: false, status: null, error: false,
@@ -39,12 +43,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function setup(lanes: GutterLane[], suggestValues?: ValueSuggest, pinned: string[] = lanes.filter(l => l.pinned).map(l => l.key)) {
+function setup(lanes: GutterLane[], suggestValues?: ValueSuggest, pinned: string[] = lanes.filter(l => l.pinned).map(l => l.key),
+  extra: Partial<StreamLanesProps> = {}) {
   const handlers = { onScroll: vi.fn(), onColour: vi.fn(), onPin: vi.fn(), onHide: vi.fn(), onReorder: vi.fn(), onRetry: vi.fn() }
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <StreamLanes lanes={lanes} laneHeight={44} scrollTop={0} palette={['#111111', '#222222']} lanesBy="topic"
-        pinned={pinned} suggestValues={suggestValues} {...handlers} />
+        pinned={pinned} suggestValues={suggestValues} {...handlers} {...extra} />
     </QueryClientProvider>,
   )
   return handlers
@@ -96,6 +101,28 @@ describe('StreamLanes (index.html 2299-2330, 2383-2438)', () => {
     drop('a', 'b', 'top')                     // a valid drop (moveLane makes it a no-op): still reported
     expect(h.onReorder).toHaveBeenCalledTimes(1)
     expect(dnd.targets.get('a')!.canDrop({ source: { data: { other: true } } })).toBe(false)
+  })
+  const splitOf = (panel: number): NonNullable<StreamLanesProps['split']> => ({ panel, lanesBy: 'partition', source: { kind: 'topics', topics: ['t'] } })
+  it.each([
+    [null, true, false],
+    [splitOf(1), false, false],
+    [splitOf(1), true, true],
+  ] as const)('drag data with split %j and alt %s is a split: %s', (split, alt, isSplit) => {
+    expect(isLaneDrag(laneDragData(split, '3', alt))).toBe(isSplit)
+  })
+  it('an Alt-drag carries the lane out when the gutter can split, and never reorders; a plain drag still does', () => {
+    const split = splitOf(2)
+    const h = setup([lane('1'), lane('2'), lane('other', { isOther: true, otherValues: 3 })], undefined, [], { split })
+    expect(dragData('1', true)).toEqual({ type: 'stream-lane-split', panel: 2, lane: '1', lanesBy: 'partition', source: split.source })
+    drop('1', '2', 'bottom', true)
+    expect(h.onReorder).not.toHaveBeenCalled()
+    drop('1', '2', 'bottom')
+    expect(h.onReorder).toHaveBeenCalledWith('1', null)
+  })
+  it('an Alt-drag without split (topic and entity routes) stays a reorder', () => {
+    const h = setup([lane('a'), lane('b')])
+    drop('a', 'b', 'bottom', true)
+    expect(h.onReorder).toHaveBeenCalledWith('a', null)
   })
   it('computes no-op drops', () => {
     expect(dropBefore(['a', 'b'], 'a', 'a', 'top')).toBeNull()

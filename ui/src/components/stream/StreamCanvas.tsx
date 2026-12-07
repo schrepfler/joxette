@@ -1,7 +1,7 @@
 // Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: React component over server data; drag pans and shift-drag selects a range.
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { NONE_LANE, type DensityBucket, type StreamEvent } from '../../api/streamTimeline'
 import { setHover as setSharedHover, streamHoverStore } from '../../stores/streamHover'
 import {
@@ -45,7 +45,13 @@ export interface StreamCanvasProps {
   onSelect: (e: StreamEvent | null) => void
   /** A stacked panel's index: its hover time is shared, and other panels' hover draws a crosshair here. */
   panelId?: number
+  /** Filled with a function that copies a lane's strip for the Alt-drag preview (null when out of view). */
+  snapshotRef?: MutableRefObject<((lane: string) => HTMLCanvasElement | null) | null>
 }
+
+/** The Alt-drag preview's lane bitmap is at most this size, in CSS px. */
+const PREVIEW_MAX_W = 480
+const PREVIEW_MAX_H = 64
 
 interface Press { x: number; y: number; view: View; shift: boolean; dragging: boolean }
 
@@ -95,6 +101,36 @@ export function StreamCanvas(props: StreamCanvasProps) {
     overRef.current = v
     setOverState(v)
   }, [])
+
+  // The Alt-drag preview's lane bitmap, from the base canvas (backing store in device pixels, see below).
+  // Registered every render: the closure reads the current props and size.
+  useEffect(() => {
+    const ref = props.snapshotRef
+    if (!ref) return
+    ref.current = (laneKey: string) => {
+      const base = baseRef.current
+      const i = props.lanes.findIndex(l => l.key === laneKey)
+      if (!base || i < 0 || size.w === 0) return null
+      const top = AXIS_H + i * props.laneHeight - props.scrollTop
+      if (top < AXIS_H || top + props.laneHeight > size.h) return null   // (partly) scrolled out of view
+      const cssW = Math.min(PREVIEW_MAX_W, size.w)
+      const cssH = Math.min(PREVIEW_MAX_H, props.laneHeight)
+      const out = document.createElement('canvas')
+      out.width = Math.round(cssW * size.dpr)
+      out.height = Math.round(cssH * size.dpr)
+      out.style.width = `${cssW}px`
+      out.style.height = `${cssH}px`
+      const ctx = out.getContext('2d')
+      if (!ctx) return null
+      try {
+        ctx.drawImage(base, 0, top * size.dpr, size.w * size.dpr, props.laneHeight * size.dpr, 0, 0, out.width, out.height)
+      } catch {
+        return null
+      }
+      return out
+    }
+    return () => { ref.current = null }
+  })
 
   // index.html 938-949: canvas size follows the stage; backing store in device pixels.
   // ResizeObserver does not fire when only the device pixel ratio changes (window dragged to

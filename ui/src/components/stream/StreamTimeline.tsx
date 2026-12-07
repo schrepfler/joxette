@@ -4,6 +4,7 @@
 import { useRouter } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
 import { Debouncer } from '@tanstack/pacer'
 import './stream.css'
 import {
@@ -24,6 +25,7 @@ import { clearViewHistory, pushView } from '../../stores/streamViewHistory'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
+import { dropOnPanel, isLaneDrag } from './streamSplit'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { ColourLegend, StreamToolbar } from './StreamToolbar'
 import { StreamWindowControls } from './StreamWindowControls'
@@ -59,6 +61,8 @@ export interface StreamTimelineProps {
   windowControls?: boolean
   /** Shown above the toolbar (a stacked panel's title and controls). */
   header?: ReactNode
+  /** /timeline: Alt-drag a lane out into a new timeline, and take lanes dropped from other timelines. */
+  split?: boolean
 }
 
 const LIMITS = { minMs: ABS_MIN_SPAN_MS, maxMs: ABS_MAX_SPAN_MS }
@@ -121,7 +125,7 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 export function StreamTimeline({
-  initialSource, defaultLanesBy, summary, lockSource = false, panel = 0, windowControls = true, header,
+  initialSource, defaultLanesBy, summary, lockSource = false, panel = 0, windowControls = true, header, split = false,
 }: StreamTimelineProps) {
   const mounted = useRef(true)
   useEffect(() => {
@@ -260,6 +264,27 @@ export function StreamTimeline({
     selWriter.flush()
     setUrl(update)
   }, [selWriter, setUrl])
+
+  // ---- Alt-drag split: a lane from another timeline dropped here is pinned (same lanes) or dims the rest -------
+  const snapshotRef = useRef<((lane: string) => HTMLCanvasElement | null) | null>(null)
+  const splitInfo = useMemo(() => (split && source ? { panel, lanesBy, source } : null), [split, source, panel, lanesBy])
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el || !split) return
+    return dropTargetForElements({
+      element: el,
+      canDrop: ({ source: s }) => isLaneDrag(s.data) && s.data.panel !== panel,
+      onDragEnter: () => el.classList.add('split-target'),
+      onDragLeave: () => el.classList.remove('split-target'),
+      onDrop: ({ source: s }) => {
+        el.classList.remove('split-target')
+        if (isLaneDrag(s.data)) {
+          const d = s.data
+          setUrlNow(u => dropOnPanel(u, lanesBy, d))
+        }
+      },
+    })
+  }, [split, panel, lanesBy, setUrlNow])
 
   const urlSelKey = url.selected ? eventKey(url.selected) : null
   const urlSelKeyRef = useRef(urlSelKey)
@@ -541,6 +566,7 @@ export function StreamTimeline({
           onReorder={(lane, before) => setUrlNow(u => ({ ...u, order: moveLane(visible, lane, before === '__other__' ? null : before) }))}
           onRetry={data.retry}
           lanesBy={lanesBy} pinned={url.pinned} suggestValues={suggestValues}
+          split={splitInfo} snapshot={lane => snapshotRef.current?.(lane) ?? null}
         />
         <div ref={stageRef} className="sv-stage" data-stale={data.stale ? 'true' : undefined} aria-busy={data.stale || undefined}
           style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex' }}>
@@ -548,7 +574,7 @@ export function StreamTimeline({
             lanes={canvasLanes} view={view} live={resolved.live} stepSeconds={data.bucketStep} laneHeight={lh} scrollTop={scrollTop}
             limits={LIMITS} compact={false} selectedKey={selected ? eventKey(selected) : null} trace={trace}
             isDimmed={isDimmed} colourOfValue={colourOfValue} colourBy={colourBy} onView={onView} onSelect={select}
-            panelId={stacked ? panel : undefined}
+            panelId={stacked ? panel : undefined} snapshotRef={snapshotRef}
           />
           {source === null && <div className="sv-empty">Choose one or more recorded topics to begin.</div>}
           {source !== null && !grouping && <div className="sv-empty">Choosing lanes…</div>}

@@ -233,3 +233,14 @@
 .sv-stack-panel.collapsed .sv-stack-head { border-bottom: 0; border-radius: var(--radius-md); }
 .sv-stack-head button { height: 26px; padding: 0 8px; }
 .sv-stack-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Alt-drag a lane out into a new timeline: the translucent drag preview, the drop zone, a panel that takes the lane. */
+.sv-drag-preview { max-width: 480px; padding: 4px 6px; opacity: 0.6; border: 1px solid var(--rule-strong); border-radius: var(--radius-md);
+  background: var(--surface-raised); color: var(--ink-primary); box-shadow: var(--shadow-lg); font: 0.75rem var(--font-mono); }
+.sv-drag-preview-head { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-drag-preview-strip { display: block; border-radius: 3px; }
+.sv-split-zone { display: grid; place-items: center; flex: 0 0 auto; min-height: 64px; border: 2px dashed var(--accent); border-radius: var(--radius-md);
+  color: var(--accent); background: var(--accent-wash); font: 0.8125rem var(--font-body); }
+.sv-split-zone.over { background: var(--surface-raised); }
+.sv-split-zone[aria-disabled=true] { border-color: var(--rule-strong); color: var(--ink-tertiary); background: none; }
+.sv-root.split-target { box-shadow: 0 0 0 2px var(--accent); }

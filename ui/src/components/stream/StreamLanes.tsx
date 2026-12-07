@@ -1,15 +1,19 @@
 // Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
-// Modified for Joxette: React lane gutter; pragmatic-drag-and-drop reorder; hide button; recorder status and per-lane errors.
+// Modified for Joxette: React lane gutter; pragmatic-drag-and-drop reorder; hide button; recorder status and per-lane errors;
+// Alt-drag a lane out into a new timeline.
 import { useEffect, useRef, useState } from 'react'
 import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
+import { pointerOutsideOfPreview } from '@atlaskit/pragmatic-drag-and-drop/element/pointer-outside-of-preview'
+import { setCustomNativeDragPreview } from '@atlaskit/pragmatic-drag-and-drop/element/set-custom-native-drag-preview'
 import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge'
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge'
 import type { Edge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/types'
-import type { LaneDimension, LaneState } from '../../api/streamTimeline'
+import type { LaneDimension, LaneState, StreamSource } from '../../api/streamTimeline'
 import { StreamCombobox } from './StreamCombobox'
 import type { ValueSuggest } from './streamSuggest'
 import { rate, short } from './streamDraw'
+import { isLaneDrag, renderLanePreview, SPLIT_DND_TYPE } from './streamSplit'
 
 export interface GutterLane {
   key: string
@@ -24,7 +28,7 @@ export interface GutterLane {
   otherValues: number
 }
 
-interface StreamLanesProps {
+export interface StreamLanesProps {
   lanes: GutterLane[]
   laneHeight: number
   scrollTop: number
@@ -40,9 +44,20 @@ interface StreamLanesProps {
   /** The panel's pinned lanes, rendered or not: the pin box never toggles one off. */
   pinned: string[]
   suggestValues?: ValueSuggest
+  /** Set on /timeline: an Alt-drag (Option on macOS) carries the lane out into a new timeline. Unset: Alt-drag reorders. */
+  split?: { panel: number; lanesBy: LaneDimension; source: StreamSource } | null
+  /** A bitmap of the lane's strip for the Alt-drag preview; null when the lane is out of view. */
+  snapshot?(lane: string): HTMLCanvasElement | null
 }
 
 const LANE_DND_TYPE = 'joxette:stream-lane'
+
+/** A row's drag data: a split (`LaneDrag`) on an Alt-drag where the gutter can split, else a reorder. */
+export function laneDragData(split: StreamLanesProps['split'], key: string, altKey: boolean): Record<string, unknown> {
+  return split && altKey
+    ? { type: SPLIT_DND_TYPE, panel: split.panel, lane: key, lanesBy: split.lanesBy, source: split.source }
+    : { [LANE_DND_TYPE]: true, lane: key }
+}
 
 /**
  * Where `lane` lands when dropped on `target`'s `edge`: `top` goes before the target, `bottom`
@@ -176,7 +191,18 @@ function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour }: 
     if (!el || isOther) return
     const cleanupDraggable = draggable({
       element: el,
-      getInitialData: () => ({ [LANE_DND_TYPE]: true, lane: key }),
+      getInitialData: ({ input }) => laneDragData(propsRef.current?.split, key, input.altKey),
+      onGenerateDragPreview: ({ nativeSetDragImage, source }) => {
+        if (!isLaneDrag(source.data)) return   // a reorder keeps the browser's row preview
+        const p = propsRef.current
+        const l = p?.lanes.find(x => x.key === key)
+        setCustomNativeDragPreview({
+          nativeSetDragImage,
+          getOffset: pointerOutsideOfPreview({ x: '16px', y: '8px' }),
+          render: ({ container }) => renderLanePreview(container, { label: l?.label ?? key, colour: l?.colour ?? 'transparent' },
+            p?.snapshot?.(key) ?? null),
+        })
+      },
       onDragStart: () => setDragging(true),
       onDrop: () => setDragging(false),
     })

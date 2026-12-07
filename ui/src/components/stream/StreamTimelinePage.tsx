@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { dropTargetForElements, monitorForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
 import type { StreamSource } from '../../api/streamTimeline'
 import { usePanelsUrlState } from '../../hooks/useStreamUrlState'
 import { clearViewHistory } from '../../stores/streamViewHistory'
-import { movePanel, removePanel } from './streamPanels'
-import { encodeSource } from './streamUrlState'
+import { addPanel, movePanel, removePanel } from './streamPanels'
+import { isLaneDrag, panelFromLane } from './streamSplit'
+import { encodeSource, MAX_PANELS } from './streamUrlState'
 import { StreamTimeline } from './StreamTimeline'
 import { StreamWindowControls } from './StreamWindowControls'
 import './stream.css'
@@ -17,6 +19,33 @@ export function StreamTimelinePage() {
   // Keyed by index: a move or a removal renumbers the panels, so it expands them all again.
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set())
   useEffect(() => clearViewHistory(), [])
+
+  // Alt-drag split: while a lane is carried out of a timeline, a drop zone below the last one opens it in a new one.
+  const [dragging, setDragging] = useState(false)
+  const [over, setOver] = useState(false)
+  const zoneRef = useRef<HTMLDivElement>(null)
+  const full = panels.length >= MAX_PANELS
+  useEffect(() => monitorForElements({
+    canMonitor: ({ source }) => isLaneDrag(source.data),
+    onDragStart: () => setDragging(true),
+    onDrop: () => { setDragging(false); setOver(false) },
+  }), [])
+  useEffect(() => {
+    const el = zoneRef.current
+    if (!el || !dragging) return
+    return dropTargetForElements({
+      element: el,
+      canDrop: ({ source }) => isLaneDrag(source.data) && !full,
+      onDragEnter: () => setOver(true),
+      onDragLeave: () => setOver(false),
+      onDrop: ({ source }) => {
+        if (isLaneDrag(source.data)) {
+          const d = source.data
+          setPanels(ps => addPanel(ps, panelFromLane(d)) ?? ps)
+        }
+      },
+    })
+  }, [dragging, full, setPanels])
   const sources = panels.flatMap(p => (p.source ? [p.source] : []))
   const stacked = panels.length > 1
   const toggle = (i: number) => setCollapsed(c => {
@@ -49,11 +78,17 @@ export function StreamTimelinePage() {
             <section key={`${i}:${p.source ? encodeSource(p.source) : ''}`} className={`sv-stack-panel${isCollapsed ? ' collapsed' : ''}`}
               aria-label={`Timeline ${n}`} data-testid={`stream-panel-${i}`}>
               {isCollapsed ? header : (
-                <StreamTimeline panel={i} initialSource={null} defaultLanesBy="topic" windowControls={false} header={header} />
+                <StreamTimeline panel={i} initialSource={null} defaultLanesBy="topic" windowControls={false} header={header} split />
               )}
             </section>
           )
         })}
+        {dragging && (
+          <div ref={zoneRef} className={`sv-split-zone${over ? ' over' : ''}`} data-testid="stream-split-zone"
+            aria-disabled={full} title={full ? `At most ${MAX_PANELS} timelines` : undefined}>
+            {full ? `At most ${MAX_PANELS} timelines` : 'Drop to open in a new timeline'}
+          </div>
+        )}
       </div>
     </div>
   )
