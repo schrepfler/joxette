@@ -4,7 +4,13 @@ import { markStreamAvailable, markStreamUnavailable } from '../stores/streamStat
 /** The lane of a NULL dimension value; the backend uses the same literal. */
 export const NONE_LANE = '(none)'
 
-export type LaneDimension = 'topic' | 'partition' | 'messageType' | `header:${string}` | `json:${string}`
+export type LaneDimension = 'topic' | 'partition' | 'messageType' | `header:${string}` | `json:${string}` | `entity:${string}`
+
+/** `entity:<type>` → `<type>`, else null. */
+export const entityTypeOf = (d: string): string | null => (d.startsWith('entity:') ? d.slice(7) : null)
+
+/** A path with at most this many distinct values in the sample makes a good lane. */
+export const LOW_CARDINALITY = 50
 export type FilterKey = LaneDimension | 'key'
 export type FilterMode = 'dim' | 'hide'
 export interface FilterChip { mode: FilterMode; key: FilterKey; value: string }
@@ -32,7 +38,12 @@ export interface DensityResponse {
   colourBy: string | null
   lanes: DensityLane[]
   other: OtherLane | null
+  /** With an entity dimension: source-topic events with no row for that type; else null. */
+  unattributed?: number | null
 }
+export interface FieldPath { path: string; present: number; distinct: number; sampleValues: string[] }
+export interface FieldsResponse { paths: FieldPath[]; entityTypes: string[]; messageTypes: boolean; sampled: number }
+export interface ValueCount { value: string; count: number }
 export interface StreamEntityRef { type: string; id: string }
 export interface StreamEvent {
   topic: string
@@ -65,11 +76,13 @@ export function encodeFilter(c: FilterChip): string {
   return `${c.mode}:${c.key}:${c.value}`
 }
 
+export function sourceParams(source: StreamSource): [string, string][] {
+  return source.kind === 'topics' ? [['topics', source.topics.join(',')]] : [['entity', `${source.type}:${source.id}`]]
+}
+
 /** Query parameters common to the three endpoints; `pinned` only for density. */
 export function queryParams(q: StreamQueryParams, withPinned: boolean): [string, string][] {
-  const out: [string, string][] = q.source.kind === 'topics'
-    ? [['topics', q.source.topics.join(',')]]
-    : [['entity', `${q.source.type}:${q.source.id}`]]
+  const out: [string, string][] = sourceParams(q.source)
   out.push(['lanesBy', q.lanesBy])
   if (q.colourBy) out.push(['colourBy', q.colourBy])
   for (const c of q.hide) if (c.mode === 'hide') out.push(['filter', encodeFilter(c)])
@@ -102,10 +115,11 @@ function url(path: string, params: [string, string][]): string {
   return u.toString()
 }
 
-async function getJson<T>(href: string, signal?: AbortSignal): Promise<T> {
+/** `quiet`: a suggestion read, whose success or failure says nothing about the stream's availability. */
+async function getJson<T>(href: string, signal?: AbortSignal, opts: { quiet?: boolean } = {}): Promise<T> {
   const res = await fetch(href, { headers: { Accept: 'application/json' }, signal })
   if (res.ok) {
-    markStreamAvailable()
+    if (!opts.quiet) markStreamAvailable()
     return res.json() as Promise<T>
   }
   let problem: Problem = {}
@@ -116,7 +130,7 @@ async function getJson<T>(href: string, signal?: AbortSignal): Promise<T> {
   }
   if (res.status === 503 && problem.errorCode === 'ERR_UPSTREAM_UNAVAILABLE') {
     const detail = problem.detail ?? 'Recordings unavailable'
-    markStreamUnavailable(detail)
+    if (!opts.quiet) markStreamUnavailable(detail)
     throw new StreamUnavailableError(detail)
   }
   if (res.status === 404) throw new NotFoundError(`HTTP 404: ${problem.detail ?? res.statusText}`)
@@ -142,6 +156,20 @@ export const streamTimelineApi = {
     return getJson(url('/timeline/events', p), signal)
   },
 
+  fields(source: StreamSource, fromMs: number, toMs: number, sample: number, signal?: AbortSignal): Promise<FieldsResponse> {
+    return getJson(url('/timeline/fields', [...sourceParams(source), ['from', iso(fromMs)], ['to', iso(toMs)], ['sample', String(sample)]]),
+      signal, { quiet: true })
+  },
+
+  async values(source: StreamSource, hide: FilterChip[], dim: FilterKey, fromMs: number, toMs: number,
+    opts: { prefix?: string; limit?: number }, signal?: AbortSignal): Promise<ValueCount[]> {
+    const p: [string, string][] = [...sourceParams(source), ['dim', dim], ['from', iso(fromMs)], ['to', iso(toMs)]]
+    if (opts.prefix) p.push(['prefix', opts.prefix])
+    if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
+    for (const c of hide) if (c.mode === 'hide') p.push(['filter', encodeFilter(c)])
+    return (await getJson<{ values: ValueCount[] }>(url('/timeline/values', p), signal, { quiet: true })).values
+  },
+
   followUrl(q: StreamQueryParams): string {
     return url('/timeline/follow', queryParams(q, false))
   },
@@ -153,8 +181,7 @@ export const streamTimelineApi = {
    * the record is not there (404).
    */
   async eventRecord(ev: StreamEvent, source: StreamSource, signal?: AbortSignal): Promise<StreamRecord | null> {
-    const src: [string, string] = source.kind === 'topics' ? ['topics', source.topics.join(',')] : ['entity', `${source.type}:${source.id}`]
-    const href = url('/timeline/record', [src, ['topic', ev.topic], ['partition', String(ev.partition)],
+    const href = url('/timeline/record', [...sourceParams(source), ['topic', ev.topic], ['partition', String(ev.partition)],
       ['offset', String(ev.offset)], ['at', ev.timestamp]])
     try {
       const r = await getJson<{ value: string | null; headers?: Header[] | null }>(href, signal)

@@ -3,7 +3,7 @@
 // Modified for Joxette: pure helpers for client-side dim chips, JSON-path chips, keyboard steps and Fit from cassette summaries.
 import { cassettesApi, type CassetteSummary } from '../../api/client'
 import {
-  NONE_LANE, streamTimelineApi, StreamUnavailableError,
+  entityTypeOf, NONE_LANE, streamTimelineApi, StreamUnavailableError,
   type DensityBucket, type FilterChip, type LaneDimension, type StreamEvent, type StreamQueryParams, type StreamSource,
 } from '../../api/streamTimeline'
 import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
@@ -52,6 +52,12 @@ export function chipMatches(e: StreamEvent, chip: FilterChip, lanesBy: LaneDimen
     case 'key': return norm(e.key) === chip.value
     default: break
   }
+  const type = entityTypeOf(chip.key)
+  if (type !== null) {
+    // Events carry their first entity route only: another type's route says nothing about this type.
+    if (!e.entity) return chip.value === NONE_LANE
+    return e.entity.type === type ? e.entity.id === chip.value : null
+  }
   if (chip.key.startsWith('json:')) {
     const v = jsonValue(e, chip.key.slice(5))
     return v === undefined ? null : norm(v) === chip.value
@@ -78,7 +84,7 @@ export function dimSupport(chip: FilterChip, lanesBy: LaneDimension, colourBy: L
   const ok: DimSupport = { support: 'ok', undecided: 0, total: events.length }
   if (chip.mode !== 'dim' || chip.key === lanesBy || chip.key === colourBy) return ok
   if (chip.key.startsWith('header:')) return { support: 'never', undecided: events.length, total: events.length }
-  if (!chip.key.startsWith('json:')) return ok
+  if (!chip.key.startsWith('json:') && !chip.key.startsWith('entity:')) return ok
   let undecided = 0
   for (const e of events) if (chipMatches(e, chip, lanesBy, colourBy) === null) undecided++
   return undecided === 0 ? ok : { support: 'partial', undecided, total: events.length }

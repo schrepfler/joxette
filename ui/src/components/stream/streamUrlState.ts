@@ -29,7 +29,7 @@ const OWNED = new Set(['src', 'lanes', 'colour', 'f', 'pin', 'hide', 'ord', 'lc'
 const TOPIC = /^[A-Za-z0-9._-]{1,249}$/
 const HEADER_KEY = /^[A-Za-z0-9._-]{1,128}$/
 const JSON_PATH = /^\$(\.[A-Za-z_][A-Za-z0-9_-]{0,63}|\[[0-9]{1,4}\]){1,16}$/
-const ENTITY_TYPE = /^[a-z][a-z0-9_]*$/
+const ENTITY_TYPE = /^[a-z][a-z0-9_]{0,63}$/
 const HEX6 = /^[0-9a-fA-F]{6}$/
 const UINT = /^\d{1,15}$/
 
@@ -38,6 +38,7 @@ export function parseDimension(raw: string | null): LaneDimension | null {
   if (raw === 'topic' || raw === 'partition' || raw === 'messageType') return raw
   if (raw.startsWith('header:') && HEADER_KEY.test(raw.slice(7))) return raw as LaneDimension
   if (raw.startsWith('json:') && JSON_PATH.test(raw.slice(5))) return raw as LaneDimension
+  if (raw.startsWith('entity:') && ENTITY_TYPE.test(raw.slice(7))) return raw as LaneDimension
   return null
 }
 
@@ -55,7 +56,8 @@ export function parseFilter(raw: string): FilterChip | null {
   const mode = raw.slice(0, first)
   if (mode !== 'dim' && mode !== 'hide') return null
   const rest = raw.slice(first + 1)
-  const keyEnd = rest.startsWith('header:') || rest.startsWith('json:') ? rest.indexOf(':', rest.indexOf(':') + 1) : rest.indexOf(':')
+  const keyEnd = rest.startsWith('header:') || rest.startsWith('json:') || rest.startsWith('entity:')
+    ? rest.indexOf(':', rest.indexOf(':') + 1) : rest.indexOf(':')
   if (keyEnd < 0) return null
   const key = parseFilterKey(rest.slice(0, keyEnd))
   const value = rest.slice(keyEnd + 1)

@@ -40,6 +40,20 @@ describe('streamUrlState', () => {
     expect(parseDimension(raw)).toBe(expected)
   })
 
+  it.each([
+    ['entity:fixture', 'entity:fixture'],
+    ['entity:order_v2', 'entity:order_v2'],
+    ['entity:Fixture', null],
+    ['entity:', null],
+    ['entity:a-b', null],
+  ])('parses the entity dimension %s', (raw, expected) => {
+    expect(parseDimension(raw)).toBe(expected)
+  })
+
+  it('parses an entity filter whose id has colons', () => {
+    expect(parseFilter('hide:entity:fixture:12:34')).toEqual({ mode: 'hide', key: 'entity:fixture', value: '12:34' })
+  })
+
   it('parses filters like the server and rejects bad ones', () => {
     expect(parseFilter('hide:header:k:v:w')).toEqual({ mode: 'hide', key: 'header:k', value: 'v:w' })
     expect(parseFilter('dim:key:k1')).toEqual({ mode: 'dim', key: 'key', value: 'k1' })

@@ -130,3 +130,40 @@ describe('eventRecord', () => {
     await expect(streamTimelineApi.eventRecord(ev, q.source)).rejects.toThrow('HTTP 500: boom')
   })
 })
+
+describe('fields and values', () => {
+  it('asks /timeline/fields for a source and window', async () => {
+    const fetchFn = mockFetch(200, { paths: [], entityTypes: ['order'], messageTypes: false, sampled: 0 })
+    const r = await streamTimelineApi.fields({ kind: 'topics', topics: ['b', 'a'] }, 0, 1000, 500)
+    expect(r.entityTypes).toEqual(['order'])
+    const u = new URL(String(fetchFn.mock.calls[0][0]))
+    expect(u.pathname).toMatch(/\/timeline\/fields$/)
+    expect([...u.searchParams]).toEqual([['topics', 'b,a'], ['from', new Date(0).toISOString()], ['to', new Date(1000).toISOString()], ['sample', '500']])
+  })
+
+  it('asks /timeline/values with the dimension, prefix, limit and hide chips only', async () => {
+    const fetchFn = mockFetch(200, { values: [{ value: 'PAID', count: 3 }] })
+    const r = await streamTimelineApi.values({ kind: 'entity', type: 'order', id: 'o1' },
+      [{ mode: 'hide', key: 'topic', value: 'x' }, { mode: 'dim', key: 'topic', value: 'y' }], 'json:$.status', 0, 1000, { prefix: 'P', limit: 20 })
+    expect(r).toEqual([{ value: 'PAID', count: 3 }])
+    const u = new URL(String(fetchFn.mock.calls[0][0]))
+    expect(u.searchParams.get('entity')).toBe('order:o1')
+    expect(u.searchParams.get('dim')).toBe('json:$.status')
+    expect(u.searchParams.get('prefix')).toBe('P')
+    expect(u.searchParams.get('limit')).toBe('20')
+    expect(u.searchParams.getAll('filter')).toEqual(['hide:topic:x'])
+  })
+
+  it('does not mark the stream unavailable when a suggestion read times out', async () => {
+    mockFetch(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'timed out' })
+    await expect(streamTimelineApi.fields({ kind: 'topics', topics: ['a'] }, 0, 1, 1)).rejects.toThrow(StreamUnavailableError)
+    expect(streamStatusStore.state.available).toBe(true)
+  })
+
+  it('does not mark the stream available on a successful suggestion read', async () => {
+    streamStatusStore.setState(() => ({ available: false, detail: 'x' }))
+    mockFetch(200, { values: [] })
+    await streamTimelineApi.values({ kind: 'topics', topics: ['a'] }, [], 'topic', 0, 1, {})
+    expect(streamStatusStore.state.available).toBe(false)
+  })
+})

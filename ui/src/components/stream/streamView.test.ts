@@ -17,6 +17,18 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('entity chips on the client', () => {
+  it.each([
+    [{ type: 'fixture', id: '1' }, '1', true],
+    [{ type: 'fixture', id: '2' }, '1', false],
+    [null, '(none)', true],
+    [null, '1', false],
+    [{ type: 'sport', id: 's' }, '1', null],
+  ])('judges an entity chip on %j', (entity, value, expected) => {
+    expect(chipMatches(e('1', 0, 1, { entity }), { mode: 'dim', key: 'entity:fixture', value }, 'topic', null)).toBe(expected)
+  })
+})
+
 describe('filter chips on the client', () => {
   it.each<[FilterChip, boolean | null]>([
     [{ mode: 'dim', key: 'partition', value: '1' }, true],
