@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { dropOnPanel, isLaneDrag, panelFromLane, renderLanePreview, SPLIT_DND_TYPE, type LaneDrag } from './streamSplit'
+import {
+  dropOnPanel, isLaneDrag, isLegendDrag, isSplitDrag, LEGEND_DND_TYPE, legendDragData, panelFromLane, panelFromLegend,
+  renderLanePreview, renderLegendPreview, SPLIT_DND_TYPE, type LaneDrag,
+} from './streamSplit'
 import { emptyStreamState } from './streamUrlState'
 import type { StreamSource } from '../../api/streamTimeline'
 
@@ -74,5 +77,39 @@ describe('renderLanePreview', () => {
     renderLanePreview(bare, { label: 'orders', colour: 'red' }, null)
     expect(bare.querySelector('canvas')).toBeNull()
     expect(bare.textContent).toBe('orders')
+  })
+})
+
+describe('legend drags', () => {
+  it('carry the panel, source, lanes, dimension and value, and are told apart from lane drags', () => {
+    const d = legendDragData({ panel: 2, source: src, lanesBy: 'topic' }, 'messageType', 'OrderPaid')
+    expect(LEGEND_DND_TYPE).toBe('stream-legend-group')
+    expect(d).toEqual({ type: LEGEND_DND_TYPE, panel: 2, source: src, lanesBy: 'topic', dimension: 'messageType', value: 'OrderPaid' })
+    expect(isLegendDrag(d)).toBe(true)
+    expect(isLaneDrag(d)).toBe(false)
+    expect(isSplitDrag(d)).toBe(true)
+    expect(isLegendDrag({ ...drag('topic', 'orders') })).toBe(false)
+    expect(isSplitDrag({ ...drag('topic', 'orders') })).toBe(true)
+    expect(isLegendDrag({ ...d, value: 3 })).toBe(false)
+    expect(isSplitDrag({ 'joxette:stream-lane': true, lane: '1' })).toBe(false)
+  })
+
+  it.each([
+    ['messageType', 'OrderPaid', 'topic'],
+    ['entity:order', '(none)', 'topic'],
+    ['header:__TypeId__', 'com.x.Order', 'partition'],
+  ] as const)('a %s entry %s opens the same source, lanes and colour, keeping only that group', (dimension, value, lanesBy) => {
+    expect(panelFromLegend({ source: src, lanesBy, dimension, value })).toEqual({
+      ...emptyStreamState(), source: src, lanesBy, colourBy: dimension, filters: [{ mode: 'only', key: dimension, value }],
+    })
+  })
+
+  it('renders a swatch-and-value preview themed like the lane preview', () => {
+    const c = document.createElement('div')
+    renderLegendPreview(c, '(none)')
+    const box = c.querySelector<HTMLElement>('[data-testid="stream-legend-drag-preview"]')!
+    expect(box.className).toBe('sv-drag-preview')
+    expect(box.textContent).toBe('(none)')
+    expect(box.querySelector<HTMLElement>('.sv-swatch')!.style.borderStyle).toBe('dashed')
   })
 })

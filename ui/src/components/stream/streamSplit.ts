@@ -1,4 +1,5 @@
 import { entityTypeOf, NONE_LANE, type FilterChip, type LaneDimension, type StreamSource } from '../../api/streamTimeline'
+import { swatchCss } from './streamDraw'
 import { emptyStreamState, type StreamUrlState } from './streamUrlState'
 
 /** Drag data type of an Alt-drag that splits a lane out into a new timeline. */
@@ -61,5 +62,60 @@ export function renderLanePreview(container: HTMLElement, lane: { label: string;
     snapshot.className = 'sv-drag-preview-strip'
     box.append(snapshot)
   }
+  container.append(box)
+}
+
+/** Drag data type of a legend entry dragged out into a new timeline (no modifier key). */
+export const LEGEND_DND_TYPE = 'stream-legend-group'
+
+/** A dragged legend entry. A type alias (not an interface), so it is a pragmatic-drag-and-drop data record. */
+export type LegendDrag = {
+  type: typeof LEGEND_DND_TYPE
+  panel: number
+  source: StreamSource
+  /** The dragged panel's lanes: the new panel keeps them. */
+  lanesBy: LaneDimension
+  /** The colour dimension, and the dragged entry's value. */
+  dimension: LaneDimension
+  value: string
+}
+
+export function legendDragData(ctx: { panel: number; source: StreamSource; lanesBy: LaneDimension }, dimension: LaneDimension,
+  value: string): LegendDrag {
+  return { type: LEGEND_DND_TYPE, panel: ctx.panel, source: ctx.source, lanesBy: ctx.lanesBy, dimension, value }
+}
+
+export function isLegendDrag(data: Record<string | symbol, unknown>): data is LegendDrag & Record<string | symbol, unknown> {
+  return data.type === LEGEND_DND_TYPE && typeof data.panel === 'number' && typeof data.source === 'object' && data.source !== null
+    && typeof data.lanesBy === 'string' && typeof data.dimension === 'string' && typeof data.value === 'string'
+}
+
+/** A drag that opens a new timeline: an Alt-dragged lane or a legend entry. */
+export function isSplitDrag(data: Record<string | symbol, unknown>): boolean {
+  return isLaneDrag(data) || isLegendDrag(data)
+}
+
+/** The timeline a legend entry opens: the same source, lanes and colour, keeping only that colour group (an `only` chip). */
+export function panelFromLegend(d: Pick<LegendDrag, 'source' | 'lanesBy' | 'dimension' | 'value'>): StreamUrlState {
+  return {
+    ...emptyStreamState(), source: d.source, lanesBy: d.lanesBy, colourBy: d.dimension,
+    filters: [{ mode: 'only', key: d.dimension, value: d.value }],
+  }
+}
+
+/** The legend drag preview: the swatch and value, themed like the lane drag preview. */
+export function renderLegendPreview(container: HTMLElement, value: string): void {
+  const box = document.createElement('div')
+  box.className = 'sv-drag-preview'
+  box.dataset.testid = 'stream-legend-drag-preview'
+  const head = document.createElement('div')
+  head.className = 'sv-drag-preview-head'
+  const swatch = document.createElement('span')
+  swatch.className = 'sv-swatch'
+  Object.assign(swatch.style, swatchCss(value))
+  const name = document.createElement('span')
+  name.textContent = value
+  head.append(swatch, name)
+  box.append(head)
   container.append(box)
 }

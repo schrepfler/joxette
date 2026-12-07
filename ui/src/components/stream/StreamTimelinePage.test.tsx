@@ -36,6 +36,8 @@ function endDrag(target: HTMLElement | null, data: Record<string, unknown>) {
 }
 const split = (panel: number, lanesBy: string, lane: string, source = { kind: 'topics', topics: ['orders'] }) =>
   ({ type: 'stream-lane-split', panel, lane, lanesBy, source })
+const legend = (panel: number, value: string, source = { kind: 'topics', topics: ['orders'] }) =>
+  ({ type: 'stream-legend-group', panel, source, lanesBy: 'topic', dimension: 'messageType', value })
 
 const Provider = RouterProvider as unknown as FC<{ router: unknown }>
 
@@ -227,6 +229,35 @@ describe('StreamTimelinePage', () => {
     expect(zone.title).toBe('At most 6 timelines')
     endDrag(zone, d)
     expect(params(router).get('p6.src')).toBeNull()
+  })
+
+  it('a legend drag shows the drop zone; dropping opens a panel keeping only that colour group', async () => {
+    const router = mountPage('/?p0.src=topics:orders&p0.lanes=topic&p0.colour=messageType')
+    await screen.findAllByTestId(/^stream-panel-\d$/)
+    const d = legend(0, 'OrderPaid')
+    startDrag(d)
+    const zone = screen.getByTestId('stream-split-zone')
+    expect(zone.textContent).toBe('Drop to open in a new timeline')
+    endDrag(zone, d)
+    await waitFor(() => expect(params(router).get('p1.src')).toBe('topics:orders'))
+    expect(params(router).get('p1.lanes')).toBe('topic')
+    expect(params(router).get('p1.colour')).toBe('messageType')
+    expect(params(router).getAll('p1.f')).toEqual(['only:messageType:OrderPaid'])
+    expect(params(router).getAll('p1.pin')).toEqual([])
+    expect(screen.queryByTestId('stream-split-zone')).toBeNull()
+    expect(await screen.findAllByTestId(/^stream-panel-\d$/)).toHaveLength(2)
+  })
+
+  it('a legend drag never adds a 7th timeline and is never dropped on a panel', async () => {
+    const router = mountPage(`/?${[0, 1, 2, 3, 4, 5].map(i => `p${i}.src=topics:orders&p${i}.lanes=topic`).join('&')}`)
+    const roots = await screen.findAllByTestId('stream-timeline')
+    const d = legend(0, 'OrderPaid')
+    startDrag(d)
+    const zone = screen.getByTestId('stream-split-zone')
+    expect(zone.getAttribute('aria-disabled')).toBe('true')
+    endDrag(zone, d)
+    expect(params(router).get('p6.src')).toBeNull()
+    expect(targetOn(roots[1])!.canDrop!({ source: { data: d } })).toBe(false)
   })
 
   it('a lane dropped on another timeline pins there with the same lanes, else adds a dim chip; never on its own', async () => {

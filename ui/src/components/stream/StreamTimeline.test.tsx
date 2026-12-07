@@ -705,6 +705,20 @@ describe('StreamTimeline final-review fixes', () => {
     expect(router.history.location.search).toBe(before)
   })
 
+  it('a new colour dimension remounts the legend, which drops its highlight', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? 'NEW' : 'PAID' })), cursor: null, hasMore: false }))
+    mount('/?src=topics:orders&lanes=topic&colour=messageType')
+    const paid = await screen.findByRole('button', { name: 'PAID' })
+    const canvas = screen.getByTestId('stream-canvas')
+    fireEvent.pointerEnter(paid)
+    await waitFor(() => expect(canvas.dataset.highlight).toBe('PAID'))
+    const before = screen.getByTestId('stream-legend')
+    commitText(screen.getByRole('combobox', { name: 'Colour' }), 'partition')
+    await waitFor(() => expect(screen.getByTestId('stream-legend').getAttribute('aria-label')).toBe('Colour legend: partition'))
+    expect(screen.getByTestId('stream-legend')).not.toBe(before)
+    await waitFor(() => expect(canvas.dataset.highlight).toBeUndefined())
+  })
+
   it('the event under the canvas pointer marks its legend entry (aria-current); leaving the canvas clears it', async () => {
     eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? 'NEW' : 'PAID' })), cursor: null, hasMore: false }))
     mount('/?src=topics:orders&lanes=topic&colour=messageType')
@@ -729,6 +743,22 @@ describe('StreamTimeline final-review fixes', () => {
     expect(screen.getByRole('button', { name: 'PAID' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'PAID' }))
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual([]))
+  })
+
+  it('on a single-source page a legend entry opens /timeline with this panel and the group\'s panel', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map(e => ({ ...e, colour: 'PAID' })), cursor: null, hasMore: false }))
+    fieldsSpy.mockResolvedValue({ paths: [], entityTypes: [], messageTypes: true, sampled: 1 })
+    const router = mountLocked({ kind: 'topics', topics: ['orders'] })
+    const paid = await screen.findByRole('button', { name: 'PAID' })
+    expect(paid.title).toContain('Right-click to open it in a new timeline')
+    fireEvent.contextMenu(paid)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open in a new timeline' }))
+    await waitFor(() => expect(router.history.location.pathname).toBe('/timeline'))
+    const p = new URLSearchParams(router.history.location.search)
+    expect([p.get('p0.src'), p.get('p0.lanes'), p.get('p0.colour')]).toEqual(['topics:orders', 'topic', 'messageType'])
+    expect([p.get('p1.src'), p.get('p1.lanes'), p.get('p1.colour')]).toEqual(['topics:orders', 'topic', 'messageType'])
+    expect(p.getAll('p1.f')).toEqual(['only:messageType:PAID'])
+    expect(p.get('p2.src')).toBeNull()
   })
 
   it('#19: a busy entity\'s trace is fetched around the selected event', async () => {

@@ -688,6 +688,30 @@ test('alt-drag a topic lane out of an entity type timeline keeps the entity type
   expect(mock.violations).toEqual([])
 })
 
+test('dragging a legend entry onto the drop zone opens a timeline of only that colour group', async ({ page }) => {
+  const mock = await mockBackend(page)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.message))
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&p0.src=${encodeURIComponent('topics:orders')}&p0.lanes=topic&p0.colour=messageType`)
+  const entry = page.getByTestId('stream-legend-entry').filter({ hasText: 'OrderPaid' })
+  await expect(entry).toBeVisible()
+  const zone = page.getByTestId('stream-split-zone')
+  await dragLane(page, entry, async () => {
+    await expect(zone).toBeVisible()
+    const z = (await zone.boundingBox())!
+    return { x: z.x + z.width / 2, y: z.y + z.height / 2 }
+  }, false)
+  await expect(page.getByTestId(/^stream-panel-\d$/)).toHaveCount(2)
+  const u = new URL(page.url())
+  expect(u.searchParams.get('p1.src')).toBe('topics:orders')
+  expect(u.searchParams.get('p1.lanes')).toBe('topic')
+  expect(u.searchParams.get('p1.colour')).toBe('messageType')
+  expect(u.searchParams.getAll('p1.f')).toEqual(['only:messageType:OrderPaid'])
+  await expect.poll(() => mock.density.some(d => d.searchParams.getAll('filter').includes('only:messageType:OrderPaid'))).toBe(true)
+  expect(mock.violations).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('the entity page opens on its timeline, with lanes and no click', async ({ page }) => {
   const mock = await mockBackend(page)
   // The page chrome's own stats (the catch-all answers [] to everything else).

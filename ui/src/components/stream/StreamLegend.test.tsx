@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { StreamSource } from '../../api/streamTimeline'
 import { ColourLegend, LEGEND_MAX, type ColourLegendProps } from './StreamLegend'
+
+type DragCfg = { element: HTMLElement; getInitialData(a: unknown): Record<string, unknown> }
+const dnd = vi.hoisted(() => ({ drags: [] as unknown[] }))
+vi.mock('@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter', () => ({
+  draggable: (cfg: unknown) => { dnd.drags.push(cfg); return () => { dnd.drags.splice(dnd.drags.indexOf(cfg), 1) } },
+}))
 
 const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ value: `v${String(i).padStart(2, '0')}`, count: 100 - i }))
 
@@ -13,7 +20,7 @@ function renderLegend(extra: Partial<ColourLegendProps> = {}): ColourLegendProps
   return props
 }
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); dnd.drags.length = 0 })
 
 describe('ColourLegend', () => {
   it('is a group of entry buttons labelled by the dimension, sorted as given, without the count in their names', () => {
@@ -116,5 +123,33 @@ describe('ColourLegend', () => {
     expect(swatch.style.borderStyle).toBe('dashed')
     expect(none.title).toContain('No value: drawn in the lane colour.')
     expect(screen.getByRole('button', { name: 'PAID' }).querySelector<HTMLElement>('.sv-swatch')!.style.background).toContain('--chart-cat')
+  })
+
+  it('on /timeline every entry drags as stream-legend-group data, and has no context menu', () => {
+    const source: StreamSource = { kind: 'topics', topics: ['orders'] }
+    renderLegend({ drag: { panel: 1, source, lanesBy: 'topic' } })
+    const v01 = screen.getByRole('button', { name: 'v01' })
+    const cfg = (dnd.drags as DragCfg[]).find(c => c.element === v01)!
+    expect(cfg.getInitialData({ input: {} })).toEqual({
+      type: 'stream-legend-group', panel: 1, source, lanesBy: 'topic', dimension: 'messageType', value: 'v01',
+    })
+    expect(v01.title).toContain('Drag out to open it in a new timeline')
+    fireEvent.contextMenu(v01)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('on a single-source page the context action opens the group in a new timeline; Escape closes it', () => {
+    const onOpenInNewTimeline = vi.fn()
+    renderLegend({ onOpenInNewTimeline })
+    expect(dnd.drags).toHaveLength(0)
+    const v01 = screen.getByRole('button', { name: 'v01' })
+    expect(v01.title).toContain('Right-click to open it in a new timeline')
+    fireEvent.contextMenu(v01)
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Open in a new timeline' }), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.contextMenu(v01)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open in a new timeline' }))
+    expect(onOpenInNewTimeline).toHaveBeenCalledWith('v01')
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })

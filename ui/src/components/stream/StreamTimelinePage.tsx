@@ -4,7 +4,7 @@ import type { StreamSource } from '../../api/streamTimeline'
 import { usePanelsUrlState } from '../../hooks/useStreamUrlState'
 import { clearViewHistory } from '../../stores/streamViewHistory'
 import { addPanel, movePanel, removePanel } from './streamPanels'
-import { isLaneDrag, panelFromLane } from './streamSplit'
+import { isLaneDrag, isLegendDrag, isSplitDrag, panelFromLane, panelFromLegend } from './streamSplit'
 import { encodeSource, MAX_PANELS } from './streamUrlState'
 import { StreamTimeline } from './StreamTimeline'
 import { StreamWindowControls } from './StreamWindowControls'
@@ -20,13 +20,13 @@ export function StreamTimelinePage() {
   const [collapsed, setCollapsed] = useState<Set<number>>(() => new Set())
   useEffect(() => clearViewHistory(), [])
 
-  // Alt-drag split: while a lane is carried out of a timeline, a drop zone below the last one opens it in a new one.
+  // Alt-drag split or a legend entry: while one is carried out of a timeline, a drop zone below the last one opens it in a new one.
   const [dragging, setDragging] = useState(false)
   const [over, setOver] = useState(false)
   const zoneRef = useRef<HTMLDivElement>(null)
   const full = panels.length >= MAX_PANELS
   useEffect(() => monitorForElements({
-    canMonitor: ({ source }) => isLaneDrag(source.data),
+    canMonitor: ({ source }) => isSplitDrag(source.data),
     onDragStart: () => setDragging(true),
     onDrop: () => { setDragging(false); setOver(false) },
   }), [])
@@ -35,14 +35,13 @@ export function StreamTimelinePage() {
     if (!el || !dragging) return
     return dropTargetForElements({
       element: el,
-      canDrop: ({ source }) => isLaneDrag(source.data) && !full,
+      canDrop: ({ source }) => isSplitDrag(source.data) && !full,
       onDragEnter: () => setOver(true),
       onDragLeave: () => setOver(false),
       onDrop: ({ source }) => {
-        if (isLaneDrag(source.data)) {
-          const d = source.data
-          setPanels(ps => addPanel(ps, panelFromLane(d)) ?? ps)
-        }
+        const d = source.data
+        const next = isLaneDrag(d) ? panelFromLane(d) : isLegendDrag(d) ? panelFromLegend(d) : null
+        if (next) setPanels(ps => addPanel(ps, next) ?? ps)
       },
     })
   }, [dragging, full, setPanels])

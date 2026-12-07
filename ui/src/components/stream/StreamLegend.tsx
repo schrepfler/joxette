@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { NONE_LANE, type FilterChip, type LaneDimension } from '../../api/streamTimeline'
+import { draggable } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
+import { pointerOutsideOfPreview } from '@atlaskit/pragmatic-drag-and-drop/element/pointer-outside-of-preview'
+import { setCustomNativeDragPreview } from '@atlaskit/pragmatic-drag-and-drop/element/set-custom-native-drag-preview'
+import { NONE_LANE, type FilterChip, type LaneDimension, type StreamSource } from '../../api/streamTimeline'
 import { short, swatchCss } from './streamDraw'
+import { legendDragData, renderLegendPreview } from './streamSplit'
 import type { LegendEntry } from './streamView'
 
 /** Entries shown before "+N more". */
 export const LEGEND_MAX = 12
 /** `(none)` has no palette colour: the canvas draws events and density slices without a value in their lane's colour. */
 const NONE_TITLE = 'No value: drawn in the lane colour'
+
+/** The panel a legend entry is dragged out of (/timeline). */
+export interface LegendDragContext { panel: number; source: StreamSource; lanesBy: LaneDimension }
 
 export interface ColourLegendProps {
   dimension: LaneDimension
@@ -20,17 +27,97 @@ export interface ColourLegendProps {
   onHighlight(value: string | null): void
   /** A click toggles the entry's dim chip. */
   onToggleDim(value: string): void
+  /** /timeline: entries drag out into a new timeline (`stream-legend-group`, no modifier key). */
+  drag?: LegendDragContext | null
+  /** Single-source pages: "Open in a new timeline", the entry's context action. */
+  onOpenInNewTimeline?: (value: string) => void
+}
+
+interface EntryProps {
+  entry: LegendEntry
+  dimension: LaneDimension
+  pinned: boolean
+  current: boolean
+  drag: LegendDragContext | null
+  hint: string
+  onEnter(value: string): void
+  onLeave(value: string): void
+  onFocus(value: string): void
+  onBlur(value: string): void
+  /** A drag start drops the entry's hover and focus: the pointer is carried away without a leave. */
+  onDragStart(value: string): void
+  onToggleDim(value: string): void
+  onContextAction: ((value: string, trigger: HTMLElement) => void) | null
+}
+
+function LegendEntryButton({
+  entry, dimension, pinned, current, drag, hint, onEnter, onLeave, onFocus, onBlur, onDragStart, onToggleDim, onContextAction,
+}: EntryProps) {
+  const ref = useRef<HTMLButtonElement>(null)
+  // Read at drag start: a re-render (live counts, a new callback) must not re-register the draggable.
+  const dragRef = useRef(drag)
+  dragRef.current = drag
+  const dragStartRef = useRef(onDragStart)
+  dragStartRef.current = onDragStart
+  const draggableOn = drag !== null
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !draggableOn) return
+    return draggable({
+      element: el,
+      getInitialData: () => (dragRef.current ? legendDragData(dragRef.current, dimension, entry.value) : {}),
+      onGenerateDragPreview: ({ nativeSetDragImage }) => setCustomNativeDragPreview({
+        nativeSetDragImage,
+        getOffset: pointerOutsideOfPreview({ x: '16px', y: '8px' }),
+        render: ({ container }) => renderLegendPreview(container, entry.value),
+      }),
+      onDragStart: () => dragStartRef.current(entry.value),
+    })
+  }, [draggableOn, dimension, entry.value])
+  const none = entry.value === NONE_LANE
+  return (
+    <button ref={ref} type="button" className="sv-legend-entry" data-testid="stream-legend-entry"
+      aria-pressed={pinned} aria-current={current ? 'true' : undefined}
+      title={`${none ? `${NONE_TITLE}. ` : ''}Click to ${pinned ? 'unpin' : 'pin'} a highlight.${hint}`}
+      onPointerEnter={() => onEnter(entry.value)} onPointerLeave={() => onLeave(entry.value)}
+      onFocus={() => onFocus(entry.value)} onBlur={() => onBlur(entry.value)}
+      onClick={() => onToggleDim(entry.value)}
+      onContextMenu={e => {
+        if (!onContextAction) return
+        e.preventDefault()
+        onContextAction(entry.value, e.currentTarget)
+      }}>
+      <span className="sv-swatch" aria-hidden="true" data-none={none ? 'true' : undefined} style={swatchCss(entry.value)} />
+      <span className="v">{entry.value}</span>
+      <span className="n" aria-hidden="true">{short(entry.count)}</span>
+    </button>
+  )
 }
 
 /**
- * I2 and spec §2: what each colour means, as buttons. Hover or focus highlights a group on every lane, a click pins
- * it as a dim chip, the canvas pointer marks its event's entry. Counts are not in the buttons' names, so live
- * updates are not announced. Hover and focus are tracked apart (the highlight is `hover ?? focus`), and an entry that
+ * I2 and spec §2-3: what each colour means, as buttons. Hover or focus highlights a group on every lane, a click pins
+ * it as a dim chip, the canvas pointer marks its event's entry. On /timeline an entry drags out into a new timeline;
+ * on a single-source page its context menu (right-click, the context-menu key) opens one. Counts are not in the
+ * buttons' names, so live updates are not announced. Hover and focus are tracked apart (the highlight is `hover ?? focus`), and an entry that
  * leaves the list (filtered out, collapsed, out of view) drops its hover or focus, as it gets no leave or blur.
  */
-export function ColourLegend({ dimension, entries, filters, current, onHighlight, onToggleDim }: ColourLegendProps) {
+export function ColourLegend({
+  dimension, entries, filters, current, onHighlight, onToggleDim, drag = null, onOpenInNewTimeline,
+}: ColourLegendProps) {
   const [expanded, setExpanded] = useState(false)
   const [needle, setNeedle] = useState('')
+  const [menu, setMenu] = useState<string | null>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  /** The entry the menu was opened on: Escape gives it focus back. */
+  const menuTrigger = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (menu === null) return
+    const onPointer = (e: PointerEvent) => {
+      if (menuRef.current && e.target instanceof Node && !menuRef.current.contains(e.target)) setMenu(null)
+    }
+    document.addEventListener('pointerdown', onPointer)
+    return () => document.removeEventListener('pointerdown', onPointer)
+  }, [menu])
   const lower = needle.trim().toLowerCase()
   const shown = expanded ? entries.filter(e => e.value.toLowerCase().includes(lower)) : entries.slice(0, LEGEND_MAX)
   const rest = Math.max(0, entries.length - LEGEND_MAX)
@@ -46,6 +133,9 @@ export function ColourLegend({ dimension, entries, filters, current, onHighlight
     reported.current = next
     onHighlightRef.current(next)
   }
+  const contextAction = !drag && onOpenInNewTimeline
+    ? (value: string, trigger: HTMLElement) => { menuTrigger.current = trigger; setMenu(value) } : null
+  const hint = drag ? ' Drag out to open it in a new timeline.' : contextAction ? ' Right-click to open it in a new timeline.' : ''
   const shownKey = shown.map(e => e.value).join('\u0000')
   useEffect(() => {
     const visible = new Set(shownKey === '' ? [] : shownKey.split('\u0000'))
@@ -67,26 +157,21 @@ export function ColourLegend({ dimension, entries, filters, current, onHighlight
           autoComplete="off" spellCheck={false} onChange={e => setNeedle(e.target.value)} />
       )}
       <ul className="sv-legend-list">
-        {shown.map(e => {
-          const isPinned = pinned(e.value)
-          const none = e.value === NONE_LANE
-          return (
-            <li key={e.value}>
-              <button type="button" className="sv-legend-entry" data-testid="stream-legend-entry"
-                aria-pressed={isPinned} aria-current={current === e.value ? 'true' : undefined}
-                title={`${none ? `${NONE_TITLE}. ` : ''}Click to ${isPinned ? 'unpin' : 'pin'} a highlight.`}
-                onPointerEnter={() => { hover.current = e.value; report() }}
-                onPointerLeave={() => { if (hover.current === e.value) hover.current = null; report() }}
-                onFocus={() => { focus.current = e.value; report() }}
-                onBlur={() => { if (focus.current === e.value) focus.current = null; report() }}
-                onClick={() => onToggleDim(e.value)}>
-                <span className="sv-swatch" aria-hidden="true" data-none={none ? 'true' : undefined} style={swatchCss(e.value)} />
-                <span className="v">{e.value}</span>
-                <span className="n" aria-hidden="true">{short(e.count)}</span>
-              </button>
-            </li>
-          )
-        })}
+        {shown.map(e => (
+          <li key={e.value}>
+            <LegendEntryButton entry={e} dimension={dimension} pinned={pinned(e.value)} current={current === e.value}
+              drag={drag} hint={hint} onToggleDim={onToggleDim} onContextAction={contextAction}
+              onEnter={v => { hover.current = v; report() }}
+              onLeave={v => { if (hover.current === v) hover.current = null; report() }}
+              onFocus={v => { focus.current = v; report() }}
+              onBlur={v => { if (focus.current === v) focus.current = null; report() }}
+              onDragStart={v => {
+                if (hover.current === v) hover.current = null
+                if (focus.current === v) focus.current = null
+                report()
+              }} />
+          </li>
+        ))}
         {expanded && lower !== '' && shown.length === 0 && <li className="sv-legend-empty">No values match</li>}
       </ul>
       {(rest > 0 || expanded) && (
@@ -94,6 +179,21 @@ export function ColourLegend({ dimension, entries, filters, current, onHighlight
           onClick={() => { setExpanded(!expanded); setNeedle('') }}>
           {expanded ? 'Show fewer' : `+${rest} more`}
         </button>
+      )}
+      {menu !== null && onOpenInNewTimeline && (
+        <div ref={menuRef} className="sv-legend-menu" role="menu" aria-label={`Actions for ${menu}`} data-testid="stream-legend-menu"
+          onKeyDown={e => {
+            if (e.key !== 'Escape') return
+            e.preventDefault()
+            setMenu(null)
+            menuTrigger.current?.focus()
+          }}>
+          <button type="button" role="menuitem" autoFocus onClick={() => {
+            const value = menu
+            setMenu(null)
+            onOpenInNewTimeline(value)
+          }}>Open in a new timeline</button>
+        </div>
       )}
     </div>
   )

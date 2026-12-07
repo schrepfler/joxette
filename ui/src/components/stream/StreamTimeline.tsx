@@ -26,7 +26,7 @@ import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
 import { colourEntityTypes, colourForLanes } from './streamGrouping'
-import { dropOnPanel, isLaneDrag } from './streamSplit'
+import { dropOnPanel, isLaneDrag, panelFromLegend } from './streamSplit'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { StreamToolbar } from './StreamToolbar'
 import { ColourLegend, type ColourLegendProps } from './StreamLegend'
@@ -36,7 +36,7 @@ import { clock, colourIndex, readStreamColors, short, type StreamColors } from '
 import {
   buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
 } from './streamLayout'
-import { encodeSource, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
+import { applyPanelsToSearch, encodeSource, parseStreamSearch, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
   applyFit, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
   toggleLegendChip, toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
@@ -541,15 +541,24 @@ export function StreamTimeline({
   // I2: the colour legend of what is in view.
   const legend = useMemo(() => (colourBy ? colourLegend(canvasLanes, view, data.bucketStep) : null), [colourBy, canvasLanes, view, data.bucketStep])
   // Spec §2: the legend's transient highlight (hover / focus, never in the URL) and the colour value under the canvas
-  // pointer (a store only the legend reads). A new colour dimension drops both; the legend clears a highlight whose
-  // entry leaves it.
+  // pointer (a store only the legend reads). A new colour dimension drops both: the legend is keyed by it, so it
+  // remounts and its unmount clears the highlight (it also clears one whose entry leaves it); the store is reset here.
   const [legendHighlight, setLegendHighlight] = useState<string | null>(null)
   const [hoverColour] = useState(() => valueStore<string | null>(null))
   useEffect(() => {
-    setLegendHighlight(null)
     hoverColour.set(null)
   }, [colourBy, hoverColour])
   const highlight = colourBy ? legendHighlight : null
+  // Spec §3: a single-source page has no drop zone; a legend entry opens /timeline with this panel (p0) and the
+  // group's panel (p1). Other params (the from/to window) are carried byte-for-byte; a real navigation, not a replace.
+  const openInNewTimeline = useCallback((value: string) => {
+    if (!source || !colourBy) return
+    selWriter.flush()
+    const loc = routerForSel.history.location
+    const here: StreamUrlState = { ...parseStreamSearch(loc.search, panel), source, lanesBy, colourBy, selected: null }
+    const search = applyPanelsToSearch(loc.search, [here, panelFromLegend({ source, lanesBy, dimension: colourBy, value })])
+    routerForSel.history.push(`/timeline${search}`)
+  }, [source, colourBy, lanesBy, panel, selWriter, routerForSel])
   /** 'auto' collapses the summary when it would squeeze the canvas; the toggle makes it explicit. */
   const [summaryPref, setSummaryPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [panelWidth, setPanelWidth] = useState(storedPanelWidth)
@@ -616,8 +625,9 @@ export function StreamTimeline({
         suggestHeaderKeys={suggestHeaderKeys}
       />
       {colourBy && legend && (
-        <HoverColourLegend dimension={colourBy} entries={legend} filters={url.filters} hover={hoverColour}
-          onHighlight={setLegendHighlight} onToggleDim={v => setFilters(toggleLegendChip(url.filters, colourBy, v))} />
+        <HoverColourLegend key={colourBy} dimension={colourBy} entries={legend} filters={url.filters} hover={hoverColour}
+          onHighlight={setLegendHighlight} onToggleDim={v => setFilters(toggleLegendChip(url.filters, colourBy, v))}
+          drag={splitInfo} onOpenInNewTimeline={split ? undefined : openInNewTimeline} />
       )}
       {data.unattributed && unattributedType ? (
         <div className="sv-unattributed" role="note" data-testid="stream-unattributed">
