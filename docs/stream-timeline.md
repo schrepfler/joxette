@@ -72,7 +72,9 @@ dimensions must name the same type) reads `lake.main.entity_<type>` for the sour
 message routed to several entities of the type counts once per entity. Events with no row for the type leave the view;
 `/density` returns their count in the window as `unattributed` (hide filters not applied; `null` without an entity
 dimension). Events carry `entity` from the row. A hide filter `entity:<type>:<id>` drops that entity's events
-(`NOT EXISTS` against the entity table, pruned by bucket). An only filter `entity:<type>:<id>` keeps only that entity's events (`EXISTS`, pruned by bucket and bounded by the window; `entity_id = ?` on the type's own table), and `entity:<type>:(none)` keeps the events with no row for the type. Live events take the dimension from the recorder's routing
+(`NOT EXISTS` against the entity table, pruned by bucket). An only filter `entity:<type>:<id>` keeps only that entity's
+events (`EXISTS`, pruned by bucket and bounded by the window; `entity_id = ?` on the type's own table), and
+`entity:<type>:(none)` keeps the events with no row for the type. Live events take the dimension from the recorder's routing
 rules: the first entity of the type when a message has several (history shows one event per entity).
 
 ### Entity type source
@@ -125,5 +127,7 @@ curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lane
 - Entity attribution uses today's routing config, even for older records.
 - A deleted topic's follow feed stays open until the client disconnects (so a topic re-created under the same name is followed without reconnecting).
 - Density counts are not de-duplicated; events are.
+- `only:entity:<type>:(none)` against another table (a topics source, or another entity type) is a `NOT EXISTS` with no
+  bucket to prune by (there is no id), bounded only by the window: on a large entity type it is the most expensive chip.
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
   wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

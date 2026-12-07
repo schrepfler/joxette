@@ -134,11 +134,11 @@ class StreamQueryTest {
     }
 
     @Test
-    void keepsOnlyHideFiltersForTheServer() {
+    void sendsHideFiltersButNotDimFiltersToTheServer() {
         StreamQuery q = StreamQuery.of("a", null, null, null, null,
                 new String[]{"dim:partition:1", "hide:partition:2"}, null, FROM, TO);
         assertThat(q.filters()).hasSize(2);
-        assertThat(q.hideFilters()).extracting(StreamFilter::value).containsExactly("2");
+        assertThat(q.serverFilters()).extracting(StreamFilter::value).containsExactly("2");
     }
 
     @Test
@@ -146,7 +146,6 @@ class StreamQueryTest {
         StreamQuery q = StreamQuery.of("a", null, null, null, null, new String[]{"dim:partition:1", "hide:partition:2",
                 "only:partition:3", "only:entity:order:o-1", "only:partition:4", "dim:entity:sport:5"}, null, FROM, TO);
         assertThat(q.serverFilters()).extracting(StreamFilter::value).containsExactly("2", "3", "o-1", "4");
-        assertThat(q.hideFilters()).extracting(StreamFilter::value).containsExactly("2");
         assertThat(q.entityFilterTypes()).containsExactly("order");
         assertThat(StreamFilter.onlyByKey(q.filters())).containsExactly(
                 Map.entry(StreamDimension.PARTITION, List.of("3", "4")),
@@ -190,7 +189,7 @@ class StreamQueryTest {
         StreamQuery q = StreamQuery.forFollow("a,b", null, null, "messageType", null, new String[]{"hide:partition:0"});
         assertThat(q.from()).isNull();
         assertThat(q.to()).isNull();
-        assertThat(q.hideFilters()).hasSize(1);
+        assertThat(q.serverFilters()).hasSize(1);
     }
 
     @ParameterizedTest

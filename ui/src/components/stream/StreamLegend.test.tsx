@@ -152,4 +152,24 @@ describe('ColourLegend', () => {
     expect(onOpenInNewTimeline).toHaveBeenCalledWith('v01')
     expect(screen.queryByRole('menu')).toBeNull()
   })
+
+  it('the context menu closes when focus leaves it, and when its entry leaves the list', () => {
+    const props: ColourLegendProps = {
+      dimension: 'messageType', entries: entries(3), filters: [], current: null, onHighlight: vi.fn(), onToggleDim: vi.fn(),
+      onOpenInNewTimeline: vi.fn(),
+    }
+    const { rerender } = render(<ColourLegend {...props} />)
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'v01' }))
+    const item = screen.getByRole('menuitem', { name: 'Open in a new timeline' })
+    fireEvent.blur(item, { relatedTarget: screen.getByRole('menu') })
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    fireEvent.blur(item, { relatedTarget: screen.getByRole('button', { name: 'v00' }) })
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'v01' }))
+    expect(screen.queryByRole('menu')).not.toBeNull()
+    rerender(<ColourLegend {...props} entries={entries(3).filter(e => e.value !== 'v01')} />)
+    expect(screen.queryByRole('menu')).toBeNull()
+    rerender(<ColourLegend {...props} />)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
 })

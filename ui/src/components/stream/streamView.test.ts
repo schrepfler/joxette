@@ -349,8 +349,16 @@ describe('toggleLegendChip', () => {
   it.each([
     ['adds a dim chip', [], [{ mode: 'dim', key: 'messageType', value: 'PAID' }]],
     ['removes it again', [{ mode: 'dim', key: 'messageType', value: 'PAID' }], []],
-    ['replaces another mode on the same key and value', [{ mode: 'only', key: 'messageType', value: 'PAID' }],
+    ['replaces a hide chip on the same key and value', [{ mode: 'hide', key: 'messageType', value: 'PAID' }],
       [{ mode: 'dim', key: 'messageType', value: 'PAID' }]],
+    ['keeps an only chip on the same key and value', [{ mode: 'only', key: 'messageType', value: 'PAID' }],
+      [{ mode: 'only', key: 'messageType', value: 'PAID' }, { mode: 'dim', key: 'messageType', value: 'PAID' }]],
+    ['removes only the dim chip next to an only chip',
+      [{ mode: 'only', key: 'messageType', value: 'PAID' }, { mode: 'dim', key: 'messageType', value: 'PAID' }],
+      [{ mode: 'only', key: 'messageType', value: 'PAID' }]],
+    ['keeps both only chips of the key', [{ mode: 'only', key: 'messageType', value: 'PAID' }, { mode: 'only', key: 'messageType', value: 'NEW' }],
+      [{ mode: 'only', key: 'messageType', value: 'PAID' }, { mode: 'only', key: 'messageType', value: 'NEW' },
+        { mode: 'dim', key: 'messageType', value: 'PAID' }]],
     ['keeps other chips', [{ mode: 'hide', key: 'topic', value: 'x' }],
       [{ mode: 'hide', key: 'topic', value: 'x' }, { mode: 'dim', key: 'messageType', value: 'PAID' }]],
   ] as const)('%s', (_name, chips, expected) => {

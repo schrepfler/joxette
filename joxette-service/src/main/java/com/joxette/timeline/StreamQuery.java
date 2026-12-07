@@ -85,9 +85,4 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
     public List<StreamFilter> serverFilters() {
         return filters.stream().filter(f -> f.mode() != StreamFilter.Mode.DIM).toList();
     }
-
-    /** The hide filters. */
-    public List<StreamFilter> hideFilters() {
-        return filters.stream().filter(f -> f.mode() == StreamFilter.Mode.HIDE).toList();
-    }
 }

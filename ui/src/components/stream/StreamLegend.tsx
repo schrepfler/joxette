@@ -142,6 +142,8 @@ export function ColourLegend({
     if (hover.current !== null && !visible.has(hover.current)) hover.current = null
     if (focus.current !== null && !visible.has(focus.current)) focus.current = null
     report()
+    // The menu's entry left the list (filtered out, collapsed, out of view): its menu goes with it.
+    setMenu(m => (m !== null && !visible.has(m) ? null : m))
   }, [shownKey])
   // An unmounted legend (a new colour dimension, no colour) leaves no highlight behind.
   useEffect(() => () => {
@@ -182,6 +184,11 @@ export function ColourLegend({
       )}
       {menu !== null && onOpenInNewTimeline && (
         <div ref={menuRef} className="sv-legend-menu" role="menu" aria-label={`Actions for ${menu}`} data-testid="stream-legend-menu"
+          // A mouse press must not move focus (Safari does not focus buttons): the blur below would close the menu.
+          onMouseDown={e => e.preventDefault()}
+          onBlur={e => {
+            if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setMenu(null)
+          }}
           onKeyDown={e => {
             if (e.key !== 'Escape') return
             e.preventDefault()
