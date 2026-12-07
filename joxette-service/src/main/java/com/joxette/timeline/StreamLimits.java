@@ -25,6 +25,16 @@ public final class StreamLimits {
     public static final int MAX_FIELDS_VALUE_BYTES = 256 * 1024;
     public static final int DEFAULT_VALUES = 50;
     public static final int MAX_VALUES = 200;
+    /** /header-keys: keys returned by default and at most, and the longest search text. */
+    public static final int DEFAULT_HEADER_KEYS = 20;
+    public static final int MAX_HEADER_KEYS = 50;
+    public static final int MAX_HEADER_KEY_QUERY_CHARS = 128;
+    /** /header-keys without a search reads the newest rows of the window, as /fields does. */
+    public static final int HEADER_KEYS_SAMPLE = DEFAULT_FIELDS_SAMPLE;
+    /** /header-keys: the cap on a key's distinct values, its sample values and their longest length. */
+    public static final int MAX_HEADER_DISTINCT = 1000;
+    public static final int HEADER_SAMPLE_VALUES = 5;
+    public static final int MAX_HEADER_SAMPLE_VALUE_CHARS = 128;
     public static final Duration QUERY_TIMEOUT = Duration.ofSeconds(10);
 
     /** The lane (and colour) value of a NULL dimension value. Shared with the UI. */

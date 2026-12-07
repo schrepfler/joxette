@@ -477,6 +477,7 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 | GET | `/timeline/follow` | Multiplexed SSE: `event`, `lane-status`, `unavailable`, `available` |
 | GET | `/timeline/fields` | JSON paths detected in recent values, routed entity types, whether message types exist |
 | GET | `/timeline/values` | Top values of one dimension (prefix, limit <= 200) |
+| GET | `/timeline/header-keys` | Header keys by rows carrying them: top `limit` (≤ 50, default 20) of the newest 2000 rows, or every row of the window matching `q` (case-insensitive, literal) |
 | GET | `/timeline/range` | The source's recorded span `{from, to}` (first/last kafka_timestamp; null/null when empty), used by Fit |
 | GET | `/timeline/record` | One event's value and headers by (topic, partition, offset) within 1 s of `at`; 404 if missing |
 

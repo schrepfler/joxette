@@ -120,6 +120,25 @@ public class StreamTimelineController {
         return service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to);
     }
 
+    @Operation(summary = "Header keys in a source's rows",
+            description = "Without q: the newest 2000 rows of [from, to) (the /fields sample). With q: every row of the window, "
+                    + "keys containing q case-insensitively (%, _ and \\ match themselves). Top `limit` keys (default 20, 1-50) "
+                    + "by rows carrying them, then key, with the share of rows read carrying each, its distinct values "
+                    + "(capped at 1000) and up to 5 values of at most 128 characters.")
+    @GetMapping("/header-keys")
+    public HeaderKeysResponse headerKeys(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
+            @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
+            @RequestParam Instant from,
+            @RequestParam Instant to,
+            @Parameter(description = "Case-insensitive substring of the key, at most 128 characters; scans every row of the window")
+            @RequestParam(required = false) String q,
+            @Parameter(description = "Keys to return (1-50)")
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit) {
+        return service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit);
+    }
+
     @Operation(summary = "The recorded time span of a source",
             description = "First and last Kafka timestamps of the source's recorded rows, for fitting the view; "
                     + "both null when it has none. Same source params and checks as the other timeline reads.")

@@ -2902,6 +2902,85 @@
         }
       }
     },
+    "/v1/timeline/header-keys" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Header keys in a source's rows",
+        "description" : "Without q: the newest 2000 rows of [from, to) (the /fields sample). With q: every row of the window, keys containing q case-insensitively (%, _ and \\ match themselves). Top `limit` keys (default 20, 1-50) by rows carrying them, then key, with the share of rows read carrying each, its distinct values (capped at 1000) and up to 5 values of at most 128 characters.",
+        "operationId" : "headerKeys",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "q",
+          "in" : "query",
+          "description" : "Case-insensitive substring of the key, at most 128 characters; scans every row of the window",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "description" : "Keys to return (1-50)",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/HeaderKeysResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/timeline/follow" : {
       "get" : {
         "tags" : [ "Stream Timeline" ],
@@ -9058,6 +9137,51 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "Latest kafka_timestamp, or null when the source has no rows"
+          }
+        }
+      },
+      "HeaderKeysResponse" : {
+        "type" : "object",
+        "description" : "Header keys in a source's rows, for choosing a header as a lane or colour",
+        "properties" : {
+          "keys" : {
+            "type" : "array",
+            "description" : "By rows carrying the key descending, then key; at most the requested limit",
+            "items" : {
+              "$ref" : "#/components/schemas/TimelineHeaderKey"
+            }
+          },
+          "sampled" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Rows read: the newest-rows sample without q, every row of the window with q"
+          }
+        }
+      },
+      "TimelineHeaderKey" : {
+        "type" : "object",
+        "description" : "A header key seen in the rows read",
+        "properties" : {
+          "key" : {
+            "type" : "string",
+            "description" : "The header key"
+          },
+          "present" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "Share of the rows read that carry the key (0-1); a key repeated in one row counts once"
+          },
+          "distinct" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Distinct values of the key among the rows read, every occurrence counted, capped at 1000"
+          },
+          "sampleValues" : {
+            "type" : "array",
+            "description" : "Up to 5 distinct values, sorted; values over 128 characters count toward distinct but are not listed",
+            "items" : {
+              "type" : "string"
+            }
           }
         }
       },

@@ -580,4 +580,135 @@ class StreamServiceTest {
         assertThatThrownBy(() -> service.range(new StreamSource.Topics(List.of("orders.only"))))
                 .isInstanceOf(ValidationException.class).hasMessageContaining("entity_only");
     }
+
+    // ------------------------------------------------------------------ header keys
+
+    static final String ORDERS_TABLE = "lake.main.general_orders_events";
+
+    /** Replaces the headers of the rows of {@code table} at {@code offset}; {@code kv} is key, value, key, value, … */
+    void headers(String table, long offset, String... kv) throws Exception {
+        StringBuilder list = new StringBuilder("[");
+        for (int i = 0; i < kv.length; i += 2) {
+            if (i > 0) list.append(", ");
+            list.append("{'key': '").append(kv[i]).append("', 'value': '").append(kv[i + 1]).append("'}");
+        }
+        list.append("]");
+        try (var st = shared.createStatement()) {
+            st.execute("UPDATE " + table + " SET headers = " + list + " WHERE kafka_offset = " + offset);
+        }
+    }
+
+    /** Four rows in the window (one without headers) and one after it. */
+    void headerRows() throws Exception {
+        for (int offset = 1; offset <= 4; offset++) row("orders.events", 0, offset, 4 + offset, null, "{}");
+        row("orders.events", 0, 5, 4000, null, "{}");                         // after T1
+        headers(ORDERS_TABLE, 1, "status-code", "200", "trace-id", "t1");
+        headers(ORDERS_TABLE, 2, "status-code", "404", "status-code", "200");  // twice in one row: present once
+        headers(ORDERS_TABLE, 3, "status-code", "200", "Content_Type", "json");
+        headers(ORDERS_TABLE, 4, "a%b", "1", "a_b", "2", "axb", "3", "long", "x".repeat(129));
+        headers(ORDERS_TABLE, 5, "late", "x");
+    }
+
+    @Test
+    void headerKeysWithoutASearchCountTheNewestRowsOfTheWindow() throws Exception {
+        headerRows();
+        row("orders.events", 0, 6, 9, null, "{}");                             // no headers: read, carries none
+
+        HeaderKeysResponse r = service.headerKeys(q("orders.events", null, null, null), null, 20);
+
+        assertThat(r.sampled()).isEqualTo(5);
+        assertThat(r.keys()).extracting(HeaderKey::key)
+                .containsExactly("status-code", "Content_Type", "a%b", "a_b", "axb", "long", "trace-id");
+        HeaderKey status = r.keys().get(0);
+        assertThat(status.present()).isEqualTo(0.6);
+        assertThat(status.distinct()).isEqualTo(2);
+        assertThat(status.sampleValues()).containsExactly("200", "404");
+        HeaderKey longValue = r.keys().get(5);
+        assertThat(longValue.distinct()).isEqualTo(1);                          // counted
+        assertThat(longValue.sampleValues()).isEmpty();                         // but not listed
+        assertThat(service.headerKeys(q("orders.events", null, null, null), "", 1).keys())
+                .extracting(HeaderKey::key).containsExactly("status-code");      // an empty q is no search
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "STATUS | status-code",
+            "type   | Content_Type",
+            "a_b    | a_b",            // _ is literal: axb does not match
+            "A_B    | a_b",
+            "a%     | a%b",            // % is literal
+            "late   | ''",             // only after the window
+    })
+    void headerKeysSearchEveryRowOfTheWindowCaseInsensitivelyAndLiterally(String search, String expected) throws Exception {
+        headerRows();
+        HeaderKeysResponse r = service.headerKeys(q("orders.events", null, null, null), search, 20);
+        assertThat(r.sampled()).isEqualTo(4);
+        assertThat(r.keys()).extracting(HeaderKey::key)
+                .containsExactly(expected.isEmpty() ? new String[0] : expected.split(","));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "51"})
+    void rejectsBadHeaderKeyLimits(int limit) {
+        assertThatThrownBy(() -> service.headerKeys(q("orders.events", null, null, null), null, limit))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("limit");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "50"})
+    void acceptsHeaderKeyLimitsInRange(int limit) {
+        assertThat(service.headerKeys(q("orders.events", null, null, null), null, limit).keys()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"128, true", "129, false"})
+    void aHeaderKeySearchIsAtMost128Characters(int length, boolean ok) {
+        String search = "k".repeat(length);
+        if (ok) {
+            assertThat(service.headerKeys(q("orders.events", null, null, null), search, 20).keys()).isEmpty();
+        } else {
+            assertThatThrownBy(() -> service.headerKeys(q("orders.events", null, null, null), search, 20))
+                    .isInstanceOf(ValidationException.class).hasMessageContaining("q");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "topics     | from-topic",
+            "entity     | from-entity",
+            "entityType | from-entity,from-only",   // the entity_only topic's rows only come through the type
+    })
+    void headerKeysReadEverySourceKind(String kind, String expected) throws Exception {
+        try (var st = shared.createStatement()) {
+            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('orders.only', 'entity_only', false)");
+            st.execute("INSERT INTO entity_source_mappings (entity_type, topic) VALUES ('order', 'orders.only')");
+        }
+        row("orders.events", 0, 1, 5, null, "{}");
+        headers(ORDERS_TABLE, 1, "from-topic", "a");
+        entityRow("o-1", 0, 2, 6);
+        headers("lake.main.entity_order", 2, "from-entity", "b");
+        DuckDBTestSupport.insertEntityRow(shared, "order", "o-2", MessageRouter.computeBucket("order", "o-2", 256), "x",
+                "orders.only", 0, 3, T0.plusSeconds(7), T0.plusSeconds(7), "k3", "{}".getBytes(StandardCharsets.UTF_8));
+        headers("lake.main.entity_order", 3, "from-only", "c");
+
+        StreamQuery query = switch (kind) {
+            case "topics" -> StreamQuery.of("orders.events,payments.events", null, null, null, null, null, null, T0, T1);
+            case "entity" -> StreamQuery.of(null, "order:o-1", null, null, null, null, null, T0, T1);
+            default -> StreamQuery.of(null, null, "order", null, null, null, null, T0, T1);
+        };
+        assertThat(service.headerKeys(query, null, 20).keys()).extracting(HeaderKey::key).containsExactly(expected.split(","));
+    }
+
+    @Test
+    void headerKeysCheckTheSourceLikeTheOtherReads() throws Exception {
+        try (var st = shared.createStatement()) {
+            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('orders.only', 'entity_only', false)");
+        }
+        assertThatThrownBy(() -> service.headerKeys(q("nope", null, null, null), null, 20))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service.headerKeys(q("orders.only", null, null, null), null, 20))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("entity_only");
+        assertThatThrownBy(() -> service.headerKeys(StreamQuery.of(null, null, "ghost", null, null, null, null, T0, T1), null, 20))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
 }

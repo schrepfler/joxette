@@ -328,4 +328,64 @@ class StreamTimelineControllerTest {
            .andExpect(status().isBadRequest())
            .andExpect(jsonPath("$.errorCode").value("ERR_VALIDATION"));
     }
+
+    @Test
+    void headerKeysDefaultsTheLimitPassesTheSearchAndReturnsTheContractShape() throws Exception {
+        when(service.headerKeys(any(), eq("stat"), eq(20))).thenReturn(new HeaderKeysResponse(
+                List.of(new HeaderKey("status-code", 0.98, 3, List.of("200", "404"))), 2000));
+        mvc.perform(get("/timeline/header-keys").param("topics", "orders").param("q", "stat")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.keys[0].key").value("status-code"))
+           .andExpect(jsonPath("$.keys[0].present").value(0.98))
+           .andExpect(jsonPath("$.keys[0].distinct").value(3))
+           .andExpect(jsonPath("$.keys[0].sampleValues[1]").value("404"))
+           .andExpect(jsonPath("$.sampled").value(2000));
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).headerKeys(q.capture(), eq("stat"), eq(20));
+        assertThat(q.getValue().source()).isEqualTo(new StreamSource.Topics(List.of("orders")));
+        assertThat(q.getValue().from()).isEqualTo(T0);
+        assertThat(q.getValue().to()).isEqualTo(T0.plusSeconds(3600));
+    }
+
+    @Test
+    void headerKeysPassesAnExplicitLimitTheEntityTypeSourceAndTheServicesErrors() throws Exception {
+        when(service.headerKeys(any(), org.mockito.ArgumentMatchers.isNull(), eq(50))).thenReturn(new HeaderKeysResponse(List.of(), 0));
+        mvc.perform(get("/timeline/header-keys").param("entityType", "order").param("limit", "50")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.keys").isEmpty());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).headerKeys(q.capture(), org.mockito.ArgumentMatchers.isNull(), eq(50));
+        assertThat(q.getValue().source()).isEqualTo(new StreamSource.EntityType("order"));
+
+        when(service.headerKeys(any(), eq("x"), anyInt()))
+                .thenThrow(com.joxette.api.error.ValidationException.field("q", "longer than 128 characters"));
+        mvc.perform(get("/timeline/header-keys").param("topics", "orders").param("q", "x")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errorCode").value("ERR_VALIDATION"));
+        when(service.headerKeys(any(), eq("slow"), anyInt()))
+                .thenThrow(UpstreamUnavailableException.database("stream query timed out after 10000 ms", null));
+        mvc.perform(get("/timeline/header-keys").param("topics", "orders").param("q", "slow")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isServiceUnavailable());
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "NULL", value = {
+            "NULL,   NULL,      2026-12-06T10:00:00Z, 2026-12-06T11:00:00Z",   // no source
+            "orders, order:o-1, 2026-12-06T10:00:00Z, 2026-12-06T11:00:00Z",   // two sources
+            "orders, NULL,      2026-12-06T11:00:00Z, 2026-12-06T10:00:00Z",   // from after to
+            "orders, NULL,      NULL,                 2026-12-06T11:00:00Z",   // no from
+    })
+    void headerKeysRejectsABadSourceOrWindow(String topics, String entity, String from, String to) throws Exception {
+        var req = get("/timeline/header-keys");
+        if (topics != null) req.param("topics", topics);
+        if (entity != null) req.param("entity", entity);
+        if (from != null) req.param("from", from);
+        if (to != null) req.param("to", to);
+        mvc.perform(req).andExpect(status().isBadRequest());
+        verify(service, org.mockito.Mockito.never()).headerKeys(any(), any(), anyInt());
+    }
 }

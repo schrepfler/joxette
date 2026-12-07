@@ -89,6 +89,46 @@ public class StreamService {
         return new ValuesResponse(out);
     }
 
+    // ------------------------------------------------------------------ header keys
+
+    /**
+     * The header keys of {@code q}'s source in its window: the newest {@link StreamLimits#HEADER_KEYS_SAMPLE} rows without
+     * {@code search} (null or empty), every row with it. Checked against the config tables like the other reads; runs on
+     * the density and events pool.
+     */
+    public HeaderKeysResponse headerKeys(StreamQuery q, String search, int limit) {
+        if (limit < 1 || limit > StreamLimits.MAX_HEADER_KEYS) {
+            throw ValidationException.field("limit", "must be between 1 and " + StreamLimits.MAX_HEADER_KEYS);
+        }
+        String text = search == null || search.isEmpty() ? null : search;
+        if (text != null && text.length() > StreamLimits.MAX_HEADER_KEY_QUERY_CHARS) {
+            throw ValidationException.field("q", "longer than " + StreamLimits.MAX_HEADER_KEY_QUERY_CHARS + " characters");
+        }
+        ResolvedSource src = catalog.resolve(q);
+        return executor.query(sql.headerKeys(src, q.from(), q.to(), text, limit), rs -> {
+            int sampled = 0;
+            List<HeaderKey> keys = new ArrayList<>();
+            while (rs.next()) {
+                sampled = (int) rs.getLong("sampled");
+                String key = rs.getString("header_key");
+                if (key == null) continue;
+                long rows = rs.getLong("row_count");
+                keys.add(new HeaderKey(key, sampled == 0 ? 0 : (double) rows / sampled, (int) rs.getLong("distinct_values"),
+                        strings(rs.getArray("sample_values"))));
+            }
+            return new HeaderKeysResponse(keys, sampled);
+        });
+    }
+
+    private static List<String> strings(java.sql.Array array) throws SQLException {
+        if (array == null) return List.of();
+        // java.sql.Array.getArray() returns Object[], not String[]
+        Object[] values = (Object[]) array.getArray();
+        List<String> out = new ArrayList<>(values.length);
+        for (Object v : values) if (v != null) out.add(v.toString());
+        return out;
+    }
+
     // ------------------------------------------------------------------ density
 
     static final long MAX_STEP_SECONDS = 366L * 86400;

@@ -223,6 +223,44 @@ public final class StreamSql {
         return s.build();
     }
 
+    /**
+     * Header keys of the rows read, by the rows carrying them, then key. Without {@code search} the rows read are the newest
+     * {@link StreamLimits#HEADER_KEYS_SAMPLE} of the window in the {@link #fieldsSample} order; with it every row of the
+     * window, keeping the keys that contain it case-insensitively and literally (escaped by {@link #escapeLike}, bound).
+     * Columns: {@code sampled} (rows read) on every row; {@code header_key}, {@code row_count}, {@code distinct_values}
+     * (capped) and {@code sample_values} (sorted, short values only), all NULL on the single row of an empty result.
+     */
+    public SqlQuery headerKeys(ResolvedSource src, Instant from, Instant to, String search, int limit) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src, from, to);
+        s.text("), rows_read AS MATERIALIZED (SELECT row_number() OVER () AS rid, headers FROM (SELECT headers FROM src");
+        if (search == null) {
+            s.text(" ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset LIMIT ")
+             .param("CAST(? AS INTEGER)", StreamLimits.HEADER_KEYS_SAMPLE);
+        }
+        s.text(")), pairs AS (SELECT rid, struct_extract(h, 'key') AS k, struct_extract(h, 'value') AS v"
+                + " FROM (SELECT rid, unnest(headers) AS h FROM rows_read))");
+        s.text(", keyed AS (SELECT k, count(DISTINCT rid) AS row_count, least(count(DISTINCT v), "
+                + StreamLimits.MAX_HEADER_DISTINCT + ") AS distinct_values,"
+                + " list_slice(list_sort(list_distinct(list(CASE WHEN length(v) <= " + StreamLimits.MAX_HEADER_SAMPLE_VALUE_CHARS
+                + " THEN v END))), 1, " + StreamLimits.HEADER_SAMPLE_VALUES + ") AS sample_values"
+                + " FROM pairs WHERE k IS NOT NULL");
+        if (search != null) {
+            s.text(" AND k ILIKE '%' || ").param("CAST(? AS VARCHAR)", escapeLike(search)).text(" || '%' ESCAPE '\\'");
+        }
+        s.text(" GROUP BY k ORDER BY row_count DESC, k LIMIT ").param("CAST(? AS INTEGER)", limit).text(")");
+        s.text(" SELECT r.n AS sampled, keyed.k AS header_key, keyed.row_count, keyed.distinct_values, keyed.sample_values"
+                + " FROM (SELECT count(*) AS n FROM rows_read) r LEFT JOIN keyed ON TRUE"
+                + " ORDER BY keyed.row_count DESC NULLS LAST, keyed.k");
+        return s.build();
+    }
+
+    /** {@code text} for a LIKE pattern with {@code ESCAPE '\'}: backslash, {@code %} and {@code _} match themselves. */
+    static String escapeLike(String text) {
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
     // ------------------------------------------------------------------ pieces
 
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {

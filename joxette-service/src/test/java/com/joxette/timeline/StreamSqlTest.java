@@ -338,4 +338,40 @@ class StreamSqlTest {
             assertThat(r.get("to_us")).isEqualTo(StreamSql.micros(T0.plusSeconds(99999)));
         });
     }
+
+    @Test
+    void headerKeysBindTheEscapedSearchAndTheLimitAndSampleLikeFields() throws Exception {
+        general("orders.events", 0, 1, 5, "k1", "{}", null, "h", "v");
+
+        SqlQuery search = sql.headerKeys(both(), T0, T1, "x' OR 1=1 --%_\\", 7);
+        assertThat(search.sql()).contains("ILIKE '%' || CAST(? AS VARCHAR) || '%' ESCAPE '\\'")
+                .doesNotContain("OR 1=1")
+                .doesNotContain("kafka_offset LIMIT");           // a search scans every row of the window
+        assertThat(search.params()).contains("x' OR 1=1 --\\%\\_\\\\", 7);
+        assertThat(run(search)).singleElement().satisfies(r -> {
+            assertThat(r.get("header_key")).isNull();           // nothing matches: one row still carries the count
+            assertThat(r.get("sampled")).isEqualTo(1L);
+        });
+
+        SqlQuery sample = sql.headerKeys(both(), T0, T1, null, 20);
+        assertThat(sample.sql()).contains("ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset LIMIT CAST(? AS INTEGER)")
+                .doesNotContain("ILIKE");
+        assertThat(sample.params()).contains(StreamLimits.HEADER_KEYS_SAMPLE, 20);
+        assertThat(run(sample)).singleElement().satisfies(r -> {
+            assertThat(r.get("header_key")).isEqualTo("h");
+            assertThat(r.get("row_count")).isEqualTo(1L);
+            assertThat(r.get("sampled")).isEqualTo(1L);
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "plain  | plain",
+            "50%    | 50\\%",
+            "a_b    | a\\_b",
+    })
+    void escapeLikeMakesPercentAndUnderscoreLiteral(String text, String escaped) {
+        assertThat(StreamSql.escapeLike(text)).isEqualTo(escaped);
+        assertThat(StreamSql.escapeLike("a\\b")).isEqualTo("a\\\\b");
+    }
 }
