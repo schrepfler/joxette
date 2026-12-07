@@ -440,6 +440,18 @@ class StreamServiceTest {
         assertThat(r.values()).extracting(v -> v.value() + "=" + v.count()).containsExactly(expected.split(","));
     }
 
+    @Test
+    void leavesOutValuesLongerThanAFilterValueMayBe() throws Exception {
+        String fits = "a".repeat(StreamLimits.MAX_VALUE_CHARS);
+        String tooLong = "b".repeat(StreamLimits.MAX_VALUE_CHARS + 1);
+        row("orders.events", 0, 1, 5, null, "{\"s\":\"" + fits + "\"}");
+        row("orders.events", 0, 2, 6, null, "{\"s\":\"" + tooLong + "\"}");
+        row("orders.events", 0, 3, 7, null, "{\"s\":\"" + tooLong + "\"}");
+        ValuesResponse r = service.values(new StreamSource.Topics(List.of("orders.events")), StreamDimension.filterKey("json:$.s", "dim"),
+                List.of(), null, 50, T0, T1);
+        assertThat(r.values()).extracting(ValueCount::value).containsExactly(fits);
+    }
+
     @ParameterizedTest
     @CsvSource({"0", "201"})
     void rejectsBadValueLimits(int limit) {

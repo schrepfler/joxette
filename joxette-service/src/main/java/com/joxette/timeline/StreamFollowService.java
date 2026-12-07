@@ -53,9 +53,10 @@ public class StreamFollowService {
             if (bus.activeSubscriptionCount() + needed > max) throw ConflictException.followCapacityReached(max);
 
             if (src.entityType() != null) {
-                // one type-wide subscription: every entity of the type, from every topic
+                // one type-wide subscription: every entity of the type, from every topic (buffer sized per routed topic)
                 String type = src.entityType().type();
-                FollowSubscription<EntityRecord, ?> follow = FollowSubscription.forEntity(bus.subscribeEntityType(type));
+                FollowSubscription<EntityRecord, ?> follow = FollowSubscription.forEntity(
+                        bus.subscribeEntityType(type, src.entityType().routedTopics().size()));
                 feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q)));
             } else if (src.isEntity()) {
                 String type = src.entity().type();

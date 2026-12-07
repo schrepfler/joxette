@@ -12,6 +12,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.charset.StandardCharsets;
@@ -219,7 +220,7 @@ class CassetteRecordingBusTest {
 
     @Test
     void aTypeWideSubscriptionReceivesEveryEntityOfTheTypeAndCountsOnce() {
-        CassetteRecordingBus.EntitySubscription sub = bus.subscribeEntityType("order");
+        CassetteRecordingBus.EntitySubscription sub = bus.subscribeEntityType("order", 1);
         assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
         bus.publish(batchWithEntityRoutes("orders.events",
                 new EntityRoute("order", "o-1", 0, "Created", "orders.events"),
@@ -232,9 +233,19 @@ class CassetteRecordingBusTest {
         assertThat(sub.queue()).hasSize(2);
     }
 
+    @ParameterizedTest(name = "{0} routed topics -> {1} x the default capacity")
+    @CsvSource({"0, 1", "1, 1", "3, 3", "20, 20"})
+    void aTypeWideSubscriptionHasTheDefaultCapacityPerRoutedTopic(int routedTopics, int factor) {
+        props.getReplay().getFollow().setBufferCapacity(100);
+        CassetteRecordingBus sized = new CassetteRecordingBus(props);
+        CassetteRecordingBus.EntitySubscription sub = sized.subscribeEntityType("order", routedTopics);
+        assertThat(sub.queue().remainingCapacity()).isEqualTo(100 * factor);
+        assertThat(sized.subscribeEntity("order", "o-1").queue().remainingCapacity()).isEqualTo(100);
+    }
+
     @Test
     void aTypeWideAndAnIdSubscriptionBothReceiveTheirEntity() {
-        CassetteRecordingBus.EntitySubscription wide = bus.subscribeEntityType("order");
+        CassetteRecordingBus.EntitySubscription wide = bus.subscribeEntityType("order", 1);
         CassetteRecordingBus.EntitySubscription one = bus.subscribeEntity("order", "o-1");
         assertThat(bus.activeSubscriptionCount()).isEqualTo(2);
         bus.publish(batchWithEntityRoutes("orders.events",

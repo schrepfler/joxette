@@ -192,7 +192,10 @@ public final class StreamSql {
         return s.build();
     }
 
-    /** Top values of {@code dim} in [from, to) by count, then value; hide filters apply; an empty prefix means none. */
+    /**
+     * Top values of {@code dim} in [from, to) by count, then value; hide filters apply; an empty prefix means none.
+     * Values longer than {@link StreamLimits#MAX_VALUE_CHARS} are left out: no filter chip could carry them.
+     */
     public SqlQuery values(ResolvedSource src, StreamDimension dim, List<StreamFilter> hide, String prefix, int limit,
                            Instant from, Instant to) {
         Sql s = new Sql();
@@ -202,8 +205,8 @@ public final class StreamSql {
         value(s, dim);
         s.text(" AS v FROM src");
         where(s, src, hide, from, to);
-        s.text(") SELECT v, count(*) AS n FROM keyed");
-        if (prefix != null && !prefix.isEmpty()) s.text(" WHERE starts_with(v, ").param("CAST(? AS VARCHAR)", prefix).text(")");
+        s.text(") SELECT v, count(*) AS n FROM keyed WHERE length(v) <= ").param("CAST(? AS INTEGER)", StreamLimits.MAX_VALUE_CHARS);
+        if (prefix != null && !prefix.isEmpty()) s.text(" AND starts_with(v, ").param("CAST(? AS VARCHAR)", prefix).text(")");
         s.text(" GROUP BY v ORDER BY n DESC, v LIMIT ").param("CAST(? AS INTEGER)", limit);
         return s.build();
     }

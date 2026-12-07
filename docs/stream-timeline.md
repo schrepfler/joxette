@@ -26,7 +26,7 @@ not from DuckDB.
 | Endpoint | Notes |
 |---|---|
 | `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
-| `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`. `preview` is the first 256 chars of the value. Optional `find`. |
+| `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`, plus `entity_id` for row-per-entity sources (an entity type source, or `entity:<type>` lanes), so a message routed to two entities shows once per entity. `preview` is the first 256 chars of the value. Optional `find`. |
 | `GET /v1/timeline/follow` | SSE, see below. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
 | `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide filters apply. |
@@ -74,13 +74,16 @@ rules: the first entity of the type when a message has several (history shows on
 ### Entity type source
 
 `entityType=<type>` reads `lake.main.entity_<type>` for every entity and every topic (so `entity_only` topics are covered).
+Only entity types matching `[a-z][a-z0-9_]{0,63}` can be used: a type longer than 64 characters can't be a timeline
+source or an `entity:<type>` lanes / colour dimension (400).
 Lanes default to `entity:<type>` (one per entity); another type's entity dimension is a 400; events carry `entity` from the
 row, once per entity; `unattributed` is `null`. Follow uses one type-wide recording-bus subscription. Live, a message routed
 to two entities of the type shows once (follow de-duplicates per (topic, partition) offset); history shows it per entity.
 
 In the UI the source is `entities:<type>` (`p<i>.src`; its remembered grouping is keyed `entities:<type>`), opened from
 the entity type page at `/entities/<type>/timeline` (locked, one panel, no summary) or from the source picker's
-"Entity type" row on `/timeline`. Fit has no range for it: no endpoint gives the type's earliest `firstSeen`.
+"Entity type" row on `/timeline`. Fit has no range for it: no endpoint gives the type's earliest `firstSeen`, so Fit is
+disabled when every panel is an entity type source, and such panels are left out of a Fit across stacked panels.
 
 ### Follow
 

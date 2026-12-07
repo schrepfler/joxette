@@ -3134,7 +3134,7 @@
         }, {
           "name" : "lanesBy",
           "in" : "query",
-          "description" : "topic | partition | messageType | header:<key> | json:<path>",
+          "description" : "topic | partition | messageType | header:<key> | json:<path> | entity:<type>",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3142,7 +3142,7 @@
         }, {
           "name" : "colourBy",
           "in" : "query",
-          "description" : "Same dimensions as lanesBy; optional",
+          "description" : "Same dimensions as lanesBy, entity:<type> included; optional",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -9055,7 +9055,7 @@
           },
           "entityTypes" : {
             "type" : "array",
-            "description" : "Entity types routed from the source topics; empty for an entity source",
+            "description" : "Entity types routed from the source topics; [type] for an entity type source; empty for an entity source",
             "items" : {
               "type" : "string"
             }

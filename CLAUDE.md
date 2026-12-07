@@ -481,7 +481,7 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 
 Source: `topics=a,b`, `entity=<type>:<id>` or `entityType=<type>` (every entity of one type, whole `entity_<type>` table, lanes default `entity:<type>`, follow via `CassetteRecordingBus.subscribeEntityType`).
 
-All of them run on per-query `duplicate()`s of `streamsDuckDbConnection` (10 s timeout including queue wait, 503 on timeout), never on the shared connection: density, events and follow probes share 8 platform threads; `/record` has its own 2.
+All of them run on per-query `duplicate()`s of `streamsDuckDbConnection` (10 s timeout including queue wait, 503 on timeout), never on the shared connection: density, events, `/fields`, `/values` and follow probes share 8 platform threads; `/record` has its own 2.
 
 Entity replay shaping params:
 - `output` = `events` (default) \| `state` (fold to current-state JSON; `state_fold` = `merge_patch` \| `last_value` \| `last_per_topic`) \| `diff` (per-event field deltas)

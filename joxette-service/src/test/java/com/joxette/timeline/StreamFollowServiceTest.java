@@ -175,12 +175,12 @@ class StreamFollowServiceTest {
     @Test
     void anEntityTypeFollowSubscribesOnceTypeWideAndEmitsEachEntitysEvents() {
         CassetteRecordingBus bus = spy(new CassetteRecordingBus(props));
-        when(catalog.resolve(any())).thenReturn(ResolvedSource.ofEntityType("order", List.of("orders.events"), Map.of()));
+        when(catalog.resolve(any())).thenReturn(ResolvedSource.ofEntityType("order", List.of("orders.events", "payments.events"), Map.of()));
         when(catalog.laneStates(any())).thenReturn(Map.of("orders.events", LaneStatus.State.RECORDING));
         CapturingEmitter emitter = new CapturingEmitter();
         StreamFollowSession session = service(bus).open(StreamQuery.forFollow(null, null, "order", null, null, null), writer(emitter));
         try {
-            verify(bus, times(1)).subscribeEntityType("order");
+            verify(bus, times(1)).subscribeEntityType("order", 2);   // sized for both routed topics
             verify(bus, never()).subscribeTopic(any());
             assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
             KafkaMessage m = new KafkaMessage("orders.events", 0, 42L, 1_700_000_000_000L, "k",

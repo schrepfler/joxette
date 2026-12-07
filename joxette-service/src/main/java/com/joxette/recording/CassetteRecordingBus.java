@@ -190,10 +190,15 @@ public class CassetteRecordingBus {
         return sub;
     }
 
-    /** Every routed record of {@code entityType}, whatever its id (the stream timeline's entity type source). */
-    public EntitySubscription subscribeEntityType(String entityType) {
+    /**
+     * Every routed record of {@code entityType}, whatever its id (the stream timeline's entity type source).
+     * It carries what {@code routedTopics} topic subscriptions would, so its buffer is the default capacity
+     * per routed topic (at least one).
+     */
+    public EntitySubscription subscribeEntityType(String entityType, int routedTopics) {
         Objects.requireNonNull(entityType, "entityType");
-        EntitySubscription sub = new EntitySubscription(new EntityKey(entityType, ""), defaultCapacity, true);
+        int capacity = (int) Math.min(Integer.MAX_VALUE - 8, (long) defaultCapacity * Math.max(1, routedTopics));
+        EntitySubscription sub = new EntitySubscription(new EntityKey(entityType, ""), capacity, true);
         typeSubs.computeIfAbsent(entityType, k -> new CopyOnWriteArrayList<>()).add(sub);
         return sub;
     }

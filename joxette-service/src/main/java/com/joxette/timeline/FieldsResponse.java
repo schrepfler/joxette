@@ -9,7 +9,7 @@ import java.util.List;
 @Schema(description = "JSON paths detected in recent values of a source, plus what the default grouping needs")
 public record FieldsResponse(
         @Schema(description = "Sorted by present descending, then path; at most 200") List<FieldPath> paths,
-        @Schema(description = "Entity types routed from the source topics; empty for an entity source") List<String> entityTypes,
+        @Schema(description = "Entity types routed from the source topics; [type] for an entity type source; empty for an entity source") List<String> entityTypes,
         @Schema(description = "True when a sampled row has a message type") boolean messageTypes,
         @Schema(description = "Rows sampled") int sampled) {
     public FieldsResponse {
