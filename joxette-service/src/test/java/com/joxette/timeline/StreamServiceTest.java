@@ -389,4 +389,23 @@ class StreamServiceTest {
         }
         assertThat(seen).containsExactly("2:o-1", "2:o-2", "2:o-3", "3:o-1");
     }
+
+    @Test
+    void fieldsSampleRecentValuesAndReportRoutingForTheDefaultGrouping() throws Exception {
+        row("orders.events", 0, 1, 5, "Created", "{\"status\":\"PAID\"}");
+        row("orders.events", 0, 2, 6, null, "{\"status\":\"OPEN\",\"n\":1}");
+        FieldsResponse f = service.fields(q("orders.events", null, null, null), 2000);
+        assertThat(f.paths()).extracting(FieldPath::path).containsExactly("$.status", "$.n");
+        assertThat(f.entityTypes()).containsExactly("order");
+        assertThat(f.messageTypes()).isTrue();
+        assertThat(f.sampled()).isEqualTo(2);
+        assertThat(service.fields(q("orders.events", null, null, null), 1).sampled()).isEqualTo(1);   // newest first
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "5001"})
+    void rejectsBadSampleSizes(int sample) {
+        assertThatThrownBy(() -> service.fields(q("orders.events", null, null, null), sample))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("sample");
+    }
 }

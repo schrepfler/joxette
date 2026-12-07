@@ -182,6 +182,16 @@ public final class StreamSql {
         return s.build();
     }
 
+    /** The newest {@code sample} values in the window (text, or NULL when not UTF-8 or too large) and their message types. */
+    public SqlQuery fieldsSample(ResolvedSource src, Instant from, Instant to, int sample) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src, from, to);
+        s.text(") SELECT CASE WHEN octet_length(kafka_value) <= " + StreamLimits.MAX_FIELDS_VALUE_BYTES + " THEN " + VALUE_TEXT
+                + " END AS v, message_type FROM src ORDER BY kafka_timestamp DESC LIMIT ").param("CAST(? AS INTEGER)", sample);
+        return s.build();
+    }
+
     // ------------------------------------------------------------------ pieces
 
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {

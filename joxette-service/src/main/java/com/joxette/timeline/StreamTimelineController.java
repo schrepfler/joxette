@@ -82,6 +82,21 @@ public class StreamTimelineController {
         return service.events(q, limit, cursor, StreamFind.parse(find));
     }
 
+    @Operation(summary = "JSON paths detected in recent values",
+            description = "Samples the newest `sample` values (default 2000, max 5000) in [from, to). Paths: depth <= 6, at most 200, "
+                    + "only the $.a.b[0] subset; arrays by their first element. Also returns the entity types routed from the source "
+                    + "topics and whether any sampled row has a message type (the UI's default grouping).")
+    @GetMapping("/fields")
+    public FieldsResponse fields(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
+            @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @RequestParam Instant from,
+            @RequestParam Instant to,
+            @Parameter(description = "Rows to sample, newest first (1-5000)")
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample) {
+        return service.fields(StreamQuery.of(topics, entity, null, null, null, null, from, to), sample);
+    }
+
     @Operation(summary = "One event's full value and headers",
             description = "Looks the record up by (topic, partition, offset) within a second of its Kafka timestamp `at`, "
                     + "on the timeline's own connections. 404 when it is not there.")

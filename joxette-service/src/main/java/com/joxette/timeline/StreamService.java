@@ -44,6 +44,28 @@ public class StreamService {
         this.lookupCatalog = lookups == executor ? catalog : new StreamCatalog(lookups, sql);
     }
 
+    // ------------------------------------------------------------------ fields
+
+    public FieldsResponse fields(StreamQuery q, int sample) {
+        if (sample < 1 || sample > StreamLimits.MAX_FIELDS_SAMPLE) {
+            throw ValidationException.field("sample", "must be between 1 and " + StreamLimits.MAX_FIELDS_SAMPLE);
+        }
+        ResolvedSource src = catalog.resolve(q);
+        JsonFieldSampler sampler = new JsonFieldSampler();
+        boolean[] messageTypes = {false};
+        int sampled = executor.query(sql.fieldsSample(src, q.from(), q.to(), sample), rs -> {
+            int n = 0;
+            while (rs.next()) {
+                n++;
+                sampler.add(rs.getString("v"));
+                if (rs.getString("message_type") != null) messageTypes[0] = true;
+            }
+            return n;
+        });
+        List<String> types = src.isEntity() ? List.of() : catalog.entityTypesForTopics(src.laneTopics());
+        return new FieldsResponse(sampler.result(), types, messageTypes[0], sampled);
+    }
+
     // ------------------------------------------------------------------ density
 
     static final long MAX_STEP_SECONDS = 366L * 86400;

@@ -19,6 +19,10 @@ public final class StreamLimits {
     public static final int MAX_CONCURRENT_QUERIES = 8;
     /** Slots in the separate pool for one-record lookups, so they never queue behind density and events queries. */
     public static final int MAX_CONCURRENT_LOOKUPS = 2;
+    public static final int DEFAULT_FIELDS_SAMPLE = 2000;
+    public static final int MAX_FIELDS_SAMPLE = 5000;
+    /** Values larger than this are not walked by /fields (they still count as sampled rows). */
+    public static final int MAX_FIELDS_VALUE_BYTES = 256 * 1024;
     public static final Duration QUERY_TIMEOUT = Duration.ofSeconds(10);
 
     /** The lane (and colour) value of a NULL dimension value. Shared with the UI. */

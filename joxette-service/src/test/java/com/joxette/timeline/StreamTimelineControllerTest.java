@@ -211,4 +211,17 @@ class StreamTimelineControllerTest {
         m.perform(get("/streams/abc"));
         verify(sc).getStream(eq("abc"));
     }
+
+    @Test
+    void fieldsDefaultsTheSampleAndReturnsTheContractShape() throws Exception {
+        when(service.fields(any(), eq(2000))).thenReturn(new FieldsResponse(
+                List.of(new FieldPath("$.status", 1.0, 2, List.of("PAID", "OPEN"))), List.of("order"), true, 2));
+        mvc.perform(get("/timeline/fields").param("topics", "orders")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.paths[0].path").value("$.status"))
+           .andExpect(jsonPath("$.paths[0].sampleValues[1]").value("OPEN"))
+           .andExpect(jsonPath("$.entityTypes[0]").value("order"))
+           .andExpect(jsonPath("$.messageTypes").value(true));
+    }
 }
