@@ -112,7 +112,8 @@ public final class StreamSql {
 
     /**
      * Events after {@code after} (exclusive) in {@code (kafka_timestamp, topic, partition, offset)}
-     * order. Callers pass {@code limit + 1} to detect a further page.
+     * order. Callers pass {@code limit + 1} to detect a further page. With dim chips a {@code dimmed} column says whether
+     * the row misses one ({@link #sqlDims}); they select nothing.
      *
      * @param findEntityTypes entity types routed from the source topics, with bucket counts; used by {@code find=entity:}
      */
@@ -139,7 +140,14 @@ public final class StreamSql {
         value(s, q.lanesBy());
         s.text(" AS lane, ");
         colour(s, q.colourBy());
-        s.text(" AS colour FROM src");
+        s.text(" AS colour");
+        boolean dims = !q.dims().isEmpty();
+        if (dims) {
+            s.text(", ");
+            dimmed(s, src, q.dims());
+            s.text(" AS dimmed");
+        }
+        s.text(" FROM src");
         where(s, src, q.serverFilters(), from, q.to());
         if (find != null) {
             s.text(" AND ");
@@ -148,7 +156,8 @@ public final class StreamSql {
         s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset, entity_id ORDER BY recorded_at DESC) = 1)");
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
-                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
+                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (dims ? ", dimmed" : "")
+                + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
         // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
         // A cursor without one (an older cursor) resumes after the whole message, as before.
         boolean byEntity = rowPerEntity(src);
@@ -323,6 +332,38 @@ public final class StreamSql {
         s.text(" AS VARCHAR), '" + StreamLimits.NONE + "')");
     }
 
+    /**
+     * The dim chips judged in SQL: every chip but an entity chip of another type than the rows' own entity table, which
+     * the caller judges from the routing rules.
+     */
+    static List<StreamFilter> sqlDims(ResolvedSource src, List<StreamFilter> dims) {
+        return dims.stream().filter(d -> d.key().kind() != StreamDimension.Kind.ENTITY || sameEntityTable(src, d.key().arg())).toList();
+    }
+
+    /**
+     * {@code NOT (<chip 1 matches> AND ...)} over {@link #sqlDims}, or a NULL BOOLEAN when there are none. A chip matches
+     * when the row's value (the filters' {@link #value} expression, so NULL is {@code (none)}) equals it; a JSON chip on a
+     * value that is not JSON (or not UTF-8, or NULL) cannot be judged and matches, as in the browser.
+     */
+    private static void dimmed(Sql s, ResolvedSource src, List<StreamFilter> dims) {
+        List<StreamFilter> judged = sqlDims(src, dims);
+        if (judged.isEmpty()) {
+            s.text("CAST(NULL AS BOOLEAN)");
+            return;
+        }
+        s.text("NOT (");
+        for (int i = 0; i < judged.size(); i++) {
+            if (i > 0) s.text(" AND ");
+            StreamFilter d = judged.get(i);
+            boolean json = d.key().kind() == StreamDimension.Kind.JSON;
+            s.text(json ? "(CASE WHEN COALESCE(json_valid(" + VALUE_TEXT + "), FALSE) THEN " : "(");
+            value(s, d.key());
+            s.text(" = ").param("CAST(? AS VARCHAR)", d.value());
+            s.text(json ? " ELSE TRUE END)" : ")");
+        }
+        s.text(")");
+    }
+
     private static void colour(Sql s, StreamDimension d) {
         if (d == null) s.text("CAST(NULL AS VARCHAR)");
         else value(s, d);
@@ -362,7 +403,7 @@ public final class StreamSql {
     }
 
     /** Whether the rows already are {@code type}'s entity table (entity lanes, an entity source or an entity type source). */
-    private static boolean sameEntityTable(ResolvedSource src, String type) {
+    static boolean sameEntityTable(ResolvedSource src, String type) {
         return (src.entityLanes() != null && src.entityLanes().type().equals(type))
                 || (src.isEntity() && src.entity().type().equals(type))
                 || (src.entityType() != null && src.entityType().type().equals(type));

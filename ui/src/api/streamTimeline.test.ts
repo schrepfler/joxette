@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  encodeFilter, NotFoundError, queryParams, streamQueryId, streamTimelineApi, StreamUnavailableError,
-  type StreamQueryParams, type StreamSource,
+  dimKeyOf, encodeFilter, NotFoundError, queryParams, serverDimmed, streamEventsQueryId, streamQueryId, streamTimelineApi,
+  StreamUnavailableError, type FilterChip, type StreamQueryParams, type StreamSource,
 } from './streamTimeline'
 import { streamStatusStore } from '../stores/streamStatus'
 
@@ -105,6 +105,46 @@ describe('streamTimeline api', () => {
     expect(streamQueryId({ ...withOnly, hide: [...withOnly.hide].reverse() })).toBe(streamQueryId(withOnly))
     expect(new URL(streamTimelineApi.followUrl(withOnly)).searchParams.getAll('filter'))
       .toEqual(['hide:json:$.note:a,b', 'only:messageType:OrderPaid'])
+  })
+})
+
+describe('server-judged dim chips', () => {
+  const dimA: FilterChip = { mode: 'dim', key: 'json:$.deep.code', value: 'C1' }
+  const dimB: FilterChip = { mode: 'dim', key: 'header:region', value: 'eu' }
+  const withDims: StreamQueryParams = { ...q, hide: [...q.hide, dimA, dimB] }
+
+  it('sends dim chips as dim=<key>:<value> to events and follow, never to density', async () => {
+    expect(queryParams(withDims, false, true)).toEqual([
+      ['topics', 'orders,payments'], ['lanesBy', 'topic'], ['colourBy', 'header:__TypeId__'],
+      ['filter', 'hide:json:$.note:a,b'], ['dim', 'json:$.deep.code:C1'], ['dim', 'header:region:eu'],
+    ])
+    expect(new URL(streamTimelineApi.followUrl(withDims)).searchParams.getAll('dim')).toEqual(['json:$.deep.code:C1', 'header:region:eu'])
+    const fetchFn = mockFetch(200, { events: [], cursor: null, hasMore: false })
+    await streamTimelineApi.events(withDims, 0, 1000, {})
+    expect(new URL(String(fetchFn.mock.calls[0][0])).searchParams.getAll('dim')).toEqual(['json:$.deep.code:C1', 'header:region:eu'])
+    mockFetch(200, { from: '', to: '', stepSeconds: 60, lanesBy: 'topic', colourBy: null, lanes: [], other: null })
+    await streamTimelineApi.density(withDims, 0, 1000, 60)
+    const densityUrl = new URL(String((fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0]))
+    expect(densityUrl.searchParams.has('dim')).toBe(false)
+  })
+
+  it('gives events and follow their own key with the sorted dim chips; density keeps its key', () => {
+    expect(streamEventsQueryId(withDims)).not.toBe(streamEventsQueryId(q))
+    expect(streamEventsQueryId({ ...withDims, hide: [...withDims.hide].reverse() })).toBe(streamEventsQueryId(withDims))
+    expect(streamEventsQueryId({ ...withDims, hide: [...q.hide, { ...dimA, value: 'C2' }, dimB] })).not.toBe(streamEventsQueryId(withDims))
+    expect(streamQueryId(withDims, true)).toBe(streamQueryId(q, true))
+    expect(streamEventsQueryId({ ...q, pinned: ['other'] })).toBe(streamEventsQueryId(q))   // pinning is density's alone
+  })
+
+  it('remembers which dim chips judged each fetched event', async () => {
+    const ev = { topic: 'orders', partition: 0, offset: 1, timestamp: '2026-12-06T10:00:00Z', recordedAt: '', key: null,
+      messageType: null, lane: 'orders', colour: null, entity: null, preview: null, dimmed: true }
+    mockFetch(200, { events: [ev], cursor: null, hasMore: false })
+    const [got] = (await streamTimelineApi.events(withDims, 0, 1000, {})).events
+    expect(serverDimmed(got, dimKeyOf([dimB, dimA]))).toBe(true)
+    expect(serverDimmed(got, dimKeyOf([dimA]))).toBeUndefined()      // judged for other chips: the browser decides
+    expect(serverDimmed({ ...ev, dimmed: undefined }, dimKeyOf([dimA]))).toBeUndefined()
+    expect(serverDimmed({ ...ev, dimmed: false }, dimKeyOf([dimA]))).toBe(false)   // an event never stamped is taken as is
   })
 })
 

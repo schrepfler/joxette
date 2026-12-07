@@ -69,6 +69,35 @@ public final class EventValues {
     }
 
     /**
+     * Null without dim chips; else whether the record misses any of them, as {@code StreamSql}'s {@code dimmed} column.
+     * A chip that cannot be judged matches: a JSON chip on a value that is not JSON, and an entity chip of a type for
+     * which {@code entityKnown} says no routing was read.
+     */
+    public static Boolean dimmed(List<StreamFilter> dims, Fields f, java.util.function.Predicate<String> entityKnown) {
+        if (dims.isEmpty()) return null;
+        for (StreamFilter d : dims) {
+            boolean judgeable = switch (d.key().kind()) {
+                case JSON -> isJson(f.value());
+                case ENTITY -> entityKnown.test(d.key().arg());
+                default -> true;
+            };
+            if (judgeable && !value(d.key(), f).equals(d.value())) return true;
+        }
+        return false;
+    }
+
+    /** {@code COALESCE(json_valid(TRY(decode(value))), FALSE)}. */
+    public static boolean isJson(byte[] value) {
+        String text = utf8OrNull(value);
+        if (text == null) return false;
+        try {
+            return !MAPPER.readTree(text).isMissingNode();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * {@code TRY(json_extract_string(TRY(decode(value)), path))} for the allowlisted path subset.
      * Matches DuckDB on invalid JSON (NULL), duplicate keys (first wins) and integers (raw token).
      * Known gap: floating-point numbers are printed with Java's {@code Double.toString}

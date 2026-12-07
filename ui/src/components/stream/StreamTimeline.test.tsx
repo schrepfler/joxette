@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { FC, ReactNode } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
-import { NotFoundError, streamTimelineApi, StreamUnavailableError, type DensityResponse, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import { NotFoundError, queryParams, streamTimelineApi, StreamUnavailableError, type DensityResponse, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
 import { DEFAULT_SPAN_MS, setWindow, timeWindowStore, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { FakeEventSource } from '../../test/fakeEventSource'
@@ -656,6 +656,15 @@ describe('StreamTimeline final-review fixes', () => {
     expect(screen.queryByTestId('stream-chip-note')).toBeNull()
   })
 
+  it('a dim chip the server judged needs no note, and fades the events the server says miss it', async () => {
+    const cut = `{"status":"PAID","pad":"${'x'.repeat(300)}`.slice(0, 256)
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map(e => ({ ...e, preview: cut, dimmed: e.offset !== 1 })), cursor: null, hasMore: false }))
+    mount('/?src=topics:orders&f=dim:header:__TypeId__:Order&f=dim:json:$.deep.code:C1')
+    await waitFor(() => expect(screen.getByTestId('stream-canvas').dataset.dimmed).toBe(String(EVENTS.length - 1)))
+    for (const chip of screen.getAllByTestId('stream-chip')) expect(chip.getAttribute('data-dim-support')).toBe('ok')
+    expect(screen.queryByTestId('stream-chip-note')).toBeNull()
+  })
+
   it('I3: a JSON-path dim chip on truncated previews counts the events it cannot dim', async () => {
     const cut = `{"status":"PAID","pad":"${'x'.repeat(300)}`.slice(0, 256)
     eventsSpy.mockImplementation(async () => ({ events: EVENTS.map(e => (e.offset === 1 ? e : { ...e, preview: cut })), cursor: null, hasMore: false }))
@@ -672,11 +681,15 @@ describe('StreamTimeline final-review fixes', () => {
     expect(screen.getByTestId('stream-legend').getAttribute('aria-label')).toBe('Colour legend: messageType')
   })
 
-  it('sends only chips to the server with the hide chips, and not dim chips', async () => {
+  it('sends only chips to the server with the hide chips, and dim chips only to events', async () => {
     mount('/?src=topics:orders&lanes=topic&f=only:messageType:PAID&f=dim:partition:0&f=hide:key:k1')
-    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].hide).toEqual([
-      { mode: 'only', key: 'messageType', value: 'PAID' }, { mode: 'hide', key: 'key', value: 'k1' },
-    ]))
+    await waitFor(() => expect(densitySpy).toHaveBeenCalled())
+    const filters = [['filter', 'only:messageType:PAID'], ['filter', 'hide:key:k1']]
+    const density = queryParams(densitySpy.mock.calls.at(-1)![0], true)
+    expect(density.filter(([k]) => k === 'filter' || k === 'dim')).toEqual(filters)
+    await waitFor(() => expect(eventsSpy).toHaveBeenCalled())
+    const events = queryParams(eventsSpy.mock.calls.at(-1)![0], false, true)
+    expect(events.filter(([k]) => k === 'filter' || k === 'dim')).toEqual([...filters, ['dim', 'partition:0']])
   })
 
   it('m3: the (none) legend swatch is neutral and outlined, not a palette colour', async () => {

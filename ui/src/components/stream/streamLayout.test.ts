@@ -262,6 +262,14 @@ describe('I4: live merge cost', () => {
     expect(merged[2]).toBe(shared)
   })
 
+  it('takes a shared event from the first list when preferA says so', () => {
+    const chunk = { ...ev('p0', 30, 3), dimmed: true }
+    const live = { ...ev('p0', 30, 3), dimmed: false }
+    const merged = mergeSortedEvents([ev('p0', 10, 1), chunk], [live, ev('p0', 40, 4)], (a, b) => a.dimmed === true && b.dimmed === false)
+    expect(merged.map(e => e.offset)).toEqual([1, 3, 4])
+    expect(merged[1]).toBe(chunk)
+  })
+
   it('slices the events in a range by binary search', () => {
     const sorted = mergeEvents([[ev('p0', 10, 1), ev('p0', 20, 2), ev('p0', 30, 3)]])
     expect(eventsInRange(sorted, T0 + 10, T0 + 30).map(e => e.offset)).toEqual([1, 2])

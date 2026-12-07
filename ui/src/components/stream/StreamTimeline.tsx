@@ -210,7 +210,7 @@ export function StreamTimeline({
   // ---- data -------------------------------------------------------------------------------
   // Nothing is requested until the grouping is known (a first visit waits for /timeline/fields).
   const query: StreamQueryParams | null = useMemo(() => (source && grouping ? {
-    source, lanesBy, colourBy, hide: url.filters.filter(isServerFilter), pinned: url.pinned,
+    source, lanesBy, colourBy, hide: url.filters, pinned: url.pinned,
   } : null), [source, grouping, lanesBy, colourBy, url.filters, url.pinned])
   const data = useStreamData({ query: measured ? query : null, view, live: resolved.live, widthPx: Math.max(1, width), nowMs })
 
@@ -537,7 +537,7 @@ export function StreamTimeline({
   // I3: a dim chip the client cannot judge must not look active: the toolbar says so and offers hide.
   const chipSupport = useMemo(() => {
     const m = new Map<FilterChip, DimSupport>()
-    for (const c of url.filters) m.set(c, dimSupport(c, lanesBy, colourBy, data.events))
+    for (const c of url.filters) m.set(c, dimSupport(c, lanesBy, colourBy, data.events, url.filters))
     return m
   }, [url.filters, lanesBy, colourBy, data.events])
   // I2: the colour legend of what is in view.

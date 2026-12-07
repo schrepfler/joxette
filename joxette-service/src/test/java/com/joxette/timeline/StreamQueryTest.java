@@ -277,4 +277,42 @@ class StreamQueryTest {
         assertThat(q.source()).isEqualTo(new StreamSource.EntityType("order"));
         assertThat(q.lanesBy().wire()).isEqualTo("entity:order");
     }
+
+    // ------------------------------------------------------------------ dim chips
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "messageType:Paid          | MESSAGE_TYPE | | Paid",
+            "header:region:eu:west     | HEADER       | region | eu:west",
+            "json:$.deep.code:C1       | JSON         | $.deep.code | C1",
+            "entity:order:(none)       | ENTITY       | order | (none)",
+            "key:k1                    | KEY          | | k1",
+    })
+    void parsesDimChipsApartFromFilters(String raw, StreamDimension.Kind kind, String arg, String value) {
+        StreamQuery q = StreamQuery.of("a", null, null, null, null, new String[]{"hide:topic:x"}, null, new String[]{raw}, FROM, TO);
+        assertThat(q.dims()).containsExactly(new StreamFilter(StreamFilter.Mode.DIM, new StreamDimension(kind, arg), value));
+        assertThat(q.serverFilters()).extracting(StreamFilter::mode).containsExactly(StreamFilter.Mode.HIDE);
+        assertThat(StreamQuery.forFollow("a", null, null, null, null, null, new String[]{raw}).dims()).isEqualTo(q.dims());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bogus:x", "messageType:", "partition:x", "header:bad key:v", "json:$..a:v", "noColon"})
+    void rejectsBadDimChipsAsTheDimField(String raw) {
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, new String[]{raw}, FROM, TO))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("dim");
+    }
+
+    @Test
+    void acceptsAtMostTwentyDimChips() {
+        String[] ok = IntStream.range(0, StreamLimits.MAX_FILTERS).mapToObj(i -> "key:k" + i).toArray(String[]::new);
+        assertThat(StreamQuery.of("a", null, null, null, null, null, null, ok, FROM, TO).dims()).hasSize(StreamLimits.MAX_FILTERS);
+        String[] tooMany = IntStream.range(0, StreamLimits.MAX_FILTERS + 1).mapToObj(i -> "key:k" + i).toArray(String[]::new);
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, tooMany, FROM, TO))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("dim");
+    }
+
+    @Test
+    void withoutDimChipsTheQueryHasNone() {
+        assertThat(topics("a", null, null).dims()).isEmpty();
+    }
 }

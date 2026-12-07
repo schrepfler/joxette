@@ -3033,6 +3033,16 @@
               "type" : "string"
             }
           }
+        }, {
+          "name" : "dim",
+          "in" : "query",
+          "description" : "Repeatable <key>:<value> dim chip (filter keys and limits). Selects nothing: each event gets `dimmed`, true when it misses any chip; a JSON chip on a value that is not JSON counts as a match",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
         } ],
         "responses" : {
           "200" : {
@@ -3204,6 +3214,16 @@
           "name" : "filter",
           "in" : "query",
           "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }, {
+          "name" : "dim",
+          "in" : "query",
+          "description" : "Repeatable <key>:<value> dim chip (filter keys and limits). Selects nothing: each event gets `dimmed`, true when it misses any chip; a JSON chip on a value that is not JSON counts as a match",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -9321,6 +9341,10 @@
           "preview" : {
             "type" : "string",
             "description" : "First 256 characters of the value (UTF-8, else base64)"
+          },
+          "dimmed" : {
+            "type" : "boolean",
+            "description" : "Present only when the request carried dim chips: true when the full record misses any of them (the same values as the filters; a JSON chip on a value that is not JSON counts as a match)"
           }
         }
       },

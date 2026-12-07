@@ -4,8 +4,8 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import {
-  streamQueryId, streamTimelineApi, StreamUnavailableError,
-  type DensityResponse, type StreamEvent, type StreamQueryParams,
+  dimKeyOf, serverDimmed, streamQueryId, streamTimelineApi, StreamUnavailableError,
+  type DensityResponse, type FilterChip, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
 import { densityChunkKey, LIVE_BUFFER_MAX, mergeDensity, totalInView, useStreamData, type StreamDataInput } from './useStreamData'
 import { chunkStartFor, chunkWidthMs } from '../components/stream/streamLayout'
@@ -186,6 +186,42 @@ describe('useStreamData', () => {
     act(() => markStreamAvailable())
     await waitFor(() => expect(result.current.error).toBeNull())
     expect(result.current.lanes.map(l => l.lane)).toEqual(['a'])
+  })
+
+  it('a dim chip refetches the events in view, keeping the previous ones drawn meanwhile, but not density', async () => {
+    const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 60_000] }))
+    const e = vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [event('a', NOW - 60_000, 1)], cursor: null, hasMore: false })
+    const input: StreamDataInput = { query: Q, view: VIEW, live: false, widthPx: 1000, nowMs: NOW }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(result.current.eventsMode).toBe(true))
+    const [dn, en] = [d.mock.calls.length, e.mock.calls.length]
+    let release: (v: Awaited<ReturnType<typeof streamTimelineApi.events>>) => void = () => {}
+    e.mockImplementation(() => new Promise(res => { release = res }))
+    const dim: FilterChip = { mode: 'dim', key: 'messageType', value: 'Paid' }
+    rerender({ ...input, query: { ...Q, hide: [dim] } })
+    await waitFor(() => expect(e.mock.calls.length).toBeGreaterThan(en))
+    expect(e.mock.calls.at(-1)![0].hide).toEqual([dim])
+    expect(result.current.eventsMode).toBe(true)                    // no flash of density while the chunks reload
+    expect(result.current.events.map(x => x.offset)).toEqual([1])
+    await act(async () => release({ events: [{ ...event('a', NOW - 60_000, 1), dimmed: true }], cursor: null, hasMore: false }))
+    await waitFor(() => expect(result.current.events[0].dimmed).toBe(true))
+    expect(d.mock.calls.length).toBe(dn)
+  })
+
+  it('stamps live events with the dim chips of the follow connection that judged them', async () => {
+    vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [] }))
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [], cursor: null, hasMore: false })
+    const dim: FilterChip = { mode: 'dim', key: 'header:region', value: 'eu' }
+    const { result } = renderHook(() => useStreamData({ query: { ...Q, hide: [dim] }, view: VIEW, live: true, widthPx: 1000, nowMs: NOW }), { wrapper })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const es = FakeEventSource.latest()
+    expect(new URL(es.url).searchParams.getAll('dim')).toEqual(['header:region:eu'])
+    act(() => es.open())
+    act(() => es.emit('event', { ...event('a', NOW - 1000, 9), dimmed: true }))
+    await waitFor(() => expect(result.current.events.some(x => x.offset === 9)).toBe(true))
+    const live = result.current.events.find(x => x.offset === 9)!
+    expect(serverDimmed(live, dimKeyOf([dim]))).toBe(true)
+    expect(serverDimmed(live, dimKeyOf([{ ...dim, value: 'us' }]))).toBeUndefined()
   })
 
   it('pinning refetches density but not events', async () => {

@@ -3,7 +3,7 @@
 // Modified for Joxette: pure helpers for client-side dim chips, JSON-path chips, keyboard steps and Fit from cassette summaries.
 import { cassettesApi } from '../../api/client'
 import {
-  entityTypeOf, NONE_LANE, streamTimelineApi, StreamUnavailableError,
+  dimKeyOf, entityTypeOf, NONE_LANE, serverDimmed, streamTimelineApi, StreamUnavailableError,
   type DensityBucket, type FilterChip, type LaneDimension, type StreamEvent, type StreamQueryParams, type StreamSource,
 } from '../../api/streamTimeline'
 import type { DatasetSummarySelection } from '../DatasetSummaryPanel'
@@ -67,29 +67,40 @@ export function chipMatches(e: StreamEvent, chip: FilterChip, lanesBy: LaneDimen
   return null
 }
 
-/** Dim chips highlight: an event is dimmed when it misses any dim chip it can be judged on. */
+/**
+ * Dim chips highlight: an event is dimmed when it misses any dim chip. The server's `dimmed`, judged on the full record
+ * by exactly these chips, decides; without it (an older event, or one judged by other chips) the client judges what it
+ * can from the event, and a chip it cannot judge does not dim.
+ */
 export function isDimmedBy(dims: FilterChip[], lanesBy: LaneDimension, colourBy: LaneDimension | null): (e: StreamEvent) => boolean {
   const active = dims.filter(c => c.mode === 'dim')
   if (active.length === 0) return () => false
-  return e => active.some(c => chipMatches(e, c, lanesBy, colourBy) === false)
+  const key = dimKeyOf(active)
+  return e => serverDimmed(e, key) ?? active.some(c => chipMatches(e, c, lanesBy, colourBy) === false)
 }
 
 /**
- * Can the client dim by this chip? Hide chips are applied by the server and always work. A dim chip
- * works when every event in view can be judged (`chipMatches` is not null): `never` for a header chip
- * that is neither the lane nor the colour dimension (events do not carry headers); `partial` for a
- * JSON-path chip when some previews cannot be parsed (they are cut at 256 characters), with how many.
+ * Can this dim chip be judged on every event in view? Hide chips are applied by the server and always work, and so
+ * does any event the server judged (`dimmed` for the current `chips`). Of the rest, a dim chip works when the client
+ * can judge it (`chipMatches` is not null): `never` for a header chip that is neither the lane nor the colour dimension
+ * (events do not carry headers); `partial` for a JSON-path chip when some previews cannot be parsed (they are cut at
+ * 256 characters), with how many.
  */
 export interface DimSupport { support: 'ok' | 'never' | 'partial'; undecided: number; total: number }
 
-export function dimSupport(chip: FilterChip, lanesBy: LaneDimension, colourBy: LaneDimension | null, events: StreamEvent[]): DimSupport {
+export function dimSupport(chip: FilterChip, lanesBy: LaneDimension, colourBy: LaneDimension | null, events: StreamEvent[],
+  chips: FilterChip[] = [chip]): DimSupport {
   const ok: DimSupport = { support: 'ok', undecided: 0, total: events.length }
   if (chip.mode !== 'dim' || chip.key === lanesBy || chip.key === colourBy) return ok
-  if (chip.key.startsWith('header:')) return { support: 'never', undecided: events.length, total: events.length }
-  if (!chip.key.startsWith('json:') && !chip.key.startsWith('entity:')) return ok
+  const header = chip.key.startsWith('header:')
+  if (!header && !chip.key.startsWith('json:') && !chip.key.startsWith('entity:')) return ok
+  const key = dimKeyOf(chips)
   let undecided = 0
-  for (const e of events) if (chipMatches(e, chip, lanesBy, colourBy) === null) undecided++
-  return undecided === 0 ? ok : { support: 'partial', undecided, total: events.length }
+  for (const e of events) {
+    if (serverDimmed(e, key) === undefined && chipMatches(e, chip, lanesBy, colourBy) === null) undecided++
+  }
+  if (undecided === 0) return ok
+  return { support: header ? 'never' : 'partial', undecided, total: events.length }
 }
 
 /** A colour value in view and how many events carry it (events counted in events lanes, bucket shares in density lanes). */

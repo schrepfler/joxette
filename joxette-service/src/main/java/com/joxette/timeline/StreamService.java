@@ -224,11 +224,14 @@ public class StreamService {
         List<StreamSql.EntityTypeBuckets> routed = src.isEntity() || src.entityType() != null ? List.of()
                 : catalog.entityTypeBucketsForTopics(src.laneTopics());
         boolean attribute = !routed.isEmpty() && src.entityLanes() == null;
+        // dim chips on an entity type other than the rows' own table are judged from the routing rules, like attribution
+        List<StreamFilter> routedDims = q.dims().stream().filter(d -> !StreamSql.sqlDims(src, List.of(d)).contains(d)).toList();
         List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY ? routed : List.of();
         record Fetched(StreamEvent event, long timestampMicros) {}
-        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, attribute), rs -> {
+        boolean withRaw = attribute || !routedDims.isEmpty();
+        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, withRaw), rs -> {
             List<Fetched> out = new ArrayList<>();
-            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute), rs.getLong("ts_us")));
+            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute, q, routedDims), rs.getLong("ts_us")));
             return out;
         });
         boolean hasMore = rows.size() > limit;
@@ -297,12 +300,18 @@ public class StreamService {
         return found;
     }
 
-    private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute) throws SQLException {
+    private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute, StreamQuery q, List<StreamFilter> routedDims)
+            throws SQLException {
         String topic = rs.getString("topic");
         int partition = rs.getInt("kafka_partition");
         long offset = rs.getLong("kafka_offset");
         Instant timestamp = fromMicros(rs.getLong("ts_us"));
         String key = rs.getString("key_text");
+        Boolean dimmed = null;
+        if (!q.dims().isEmpty()) {
+            dimmed = rs.getBoolean("dimmed");   // NULL (no chip judged in SQL) reads as false
+            if (!dimmed && !routedDims.isEmpty()) dimmed = missesRoutedDim(rs, topic, partition, offset, timestamp, key, routedDims);
+        }
         StreamEntityRef entity;
         if (src.isEntity()) {
             entity = new StreamEntityRef(src.entity().type(), rs.getString("entity_id"));
@@ -322,7 +331,30 @@ public class StreamService {
             entity = attributor.attribute(topic, partition, offset, timestamp, key, rs.getBytes("kafka_value"), headers);
         }
         return new StreamEvent(topic, partition, offset, timestamp, fromMicros(rs.getLong("ra_us")), key,
-                rs.getString("message_type"), rs.getString("lane"), rs.getString("colour"), entity, rs.getString("preview"));
+                rs.getString("message_type"), rs.getString("lane"), rs.getString("colour"), entity, rs.getString("preview"), dimmed);
+    }
+
+    /**
+     * Whether the row misses an entity dim chip of a type other than its own table's, by the recorder's routing rules (as
+     * attribution and live follow read them). Without an attributor the chips cannot be judged and match.
+     */
+    private boolean missesRoutedDim(ResultSet rs, String topic, int partition, long offset, Instant timestamp, String key,
+                                    List<StreamFilter> routedDims) throws SQLException {
+        if (attributor == null) return false;
+        List<CassetteRecord.Header> headers;
+        try {
+            headers = TopicReplayService.mapHeaders(rs.getObject("headers"));
+        } catch (SQLException | RuntimeException e) {
+            headers = List.of();
+        }
+        Map<String, String> byType = new HashMap<>();
+        for (StreamEntityRef ref : attributor.attributeAll(topic, partition, offset, timestamp, key, rs.getBytes("kafka_value"), headers)) {
+            byType.putIfAbsent(ref.type(), ref.id());
+        }
+        for (StreamFilter d : routedDims) {
+            if (!byType.getOrDefault(d.key().arg(), StreamLimits.NONE).equals(d.value())) return true;
+        }
+        return false;
     }
 
     static Instant fromMicros(long micros) {

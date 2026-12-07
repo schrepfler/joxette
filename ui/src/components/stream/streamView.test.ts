@@ -297,6 +297,24 @@ describe('I3: dim chips the client cannot judge', () => {
   it('a header chip that is the colour dimension can dim', () => {
     expect(dimSupport({ mode: 'dim', key: 'header:x', value: 'y' }, 'partition', 'header:x', events).support).toBe('ok')
   })
+  it('the server\'s judgement replaces the preview\'s, and its events need no note', () => {
+    const chip: FilterChip = { mode: 'dim', key: 'json:$.status', value: 'PAID' }
+    const header: FilterChip = { mode: 'dim', key: 'header:x', value: 'y' }
+    const judged = [e('1', 0, 1, { dimmed: true }), e('1', 1, 2, { preview: long, dimmed: false }), e('1', 2, 3, { preview: long, dimmed: true })]
+    // the preview of event 1 says PAID (a match), the server says it misses a chip
+    expect(judged.map(isDimmedBy([chip], 'partition', null))).toEqual([true, false, true])
+    expect(dimSupport(chip, 'partition', null, judged, [chip])).toMatchObject({ support: 'ok', undecided: 0 })
+    expect(dimSupport(header, 'partition', null, judged, [header])).toMatchObject({ support: 'ok', undecided: 0 })
+    // only the events the server did not judge still count
+    const mixed = [...judged, e('1', 3, 4, { preview: long })]
+    expect(dimSupport(chip, 'partition', null, mixed, [chip])).toMatchObject({ support: 'partial', undecided: 1, total: 4 })
+    expect(dimSupport(header, 'partition', null, mixed, [header])).toMatchObject({ support: 'never', undecided: 1 })
+    expect(dimSupport(header, 'partition', null, [], [header]).support).toBe('ok')
+  })
+  it('without the server\'s flag the preview decides', () => {
+    const chip: FilterChip = { mode: 'dim', key: 'json:$.status', value: 'PAID' }
+    expect([e('1', 0, 1), e('1', 1, 2, { preview: '{"status":"OPEN"}' })].map(isDimmedBy([chip], 'partition', null))).toEqual([false, true])
+  })
   it('an undecided event is not dimmed (and so needs the note)', () => {
     expect(isDimmedBy([{ mode: 'dim', key: 'json:$.status', value: 'NOPE' }], 'partition', null)(events[1])).toBe(false)
   })

@@ -15,7 +15,7 @@ export type FilterKey = LaneDimension | 'key'
 export type FilterMode = 'dim' | 'hide' | 'only'
 export interface FilterChip { mode: FilterMode; key: FilterKey; value: string }
 
-/** Hide and only chips are applied by the server; dim chips only fade events in the browser. */
+/** Hide and only chips select events on the server; dim chips select nothing (the server only judges them, see `dimmed`). */
 export const isServerFilter = (c: FilterChip): boolean => c.mode !== 'dim'
 
 export type StreamSource =
@@ -28,7 +28,7 @@ export interface StreamQueryParams {
   source: StreamSource
   lanesBy: LaneDimension
   colourBy: LaneDimension | null
-  /** Chips; only modes 'hide' and 'only' are sent to the server. */
+  /** Chips: 'hide' and 'only' go to every endpoint as `filter`; 'dim' only to events and follow, as `dim`. */
   hide: FilterChip[]
   pinned: string[]
 }
@@ -66,6 +66,11 @@ export interface StreamEvent {
   colour: string | null
   entity: StreamEntityRef | null
   preview: string | null
+  /**
+   * Only when the request carried dim chips: true when the full record misses any of them (judged by the server; a JSON
+   * chip on a value that is not JSON counts as a match). Which chips judged it: `serverDimmed`.
+   */
+  dimmed?: boolean
 }
 /** The parts of a record the side panel shows beyond the event itself. */
 export interface StreamRecord { value: string | null; headers: Header[] }
@@ -90,19 +95,48 @@ export function sourceParams(source: StreamSource): [string, string][] {
   return source.kind === 'topics' ? [['topics', source.topics.join(',')]] : [['entity', `${source.type}:${source.id}`]]
 }
 
-/** Query parameters common to the three endpoints; `pinned` only for density. */
-export function queryParams(q: StreamQueryParams, withPinned: boolean): [string, string][] {
+/** A dim chip as the `dim` param: `<key>:<value>`. */
+export const encodeDim = (c: FilterChip): string => `${c.key}:${c.value}`
+
+/** Query parameters common to the three endpoints; `pinned` only for density, `dim` only for events and follow. */
+export function queryParams(q: StreamQueryParams, withPinned: boolean, withDims = false): [string, string][] {
   const out: [string, string][] = sourceParams(q.source)
   out.push(['lanesBy', q.lanesBy])
   if (q.colourBy) out.push(['colourBy', q.colourBy])
   for (const c of q.hide) if (isServerFilter(c)) out.push(['filter', encodeFilter(c)])
   if (withPinned) for (const p of q.pinned) out.push(['pinned', p])
+  if (withDims) for (const c of q.hide) if (c.mode === 'dim') out.push(['dim', encodeDim(c)])
   return out
+}
+
+/** The identity of a set of dim chips (as `dim` params), independent of their order. */
+export const dimKeyFromParams = (dims: string[]): string => JSON.stringify([...dims].sort())
+export const dimKeyOf = (chips: FilterChip[]): string => dimKeyFromParams(chips.filter(c => c.mode === 'dim').map(encodeDim))
+
+/**
+ * The dim chips each received event was judged by (events are immutable, so a WeakMap). An event carries `dimmed` for
+ * the chips of its request only: after a dim change it must not be trusted until it is fetched again.
+ */
+const judgedBy = new WeakMap<StreamEvent, string>()
+
+/** Records that `events` were judged by the dim chips `dimKey` (see `dimKeyOf`). */
+export function markJudged(events: StreamEvent[], dimKey: string): void {
+  for (const e of events) if (typeof e.dimmed === 'boolean') judgedBy.set(e, dimKey)
+}
+
+/**
+ * The server's verdict for an event under the dim chips `dimKey`: its `dimmed`, unless it was judged by other chips
+ * (then undefined: the browser judges it). An event with `dimmed` but no record of its chips is taken as is.
+ */
+export function serverDimmed(e: StreamEvent, dimKey: string): boolean | undefined {
+  if (typeof e.dimmed !== 'boolean') return undefined
+  const by = judgedBy.get(e)
+  return by === undefined || by === dimKey ? e.dimmed : undefined
 }
 
 /**
  * Stable identity of what the server is asked, independent of the order of topics, pinned
- * values and hide chips. Dim chips are not part of it. `pinned` is read only by /density,
+ * values and hide chips. Dim chips are not part of it (see `streamEventsQueryId`). `pinned` is read only by /density,
  * so it is included only on request (`withPinned`): pinning a lane must not invalidate
  * the events or follow caches.
  */
@@ -115,6 +149,14 @@ export function streamQueryId(q: StreamQueryParams, withPinned = false): string 
     source, lanesBy: q.lanesBy, colourBy: q.colourBy, hide,
     ...(withPinned ? { pinned: [...q.pinned].sort() } : {}),
   })
+}
+
+/**
+ * The key of the events and follow requests: `streamQueryId` plus the sorted dim chips, which they send (the server
+ * judges each event's `dimmed`). A dim change refetches the events in view, never density.
+ */
+export function streamEventsQueryId(q: StreamQueryParams): string {
+  return JSON.stringify([streamQueryId(q), dimKeyOf(q.hide)])
 }
 
 interface Problem { detail?: string; errorCode?: string }
@@ -160,13 +202,15 @@ export const streamTimelineApi = {
     return getJson(url('/timeline/density', [...queryParams(q, true), ['from', iso(fromMs)], ['to', iso(toMs)], ['step', String(stepSeconds)]]), signal)
   },
 
-  events(q: StreamQueryParams, fromMs: number, toMs: number,
+  async events(q: StreamQueryParams, fromMs: number, toMs: number,
     opts: { limit?: number; cursor?: string | null; find?: string | null }, signal?: AbortSignal): Promise<StreamEventPage> {
-    const p: [string, string][] = [...queryParams(q, false), ['from', iso(fromMs)], ['to', iso(toMs)]]
+    const p: [string, string][] = [...queryParams(q, false, true), ['from', iso(fromMs)], ['to', iso(toMs)]]
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
     if (opts.cursor) p.push(['cursor', opts.cursor])
     if (opts.find) p.push(['find', opts.find])
-    return getJson(url('/timeline/events', p), signal)
+    const page = await getJson<StreamEventPage>(url('/timeline/events', p), signal)
+    markJudged(page.events, dimKeyOf(q.hide))
+    return page
   },
 
   fields(source: StreamSource, fromMs: number, toMs: number, sample: number, signal?: AbortSignal): Promise<FieldsResponse> {
@@ -203,7 +247,7 @@ export const streamTimelineApi = {
   },
 
   followUrl(q: StreamQueryParams): string {
-    return url('/timeline/follow', queryParams(q, false))
+    return url('/timeline/follow', queryParams(q, false, true))
   },
 
   /**

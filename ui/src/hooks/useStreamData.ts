@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
-  NONE_LANE, streamQueryId, streamTimelineApi,
+  dimKeyOf, NONE_LANE, serverDimmed, streamEventsQueryId, streamQueryId, streamTimelineApi,
   type DensityBucket, type DensityResponse, type LaneState, type LaneStatusEvent, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
 import {
@@ -197,8 +197,13 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
  * Chunked density and events for the stream timeline, plus the live edge.
  *
  * Cache keys: the density chunk key uses `streamQueryId(query, true)` (pinning refetches density);
- * events and follow use `streamQueryId(query)` (pinning does not). No key contains "now", only a chunk
- * start. `input.nowMs` must be ticked by the caller while live (see StreamDataInput).
+ * events and follow use `streamEventsQueryId(query)`: not pinning, but the dim chips, which the server judges
+ * per event (`dimmed`). No key contains "now", only a chunk start. `input.nowMs` must be ticked by the caller
+ * while live (see StreamDataInput).
+ *
+ * A dim change keeps everything else: the live buffer, events mode and, until the new chunks answer, the
+ * previous dim chips' events as placeholders (their `dimmed` answers other chips, so `serverDimmed` ignores it
+ * and the browser judges them). Live, it also refetches the gap once follow reconnects with the new chips.
  *
  * Live merge: follow events sit in a buffer capped at LIVE_BUFFER_MAX, de-duplicated by event key and
  * pruned once a loaded chunk, fetched after the event arrived, contains it. A reconnect or `available`
@@ -207,8 +212,11 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
  */
 export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataInput): StreamData {
   const qc = useQueryClient()
-  const id = query ? streamQueryId(query) : ''
+  /** The query without dim chips or pinning: the live buffer and events mode belong to it. */
+  const baseId = query ? streamQueryId(query) : ''
+  const id = query ? streamEventsQueryId(query) : ''
   const densityId = query ? streamQueryId(query, true) : ''
+  const dimKey = query ? dimKeyOf(query.hide) : ''
   const step = chooseStreamStep(view.t1 - view.t0, widthPx)
   const chunkStarts = query ? streamChunks(view.t0, view.t1, step, nowMs) : []
   const newest = chunkStartFor(nowMs, step)
@@ -243,7 +251,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     overflowRef.current = new Map()
     setLaneStatus(new Map())
     setLiveVersion(v => v + 1)
-  }, [id])
+  }, [baseId])
 
   const densityByStart = new Map<number, DensityChunk>()
   chunkStarts.forEach((s, i) => { const d = densityResults[i]?.data; if (d) densityByStart.set(s, d) })
@@ -291,16 +299,22 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   // The displayed mode, separate from "all events chunks loaded": a chunk loading at a boundary must not
   // flip it (hysteresis) or unmount the events queries. It is valid only for the step and events key that
   // set it, so zooming to another step starts from density.
-  const modeRef = useRef({ on: false, step, id })
-  const stickyOn = modeRef.current.on && modeRef.current.step === step && modeRef.current.id === id
+  const modeRef = useRef({ on: false, step, id: baseId })
+  const stickyOn = modeRef.current.on && modeRef.current.step === step && modeRef.current.id === baseId
   const thresholdOk = wantsEvents(visibleTotal, stickyOn, live)
   const eventsWanted = query !== null && (densityLoaded || stickyOn) && thresholdOk
   const eventStarts = eventsWanted ? chunkStarts.filter(s => s + width > view.t0 && s < view.t1) : []
+  // The last events key whose chunks all loaded: after a dim change its chunks stand in until the new ones answer.
+  const lastLoaded = useRef<{ baseId: string; id: string } | null>(null)
+  const placeholderId = lastLoaded.current && lastLoaded.current.baseId === baseId && lastLoaded.current.id !== id
+    ? lastLoaded.current.id : null
   const eventsResults = useQueries({
     queries: eventStarts.map(start => ({
       queryKey: eventsChunkKey(id, step, start),
       queryFn: async ({ signal }: { signal: AbortSignal }) =>
         keepNewer(qc, eventsChunkKey(id, step, start), await fetchEventsChunk(query!, start, step, signal)),
+      placeholderData: placeholderId === null ? undefined
+        : () => qc.getQueryData<EventsChunk>(eventsChunkKey(placeholderId, step, start)),
       staleTime: start === newest ? 0 : Infinity,
       gcTime: 10 * 60_000,
       retry: false,
@@ -308,10 +322,11 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   })
   const eventsReady = eventsWanted && eventsResults.length > 0
     && eventsResults.every(r => r.data && !r.data.truncated && !r.error)
+  if (eventsReady && eventsResults.every(r => !r.isPlaceholderData)) lastLoaded.current = { baseId, id }
   const eventsBad = eventsResults.some(r => r.error || r.data?.truncated)
-  if (eventsReady) modeRef.current = { on: true, step, id }
-  else if (!thresholdOk || eventsBad || !stickyOn) modeRef.current = { on: false, step, id }
-  const eventsStamp = eventsResults.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}`).join(',')
+  if (eventsReady) modeRef.current = { on: true, step, id: baseId }
+  else if (!thresholdOk || eventsBad || !stickyOn) modeRef.current = { on: false, step, id: baseId }
+  const eventsStamp = `${id}|` + eventsResults.map(r => `${r.dataUpdatedAt}:${r.errorUpdatedAt}:${r.isPlaceholderData ? 'p' : ''}`).join(',')
   // I4: sort keys are cached per event (streamLayout), the chunks are merged only when a chunk changes,
   // the live buffer is merged incrementally per bump, and the view is a binary-searched slice (the 1 s
   // live tick moves only the slice).
@@ -321,7 +336,9 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   const liveSorted = useMemo(() => (eventsReady ? liveSorter.current.update(liveRef.current) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [liveVersion, eventsReady])
-  const allEvents = useMemo(() => mergeSortedEvents(chunkEvents, liveSorted), [chunkEvents, liveSorted])
+  // A live event judged by other dim chips (received before a dim change) gives way to its chunk copy judged by these.
+  const allEvents = useMemo(() => mergeSortedEvents(chunkEvents, liveSorted,
+    (a, b) => serverDimmed(b, dimKey) === undefined && serverDimmed(a, dimKey) !== undefined), [chunkEvents, liveSorted, dimKey])
   const events = useMemo(() => (eventsReady ? eventsInRange(allEvents, view.t0, view.t1) : []), [eventsReady, allEvents, view.t0, view.t1])
 
   // ---- prune the live buffer once loaded chunks contain its events -------------------
@@ -510,6 +527,17 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     onLaneStatus: (s: LaneStatusEvent) => setLaneStatus(prev => new Map(prev).set(s.topic, s.state)),
     onReconnect: () => { void refetchGap() },
   })
+
+  // A dim change reconnects follow with the new chips: what arrived while it reconnected is refetched as a gap.
+  const dimGap = useRef({ baseId, dimKey, pending: false })
+  if (dimGap.current.baseId !== baseId || dimGap.current.dimKey !== dimKey) {
+    dimGap.current = { baseId, dimKey, pending: live && dimGap.current.baseId === baseId }
+  }
+  useEffect(() => {
+    if (!connected || !dimGap.current.pending) return
+    dimGap.current.pending = false
+    void refetchGap()
+  }, [connected, dimKey, refetchGap])
 
   // ---- recovery: refetch errored chunks when the catalog answers again -----------------
   const refetchErrored = useCallback(() => {

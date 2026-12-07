@@ -26,8 +26,8 @@ not from DuckDB.
 | Endpoint | Notes |
 |---|---|
 | `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
-| `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`, plus `entity_id` for row-per-entity sources (an entity type source, or `entity:<type>` lanes), so a message routed to two entities shows once per entity. `preview` is the first 256 chars of the value. Optional `find`. |
-| `GET /v1/timeline/follow` | SSE, see below. |
+| `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`, plus `entity_id` for row-per-entity sources (an entity type source, or `entity:<type>` lanes), so a message routed to two entities shows once per entity. `preview` is the first 256 chars of the value. Optional `find`. With `dim` chips each event also carries `dimmed` (see Dim chips). |
+| `GET /v1/timeline/follow` | SSE, see below. Takes `dim` chips like `/events`. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
 | `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide and only filters apply. |
 | `GET /v1/timeline/header-keys` | Header keys in the window, for the Lanes and Colour box: `{keys: [{key, present, distinct, sampleValues}], sampled}`. Without `q` the newest 2000 rows of the window are read (the `/fields` sample and order); with `q` (at most 128 characters, else 400; a case-insensitive substring of the key, `\`, `%` and `_` matched literally, bound) every row of the window is scanned. Top `limit` (default 20, 1 to 50) keys by the rows carrying them, then key. `present` is the share of the rows read carrying the key (a key repeated in one row counts once), `distinct` its distinct values over every occurrence, capped at 1000, and `sampleValues` up to 5 distinct values (sorted) of at most 128 characters; `sampled` is the number of rows read. Same source params and checks as the other reads (400/404, `entity_only` topics only via their entity type). Runs on the density/events pool. |
@@ -40,8 +40,11 @@ Common parameters:
 - `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type>` (see Entity dimensions). Default `lanesBy` is `partition` for a single topic, `entity:<type>` for an entity type source, else `topic`.
 - `filter`, repeatable (at most 20): `<dim|hide|only>:<key>:<value>`. Key is a lane dimension, `key`, or `entity:<type>` (value is the entity id).
   `hide` drops matching events and `only` keeps only matching events, both on the server (`/density`, `/events`, `/values`,
-  `/follow`); several `only` filters on one key are OR-ed, keys are AND-ed, and hide filters apply on top. `dim` is accepted and ignored.
+  `/follow`); several `only` filters on one key are OR-ed, keys are AND-ed, and hide filters apply on top. `filter=dim:…` is
+  accepted and ignored: dim chips travel as `dim` (below).
   Empty values are rejected (400); use `(none)` to match NULL or missing values. A `partition` filter value must be an integer.
+- `dim` (`/events` and `/follow` only), repeatable (at most 20): `<key>:<value>`, a dim chip with the filters' keys, value
+  rules and limits (400 on the `dim` field). Dim chips select nothing; see Dim chips.
 - `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
 - A NULL dimension value is the lane `(none)`.
@@ -53,6 +56,26 @@ non-numeric `step`) a 400 `ERR_TYPE_MISMATCH`; an unknown topic or entity type a
 
 Header values are the stored text: UTF-8, or standard base64 for non-UTF-8 bytes. JSON dimensions decode `kafka_value`
 (`kafka_value_str` no longer exists); non-UTF-8 or non-JSON values read as `(none)`.
+
+### Dim chips
+
+`/events` and `/follow` judge each `dim` chip on the full record and return `dimmed` on every event: `true` when the event
+misses any chip (its value differs from the chip's), `false` when it matches them all. The field is absent without `dim`.
+Dim chips never change which events are returned, their order, the cursor, de-duplication or entity lanes, and `/density`
+does not take them (a dim change refetches events, not density).
+
+- Values are the filters' values (`(none)` for NULL), so a chip on a header, or on a JSON path past the 256-character
+  `preview`, is judged as reliably as a hide filter. History judges in SQL with bound parameters; follow judges the bus
+  record with the same rules (`EventValues.dimmed`).
+- A chip the server cannot judge counts as a match (does not dim): a `json:` chip on a value that is not JSON (or not
+  UTF-8, or NULL; `json_valid` is false). This mirrors the browser, which never dims on what it cannot read. A JSON value
+  without the path is `(none)`, which is judged.
+- `entity:<type>` chips: on the rows' own entity table (entity lanes or colour of that type, an entity or entity type
+  source of that type) the row's `entity_id`; otherwise the entity of that type the recorder's routing rules give the record
+  (as attribution does), `(none)` when none. Without routing rules (no attributor) such a chip cannot be judged and matches.
+
+The UI sends its dim chips and prefers `dimmed` to judging the event's preview, which it still does for an event judged by
+other chips (until refetched) or without the field.
 
 ### Find (events only)
 

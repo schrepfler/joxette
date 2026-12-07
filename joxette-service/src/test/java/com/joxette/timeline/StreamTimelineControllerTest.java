@@ -253,9 +253,11 @@ class StreamTimelineControllerTest {
         when(service.events(any(), anyInt(), any(), any())).thenReturn(new StreamEventPage(List.of(), null, false));
         when(service.fields(any(), anyInt())).thenReturn(new FieldsResponse(List.of(), List.of("order"), false, 0));
         when(service.values(any(), any(), any(), any(), anyInt(), any(), any())).thenReturn(new ValuesResponse(List.of()));
-        mvc.perform(get(path).param("entityType", "order").param("from", "2026-12-06T10:00:00Z")
-                        .param("to", "2026-12-06T11:00:00Z").param("step", "60").param("dim", "entity:order"))
-           .andExpect(status().isOk());
+        var request = get(path).param("entityType", "order").param("from", "2026-12-06T10:00:00Z")
+                .param("to", "2026-12-06T11:00:00Z").param("step", "60");
+        // /values names its dimension `dim`; on /events `dim` is a dim chip (<key>:<value>)
+        if (path.equals("/timeline/values")) request.param("dim", "entity:order");
+        mvc.perform(request).andExpect(status().isOk());
         StreamSource expected = new StreamSource.EntityType("order");
         ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
         switch (path) {
@@ -390,5 +392,48 @@ class StreamTimelineControllerTest {
         if (to != null) req.param("to", to);
         mvc.perform(req).andExpect(status().isBadRequest());
         verify(service, org.mockito.Mockito.never()).headerKeys(any(), any(), anyInt());
+    }
+
+    // ------------------------------------------------------------------ dim chips
+
+    @Test
+    void eventsPassDimChipsAndCarryDimmedOnlyWhenJudged() throws Exception {
+        when(service.events(any(), anyInt(), any(), any())).thenReturn(new StreamEventPage(List.of(
+                new StreamEvent("orders", 1, 42, T0, T0.plusMillis(5), "k", null, "1", null, null, "{}", true),
+                new StreamEvent("orders", 1, 43, T0, T0.plusMillis(5), "k", null, "1", null, null, "{}")), null, false));
+        mvc.perform(get("/timeline/events").param("topics", "orders").param("filter", "hide:topic:x")
+                        .param("dim", "json:$.deep.code:a,b:c").param("dim", "header:region:eu")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.events[0].dimmed").value(true))
+           .andExpect(jsonPath("$.events[1].dimmed").doesNotExist());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).events(q.capture(), anyInt(), any(), any());
+        assertThat(q.getValue().dims()).extracting(StreamFilter::key, StreamFilter::value).containsExactly(
+                org.assertj.core.api.Assertions.tuple(new StreamDimension(StreamDimension.Kind.JSON, "$.deep.code"), "a,b:c"),
+                org.assertj.core.api.Assertions.tuple(new StreamDimension(StreamDimension.Kind.HEADER, "region"), "eu"));
+        assertThat(q.getValue().filters()).extracting(StreamFilter::mode).containsExactly(StreamFilter.Mode.HIDE);
+    }
+
+    @Test
+    void followPassesDimChips() throws Exception {
+        when(follow.open(any(), any())).thenReturn(new StreamFollowSession(new StreamFollowSession.Sink() {
+            @Override public void event(String name, String data) { }
+            @Override public void comment(String text) { }
+            @Override public void close() { }
+        }, new tools.jackson.databind.ObjectMapper(), List.of(), List.of(), Map::of, java.time.Duration.ofSeconds(15), registry));
+        mvc.perform(get("/timeline/follow").param("topics", "a").param("dim", "messageType:Paid"))
+           .andExpect(request().asyncStarted());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(follow).open(q.capture(), any());
+        assertThat(q.getValue().dims()).extracting(StreamFilter::value).containsExactly("Paid");
+    }
+
+    @Test
+    void aBadDimChipIs400() throws Exception {
+        mvc.perform(get("/timeline/events").param("topics", "orders").param("dim", "bogus:x")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("dim")));
     }
 }

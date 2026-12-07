@@ -265,4 +265,78 @@ class StreamFollowServiceTest {
         assertThat(e.lane()).isEqualTo("o-1");
         assertThat(e.entity()).isEqualTo(new StreamEntityRef("order", "o-1"));
     }
+
+    // ------------------------------------------------------------------ dim chips
+
+    private static CassetteRecord bigRecord(String json, List<CassetteRecord.Header> headers) {
+        String value = json == null ? null
+                : java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return new CassetteRecord("t", 0, 7, Instant.parse("2026-12-06T10:00:00Z"),
+                Instant.parse("2026-12-06T10:00:01Z"), "k", value, headers, "Paid");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "json:$.deep.code:C1                  | true",
+            "json:$.deep.code:C2                  | false",
+            "json:$.deep.code:(none)              | true",
+            "header:region:eu                     | false",
+            "header:region:us                     | true",
+            "header:other:(none)                  | false",
+            "messageType:Paid;json:$.deep.code:C9 | true",
+            "messageType:Paid;key:k;partition:0   | false",
+    })
+    void liveEventsCarryWhetherTheFullRecordMissesADimChip(String dims, boolean dimmed) {
+        String json = "{\"pad\":\"" + "x".repeat(4 * StreamLimits.PREVIEW_CHARS) + "\",\"deep\":{\"code\":\"C2\"}}";
+        StreamQuery q = StreamQuery.forFollow("t", null, null, null, null, null, dims.split(";"));
+        StreamEvent e = StreamFollowService.toEvent(bigRecord(json, List.of(new CassetteRecord.Header("region", "eu"))), q, null);
+        assertThat(e.dimmed()).isEqualTo(dimmed);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"not json", "''"})
+    void aJsonDimChipOnAValueThatIsNotJsonDoesNotDim(String value) {
+        StreamQuery q = StreamQuery.forFollow("t", null, null, null, null, null, new String[]{"json:$.a:1"});
+        assertThat(StreamFollowService.toEvent(bigRecord(value, List.of()), q, null).dimmed()).isFalse();
+        assertThat(StreamFollowService.toEvent(bigRecord(null, List.of()), q, null).dimmed()).isFalse();
+    }
+
+    @Test
+    void liveEventsWithoutDimChipsCarryNoDimmedFlag() {
+        assertThat(StreamFollowService.toEvent(liveRecord(), StreamQuery.forFollow("t", null, null, null, null, null), null).dimmed()).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "entity:fixture:42      | false",
+            "entity:fixture:7       | true",
+            "entity:fixture:(none)  | true",
+            "entity:sport:(none)    | false",
+    })
+    void aLiveEntityDimChipJudgesTheRoutedEntity(String dims, boolean dimmed) {
+        EntityAttributor attributor = mock(EntityAttributor.class);
+        when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(List.of(new StreamEntityRef("fixture", "42")));
+        StreamQuery q = StreamQuery.forFollow("t", null, null, null, null, null, new String[]{dims});
+        assertThat(StreamFollowService.toEvent(liveRecord(), q, attributor).dimmed()).isEqualTo(dimmed);
+        // without routing rules the chip cannot be judged: not dimmed
+        assertThat(StreamFollowService.toEvent(liveRecord(), q, null).dimmed()).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "entity:order:o-1       | false",
+            "entity:order:o-2       | true",
+            "entity:fixture:42      | false",
+            "entity:fixture:7       | true",
+    })
+    void aTypeWideRecordJudgesItsOwnTypeAndOtherTypesByTheRoutingRules(String dims, boolean dimmed) {
+        EntityAttributor attributor = mock(EntityAttributor.class);
+        when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
+                .thenReturn(List.of(new StreamEntityRef("fixture", "42")));
+        StreamQuery q = StreamQuery.forFollow(null, null, "order", null, null, null, new String[]{dims});
+        EntityRecord r = new EntityRecord("o-1", null, "orders.events", 0, 7, Instant.parse("2026-12-06T10:00:00Z"),
+                Instant.parse("2026-12-06T10:00:01Z"), "k", null, List.of());
+        assertThat(StreamFollowService.toEvent(r, "order", q, attributor).dimmed()).isEqualTo(dimmed);
+    }
 }

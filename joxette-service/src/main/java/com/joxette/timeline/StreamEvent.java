@@ -18,5 +18,16 @@ public record StreamEvent(
         @Schema(description = "Its lanesBy value") String lane,
         @Schema(description = "Its colourBy value, or null without colourBy") String colour,
         @Schema(description = "Routed entity, or null") StreamEntityRef entity,
-        @Schema(description = "First 256 characters of the value (UTF-8, else base64)") String preview) {
+        @Schema(description = "First 256 characters of the value (UTF-8, else base64)") String preview,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Present only when the request carried dim chips: true when the full record misses any of them "
+                + "(the same values as the filters; a JSON chip on a value that is not JSON counts as a match)",
+                requiredMode = Schema.RequiredMode.NOT_REQUIRED, nullable = false)
+        Boolean dimmed) {
+
+    /** An event of a request without dim chips. */
+    public StreamEvent(String topic, int partition, long offset, Instant timestamp, Instant recordedAt, String key,
+                       String messageType, String lane, String colour, StreamEntityRef entity, String preview) {
+        this(topic, partition, offset, timestamp, recordedAt, key, messageType, lane, colour, entity, preview, null);
+    }
 }

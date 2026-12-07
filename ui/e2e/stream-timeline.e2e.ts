@@ -62,6 +62,8 @@ interface Query {
   lanesBy: string
   colourBy: string | null
   filters: { mode: string; key: string; value: string }[]
+  /** Dim chips (`dim=<key>:<value>`): the server marks the events that miss one (`dimmed`). */
+  dims: { key: string; value: string }[]
   pinned: string[]
 }
 
@@ -86,12 +88,19 @@ function parseQuery(u: URL, m: Mock): Query {
     return { mode, key, value }
   })
   if (filters.length > 20) m.violations.push('too many filters')
+  const dims = p.getAll('dim').map(raw => {
+    const prefixed = /^(header|json|entity):/.test(raw)
+    const keyEnd = raw.indexOf(':', prefixed ? raw.indexOf(':') + 1 : 0)
+    if (keyEnd < 0 || keyEnd === raw.length - 1) m.violations.push(`bad dim: ${raw}`)
+    return { key: raw.slice(0, keyEnd), value: raw.slice(keyEnd + 1) }
+  })
+  if (dims.length > 20) m.violations.push('too many dim chips')
   const pinned = p.getAll('pinned')
   if (pinned.length > MAX_LANES) m.violations.push('too many pinned')
   const colon = entityRaw?.indexOf(':') ?? -1
   const lanesBy = p.get('lanesBy') ?? (entityType ? `entity:${entityType}` : topics.length === 1 ? 'partition' : 'topic')
   return {
-    topics, entityType, lanesBy, colourBy: p.get('colourBy'), filters, pinned,
+    topics, entityType, lanesBy, colourBy: p.get('colourBy'), filters, dims, pinned,
     entity: entityRaw !== null && colon > 0 ? { type: entityRaw.slice(0, colon), id: entityRaw.slice(colon + 1) } : null,
   }
 }
@@ -109,6 +118,9 @@ function lanesFor(q: Query): string[] {
 const typeOf = (n: number) => (n % 2 ? 'OrderPaid' : 'OrderCreated')
 const entityIdOf = (n: number) => `o-${n % ENTITY_MOD}`
 
+/** The full value of event `n`: far longer than a preview, with `$.deep.code` (C0, C1 or C2 by n % 3) after the cut. */
+const fullValue = (n: number) => ({ order_id: entityIdOf(n), status: 'PAID', blob: 'x'.repeat(400), deep: { code: `C${n % 3}` } })
+
 function rawEvent(q: Query, lane: string, n: number) {
   const t = n * SECOND
   const byPartition = q.lanesBy === 'partition'
@@ -120,8 +132,23 @@ function rawEvent(q: Query, lane: string, n: number) {
     key: `k${n % 7}`, messageType: typeOf(n), lane,
     colour: q.colourBy ? typeOf(n) : null,
     entity: routed ? { type: 'order', id: entityIdOf(n) } : null,
-    preview: `{"order_id":"${entityIdOf(n)}","status":"PAID"}`,
+    preview: JSON.stringify(fullValue(n)).slice(0, 256),
   }
+}
+
+/** A dim chip's value for an event, judged on the full record as the server does (the mock has no headers). */
+function dimValue(key: string, e: ReturnType<typeof rawEvent>): string {
+  if (key === 'messageType') return e.messageType
+  if (key === 'key') return e.key
+  if (key === 'topic') return e.topic
+  if (key === 'partition') return String(e.partition)
+  if (key.startsWith('entity:')) return e.entity?.type === key.slice(7) ? e.entity.id : '(none)'
+  if (key.startsWith('json:')) {
+    let node: unknown = fullValue(e.offset)
+    for (const step of key.slice(7).split('.')) node = node && typeof node === 'object' ? (node as Record<string, unknown>)[step] : undefined
+    return node === undefined || node === null ? '(none)' : typeof node === 'object' ? JSON.stringify(node) : String(node)
+  }
+  return '(none)'
 }
 
 /** Does the server drop this event? Hide chips drop their value; only chips keep theirs (OR within a key, AND across). */
@@ -184,7 +211,7 @@ function mockEvents(q: Query, from: number, to: number, limit: number, start: nu
     const e = rawEvent(q, lane, n)
     if (hidden(q, e)) continue
     if (find && find !== `key:${e.key}`) continue
-    events.push(e)
+    events.push(q.dims.length ? { ...e, dimmed: q.dims.some(d => dimValue(d.key, e) !== d.value) } : e)
   }
   // `pos` stopped at the limit, or at the end of the range.
   return { events, next: pos < last * lanes.length ? pos : null }
@@ -201,6 +228,7 @@ async function mockBackend(page: Page): Promise<Mock> {
     const u = new URL(route.request().url())
     mock.density.push(u)
     const q = parseQuery(u, mock)
+    if (q.dims.length) mock.violations.push(`density takes no dim chips: ${u.search}`)
     if (q.topics.some(t => ENTITY_ONLY.has(t))) return route.fulfill({ status: 400, json: { errorCode: 'ERR_VALIDATION', detail: 'entity_only topic' } })
     const rawFrom = Date.parse(u.searchParams.get('from') ?? '')
     const rawTo = Date.parse(u.searchParams.get('to') ?? '')
@@ -529,19 +557,50 @@ test('an entity type timeline opened on an empty window fits onto its recorded r
   expect(mock.violations).toEqual([])
 })
 
-test('a dim chip the timeline cannot judge says so, and one click makes it a server-side hide', async ({ page }) => {
+/** The keys of the events in [from, to) of `topics` lanes (partition 0, offset = second) for which `dimmed` holds. */
+const keysWhere = (topics: string[], from: number, to: number, dimmed: (n: number) => boolean) => {
+  const keys: string[] = []
+  for (let n = from / SECOND; n < to / SECOND; n++) for (const t of topics) if (dimmed(n)) keys.push(`${t}:0:${n}`)
+  return keys.sort().join(' ')
+}
+
+test('a dim chip on a JSON path deep in a large message fades exactly the events the server says miss it', async ({ page }) => {
   const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + 10_000)}&${src('orders,payments')}`)
   await eventsMode(page)
+  const canvas = page.getByTestId('stream-canvas')
+  await expect(canvas).toHaveAttribute('data-dimmed', '0')
+  await page.getByRole('combobox', { name: 'Add filter' }).fill('json:$.deep.code:C1')
+  await page.getByRole('combobox', { name: 'Add filter' }).press('Enter')
+  await expect(page).toHaveURL(/p0\.f=dim%3Ajson%3A%24\.deep\.code%3AC1/)
+  // The previews stop long before $.deep: only the server can judge these events.
+  const expected = keysWhere(['orders', 'payments'], FROM, FROM + 10_000, n => n % 3 !== 1)
+  await expect(canvas).toHaveAttribute('data-dimmed-keys', expected)
+  await expect(canvas).toHaveAttribute('data-dimmed', String(expected.split(' ').length))
+  const chip = page.getByTestId('stream-chip')
+  await expect(chip).toHaveAttribute('data-dim-support', 'ok')
+  await expect(chip.getByTestId('stream-chip-note')).toHaveCount(0)
+  expect(mock.events.some(u => u.searchParams.getAll('dim').includes('json:$.deep.code:C1'))).toBe(true)
+  expect(mock.events.every(u => u.searchParams.getAll('filter').every(f => !f.startsWith('dim:')))).toBe(true)
+  expect(mock.violations).toEqual([])
+})
+
+test('a header dim chip is judged by the server: no note, and the events without the header fade', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + 10_000)}&${src('orders,payments')}`)
+  await eventsMode(page)
+  const densityBefore = mock.density.length
   await page.getByRole('combobox', { name: 'Add filter' }).fill('header:__TypeId__:Order')
   await page.getByRole('combobox', { name: 'Add filter' }).press('Enter')
+  const canvas = page.getByTestId('stream-canvas')
+  await expect(canvas).toHaveAttribute('data-dimmed', '20')        // the mock records no headers: every event misses it
   const chip = page.getByTestId('stream-chip')
-  await expect(chip).toHaveAttribute('data-dim-support', 'never')
-  await expect(chip.getByTestId('stream-chip-note')).toHaveText("can't dim")
-  await chip.getByRole('button', { name: /Use hide for header:__TypeId__/ }).click()
-  await expect(page).toHaveURL(/p0\.f=hide%3Aheader%3A__TypeId__%3AOrder/)
-  await expect.poll(() => mock.events.some(u => u.searchParams.getAll('filter').includes('hide:header:__TypeId__:Order'))).toBe(true)
+  await expect(chip).toHaveAttribute('data-dim-support', 'ok')
   await expect(chip.getByTestId('stream-chip-note')).toHaveCount(0)
+  // A dim change refetches events only: density is keyed without dim chips.
+  expect(mock.density.length).toBe(densityBefore)
+  await chip.getByRole('button', { name: /Switch header:__TypeId__ to hide/ }).click()
+  await expect.poll(() => mock.events.some(u => u.searchParams.getAll('filter').includes('hide:header:__TypeId__:Order'))).toBe(true)
   expect(mock.violations).toEqual([])
 })
 

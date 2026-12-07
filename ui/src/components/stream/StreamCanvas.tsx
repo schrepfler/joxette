@@ -13,6 +13,9 @@ import {
   duration, readStreamColors, sharesOf, type DrawLane, type Size, type StreamColors,
 } from './streamDraw'
 
+/** `data-dimmed-keys` lists the faded events only up to this many. */
+const MAX_DIMMED_KEYS = 200
+
 export interface CanvasLane {
   key: string
   label: string
@@ -247,6 +250,12 @@ export function StreamCanvas(props: StreamCanvasProps) {
       // The legend highlight being drawn, for tests (spec §5: checked through draw state, not pixels).
       if (p.highlight != null) canvas.dataset.highlight = p.highlight
       else delete canvas.dataset.highlight
+      // The events drawn faded by dim chips, for tests: how many, and their keys while there are few.
+      const dimmed: string[] = []
+      for (const lane of p.lanes) if (lane.mode === 'events') for (const e of lane.events) if (p.isDimmed(e)) dimmed.push(eventKey(e))
+      canvas.dataset.dimmed = String(dimmed.length)
+      if (dimmed.length <= MAX_DIMMED_KEYS) canvas.dataset.dimmedKeys = dimmed.sort().join(' ')
+      else delete canvas.dataset.dimmedKeys
     }
     const ctx = canvas?.getContext('2d', { alpha: false })
     const size = sizeRef.current

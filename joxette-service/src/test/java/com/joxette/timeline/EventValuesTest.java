@@ -152,4 +152,25 @@ class EventValuesTest {
         EventValues.Fields f = new EventValues.Fields("t", 0, null, null, null, List.of(), Map.of("fixture", "42"));
         assertThat(EventValues.value(new StreamDimension(StreamDimension.Kind.ENTITY, type), f)).isEqualTo(expected);
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"a\":1}", "[1,2]", "123", "\"s\"", "not json", "{\"a\":", "''", "{\"a\":1} trailing",
+    })
+    void isJsonMatchesDuckDbsJsonValid(String text) throws Exception {
+        byte[] value = text.getBytes(StandardCharsets.UTF_8);
+        try (PreparedStatement ps = duck.prepareStatement("SELECT COALESCE(json_valid(TRY(decode(CAST(? AS BLOB)))), FALSE)")) {
+            ps.setBytes(1, value);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                assertThat(EventValues.isJson(value)).as(text).isEqualTo(rs.getBoolean(1));
+            }
+        }
+    }
+
+    @Test
+    void aValueThatIsNotUtf8IsNotJson() {
+        assertThat(EventValues.isJson(new byte[]{(byte) 0xff, '{', '}'})).isFalse();
+        assertThat(EventValues.isJson(null)).isFalse();
+    }
 }

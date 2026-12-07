@@ -126,7 +126,7 @@ public class StreamFollowService {
     public static StreamEvent toEvent(CassetteRecord r, StreamQuery q, EntityAttributor attributor) {
         byte[] value = decode(r.value());
         String laneType = q.entityDimensionType();
-        boolean entityValues = laneType != null || !q.entityFilterTypes().isEmpty();
+        boolean entityValues = laneType != null || !q.entityFilterTypes().isEmpty() || !dimEntityTypes(q).isEmpty();
         List<StreamEntityRef> routes = null;
         Map<String, String> byType = Map.of();
         if (entityValues && attributor != null) {
@@ -147,9 +147,16 @@ public class StreamFollowService {
             entity = attributor == null ? null
                     : attributor.attribute(r.topic(), r.partition(), r.offset(), r.timestamp(), f.key(), value, r.headers());
         }
+        boolean routed = routes != null;
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
                 EventValues.value(q.lanesBy(), f), q.colourBy() == null ? null : EventValues.value(q.colourBy(), f),
-                entity, EventValues.preview(value));
+                entity, EventValues.preview(value), EventValues.dimmed(q.dims(), f, t -> routed));
+    }
+
+    /** Entity types named by dim chips, distinct, in order. */
+    private static List<String> dimEntityTypes(StreamQuery q) {
+        return q.dims().stream().map(StreamFilter::key).filter(k -> k.kind() == StreamDimension.Kind.ENTITY)
+                .map(StreamDimension::arg).distinct().toList();
     }
 
     public static StreamEvent toEvent(EntityRecord r, String entityType, StreamQuery q) {
@@ -164,7 +171,9 @@ public class StreamFollowService {
         byte[] value = decode(r.value());
         Map<String, String> byType = new LinkedHashMap<>();
         byType.put(entityType, r.entityId());
-        if (attributor != null && q.entityFilterTypes().stream().anyMatch(t -> !t.equals(entityType))) {
+        boolean routed = attributor != null && java.util.stream.Stream.concat(q.entityFilterTypes().stream(), dimEntityTypes(q).stream())
+                .anyMatch(t -> !t.equals(entityType));
+        if (routed) {
             for (StreamEntityRef ref : attributor.attributeAll(r.topic(), r.partition(), r.offset(), r.timestamp(), r.key(),
                     value, r.headers())) {
                 byType.putIfAbsent(ref.type(), ref.id());
@@ -174,6 +183,7 @@ public class StreamFollowService {
         if (!EventValues.passes(q.serverFilters(), f)) return null;
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
                 EventValues.value(q.lanesBy(), f), q.colourBy() == null ? null : EventValues.value(q.colourBy(), f),
-                new StreamEntityRef(entityType, r.entityId()), EventValues.preview(value));
+                new StreamEntityRef(entityType, r.entityId()), EventValues.preview(value),
+                EventValues.dimmed(q.dims(), f, t -> routed || t.equals(entityType)));
     }
 }

@@ -763,4 +763,159 @@ class StreamServiceTest {
         assertThatThrownBy(() -> service.headerKeys(StreamQuery.of(null, null, "ghost", null, null, null, null, T0, T1), null, 20))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
+
+    // ------------------------------------------------------------------ dim chips
+
+    /** A JSON value far longer than the preview, with the dim path after the cut. */
+    static String bigJson(String code) {
+        return "{\"pad\":\"" + "x".repeat(StreamLimits.PREVIEW_CHARS * 8) + "\""
+                + (code == null ? "" : ",\"deep\":{\"code\":\"" + code + "\"}") + "}";
+    }
+
+    /** Offsets 1-4: big JSON (C1, eu), big JSON (C2, us), not JSON (no headers), big JSON without the path. */
+    void dimRows() throws Exception {
+        row("orders.events", 0, 1, 5, "Created", bigJson("C1"));
+        row("orders.events", 0, 2, 6, "Paid", bigJson("C2"));
+        row("orders.events", 0, 3, 7, null, "not json");
+        row("orders.events", 0, 4, 8, "Paid", bigJson(null));
+        headers(ORDERS_TABLE, 1, "region", "eu");
+        headers(ORDERS_TABLE, 2, "region", "us");
+        headers(ORDERS_TABLE, 4, "other", "x");
+    }
+
+    static StreamQuery dimQuery(String lanesBy, String dims) {
+        return StreamQuery.of("orders.events", null, null, lanesBy, null, null, null, dims.split(";"), T0, T1);
+    }
+
+    static List<Long> dimmedOffsets(StreamEventPage page) {
+        return page.events().stream().filter(e -> Boolean.TRUE.equals(e.dimmed())).map(StreamEvent::offset).toList();
+    }
+
+    static List<Long> offsets(String csv) {
+        return csv.equals("-") ? List.of() : java.util.Arrays.stream(csv.split(",")).map(Long::valueOf).toList();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "json:$.deep.code:C1                     | 2,4",     // 3 is not JSON: undecidable, so not dimmed
+            "json:$.deep.code:(none)                 | 1,2",
+            "messageType:Paid                        | 1,3",
+            "messageType:(none)                      | 1,2,4",
+            "header:region:eu                        | 2,3,4",
+            "header:region:(none)                    | 1,2",
+            "key:k1                                  | 2,3,4",
+            "partition:0                             | -",
+            "topic:orders.events                     | -",
+            "messageType:Paid;json:$.deep.code:C2    | 1,3,4",   // dimmed when it misses any chip
+    })
+    void eventsCarryWhetherTheFullRowMissesADimChip(String dims, String dimmed) throws Exception {
+        dimRows();
+        StreamEventPage page = service.events(dimQuery("topic", dims), 10, null, null);
+        assertThat(page.events()).extracting(StreamEvent::offset).containsExactly(1L, 2L, 3L, 4L);
+        assertThat(page.events()).allSatisfy(e -> assertThat(e.dimmed()).isNotNull());
+        assertThat(dimmedOffsets(page)).containsExactlyElementsOf(offsets(dimmed));
+        assertThat(page.events().get(0).preview()).hasSize(StreamLimits.PREVIEW_CHARS);   // the browser could not judge it
+    }
+
+    @Test
+    void withoutDimChipsEventsCarryNoDimmedFlag() throws Exception {
+        dimRows();
+        assertThat(service.events(q("orders.events", "topic", null, null), 10, null, null).events())
+                .extracting(StreamEvent::dimmed).containsOnlyNulls();
+    }
+
+    @Test
+    void dimChipsChangeNeitherWhichEventsAreReturnedNorDensity() throws Exception {
+        dimRows();
+        StreamQuery plain = StreamQuery.of("orders.events", null, null, "topic", "messageType",
+                new String[]{"hide:key:k4"}, null, T0, T1);
+        StreamQuery dimmed = StreamQuery.of("orders.events", null, null, "topic", "messageType",
+                new String[]{"hide:key:k4"}, null, new String[]{"messageType:Paid", "header:region:eu"}, T0, T1);
+        assertThat(service.events(dimmed, 10, null, null).events()).extracting(StreamEvent::offset, StreamEvent::lane, StreamEvent::colour)
+                .containsExactlyElementsOf(service.events(plain, 10, null, null).events().stream()
+                        .map(e -> tuple(e.offset(), e.lane(), e.colour())).toList());
+        assertThat(service.density(dimmed, 60)).isEqualTo(service.density(plain, 60));
+        // paging is unchanged too: the cursor does not carry the dim chips
+        StreamEventPage first = service.events(dimmed, 2, null, null);
+        assertThat(service.events(dimmed, 2, first.cursor(), null).events()).extracting(StreamEvent::offset).containsExactly(3L);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "entity:order:o-1     | 2,3",
+            "entity:order:(none)  | 1,2",
+            "entity:order:o-9     | 1,2,3",
+    })
+    void anEntityDimChipOnATopicViewJudgesTheAttributedEntity(String dims, String dimmed) throws Exception {
+        row("orders.events", 0, 1, 5, null, "{\"order_id\":\"o-1\"}");
+        row("orders.events", 0, 2, 6, null, "{\"order_id\":\"o-2\"}");
+        row("orders.events", 0, 3, 7, null, "{}");
+        when(router.resolveEntityRoutes(any(KafkaMessage.class))).thenAnswer(inv -> {
+            KafkaMessage m = inv.getArgument(0);
+            String json = new String(m.value(), StandardCharsets.UTF_8);
+            if (!json.contains("o-")) return List.of();
+            return List.of(new EntityRoute("order", json.substring(json.indexOf("o-"), json.lastIndexOf('"')), 0, "order", m.topic()));
+        });
+        assertThat(dimmedOffsets(service.events(dimQuery("topic", dims), 10, null, null))).containsExactlyElementsOf(offsets(dimmed));
+    }
+
+    @Test
+    void anEntityDimChipOnTopicsNoEntityTypeRoutesIsJudgedAsNone() throws Exception {
+        row("payments.events", 0, 1, 5, null, "{}");
+        StreamQuery onNone = StreamQuery.of("payments.events", null, null, null, null, null, null, new String[]{"entity:order:(none)"}, T0, T1);
+        StreamQuery onId = StreamQuery.of("payments.events", null, null, null, null, null, null, new String[]{"entity:order:o-1"}, T0, T1);
+        assertThat(service.events(onNone, 10, null, null).events()).extracting(StreamEvent::dimmed).containsExactly(false);
+        assertThat(service.events(onId, 10, null, null).events()).extracting(StreamEvent::dimmed).containsExactly(true);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "topics     | entity:order:o-1     | 2:o-2",
+            "topics     | entity:order:(none)  | 1:o-1,2:o-1,2:o-2",
+            "entityType | entity:order:o-2     | 1:o-1,2:o-1",
+    })
+    void aSameTableEntityDimChipTestsTheRowsEntityId(String kind, String dims, String expected) throws Exception {
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("orders.events", 0, 2, 6, null, "{}");
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        String[] d = dims.split(";");
+        StreamQuery q = kind.equals("topics")
+                ? StreamQuery.of("orders.events", null, null, "entity:order", null, null, null, d, T0, T1)
+                : StreamQuery.of(null, null, "order", null, null, null, null, d, T0, T1);
+        StreamEventPage page = service.events(q, 10, null, null);
+        assertThat(page.events()).hasSize(3);
+        assertThat(page.events().stream().filter(e -> Boolean.TRUE.equals(e.dimmed())).map(e -> e.offset() + ":" + e.entity().id()))
+                .containsExactlyElementsOf(List.of(expected.split(",")));
+        org.mockito.Mockito.verify(router, org.mockito.Mockito.never()).resolveEntityRoutes(any());
+    }
+
+    @Test
+    void anEntitySourceJudgesItsOwnTypeAndAnotherTypeByTheRoutingRules() throws Exception {
+        DuckDBTestSupport.insertEntityRow(shared, "order", "o-7", MessageRouter.computeBucket("order", "o-7", 256), "x",
+                "orders.events", 0, 3, T0.plusSeconds(1), T0.plusSeconds(1), "k3", "{}".getBytes(StandardCharsets.UTF_8));
+        when(router.resolveEntityRoutes(any(KafkaMessage.class)))
+                .thenReturn(List.of(new EntityRoute("customer", "c-1", 0, "customer", "orders.events")));
+        StreamQuery own = StreamQuery.of(null, "order:o-7", null, null, null, null, null, new String[]{"entity:order:o-7"}, T0, T1);
+        StreamQuery other = StreamQuery.of(null, "order:o-7", null, null, null, null, null, new String[]{"entity:customer:c-2"}, T0, T1);
+        assertThat(service.events(own, 10, null, null).events()).extracting(StreamEvent::dimmed).containsExactly(false);
+        assertThat(service.events(other, 10, null, null).events()).extracting(StreamEvent::dimmed).containsExactly(true);
+    }
+
+    @Test
+    void historyAndFollowJudgeDimChipsTheSame() throws Exception {
+        dimRows();
+        String[] chips = {"json:$.deep.code:C1", "messageType:Paid", "header:region:eu", "key:k1", "json:$.deep.code:(none)"};
+        for (String chip : chips) {
+            StreamQuery hq = dimQuery("topic", chip);
+            StreamQuery fq = StreamQuery.forFollow("orders.events", null, null, "topic", null, null, new String[]{chip});
+            for (StreamEvent e : service.events(hq, 10, null, null).events()) {
+                StreamRecord rec = service.record(hq.source(), e.topic(), e.partition(), e.offset(), e.timestamp());
+                com.joxette.replay.CassetteRecord live = new com.joxette.replay.CassetteRecord(e.topic(), e.partition(), e.offset(),
+                        e.timestamp(), e.recordedAt(), e.key(), rec.value(), rec.headers(), e.messageType());
+                assertThat(StreamFollowService.toEvent(live, fq, null).dimmed()).as(chip + " @" + e.offset()).isEqualTo(e.dimmed());
+            }
+        }
+    }
 }

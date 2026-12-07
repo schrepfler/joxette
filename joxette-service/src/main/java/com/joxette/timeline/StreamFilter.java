@@ -9,8 +9,9 @@ import java.util.Map;
 
 /**
  * A filter chip, {@code <mode>:<key>:<value>}. {@link Mode#HIDE} drops matching events and {@link Mode#ONLY} keeps only
- * matching ones, both on the server; {@link Mode#DIM} is accepted and left to the browser. Only filters on one key are
- * OR-ed, keys are AND-ed, and hide filters apply on top.
+ * matching ones, both on the server; {@link Mode#DIM} as a {@code filter} is accepted and ignored. Dim chips travel as
+ * {@code dim=<key>:<value>} ({@link #parseDim}): they never drop an event, the server only marks the events that miss
+ * one ({@code StreamEvent.dimmed}). Only filters on one key are OR-ed, keys are AND-ed, and hide filters apply on top.
  *
  * <p>The value must not be empty: an empty value cannot be told apart from the {@code (none)} lane,
  * so to match NULL dimension values use the value {@code (none)}. A {@code partition} value must be an int.
@@ -29,7 +30,16 @@ public record StreamFilter(Mode mode, StreamDimension key, String value) {
             case "only" -> Mode.ONLY;
             default -> throw ValidationException.field("filter", "mode must be dim, hide or only (got '" + raw + "')");
         };
-        String rest = raw.substring(first + 1);
+        return parseKeyValue(mode, raw.substring(first + 1), raw, "filter", "<dim|hide|only>:<key>:<value>");
+    }
+
+    /** A {@code dim} request value, {@code <key>:<value>}: the same keys, values and limits as a filter. */
+    public static StreamFilter parseDim(String raw) {
+        if (raw == null) throw ValidationException.field("dim", "is required");
+        return parseKeyValue(Mode.DIM, raw, raw, "dim", "<key>:<value>");
+    }
+
+    private static StreamFilter parseKeyValue(Mode mode, String rest, String raw, String field, String shape) {
         int keyEnd;
         if (rest.startsWith("header:") || rest.startsWith("json:") || rest.startsWith("entity:")) {
             int prefix = rest.indexOf(':') + 1;
@@ -37,20 +47,20 @@ public record StreamFilter(Mode mode, StreamDimension key, String value) {
         } else {
             keyEnd = rest.indexOf(':');
         }
-        if (keyEnd < 0) throw ValidationException.field("filter", "must be <dim|hide|only>:<key>:<value> (got '" + raw + "')");
-        StreamDimension key = StreamDimension.filterKey(rest.substring(0, keyEnd), "filter");
+        if (keyEnd < 0) throw ValidationException.field(field, "must be " + shape + " (got '" + raw + "')");
+        StreamDimension key = StreamDimension.filterKey(rest.substring(0, keyEnd), field);
         String value = rest.substring(keyEnd + 1);
         if (value.length() > StreamLimits.MAX_VALUE_CHARS) {
-            throw ValidationException.field("filter", "value longer than " + StreamLimits.MAX_VALUE_CHARS + " characters");
+            throw ValidationException.field(field, "value longer than " + StreamLimits.MAX_VALUE_CHARS + " characters");
         }
         if (value.isEmpty()) {
-            throw ValidationException.field("filter", "value is empty; use (none) to match NULL values (got '" + raw + "')");
+            throw ValidationException.field(field, "value is empty; use (none) to match NULL values (got '" + raw + "')");
         }
         if (key.kind() == StreamDimension.Kind.PARTITION) {
             try {
                 Integer.parseInt(value);
             } catch (NumberFormatException e) {
-                throw ValidationException.field("filter", "partition value must be an integer (got '" + value + "')");
+                throw ValidationException.field(field, "partition value must be an integer (got '" + value + "')");
             }
         }
         return new StreamFilter(mode, key, value);

@@ -473,8 +473,8 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 | Method | Path | Description |
 |---|---|---|
 | GET | `/timeline/density` | Counts per (lane, colour, bucket); top 50 lanes + pinned + `other` |
-| GET | `/timeline/events` | Events in time order, ≤ 2000 per page, signed cursor, `find` |
-| GET | `/timeline/follow` | Multiplexed SSE: `event`, `lane-status`, `unavailable`, `available` |
+| GET | `/timeline/events` | Events in time order, ≤ 2000 per page, signed cursor, `find`; `dim=<key>:<value>` chips mark each event `dimmed` (judged on the full record) |
+| GET | `/timeline/follow` | Multiplexed SSE: `event`, `lane-status`, `unavailable`, `available`; takes `dim` chips like `/events` |
 | GET | `/timeline/fields` | JSON paths detected in recent values, routed entity types, whether message types exist |
 | GET | `/timeline/values` | Top values of one dimension (prefix, limit <= 200) |
 | GET | `/timeline/header-keys` | Header keys by rows carrying them: top `limit` (≤ 50, default 20) of the newest 2000 rows, or every row of the window matching `q` (case-insensitive, literal) |

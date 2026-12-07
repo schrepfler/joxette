@@ -7,31 +7,52 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-/** A validated stream timeline request. {@code from}/{@code to} are null for follow. */
+/**
+ * A validated stream timeline request. {@code from}/{@code to} are null for follow. {@code dims} are the dim chips
+ * ({@code dim=<key>:<value>}): they only mark events ({@code StreamEvent.dimmed}), never select them, and only
+ * /events and /follow read them.
+ */
 public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDimension colourBy,
-                          List<StreamFilter> filters, List<String> pinned, Instant from, Instant to) {
+                          List<StreamFilter> filters, List<String> pinned, Instant from, Instant to, List<StreamFilter> dims) {
 
     public StreamQuery {
         filters = List.copyOf(filters);
         pinned = List.copyOf(pinned);
+        dims = dims == null ? List.of() : List.copyOf(dims);
+    }
+
+    /** A query without dim chips. */
+    public StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDimension colourBy,
+                       List<StreamFilter> filters, List<String> pinned, Instant from, Instant to) {
+        this(source, lanesBy, colourBy, filters, pinned, from, to, List.of());
     }
 
     public static StreamQuery of(String topics, String entity, String entityType, String lanesBy, String colourBy,
                                  String[] filters, String[] pinned, Instant from, Instant to) {
+        return of(topics, entity, entityType, lanesBy, colourBy, filters, pinned, null, from, to);
+    }
+
+    public static StreamQuery of(String topics, String entity, String entityType, String lanesBy, String colourBy,
+                                 String[] filters, String[] pinned, String[] dims, Instant from, Instant to) {
         if (from == null) throw ValidationException.field("from", "is required");
         if (to == null) throw ValidationException.field("to", "is required");
         if (!from.isBefore(to)) throw ValidationException.field("from", "must be before to");
-        StreamQuery q = build(topics, entity, entityType, lanesBy, colourBy, filters, pinned);
-        return new StreamQuery(q.source, q.lanesBy, q.colourBy, q.filters, q.pinned, from, to);
+        StreamQuery q = build(topics, entity, entityType, lanesBy, colourBy, filters, pinned, dims);
+        return new StreamQuery(q.source, q.lanesBy, q.colourBy, q.filters, q.pinned, from, to, q.dims);
     }
 
     public static StreamQuery forFollow(String topics, String entity, String entityType, String lanesBy, String colourBy,
                                         String[] filters) {
-        return build(topics, entity, entityType, lanesBy, colourBy, filters, null);
+        return forFollow(topics, entity, entityType, lanesBy, colourBy, filters, null);
+    }
+
+    public static StreamQuery forFollow(String topics, String entity, String entityType, String lanesBy, String colourBy,
+                                        String[] filters, String[] dims) {
+        return build(topics, entity, entityType, lanesBy, colourBy, filters, null, dims);
     }
 
     private static StreamQuery build(String topics, String entity, String entityType, String lanesBy, String colourBy,
-                                     String[] filters, String[] pinned) {
+                                     String[] filters, String[] pinned, String[] dims) {
         StreamSource source = StreamSource.parse(topics, entity, entityType);
         StreamDimension lanes = lanesBy == null || lanesBy.isBlank()
                 ? switch (source) {
@@ -52,6 +73,13 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
             }
             for (String f : filters) parsed.add(StreamFilter.parse(f));
         }
+        List<StreamFilter> dimChips = new ArrayList<>();
+        if (dims != null) {
+            if (dims.length > StreamLimits.MAX_FILTERS) {
+                throw ValidationException.field("dim", "at most " + StreamLimits.MAX_FILTERS + " dim chips");
+            }
+            for (String d : dims) dimChips.add(StreamFilter.parseDim(d));
+        }
         LinkedHashSet<String> pins = new LinkedHashSet<>();
         if (pinned != null) {
             for (String p : pinned) {
@@ -65,7 +93,7 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
                 throw ValidationException.field("pinned", "at most " + StreamLimits.MAX_PINNED + " pinned lanes");
             }
         }
-        return new StreamQuery(source, lanes, colour, parsed, new ArrayList<>(pins), null, null);
+        return new StreamQuery(source, lanes, colour, parsed, new ArrayList<>(pins), null, null, dimChips);
     }
 
     /** The entity type of an entity lanes or colour dimension (they agree), or null. */

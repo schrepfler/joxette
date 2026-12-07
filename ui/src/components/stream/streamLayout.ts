@@ -199,8 +199,12 @@ export function mergeEvents(lists: StreamEvent[][]): StreamEvent[] {
   return [...byKey.values()].sort(compareEvents)
 }
 
-/** Linear merge of two time-sorted lists; an event in both (same key, so equal under compareEvents) is taken from `b`. */
-export function mergeSortedEvents(a: StreamEvent[], b: StreamEvent[]): StreamEvent[] {
+/**
+ * Linear merge of two time-sorted lists; an event in both (same key, so equal under compareEvents) is taken from `b`,
+ * unless `preferA(a, b)` says otherwise.
+ */
+export function mergeSortedEvents(a: StreamEvent[], b: StreamEvent[],
+  preferA?: (a: StreamEvent, b: StreamEvent) => boolean): StreamEvent[] {
   if (b.length === 0) return a
   if (a.length === 0) return b
   const out: StreamEvent[] = new Array(a.length + b.length)
@@ -211,6 +215,7 @@ export function mergeSortedEvents(a: StreamEvent[], b: StreamEvent[]): StreamEve
     const c = compareEvents(a[i], b[j])
     if (c < 0) out[n++] = a[i++]
     else if (c > 0) out[n++] = b[j++]
+    else if (preferA?.(a[i], b[j])) { out[n++] = a[i++]; j++ }
     else { out[n++] = b[j++]; i++ }
   }
   while (i < a.length) out[n++] = a[i++]

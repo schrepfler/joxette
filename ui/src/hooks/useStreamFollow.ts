@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { LaneStatusEvent, StreamEvent } from '../api/streamTimeline'
+import { dimKeyFromParams, markJudged, type LaneStatusEvent, type StreamEvent } from '../api/streamTimeline'
 import { markStreamAvailable, markStreamUnavailable } from '../stores/streamStatus'
 
 export const FOLLOW_EVENTS = ['event', 'lane-status', 'unavailable', 'available'] as const
@@ -38,6 +38,8 @@ export function useStreamFollow(url: string | null, handlers: FollowHandlers): {
     if (!url) return
     let opened = false
     let attempt = 0
+    // the dim chips this connection sent: its events' `dimmed` answers those
+    const dimKey = dimKeyFromParams(new URL(url, window.location.href).searchParams.getAll('dim'))
     let disposed = false
     let detach: () => void = () => {}
 
@@ -54,7 +56,10 @@ export function useStreamFollow(url: string | null, handlers: FollowHandlers): {
           const data = String(e.data)
           if (name === 'event') {
             const ev = parse<StreamEvent>(data)
-            if (ev) ref.current.onEvent(ev)
+            if (ev) {
+              markJudged([ev], dimKey)
+              ref.current.onEvent(ev)
+            }
           } else if (name === 'lane-status') {
             const s = parse<LaneStatusEvent>(data)
             if (s) ref.current.onLaneStatus(s)

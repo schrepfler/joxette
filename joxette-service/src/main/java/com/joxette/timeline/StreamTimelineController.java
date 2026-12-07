@@ -65,8 +65,13 @@ public class StreamTimelineController {
 
     @Operation(summary = "Events in time order, paged",
             description = "At most 2000 per page; pass cursor back for the next page. find = key:<v> | entity:<id> | text:<v> | json:<path>:<v>.")
-    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
-            array = @ArraySchema(schema = @Schema(type = "string")))
+    @Parameters({
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+                    array = @ArraySchema(schema = @Schema(type = "string"))),
+            @Parameter(in = ParameterIn.QUERY, name = "dim", description = "Repeatable <key>:<value> dim chip (filter keys and limits). "
+                    + "Selects nothing: each event gets `dimmed`, true when it misses any chip; a JSON chip on a value that is not JSON counts as a match",
+                    array = @ArraySchema(schema = @Schema(type = "string")))
+    })
     @GetMapping("/events")
     public StreamEventPage events(
             @RequestParam(required = false) String topics,
@@ -80,7 +85,8 @@ public class StreamTimelineController {
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) String find,
             HttpServletRequest request) {
-        StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null, from, to);
+        StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null,
+                request.getParameterValues("dim"), from, to);
         return service.events(q, limit, cursor, StreamFind.parse(find));
     }
 
@@ -168,8 +174,13 @@ public class StreamTimelineController {
     @Operation(summary = "Live events for every lane of a source (SSE)",
             description = "event: event (StreamEvent), event: lane-status ({topic, state}), event: unavailable ({detail}), "
                     + "event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.")
-    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
-            array = @ArraySchema(schema = @Schema(type = "string")))
+    @Parameters({
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+                    array = @ArraySchema(schema = @Schema(type = "string"))),
+            @Parameter(in = ParameterIn.QUERY, name = "dim", description = "Repeatable <key>:<value> dim chip (filter keys and limits). "
+                    + "Selects nothing: each event gets `dimmed`, true when it misses any chip; a JSON chip on a value that is not JSON counts as a match",
+                    array = @ArraySchema(schema = @Schema(type = "string")))
+    })
     @ApiResponse(responseCode = "200", description = "SSE stream; lane-status events carry a LaneStatus",
             content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(implementation = LaneStatus.class)))
     @GetMapping(value = "/follow", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -180,7 +191,8 @@ public class StreamTimelineController {
             @RequestParam(required = false) String lanesBy,
             @RequestParam(required = false) String colourBy,
             HttpServletRequest request) {
-        StreamQuery q = StreamQuery.forFollow(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"));
+        StreamQuery q = StreamQuery.forFollow(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"),
+                request.getParameterValues("dim"));
         SseEmitter emitter = new SseEmitter(0L);
         SseEventWriter writer = new SseEventWriter(emitter, tasks, "stream-follow-writer",
                 () -> new UpstreamUnavailableException("live streams are shutting down"));

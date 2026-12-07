@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { createRef, Profiler, type MutableRefObject } from 'react'
 import { StreamCanvas, type CanvasLane, type StreamCanvasProps } from './StreamCanvas'
 import { streamHoverStore } from '../../stores/streamHover'
-import { AXIS_H } from './streamLayout'
+import { AXIS_H, eventKey } from './streamLayout'
 import type { StreamEvent } from '../../api/streamTimeline'
 
 const ev = (offset: number, t: number): StreamEvent => ({
@@ -358,6 +358,15 @@ describe('legend highlight and hover colour (spec §2)', () => {
     expect(screen.getByTestId('stream-canvas').dataset.highlight).toBe('PAID')
     rerender(<StreamCanvas {...base} highlight={null} />)
     expect(screen.getByTestId('stream-canvas').dataset.highlight).toBeUndefined()
+  })
+  it('exposes the events drawn faded by dim chips as data-dimmed and data-dimmed-keys', () => {
+    const { rerender } = render(<StreamCanvas {...base} isDimmed={e => e.offset === 2} />)
+    const canvas = screen.getByTestId('stream-canvas')
+    expect(canvas.dataset.dimmed).toBe('1')
+    expect(canvas.dataset.dimmedKeys).toBe(eventKey(ev(2, 900)))
+    rerender(<StreamCanvas {...base} isDimmed={() => false} />)
+    expect(canvas.dataset.dimmed).toBe('0')
+    expect(canvas.dataset.dimmedKeys).toBe('')
   })
   it('reports the colour value of the event under the pointer once per change, (none) for none, null off events', () => {
     const onHoverColour = vi.fn()
