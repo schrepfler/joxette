@@ -112,8 +112,8 @@ public final class StreamSql {
 
     /**
      * Events after {@code after} (exclusive) in {@code (kafka_timestamp, topic, partition, offset)}
-     * order. Callers pass {@code limit + 1} to detect a further page. With dim chips a {@code dimmed} column says whether
-     * the row misses one ({@link #sqlDims}); they select nothing.
+     * order. Callers pass {@code limit + 1} to detect a further page. With dim chips a {@code dimmed} column, computed in an
+     * outer select over the page's rows only, says whether the row misses one ({@link #sqlDims}); they select nothing.
      *
      * @param findEntityTypes entity types routed from the source topics, with bucket counts; used by {@code find=entity:}
      */
@@ -126,6 +126,14 @@ public final class StreamSql {
     public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
                            List<EntityTypeBuckets> findEntityTypes, boolean withRaw) {
         Sql s = new Sql();
+        boolean dims = !q.dims().isEmpty();
+        boolean jsonDims = q.dims().stream().anyMatch(d -> d.key().kind() == StreamDimension.Kind.JSON);
+        if (dims) {
+            // judged only on the page's rows: an outer select over the limited rows (its params come first in the text)
+            s.text("SELECT page.*, ");
+            dimmed(s, src, q.dims());
+            s.text(" AS dimmed FROM (");
+        }
         s.text("WITH src AS (");
         // duplicates share their kafka_timestamp, so rows before the cursor's instant can be skipped at the scan
         Instant from = q.from();
@@ -140,14 +148,7 @@ public final class StreamSql {
         value(s, q.lanesBy());
         s.text(" AS lane, ");
         colour(s, q.colourBy());
-        s.text(" AS colour");
-        boolean dims = !q.dims().isEmpty();
-        if (dims) {
-            s.text(", ");
-            dimmed(s, src, q.dims());
-            s.text(" AS dimmed");
-        }
-        s.text(" FROM src");
+        s.text(" AS colour FROM src");
         where(s, src, q.serverFilters(), from, q.to());
         if (find != null) {
             s.text(" AND ");
@@ -156,8 +157,9 @@ public final class StreamSql {
         s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset, entity_id ORDER BY recorded_at DESC) = 1)");
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
-                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (dims ? ", dimmed" : "")
-                + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
+                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview"
+                + (withRaw || dims ? ", kafka_value, headers" : "") + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "")
+                + " FROM keyed");
         // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
         // A cursor without one (an older cursor) resumes after the whole message, as before.
         boolean byEntity = rowPerEntity(src);
@@ -173,6 +175,7 @@ public final class StreamSql {
         }
         s.text(" ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : "") + " LIMIT ")
          .param("CAST(? AS INTEGER)", limit);
+        if (dims) s.text(") page ORDER BY ts_us, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : ""));
         return s.build();
     }
 
@@ -319,14 +322,19 @@ public final class StreamSql {
 
     /** {@code COALESCE(CAST(<expr> AS VARCHAR), '(none)')}. */
     private static void value(Sql s, StreamDimension d) {
+        value(s, d, VALUE_TEXT, KEY_TEXT);
+    }
+
+    /** {@link #value(Sql, StreamDimension)} with the value and key text read from {@code valueText} and {@code keyText}. */
+    private static void value(Sql s, StreamDimension d, String valueText, String keyText) {
         s.text("COALESCE(CAST(");
         switch (d.kind()) {
             case TOPIC -> s.text("topic");
             case PARTITION -> s.text("kafka_partition");
             case MESSAGE_TYPE -> s.text("message_type");
-            case KEY -> s.text(KEY_TEXT);
+            case KEY -> s.text(keyText);
             case HEADER -> s.text("headers_get(headers, ").param("CAST(? AS VARCHAR)", d.arg()).text(")");
-            case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", d.arg()).text("))");
+            case JSON -> s.text("TRY(json_extract_string(" + valueText + ", ").param("CAST(? AS VARCHAR)", d.arg()).text("))");
             case ENTITY -> s.text("entity_id");
         }
         s.text(" AS VARCHAR), '" + StreamLimits.NONE + "')");
@@ -346,6 +354,7 @@ public final class StreamSql {
      * value that is not JSON (or not UTF-8, or NULL) cannot be judged and matches, as in the browser.
      */
     private static void dimmed(Sql s, ResolvedSource src, List<StreamFilter> dims) {
+        // over the events page's columns: value_text (the value decoded once), key_text, headers, entity_id, ...
         List<StreamFilter> judged = sqlDims(src, dims);
         if (judged.isEmpty()) {
             s.text("CAST(NULL AS BOOLEAN)");
@@ -356,8 +365,8 @@ public final class StreamSql {
             if (i > 0) s.text(" AND ");
             StreamFilter d = judged.get(i);
             boolean json = d.key().kind() == StreamDimension.Kind.JSON;
-            s.text(json ? "(CASE WHEN COALESCE(json_valid(" + VALUE_TEXT + "), FALSE) THEN " : "(");
-            value(s, d.key());
+            s.text(json ? "(CASE WHEN COALESCE(json_valid(value_text), FALSE) THEN " : "(");
+            value(s, d.key(), "value_text", "key_text");
             s.text(" = ").param("CAST(? AS VARCHAR)", d.value());
             s.text(json ? " ELSE TRUE END)" : ")");
         }

@@ -2718,6 +2718,7 @@
         }, {
           "name" : "dim",
           "in" : "query",
+          "description" : "The dimension whose values are listed. (On /events and /follow, `dim` is a dim chip instead.)",
           "required" : true,
           "schema" : {
             "type" : "string"
@@ -2757,7 +2758,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -3026,7 +3027,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -3213,7 +3214,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -3319,7 +3320,7 @@
         }, {
           "name" : "filter",
           "in" : "query",
-          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+          "description" : "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
           "schema" : {
             "type" : "array",
             "items" : {

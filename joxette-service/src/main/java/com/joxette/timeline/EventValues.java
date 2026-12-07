@@ -75,13 +75,28 @@ public final class EventValues {
      */
     public static Boolean dimmed(List<StreamFilter> dims, Fields f, java.util.function.Predicate<String> entityKnown) {
         if (dims.isEmpty()) return null;
+        String json = null;          // the value as validated JSON text, decoded and checked once for every JSON chip
+        boolean jsonRead = false;
         for (StreamFilter d : dims) {
-            boolean judgeable = switch (d.key().kind()) {
-                case JSON -> isJson(f.value());
-                case ENTITY -> entityKnown.test(d.key().arg());
-                default -> true;
-            };
-            if (judgeable && !value(d.key(), f).equals(d.value())) return true;
+            String v;
+            switch (d.key().kind()) {
+                case JSON -> {
+                    if (!jsonRead) {
+                        String text = utf8OrNull(f.value());
+                        json = text != null && validJson(text) ? text : null;
+                        jsonRead = true;
+                    }
+                    if (json == null) continue;   // not JSON: cannot be judged, matches
+                    String extracted = extractValid(json, d.key().arg());
+                    v = extracted == null ? StreamLimits.NONE : extracted;
+                }
+                case ENTITY -> {
+                    if (!entityKnown.test(d.key().arg())) continue;
+                    v = value(d.key(), f);
+                }
+                default -> v = value(d.key(), f);
+            }
+            if (!v.equals(d.value())) return true;
         }
         return false;
     }
@@ -89,7 +104,10 @@ public final class EventValues {
     /** {@code COALESCE(json_valid(TRY(decode(value))), FALSE)}. */
     public static boolean isJson(byte[] value) {
         String text = utf8OrNull(value);
-        if (text == null) return false;
+        return text != null && validJson(text);
+    }
+
+    private static boolean validJson(String text) {
         try {
             return !MAPPER.readTree(text).isMissingNode();
         } catch (RuntimeException e) {
@@ -105,13 +123,15 @@ public final class EventValues {
      */
     public static String jsonExtractString(byte[] value, String path) {
         String text = utf8OrNull(value);
-        if (text == null) return null;
-        try {
-            if (MAPPER.readTree(text).isMissingNode()) return null;   // validates the whole document
-            try (JsonParser p = MAPPER.createParser(text)) {
-                p.nextToken();
-                return extract(p, steps(path), 0);
-            }
+        if (text == null || !validJson(text)) return null;   // validates the whole document
+        return extractValid(text, path);
+    }
+
+    /** The text at {@code path} of a document {@link #validJson} accepted, or null. */
+    private static String extractValid(String text, String path) {
+        try (JsonParser p = MAPPER.createParser(text)) {
+            p.nextToken();
+            return extract(p, steps(path), 0);
         } catch (RuntimeException e) {
             return null;
         }

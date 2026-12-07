@@ -500,7 +500,25 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     void qc.refetchQueries({ queryKey: densityChunkKey(did, s, chunkStartFor(now, s)) })
   }, [qc])
 
+  // A dim change reconnects follow with the new chips. Events that arrive between the new events requests and the new
+  // connection's open would be lost, so once the connection with these chips first opens, the events chunks from the
+  // change on are fetched again (density is not: its key and live counts do not depend on dim chips).
+  const dimGap = useRef<{ baseId: string; dimKey: string; pending: boolean; since: number }>({ baseId, dimKey, pending: false, since: 0 })
+  if (dimGap.current.baseId !== baseId || dimGap.current.dimKey !== dimKey) {
+    dimGap.current = { baseId, dimKey, pending: live && dimGap.current.baseId === baseId, since: nowMs }
+  }
+  const refetchEventsAfterDimChange = useCallback(() => {
+    const { id: eid, step: s } = latest.current
+    const from = chunkStartFor(dimGap.current.since, s)
+    void qc.refetchQueries({ queryKey: ['stream', 'events', eid, s], predicate: q => (q.queryKey[4] as number) >= from })
+  }, [qc])
+
   const { connected } = useStreamFollow(live && query ? streamTimelineApi.followUrl(query) : null, {
+    onOpen: ({ first, dimKey: opened }) => {
+      if (!first || !dimGap.current.pending || opened !== dimGap.current.dimKey) return
+      dimGap.current.pending = false
+      refetchEventsAfterDimChange()
+    },
     onEvent: e => {
       const k = eventKey(e)
       if (liveKeys.current.has(k)) return
@@ -527,17 +545,6 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     onLaneStatus: (s: LaneStatusEvent) => setLaneStatus(prev => new Map(prev).set(s.topic, s.state)),
     onReconnect: () => { void refetchGap() },
   })
-
-  // A dim change reconnects follow with the new chips: what arrived while it reconnected is refetched as a gap.
-  const dimGap = useRef({ baseId, dimKey, pending: false })
-  if (dimGap.current.baseId !== baseId || dimGap.current.dimKey !== dimKey) {
-    dimGap.current = { baseId, dimKey, pending: live && dimGap.current.baseId === baseId }
-  }
-  useEffect(() => {
-    if (!connected || !dimGap.current.pending) return
-    dimGap.current.pending = false
-    void refetchGap()
-  }, [connected, dimKey, refetchGap])
 
   // ---- recovery: refetch errored chunks when the catalog answers again -----------------
   const refetchErrored = useCallback(() => {

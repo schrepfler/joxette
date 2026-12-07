@@ -224,6 +224,29 @@ describe('useStreamData', () => {
     expect(serverDimmed(live, dimKeyOf([{ ...dim, value: 'us' }]))).toBeUndefined()
   })
 
+  it('after a live dim change, refetches the events gap once the new connection opens, and never density', async () => {
+    const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 60_000] }))
+    const e = vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [event('a', NOW - 60_000, 1)], cursor: null, hasMore: false })
+    const input: StreamDataInput = { query: Q, view: VIEW, live: true, widthPx: 1000, nowMs: NOW }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(result.current.eventsMode).toBe(true))
+    act(() => FakeEventSource.latest().open())
+    await waitFor(() => expect(result.current.connected).toBe(true))
+    const first = FakeEventSource.latest()
+    const dn = d.mock.calls.length
+    const dim: FilterChip = { mode: 'dim', key: 'messageType', value: 'Paid' }
+    rerender({ ...input, query: { ...Q, hide: [dim] } })
+    await waitFor(() => expect(FakeEventSource.latest()).not.toBe(first))
+    await waitFor(() => expect(e.mock.calls.filter(c => c[0].hide.length === 1).length).toBeGreaterThan(0))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await new Promise(r => setTimeout(r, 50))
+    const beforeOpen = e.mock.calls.filter(c => c[0].hide.length === 1).length
+    expect(d.mock.calls.length).toBe(dn)                             // no gap refetch before the new connection opens
+    act(() => FakeEventSource.latest().open())
+    await waitFor(() => expect(e.mock.calls.filter(c => c[0].hide.length === 1).length).toBeGreaterThan(beforeOpen))
+    expect(d.mock.calls.length).toBe(dn)
+  })
+
   it('pinning refetches density but not events', async () => {
     const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 60_000] }))
     const e = vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [event('a', NOW - 60_000, 1)], cursor: null, hasMore: false })

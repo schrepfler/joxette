@@ -42,7 +42,8 @@ public class StreamTimelineController {
             description = "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). "
                     + "Bucket t is epoch milliseconds; empty buckets are omitted.")
     @Parameters({
-            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); "
+                    + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
                     array = @ArraySchema(schema = @Schema(type = "string"))),
             @Parameter(in = ParameterIn.QUERY, name = "pinned", description = "Repeatable lane value that is always returned",
                     array = @ArraySchema(schema = @Schema(type = "string")))
@@ -66,7 +67,8 @@ public class StreamTimelineController {
     @Operation(summary = "Events in time order, paged",
             description = "At most 2000 per page; pass cursor back for the next page. find = key:<v> | entity:<id> | text:<v> | json:<path>:<v>.")
     @Parameters({
-            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); "
+                    + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
                     array = @ArraySchema(schema = @Schema(type = "string"))),
             @Parameter(in = ParameterIn.QUERY, name = "dim", description = "Repeatable <key>:<value> dim chip (filter keys and limits). "
                     + "Selects nothing: each event gets `dimmed`, true when it misses any chip; a JSON chip on a value that is not JSON counts as a match",
@@ -109,13 +111,15 @@ public class StreamTimelineController {
     @Operation(summary = "Most common values of one dimension",
             description = "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type>. "
                     + "Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.")
-    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); "
+                    + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
             array = @ArraySchema(schema = @Schema(type = "string")))
     @GetMapping("/values")
     public ValuesResponse values(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
+            @Parameter(description = "The dimension whose values are listed. (On /events and /follow, `dim` is a dim chip instead.)")
             @RequestParam String dim,
             @RequestParam(required = false) String prefix,
             @RequestParam Instant from,
@@ -175,7 +179,8 @@ public class StreamTimelineController {
             description = "event: event (StreamEvent), event: lane-status ({topic, state}), event: unavailable ({detail}), "
                     + "event: available ({}); heartbeats are comments. Starts at the moment of connection; fill gaps with /timeline/events.")
     @Parameters({
-            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed)",
+            @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); "
+                    + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
                     array = @ArraySchema(schema = @Schema(type = "string"))),
             @Parameter(in = ParameterIn.QUERY, name = "dim", description = "Repeatable <key>:<value> dim chip (filter keys and limits). "
                     + "Selects nothing: each event gets `dimmed`, true when it misses any chip; a JSON chip on a value that is not JSON counts as a match",

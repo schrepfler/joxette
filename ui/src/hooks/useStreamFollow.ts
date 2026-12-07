@@ -12,6 +12,11 @@ export interface FollowHandlers {
   onLaneStatus(s: LaneStatusEvent): void
   /** After a reconnect or an `available` event: refetch the gap from the end of the loaded data. */
   onReconnect(): void
+  /**
+   * Every open of the connection: `first` for the first open of this URL (a reconnect is not first), `dimKey` the dim
+   * chips its URL sent (`dimKeyFromParams`).
+   */
+  onOpen?(open: { first: boolean; dimKey: string }): void
 }
 
 function parse<T>(data: string): T | null {
@@ -49,6 +54,7 @@ export function useStreamFollow(url: string | null, handlers: FollowHandlers): {
         attempt = 0
         setConnected(true)
         if (opened) ref.current.onReconnect()
+        ref.current.onOpen?.({ first: !opened, dimKey })
         opened = true
       }
       const listeners = FOLLOW_EVENTS.map(name => {
