@@ -224,4 +224,13 @@ class StreamTimelineControllerTest {
            .andExpect(jsonPath("$.entityTypes[0]").value("order"))
            .andExpect(jsonPath("$.messageTypes").value(true));
     }
+
+    @Test
+    void fieldsPassesAnExplicitSampleThrough() throws Exception {
+        when(service.fields(any(), eq(50))).thenReturn(new FieldsResponse(List.of(), List.of(), false, 0));
+        mvc.perform(get("/timeline/fields").param("topics", "orders").param("sample", "50")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk());
+        verify(service).fields(any(), eq(50));
+    }
 }

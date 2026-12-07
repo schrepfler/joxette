@@ -20,22 +20,43 @@ public final class JsonFieldSampler {
     public static final int MAX_PATHS = 200;
     public static final int MAX_DISTINCT = 1000;
     public static final int SAMPLE_VALUES = 5;
+    /** Leaves longer than this count toward distinct as a 64-bit hash only and are never returned as sample values. */
+    public static final int MAX_SAMPLE_CHARS = 128;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]{0,63}");
 
     private static final class Stats {
         int present;
-        final Set<String> distinct = new LinkedHashSet<>();
+        final Set<String> shortValues = new LinkedHashSet<>();
+        final Set<Long> longHashes = new HashSet<>();
         boolean capped;
 
+        int distinct() {
+            return shortValues.size() + longHashes.size();
+        }
+
         void add(String value) {
-            if (capped || distinct.contains(value)) return;
-            if (distinct.size() == MAX_DISTINCT) {
-                capped = true;
-                return;
+            if (capped) return;
+            if (value.length() > MAX_SAMPLE_CHARS) {
+                long h = hash(value);
+                if (longHashes.contains(h)) return;
+                if (distinct() == MAX_DISTINCT) { capped = true; return; }
+                longHashes.add(h);
+            } else {
+                if (shortValues.contains(value)) return;
+                if (distinct() == MAX_DISTINCT) { capped = true; return; }
+                shortValues.add(value);
             }
-            distinct.add(value);
+        }
+
+        private static long hash(String s) {
+            try {
+                byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                return java.nio.ByteBuffer.wrap(d).getLong();
+            } catch (java.security.NoSuchAlgorithmException e) {
+                throw new IllegalStateException(e);
+            }
         }
     }
 
@@ -82,8 +103,8 @@ public final class JsonFieldSampler {
         List<FieldPath> out = new ArrayList<>();
         for (Map.Entry<String, Stats> e : paths.entrySet()) {
             Stats st = e.getValue();
-            out.add(new FieldPath(e.getKey(), rows == 0 ? 0 : (double) st.present / rows, st.distinct.size(),
-                    st.distinct.stream().limit(SAMPLE_VALUES).toList()));
+            out.add(new FieldPath(e.getKey(), rows == 0 ? 0 : (double) st.present / rows, st.distinct(),
+                    st.shortValues.stream().limit(SAMPLE_VALUES).toList()));
         }
         out.sort(Comparator.comparingDouble(FieldPath::present).reversed().thenComparing(FieldPath::path));
         return out;

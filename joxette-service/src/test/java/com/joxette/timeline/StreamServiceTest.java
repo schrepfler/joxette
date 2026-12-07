@@ -408,4 +408,15 @@ class StreamServiceTest {
         assertThatThrownBy(() -> service.fields(q("orders.events", null, null, null), sample))
                 .isInstanceOf(ValidationException.class).hasMessageContaining("sample");
     }
+
+    @Test
+    void fieldsSkipValuesOverTheSizeLimitButStillCountThemAsSampled() throws Exception {
+        String big = "{\"huge\":\"" + "x".repeat(StreamLimits.MAX_FIELDS_VALUE_BYTES) + "\"}";
+        row("orders.events", 0, 1, 5, null, big);
+        row("orders.events", 0, 2, 6, null, "{\"status\":\"OPEN\"}");
+        FieldsResponse f = service.fields(q("orders.events", null, null, null), 2000);
+        assertThat(f.sampled()).isEqualTo(2);
+        assertThat(f.paths()).extracting(FieldPath::path).containsExactly("$.status");
+        assertThat(f.paths().get(0).present()).isEqualTo(0.5);
+    }
 }

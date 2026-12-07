@@ -54,4 +54,25 @@ class JsonFieldSamplerTest {
         s.add(json);
         assertThat(s.result()).allSatisfy(p -> assertThat(p.sampleValues()).containsExactly(StreamLimits.NONE));
     }
+
+    @Test
+    void longLeavesCountAsDistinctButAreNeverSampleValues() {
+        JsonFieldSampler s = new JsonFieldSampler();
+        String a = "a".repeat(JsonFieldSampler.MAX_SAMPLE_CHARS + 1);
+        String b = "b".repeat(5000);
+        s.add("{\"v\":\"" + a + "\"}");
+        s.add("{\"v\":\"" + a + "\"}");
+        s.add("{\"v\":\"" + b + "\"}");
+        FieldPath only = s.result().get(0);
+        assertThat(only.distinct()).isEqualTo(2);
+        assertThat(only.sampleValues()).isEmpty();
+
+        JsonFieldSampler mix = new JsonFieldSampler();
+        mix.add("{\"v\":\"short\"}");
+        mix.add("{\"v\":\"" + a + "\"}");
+        mix.add("{\"v\":\"" + "a".repeat(JsonFieldSampler.MAX_SAMPLE_CHARS) + "\"}");
+        FieldPath m = mix.result().get(0);
+        assertThat(m.distinct()).isEqualTo(3);
+        assertThat(m.sampleValues()).containsExactly("short", "a".repeat(JsonFieldSampler.MAX_SAMPLE_CHARS));
+    }
 }
