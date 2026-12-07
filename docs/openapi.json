@@ -2708,6 +2708,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "dim",
           "in" : "query",
           "required" : true,
@@ -2794,6 +2802,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "topic",
           "in" : "query",
           "description" : "The event's topic; for a topics source, one of them",
@@ -2862,6 +2878,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "lanesBy",
           "in" : "query",
           "required" : false,
@@ -2923,6 +2947,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "from",
           "in" : "query",
           "required" : true,
@@ -2979,6 +3011,14 @@
         }, {
           "name" : "entity",
           "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3079,6 +3119,14 @@
           "name" : "entity",
           "in" : "query",
           "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entityType",
+          "in" : "query",
+          "description" : "<entityType>: every entity of one type",
           "required" : false,
           "schema" : {
             "type" : "string"

@@ -214,6 +214,40 @@ class CassetteRecordingBusTest {
     }
 
     // -----------------------------------------------------------------------
+    // Type-wide entity subscriptions (stream timeline entity type source)
+    // -----------------------------------------------------------------------
+
+    @Test
+    void aTypeWideSubscriptionReceivesEveryEntityOfTheTypeAndCountsOnce() {
+        CassetteRecordingBus.EntitySubscription sub = bus.subscribeEntityType("order");
+        assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
+        bus.publish(batchWithEntityRoutes("orders.events",
+                new EntityRoute("order", "o-1", 0, "Created", "orders.events"),
+                new EntityRoute("order", "o-2", 0, "Created", "orders.events"),
+                new EntityRoute("sport", "s", 0, null, "orders.events")));
+        assertThat(sub.queue()).extracting(EntityRecord::entityId).containsExactly("o-1", "o-2");
+        sub.close();
+        assertThat(bus.activeSubscriptionCount()).isZero();
+        bus.publish(batchWithEntityRoutes("orders.events", new EntityRoute("order", "o-3", 0, null, "orders.events")));
+        assertThat(sub.queue()).hasSize(2);
+    }
+
+    @Test
+    void aTypeWideAndAnIdSubscriptionBothReceiveTheirEntity() {
+        CassetteRecordingBus.EntitySubscription wide = bus.subscribeEntityType("order");
+        CassetteRecordingBus.EntitySubscription one = bus.subscribeEntity("order", "o-1");
+        assertThat(bus.activeSubscriptionCount()).isEqualTo(2);
+        bus.publish(batchWithEntityRoutes("orders.events",
+                new EntityRoute("order", "o-1", 0, null, "orders.events"),
+                new EntityRoute("order", "o-2", 0, null, "orders.events")));
+        assertThat(wide.queue()).extracting(EntityRecord::entityId).containsExactly("o-1", "o-2");
+        assertThat(one.queue()).extracting(EntityRecord::entityId).containsExactly("o-1");
+        wide.close();
+        wide.close();
+        assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
+    }
+
+    // -----------------------------------------------------------------------
     // Test fixtures
     // -----------------------------------------------------------------------
 
@@ -252,5 +286,14 @@ class CassetteRecordingBusTest {
         WriteBatch.EntityWriteItem item = new WriteBatch.EntityWriteItem(routes, msg);
         return new WriteBatch(sourceTopic, java.util.Set.of(), List.of(), List.of(), List.of(), List.of(item),
                 CompletableFuture.completedFuture(new WriteResult(sourceTopic, routeCount, 0)));
+    }
+
+    private static WriteBatch batchWithEntityRoutes(String sourceTopic, EntityRoute... routes) {
+        KafkaMessage msg = new KafkaMessage(
+                sourceTopic, 0, 42L, 1_700_000_000_000L,
+                "key", "value".getBytes(StandardCharsets.UTF_8), List.of());
+        WriteBatch.EntityWriteItem item = new WriteBatch.EntityWriteItem(List.of(routes), msg);
+        return new WriteBatch(sourceTopic, java.util.Set.of(), List.of(), List.of(), List.of(), List.of(item),
+                CompletableFuture.completedFuture(new WriteResult(sourceTopic, routes.length, 0)));
     }
 }

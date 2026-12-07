@@ -8,7 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Exactly one of {@code topics=a,b,c} or {@code entity=<type>:<id>}. */
+/** Exactly one of {@code topics=a,b,c}, {@code entity=<type>:<id>} or {@code entityType=<type>}. */
 public sealed interface StreamSource {
 
     record Topics(List<String> topics) implements StreamSource {
@@ -19,11 +19,24 @@ public sealed interface StreamSource {
 
     record Entity(String type, String id) implements StreamSource {}
 
-    static StreamSource parse(String topics, String entity) {
+    /** Every entity of one type: the whole {@code lake.main.entity_<type>} table. */
+    record EntityType(String type) implements StreamSource {}
+
+    static StreamSource parse(String topics, String entity, String entityType) {
         boolean hasTopics = topics != null && !topics.isBlank();
         boolean hasEntity = entity != null && !entity.isBlank();
-        if (hasTopics == hasEntity) {
-            throw ValidationException.field("source", "give exactly one of topics=<a,b> or entity=<type>:<id>");
+        boolean hasEntityType = entityType != null && !entityType.isBlank();
+        int given = (hasTopics ? 1 : 0) + (hasEntity ? 1 : 0) + (hasEntityType ? 1 : 0);
+        if (given != 1) {
+            throw ValidationException.field("source", "give exactly one of topics=<a,b>, entity=<type>:<id> or entityType=<type>");
+        }
+        if (hasEntityType) {
+            SchemaManager.validateEntityType(entityType);
+            // the table name is built from it
+            if (!StreamLimits.ENTITY_TYPE.matcher(entityType).matches()) {
+                throw ValidationException.field("entityType", "at most 64 characters");
+            }
+            return new EntityType(entityType);
         }
         if (hasEntity) {
             int colon = entity.indexOf(':');

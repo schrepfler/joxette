@@ -479,6 +479,8 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 | GET | `/timeline/values` | Top values of one dimension (prefix, limit <= 200) |
 | GET | `/timeline/record` | One event's value and headers by (topic, partition, offset) within 1 s of `at`; 404 if missing |
 
+Source: `topics=a,b`, `entity=<type>:<id>` or `entityType=<type>` (every entity of one type, whole `entity_<type>` table, lanes default `entity:<type>`, follow via `CassetteRecordingBus.subscribeEntityType`).
+
 All of them run on per-query `duplicate()`s of `streamsDuckDbConnection` (10 s timeout including queue wait, 503 on timeout), never on the shared connection: density, events and follow probes share 8 platform threads; `/record` has its own 2.
 
 Entity replay shaping params:

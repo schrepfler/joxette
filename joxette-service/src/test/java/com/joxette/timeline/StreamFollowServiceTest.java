@@ -6,7 +6,12 @@ import com.joxette.config.JoxetteProperties;
 import com.joxette.config.events.TopicConfigChanged;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import com.joxette.recording.CassetteRecordingBus;
+import com.joxette.recording.WriteBatch;
+import com.joxette.recording.WriteResult;
 import com.joxette.replay.CassetteRecord;
+import com.joxette.replay.EntityRecord;
+import com.joxette.replay.EntityRoute;
+import com.joxette.replay.KafkaMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +31,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -75,7 +82,7 @@ class StreamFollowServiceTest {
         CassetteRecordingBus bus = new CassetteRecordingBus(props);
         props.getReplay().getFollow().setMaxSubscriptions(2);
         SseEmitter emitter = new SseEmitter(0L);
-        assertThatThrownBy(() -> service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null), writer(emitter)))
+        assertThatThrownBy(() -> service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null, null), writer(emitter)))
                 .isInstanceOf(ConflictException.class);
         assertThat(bus.activeSubscriptionCount()).isZero();
     }
@@ -84,7 +91,7 @@ class StreamFollowServiceTest {
     void aFailureWhileOpeningTheThirdSubscriptionReleasesTheFirstTwo() {
         FlakyBus bus = new FlakyBus(props, 3);
         SseEmitter emitter = new SseEmitter(0L);
-        assertThatThrownBy(() -> service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null), writer(emitter)))
+        assertThatThrownBy(() -> service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null, null), writer(emitter)))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(bus.activeSubscriptionCount()).isZero();
         hub.dispatch(new TopicConfigChanged("a", "paused"));   // nothing registered that could throw or leak
@@ -95,7 +102,7 @@ class StreamFollowServiceTest {
         CassetteRecordingBus bus = new CassetteRecordingBus(props);
         SseEmitter emitter = new SseEmitter(0L);
         SseEventWriter writer = writer(emitter);
-        StreamFollowSession session = service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null), writer);
+        StreamFollowSession session = service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null, null), writer);
         assertThat(bus.activeSubscriptionCount()).isEqualTo(3);
 
         writer.close();   // the client went away: the next heartbeat write fails and closes the session
@@ -107,7 +114,7 @@ class StreamFollowServiceTest {
     @Test
     void shutdownReleasesSubscriptions() {
         CassetteRecordingBus bus = new CassetteRecordingBus(props);
-        StreamFollowSession session = service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null), writer(new SseEmitter(0L)));
+        StreamFollowSession session = service(bus).open(StreamQuery.forFollow("a,b,c", null, null, null, null, null), writer(new SseEmitter(0L)));
         assertThat(bus.activeSubscriptionCount()).isEqualTo(3);
         tasks.stop();
         await().atMost(java.time.Duration.ofSeconds(5)).until(session::isClosed);
@@ -117,7 +124,7 @@ class StreamFollowServiceTest {
     @Test
     void liveEntityLanesUseTheRoutedIdAndDropEventsWithoutOne() {
         EntityAttributor attributor = mock(EntityAttributor.class);
-        StreamQuery q = StreamQuery.forFollow("t", null, "entity:fixture", null, null);
+        StreamQuery q = StreamQuery.forFollow("t", null, null, "entity:fixture", null, null);
         CassetteRecord r = new CassetteRecord("t", 0, 7, Instant.parse("2026-12-06T10:00:00Z"),
                 Instant.parse("2026-12-06T10:00:01Z"), "k", null, List.of(), null);
         when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
@@ -138,7 +145,7 @@ class StreamFollowServiceTest {
     @Test
     void theAttributorIsNotAskedForEntityValuesWhenNoEntityDimensionOrFilterIsUsed() {
         EntityAttributor attributor = mock(EntityAttributor.class);
-        StreamQuery q = StreamQuery.forFollow("t", null, "partition", null, new String[] {"hide:partition:9"});
+        StreamQuery q = StreamQuery.forFollow("t", null, null, "partition", null, new String[] {"hide:partition:9"});
         StreamFollowService.toEvent(liveRecord(), q, attributor);
         verify(attributor, never()).attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any());
     }
@@ -148,9 +155,65 @@ class StreamFollowServiceTest {
         EntityAttributor attributor = mock(EntityAttributor.class);
         when(attributor.attributeAll(any(), anyInt(), anyLong(), any(), any(), any(), any()))
                 .thenReturn(List.of(new StreamEntityRef("fixture", "42")));
-        StreamQuery hidden = StreamQuery.forFollow("t", null, null, null, new String[] {"hide:entity:fixture:42"});
-        StreamQuery other = StreamQuery.forFollow("t", null, null, null, new String[] {"hide:entity:fixture:7"});
+        StreamQuery hidden = StreamQuery.forFollow("t", null, null, null, null, new String[] {"hide:entity:fixture:42"});
+        StreamQuery other = StreamQuery.forFollow("t", null, null, null, null, new String[] {"hide:entity:fixture:7"});
         assertThat(StreamFollowService.toEvent(liveRecord(), hidden, attributor)).isNull();
         assertThat(StreamFollowService.toEvent(liveRecord(), other, attributor)).isNotNull();
+    }
+
+    /** Collects the data of every SSE event the session sends. */
+    static final class CapturingEmitter extends SseEmitter {
+        final List<String> data = new java.util.concurrent.CopyOnWriteArrayList<>();
+        CapturingEmitter() { super(0L); }
+        @Override public void send(SseEventBuilder builder) {
+            StringBuilder sb = new StringBuilder();
+            builder.build().forEach(d -> sb.append(d.getData()));
+            data.add(sb.toString());
+        }
+    }
+
+    @Test
+    void anEntityTypeFollowSubscribesOnceTypeWideAndEmitsEachEntitysEvents() {
+        CassetteRecordingBus bus = spy(new CassetteRecordingBus(props));
+        when(catalog.resolve(any())).thenReturn(ResolvedSource.ofEntityType("order", List.of("orders.events"), Map.of()));
+        when(catalog.laneStates(any())).thenReturn(Map.of("orders.events", LaneStatus.State.RECORDING));
+        CapturingEmitter emitter = new CapturingEmitter();
+        StreamFollowSession session = service(bus).open(StreamQuery.forFollow(null, null, "order", null, null, null), writer(emitter));
+        try {
+            verify(bus, times(1)).subscribeEntityType("order");
+            verify(bus, never()).subscribeTopic(any());
+            assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
+            KafkaMessage m = new KafkaMessage("orders.events", 0, 42L, 1_700_000_000_000L, "k",
+                    "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8), List.of());
+            bus.publish(new WriteBatch("orders.events", java.util.Set.of(), List.of(), List.of(), List.of(),
+                    List.of(new WriteBatch.EntityWriteItem(List.of(new EntityRoute("order", "o-1", 0, null, "orders.events")), m)),
+                    java.util.concurrent.CompletableFuture.completedFuture(new WriteResult("orders.events", 1, 0))));
+            await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> assertThat(emitter.data)
+                    .anySatisfy(d -> assertThat(d).contains("\"lane\":\"o-1\"").contains("\"type\":\"order\"").contains("\"id\":\"o-1\"")));
+        } finally {
+            session.close();
+        }
+        assertThat(bus.activeSubscriptionCount()).isZero();
+    }
+
+    @Test
+    void anEntityTypeFollowCountsOneSubscriptionTowardsCapacity() {
+        CassetteRecordingBus bus = new CassetteRecordingBus(props);
+        props.getReplay().getFollow().setMaxSubscriptions(1);
+        when(catalog.resolve(any())).thenReturn(ResolvedSource.ofEntityType("order", List.of("a", "b"), Map.of()));
+        bus.subscribeTopic("x");
+        assertThatThrownBy(() -> service(bus).open(StreamQuery.forFollow(null, null, "order", null, null, null), writer(new SseEmitter(0L))))
+                .isInstanceOf(ConflictException.class);
+        assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void aTypeWideRecordBecomesAnEventInItsEntitysLane() {
+        StreamQuery q = StreamQuery.forFollow(null, null, "order", null, null, null);
+        EntityRecord r = new EntityRecord("o-1", null, "orders.events", 0, 7, Instant.parse("2026-12-06T10:00:00Z"),
+                Instant.parse("2026-12-06T10:00:01Z"), "k", null, List.of());
+        StreamEvent e = StreamFollowService.toEvent(r, "order", q);
+        assertThat(e.lane()).isEqualTo("o-1");
+        assertThat(e.entity()).isEqualTo(new StreamEntityRef("order", "o-1"));
     }
 }

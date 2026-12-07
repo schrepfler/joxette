@@ -244,4 +244,50 @@ class StreamTimelineControllerTest {
            .andExpect(jsonPath("$.values[0].value").value("PAID"))
            .andExpect(jsonPath("$.values[0].count").value(3));
     }
+
+    @ParameterizedTest
+    @CsvSource({"/timeline/density", "/timeline/events", "/timeline/fields", "/timeline/values"})
+    void theEntityTypeParamReachesTheServiceAsTheSource(String path) throws Exception {
+        when(service.density(any(), anyLong())).thenReturn(new DensityResponse(T0, T0.plusSeconds(3600), 60, "entity:order", null,
+                List.of(), null, null));
+        when(service.events(any(), anyInt(), any(), any())).thenReturn(new StreamEventPage(List.of(), null, false));
+        when(service.fields(any(), anyInt())).thenReturn(new FieldsResponse(List.of(), List.of("order"), false, 0));
+        when(service.values(any(), any(), any(), any(), anyInt(), any(), any())).thenReturn(new ValuesResponse(List.of()));
+        mvc.perform(get(path).param("entityType", "order").param("from", "2026-12-06T10:00:00Z")
+                        .param("to", "2026-12-06T11:00:00Z").param("step", "60").param("dim", "entity:order"))
+           .andExpect(status().isOk());
+        StreamSource expected = new StreamSource.EntityType("order");
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        switch (path) {
+            case "/timeline/density" -> {
+                verify(service).density(q.capture(), eq(60L));
+                assertThat(q.getValue().source()).isEqualTo(expected);
+                assertThat(q.getValue().lanesBy().wire()).isEqualTo("entity:order");
+            }
+            case "/timeline/events" -> {
+                verify(service).events(q.capture(), anyInt(), any(), any());
+                assertThat(q.getValue().source()).isEqualTo(expected);
+            }
+            case "/timeline/fields" -> {
+                verify(service).fields(q.capture(), anyInt());
+                assertThat(q.getValue().source()).isEqualTo(expected);
+            }
+            default -> verify(service).values(eq(expected), any(), any(), any(), anyInt(), any(), any());
+        }
+    }
+
+    @Test
+    void recordAndFollowAcceptTheEntityTypeSource() throws Exception {
+        when(service.record(any(), any(), anyInt(), anyLong(), any())).thenReturn(new StreamRecord("e30", List.of()));
+        mvc.perform(get("/timeline/record").param("entityType", "order").param("topic", "orders.only").param("partition", "1")
+                        .param("offset", "7").param("at", "2026-12-06T10:00:00Z"))
+           .andExpect(status().isOk());
+        verify(service).record(eq(new StreamSource.EntityType("order")), eq("orders.only"), eq(1), eq(7L), eq(T0));
+
+        when(follow.open(any(), any())).thenThrow(new ConflictException("full"));
+        mvc.perform(get("/timeline/follow").param("entityType", "order")).andExpect(status().isConflict());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(follow).open(q.capture(), any());
+        assertThat(q.getValue().source()).isEqualTo(new StreamSource.EntityType("order"));
+    }
 }

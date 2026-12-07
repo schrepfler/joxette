@@ -62,7 +62,8 @@ public class StreamService {
             }
             return n;
         });
-        List<String> types = src.isEntity() ? List.of() : catalog.entityTypesForTopics(src.laneTopics());
+        List<String> types = src.entityType() != null ? List.of(src.entityType().type())
+                : src.isEntity() ? List.of() : catalog.entityTypesForTopics(src.laneTopics());
         return new FieldsResponse(sampler.result(), types, messageTypes[0], sampled);
     }
 
@@ -180,7 +181,8 @@ public class StreamService {
         ResolvedSource src = catalog.resolve(q);
         // Only topic sources need attribution, only when some entity type routes their topics, and not when
         // entity lanes already give each row its entity.
-        List<StreamSql.EntityTypeBuckets> routed = src.isEntity() ? List.of() : catalog.entityTypeBucketsForTopics(src.laneTopics());
+        List<StreamSql.EntityTypeBuckets> routed = src.isEntity() || src.entityType() != null ? List.of()
+                : catalog.entityTypeBucketsForTopics(src.laneTopics());
         boolean attribute = !routed.isEmpty() && src.entityLanes() == null;
         List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY ? routed : List.of();
         record Fetched(StreamEvent event, long timestampMicros) {}
@@ -194,8 +196,8 @@ public class StreamService {
         String next = null;
         if (hasMore) {
             Fetched last = page.get(page.size() - 1);
-            // with entity lanes one message has a row per entity: the entity id completes the position
-            String entityId = src.entityLanes() == null ? null : last.event().entity().id();
+            // with entity lanes or an entity type source one message has a row per entity: the entity id completes the position
+            String entityId = StreamSql.rowPerEntity(src) ? last.event().entity().id() : null;
             next = new StreamCursor(last.timestampMicros(), last.event().topic(), last.event().partition(),
                     last.event().offset(), entityId).encode();
         }
@@ -220,7 +222,7 @@ public class StreamService {
         if (offset < 0) throw ValidationException.field("offset", "must be >= 0");
         if (at == null) throw ValidationException.field("at", "is required");
         ResolvedSource src = lookupCatalog.resolve(new StreamQuery(source, StreamDimension.TOPIC, null, List.of(), List.of(), null, null));
-        if (!src.isEntity()) {
+        if (src.source() instanceof StreamSource.Topics) {
             ResolvedSource.TopicTable table = src.topics().stream().filter(t -> t.topic().equals(topic)).findFirst()
                     .orElseThrow(() -> ValidationException.field("topic", "must be one of the source topics"));
             src = new ResolvedSource(src.source(), List.of(table), null, src.paused());
@@ -246,6 +248,8 @@ public class StreamService {
         StreamEntityRef entity;
         if (src.isEntity()) {
             entity = new StreamEntityRef(src.entity().type(), rs.getString("entity_id"));
+        } else if (src.entityType() != null) {
+            entity = new StreamEntityRef(src.entityType().type(), rs.getString("entity_id"));
         } else if (src.entityLanes() != null) {
             entity = new StreamEntityRef(src.entityLanes().type(), rs.getString("entity_id"));
         } else if (!attribute) {

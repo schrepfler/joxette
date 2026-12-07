@@ -148,9 +148,9 @@ public final class StreamSql {
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
-        // With entity lanes a message has one row per entity, so entity_id completes the key. A cursor without one
-        // (an older cursor) resumes after the whole message, as before.
-        boolean byEntity = src.entityLanes() != null;
+        // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
+        // A cursor without one (an older cursor) resumes after the whole message, as before.
+        boolean byEntity = rowPerEntity(src);
         if (after != null) {
             boolean withEntity = byEntity && after.entityId() != null;
             s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset" + (withEntity ? ", entity_id" : "") + ") > (")
@@ -211,6 +211,13 @@ public final class StreamSql {
     // ------------------------------------------------------------------ pieces
 
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {
+        if (src.entityType() != null) {
+            // every entity of the type, from every topic (entity_only topics included)
+            s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
+                    + " headers, message_type, entity_id FROM " + src.entityType().table() + " WHERE TRUE");
+            window(s, from, to);
+            return;
+        }
         if (src.entityLanes() != null) {
             List<String> topics = src.laneTopics();
             s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
@@ -290,7 +297,8 @@ public final class StreamSql {
             throw new IllegalArgumentException("invalid entity type in a hide filter: " + type);
         }
         boolean sameTable = (src.entityLanes() != null && src.entityLanes().type().equals(type))
-                || (src.isEntity() && src.entity().type().equals(type));
+                || (src.isEntity() && src.entity().type().equals(type))
+                || (src.entityType() != null && src.entityType().type().equals(type));
         if (sameTable) {
             s.text("entity_id <> ").param("CAST(? AS VARCHAR)", id);
             return;
@@ -316,7 +324,7 @@ public final class StreamSql {
             case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", find.path())
                           .text(")) = ").param("CAST(? AS VARCHAR)", find.value());
             case ENTITY -> {
-                if (src.isEntity()) {
+                if (src.isEntity() || src.entityType() != null) {
                     s.text("entity_id = ").param("CAST(? AS VARCHAR)", find.value());
                     return;
                 }
@@ -337,6 +345,11 @@ public final class StreamSql {
                 s.text(")");
             }
         }
+    }
+
+    /** Whether the source yields one row per (message, entity): entity lanes or an entity type source. */
+    static boolean rowPerEntity(ResolvedSource src) {
+        return src.entityLanes() != null || src.entityType() != null;
     }
 
     static long micros(Instant t) {

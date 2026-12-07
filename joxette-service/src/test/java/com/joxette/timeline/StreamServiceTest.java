@@ -70,7 +70,7 @@ class StreamServiceTest {
     }
 
     static StreamQuery q(String topics, String lanesBy, String colourBy, String[] pinned) {
-        return StreamQuery.of(topics, null, lanesBy, colourBy, null, pinned, T0, T1);
+        return StreamQuery.of(topics, null, null, lanesBy, colourBy, null, pinned, T0, T1);
     }
 
     @Test
@@ -122,7 +122,7 @@ class StreamServiceTest {
             "2026-12-06T10:00:00Z | 2026-12-06T10:00:01Z | 1  | 2026-12-06T10:00:00Z | 2026-12-06T10:00:01Z",
     })
     void alignsTheWindowToTheStep(Instant from, Instant to, long step, Instant alignedFrom, Instant alignedTo) {
-        DensityResponse d = service.density(StreamQuery.of("orders.events", null, null, null, null, null, from, to), step);
+        DensityResponse d = service.density(StreamQuery.of("orders.events", null, null, null, null, null, null, from, to), step);
         assertThat(d.from()).isEqualTo(alignedFrom);
         assertThat(d.to()).isEqualTo(alignedTo);
     }
@@ -182,7 +182,7 @@ class StreamServiceTest {
         String id = "o-7";
         DuckDBTestSupport.insertEntityRow(shared, "order", id, MessageRouter.computeBucket("order", id, 256), "OrderCreated",
                 "orders.events", 0, 3, T0.plusSeconds(1), T0.plusSeconds(1), "k3", "{}".getBytes(StandardCharsets.UTF_8));
-        StreamEventPage page = service.events(StreamQuery.of(null, "order:" + id, null, null, null, null, T0, T1), 10, null, null);
+        StreamEventPage page = service.events(StreamQuery.of(null, "order:" + id, null, null, null, null, null, T0, T1), 10, null, null);
         assertThat(page.events()).singleElement().satisfies(e -> {
             assertThat(e.entity()).isEqualTo(new StreamEntityRef("order", id));
             assertThat(e.lane()).isEqualTo("orders.events");
@@ -304,7 +304,7 @@ class StreamServiceTest {
         row("orders.events", 0, 1, 5, null, "{}");
         row("orders.events", 0, 2, 6, null, "{}");
         entityRow("o-1", 0, 1, 5);
-        StreamQuery hide = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:order:o-1"}, null, T0, T1);
+        StreamQuery hide = StreamQuery.of("orders.events", null, null, "topic", null, new String[]{"hide:entity:order:o-1"}, null, T0, T1);
         assertThat(service.events(hide, 10, null, null).events()).extracting(StreamEvent::offset).containsExactly(2L);
         assertThat(service.density(hide, 60).lanes().get(0).total()).isEqualTo(1);
     }
@@ -321,13 +321,13 @@ class StreamServiceTest {
 
     @Test
     void rejectsEntityLanesOnAnEntitySource() {
-        assertThatThrownBy(() -> service.density(StreamQuery.of(null, "order:o-1", "entity:order", null, null, null, T0, T1), 60))
+        assertThatThrownBy(() -> service.density(StreamQuery.of(null, "order:o-1", null, "entity:order", null, null, null, T0, T1), 60))
                 .isInstanceOf(ValidationException.class).hasMessageContaining("topics source");
     }
 
     @Test
     void anUnknownEntityTypeInAHideFilterIsNotFound() {
-        StreamQuery q = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:ghost:1"}, null, T0, T1);
+        StreamQuery q = StreamQuery.of("orders.events", null, null, "topic", null, new String[]{"hide:entity:ghost:1"}, null, T0, T1);
         assertThatThrownBy(() -> service.density(q, 60)).isInstanceOf(ResourceNotFoundException.class);
     }
 
@@ -338,7 +338,7 @@ class StreamServiceTest {
         entityRow("o-1", 0, 1, 5);
         entityRow("o-1", 0, 2, 6);
         entityRow("o-2", 0, 2, 6);
-        StreamQuery hide = StreamQuery.of("orders.events", null, "entity:order", null, new String[]{"hide:entity:order:o-1"}, null, T0, T1);
+        StreamQuery hide = StreamQuery.of("orders.events", null, null, "entity:order", null, new String[]{"hide:entity:order:o-1"}, null, T0, T1);
 
         assertThat(service.events(hide, 10, null, null).events()).extracting(StreamEvent::offset, e -> e.entity().id())
                 .containsExactly(tuple(2L, "o-2"));
@@ -445,5 +445,78 @@ class StreamServiceTest {
     void rejectsBadValueLimits(int limit) {
         assertThatThrownBy(() -> service.values(new StreamSource.Topics(List.of("orders.events")), StreamDimension.TOPIC,
                 List.of(), null, limit, T0, T1)).isInstanceOf(ValidationException.class).hasMessageContaining("limit");
+    }
+
+    // ------------------------------------------------------------------ entity type source
+
+    static StreamQuery typeQ(String lanesBy, String[] filters) {
+        return StreamQuery.of(null, null, "order", lanesBy, null, filters, null, T0, T1);
+    }
+
+    @Test
+    void anEntityTypeSourceReadsEveryEntityOfTheType() throws Exception {
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        StreamQuery q = typeQ(null, null);
+        DensityResponse d = service.density(q, 60);
+        assertThat(d.lanesBy()).isEqualTo("entity:order");
+        assertThat(d.lanes()).extracting(DensityLane::lane, DensityLane::total).containsExactly(tuple("o-1", 2L), tuple("o-2", 1L));
+        assertThat(d.unattributed()).isNull();
+        assertThat(service.events(q, 10, null, null).events()).extracting(e -> e.entity().id()).containsExactly("o-1", "o-1", "o-2");
+        assertThat(service.events(q, 10, null, StreamFind.parse("entity:o-2")).events())
+                .extracting(e -> e.entity().id()).containsExactly("o-2");
+        StreamQuery hide = typeQ(null, new String[]{"hide:entity:order:o-1"});
+        assertThat(service.events(hide, 10, null, null).events()).extracting(e -> e.entity().id()).containsExactly("o-2");
+        assertThat(service.density(hide, 60).lanes()).extracting(DensityLane::lane).containsExactly("o-2");
+        org.mockito.Mockito.verify(router, org.mockito.Mockito.never()).resolveEntityRoutes(any());
+    }
+
+    @Test
+    void anEntityTypeSourceCoversTopicsWithoutAGeneralCassette() throws Exception {
+        // entity_only topics have no general table and no topic_configs row the source could check
+        DuckDBTestSupport.insertEntityRow(shared, "order", "o-5", MessageRouter.computeBucket("order", "o-5", 256), "x",
+                "orders.only", 3, 9, T0.plusSeconds(8), T0.plusSeconds(8), "k9", "{\"s\":1}".getBytes(StandardCharsets.UTF_8));
+        StreamEventPage page = service.events(typeQ("topic", null), 10, null, null);
+        assertThat(page.events()).singleElement().satisfies(e -> {
+            assertThat(e.lane()).isEqualTo("orders.only");
+            assertThat(e.entity()).isEqualTo(new StreamEntityRef("order", "o-5"));
+        });
+        StreamRecord r = service.record(new StreamSource.EntityType("order"), "orders.only", 3, 9, T0.plusSeconds(8));
+        assertThat(new String(java.util.Base64.getUrlDecoder().decode(r.value()), StandardCharsets.UTF_8)).isEqualTo("{\"s\":1}");
+        FieldsResponse f = service.fields(typeQ(null, null), 2000);
+        assertThat(f.paths()).extracting(FieldPath::path).containsExactly("$.s");
+        assertThat(f.entityTypes()).containsExactly("order");
+        ValuesResponse v = service.values(new StreamSource.EntityType("order"), StreamDimension.filterKey("entity:order", "dim"),
+                List.of(), null, 50, T0, T1);
+        assertThat(v.values()).extracting(ValueCount::value).containsExactly("o-5");
+    }
+
+    @Test
+    void anEntityTypeSourceRejectsAnotherEntityTypeAndUnknownTypes() {
+        assertThatThrownBy(() -> service.density(StreamQuery.of(null, null, "order", "entity:sport", null, null, null, T0, T1), 60))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("entity:order");
+        assertThatThrownBy(() -> service.density(StreamQuery.of(null, null, "order", "topic", "entity:sport", null, null, T0, T1), 60))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("colourBy");
+        assertThatThrownBy(() -> service.density(StreamQuery.of(null, null, "ghost", null, null, null, null, T0, T1), 60))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 2, 3})
+    void pagesAnEntityTypeSourceSplittingOneMessagesEntities(int limit) throws Exception {
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        entityRow("o-3", 0, 2, 6);
+        entityRow("o-1", 0, 3, 7);
+        List<String> seen = new ArrayList<>();
+        String cursor = null;
+        for (int page = 0; page < 10; page++) {
+            StreamEventPage p = service.events(typeQ(null, null), limit, cursor, null);
+            p.events().forEach(e -> seen.add(e.offset() + ":" + e.entity().id()));
+            if (!p.hasMore()) break;
+            cursor = p.cursor();
+        }
+        assertThat(seen).containsExactly("2:o-1", "2:o-2", "2:o-3", "3:o-1");
     }
 }

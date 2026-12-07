@@ -51,13 +51,14 @@ public class StreamTimelineController {
     public DensityResponse density(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
             @Parameter(description = "topic | partition | messageType | header:<key> | json:<path>") @RequestParam(required = false) String lanesBy,
             @Parameter(description = "Same dimensions as lanesBy; optional") @RequestParam(required = false) String colourBy,
             @RequestParam Instant from,
             @RequestParam Instant to,
             @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
             HttpServletRequest request) {
-        StreamQuery q = StreamQuery.of(topics, entity, lanesBy, colourBy,
+        StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy,
                 request.getParameterValues("filter"), request.getParameterValues("pinned"), from, to);
         return service.density(q, step);
     }
@@ -70,6 +71,7 @@ public class StreamTimelineController {
     public StreamEventPage events(
             @RequestParam(required = false) String topics,
             @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
             @RequestParam(required = false) String lanesBy,
             @RequestParam(required = false) String colourBy,
             @RequestParam Instant from,
@@ -78,7 +80,7 @@ public class StreamTimelineController {
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) String find,
             HttpServletRequest request) {
-        StreamQuery q = StreamQuery.of(topics, entity, lanesBy, colourBy, request.getParameterValues("filter"), null, from, to);
+        StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null, from, to);
         return service.events(q, limit, cursor, StreamFind.parse(find));
     }
 
@@ -90,11 +92,12 @@ public class StreamTimelineController {
     public FieldsResponse fields(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
             @RequestParam Instant from,
             @RequestParam Instant to,
             @Parameter(description = "Rows to sample, newest first (1-5000)")
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample) {
-        return service.fields(StreamQuery.of(topics, entity, null, null, null, null, from, to), sample);
+        return service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample);
     }
 
     @Operation(summary = "Most common values of one dimension",
@@ -106,13 +109,14 @@ public class StreamTimelineController {
     public ValuesResponse values(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
             @RequestParam String dim,
             @RequestParam(required = false) String prefix,
             @RequestParam Instant from,
             @RequestParam Instant to,
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_VALUES) int limit,
             HttpServletRequest request) {
-        StreamQuery q = StreamQuery.of(topics, entity, null, null, request.getParameterValues("filter"), null, from, to);
+        StreamQuery q = StreamQuery.of(topics, entity, entityType, null, null, request.getParameterValues("filter"), null, from, to);
         return service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to);
     }
 
@@ -123,11 +127,12 @@ public class StreamTimelineController {
     public StreamRecord record(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
             @Parameter(description = "The event's topic; for a topics source, one of them") @RequestParam String topic,
             @RequestParam int partition,
             @RequestParam long offset,
             @Parameter(description = "The event's Kafka timestamp (ISO-8601)") @RequestParam Instant at) {
-        return service.record(StreamSource.parse(topics, entity), topic, partition, offset, at);
+        return service.record(StreamSource.parse(topics, entity, entityType), topic, partition, offset, at);
     }
 
     @Operation(summary = "Live events for every lane of a source (SSE)",
@@ -141,10 +146,11 @@ public class StreamTimelineController {
     public SseEmitter follow(
             @RequestParam(required = false) String topics,
             @RequestParam(required = false) String entity,
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
             @RequestParam(required = false) String lanesBy,
             @RequestParam(required = false) String colourBy,
             HttpServletRequest request) {
-        StreamQuery q = StreamQuery.forFollow(topics, entity, lanesBy, colourBy, request.getParameterValues("filter"));
+        StreamQuery q = StreamQuery.forFollow(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"));
         SseEmitter emitter = new SseEmitter(0L);
         SseEventWriter writer = new SseEventWriter(emitter, tasks, "stream-follow-writer",
                 () -> new UpstreamUnavailableException("live streams are shutting down"));

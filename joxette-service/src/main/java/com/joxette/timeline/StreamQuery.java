@@ -16,24 +16,29 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
         pinned = List.copyOf(pinned);
     }
 
-    public static StreamQuery of(String topics, String entity, String lanesBy, String colourBy,
+    public static StreamQuery of(String topics, String entity, String entityType, String lanesBy, String colourBy,
                                  String[] filters, String[] pinned, Instant from, Instant to) {
         if (from == null) throw ValidationException.field("from", "is required");
         if (to == null) throw ValidationException.field("to", "is required");
         if (!from.isBefore(to)) throw ValidationException.field("from", "must be before to");
-        StreamQuery q = build(topics, entity, lanesBy, colourBy, filters, pinned);
+        StreamQuery q = build(topics, entity, entityType, lanesBy, colourBy, filters, pinned);
         return new StreamQuery(q.source, q.lanesBy, q.colourBy, q.filters, q.pinned, from, to);
     }
 
-    public static StreamQuery forFollow(String topics, String entity, String lanesBy, String colourBy, String[] filters) {
-        return build(topics, entity, lanesBy, colourBy, filters, null);
+    public static StreamQuery forFollow(String topics, String entity, String entityType, String lanesBy, String colourBy,
+                                        String[] filters) {
+        return build(topics, entity, entityType, lanesBy, colourBy, filters, null);
     }
 
-    private static StreamQuery build(String topics, String entity, String lanesBy, String colourBy,
+    private static StreamQuery build(String topics, String entity, String entityType, String lanesBy, String colourBy,
                                      String[] filters, String[] pinned) {
-        StreamSource source = StreamSource.parse(topics, entity);
+        StreamSource source = StreamSource.parse(topics, entity, entityType);
         StreamDimension lanes = lanesBy == null || lanesBy.isBlank()
-                ? (source instanceof StreamSource.Topics t && t.topics().size() == 1 ? StreamDimension.PARTITION : StreamDimension.TOPIC)
+                ? switch (source) {
+                    case StreamSource.EntityType t -> new StreamDimension(StreamDimension.Kind.ENTITY, t.type());
+                    case StreamSource.Topics t when t.topics().size() == 1 -> StreamDimension.PARTITION;
+                    default -> StreamDimension.TOPIC;
+                }
                 : StreamDimension.lane(lanesBy, "lanesBy");
         StreamDimension colour = colourBy == null || colourBy.isBlank() ? null : StreamDimension.lane(colourBy, "colourBy");
         if (lanes.kind() == StreamDimension.Kind.ENTITY && colour != null && colour.kind() == StreamDimension.Kind.ENTITY

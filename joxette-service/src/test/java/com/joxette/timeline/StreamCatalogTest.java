@@ -44,7 +44,7 @@ class StreamCatalogTest {
     }
 
     static StreamQuery q(String topics, String entity) {
-        return StreamQuery.of(topics, entity, null, null, null, null, T0, T0.plusSeconds(60));
+        return StreamQuery.of(topics, entity, null, null, null, null, null, T0, T0.plusSeconds(60));
     }
 
     @Test

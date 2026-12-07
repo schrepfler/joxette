@@ -92,7 +92,7 @@ class StreamFollowSessionTest {
     void multiplexesEventsFromEveryTopicAndAppliesHideFilters() {
         var a = bus.subscribeTopic("a");
         var b = bus.subscribeTopic("b");
-        StreamQuery q = StreamQuery.forFollow("a,b", null, "messageType", "partition", new String[]{"hide:messageType:Noise"});
+        StreamQuery q = StreamQuery.forFollow("a,b", null, null, "messageType", "partition", new String[]{"hide:messageType:Noise"});
         try (StreamFollowSession session = open(q, a, b)) {
             a.queue().offer(record("a", 0, 1, "Created", "{}"));
             b.queue().offer(record("b", 2, 7, "Paid", "{\"x\":1}"));
@@ -110,7 +110,7 @@ class StreamFollowSessionTest {
     @Test
     void sendsLaneStatusOnConnectAndOnEveryChange() {
         var a = bus.subscribeTopic("a");
-        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null), a)) {
+        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null, null), a)) {
             assertThat(sink.named("lane-status")).containsExactly(
                     "{\"topic\":\"a\",\"state\":\"recording\"}", "{\"topic\":\"b\",\"state\":\"paused\"}");
             session.onTopicConfig(new TopicConfigChanged("a", "paused"));
@@ -126,7 +126,7 @@ class StreamFollowSessionTest {
     @Test
     void reportsCatalogFailuresOnceAndRecovers() {
         var a = bus.subscribeTopic("a");
-        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null), a)) {
+        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null, null), a)) {
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(sink.lines).contains(":heartbeat"));
             probeFailure.set(new com.joxette.api.error.UpstreamUnavailableException("Database unavailable: boom"));
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(sink.named("unavailable")).hasSize(1));
@@ -146,7 +146,7 @@ class StreamFollowSessionTest {
     @Test
     void aFailingClientClosesTheSessionAndItsSubscriptions() {
         var a = bus.subscribeTopic("a");
-        StreamFollowSession session = open(StreamQuery.forFollow("a", null, null, null, null), a);
+        StreamFollowSession session = open(StreamQuery.forFollow("a", null, null, null, null, null), a);
         AtomicBoolean hookRan = new AtomicBoolean();
         session.addCloseHook(() -> hookRan.set(true));
         sink.failing = true;
@@ -171,7 +171,7 @@ class StreamFollowSessionTest {
     @Test
     void doesNotDropOutOfOrderTimestampsAcrossPartitionsAndDropsRedeliveries() {
         var a = bus.subscribeTopic("a");
-        try (StreamFollowSession session = open(StreamQuery.forFollow("a", null, null, null, null), a)) {
+        try (StreamFollowSession session = open(StreamQuery.forFollow("a", null, null, null, null, null), a)) {
             a.queue().offer(record("a", 0, 50, null, "{}"));
             a.queue().offer(record("a", 1, 3, null, "{}"));   // older timestamp, other partition: must still arrive
             a.queue().offer(record("a", 0, 50, null, "{}"));  // redelivery
@@ -183,14 +183,14 @@ class StreamFollowSessionTest {
 
     @Test
     void liveHeadersUseTheRawStoredTextSoLanesMatchHistory() {
-        StreamQuery lanes = StreamQuery.forFollow("a", null, "header:region", null, null);
+        StreamQuery lanes = StreamQuery.forFollow("a", null, null, "header:region", null, null);
         CassetteRecord eu = withHeaders(List.of(new CassetteRecord.Header("region", "eu")));
         assertThat(StreamFollowService.toEvent(eu, lanes, null).lane()).isEqualTo("eu");
         // a non-UTF-8 header is stored as standard base64 and stays that way
         CassetteRecord bin = withHeaders(List.of(new CassetteRecord.Header("region", "/+8=")));
         assertThat(StreamFollowService.toEvent(bin, lanes, null).lane()).isEqualTo("/+8=");
 
-        StreamQuery hide = StreamQuery.forFollow("a", null, "header:region", null, new String[]{"hide:header:region:eu"});
+        StreamQuery hide = StreamQuery.forFollow("a", null, null, "header:region", null, new String[]{"hide:header:region:eu"});
         assertThat(StreamFollowService.toEvent(eu, hide, null)).isNull();
         assertThat(StreamFollowService.toEvent(bin, hide, null)).isNotNull();
     }
@@ -203,17 +203,17 @@ class StreamFollowSessionTest {
     @Test
     void liveKeysAreRawStringsUsedForLanesAndHideFilters() {
         CassetteRecord r = record("a", 0, 7, null, "{}");   // key "order-7"
-        StreamEvent e = StreamFollowService.toEvent(r, StreamQuery.forFollow("a", null, null, null, null), null);
+        StreamEvent e = StreamFollowService.toEvent(r, StreamQuery.forFollow("a", null, null, null, null, null), null);
         assertThat(e.key()).isEqualTo("order-7");
         assertThat(StreamFollowService.toEvent(record("a", 0, 8, null, "{}"),
-                StreamQuery.forFollow("a", null, null, null, null), null).key()).isEqualTo("a.b:c");
-        assertThat(StreamFollowService.toEvent(r, StreamQuery.forFollow("a", null, null, null, new String[]{"hide:key:order-7"}), null)).isNull();
+                StreamQuery.forFollow("a", null, null, null, null, null), null).key()).isEqualTo("a.b:c");
+        assertThat(StreamFollowService.toEvent(r, StreamQuery.forFollow("a", null, null, null, null, new String[]{"hide:key:order-7"}), null)).isNull();
     }
 
     @Test
     void highWaterMarksResetWhenATopicIsRemovedAndComesBack() {
         var a = bus.subscribeTopic("a");
-        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null), a)) {
+        try (StreamFollowSession session = open(StreamQuery.forFollow("a,b", null, null, null, null, null), a)) {
             a.queue().offer(record("a", 0, 50, null, "{}"));
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(sink.named("event")).hasSize(1));
             session.onTopicConfig(new TopicConfigChanged("a", "deleted"));

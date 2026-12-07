@@ -88,7 +88,7 @@ class StreamSqlTest {
     }
 
     static StreamQuery query(String topics, String lanesBy, String colourBy, String[] filters, String[] pinned) {
-        return StreamQuery.of(topics, null, lanesBy, colourBy, filters, pinned, T0, T1);
+        return StreamQuery.of(topics, null, null, lanesBy, colourBy, filters, pinned, T0, T1);
     }
 
     static ResolvedSource both() {
@@ -207,7 +207,7 @@ class StreamSqlTest {
         entity("o-1", "payments.events", 0, 9, 2, "PaymentTaken");
         entity("o-2", "orders.events", 0, 2, 3, "OrderCreated");
         ResolvedSource src = ResolvedSource.ofEntity("order", "o-1", 256, List.of("orders.events", "payments.events"), Map.of());
-        StreamQuery q = StreamQuery.of(null, "order:o-1", null, "messageType", null, null, T0, T1);
+        StreamQuery q = StreamQuery.of(null, "order:o-1", null, null, "messageType", null, null, T0, T1);
 
         var events = run(sql.events(src, q, null, 10, null, List.of()));
 
@@ -278,7 +278,7 @@ class StreamSqlTest {
 
     @Test
     void entityFiltersBindTheIdAndPruneByBucket() {
-        StreamQuery q = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:order:x' OR 1=1 --"}, null,
+        StreamQuery q = StreamQuery.of("orders.events", null, null, "topic", null, new String[]{"hide:entity:order:x' OR 1=1 --"}, null,
                 Instant.parse("2026-12-06T10:00:00Z"), Instant.parse("2026-12-06T11:00:00Z"));
         ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of()).withFilterBuckets(Map.of("order", 256));
         SqlQuery sql = new StreamSql().density(src, q, 60, q.from(), q.to());

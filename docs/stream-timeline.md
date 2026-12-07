@@ -33,8 +33,8 @@ not from DuckDB.
 
 Common parameters:
 
-- `topics=a,b` (1 to 20 recorded topics, none `entity_only`) **or** `entity=<type>:<id>` (split at the first `:`, id 1 to 512 chars). Exactly one.
-- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type>` (see Entity dimensions). Default `lanesBy` is `partition` for a single topic, else `topic`.
+- `topics=a,b` (1 to 20 recorded topics, none `entity_only`) **or** `entity=<type>:<id>` (split at the first `:`, id 1 to 512 chars) **or** `entityType=<type>` (see Entity type source). Exactly one.
+- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type>` (see Entity dimensions). Default `lanesBy` is `partition` for a single topic, `entity:<type>` for an entity type source, else `topic`.
 - `filter`, repeatable (at most 20): `<dim|hide>:<key>:<value>`. Key is a lane dimension, `key`, or `entity:<type>` (value is the entity id). Only `hide` is applied on the server; `dim` is accepted and ignored.
   Empty values are rejected (400); use `(none)` to match NULL or missing values. A `partition` filter value must be an integer.
 - `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
@@ -69,6 +69,13 @@ message routed to several entities of the type counts once per entity. Events wi
 dimension). Events carry `entity` from the row. A hide filter `entity:<type>:<id>` drops that entity's events
 (`NOT EXISTS` against the entity table, pruned by bucket). Live events take the dimension from the recorder's routing
 rules: the first entity of the type when a message has several (history shows one event per entity).
+
+### Entity type source
+
+`entityType=<type>` reads `lake.main.entity_<type>` for every entity and every topic (so `entity_only` topics are covered).
+Lanes default to `entity:<type>` (one per entity); another type's entity dimension is a 400; events carry `entity` from the
+row, once per entity; `unattributed` is `null`. Follow uses one type-wide recording-bus subscription. Live, a message routed
+to two entities of the type shows once (follow de-duplicates per (topic, partition) offset); history shows it per entity.
 
 ### Follow
 

@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class StreamQueryTest {
@@ -18,7 +19,7 @@ class StreamQueryTest {
     private static final Instant TO = Instant.parse("2026-12-06T11:00:00Z");
 
     private static StreamQuery topics(String topics, String lanesBy, String colourBy) {
-        return StreamQuery.of(topics, null, lanesBy, colourBy, null, null, FROM, TO);
+        return StreamQuery.of(topics, null, null, lanesBy, colourBy, null, null, FROM, TO);
     }
 
     @ParameterizedTest
@@ -50,7 +51,7 @@ class StreamQueryTest {
 
     @Test
     void defaultsLanesByToTopicForAnEntity() {
-        StreamQuery q = StreamQuery.of(null, "order:ord:42", null, null, null, null, FROM, TO);
+        StreamQuery q = StreamQuery.of(null, "order:ord:42", null, null, null, null, null, FROM, TO);
         assertThat(q.source()).isEqualTo(new StreamSource.Entity("order", "ord:42"));
         assertThat(q.lanesBy().kind()).isEqualTo(StreamDimension.Kind.TOPIC);
     }
@@ -113,13 +114,13 @@ class StreamQueryTest {
 
     @Test
     void rejectsANullPinnedElement() {
-        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, new String[]{"x", null}, FROM, TO))
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, new String[]{"x", null}, FROM, TO))
                 .isInstanceOf(ValidationException.class).hasMessageContaining("pinned");
     }
 
     @Test
     void namesTheMissingWindowField() {
-        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, FROM, null))
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, FROM, null))
                 .hasMessageContaining("'to'");
     }
 
@@ -130,7 +131,7 @@ class StreamQueryTest {
 
     @Test
     void keepsOnlyHideFiltersForTheServer() {
-        StreamQuery q = StreamQuery.of("a", null, null, null,
+        StreamQuery q = StreamQuery.of("a", null, null, null, null,
                 new String[]{"dim:partition:1", "hide:partition:2"}, null, FROM, TO);
         assertThat(q.filters()).hasSize(2);
         assertThat(q.hideFilters()).extracting(StreamFilter::value).containsExactly("2");
@@ -147,7 +148,7 @@ class StreamQueryTest {
             "''        | NULL         | source",
     })
     void rejectsBadSources(String topics, String entity, String field) {
-        assertThatThrownBy(() -> StreamQuery.of(topics, entity, null, null, null, null, FROM, TO))
+        assertThatThrownBy(() -> StreamQuery.of(topics, entity, null, null, null, null, null, FROM, TO))
                 .isInstanceOf(ValidationException.class)
                 .hasMessageContaining(field);
     }
@@ -157,20 +158,20 @@ class StreamQueryTest {
         String twentyOne = String.join(",", IntStream.range(0, 21).mapToObj(i -> "t" + i).toList());
         assertThatThrownBy(() -> topics(twentyOne, null, null)).hasMessageContaining("at most 20");
         String[] pins = IntStream.range(0, 51).mapToObj(i -> "v" + i).toArray(String[]::new);
-        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, pins, FROM, TO))
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, pins, FROM, TO))
                 .hasMessageContaining("pinned");
         String[] filters = IntStream.range(0, 21).mapToObj(i -> "hide:partition:" + i).toArray(String[]::new);
-        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, filters, null, FROM, TO))
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, filters, null, FROM, TO))
                 .hasMessageContaining("filter");
-        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, TO, FROM))
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, TO, FROM))
                 .hasMessageContaining("from");
-        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, TO))
+        assertThatThrownBy(() -> StreamQuery.of("a", null, null, null, null, null, null, null, TO))
                 .hasMessageContaining("from");
     }
 
     @Test
     void followNeedsNoWindow() {
-        StreamQuery q = StreamQuery.forFollow("a,b", null, "messageType", null, new String[]{"hide:partition:0"});
+        StreamQuery q = StreamQuery.forFollow("a,b", null, null, "messageType", null, new String[]{"hide:partition:0"});
         assertThat(q.from()).isNull();
         assertThat(q.to()).isNull();
         assertThat(q.hideFilters()).hasSize(1);
@@ -195,7 +196,7 @@ class StreamQueryTest {
 
     @Test
     void duplicatePinsCollapseKeepingOrder() {
-        StreamQuery q = StreamQuery.of("a", null, null, null, null, new String[]{"b", "a", "b", "a", "c"}, FROM, TO);
+        StreamQuery q = StreamQuery.of("a", null, null, null, null, null, new String[]{"b", "a", "b", "a", "c"}, FROM, TO);
         assertThat(q.pinned()).containsExactly("b", "a", "c");
     }
 
@@ -227,12 +228,38 @@ class StreamQueryTest {
 
     @Test
     void entityLanesAndColourMustNameTheSameType() {
-        assertThatThrownBy(() -> StreamQuery.of("t", null, "entity:fixture", "entity:order", null, null, FROM, TO))
+        assertThatThrownBy(() -> StreamQuery.of("t", null, null, "entity:fixture", "entity:order", null, null, FROM, TO))
                 .isInstanceOf(ValidationException.class).hasMessageContaining("same entity type");
-        StreamQuery q = StreamQuery.of("t", null, "topic", "entity:order", new String[]{"hide:entity:fixture:1", "hide:entity:fixture:2",
+        StreamQuery q = StreamQuery.of("t", null, null, "topic", "entity:order", new String[]{"hide:entity:fixture:1", "hide:entity:fixture:2",
                 "dim:entity:sport:3", "hide:entity:order:4"}, null, FROM, TO);
         assertThat(q.entityDimensionType()).isEqualTo("order");
         assertThat(q.entityFilterTypes()).containsExactly("fixture", "order");
-        assertThat(StreamQuery.of("t", null, "topic", null, null, null, FROM, TO).entityDimensionType()).isNull();
+        assertThat(StreamQuery.of("t", null, null, "topic", null, null, null, FROM, TO).entityDimensionType()).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "-", value = {
+            "orders | -       | -     | ",            // topics only: fine
+            "-      | -       | order | ",            // entityType only: fine
+            "orders | -       | order | exactly one",
+            "-      | order:1 | order | exactly one",
+            "-      | -       | -     | exactly one",
+            "-      | -       | Bad!  | 'entityType'",
+            "-      | -       | a0123456789012345678901234567890123456789012345678901234567890123 | at most 64",
+    })
+    void parsesTheEntityTypeSource(String topics, String entity, String entityType, String error) {
+        if (error == null) {
+            assertThatCode(() -> StreamSource.parse(topics, entity, entityType)).doesNotThrowAnyException();
+        } else {
+            assertThatThrownBy(() -> StreamSource.parse(topics, entity, entityType))
+                    .isInstanceOf(ValidationException.class).hasMessageContaining(error);
+        }
+    }
+
+    @Test
+    void anEntityTypeSourceDefaultsToLanesByItsEntity() {
+        StreamQuery q = StreamQuery.of(null, null, "order", null, null, null, null, FROM, TO);
+        assertThat(q.source()).isEqualTo(new StreamSource.EntityType("order"));
+        assertThat(q.lanesBy().wire()).isEqualTo("entity:order");
     }
 }

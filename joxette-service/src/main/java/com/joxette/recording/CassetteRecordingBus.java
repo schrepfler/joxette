@@ -57,6 +57,9 @@ public class CassetteRecordingBus {
             new ConcurrentHashMap<>();
     private final ConcurrentMap<EntityKey, CopyOnWriteArrayList<EntitySubscription>> entitySubs =
             new ConcurrentHashMap<>();
+    /** Type-wide entity subscriptions (every id of one entity type), keyed by entity type. */
+    private final ConcurrentMap<String, CopyOnWriteArrayList<EntitySubscription>> typeSubs =
+            new ConcurrentHashMap<>();
 
     public CassetteRecordingBus(JoxetteProperties properties) {
         this.defaultCapacity = properties.getReplay().getFollow().getBufferCapacity();
@@ -120,16 +123,22 @@ public class CassetteRecordingBus {
     public final class EntitySubscription implements Subscription {
 
         private final EntityKey key;
+        private final boolean typeWide;
         private final BlockingQueue<EntityRecord> queue;
         private final AtomicBoolean overflowed = new AtomicBoolean();
         private final AtomicBoolean closed = new AtomicBoolean();
 
-        private EntitySubscription(EntityKey key, int capacity) {
+        private EntitySubscription(EntityKey key, int capacity, boolean typeWide) {
             this.key = key;
+            this.typeWide = typeWide;
             this.queue = new ArrayBlockingQueue<>(capacity);
         }
 
+        /** For a type-wide subscription the id is {@code ""}. */
         public EntityKey key() { return key; }
+
+        /** True for {@link #subscribeEntityType}: every id of {@code key().entityType()}. */
+        public boolean isTypeWide() { return typeWide; }
 
         public BlockingQueue<EntityRecord> queue() { return queue; }
 
@@ -139,6 +148,14 @@ public class CassetteRecordingBus {
         @Override
         public void close() {
             if (closed.compareAndSet(false, true)) {
+                if (typeWide) {
+                    CopyOnWriteArrayList<EntitySubscription> list = typeSubs.get(key.entityType());
+                    if (list != null) {
+                        list.remove(this);
+                        typeSubs.computeIfPresent(key.entityType(), (k, v) -> v.isEmpty() ? null : v);
+                    }
+                    return;
+                }
                 CopyOnWriteArrayList<EntitySubscription> list = entitySubs.get(key);
                 if (list != null) {
                     list.remove(this);
@@ -168,13 +185,21 @@ public class CassetteRecordingBus {
     public EntitySubscription subscribeEntity(String entityType, String entityId, int capacity) {
         if (capacity <= 0) throw new IllegalArgumentException("capacity must be positive");
         EntityKey key = new EntityKey(entityType, entityId);
-        EntitySubscription sub = new EntitySubscription(key, capacity);
+        EntitySubscription sub = new EntitySubscription(key, capacity, false);
         entitySubs.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(sub);
         return sub;
     }
 
+    /** Every routed record of {@code entityType}, whatever its id (the stream timeline's entity type source). */
+    public EntitySubscription subscribeEntityType(String entityType) {
+        Objects.requireNonNull(entityType, "entityType");
+        EntitySubscription sub = new EntitySubscription(new EntityKey(entityType, ""), defaultCapacity, true);
+        typeSubs.computeIfAbsent(entityType, k -> new CopyOnWriteArrayList<>()).add(sub);
+        return sub;
+    }
+
     /**
-     * Total number of active subscriptions (topic + entity) across the bus.
+     * Total number of active subscriptions (topic + entity + type-wide entity) across the bus.
      * Used by the controller to enforce
      * {@code joxette.replay.follow.max-subscriptions}.
      */
@@ -184,6 +209,9 @@ public class CassetteRecordingBus {
             count += list.size();
         }
         for (CopyOnWriteArrayList<EntitySubscription> list : entitySubs.values()) {
+            count += list.size();
+        }
+        for (CopyOnWriteArrayList<EntitySubscription> list : typeSubs.values()) {
             count += list.size();
         }
         return count;
@@ -208,7 +236,7 @@ public class CassetteRecordingBus {
      */
     public void publish(WriteBatch batch) {
         // Fast path: no subscribers at all.
-        if (topicSubs.isEmpty() && entitySubs.isEmpty()) return;
+        if (topicSubs.isEmpty() && entitySubs.isEmpty() && typeSubs.isEmpty()) return;
 
         Instant recordedAt = Instant.now();
 
@@ -233,13 +261,14 @@ public class CassetteRecordingBus {
         // Entity cassette fanout
         for (WriteBatch.EntityWriteItem item : batch.entityItems()) {
             for (EntityRoute route : item.routes()) {
-                EntityKey key = new EntityKey(route.entityType(), route.entityId());
-                CopyOnWriteArrayList<EntitySubscription> subs = entitySubs.get(key);
-                if (subs == null || subs.isEmpty()) continue;
+                CopyOnWriteArrayList<EntitySubscription> subs = entitySubs.get(new EntityKey(route.entityType(), route.entityId()));
+                CopyOnWriteArrayList<EntitySubscription> wide = typeSubs.get(route.entityType());
+                boolean anySubs = subs != null && !subs.isEmpty();
+                boolean anyWide = wide != null && !wide.isEmpty();
+                if (!anySubs && !anyWide) continue;
                 EntityRecord er = toEntityRecord(route, item.message(), recordedAt);
-                for (EntitySubscription sub : subs) {
-                    deliver(sub, er);
-                }
+                if (anySubs) for (EntitySubscription sub : subs) deliver(sub, er);
+                if (anyWide) for (EntitySubscription sub : wide) deliver(sub, er);
             }
         }
     }
@@ -259,7 +288,7 @@ public class CassetteRecordingBus {
         if (!sub.queue.offer(record)) {
             if (sub.overflowed.compareAndSet(false, true)) {
                 log.warn("Entity follow subscription for {}/{} overflowed its buffer; dropping records",
-                        sub.key.entityType(), sub.key.entityId());
+                        sub.key.entityType(), sub.typeWide ? "*" : sub.key.entityId());
             }
         }
     }

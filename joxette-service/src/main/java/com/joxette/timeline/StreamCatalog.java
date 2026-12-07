@@ -39,9 +39,17 @@ public class StreamCatalog {
         ResolvedSource base = switch (q.source()) {
             case StreamSource.Topics t -> resolveTopics(t.topics());
             case StreamSource.Entity e -> resolveEntity(e.type(), e.id());
+            case StreamSource.EntityType t -> resolveEntityType(t.type());
         };
         String laneType = q.entityDimensionType();
-        if (laneType != null) {
+        if (laneType != null && base.entityType() != null) {
+            // the rows already are that type's table: entity_id is the dimension, no entity lanes needed
+            String type = base.entityType().type();
+            if (!type.equals(laneType)) {
+                String field = q.lanesBy().kind() == StreamDimension.Kind.ENTITY ? "lanesBy" : "colourBy";
+                throw ValidationException.field(field, "an entity type source only has entity:" + type);
+            }
+        } else if (laneType != null) {
             String field = q.lanesBy().kind() == StreamDimension.Kind.ENTITY ? "lanesBy" : "colourBy";
             if (base.isEntity()) {
                 throw ValidationException.field(field, "entity:<type> needs a topics source; an entity source is one entity");
@@ -86,14 +94,28 @@ public class StreamCatalog {
 
     private ResolvedSource resolveEntity(String type, String id) {
         int buckets = entityBuckets(type);
-        List<String> routed = executor.query(sql.entitySourceTopics(type), rs -> {
+        List<String> routed = entitySourceTopics(type);
+        return ResolvedSource.ofEntity(type, id, buckets, routed, pausedFlags(routed));
+    }
+
+    private ResolvedSource resolveEntityType(String type) {
+        entityBuckets(type);   // 404 for an unknown type
+        List<String> routed = entitySourceTopics(type);
+        return ResolvedSource.ofEntityType(type, routed, pausedFlags(routed));
+    }
+
+    private List<String> entitySourceTopics(String type) {
+        return executor.query(sql.entitySourceTopics(type), rs -> {
             List<String> out = new ArrayList<>();
             while (rs.next()) out.add(rs.getString(1));
             return out;
         });
+    }
+
+    private Map<String, Boolean> pausedFlags(List<String> topics) {
         Map<String, Boolean> paused = new HashMap<>();
-        topicRows(routed).forEach((t, row) -> paused.put(t, row.paused()));
-        return ResolvedSource.ofEntity(type, id, buckets, routed, paused);
+        topicRows(topics).forEach((t, row) -> paused.put(t, row.paused()));
+        return paused;
     }
 
     /**

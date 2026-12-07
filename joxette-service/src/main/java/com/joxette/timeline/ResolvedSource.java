@@ -10,10 +10,10 @@ import java.util.Map;
  * A source checked against the config tables: the tables to read, the entity bucket, the
  * topics whose lanes it shows, and which of those topics are paused. With an entity:<type>
  * dimension the rows come from that type's entity table; hide filters on entities carry their
- * types' bucket counts.
+ * types' bucket counts. An entity type source reads its whole entity table ({@link #entityType()}).
  */
 public record ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused,
-                             EntityLanes entityLanes, Map<String, Integer> filterBuckets) {
+                             EntityLanes entityLanes, Map<String, Integer> filterBuckets, EntityTypeTable entityType) {
 
     public record TopicTable(String topic, String table) {}
 
@@ -26,6 +26,13 @@ public record ResolvedSource(StreamSource source, List<TopicTable> topics, Entit
         }
     }
 
+    /** Every entity of one type: the whole table, every topic. {@code routedTopics} only feed lane status. */
+    public record EntityTypeTable(String type, String table, List<String> routedTopics) {
+        public EntityTypeTable {
+            routedTopics = List.copyOf(routedTopics);
+        }
+    }
+
     public ResolvedSource {
         topics = List.copyOf(topics);
         paused = Map.copyOf(paused);
@@ -33,16 +40,21 @@ public record ResolvedSource(StreamSource source, List<TopicTable> topics, Entit
     }
 
     public ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused) {
-        this(source, topics, entity, paused, null, Map.of());
+        this(source, topics, entity, paused, null, Map.of(), null);
+    }
+
+    public ResolvedSource(StreamSource source, List<TopicTable> topics, EntityTable entity, Map<String, Boolean> paused,
+                          EntityLanes entityLanes, Map<String, Integer> filterBuckets) {
+        this(source, topics, entity, paused, entityLanes, filterBuckets, null);
     }
 
     public ResolvedSource withEntityLanes(EntityLanes lanes) {
-        return new ResolvedSource(source, topics, entity, paused, lanes, filterBuckets);
+        return new ResolvedSource(source, topics, entity, paused, lanes, filterBuckets, entityType);
     }
 
     /** Bucket counts of the entity types named by hide filters, for bucket pruning. */
     public ResolvedSource withFilterBuckets(Map<String, Integer> buckets) {
-        return new ResolvedSource(source, topics, entity, paused, entityLanes, buckets);
+        return new ResolvedSource(source, topics, entity, paused, entityLanes, buckets, entityType);
     }
 
     public static ResolvedSource ofTopics(List<String> topics, Map<String, Boolean> paused) {
@@ -60,12 +72,19 @@ public record ResolvedSource(StreamSource source, List<TopicTable> topics, Entit
         return new ResolvedSource(new StreamSource.Entity(type, id), List.of(), table, paused);
     }
 
+    public static ResolvedSource ofEntityType(String type, List<String> routedTopics, Map<String, Boolean> paused) {
+        SchemaManager.validateEntityType(type);
+        EntityTypeTable table = new EntityTypeTable(type, "lake.main.entity_" + type, routedTopics);
+        return new ResolvedSource(new StreamSource.EntityType(type), List.of(), null, paused, null, Map.of(), table);
+    }
+
     public boolean isEntity() {
         return entity != null;
     }
 
     /** The topics whose recorder state the view reports (lane-status). */
     public List<String> laneTopics() {
+        if (entityType != null) return entityType.routedTopics();
         return isEntity() ? entity.routedTopics() : topics.stream().map(TopicTable::topic).toList();
     }
 }

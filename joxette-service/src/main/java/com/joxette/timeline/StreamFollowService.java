@@ -48,11 +48,16 @@ public class StreamFollowService {
         StreamFollowSession session = null;
         try {
             ResolvedSource src = catalog.resolve(q);
-            int needed = src.isEntity() ? 1 : src.topics().size();
+            int needed = src.isEntity() || src.entityType() != null ? 1 : src.topics().size();
             int max = properties.getReplay().getFollow().getMaxSubscriptions();
             if (bus.activeSubscriptionCount() + needed > max) throw ConflictException.followCapacityReached(max);
 
-            if (src.isEntity()) {
+            if (src.entityType() != null) {
+                // one type-wide subscription: every entity of the type, from every topic
+                String type = src.entityType().type();
+                FollowSubscription<EntityRecord, ?> follow = FollowSubscription.forEntity(bus.subscribeEntityType(type));
+                feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q)));
+            } else if (src.isEntity()) {
                 String type = src.entity().type();
                 FollowSubscription<EntityRecord, ?> follow = FollowSubscription.forEntity(bus.subscribeEntity(type, src.entity().id()));
                 feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, type, q)));
