@@ -463,13 +463,16 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
 
   // The entity type the density's `unattributed` count is about: the lanes', else the colour's.
   const unattributedType = entityTypeOf(lanesBy) ?? (colourBy ? entityTypeOf(colourBy) : null)
-  const empty = source !== null && measured && !data.loading && !data.error && canvasLanes.length === 0
+  const empty = source !== null && grouping !== null && measured && !data.loading && !data.error && canvasLanes.length === 0
   const dataError = data.error && !failed ? data.error.message : data.error && failed && canvasLanes.length === 0 ? data.error.message : null
 
   return (
     <div className="sv-root" data-testid="stream-timeline">
       <StreamToolbar
-        source={source} lockSource={lockSource} onSource={s => setUrlNow(u => ({ ...u, source: s, pinned: [], hidden: [], order: [], selected: null }))}
+        source={source} lockSource={lockSource} onSource={s => setUrlNow(u => ({
+          // The new source's remembered grouping or first-visit default applies, not this one's lanes and colour.
+          ...u, source: s, lanesBy: null, colourBy: null, pinned: [], hidden: [], order: [], selected: null,
+        }))}
         lanesBy={lanesBy} colourBy={colourBy}
         onLanesBy={d => {
           setUrlNow(u => ({ ...u, lanesBy: d, colourBy, pinned: [], hidden: [], order: [], colours: {} }))

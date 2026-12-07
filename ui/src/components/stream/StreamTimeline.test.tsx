@@ -105,8 +105,37 @@ describe('StreamTimeline', () => {
     mount('/?src=topics:orders')
     await screen.findByText('Choosing lanes…')
     expect(densitySpy).not.toHaveBeenCalled()
+    expect(screen.queryByText(/No events in this range/)).toBeNull()
     await act(async () => answer({ paths: [], entityTypes: [], messageTypes: true, sampled: 1 }))
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('messageType'))
+  })
+
+  it('falls back to the source default lanes when /fields fails on a first visit', async () => {
+    fieldsSpy.mockRejectedValue(new Error('503 Service Unavailable'))
+    mount('/?src=topics:orders')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('partition'))
+  })
+
+  it('a source change uses the new source\'s remembered grouping, and going back uses the first one\'s', async () => {
+    vi.spyOn(topicsApi, 'list').mockResolvedValue([
+      { topic: 'orders', mode: 'general', paused: false }, { topic: 'payments', mode: 'general', paused: false },
+    ] as unknown as Awaited<ReturnType<typeof topicsApi.list>>)
+    localStorage.setItem('joxette.timeline.grouping.orders,payments', '{"lanesBy":"messageType","colourBy":"partition"}')
+    mount('/?src=topics:orders')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('partition'))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Lanes' }), { target: { value: 'topic' } })
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('topic'))
+
+    fireEvent.click(screen.getByTestId('stream-source'))
+    fireEvent.click(await screen.findByRole('button', { name: /payments/ }))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({
+      source: { kind: 'topics', topics: ['orders', 'payments'] }, lanesBy: 'messageType', colourBy: 'partition' }))
+
+    // Back to the first source: its density is still cached, so the pickers show the grouping.
+    fireEvent.click(screen.getByRole('button', { name: /payments/ }))
+    await waitFor(() => expect(screen.getByTestId('stream-source').textContent).toBe('1 topic'))
+    expect((screen.getByRole('combobox', { name: 'Lanes' }) as HTMLSelectElement).value).toBe('topic')
+    expect((screen.getByRole('combobox', { name: 'Colour' }) as HTMLSelectElement).value).toBe('')
   })
 
   it('offers the routed entity types as lanes and colour options', async () => {
@@ -316,6 +345,8 @@ describe('StreamTimeline review fixes', () => {
     expect(second.textContent).toContain('payments')
     fireEvent.click(second)   // Enter / Space on a native button
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('topics:orders,payments'))
+    // A new source drops the lanes; Find waits for the new source's grouping.
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].source).toEqual({ kind: 'topics', topics: ['orders', 'payments'] }))
 
     const input = screen.getByRole('textbox', { name: 'Find' })
     fireEvent.change(input, { target: { value: 'k3' } })

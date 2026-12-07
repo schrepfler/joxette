@@ -18,6 +18,8 @@ export function useStreamGrouping(source: StreamSource | null, url: { lanesBy: L
     queryFn: ({ signal }) => streamTimelineApi.fields(source!, viewRef.current.t0, viewRef.current.t1, FIELDS_SAMPLE, signal),
     staleTime: 60_000,
     retry: false,
+    // The default lanes must not change on their own after a window focus.
+    refetchOnWindowFocus: false,
   })
   const [version, setVersion] = useState(0)
   // `version` re-reads storage after remember(); `source` is covered by its `key`.
