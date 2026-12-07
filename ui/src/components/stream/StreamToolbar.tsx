@@ -4,15 +4,15 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { entitiesApi, topicsApi } from '../../api/client'
-import { NONE_LANE, type FieldsResponse, type FilterChip, type FilterKey, type FilterMode, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
-import { clock, colourIndex, short } from './streamDraw'
+import type { FieldsResponse, FilterChip, FilterKey, FilterMode, LaneDimension, StreamEvent, StreamSource } from '../../api/streamTimeline'
+import { clock } from './streamDraw'
 import { parseFilter, parseFilterKey, parseSource } from './streamUrlState'
 import { StreamCombobox } from './StreamCombobox'
 import { DimensionPicker } from './StreamDimensionPicker'
 import { ChoiceCombobox } from './StreamChoiceCombobox'
 import { entityOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { eventKey } from './streamLayout'
-import type { DimSupport, LegendEntry } from './streamView'
+import type { DimSupport } from './streamView'
 
 export interface StreamToolbarProps {
   source: StreamSource | null
@@ -47,35 +47,6 @@ export interface StreamToolbarProps {
   suggestValues?: ValueSuggest
   /** Header keys of this panel's source and window, for the Lanes and Colour boxes. */
   suggestHeaderKeys?: HeaderKeySuggest
-}
-
-/** Palette slots: the same `--chart-cat-N` tokens and hash the canvas uses for a colour value. */
-const PALETTE_SIZE = 10
-const LEGEND_MAX = 12
-
-/** I2: what each colour means. Colour values in view with their counts; the canvas tooltip repeats the value. */
-export function ColourLegend({ dimension, entries }: { dimension: LaneDimension; entries: LegendEntry[] }) {
-  const shown = entries.slice(0, LEGEND_MAX)
-  const rest = entries.length - shown.length
-  return (
-    <div className="sv-legend" role="group" aria-label={`Colour legend: ${dimension}`} data-testid="stream-legend">
-      <span className="sv-legend-title">Colour · {dimension}</span>
-      {entries.length === 0 && <span className="sv-legend-empty">no values in view</span>}
-      <ul>
-        {shown.map(e => (
-          <li key={e.value} data-testid="stream-legend-entry"
-            title={e.value === NONE_LANE ? 'No value: drawn in the lane colour where events are shown' : undefined}>
-            <span className="sv-swatch" aria-hidden="true" data-none={e.value === NONE_LANE ? 'true' : undefined}
-              style={e.value === NONE_LANE ? { background: 'transparent', borderColor: 'var(--ink-tertiary)', borderStyle: 'dashed' }
-                : { background: `var(--chart-cat-${colourIndex(e.value, PALETTE_SIZE) + 1})` }} />
-            <span className="v">{e.value}</span>
-            <span className="n">{short(e.count)}</span>
-          </li>
-        ))}
-        {rest > 0 && <li className="more">+{rest} more</li>}
-      </ul>
-    </div>
-  )
 }
 
 /** I3: the note for a dim chip the client cannot (fully) judge. */

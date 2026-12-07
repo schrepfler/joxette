@@ -690,6 +690,31 @@ describe('StreamTimeline final-review fixes', () => {
     expect(swatch('PAID').style.background).toContain('--chart-cat')
   })
 
+  it('hovering or focusing a legend entry highlights its group on the canvas, without a URL change', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? 'NEW' : 'PAID' })), cursor: null, hasMore: false }))
+    const router = mount('/?src=topics:orders&lanes=topic&colour=messageType')
+    const paid = await screen.findByRole('button', { name: 'PAID' })
+    const before = router.history.location.search
+    const canvas = screen.getByTestId('stream-canvas')
+    fireEvent.pointerEnter(paid)
+    await waitFor(() => expect(canvas.dataset.highlight).toBe('PAID'))
+    fireEvent.pointerLeave(paid)
+    await waitFor(() => expect(canvas.dataset.highlight).toBeUndefined())
+    fireEvent.focus(screen.getByRole('button', { name: 'NEW' }))
+    await waitFor(() => expect(canvas.dataset.highlight).toBe('NEW'))
+    expect(router.history.location.search).toBe(before)
+  })
+
+  it('clicking a legend entry pins a dim chip on its colour value; a second click removes it', async () => {
+    eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? 'NEW' : 'PAID' })), cursor: null, hasMore: false }))
+    const router = mount('/?src=topics:orders&lanes=topic&colour=messageType')
+    fireEvent.click(await screen.findByRole('button', { name: 'PAID' }))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['dim:messageType:PAID']))
+    expect(screen.getByRole('button', { name: 'PAID' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'PAID' }))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual([]))
+  })
+
   it('#19: a busy entity\'s trace is fetched around the selected event', async () => {
     const entity = { type: 'order', id: '1' }
     const withEntity = EVENTS.map(e => ({ ...e, entity }))

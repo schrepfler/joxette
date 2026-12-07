@@ -496,6 +496,23 @@ test('a first visit to a topic gives one lane coloured by message type, with its
   expect(mock.violations).toEqual([])
 })
 
+test('hovering a legend entry fades the other colour groups on the canvas', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}&colour=messageType`)
+  const canvas = page.getByTestId('stream-canvas')
+  const paid = page.getByTestId('stream-legend-entry').filter({ hasText: 'OrderPaid' })
+  await expect(paid).toBeVisible()
+  await expect(canvas).not.toHaveAttribute('data-highlight')
+  await paid.hover()
+  await expect(canvas).toHaveAttribute('data-highlight', 'OrderPaid')
+  await page.mouse.move(5, 5)
+  await expect(canvas).not.toHaveAttribute('data-highlight')
+  await paid.focus()
+  await expect(canvas).toHaveAttribute('data-highlight', 'OrderPaid')
+  expect(new URL(page.url()).searchParams.getAll('p0.f')).toEqual([])
+  expect(mock.violations).toEqual([])
+})
+
 test('an entity type timeline opened on an empty window fits onto its recorded range once', async ({ page }) => {
   const mock = await mockBackend(page)
   const empty = FROM + 5 * HOUR

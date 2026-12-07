@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DensityBucket, FilterChip, StreamEvent, StreamSource } from '../../api/streamTimeline'
 import {
   busyTraceRadius, centredTraceWindow, chipForJsonSelect, chipMatches, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, fitRange, fitRangeOutcome, fitRangeOutcomeAll, isDimmedBy, keyAction, mergeBuckets, sameCanvasLanes,
-  summarySelectionOf, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
+  summarySelectionOf, toggleLegendChip, toggleSummaryChip, toJsonPath, traceWindow, TRACE_RADIUS_MS,
 } from './streamView'
 import { cassettesApi } from '../../api/client'
 import { NotFoundError, StreamUnavailableError, streamTimelineApi } from '../../api/streamTimeline'
@@ -342,5 +342,18 @@ describe('ledger #19: trace of a busy entity', () => {
   })
   it('each retry narrows', () => {
     expect(busyTraceRadius([e('a', 0, 1)], 0, 4000)).toBeLessThan(4000)
+  })
+})
+
+describe('toggleLegendChip', () => {
+  it.each([
+    ['adds a dim chip', [], [{ mode: 'dim', key: 'messageType', value: 'PAID' }]],
+    ['removes it again', [{ mode: 'dim', key: 'messageType', value: 'PAID' }], []],
+    ['replaces another mode on the same key and value', [{ mode: 'only', key: 'messageType', value: 'PAID' }],
+      [{ mode: 'dim', key: 'messageType', value: 'PAID' }]],
+    ['keeps other chips', [{ mode: 'hide', key: 'topic', value: 'x' }],
+      [{ mode: 'hide', key: 'topic', value: 'x' }, { mode: 'dim', key: 'messageType', value: 'PAID' }]],
+  ] as const)('%s', (_name, chips, expected) => {
+    expect(toggleLegendChip([...chips] as FilterChip[], 'messageType', 'PAID')).toEqual(expected)
   })
 })

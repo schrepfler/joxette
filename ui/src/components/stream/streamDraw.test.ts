@@ -8,17 +8,17 @@ const colors: StreamColors = {
   accent: '#166df8', error: '#dc2626', warn: '#b45309', palette: ['#3182ce', '#38a169', '#d69e2e'],
 }
 
-/** Records fill colours, alpha and rect heights per fill, and each fillRect's alpha. */
+/** Records fill colours, alpha and rect heights per fill, and each fillRect's alpha and colour. */
 function recordingContext() {
   const fills: { style: string; alpha: number; rects: number[][] }[] = []
-  const marks: { alpha: number; x: number }[] = []
+  const marks: { alpha: number; x: number; style: string }[] = []
   let pending: number[][] = []
   const ctx = {
     fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'top', globalAlpha: 1,
     beginPath: () => { pending = [] },
     rect: (x: number, y: number, w: number, h: number) => { pending.push([x, y, w, h]) },
     fill: () => { fills.push({ style: String(ctx.fillStyle), alpha: ctx.globalAlpha, rects: pending }) },
-    fillRect: (x: number) => { marks.push({ alpha: ctx.globalAlpha, x }) },
+    fillRect: (x: number) => { marks.push({ alpha: ctx.globalAlpha, x, style: String(ctx.fillStyle) }) },
     fillText: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {},
     save: () => {}, restore: () => {}, clip: () => {},
   }
@@ -78,6 +78,22 @@ describe('drawLaneDensity (index.html 1040-1085)', () => {
     const plain = fills.find(f => f.style === softOf('#3182ce'))!
     expect(plain.rects).toHaveLength(1)                    // the bucket without colours uses the lane colour
     expect(plain.rects[0][2]).toBe(99)                     // 10 s at 100 ms/px, minus the 1 px gap
+  })
+  it('draws the (none) slice and (none) markers in the lane colour, as the legend\'s (none) swatch says', () => {
+    const { ctx, fills } = recordingContext()
+    drawLaneDensity(ctx, {
+      top: 28, height: 44, colour: '#3182ce', events: [], isDimmed: () => false, colourOf: () => '#d69e2e',
+      buckets: [{ t: 0, count: 4, byColour: { '(none)': 4 } }],
+    }, { t0: 0, t1: 100_000 }, { w: 1000, h: 400, dpr: 1 }, 10_000, colors, false)
+    expect(fills.some(f => f.style === softOf('#d69e2e'))).toBe(false)
+    expect(fills.some(f => f.style === softOf('#3182ce'))).toBe(true)
+    const markers = recordingContext()
+    drawLaneMarkers(markers.ctx, {
+      top: 28, height: 44, colour: '#3182ce', buckets: [], isDimmed: () => false, colourOf: () => '#d69e2e',
+      events: [{ topic: 't', partition: 0, offset: 1, timestamp: new Date(5000).toISOString(), recordedAt: new Date(5000).toISOString(),
+        key: 'k', messageType: null, lane: 't', colour: '(none)', entity: null, preview: null } as unknown as StreamEvent],
+    }, { t0: 0, t1: 100_000 }, { w: 1000, h: 400, dpr: 1 })
+    expect(markers.marks.map(m => m.style)).toEqual(['#3182ce'])
   })
   it('draws nothing where a bucket is missing or empty: a gap is never a zero bar', () => {
     const { ctx, fills } = recordingContext()

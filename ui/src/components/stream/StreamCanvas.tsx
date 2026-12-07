@@ -107,6 +107,10 @@ export function StreamCanvas(props: StreamCanvasProps) {
     hoverColourRef.current = value
     propsRef.current.onHoverColour?.(value)
   }
+  // A removed canvas must not leave its last hover colour marked in the legend.
+  useEffect(() => () => {
+    if (hoverColourRef.current !== null) propsRef.current.onHoverColour?.(null)
+  }, [])
 
   const setOver = useCallback((v: boolean) => {
     overRef.current = v

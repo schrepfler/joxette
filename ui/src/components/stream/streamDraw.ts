@@ -67,6 +67,19 @@ export function colourIndex(value: string, n: number): number {
   return (h >>> 0) % Math.max(1, n)
 }
 
+/** Palette slots of the `--chart-cat-N` tokens (the canvas palette's length). */
+const PALETTE_SLOTS = 10
+
+/**
+ * A colour value's legend swatch: its `--chart-cat-N` token (the canvas's slot), or a neutral dashed outline for `(none)`:
+ * events without a value are drawn in their lane's colour, so `(none)` has no single colour of its own.
+ */
+export function swatchCss(value: string): { background: string; borderColor?: string; borderStyle?: string } {
+  return value === NONE_LANE
+    ? { background: 'transparent', borderColor: 'var(--ink-tertiary)', borderStyle: 'dashed' }
+    : { background: `var(--chart-cat-${colourIndex(value, PALETTE_SLOTS) + 1})` }
+}
+
 // ---- formatting (index.html 810-832) ------------------------------------------------------
 const NUMBER = new Intl.NumberFormat('en-US')
 const COMPACT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
@@ -262,7 +275,8 @@ export function drawLaneDensity(ctx: CanvasRenderingContext2D, lane: DrawLane, v
     }
     if (any) {
       ctx.globalAlpha = faded(value) ? FADED_ALPHA : 1
-      ctx.fillStyle = softOf(lane.colourOf(value))
+      // `(none)` is no colour of its own: drawn in the lane colour, like events without a value (the legend's dashed swatch).
+      ctx.fillStyle = softOf(value === NONE_LANE ? lane.colour : lane.colourOf(value))
       ctx.fill()
     }
   }
@@ -296,7 +310,7 @@ export function drawLaneMarkers(ctx: CanvasRenderingContext2D, lane: DrawLane, v
     const t = eventTime(e)
     if (t < view.t0 || t >= view.t1) continue
     ctx.globalAlpha = lane.isDimmed(e) || (lane.highlight != null && (e.colour ?? NONE_LANE) !== lane.highlight) ? FADED_ALPHA : 1
-    ctx.fillStyle = e.colour === null ? lane.colour : lane.colourOf(e.colour)
+    ctx.fillStyle = e.colour === null || e.colour === NONE_LANE ? lane.colour : lane.colourOf(e.colour)
     ctx.fillRect(snap(xAt(t, view, size.w), size.dpr) - 1, y, 2, markH)
   }
   ctx.globalAlpha = 1

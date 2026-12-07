@@ -113,6 +113,13 @@ export function colourLegend(lanes: Pick<CanvasLane, 'mode' | 'events' | 'bucket
     .sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0))
 }
 
+/** A legend click: toggles the dim chip `dim:<dimension>:<value>`; any other chip on that key and value gives way. */
+export function toggleLegendChip(chips: FilterChip[], dimension: LaneDimension, value: string): FilterChip[] {
+  const pinned = chips.some(c => c.mode === 'dim' && c.key === dimension && c.value === value)
+  const rest = chips.filter(c => !(c.key === dimension && c.value === value))
+  return pinned ? rest : [...rest, { mode: 'dim', key: dimension, value }]
+}
+
 /** One object key of a JSON path dimension (the same as streamUrlState's JSON_PATH step). */
 const JSON_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 

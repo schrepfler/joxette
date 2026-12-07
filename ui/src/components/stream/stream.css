@@ -188,10 +188,23 @@
 .sv-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 16px; border-bottom: 1px solid var(--rule);
   background: var(--surface-raised); font: 0.75rem var(--font-mono); color: var(--ink-secondary); }
 .sv-legend-title { font: 600 0.6875rem var(--font-body); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-tertiary); }
+.sv-legend { position: relative; }
 .sv-legend ul { display: contents; list-style: none; }
-.sv-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.sv-legend li { display: inline-flex; align-items: center; }
 .sv-legend .sv-swatch { width: 10px; height: 10px; border-radius: 3px; }
-.sv-legend .n, .sv-legend .more, .sv-legend-empty { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+.sv-legend .n, .sv-legend-empty { color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+.sv-root .sv-legend button.sv-legend-entry { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: var(--radius-md); background: none; font: 0.75rem var(--font-mono);
+  color: var(--ink-secondary); cursor: pointer; }
+.sv-root .sv-legend button.sv-legend-entry:hover,
+.sv-root .sv-legend button.sv-legend-entry[aria-current=true] { background: var(--ink-wash); color: var(--ink-primary); }
+.sv-root .sv-legend button.sv-legend-entry[aria-pressed=true] { border-color: var(--accent); border-style: dashed; }
+.sv-root .sv-legend button.sv-legend-more { height: 22px; padding: 0 6px; font: 0.75rem var(--font-body); color: var(--ink-tertiary); }
+.sv-legend-filter { height: 22px; padding: 0 6px; border: 1px solid var(--rule-strong); border-radius: var(--radius-md);
+  background: var(--surface-paper); color: var(--ink-primary); font: 0.75rem var(--font-mono); }
+/* Expanded: one entry per row, scrolling past 12 rows. */
+.sv-legend[data-expanded=true] .sv-legend-list { display: flex; flex-direction: column; flex-basis: 100%;
+  max-height: calc(12 * 24px); overflow-y: auto; }
 .sv-chip.cant-dim { border-color: var(--signal-warn); background: var(--surface-paper); color: var(--ink-secondary); }
 .sv-chip-note { margin-left: 6px; padding: 0 4px; border-radius: 3px; color: var(--signal-warn-ink); font: 0.6875rem var(--font-body); }
 .sv-root .sv-chip.cant-dim button.mode { width: auto; padding: 0 4px; }

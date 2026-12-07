@@ -368,6 +368,16 @@ describe('legend highlight and hover colour (spec §2)', () => {
     fireEvent.pointerLeave(canvas.parentElement!)
     expect(onHoverColour.mock.calls.map(c => c[0])).toEqual(['PAID', '(none)', null])
   })
+  it('reports null on unmount when it last reported a colour value, and nothing otherwise', () => {
+    const onHoverColour = vi.fn()
+    const first = render(<StreamCanvas {...base} onHoverColour={onHoverColour} />)
+    fireEvent.pointerMove(screen.getByTestId('stream-canvas'), { clientX: 500, clientY: AXIS_H + 22, pointerId: 1 })
+    first.unmount()
+    expect(onHoverColour.mock.calls.map(c => c[0])).toEqual(['PAID', null])
+    onHoverColour.mockClear()
+    render(<StreamCanvas {...base} onHoverColour={onHoverColour} />).unmount()
+    expect(onHoverColour).not.toHaveBeenCalled()
+  })
   it('reports nothing without a colour dimension', () => {
     const onHoverColour = vi.fn()
     render(<StreamCanvas {...base} colourBy={null} onHoverColour={onHoverColour} />)

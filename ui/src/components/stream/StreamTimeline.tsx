@@ -28,7 +28,8 @@ import { toggleValueChip } from './streamJsonLines'
 import { colourEntityTypes, colourForLanes } from './streamGrouping'
 import { dropOnPanel, isLaneDrag } from './streamSplit'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
-import { ColourLegend, StreamToolbar } from './StreamToolbar'
+import { StreamToolbar } from './StreamToolbar'
+import { ColourLegend, type ColourLegendProps } from './StreamLegend'
 import { StreamWindowControls } from './StreamWindowControls'
 import { HEADER_KEYS_LIMIT, HEADER_KEYS_SCOPE_MS, headerKeyOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { clock, colourIndex, readStreamColors, short, type StreamColors } from './streamDraw'
@@ -38,7 +39,7 @@ import {
 import { encodeSource, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
   applyFit, colourLegend, dimSupport, fetchSelectedEvent, fetchTrace, isDimmedBy, keyAction, sameCanvasLanes, summarySelectionOf,
-  toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
+  toggleLegendChip, toggleSummaryChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
 } from './streamView'
 import { useMergedBuckets } from './useMergedBuckets'
 
@@ -117,6 +118,34 @@ function useStableLanes(next: CanvasLane[]): CanvasLane[] {
   const ref = useRef(next)
   if (!sameCanvasLanes(ref.current, next)) ref.current = next
   return ref.current
+}
+
+/**
+ * The colour value under the canvas pointer, outside React state: the canvas reports a change, and only the legend
+ * subscribes, so a pointer move over the canvas never re-renders the timeline (or its canvas).
+ */
+function valueStore<T>(initial: T) {
+  let value = initial
+  const listeners = new Set<() => void>()
+  return {
+    get: () => value,
+    set: (next: T) => {
+      if (Object.is(next, value)) return
+      value = next
+      for (const l of listeners) l()
+    },
+    subscribe: (l: () => void) => {
+      listeners.add(l)
+      return () => { listeners.delete(l) }
+    },
+  }
+}
+type ValueStore<T> = ReturnType<typeof valueStore<T>>
+
+/** The legend with `current` read from the canvas's hover store. */
+function HoverColourLegend({ hover, ...props }: Omit<ColourLegendProps, 'current'> & { hover: ValueStore<string | null> }) {
+  const current = useSyncExternalStore(hover.subscribe, hover.get)
+  return <ColourLegend {...props} current={current} />
 }
 
 function isEditable(target: EventTarget | null): boolean {
@@ -511,6 +540,16 @@ export function StreamTimeline({
   }, [url.filters, lanesBy, colourBy, data.events])
   // I2: the colour legend of what is in view.
   const legend = useMemo(() => (colourBy ? colourLegend(canvasLanes, view, data.bucketStep) : null), [colourBy, canvasLanes, view, data.bucketStep])
+  // Spec §2: the legend's transient highlight (hover / focus, never in the URL) and the colour value under the canvas
+  // pointer (a store only the legend reads). A new colour dimension drops both; a highlight whose group left the view
+  // (its entry unmounted without a leave or blur) is not drawn.
+  const [legendHighlight, setLegendHighlight] = useState<string | null>(null)
+  const [hoverColour] = useState(() => valueStore<string | null>(null))
+  useEffect(() => {
+    setLegendHighlight(null)
+    hoverColour.set(null)
+  }, [colourBy, hoverColour])
+  const highlight = colourBy && legendHighlight != null && legend?.some(e => e.value === legendHighlight) ? legendHighlight : null
   /** 'auto' collapses the summary when it would squeeze the canvas; the toggle makes it explicit. */
   const [summaryPref, setSummaryPref] = useState<'auto' | 'open' | 'closed'>('auto')
   const [panelWidth, setPanelWidth] = useState(storedPanelWidth)
@@ -576,7 +615,10 @@ export function StreamTimeline({
         suggestValues={suggestValues}
         suggestHeaderKeys={suggestHeaderKeys}
       />
-      {colourBy && legend && <ColourLegend dimension={colourBy} entries={legend} />}
+      {colourBy && legend && (
+        <HoverColourLegend dimension={colourBy} entries={legend} filters={url.filters} hover={hoverColour}
+          onHighlight={setLegendHighlight} onToggleDim={v => setFilters(toggleLegendChip(url.filters, colourBy, v))} />
+      )}
       {data.unattributed && unattributedType ? (
         <div className="sv-unattributed" role="note" data-testid="stream-unattributed">
           {short(data.unattributed)} events in the loaded range have no {unattributedType}
@@ -603,8 +645,8 @@ export function StreamTimeline({
           <StreamCanvas
             lanes={canvasLanes} view={view} live={resolved.live} stepSeconds={data.bucketStep} laneHeight={lh} scrollTop={scrollTop}
             limits={LIMITS} compact={false} selectedKey={selected ? eventKey(selected) : null} trace={trace}
-            isDimmed={isDimmed} colourOfValue={colourOfValue} colourBy={colourBy} onView={onView} onSelect={select}
-            panelId={stacked ? panel : undefined} snapshotRef={snapshotRef}
+            isDimmed={isDimmed} colourOfValue={colourOfValue} colourBy={colourBy} highlight={highlight} onHoverColour={hoverColour.set}
+            onView={onView} onSelect={select} panelId={stacked ? panel : undefined} snapshotRef={snapshotRef}
           />
           {source === null && <div className="sv-empty">Choose one or more recorded topics to begin.</div>}
           {source !== null && !grouping && <div className="sv-empty">Choosing lanes…</div>}
