@@ -12,7 +12,8 @@ import { ToastProvider } from '../components/Toast'
 vi.mock('../components/stream/StreamTimeline', () => ({
   StreamTimeline: (p: { lockSource?: boolean }) => <div data-testid="stream-timeline" data-locked={String(!!p.lockSource)} />,
 }))
-vi.mock('../components/DatasetSummaryPanel', () => ({ DatasetSummaryPanel: () => null }))
+// Stand-in for the page-level facet column; the timeline brings its own window-aware summary.
+vi.mock('../components/DatasetSummaryPanel', () => ({ DatasetSummaryPanel: () => <aside data-testid="page-summary" /> }))
 
 // The first test of a file pulls in a whole route chunk; under a parallel full run that outlasts 5 s.
 vi.setConfig({ testTimeout: 30_000 })
@@ -57,6 +58,14 @@ describe.each(PAGES)('$name page', ({ path, link, full }) => {
     fireEvent.click(screen.getByRole('tab', { name: /Replay/ }))
     expect(await screen.findByText('Replay to Topic', {}, FIND)).toBeTruthy()
     await waitFor(() => expect(screen.queryByTestId('stream-timeline')).toBeNull())
+  })
+
+  it('shows the page-level summary on Records but not on the Timeline tab', async () => {
+    mount(path)
+    await screen.findByTestId('stream-timeline', {}, FIND)
+    expect(screen.queryByTestId('page-summary')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: /Records/ }))
+    expect(await screen.findByTestId('page-summary', {}, FIND)).toBeTruthy()
   })
 
   it('unmounts the timeline on the Records tab', async () => {

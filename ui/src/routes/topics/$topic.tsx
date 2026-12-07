@@ -914,14 +914,16 @@ function TopicDetailPage() {
           )}
 
           </div>
-          <DatasetSummaryPanel
-            kind="topic"
-            topic={topic}
-            from={from || undefined}
-            to={to || undefined}
-            selected={summarySelection}
-            onSelect={handleSummarySelect}
-          />
+          {activeTab !== 'timeline' && (
+            <DatasetSummaryPanel
+              kind="topic"
+              topic={topic}
+              from={from || undefined}
+              to={to || undefined}
+              selected={summarySelection}
+              onSelect={handleSummarySelect}
+            />
+          )}
           </div>
         </div>
       )}

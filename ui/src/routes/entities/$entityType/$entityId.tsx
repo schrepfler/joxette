@@ -790,15 +790,17 @@ function EntityInstancePage() {
       )}
 
       </div>
-      <DatasetSummaryPanel
-        kind="entity"
-        entityType={entityType}
-        entityId={entityId}
-        from={from || undefined}
-        to={to || undefined}
-        selected={summarySelection}
-        onSelect={handleSummarySelect}
-      />
+      {activeTab !== 'timeline' && (
+        <DatasetSummaryPanel
+          kind="entity"
+          entityType={entityType}
+          entityId={entityId}
+          from={from || undefined}
+          to={to || undefined}
+          selected={summarySelection}
+          onSelect={handleSummarySelect}
+        />
+      )}
       </div>
 
       {deleteStep === 1 && (
