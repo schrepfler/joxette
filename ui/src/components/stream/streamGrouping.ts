@@ -16,8 +16,9 @@ function browserStorage(): Storage | null {
   }
 }
 
-/** The sorted topic list, or `entity:<type>`. */
+/** The sorted topic list, `entity:<type>` for one entity, or `entities:<type>` for every entity of a type. */
 export function sourceKey(s: StreamSource): string {
+  if (s.kind === 'entityType') return `entities:${s.type}`
   return s.kind === 'topics' ? [...s.topics].sort().join(',') : `entity:${s.type}`
 }
 
@@ -42,12 +43,14 @@ export function writeGrouping(s: StreamSource, g: Grouping, storage: Storage | n
   }
 }
 
-/** The backend's own default: partition for one topic, topic for several topics or an entity. */
+/** The backend's own default: partition for one topic, topic for several topics or an entity, the entity for a type. */
 export function sourceDefaultLanes(s: StreamSource): LaneDimension {
+  if (s.kind === 'entityType') return `entity:${s.type}`
   return s.kind === 'topics' && s.topics.length === 1 ? 'partition' : 'topic'
 }
 
 export function firstVisitLanes(s: StreamSource, fields: FieldsLike | null): LaneDimension {
+  if (s.kind === 'entityType') return `entity:${s.type}`
   if (fields && s.kind === 'topics' && fields.entityTypes.length > 0) return `entity:${fields.entityTypes[0]}`
   if (fields?.messageTypes) return 'messageType'
   return sourceDefaultLanes(s)

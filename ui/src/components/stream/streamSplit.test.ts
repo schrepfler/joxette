@@ -20,6 +20,11 @@ describe('panelFromLane', () => {
   ] as const)('a %s lane opens the right panel', (lanesBy, lane, expected) => {
     expect(panelFromLane(drag(lanesBy, lane))).toEqual({ ...emptyStreamState(), ...expected })
   })
+
+  it('an entity lane of an entity type timeline opens that entity', () => {
+    const d: LaneDrag = { type: SPLIT_DND_TYPE, panel: 0, lane: 'o-1', lanesBy: 'entity:order', source: { kind: 'entityType', type: 'order' } }
+    expect(panelFromLane(d)).toEqual({ ...emptyStreamState(), source: { kind: 'entity', type: 'order', id: 'o-1' }, lanesBy: 'topic' })
+  })
 })
 
 describe('dropOnPanel', () => {

@@ -173,6 +173,13 @@ describe('Fit', () => {
     expect(v!.t0).toBeLessThan(Date.parse('2026-12-01T00:00:00Z'))
     expect(v!.t1).toBeGreaterThan(Date.parse('2026-12-02T00:00:00Z'))
   })
+  it('has no range for an entity type: no endpoint gives its earliest firstSeen', async () => {
+    const topic = vi.spyOn(cassettesApi, 'getTopicSummary')
+    const entity = vi.spyOn(cassettesApi, 'getEntitySummary')
+    await expect(fitRangeOutcome({ kind: 'entityType', type: 'order' })).resolves.toEqual({ view: null, unavailable: false })
+    expect(topic).not.toHaveBeenCalled()
+    expect(entity).not.toHaveBeenCalled()
+  })
   it('is null for an empty recording', async () => {
     vi.spyOn(cassettesApi, 'getTopicSummary').mockResolvedValueOnce({ totalRecords: 0, from: null, to: null, dimensions: {} })
     await expect(fitRange({ kind: 'topics', topics: ['a'] })).resolves.toBeNull()

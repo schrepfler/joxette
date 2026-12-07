@@ -73,7 +73,7 @@ export function parseFilter(raw: string): FilterChip | null {
 export const MAX_FILTER_VALUE = 1024
 
 export function encodeSource(s: StreamSource): string {
-  return s.kind === 'topics' ? `topics:${s.topics.join(',')}` : `entity:${s.type}:${s.id}`
+  return s.kind === 'topics' ? `topics:${s.topics.join(',')}` : s.kind === 'entity' ? `entity:${s.type}:${s.id}` : `entities:${s.type}`
 }
 
 export function parseSource(raw: string | null): StreamSource | null {
@@ -89,6 +89,10 @@ export function parseSource(raw: string | null): StreamSource | null {
     if (colon <= 0 || colon === rest.length - 1) return null
     const type = rest.slice(0, colon)
     return ENTITY_SOURCE_TYPE.test(type) ? { kind: 'entity', type, id: rest.slice(colon + 1) } : null
+  }
+  if (raw.startsWith('entities:')) {
+    const type = raw.slice(9)
+    return ENTITY_SOURCE_TYPE.test(type) ? { kind: 'entityType', type } : null
   }
   return null
 }

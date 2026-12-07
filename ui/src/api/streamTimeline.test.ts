@@ -38,6 +38,7 @@ describe('streamTimeline api', () => {
     expect(queryParams({ ...q, source: { kind: 'entity', type: 'order', id: 'o:1' }, colourBy: null }, false)).toEqual([
       ['entity', 'order:o:1'], ['lanesBy', 'topic'], ['filter', 'hide:json:$.note:a,b'],
     ])
+    expect(queryParams({ ...q, source: { kind: 'entityType', type: 'order' } }, false)[0]).toEqual(['entityType', 'order'])
   })
 
   it('gives the same id to equal queries and ignores dim chips', () => {

@@ -121,6 +121,12 @@ describe('StreamTimelinePage', () => {
     expect(within(screen.getByTestId('stream-panel-0')).getByTestId('stream-timeline')).toBeTruthy()
   })
 
+  it('titles an entity type panel "<type> (all)"', async () => {
+    mountPage('/?p0.src=entities:order&p1.src=topics:payments&p1.lanes=topic')
+    expect(await screen.findByText('Timeline 1 · order (all)')).toBeTruthy()
+    await waitFor(() => expect(densitySpy.mock.calls.find(c => c[0].source.kind === 'entityType')?.[0].lanesBy).toBe('entity:order'))
+  })
+
   it('Fit spans every panel\'s source and Back returns to the shared view before it', async () => {
     vi.spyOn(cassettesApi, 'getTopicSummary').mockImplementation(async t => (t === 'orders'
       ? { from: '2025-12-01T00:00:00Z', to: '2025-12-01T01:00:00Z' } : { from: '2025-12-02T00:00:00Z', to: '2025-12-02T01:00:00Z' }) as never)

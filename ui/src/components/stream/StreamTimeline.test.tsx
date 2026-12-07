@@ -633,4 +633,26 @@ describe('StreamTimeline final-review fixes', () => {
     fireEvent.mouseDown(await screen.findByRole('option', { name: /o-7/ }))
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('entity:order:o-7'))
   })
+
+  it('opens every entity of a type from the source picker, one lane per entity', async () => {
+    vi.spyOn(entitiesApi, 'list').mockResolvedValue([{ entityType: 'order' }, { entityType: 'payment' }] as never)
+    const router = mount('/?src=topics:orders&lanes=topic')
+    fireEvent.click(await screen.findByTestId('stream-source'))
+    const type = await screen.findByRole('combobox', { name: 'Entity type timeline' })
+    await waitFor(() => expect(within(type).getAllByRole('option').map(o => o.textContent)).toEqual(['order', 'payment']))
+    fireEvent.change(type, { target: { value: 'payment' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Open type' }))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('entities:payment'))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({
+      source: { kind: 'entityType', type: 'payment' }, lanesBy: 'entity:payment' }))
+    expect(screen.getByTestId('stream-source').textContent).toBe('payment (all)')
+  })
+
+  it('offers an entity type source its own entity dimension', async () => {
+    fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
+    mount('/?src=entities:order')
+    const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
+    await waitFor(() => expect((lanes as HTMLSelectElement).value).toBe('entity:order'))
+    expect(within(lanes).getAllByRole('option').map(o => (o as HTMLOptionElement).value)).toContain('entity:order')
+  })
 })

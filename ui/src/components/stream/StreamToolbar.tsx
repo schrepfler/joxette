@@ -195,6 +195,19 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   useEffect(() => { setEntityType(sourceType); setEntityId(sourceId) }, [sourceEntity, sourceType, sourceId])   // M7: follow the URL
   const typeNames = [...new Set([...(types.data ?? []).map(t => t.entityType), ...(sourceType ? [sourceType] : [])])]
   const type = entityType || typeNames[0] || ''
+  // Every entity of one type: its own select, so picking a type here never changes the entity id form above.
+  const sourceAllType = source?.kind === 'entityType' ? source.type : ''
+  const [allType, setAllType] = useState(sourceAllType)
+  useEffect(() => setAllType(sourceAllType), [sourceAllType])
+  const allTypeNames = [...new Set([...(types.data ?? []).map(t => t.entityType), ...(sourceAllType ? [sourceAllType] : [])])]
+  const pickedAllType = allType || allTypeNames[0] || ''
+  const openType = () => {
+    const s = pickedAllType ? parseSource(`entities:${pickedAllType}`) : null
+    if (s) {
+      onSource(s)
+      setOpen(false)
+    }
+  }
   const openEntity = (id: string) => {
     const s = id && type ? parseSource(`entity:${type}:${id}`) : null
     if (s) {
@@ -211,7 +224,8 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
     <span className="sv-source" ref={box}>
       <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)} data-testid="stream-source">
         {source?.kind === 'topics' ? `${source.topics.length} topic${source.topics.length === 1 ? '' : 's'}`
-          : source?.kind === 'entity' ? `${source.type} / ${source.id}` : 'Choose topics…'}
+          : source?.kind === 'entity' ? `${source.type} / ${source.id}`
+          : source?.kind === 'entityType' ? `${source.type} (all)` : 'Choose topics…'}
       </button>
       {open && (
         <ul className="sv-suggest" aria-label="Recorded topics" onKeyDown={moveOptionFocus}>
@@ -231,6 +245,15 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
               <StreamCombobox label="Entity id" placeholder="entity id" value={entityId} onChange={setEntityId} onCommit={openEntity}
                 suggest={t => (type ? entityOptions(type, t) : Promise.resolve([]))} suggestKey={['stream', 'entity-ids', type]} />
               <button type="submit">Open entity</button>
+            </form>
+          </li>
+          <li className="hint">
+            <form onSubmit={(e: FormEvent) => { e.preventDefault(); openType() }}>
+              Entity type{' '}
+              <select aria-label="Entity type timeline" value={pickedAllType} onChange={e => setAllType(e.target.value)}>
+                {allTypeNames.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <button type="submit" disabled={!pickedAllType}>Open type</button>
             </form>
           </li>
         </ul>

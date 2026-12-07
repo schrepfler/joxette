@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyPanelsToSearch, applyStreamToSearch, EMPTY_STREAM_URL_STATE, emptyStreamState, MAX_PANELS, parseDimension, parseFilter,
+  applyPanelsToSearch, applyStreamToSearch, EMPTY_STREAM_URL_STATE, emptyStreamState, encodeSource, MAX_PANELS, parseDimension, parseFilter,
   parsePanels, parseSelected, parseSource, parseStreamSearch, type StreamUrlState,
 } from './streamUrlState'
 
@@ -31,6 +31,15 @@ describe('streamUrlState', () => {
     expect(parseSource('topics:a,,b')).toEqual({ kind: 'topics', topics: ['a', 'b'] })
     expect(parseSource('entity:Order:1')).toBeNull()
     expect(parseSource('topics:a b')).toBeNull()
+  })
+
+  it.each([
+    ['entities:order', { kind: 'entityType', type: 'order' }],
+    ['entities:Order', null],
+    ['entities:', null],
+  ] as const)('parses the entity type source %s', (raw, expected) => {
+    expect(parseSource(raw)).toEqual(expected)
+    if (expected) expect(encodeSource(expected)).toBe(raw)
   })
 
   it.each([

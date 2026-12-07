@@ -537,7 +537,8 @@ export function StreamTimeline({
           rememberGrouping({ lanesBy, colourBy: d })
         }}
         // An entity:<type> dimension is a 400 on an entity source.
-        entityTypes={source?.kind === 'topics' ? fields?.entityTypes ?? [] : []} fields={fields}
+        // An entity type source offers its own type only (another type's is a 400 there too).
+        entityTypes={source?.kind === 'topics' ? fields?.entityTypes ?? [] : source?.kind === 'entityType' ? [source.type] : []} fields={fields}
         filters={url.filters} onFilters={setFilters}
         hidden={url.hidden} onUnhide={l => setUrlNow(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}

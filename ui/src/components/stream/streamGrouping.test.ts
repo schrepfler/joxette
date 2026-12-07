@@ -16,6 +16,13 @@ describe('streamGrouping', () => {
     expect(sourceKey(entity)).toBe('entity:order')
   })
 
+  it('an entity type source keys and defaults by its entity', () => {
+    const s = { kind: 'entityType', type: 'order' } as const
+    expect(sourceKey(s)).toBe('entities:order')
+    expect(firstVisitLanes(s, { entityTypes: ['order'], messageTypes: true })).toBe('entity:order')
+    expect(firstVisitLanes(s, null)).toBe('entity:order')
+  })
+
   it('writes and reads a grouping, and ignores broken or unavailable storage', () => {
     const s = mem()
     writeGrouping(topics('a'), { lanesBy: 'entity:fixture', colourBy: 'messageType' }, s)

@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate, Link } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   useTable,
@@ -431,6 +431,14 @@ function EntityTypeDetailPage() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
             <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>{entityType}</h1>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <Link
+                to="/entities/$entityType/timeline"
+                params={{ entityType }}
+                data-testid="btn-open-type-timeline"
+                style={{ padding: '0.45rem 1rem', background: '#3182ce', color: '#fff', borderRadius: 4, fontSize: 14, textDecoration: 'none', fontWeight: 500 }}
+              >
+                <span aria-hidden="true">⏱</span> Timeline of all {entityType} entities
+              </Link>
               <button
                 data-testid="btn-compact-entity-type"
                 aria-label={`Compact all "${entityType}" entities`}

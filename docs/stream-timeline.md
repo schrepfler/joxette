@@ -1,6 +1,7 @@
 # Stream timeline API
 
-Read API behind the UI's unified stream timeline (`/timeline`, `/topics/<t>/timeline`, `/entities/<type>/<id>/timeline`).
+Read API behind the UI's unified stream timeline (`/timeline`, `/topics/<t>/timeline`, `/entities/<type>/<id>/timeline`,
+`/entities/<type>/timeline`).
 Code: `joxette-service/src/main/java/com/joxette/timeline/`. It reads only the general cassette tables and the
 entity tables (plus the config tables), never the telemetry lake.
 
@@ -29,7 +30,7 @@ not from DuckDB.
 | `GET /v1/timeline/follow` | SSE, see below. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
 | `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide filters apply. |
-| `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=` or `entity=`). `topic` must be a source topic for a topics source. 404 when not there. |
+| `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=`, `entity=` or `entityType=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:
 
@@ -77,6 +78,10 @@ Lanes default to `entity:<type>` (one per entity); another type's entity dimensi
 row, once per entity; `unattributed` is `null`. Follow uses one type-wide recording-bus subscription. Live, a message routed
 to two entities of the type shows once (follow de-duplicates per (topic, partition) offset); history shows it per entity.
 
+In the UI the source is `entities:<type>` (`p<i>.src`; its remembered grouping is keyed `entities:<type>`), opened from
+the entity type page at `/entities/<type>/timeline` (locked, one panel, no summary) or from the source picker's
+"Entity type" row on `/timeline`. Fit has no range for it: no endpoint gives the type's earliest `firstSeen`.
+
 ### Follow
 
 SSE events: `event` (a `StreamEvent`), `lane-status {topic, state}` (`recording | paused | removed`), `unavailable {detail}`,
@@ -105,3 +110,5 @@ curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lane
 - Entity attribution uses today's routing config, even for older records.
 - A deleted topic's follow feed stays open until the client disconnects (so a topic re-created under the same name is followed without reconnecting).
 - Density counts are not de-duplicated; events are.
+- An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
+  wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

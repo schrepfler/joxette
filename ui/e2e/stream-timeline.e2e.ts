@@ -31,6 +31,9 @@ const densityTopicsSince = (m: Mock, since: number, from: number, to: number) =>
   .filter(u => Date.parse(u.searchParams.get('from')!) < to && Date.parse(u.searchParams.get('to')!) > from)
   .map(u => u.searchParams.get('topics') ?? ''))]
 
+/** A param of the latest density request, or null before the first. */
+const lastDensityParam = (m: Mock, name: string) => m.density.at(-1)?.searchParams.get(name) ?? null
+
 const sse = (body: string) => ({ status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' }, body })
 
 /** Microsecond ISO instants, as the backend writes them. */
@@ -42,6 +45,8 @@ const countMod = (a: number, b: number, m: number, r: number) => Math.floor((b +
 interface Query {
   topics: string[]
   entity: { type: string; id: string } | null
+  /** Every entity of one type (`entityType=`). */
+  entityType: string | null
   lanesBy: string
   colourBy: string | null
   filters: { mode: string; key: string; value: string }[]
@@ -52,7 +57,14 @@ function parseQuery(u: URL, m: Mock): Query {
   const p = u.searchParams
   const topics = (p.get('topics') ?? '').split(',').filter(Boolean)
   const entityRaw = p.get('entity')
-  if ((topics.length === 0) === (entityRaw === null)) m.violations.push(`exactly one of topics/entity: ${u.search}`)
+  const entityType = p.get('entityType')
+  if ([topics.length > 0, entityRaw !== null, entityType !== null].filter(Boolean).length !== 1) {
+    m.violations.push(`exactly one of topics/entity/entityType: ${u.search}`)
+  }
+  // Only the type's own entity dimension is valid on an entityType source (another type's is a 400).
+  for (const d of [p.get('lanesBy'), p.get('colourBy')]) {
+    if (entityType !== null && d?.startsWith('entity:') && d !== `entity:${entityType}`) m.violations.push(`foreign entity dimension: ${d}`)
+  }
   if (topics.length > MAX_TOPICS) m.violations.push(`too many topics: ${topics.length}`)
   const filters = p.getAll('filter').map(raw => {
     const [mode, key, ...rest] = raw.split(':')
@@ -64,14 +76,16 @@ function parseQuery(u: URL, m: Mock): Query {
   const pinned = p.getAll('pinned')
   if (pinned.length > MAX_LANES) m.violations.push('too many pinned')
   const colon = entityRaw?.indexOf(':') ?? -1
-  const lanesBy = p.get('lanesBy') ?? (topics.length === 1 ? 'partition' : 'topic')
+  const lanesBy = p.get('lanesBy') ?? (entityType ? `entity:${entityType}` : topics.length === 1 ? 'partition' : 'topic')
   return {
-    topics, lanesBy, colourBy: p.get('colourBy'), filters, pinned,
+    topics, entityType, lanesBy, colourBy: p.get('colourBy'), filters, pinned,
     entity: entityRaw !== null && colon > 0 ? { type: entityRaw.slice(0, colon), id: entityRaw.slice(colon + 1) } : null,
   }
 }
 
 function lanesFor(q: Query): string[] {
+  // One lane per entity (n % ENTITY_MOD gives the entity), else the topics its events come from.
+  if (q.entityType) return q.lanesBy === `entity:${q.entityType}` ? ['o-1', 'o-2'] : ['orders', 'payments']
   if (q.entity) return q.lanesBy === 'topic' ? ['orders', 'payments'] : ['0']
   if (q.lanesBy === 'partition') return ['0', '1']
   if (q.lanesBy === 'topic') return q.topics
@@ -85,7 +99,7 @@ const entityIdOf = (n: number) => `o-${n % ENTITY_MOD}`
 function rawEvent(q: Query, lane: string, n: number) {
   const t = n * SECOND
   const byPartition = q.lanesBy === 'partition'
-  const topic = q.entity ? lane : byPartition ? q.topics[0] : lane
+  const topic = q.entityType ? (lane.startsWith('o-') ? 'orders' : lane) : q.entity ? lane : byPartition ? q.topics[0] : lane
   const partition = byPartition ? Number(lane) : 0
   const routed = topic === 'orders' || topic === 'payments'
   return {
@@ -108,7 +122,7 @@ function hidden(q: Query, e: ReturnType<typeof rawEvent>): boolean {
 
 /** Second-aligned data range of the query's source. */
 function dataRange(q: Query): [number, number] {
-  return q.entity ? [ENTITY_FROM, ENTITY_TO] : [TOPIC_FROM, Number.POSITIVE_INFINITY]
+  return q.entity || q.entityType ? [ENTITY_FROM, ENTITY_TO] : [TOPIC_FROM, Number.POSITIVE_INFINITY]
 }
 
 function mockDensity(q: Query, from: number, to: number, step: number) {
@@ -240,8 +254,11 @@ async function mockBackend(page: Page): Promise<Mock> {
   // Filter-value and lane-pin suggestions.
   await page.route(`${API}/v1/timeline/values**`, route => route.fulfill({ json: { values: [{ value: 'PAID', count: 7 }, { value: 'OPEN', count: 3 }] } }))
   // The first-visit lanes default and the lanes / colour pickers' entity options.
-  await page.route(`${API}/v1/timeline/fields**`, route => route.fulfill({ json: {
-    paths: [{ path: '$.status', present: 1, distinct: 2, sampleValues: ['PAID', 'OPEN'] }], entityTypes: [], messageTypes: true, sampled: 10 } }))
+  await page.route(`${API}/v1/timeline/fields**`, route => {
+    const entityType = new URL(route.request().url()).searchParams.get('entityType')
+    return route.fulfill({ json: { paths: [{ path: '$.status', present: 1, distinct: 2, sampleValues: ['PAID', 'OPEN'] }],
+      entityTypes: entityType ? [entityType] : [], messageTypes: true, sampled: 10 } })
+  })
   return mock
 }
 
@@ -403,6 +420,19 @@ test('the topic and entity timeline pages render the new component', async ({ pa
   await expect(page.getByTestId('stream-timeline')).toBeVisible()
   await expect(page.getByTestId('stream-lane-orders')).toBeVisible()     // lanesBy=topic
   await expect(page.getByTestId('stream-lane-payments')).toBeVisible()
+  expect(mock.violations).toEqual([])
+})
+
+test('the entity type timeline shows one lane per entity', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/entities/order/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await expect.poll(() => lastDensityParam(mock, 'entityType')).toBe('order')
+  await expect.poll(() => lastDensityParam(mock, 'lanesBy')).toBe('entity:order')
+  await expect(page.getByTestId('stream-lane-o-1')).toBeVisible()
+  await expect(page.getByTestId('stream-lane-o-2')).toBeVisible()
+  await expect(page.getByTestId('stream-source')).toHaveCount(0)         // locked: no source picker
+  await expect(page.getByTestId('stream-summary')).toHaveCount(0)        // no summary for a whole type
+  await expect(page.getByText('Timeline · all order')).toBeVisible()
   expect(mock.violations).toEqual([])
 })
 

@@ -187,6 +187,9 @@ const isUnavailable = (e: unknown) =>
  * (the catalog could not be read), so the caller can tell that from an empty recording.
  */
 export async function fitRangeOutcome(source: StreamSource): Promise<{ view: View | null; unavailable: boolean }> {
+  // An entity type's range is min(firstSeen)..max(lastSeen) over its entities; no endpoint gives the earliest
+  // firstSeen (the entity list sorts by id, lastActive or mostMessages only), so there is no range to fit.
+  if (source.kind === 'entityType') return { view: null, unavailable: false }
   const settled = await Promise.allSettled<CassetteSummary>(source.kind === 'topics'
     ? source.topics.map(t => cassettesApi.getTopicSummary(t))
     : [cassettesApi.getEntitySummary(source.type, source.id)])

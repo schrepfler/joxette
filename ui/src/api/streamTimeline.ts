@@ -15,7 +15,11 @@ export type FilterKey = LaneDimension | 'key'
 export type FilterMode = 'dim' | 'hide'
 export interface FilterChip { mode: FilterMode; key: FilterKey; value: string }
 
-export type StreamSource = { kind: 'topics'; topics: string[] } | { kind: 'entity'; type: string; id: string }
+export type StreamSource =
+  | { kind: 'topics'; topics: string[] }
+  | { kind: 'entity'; type: string; id: string }
+  /** Every entity of one type. */
+  | { kind: 'entityType'; type: string }
 
 export interface StreamQueryParams {
   source: StreamSource
@@ -77,6 +81,7 @@ export function encodeFilter(c: FilterChip): string {
 }
 
 export function sourceParams(source: StreamSource): [string, string][] {
+  if (source.kind === 'entityType') return [['entityType', source.type]]
   return source.kind === 'topics' ? [['topics', source.topics.join(',')]] : [['entity', `${source.type}:${source.id}`]]
 }
 

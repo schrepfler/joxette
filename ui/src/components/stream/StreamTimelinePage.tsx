@@ -11,7 +11,7 @@ import { StreamWindowControls } from './StreamWindowControls'
 import './stream.css'
 
 const sourceLabel = (s: StreamSource | null) =>
-  !s ? 'no source' : s.kind === 'topics' ? s.topics.join(', ') : `${s.type} / ${s.id}`
+  !s ? 'no source' : s.kind === 'topics' ? s.topics.join(', ') : s.kind === 'entity' ? `${s.type} / ${s.id}` : `${s.type} (all)`
 
 /** /timeline: one shared window bar, then up to 6 stacked timelines (one by default). */
 export function StreamTimelinePage() {
