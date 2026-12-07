@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Debouncer } from '@tanstack/pacer'
 import './stream.css'
 import {
-  entityTypeOf, streamQueryId, streamTimelineApi, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
+  encodeFilter, entityTypeOf, streamQueryId, streamTimelineApi, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
 } from '../../api/streamTimeline'
 import {
   ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS, goLive, resolveWindow, setWindow, URL_SPAN_BOUNDS, useTimeWindowState,
@@ -434,13 +434,15 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
 
   // ---- chips and summary -----------------------------------------------------------------------
   const setFilters = (filters: FilterChip[]) => setUrlNow(s => ({ ...s, filters }))
-  // Suggestions for filter values and lane pins: this panel's source, hide chips and window.
-  const suggestValues = useCallback<ValueSuggest>(async (dim, prefix, signal) => {
+  // Suggestions for filter values and lane pins: this panel's source, hide chips and window. The scope (cache key)
+  // leaves the window out: a live window moves every tick.
+  const suggestHide = useMemo(() => url.filters.filter(f => f.mode === 'hide'), [url.filters])
+  const suggestScope = JSON.stringify([source ? encodeSource(source) : null, suggestHide.map(encodeFilter)])
+  const suggestValues = useMemo<ValueSuggest>(() => Object.assign(async (dim: FilterKey, prefix: string, signal: AbortSignal) => {
     if (!source) return []
-    const hide = url.filters.filter(f => f.mode === 'hide')
-    const values = await streamTimelineApi.values(source, hide, dim, view.t0, view.t1, { prefix, limit: 20 }, signal)
+    const values = await streamTimelineApi.values(source, suggestHide, dim, view.t0, view.t1, { prefix, limit: 20 }, signal)
     return values.map(v => ({ value: v.value, hint: short(v.count) }))
-  }, [source, url.filters, view.t0, view.t1])
+  }, { scope: suggestScope }), [source, suggestHide, suggestScope, view.t0, view.t1])
 
   const isDimmed = useMemo(() => isDimmedBy(url.filters, lanesBy, colourBy), [url.filters, lanesBy, colourBy])
   // I3: a dim chip the client cannot judge must not look active: the toolbar says so and offers hide.
@@ -523,7 +525,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
           onHide={lane => setUrlNow(u => ({ ...u, hidden: [...u.hidden, lane] }))}
           onReorder={(lane, before) => setUrlNow(u => ({ ...u, order: moveLane(visible, lane, before === '__other__' ? null : before) }))}
           onRetry={data.retry}
-          lanesBy={lanesBy} suggestValues={suggestValues}
+          lanesBy={lanesBy} pinned={url.pinned} suggestValues={suggestValues}
         />
         <div ref={stageRef} className="sv-stage" data-stale={data.stale ? 'true' : undefined} aria-busy={data.stale || undefined}
           style={{ flex: 1, minWidth: 0, position: 'relative', display: 'flex' }}>

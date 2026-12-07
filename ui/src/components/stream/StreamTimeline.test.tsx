@@ -281,6 +281,34 @@ describe('StreamTimeline', () => {
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['dim:json:$.status:OPEN']))
   })
 
+  it('two panels on different sources with the same chip key get their own value suggestions', async () => {
+    vi.spyOn(streamTimelineApi, 'values').mockImplementation(async source =>
+      [{ value: source.kind === 'topics' && source.topics[0] === 'orders' ? 'OPEN' : 'VOID', count: 1 }])
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const Page = () => (
+      <QueryClientProvider client={qc}>
+        <StreamTimeline initialSource={null} defaultLanesBy="topic" panel={0} />
+        <StreamTimeline initialSource={null} defaultLanesBy="topic" panel={1} />
+      </QueryClientProvider>
+    )
+    const root = createRootRoute()
+    const index = createRoute({ getParentRoute: () => root, path: '/', component: Page })
+    const router = createRouter({ routeTree: root.addChildren([index]), history: createMemoryHistory({
+      initialEntries: ['/?p0.src=topics:orders&p0.lanes=topic&p0.f=dim:json:$.status:PAID'
+        + '&p1.src=topics:payments&p1.lanes=topic&p1.f=dim:json:$.status:PAID'] }) })
+    render(<Provider router={router} />)
+    const name = 'Change value of json:$.status filter, now PAID'
+    await waitFor(() => expect(screen.getAllByRole('button', { name })).toHaveLength(2))
+    const [p0, p1] = screen.getAllByTestId('stream-timeline')
+    fireEvent.click(within(p0).getByRole('button', { name }))
+    expect(await within(p0).findByRole('option', { name: /OPEN/ })).toBeTruthy()
+    fireEvent.keyDown(within(p0).getByRole('combobox', { name: 'New value for json:$.status filter' }), { key: 'Escape' })
+    fireEvent.keyDown(within(p0).getByRole('combobox', { name: 'New value for json:$.status filter' }), { key: 'Escape' })
+    fireEvent.click(within(p1).getByRole('button', { name }))
+    expect(await within(p1).findByRole('option', { name: /VOID/ })).toBeTruthy()
+    expect(within(p1).queryByRole('option', { name: /OPEN/ })).toBeNull()
+  })
+
   it('merges a chip edited into a duplicate of another', async () => {
     const router = mount('/?src=topics:orders&f=dim:key:a&f=dim:key:b')
     fireEvent.click(await screen.findByRole('button', { name: 'Change value of key filter, now b' }))

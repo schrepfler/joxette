@@ -178,7 +178,7 @@ function DimensionPicker({ label, value, optional, entityTypes, fields, onChange
         // Detected paths from /timeline/fields, no request of its own; free text still commits.
         <StreamCombobox label={`${label} JSON path`} value={arg} placeholder="$.order.id" size={14}
           onChange={setArg} onCommit={a => commit('json:', a)} onBlur={() => commit(current, arg)}
-          suggest={async t => pathOptions(fields, t)} suggestKey={['stream', 'paths', fields?.sampled ?? 0, label]} />
+          localOptions={t => pathOptions(fields, t)} />
       )}
     </label>
   )
@@ -286,7 +286,7 @@ function FilterChipView({ chip: c, support, suggestValues, onReplace, onRemove }
           onCancel={() => { setDraft(null); setInvalid(false) }}
           onBlur={() => commit(false)}
           suggest={(t, s) => (suggestValues ? suggestValues(c.key, t, s) : Promise.resolve([]))}
-          suggestKey={['stream', 'values', c.key]} />
+          suggestKey={['stream', 'values', suggestValues?.scope ?? '', c.key]} />
       )}
       {note && (
         <span className="sv-chip-note" data-testid="stream-chip-note">
@@ -370,7 +370,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
             if (!split || !p.suggestValues) return []
             return (await p.suggestValues(split.key, split.rest, s)).map(o => ({ ...o, value: `${split.keyPart}:${o.value}` }))
           }}
-          suggestKey={['stream', 'filter-values']} />
+          suggestKey={['stream', 'filter-values', p.suggestValues?.scope ?? '']} />
       </div>
 
       <div className="sv-search" role="search" aria-label="Find events" ref={findBox} onKeyDown={moveOptionFocus}>

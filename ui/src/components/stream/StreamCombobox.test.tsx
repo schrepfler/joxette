@@ -40,6 +40,39 @@ describe('StreamCombobox', () => {
     expect(onCommit).toHaveBeenCalledWith('ab2')
   })
 
+  it('clears the active option when the options change under it', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const two = async () => [{ value: 'x1' }, { value: 'x2' }]
+    const one = async () => [{ value: 'y1' }]
+    const view = (k: string, s: () => Promise<{ value: string }[]>) => (
+      <QueryClientProvider client={qc}>
+        <StreamCombobox label="Value" value="" onChange={() => {}} onCommit={() => {}} suggest={s} suggestKey={[k]} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(view('a', two))
+    const box = screen.getByRole('combobox', { name: 'Value' })
+    fireEvent.focus(box)
+    await screen.findByRole('option', { name: 'x2' })
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    expect(box.getAttribute('aria-activedescendant')).toBe(screen.getByRole('option', { name: 'x2' }).id)
+    rerender(view('b', one))
+    await screen.findByRole('option', { name: 'y1' })
+    expect(box.getAttribute('aria-activedescendant')).toBeNull()
+  })
+
+  it('lists local options at once, without a query', () => {
+    const onCommit = vi.fn()
+    render(
+      <StreamCombobox label="Path" value="$.s" onChange={() => {}} onCommit={onCommit}
+        localOptions={t => [{ value: `${t}tatus` }]} />,
+    )
+    const box = screen.getByRole('combobox', { name: 'Path' })
+    fireEvent.focus(box)
+    fireEvent.mouseDown(screen.getByRole('option', { name: '$.status' }))
+    expect(onCommit).toHaveBeenCalledWith('$.status')
+  })
+
   it('commits free text with Enter and closes with Escape', async () => {
     const onCommit = vi.fn()
     render(<Host suggest={async () => []} onCommit={onCommit} />)

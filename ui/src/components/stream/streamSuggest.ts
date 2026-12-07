@@ -2,8 +2,11 @@ import { LOW_CARDINALITY, type FieldsResponse, type FilterKey } from '../../api/
 
 /** One suggestion in a {@link StreamCombobox} list. */
 export interface ComboOption { value: string; label?: string; hint?: string; group?: string; mark?: string }
-/** Values of `dim` starting with `prefix`, in the current source, hide chips and window. */
-export type ValueSuggest = (dim: FilterKey, prefix: string, signal: AbortSignal) => Promise<ComboOption[]>
+/**
+ * Values of `dim` starting with `prefix`, in the current source, hide chips and window. `scope` names the source and
+ * hide chips (not the moving window): suggestion caches are keyed by it, so panels on different sources never share.
+ */
+export type ValueSuggest = ((dim: FilterKey, prefix: string, signal: AbortSignal) => Promise<ComboOption[]>) & { readonly scope: string }
 
 const DETECTED = 'Detected fields'
 

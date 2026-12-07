@@ -6,7 +6,7 @@ import type { ComboOption } from './streamSuggest'
 
 export const SUGGEST_DEBOUNCE_MS = 200
 
-export interface StreamComboboxProps {
+interface ComboboxCommon {
   label: string
   value: string
   onChange(text: string): void
@@ -15,9 +15,6 @@ export interface StreamComboboxProps {
   /** Escape with no suggestions showing (the list closed, or only a status line in it). */
   onCancel?(): void
   onBlur?(): void
-  suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>
-  /** Cache key for the suggestions; the debounced text is appended. */
-  suggestKey: readonly unknown[]
   placeholder?: string
   size?: number
   autoFocus?: boolean
@@ -28,12 +25,35 @@ export interface StreamComboboxProps {
   testId?: string
 }
 
+/** Suggestions from a request (debounced, cached under `suggestKey`), or computed at once from data in hand. */
+export type StreamComboboxProps = ComboboxCommon & (
+  | {
+    suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>
+    /** Cache key for the suggestions, scoped to what they depend on; the debounced text is appended. */
+    suggestKey: readonly unknown[]
+    localOptions?: never
+  }
+  | { localOptions(text: string): ComboOption[]; suggest?: never; suggestKey?: never }
+)
+
+type Status = 'idle' | 'loading' | 'unavailable' | 'failed'
+const NO_OPTIONS: ComboOption[] = []
+
 /** ARIA 1.2 combobox: a text box with a listbox of suggestions; free text always commits. */
 export function StreamCombobox(p: StreamComboboxProps) {
-  const id = useId()
-  const listId = `${id}-list`
+  return p.localOptions ? <LocalCombobox {...p} localOptions={p.localOptions} /> : <QueryCombobox {...p} />
+}
+
+function LocalCombobox(p: ComboboxCommon & { localOptions(text: string): ComboOption[] }) {
   const [open, setOpen] = useState(false)
-  const [active, setActive] = useState(-1)
+  const options = open ? p.localOptions(p.value) : NO_OPTIONS
+  return <ComboboxView p={p} open={open} setOpen={setOpen} options={options} status="idle" />
+}
+
+function QueryCombobox(p: ComboboxCommon & {
+  suggest(text: string, signal: AbortSignal): Promise<ComboOption[]>; suggestKey: readonly unknown[]
+}) {
+  const [open, setOpen] = useState(false)
   const text = useDebounce(p.value, SUGGEST_DEBOUNCE_MS)
   const q = useQuery({
     queryKey: [...p.suggestKey, text],
@@ -44,9 +64,22 @@ export function StreamCombobox(p: StreamComboboxProps) {
   })
   // Suggestions for older text are not offered while the debounce catches up: a pick would undo the typing.
   const settled = text === p.value
-  const options = settled ? q.data ?? [] : []
-  const loading = !settled || q.isFetching
-  useEffect(() => setActive(-1), [text, open])
+  const options = settled ? q.data ?? NO_OPTIONS : NO_OPTIONS
+  const status: Status = q.isError ? (q.error instanceof StreamUnavailableError ? 'unavailable' : 'failed')
+    : !settled || q.isFetching ? 'loading' : 'idle'
+  return <ComboboxView p={p} open={open} setOpen={setOpen} options={options} status={status} />
+}
+
+function ComboboxView({ p, open, setOpen, options, status }: {
+  p: ComboboxCommon; open: boolean; setOpen(o: boolean): void; options: ComboOption[]; status: Status
+}) {
+  const id = useId()
+  const listId = `${id}-list`
+  const [rawActive, setActive] = useState(-1)
+  // New options start with none active, and an index past the end is never announced.
+  const optionsKey = options.map(o => o.value).join('\n')
+  useEffect(() => setActive(-1), [optionsKey, open])
+  const active = rawActive < options.length ? rawActive : -1
 
   const pick = (o: ComboOption) => {
     setOpen(false)
@@ -60,7 +93,10 @@ export function StreamCombobox(p: StreamComboboxProps) {
       e.stopPropagation()   // the page's ↑ ↓ change lanes
       setOpen(true)
       if (options.length === 0) return
-      setActive(a => (e.key === 'ArrowDown' ? Math.min(options.length - 1, a + 1) : Math.max(-1, a - 1)))
+      setActive(a => {
+        const cur = a < options.length ? a : -1
+        return e.key === 'ArrowDown' ? Math.min(options.length - 1, cur + 1) : Math.max(-1, cur - 1)
+      })
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (open && active >= 0 && options[active]) pick(options[active])
@@ -92,13 +128,10 @@ export function StreamCombobox(p: StreamComboboxProps) {
       />
       {open && (
         <ul id={listId} role="listbox" aria-label={`${p.label} suggestions`} className="sv-suggest sv-combo-list">
-          {q.isError && (
-            <li role="presentation" className="hint">
-              {q.error instanceof StreamUnavailableError ? 'Suggestions unavailable' : 'Could not load suggestions'}
-            </li>
-          )}
-          {!q.isError && loading && options.length === 0 && <li role="presentation" className="hint">Loading…</li>}
-          {!q.isError && !loading && options.length === 0 && <li role="presentation" className="hint">No suggestions</li>}
+          {status === 'unavailable' && <li role="presentation" className="hint">Suggestions unavailable</li>}
+          {status === 'failed' && <li role="presentation" className="hint">Could not load suggestions</li>}
+          {status === 'loading' && options.length === 0 && <li role="presentation" className="hint">Loading…</li>}
+          {status === 'idle' && options.length === 0 && <li role="presentation" className="hint">No suggestions</li>}
           {options.map((o, i) => (
             <Fragment key={o.value}>
               {o.group && o.group !== options[i - 1]?.group && <li role="presentation" className="sv-combo-group">{o.group}</li>}

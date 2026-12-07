@@ -37,6 +37,8 @@ interface StreamLanesProps {
   onRetry(): void
   /** The current lanes dimension: the "Pin a lane" box suggests its values. */
   lanesBy: LaneDimension
+  /** The panel's pinned lanes, rendered or not: the pin box never toggles one off. */
+  pinned: string[]
   suggestValues?: ValueSuggest
 }
 
@@ -119,11 +121,11 @@ export function StreamLanes(props: StreamLanesProps) {
           onCommit={v => {
             if (!v) return
             // onPin toggles: a lane already pinned stays pinned.
-            if (!props.lanes.some(l => l.key === v && l.pinned)) props.onPin(v)
+            if (!props.pinned.includes(v)) props.onPin(v)
             setPinText('')
           }}
           suggest={(t, s) => props.suggestValues?.(props.lanesBy, t, s) ?? Promise.resolve([])}
-          suggestKey={['stream', 'pin', props.lanesBy]} />
+          suggestKey={['stream', 'pin', props.suggestValues?.scope ?? '', props.lanesBy]} />
       </div>
       <div ref={scroller} className="sv-lanes-scroll" onScroll={e => props.onScroll(e.currentTarget.scrollTop)}>
         {props.lanes.map(lane => (
