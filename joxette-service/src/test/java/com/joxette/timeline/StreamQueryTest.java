@@ -198,4 +198,41 @@ class StreamQueryTest {
         StreamQuery q = StreamQuery.of("a", null, null, null, null, new String[]{"b", "a", "b", "a", "c"}, FROM, TO);
         assertThat(q.pinned()).containsExactly("b", "a", "c");
     }
+
+    @ParameterizedTest
+    @CsvSource({
+            "entity:fixture, fixture",
+            "entity:order_v2, order_v2",
+    })
+    void parsesEntityDimensions(String raw, String type) {
+        StreamDimension d = StreamDimension.lane(raw, "lanesBy");
+        assertThat(d.kind()).isEqualTo(StreamDimension.Kind.ENTITY);
+        assertThat(d.arg()).isEqualTo(type);
+        assertThat(d.wire()).isEqualTo(raw);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"entity:", "entity:Fixture", "entity:a-b", "entity:x;drop", "entity:1abc"})
+    void rejectsBadEntityTypes(String raw) {
+        assertThatThrownBy(() -> StreamDimension.lane(raw, "lanesBy"))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("entity type");
+    }
+
+    @Test
+    void parsesAnEntityFilterWhoseIdContainsColons() {
+        StreamFilter f = StreamFilter.parse("hide:entity:fixture:12:34");
+        assertThat(f.key()).isEqualTo(new StreamDimension(StreamDimension.Kind.ENTITY, "fixture"));
+        assertThat(f.value()).isEqualTo("12:34");
+    }
+
+    @Test
+    void entityLanesAndColourMustNameTheSameType() {
+        assertThatThrownBy(() -> StreamQuery.of("t", null, "entity:fixture", "entity:order", null, null, FROM, TO))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("same entity type");
+        StreamQuery q = StreamQuery.of("t", null, "topic", "entity:order", new String[]{"hide:entity:fixture:1", "hide:entity:fixture:2",
+                "dim:entity:sport:3", "hide:entity:order:4"}, null, FROM, TO);
+        assertThat(q.entityDimensionType()).isEqualTo("order");
+        assertThat(q.entityFilterTypes()).containsExactly("fixture", "order");
+        assertThat(StreamQuery.of("t", null, "topic", null, null, null, FROM, TO).entityDimensionType()).isNull();
+    }
 }

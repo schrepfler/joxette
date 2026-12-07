@@ -198,6 +198,7 @@ public final class StreamSql {
             case KEY -> s.text(KEY_TEXT);
             case HEADER -> s.text("headers_get(headers, ").param("CAST(? AS VARCHAR)", d.arg()).text(")");
             case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", d.arg()).text("))");
+            case ENTITY -> s.text("entity_id");
         }
         s.text(" AS VARCHAR), '" + StreamLimits.NONE + "')");
     }

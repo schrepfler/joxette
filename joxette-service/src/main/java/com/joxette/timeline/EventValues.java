@@ -42,6 +42,7 @@ public final class EventValues {
             case KEY -> f.key();
             case HEADER -> header(f.headers(), d.arg());
             case JSON -> jsonExtractString(f.value(), d.arg());
+            case ENTITY -> null;
         };
         return v == null ? StreamLimits.NONE : v;
     }

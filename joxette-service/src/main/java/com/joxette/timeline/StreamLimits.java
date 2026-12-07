@@ -27,6 +27,9 @@ public final class StreamLimits {
     /** Kafka's legal topic characters; "." and ".." are forbidden. */
     public static final Pattern TOPIC = Pattern.compile("(?!\\.{1,2}$)[A-Za-z0-9._-]{1,249}");
     /** Header keys we accept in a dimension; no ':' so filter parsing is unambiguous. */
+    /** Entity types usable in a dimension; they name tables (lake.main.entity_<type>), so the pattern is strict. */
+    public static final Pattern ENTITY_TYPE = Pattern.compile("[a-z][a-z0-9_]{0,63}");
+
     public static final Pattern HEADER_KEY = Pattern.compile("[A-Za-z0-9._-]{1,128}");
     /** A JSONPath subset: $ followed by .name and [index] steps only. */
     public static final Pattern JSON_PATH = Pattern.compile("\\$(\\.[A-Za-z_][A-Za-z0-9_-]{0,63}|\\[[0-9]{1,4}\\]){1,16}");

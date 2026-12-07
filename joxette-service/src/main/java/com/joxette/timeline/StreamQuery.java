@@ -36,6 +36,10 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
                 ? (source instanceof StreamSource.Topics t && t.topics().size() == 1 ? StreamDimension.PARTITION : StreamDimension.TOPIC)
                 : StreamDimension.lane(lanesBy, "lanesBy");
         StreamDimension colour = colourBy == null || colourBy.isBlank() ? null : StreamDimension.lane(colourBy, "colourBy");
+        if (lanes.kind() == StreamDimension.Kind.ENTITY && colour != null && colour.kind() == StreamDimension.Kind.ENTITY
+                && !lanes.arg().equals(colour.arg())) {
+            throw ValidationException.field("colourBy", "must use the same entity type as lanesBy ('" + lanes.arg() + "')");
+        }
         List<StreamFilter> parsed = new ArrayList<>();
         if (filters != null) {
             if (filters.length > StreamLimits.MAX_FILTERS) {
@@ -57,6 +61,19 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
             }
         }
         return new StreamQuery(source, lanes, colour, parsed, new ArrayList<>(pins), null, null);
+    }
+
+    /** The entity type of an entity lanes or colour dimension (they agree), or null. */
+    public String entityDimensionType() {
+        if (lanesBy.kind() == StreamDimension.Kind.ENTITY) return lanesBy.arg();
+        if (colourBy != null && colourBy.kind() == StreamDimension.Kind.ENTITY) return colourBy.arg();
+        return null;
+    }
+
+    /** Entity types named by hide filters, distinct, in order. */
+    public List<String> entityFilterTypes() {
+        return hideFilters().stream().map(StreamFilter::key)
+                .filter(k -> k.kind() == StreamDimension.Kind.ENTITY).map(StreamDimension::arg).distinct().toList();
     }
 
     /** The filters the server applies. */

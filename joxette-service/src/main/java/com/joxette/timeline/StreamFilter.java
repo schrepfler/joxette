@@ -23,7 +23,7 @@ public record StreamFilter(Mode mode, StreamDimension key, String value) {
         };
         String rest = raw.substring(first + 1);
         int keyEnd;
-        if (rest.startsWith("header:") || rest.startsWith("json:")) {
+        if (rest.startsWith("header:") || rest.startsWith("json:") || rest.startsWith("entity:")) {
             int prefix = rest.indexOf(':') + 1;
             keyEnd = rest.indexOf(':', prefix);
         } else {
