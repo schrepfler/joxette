@@ -97,6 +97,25 @@ public class StreamTimelineController {
         return service.fields(StreamQuery.of(topics, entity, null, null, null, null, from, to), sample);
     }
 
+    @Operation(summary = "Most common values of one dimension",
+            description = "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type>. "
+                    + "Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.")
+    @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+            array = @ArraySchema(schema = @Schema(type = "string")))
+    @GetMapping("/values")
+    public ValuesResponse values(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
+            @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @RequestParam String dim,
+            @RequestParam(required = false) String prefix,
+            @RequestParam Instant from,
+            @RequestParam Instant to,
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_VALUES) int limit,
+            HttpServletRequest request) {
+        StreamQuery q = StreamQuery.of(topics, entity, null, null, request.getParameterValues("filter"), null, from, to);
+        return service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to);
+    }
+
     @Operation(summary = "One event's full value and headers",
             description = "Looks the record up by (topic, partition, offset) within a second of its Kafka timestamp `at`, "
                     + "on the timeline's own connections. 404 when it is not there.")

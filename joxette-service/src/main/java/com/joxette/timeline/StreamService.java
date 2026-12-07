@@ -66,6 +66,28 @@ public class StreamService {
         return new FieldsResponse(sampler.result(), types, messageTypes[0], sampled);
     }
 
+    // ------------------------------------------------------------------ values
+
+    public ValuesResponse values(StreamSource source, StreamDimension dim, List<StreamFilter> filters, String prefix, int limit,
+                                 Instant from, Instant to) {
+        if (limit < 1 || limit > StreamLimits.MAX_VALUES) {
+            throw ValidationException.field("limit", "must be between 1 and " + StreamLimits.MAX_VALUES);
+        }
+        if (prefix != null && prefix.length() > StreamLimits.MAX_VALUE_CHARS) {
+            throw ValidationException.field("prefix", "longer than " + StreamLimits.MAX_VALUE_CHARS + " characters");
+        }
+        // An entity dimension reads its entity table (the catalog checks the routing); any other dimension reads the source.
+        StreamDimension lanes = dim.kind() == StreamDimension.Kind.ENTITY ? dim : StreamDimension.TOPIC;
+        StreamQuery q = new StreamQuery(source, lanes, null, filters, List.of(), from, to);
+        ResolvedSource src = catalog.resolve(q);
+        List<ValueCount> out = executor.query(sql.values(src, dim, q.hideFilters(), prefix, limit, from, to), rs -> {
+            List<ValueCount> list = new ArrayList<>();
+            while (rs.next()) list.add(new ValueCount(rs.getString("v"), rs.getLong("n")));
+            return list;
+        });
+        return new ValuesResponse(out);
+    }
+
     // ------------------------------------------------------------------ density
 
     static final long MAX_STEP_SECONDS = 366L * 86400;

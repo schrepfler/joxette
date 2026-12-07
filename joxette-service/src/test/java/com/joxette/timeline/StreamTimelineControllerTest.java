@@ -233,4 +233,15 @@ class StreamTimelineControllerTest {
            .andExpect(status().isOk());
         verify(service).fields(any(), eq(50));
     }
+
+    @Test
+    void valuesParsesTheDimensionAndDefaultsTheLimit() throws Exception {
+        when(service.values(any(), eq(new StreamDimension(StreamDimension.Kind.JSON, "$.status")), any(), eq("P"), eq(50), any(), any()))
+                .thenReturn(new ValuesResponse(List.of(new ValueCount("PAID", 3))));
+        mvc.perform(get("/timeline/values").param("topics", "orders").param("dim", "json:$.status").param("prefix", "P")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.values[0].value").value("PAID"))
+           .andExpect(jsonPath("$.values[0].count").value(3));
+    }
 }

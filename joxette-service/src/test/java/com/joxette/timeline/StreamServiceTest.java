@@ -419,4 +419,31 @@ class StreamServiceTest {
         assertThat(f.paths()).extracting(FieldPath::path).containsExactly("$.status");
         assertThat(f.paths().get(0).present()).isEqualTo(0.5);
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "messageType |      | 50 | Created=2,(none)=1",
+            "messageType | Cr   | 50 | Created=2",
+            "messageType |      | 1  | Created=2",
+            "key         | k1   | 50 | k1=1",
+            "entity:order|      | 50 | o-1=2,o-2=1",
+    })
+    void listsTheTopValuesOfADimension(String dim, String prefix, int limit, String expected) throws Exception {
+        row("orders.events", 0, 1, 5, "Created", "{}");
+        row("orders.events", 0, 2, 6, "Created", "{}");
+        row("orders.events", 0, 3, 7, null, "{}");
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        ValuesResponse r = service.values(new StreamSource.Topics(List.of("orders.events")), StreamDimension.filterKey(dim, "dim"),
+                List.of(), prefix, limit, T0, T1);
+        assertThat(r.values()).extracting(v -> v.value() + "=" + v.count()).containsExactly(expected.split(","));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "201"})
+    void rejectsBadValueLimits(int limit) {
+        assertThatThrownBy(() -> service.values(new StreamSource.Topics(List.of("orders.events")), StreamDimension.TOPIC,
+                List.of(), null, limit, T0, T1)).isInstanceOf(ValidationException.class).hasMessageContaining("limit");
+    }
 }

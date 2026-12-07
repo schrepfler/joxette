@@ -28,6 +28,7 @@ not from DuckDB.
 | `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`. `preview` is the first 256 chars of the value. Optional `find`. |
 | `GET /v1/timeline/follow` | SSE, see below. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
+| `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide filters apply. |
 | `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=` or `entity=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:

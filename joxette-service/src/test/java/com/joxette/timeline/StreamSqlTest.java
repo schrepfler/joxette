@@ -303,4 +303,13 @@ class StreamSqlTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> sql.density(src, q, 60, T0, T1))
                 .isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void valuesBindThePrefix() {
+        ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of());
+        SqlQuery sql = new StreamSql().values(src, StreamDimension.TOPIC, List.of(), "a'b", 50,
+                Instant.parse("2026-12-06T10:00:00Z"), Instant.parse("2026-12-06T11:00:00Z"));
+        assertThat(sql.sql()).contains("starts_with(v, CAST(? AS VARCHAR))").doesNotContain("a'b");
+        assertThat(sql.params()).contains("a'b", 50);
+    }
 }

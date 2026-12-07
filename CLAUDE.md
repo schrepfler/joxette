@@ -476,6 +476,7 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 | GET | `/timeline/events` | Events in time order, ≤ 2000 per page, signed cursor, `find` |
 | GET | `/timeline/follow` | Multiplexed SSE: `event`, `lane-status`, `unavailable`, `available` |
 | GET | `/timeline/fields` | JSON paths detected in recent values, routed entity types, whether message types exist |
+| GET | `/timeline/values` | Top values of one dimension (prefix, limit <= 200) |
 | GET | `/timeline/record` | One event's value and headers by (topic, partition, offset) within 1 s of `at`; 404 if missing |
 
 All of them run on per-query `duplicate()`s of `streamsDuckDbConnection` (10 s timeout including queue wait, 503 on timeout), never on the shared connection: density, events and follow probes share 8 platform threads; `/record` has its own 2.

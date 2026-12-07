@@ -192,6 +192,22 @@ public final class StreamSql {
         return s.build();
     }
 
+    /** Top values of {@code dim} in [from, to) by count, then value; hide filters apply; an empty prefix means none. */
+    public SqlQuery values(ResolvedSource src, StreamDimension dim, List<StreamFilter> hide, String prefix, int limit,
+                           Instant from, Instant to) {
+        Sql s = new Sql();
+        s.text("WITH src AS (");
+        source(s, src, from, to);
+        s.text("), keyed AS (SELECT ");
+        value(s, dim);
+        s.text(" AS v FROM src");
+        where(s, src, hide, from, to);
+        s.text(") SELECT v, count(*) AS n FROM keyed");
+        if (prefix != null && !prefix.isEmpty()) s.text(" WHERE starts_with(v, ").param("CAST(? AS VARCHAR)", prefix).text(")");
+        s.text(" GROUP BY v ORDER BY n DESC, v LIMIT ").param("CAST(? AS INTEGER)", limit);
+        return s.build();
+    }
+
     // ------------------------------------------------------------------ pieces
 
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {

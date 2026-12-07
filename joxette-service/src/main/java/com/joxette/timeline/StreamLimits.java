@@ -23,6 +23,8 @@ public final class StreamLimits {
     public static final int MAX_FIELDS_SAMPLE = 5000;
     /** Values larger than this are not walked by /fields (they still count as sampled rows). */
     public static final int MAX_FIELDS_VALUE_BYTES = 256 * 1024;
+    public static final int DEFAULT_VALUES = 50;
+    public static final int MAX_VALUES = 200;
     public static final Duration QUERY_TIMEOUT = Duration.ofSeconds(10);
 
     /** The lane (and colour) value of a NULL dimension value. Shared with the UI. */

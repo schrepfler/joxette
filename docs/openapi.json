@@ -2685,6 +2685,92 @@
         }
       }
     },
+    "/v1/timeline/values" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Most common values of one dimension",
+        "description" : "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type>. Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.",
+        "operationId" : "values",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "dim",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "prefix",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 50
+          }
+        }, {
+          "name" : "filter",
+          "in" : "query",
+          "description" : "Repeatable <dim|hide>:<key>:<value>; only hide applies",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ValuesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/timeline/record" : {
       "get" : {
         "tags" : [ "Stream Timeline" ],
@@ -2807,6 +2893,69 @@
               "text/event-stream" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/LaneStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/timeline/fields" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "JSON paths detected in recent values",
+        "description" : "Samples the newest `sample` values (default 2000, max 5000) in [from, to). Paths: depth <= 6, at most 200, only the $.a.b[0] subset; arrays by their first element. Also returns the entity types routed from the source topics and whether any sampled row has a message type (the UI's default grouping).",
+        "operationId" : "fields",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "entity",
+          "in" : "query",
+          "description" : "<entityType>:<entityId>",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "sample",
+          "in" : "query",
+          "description" : "Rows to sample, newest first (1-5000)",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 2000
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/FieldsResponse"
                 }
               }
             }
@@ -8758,6 +8907,34 @@
         },
         "required" : [ "brokerId" ]
       },
+      "TimelineValueCount" : {
+        "type" : "object",
+        "description" : "One value of a dimension and how many events carry it",
+        "properties" : {
+          "value" : {
+            "type" : "string",
+            "description" : "The value; \"(none)\" for events without one"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Events in the window with this value"
+          }
+        }
+      },
+      "ValuesResponse" : {
+        "type" : "object",
+        "description" : "The most frequent values of one dimension",
+        "properties" : {
+          "values" : {
+            "type" : "array",
+            "description" : "By count descending, then value; at most the requested limit",
+            "items" : {
+              "$ref" : "#/components/schemas/TimelineValueCount"
+            }
+          }
+        }
+      },
       "StreamRecord" : {
         "type" : "object",
         "description" : "The full value and headers of one recorded event",
@@ -8787,6 +8964,62 @@
             "type" : "string",
             "description" : "recording | paused | removed",
             "enum" : [ "recording", "paused", "removed" ]
+          }
+        }
+      },
+      "FieldPath" : {
+        "type" : "object",
+        "description" : "A JSON path detected in sampled values",
+        "properties" : {
+          "path" : {
+            "type" : "string",
+            "description" : "Path in the $.a.b[0] subset"
+          },
+          "present" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "Fraction of sampled rows that have the path (0-1)"
+          },
+          "distinct" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Distinct values in the sample, capped at 1000; at most 50 makes a good lane"
+          },
+          "sampleValues" : {
+            "type" : "array",
+            "description" : "Up to 5 example values; (none) for null",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
+      "FieldsResponse" : {
+        "type" : "object",
+        "description" : "JSON paths detected in recent values of a source, plus what the default grouping needs",
+        "properties" : {
+          "paths" : {
+            "type" : "array",
+            "description" : "Sorted by present descending, then path; at most 200",
+            "items" : {
+              "$ref" : "#/components/schemas/FieldPath"
+            }
+          },
+          "entityTypes" : {
+            "type" : "array",
+            "description" : "Entity types routed from the source topics; empty for an entity source",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "messageTypes" : {
+            "type" : "boolean",
+            "description" : "True when a sampled row has a message type"
+          },
+          "sampled" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Rows sampled"
           }
         }
       },
@@ -8966,6 +9199,11 @@
           "other" : {
             "$ref" : "#/components/schemas/OtherLane",
             "description" : "Everything else, or null when nothing was folded"
+          },
+          "unattributed" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "With an entity:<type> dimension: source-topic events in the window with no row for that type; else null"
           }
         }
       },
