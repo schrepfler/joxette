@@ -11,10 +11,12 @@ describe('panelFromLane', () => {
   it.each([
     ['entity:fixture', '42', { source: { kind: 'entity', type: 'fixture', id: '42' }, lanesBy: 'topic', filters: [] }],
     ['topic', 'payments', { source: { kind: 'topics', topics: ['payments'] }, lanesBy: null, filters: [] }],
-    ['partition', '3', { source: src, lanesBy: null, filters: [{ mode: 'dim', key: 'partition', value: '3' }] }],
-    ['messageType', '(none)', { source: src, lanesBy: null, filters: [{ mode: 'dim', key: 'messageType', value: '(none)' }] }],
-    ['header:__TypeId__', 'A', { source: src, lanesBy: null, filters: [{ mode: 'dim', key: 'header:__TypeId__', value: 'A' }] }],
-    ['json:$.status', 'PAID', { source: src, lanesBy: null, filters: [{ mode: 'dim', key: 'json:$.status', value: 'PAID' }] }],
+    ['partition', '3', { source: src, lanesBy: 'partition', pinned: ['3'], filters: [{ mode: 'dim', key: 'partition', value: '3' }] }],
+    ['messageType', '(none)', { source: src, lanesBy: 'messageType', pinned: ['(none)'], filters: [{ mode: 'dim', key: 'messageType', value: '(none)' }] }],
+    ['header:__TypeId__', 'A', { source: src, lanesBy: 'header:__TypeId__', pinned: ['A'], filters: [{ mode: 'dim', key: 'header:__TypeId__', value: 'A' }] }],
+    ['json:$.status', 'PAID', { source: src, lanesBy: 'json:$.status', pinned: ['PAID'], filters: [{ mode: 'dim', key: 'json:$.status', value: 'PAID' }] }],
+    // The entity dimension's (none) lane is no entity: same source, dimmed to that lane.
+    ['entity:fixture', '(none)', { source: src, lanesBy: 'entity:fixture', pinned: ['(none)'], filters: [{ mode: 'dim', key: 'entity:fixture', value: '(none)' }] }],
   ] as const)('a %s lane opens the right panel', (lanesBy, lane, expected) => {
     expect(panelFromLane(drag(lanesBy, lane))).toEqual({ ...emptyStreamState(), ...expected })
   })
@@ -29,6 +31,12 @@ describe('dropOnPanel', () => {
     const chipped = dropOnPanel(t, 'topic', drag('partition', '3'))
     expect(chipped.filters).toEqual([{ mode: 'dim', key: 'partition', value: '3' }])
     expect(dropOnPanel(chipped, 'topic', drag('partition', '3'))).toBe(chipped)
+  })
+  it('pinning a lane the target has hidden also unhides it', () => {
+    const t = { ...emptyStreamState(), source: src, hidden: ['3', '4'] }
+    const out = dropOnPanel(t, 'partition', drag('partition', '3'))
+    expect(out.pinned).toEqual(['3'])
+    expect(out.hidden).toEqual(['4'])
   })
 })
 

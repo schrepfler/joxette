@@ -510,6 +510,8 @@ test('alt-drag a lane onto the drop zone opens it in a new timeline; a plain dra
   const u = new URL(page.url())
   expect(u.searchParams.getAll('p1.f')).toEqual(['dim:partition:1'])
   expect(u.searchParams.get('p1.src')).toBe('topics:orders')
+  expect(u.searchParams.get('p1.lanes')).toBe('partition')
+  expect(u.searchParams.getAll('p1.pin')).toEqual(['1'])
 
   // A plain drag of the first timeline's lane 1 onto the top of lane 0 reorders, and shows no drop zone.
   const first = page.getByTestId('stream-panel-0')

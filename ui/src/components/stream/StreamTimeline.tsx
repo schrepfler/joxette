@@ -271,7 +271,7 @@ export function StreamTimeline({
   useEffect(() => {
     const el = rootRef.current
     if (!el || !split) return
-    return dropTargetForElements({
+    const cleanup = dropTargetForElements({
       element: el,
       canDrop: ({ source: s }) => isLaneDrag(s.data) && s.data.panel !== panel,
       onDragEnter: () => el.classList.add('split-target'),
@@ -284,6 +284,8 @@ export function StreamTimeline({
         }
       },
     })
+    // A re-run mid-drag (lanes or panel changed) gets no onDragLeave: drop the highlight with the old target.
+    return () => { cleanup(); el.classList.remove('split-target') }
   }, [split, panel, lanesBy, setUrlNow])
 
   const urlSelKey = url.selected ? eventKey(url.selected) : null

@@ -1,4 +1,4 @@
-import { entityTypeOf, type FilterChip, type LaneDimension, type StreamSource } from '../../api/streamTimeline'
+import { entityTypeOf, NONE_LANE, type FilterChip, type LaneDimension, type StreamSource } from '../../api/streamTimeline'
 import { emptyStreamState, type StreamUrlState } from './streamUrlState'
 
 /** Drag data type of an Alt-drag that splits a lane out into a new timeline. */
@@ -12,19 +12,29 @@ export function isLaneDrag(data: Record<string | symbol, unknown>): data is Lane
     && typeof data.panel === 'number' && typeof data.source === 'object' && data.source !== null
 }
 
-/** The timeline a dragged lane opens: an entity, a topic, or the same source with a dim chip on the lane. */
+/**
+ * The timeline a dragged lane opens: an entity, a topic, or the same source and lanes with the lane pinned on top and
+ * a dim chip on it. The lanes are kept so the chip matches through the lane (events carry no headers to match it by).
+ * The entity dimension's `(none)` lane names no entity, so it takes the last form.
+ */
 export function panelFromLane(d: LaneDrag): StreamUrlState {
   const s = emptyStreamState()
   const type = entityTypeOf(d.lanesBy)
-  if (type !== null) return { ...s, source: { kind: 'entity', type, id: d.lane }, lanesBy: 'topic' }
+  if (type !== null && d.lane !== NONE_LANE) return { ...s, source: { kind: 'entity', type, id: d.lane }, lanesBy: 'topic' }
   if (d.lanesBy === 'topic') return { ...s, source: { kind: 'topics', topics: [d.lane] } }
-  return { ...s, source: d.source, filters: [{ mode: 'dim', key: d.lanesBy, value: d.lane }] }
+  return { ...s, source: d.source, lanesBy: d.lanesBy, pinned: [d.lane], filters: [{ mode: 'dim', key: d.lanesBy, value: d.lane }] }
 }
 
-/** A lane dropped on another panel: pinned there when that panel uses the same lanes, else a dim chip. */
+/** A lane dropped on another panel: pinned there (and unhidden) when that panel uses the same lanes, else a dim chip. */
 export function dropOnPanel(target: StreamUrlState, targetLanesBy: LaneDimension, d: LaneDrag): StreamUrlState {
   if (targetLanesBy === d.lanesBy) {
-    return target.pinned.includes(d.lane) ? target : { ...target, pinned: [...target.pinned, d.lane].slice(0, MAX_PINNED) }
+    const hidden = target.hidden.includes(d.lane)
+    if (target.pinned.includes(d.lane) && !hidden) return target
+    return {
+      ...target,
+      pinned: target.pinned.includes(d.lane) ? target.pinned : [...target.pinned, d.lane].slice(0, MAX_PINNED),
+      hidden: hidden ? target.hidden.filter(x => x !== d.lane) : target.hidden,
+    }
   }
   const chip: FilterChip = { mode: 'dim', key: d.lanesBy, value: d.lane }
   return target.filters.some(c => c.mode === chip.mode && c.key === chip.key && c.value === chip.value)
