@@ -168,7 +168,7 @@ function TopicDetailPage() {
   const [showTruncateDialog, setShowTruncateDialog] = useState(false)
   const [showAddMatcher, setShowAddMatcher] = useState(false)
   const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'replay'>('timeline')
+  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'replay' | 'settings'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
   const [summarySelection, setSummarySelection] = useState<DatasetSummarySelection | null>(null)
@@ -585,107 +585,6 @@ function TopicDetailPage() {
             </div>
           </section>
 
-          {/* ── Config ──────────────────────────────────────────────── */}
-          <section style={sectionStyle}>
-            <SectionTitle kicker="Configuration" title="Recording settings" />
-            <form
-              onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }}
-              style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 24, alignItems: 'end' }}
-            >
-              <form.Field name="mode">
-                {(field) => (
-                  <Select
-                    label="Mode"
-                    value={field.state.value}
-                    onChange={e => field.handleChange(e.target.value)}
-                  >
-                    <option value="general">General</option>
-                    <option value="entity_only">Entity only</option>
-                    <option value="both">Both</option>
-                  </Select>
-                )}
-              </form.Field>
-              <form.Field name="brokerId">
-                {(field) => (
-                  <Select
-                    label="Broker"
-                    value={field.state.value ?? ''}
-                    onChange={e => field.handleChange(e.target.value)}
-                  >
-                    <option value="">(default)</option>
-                    {brokers.map(b => (
-                      <option key={b.brokerId} value={b.brokerId}>{b.brokerId} — {b.bootstrapServers}</option>
-                    ))}
-                  </Select>
-                )}
-              </form.Field>
-              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button type="submit" variant="primary" disabled={updateMutation.isPending}>
-                  Save
-                </Button>
-              </div>
-            </form>
-
-            <Hairline style={{ margin: '28px 0 20px' }} />
-
-            <form
-              onSubmit={e => { e.preventDefault(); void retentionForm.handleSubmit() }}
-              style={{ display: 'flex', gap: 24, alignItems: 'end', flexWrap: 'wrap' }}
-            >
-              <retentionForm.Field name="retentionDays">
-                {(field) => (
-                  <Input
-                    label="Retention (days — 0 is unlimited)"
-                    type="number"
-                    min={0}
-                    mono
-                    value={field.state.value}
-                    onChange={e => field.handleChange(Number(e.target.value))}
-                    style={{ width: 160 }}
-                  />
-                )}
-              </retentionForm.Field>
-              <p style={{
-                margin: 0,
-                color: 'var(--ink-tertiary)',
-                fontSize: 'var(--type-caption-size)',
-                flex: 1,
-              }}>
-                {topicQuery.data.retentionDays
-                  ? <>Data retained for <Tabular size="xs">{topicQuery.data.retentionDays}</Tabular> days.</>
-                  : <>No retention limit — data is kept indefinitely.</>}
-              </p>
-              <Button type="submit" variant="secondary" disabled={retentionMutation.isPending}>
-                {retentionMutation.isPending ? 'Saving…' : 'Save retention'}
-              </Button>
-            </form>
-          </section>
-
-          {/* ── Matchers ────────────────────────────────────────────── */}
-          <section style={sectionStyle}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 4 }}>
-              <SectionTitle kicker="Matchers" title="Message tagging rules" compact />
-              <Button variant="primary" size="sm" onClick={() => setShowAddMatcher(true)}>
-                Add matcher
-              </Button>
-            </div>
-            <p style={{ margin: '0 0 20px', fontSize: 'var(--type-caption-size)', color: 'var(--ink-secondary)', maxWidth: 620 }}>
-              Tag messages with a <code>messageType</code> by extracting an identifier from the message header, key, or value. The first matching rule wins.
-            </p>
-            {matchersQuery.isLoading && <LoadingSpinner />}
-            {matchersQuery.error && <ErrorMessage message={(matchersQuery.error as Error).message} />}
-            {!matchersQuery.isLoading && (
-              matcherTable.getRowModel().rows.length === 0 ? (
-                <EmptyBlock
-                  headline="No matchers yet"
-                  body="Add a matcher to tag incoming messages. Matchers let you group records by a business identifier without changing their structure."
-                />
-              ) : (
-                <RuledTable table={matcherTable} ariaLabel="Topic message matchers" />
-              )
-            )}
-          </section>
-
           {/* ── View mode bar ────────────────────────────────────────── */}
           <div style={{ marginBottom: 16 }}>
             <ViewModeBar
@@ -696,6 +595,7 @@ function TopicDetailPage() {
                 { id: 'barcode',  label: 'Barcode',   icon: '▦' },
                 { id: 'sequence', label: 'Sequence',  icon: '⛓' },
                 { id: 'replay',   label: 'Replay',    icon: '▶' },
+                { id: 'settings', label: 'Settings',  icon: '⚙' },
               ]}
               active={activeTab}
               onChange={setActiveTab}
@@ -720,6 +620,111 @@ function TopicDetailPage() {
             <InlineTimelineFrame>
               <TopicTimeline topic={topic} />
             </InlineTimelineFrame>
+          )}
+
+          {activeTab === 'settings' && (
+          <>
+            {/* ── Config ──────────────────────────────────────────────── */}
+            <section style={sectionStyle}>
+              <SectionTitle kicker="Configuration" title="Recording settings" />
+              <form
+                onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }}
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 24, alignItems: 'end' }}
+              >
+                <form.Field name="mode">
+                  {(field) => (
+                    <Select
+                      label="Mode"
+                      value={field.state.value}
+                      onChange={e => field.handleChange(e.target.value)}
+                    >
+                      <option value="general">General</option>
+                      <option value="entity_only">Entity only</option>
+                      <option value="both">Both</option>
+                    </Select>
+                  )}
+                </form.Field>
+                <form.Field name="brokerId">
+                  {(field) => (
+                    <Select
+                      label="Broker"
+                      value={field.state.value ?? ''}
+                      onChange={e => field.handleChange(e.target.value)}
+                    >
+                      <option value="">(default)</option>
+                      {brokers.map(b => (
+                        <option key={b.brokerId} value={b.brokerId}>{b.brokerId} — {b.bootstrapServers}</option>
+                      ))}
+                    </Select>
+                  )}
+                </form.Field>
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <Button type="submit" variant="primary" disabled={updateMutation.isPending}>
+                    Save
+                  </Button>
+                </div>
+              </form>
+
+              <Hairline style={{ margin: '28px 0 20px' }} />
+
+              <form
+                onSubmit={e => { e.preventDefault(); void retentionForm.handleSubmit() }}
+                style={{ display: 'flex', gap: 24, alignItems: 'end', flexWrap: 'wrap' }}
+              >
+                <retentionForm.Field name="retentionDays">
+                  {(field) => (
+                    <Input
+                      label="Retention (days — 0 is unlimited)"
+                      type="number"
+                      min={0}
+                      mono
+                      value={field.state.value}
+                      onChange={e => field.handleChange(Number(e.target.value))}
+                      style={{ width: 160 }}
+                    />
+                  )}
+                </retentionForm.Field>
+                <p style={{
+                  margin: 0,
+                  color: 'var(--ink-tertiary)',
+                  fontSize: 'var(--type-caption-size)',
+                  flex: 1,
+                }}>
+                  {topicQuery.data.retentionDays
+                    ? <>Data retained for <Tabular size="xs">{topicQuery.data.retentionDays}</Tabular> days.</>
+                    : <>No retention limit — data is kept indefinitely.</>}
+                </p>
+                <Button type="submit" variant="secondary" disabled={retentionMutation.isPending}>
+                  {retentionMutation.isPending ? 'Saving…' : 'Save retention'}
+                </Button>
+              </form>
+            </section>
+
+            {/* ── Matchers ────────────────────────────────────────────── */}
+            <section style={sectionStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 4 }}>
+                <SectionTitle kicker="Matchers" title="Message tagging rules" compact />
+                <Button variant="primary" size="sm" onClick={() => setShowAddMatcher(true)}>
+                  Add matcher
+                </Button>
+              </div>
+              <p style={{ margin: '0 0 20px', fontSize: 'var(--type-caption-size)', color: 'var(--ink-secondary)', maxWidth: 620 }}>
+                Tag messages with a <code>messageType</code> by extracting an identifier from the message header, key, or value. The first matching rule wins.
+              </p>
+              {matchersQuery.isLoading && <LoadingSpinner />}
+              {matchersQuery.error && <ErrorMessage message={(matchersQuery.error as Error).message} />}
+              {!matchersQuery.isLoading && (
+                matcherTable.getRowModel().rows.length === 0 ? (
+                  <EmptyBlock
+                    headline="No matchers yet"
+                    body="Add a matcher to tag incoming messages. Matchers let you group records by a business identifier without changing their structure."
+                  />
+                ) : (
+                  <RuledTable table={matcherTable} ariaLabel="Topic message matchers" />
+                )
+              )}
+            </section>
+          </>
           )}
 
           {activeTab === 'replay' && (
@@ -914,7 +919,7 @@ function TopicDetailPage() {
           )}
 
           </div>
-          {activeTab !== 'timeline' && (
+          {activeTab !== 'timeline' && activeTab !== 'settings' && (
             <DatasetSummaryPanel
               kind="topic"
               topic={topic}

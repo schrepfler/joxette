@@ -110,3 +110,29 @@ describe('InlineTimelineFrame height', () => {
     expect(el.style.height).toBe('584px')
   })
 })
+
+describe('topic page Settings tab', () => {
+  it('keeps recording settings and tagging rules off the page above the tabs', async () => {
+    mount('/topics/orders')
+    await screen.findByTestId('stream-timeline', {}, FIND)
+    expect(screen.queryByText('Recording settings')).toBeNull()
+    expect(screen.queryByText('Message tagging rules')).toBeNull()
+    expect(screen.getByRole('tab', { name: /Timeline/ }).getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('renders them on the Settings tab only, and drops the timeline', async () => {
+    mount('/topics/orders')
+    await screen.findByTestId('stream-timeline', {}, FIND)
+    fireEvent.click(screen.getByRole('tab', { name: /Settings/ }))
+    expect(await screen.findByText('Recording settings', {}, FIND)).toBeTruthy()
+    expect(screen.getByText('Message tagging rules')).toBeTruthy()
+    expect(screen.queryByTestId('page-summary')).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId('stream-timeline')).toBeNull())
+  })
+
+  it('has no Settings tab on the entity page', async () => {
+    mount('/entities/order/o-1')
+    await screen.findByTestId('stream-timeline', {}, FIND)
+    expect(screen.queryByRole('tab', { name: /Settings/ })).toBeNull()
+  })
+})
