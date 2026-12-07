@@ -12,8 +12,11 @@ export const entityTypeOf = (d: string): string | null => (d.startsWith('entity:
 /** A path with at most this many distinct values in the sample makes a good lane. */
 export const LOW_CARDINALITY = 50
 export type FilterKey = LaneDimension | 'key'
-export type FilterMode = 'dim' | 'hide'
+export type FilterMode = 'dim' | 'hide' | 'only'
 export interface FilterChip { mode: FilterMode; key: FilterKey; value: string }
+
+/** Hide and only chips are applied by the server; dim chips only fade events in the browser. */
+export const isServerFilter = (c: FilterChip): boolean => c.mode !== 'dim'
 
 export type StreamSource =
   | { kind: 'topics'; topics: string[] }
@@ -92,7 +95,7 @@ export function queryParams(q: StreamQueryParams, withPinned: boolean): [string,
   const out: [string, string][] = sourceParams(q.source)
   out.push(['lanesBy', q.lanesBy])
   if (q.colourBy) out.push(['colourBy', q.colourBy])
-  for (const c of q.hide) if (c.mode === 'hide') out.push(['filter', encodeFilter(c)])
+  for (const c of q.hide) if (isServerFilter(c)) out.push(['filter', encodeFilter(c)])
   if (withPinned) for (const p of q.pinned) out.push(['pinned', p])
   return out
 }
@@ -107,7 +110,7 @@ export function streamQueryId(q: StreamQueryParams, withPinned = false): string 
   const source = q.source.kind === 'topics'
     ? { kind: 'topics', topics: [...q.source.topics].sort() }
     : q.source
-  const hide = q.hide.filter(c => c.mode === 'hide').map(encodeFilter).sort()
+  const hide = q.hide.filter(isServerFilter).map(encodeFilter).sort()
   return JSON.stringify({
     source, lanesBy: q.lanesBy, colourBy: q.colourBy, hide,
     ...(withPinned ? { pinned: [...q.pinned].sort() } : {}),
@@ -176,7 +179,7 @@ export const streamTimelineApi = {
     const p: [string, string][] = [...sourceParams(source), ['dim', dim], ['from', iso(fromMs)], ['to', iso(toMs)]]
     if (opts.prefix) p.push(['prefix', opts.prefix])
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
-    for (const c of hide) if (c.mode === 'hide') p.push(['filter', encodeFilter(c)])
+    for (const c of hide) if (isServerFilter(c)) p.push(['filter', encodeFilter(c)])
     return (await getJson<{ values: ValueCount[] }>(url('/timeline/values', p), signal, { quiet: true })).values
   },
   /**

@@ -124,13 +124,18 @@ function rawEvent(q: Query, lane: string, n: number) {
   }
 }
 
-/** Does a hide filter drop this event? Only `hide` reaches the server. */
+/** Does the server drop this event? Hide chips drop their value; only chips keep theirs (OR within a key, AND across). */
 function hidden(q: Query, e: ReturnType<typeof rawEvent>): boolean {
-  return q.filters.some(f => f.mode === 'hide' && (
-    (f.key === 'messageType' && e.messageType === f.value)
-    || (f.key === 'key' && e.key === f.value)
-    || (f.key === 'topic' && e.topic === f.value)
-    || (f.key === 'partition' && String(e.partition) === f.value)))
+  const valueOf = (key: string): string | null => key === 'messageType' ? e.messageType : key === 'key' ? e.key
+    : key === 'topic' ? e.topic : key === 'partition' ? String(e.partition) : null
+  if (q.filters.some(f => f.mode === 'hide' && valueOf(f.key) === f.value)) return true
+  const only = new Map<string, string[]>()
+  for (const f of q.filters) if (f.mode === 'only') only.set(f.key, [...(only.get(f.key) ?? []), f.value])
+  for (const [key, values] of only) {
+    const v = valueOf(key)
+    if (v !== null && !values.includes(v)) return true
+  }
+  return false
 }
 
 /** Second-aligned data range of the query's source. */

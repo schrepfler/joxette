@@ -138,8 +138,21 @@ function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>, head?: HTMLElement
 const FILTER_MODE_TITLES: Record<FilterMode, string> = {
   dim: 'New filters dim: other events fade',
   hide: 'New filters hide: matching events are removed',
+  only: 'Show only matching events',
 }
 const FILTER_MODES = Object.keys(FILTER_MODE_TITLES) as FilterMode[]
+
+/** What a chip's mode does, for its mode button's title. */
+const CHIP_MODE_TITLES: Record<FilterMode, string> = {
+  dim: 'Dim: other events fade.',
+  hide: 'Hide: matching events are removed.',
+  only: 'Only: just the matching events are shown.',
+}
+
+/** A chip's mode button steps through the modes: dim, hide, only, dim. */
+export function nextFilterMode(m: FilterMode): FilterMode {
+  return FILTER_MODES[(FILTER_MODES.indexOf(m) + 1) % FILTER_MODES.length]
+}
 
 function SourcePicker({ source, onSource }: { source: StreamSource | null; onSource(s: StreamSource): void }) {
   const topics = useQuery({ queryKey: ['topics'], queryFn: topicsApi.list, staleTime: 30_000 })
@@ -310,10 +323,10 @@ function FilterChipView({ chip: c, support, suggestValues, onReplace, onRemove }
         </span>
       )}
       <button type="button" className="mode"
-        aria-label={note ? `Use hide for ${c.key}: ${note}` : `Switch ${c.key} to ${c.mode === 'dim' ? 'hide' : 'dim'}`}
+        aria-label={note ? `Use hide for ${c.key}: ${note}` : `Switch ${c.key} to ${nextFilterMode(c.mode)}`}
         title={note ? `${note} Click to hide matching events instead.`
-          : c.mode === 'dim' ? 'Dim: other events fade. Click to hide matching events instead.' : 'Hide: matching events are removed. Click to dim instead.'}
-        onClick={() => onReplace({ ...c, mode: c.mode === 'dim' ? 'hide' : 'dim' })}>
+          : `${CHIP_MODE_TITLES[c.mode]} Click to switch to ${nextFilterMode(c.mode)}.`}
+        onClick={() => onReplace({ ...c, mode: note ? 'hide' : nextFilterMode(c.mode) })}>
         {note ? 'use hide' : c.mode}
       </button>
       <button type="button" aria-label={`Remove ${c.key}:${c.value}`} onClick={onRemove}>×</button>

@@ -97,6 +97,15 @@ describe('streamTimeline api', () => {
     expect(streamQueryId(pinned)).toBe(streamQueryId(q))
     expect(streamQueryId(pinned, true)).not.toBe(streamQueryId(q, true))
   })
+
+  it('sends only chips to the server like hide chips, and they are part of the query id', () => {
+    const withOnly: StreamQueryParams = { ...q, hide: [...q.hide, { mode: 'only', key: 'messageType', value: 'OrderPaid' }] }
+    expect(queryParams(withOnly, false)).toContainEqual(['filter', 'only:messageType:OrderPaid'])
+    expect(streamQueryId(withOnly)).not.toBe(streamQueryId(q))
+    expect(streamQueryId({ ...withOnly, hide: [...withOnly.hide].reverse() })).toBe(streamQueryId(withOnly))
+    expect(new URL(streamTimelineApi.followUrl(withOnly)).searchParams.getAll('filter'))
+      .toEqual(['hide:json:$.note:a,b', 'only:messageType:OrderPaid'])
+  })
 })
 
 describe('eventRecord', () => {
@@ -158,6 +167,13 @@ describe('range', () => {
 })
 
 describe('fields and values', () => {
+  it('asks /timeline/values with hide and only chips, never dim ones', async () => {
+    const fetch = mockFetch(200, { values: [] })
+    await streamTimelineApi.values({ kind: 'topics', topics: ['orders'] },
+      [{ mode: 'only', key: 'topic', value: 'orders' }, { mode: 'dim', key: 'partition', value: '1' }], 'messageType', 0, 1000, {})
+    expect(new URL(fetch.mock.calls[0][0]).searchParams.getAll('filter')).toEqual(['only:topic:orders'])
+  })
+
   it('asks /timeline/fields for a source and window', async () => {
     const fetchFn = mockFetch(200, { paths: [], entityTypes: ['order'], messageTypes: false, sampled: 0 })
     const r = await streamTimelineApi.fields({ kind: 'topics', topics: ['b', 'a'] }, 0, 1000, 500)

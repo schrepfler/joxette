@@ -8,7 +8,7 @@ import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter
 import { Debouncer } from '@tanstack/pacer'
 import './stream.css'
 import {
-  encodeFilter, entityTypeOf, streamQueryId, streamTimelineApi, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
+  encodeFilter, entityTypeOf, isServerFilter, streamQueryId, streamTimelineApi, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
 } from '../../api/streamTimeline'
 import {
   ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS, goLive, resolveWindow, setWindow, URL_SPAN_BOUNDS, useTimeWindowState,
@@ -179,7 +179,7 @@ export function StreamTimeline({
   // ---- data -------------------------------------------------------------------------------
   // Nothing is requested until the grouping is known (a first visit waits for /timeline/fields).
   const query: StreamQueryParams | null = useMemo(() => (source && grouping ? {
-    source, lanesBy, colourBy, hide: url.filters.filter(f => f.mode === 'hide'), pinned: url.pinned,
+    source, lanesBy, colourBy, hide: url.filters.filter(isServerFilter), pinned: url.pinned,
   } : null), [source, grouping, lanesBy, colourBy, url.filters, url.pinned])
   const data = useStreamData({ query: measured ? query : null, view, live: resolved.live, widthPx: Math.max(1, width), nowMs })
 
@@ -482,7 +482,7 @@ export function StreamTimeline({
   const setFilters = (filters: FilterChip[]) => setUrlNow(s => ({ ...s, filters }))
   // Suggestions for filter values and lane pins: this panel's source, hide chips and window. The scope (cache key)
   // leaves the window out: a live window moves every tick.
-  const suggestHide = useMemo(() => url.filters.filter(f => f.mode === 'hide'), [url.filters])
+  const suggestHide = useMemo(() => url.filters.filter(isServerFilter), [url.filters])
   const suggestScope = JSON.stringify([source ? encodeSource(source) : null, suggestHide.map(encodeFilter)])
   const suggestValues = useMemo<ValueSuggest>(() => Object.assign(async (dim: FilterKey, prefix: string, signal: AbortSignal) => {
     if (!source) return []

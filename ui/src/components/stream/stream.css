@@ -25,6 +25,7 @@
 .sv-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 2px 0 7px; border: 1px solid var(--accent);
   border-radius: 5px; background: var(--accent-wash); color: var(--ink-primary); font: 0.75rem var(--font-mono); white-space: nowrap; }
 .sv-chip.dim { border-style: dashed; }
+.sv-chip.only { border-width: 2px; background: var(--accent-wash); }
 .sv-chip .k { color: var(--ink-secondary); padding-right: 5px; }
 .sv-root .sv-chip .v { width: auto; height: 100%; margin: 0; padding: 0 6px; border: 0; border-left: 1px solid var(--accent);
   border-radius: 0; background: var(--surface-paper); color: var(--ink-primary); font: inherit; cursor: text; }

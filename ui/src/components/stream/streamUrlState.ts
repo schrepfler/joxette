@@ -56,7 +56,7 @@ export function parseFilter(raw: string): FilterChip | null {
   const first = raw.indexOf(':')
   if (first < 0) return null
   const mode = raw.slice(0, first)
-  if (mode !== 'dim' && mode !== 'hide') return null
+  if (mode !== 'dim' && mode !== 'hide' && mode !== 'only') return null
   const rest = raw.slice(first + 1)
   const keyEnd = rest.startsWith('header:') || rest.startsWith('json:') || rest.startsWith('entity:')
     ? rest.indexOf(':', rest.indexOf(':') + 1) : rest.indexOf(':')

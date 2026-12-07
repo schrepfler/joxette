@@ -666,6 +666,13 @@ describe('StreamTimeline final-review fixes', () => {
     expect(screen.getByTestId('stream-legend').getAttribute('aria-label')).toBe('Colour legend: messageType')
   })
 
+  it('sends only chips to the server with the hide chips, and not dim chips', async () => {
+    mount('/?src=topics:orders&lanes=topic&f=only:messageType:PAID&f=dim:partition:0&f=hide:key:k1')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].hide).toEqual([
+      { mode: 'only', key: 'messageType', value: 'PAID' }, { mode: 'hide', key: 'key', value: 'k1' },
+    ]))
+  })
+
   it('m3: the (none) legend swatch is neutral and outlined, not a palette colour', async () => {
     eventsSpy.mockImplementation(async () => ({ events: EVENTS.map((e, i) => ({ ...e, colour: i === 0 ? '(none)' : 'PAID' })), cursor: null, hasMore: false }))
     mount('/?src=topics:orders&colour=messageType')

@@ -82,6 +82,15 @@ describe('streamUrlState', () => {
     expect(parseFilter(`dim:key:${'a'.repeat(1025)}`)).toBeNull()
   })
 
+  it('parses only chips with the hide key grammar, entity keys and (none) included, and writes them back', () => {
+    expect(parseFilter('only:messageType:OrderPaid')).toEqual({ mode: 'only', key: 'messageType', value: 'OrderPaid' })
+    expect(parseFilter('only:entity:fixture:12:34')).toEqual({ mode: 'only', key: 'entity:fixture', value: '12:34' })
+    expect(parseFilter('only:header:k:(none)')).toEqual({ mode: 'only', key: 'header:k', value: '(none)' })
+    expect(parseFilter('only:partition:x')).toBeNull()
+    expect(applyStreamToSearch('', { ...emptyStreamState(), filters: [{ mode: 'only', key: 'topic', value: 'a' }] }))
+      .toBe('?p0.f=only%3Atopic%3Aa')
+  })
+
   it('parses the selected event from the right', () => {
     expect(parseSelected('feed.a.b:2:99')).toEqual({ topic: 'feed.a.b', partition: 2, offset: 99 })
     expect(parseSelected('x:y')).toBeNull()

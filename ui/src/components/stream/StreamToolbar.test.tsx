@@ -200,7 +200,31 @@ describe('StreamToolbar new filter mode', () => {
     renderToolbar()
     const group = screen.getByRole('group', { name: 'New filter mode' })
     expect(within(group).getAllByRole('button').map(b => b.title)).toEqual([
-      'New filters dim: other events fade', 'New filters hide: matching events are removed',
+      'New filters dim: other events fade', 'New filters hide: matching events are removed', 'Show only matching events',
     ])
+  })
+
+  it('offers only as a third mode, and the next added filter is an only chip', () => {
+    const p = renderToolbar()
+    const group = screen.getByRole('group', { name: 'New filter mode' })
+    expect(within(group).getAllByRole('button').map(b => b.textContent)).toEqual(['dim', 'hide', 'only'])
+    fireEvent.click(within(group).getByRole('button', { name: 'only' }))
+    const add = screen.getByRole('combobox', { name: 'Add filter' })
+    fireEvent.change(add, { target: { value: 'messageType:OrderPaid' } })
+    fireEvent.keyDown(add, { key: 'Enter' })
+    expect(p.onFilters).toHaveBeenCalledWith([{ mode: 'only', key: 'messageType', value: 'OrderPaid' }])
+  })
+
+  it.each([
+    ['dim', 'hide'], ['hide', 'only'], ['only', 'dim'],
+  ] as const)('a %s chip shows its mode, keeps the editable value, and its mode button switches it to %s', (mode, next) => {
+    const chip = { mode, key: 'messageType', value: 'OrderPaid' } as const
+    const p = renderToolbar({ filters: [chip] })
+    expect(screen.getByTestId('stream-chip').className).toContain(mode)
+    expect(screen.getByRole('button', { name: 'Change value of messageType filter, now OrderPaid' })).toBeTruthy()
+    const button = screen.getByRole('button', { name: `Switch messageType to ${next}` })
+    expect(button.textContent).toBe(mode)
+    fireEvent.click(button)
+    expect(p.onFilters).toHaveBeenCalledWith([{ ...chip, mode: next }])
   })
 })
