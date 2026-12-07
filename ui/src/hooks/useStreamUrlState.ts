@@ -1,3 +1,4 @@
+import { replaceUrlInPlace } from './replaceUrlInPlace'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import {
@@ -17,7 +18,7 @@ export function useStreamUrlState(panel = 0): [StreamUrlState, (update: (s: Stre
   const set = useCallback((update: (s: StreamUrlState) => StreamUrlState) => {
     const loc = router.history.location
     const next = applyStreamToSearch(loc.search, update(parseStreamSearch(loc.search, panel)), panel)
-    if (next !== loc.search) router.history.replace(`${loc.pathname}${next}${loc.hash}`)
+    if (next !== loc.search) replaceUrlInPlace(router, `${loc.pathname}${next}${loc.hash}`)
   }, [router, panel])
   return [state, set]
 }
@@ -30,7 +31,7 @@ export function usePanelsUrlState(): [StreamUrlState[], (update: (ps: StreamUrlS
   const set = useCallback((update: (ps: StreamUrlState[]) => StreamUrlState[]) => {
     const loc = router.history.location
     const next = applyPanelsToSearch(loc.search, update(parsePanels(loc.search)))
-    if (next !== loc.search) router.history.replace(`${loc.pathname}${next}${loc.hash}`)
+    if (next !== loc.search) replaceUrlInPlace(router, `${loc.pathname}${next}${loc.hash}`)
   }, [router])
   return [panels, set]
 }

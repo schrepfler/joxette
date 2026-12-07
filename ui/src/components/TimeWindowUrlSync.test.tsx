@@ -65,6 +65,21 @@ describe('TimeWindowUrlSync', () => {
     await waitFor(() => expect(router.history.location.search).not.toContain('from='))
   })
 
+  it('writing the window into the URL does not reset the page scroll', async () => {
+    const router = renderAt('/')
+    await waitFor(() => expect(router.state.status).toBe('idle'))
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    try {
+      act(() => setWindow(Date.parse(FROM), Date.parse(TO)))
+      await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('from')).toBe(FROM))
+      await new Promise(r => setTimeout(r, 50))
+      expect(scrollTo).not.toHaveBeenCalled()
+      // A real navigation afterwards still scrolls to the top.
+      await act(async () => { await router.navigate({ to: '/other' as never }) })
+      await waitFor(() => expect(scrollTo).toHaveBeenCalled())
+    } finally { scrollTo.mockRestore() }
+  })
+
   it('m1: back navigation drops a pending pinned move instead of writing it onto the restored entry', async () => {
     const router = renderAt(`/?from=${FROM}&to=${TO}`)
     await waitFor(() => expect(timeWindowStore.state.live).toBe(false))

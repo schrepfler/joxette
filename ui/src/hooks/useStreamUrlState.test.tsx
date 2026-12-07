@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { FC } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
@@ -88,5 +88,20 @@ describe('useStreamUrlState', () => {
     act(() => setPanels(ps => [ps[1], ps[0]]))
     await waitFor(() => expect(panels.map(p => p.pinned)).toEqual([['b'], ['a']]))
     expect(router.history.location.search).toBe('?p0.pin=b&p1.pin=a')
+  })
+
+  it('writes do not reset the page scroll, a real navigation still does', async () => {
+    const router = mount('/?f=dim:topic:x')
+    await waitFor(() => expect(router.state.status).toBe('idle'))
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    try {
+      act(() => setter(s => ({ ...s, selection: null, lanes: 'topic' })))
+      act(() => setPanels(ps => [...ps, ps[0]]))
+      await waitFor(() => expect(router.history.location.search).not.toBe('?f=dim:topic:x'))
+      await new Promise(r => setTimeout(r, 50))
+      expect(scrollTo).not.toHaveBeenCalled()
+      await act(async () => { await router.navigate({ to: '/', search: { z: 1 } as never }) })
+      await waitFor(() => expect(scrollTo).toHaveBeenCalled())
+    } finally { scrollTo.mockRestore() }
   })
 })

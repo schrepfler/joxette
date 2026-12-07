@@ -673,3 +673,30 @@ test('the entity page opens on its timeline, with lanes and no click', async ({ 
   expect(href).toContain('from=')
   expect(mock.violations).toEqual([])
 })
+
+test('panning an inline timeline does not scroll the page back to the top', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.setViewportSize({ width: 1280, height: 500 })
+  // The page chrome's own data (the catch-all answers [] to everything else).
+  await page.route(`${API}/v1/topics/orders`, route => route.fulfill({ json: {
+    topic: 'orders', mode: 'both', paused: false, active: true, retentionDays: 90, startFrom: 'latest' } }))
+  await page.route(`${API}/v1/cassettes/topics/orders/stats`, route => route.fulfill({ json: {
+    tableName: 'general_orders', rowCount: 1000, estimatedSizeBytes: 123456 } }))
+  await page.goto(`/topics/orders?${windowQuery(FROM, FROM + HOUR)}&lanes=topic`)
+  const canvas = page.getByTestId('stream-canvas')
+  await expect(canvas).toBeVisible()
+  await canvas.scrollIntoViewIfNeeded()
+  await page.evaluate(() => window.scrollBy(0, 150))
+  const before = await page.evaluate(() => window.scrollY)
+  expect(before).toBeGreaterThan(0)
+  const box = await canvasBox(page)
+  const fromBefore = urlWindow(page).from
+  await page.mouse.move(box.x + 100, box.y + 100)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 50, box.y + 100, { steps: 10 })
+  await page.mouse.up()
+  await expect.poll(() => urlWindow(page).from).toBeLessThan(fromBefore)
+  await page.waitForTimeout(300)
+  expect(Math.abs((await page.evaluate(() => window.scrollY)) - before)).toBeLessThanOrEqual(2)
+  expect(mock.violations).toEqual([])
+})

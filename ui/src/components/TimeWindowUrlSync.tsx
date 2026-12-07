@@ -1,3 +1,4 @@
+import { replaceUrlInPlace } from '../hooks/replaceUrlInPlace'
 import { useEffect, useRef } from 'react'
 import { Debouncer } from '@tanstack/pacer'
 import { useRouter, useRouterState } from '@tanstack/react-router'
@@ -18,7 +19,7 @@ const sameWindow = (a: UrlWindow, b: UrlWindow) => a === b || (!!a && !!b && a.f
 function writeUrl(router: AppRouter, s: TimeWindowState): UrlWindow {
   const loc = router.history.location
   const next = applyWindowToSearch(loc.search, s)
-  if (next !== loc.search) router.history.replace(`${loc.pathname}${next}${loc.hash}`)
+  if (next !== loc.search) replaceUrlInPlace(router, `${loc.pathname}${next}${loc.hash}`)
   return parseWindowSearch(next)
 }
 
