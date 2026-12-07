@@ -609,3 +609,23 @@ test('alt-drag a topic lane out of an entity type timeline keeps the entity type
   await expect(second.getByRole('alert')).toHaveCount(0)
   expect(mock.violations).toEqual([])
 })
+
+test('the entity page opens on its timeline, with lanes and no click', async ({ page }) => {
+  const mock = await mockBackend(page)
+  // The page chrome's own stats (the catch-all answers [] to everything else).
+  await page.route(`${API}/v1/cassettes/entities/order/o-1/stats`, route => route.fulfill({ json: {
+    entityType: 'order', entityId: 'o-1', messageCount: 10, firstSeen: null, lastSeen: null, countByTopic: { orders: 5, payments: 5 } } }))
+  await page.route(`${API}/v1/cassettes/entities/order/o-1/storage`, route => route.fulfill({ json: {
+    fileCount: 2, filesUnavailable: 0, objectStoreDirectory: null, storageConsoleUrl: null } }))
+  await page.goto(`/entities/order/o-1?${windowQuery(FROM, FROM + HOUR)}&lanes=topic`)
+  await expect(page.getByTestId('stream-timeline')).toBeVisible()
+  await expect(page.getByTestId('stream-lane-orders')).toBeVisible()
+  await expect(page.getByTestId('stream-lane-payments')).toBeVisible()
+  await expect(page.getByText('Open Timeline')).toHaveCount(0)
+  // Open full page carries the window and the panel params.
+  const href = await page.getByTestId('btn-open-timeline').getAttribute('href')
+  expect(href).toContain('/entities/order/o-1/timeline?')
+  expect(href).toContain('lanes=topic')
+  expect(href).toContain('from=')
+  expect(mock.violations).toEqual([])
+})

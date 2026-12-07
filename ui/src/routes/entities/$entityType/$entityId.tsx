@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate, Link } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   useTable,
@@ -23,6 +23,8 @@ import { useToast } from '../../../components/Toast'
 import { useDebounce } from '../../../hooks/useDebounce'
 import type { FragmentDefinition } from '../../../transforms/types'
 import { SequenceQueryPanel } from '../../../components/SequenceQueryPanel'
+import { OpenFullPageLink } from '../../../components/OpenFullPageLink'
+import { EntityTimeline, InlineTimelineFrame } from '../../../components/stream/DatasetTimelines'
 import { DatasetSummaryPanel, type DatasetSummarySelection } from '../../../components/DatasetSummaryPanel'
 
 interface EntitySearch {
@@ -140,7 +142,7 @@ function EntityInstancePage() {
   const [cursor, setCursor] = useState<string | undefined>()
   const [cursors, setCursors] = useState<string[]>([])
   const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0)
-  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'diff' | 'portrait' | 'state'>('records')
+  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'diff' | 'portrait' | 'state'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
 
@@ -358,15 +360,14 @@ function EntityInstancePage() {
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>{entityId}</h1>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <Link
-            to="/entities/$entityType/$entityId/timeline"
-            params={{ entityType, entityId }}
+          <OpenFullPageLink
+            path={`/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/timeline`}
             data-testid="btn-open-timeline"
-            aria-label={`Open full timeline for ${entityId}`}
+            aria-label={`Open full page timeline for ${entityId}`}
             style={{ padding: '0.45rem 1rem', background: '#3182ce', color: '#fff', borderRadius: 4, fontSize: 14, textDecoration: 'none', fontWeight: 500 }}
           >
-            <span aria-hidden="true">⏱</span> Timeline
-          </Link>
+            Open full page
+          </OpenFullPageLink>
           <button
             data-testid="btn-delete-entity"
             aria-label={`Delete all data for entity ${entityId}`}
@@ -495,20 +496,11 @@ function EntityInstancePage() {
         </div>
       )}
 
-      {/* Timeline tab — link out to the existing timeline page */}
+      {/* Timeline tab: rendered only while active, so its queries run only then */}
       {activeTab === 'timeline' && (
-        <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '1rem 1.25rem', marginBottom: '1.5rem', textAlign: 'center' }}>
-          <p style={{ margin: '0 0 12px', fontSize: 14, color: '#718096' }}>
-            The full interactive timeline opens in its own page for keyboard navigation and zoom.
-          </p>
-          <Link
-            to="/entities/$entityType/$entityId/timeline"
-            params={{ entityType, entityId }}
-            style={{ padding: '0.45rem 1rem', background: '#3182ce', color: '#fff', borderRadius: 4, fontSize: 14, textDecoration: 'none', fontWeight: 500 }}
-          >
-            Open Timeline ⏱
-          </Link>
-        </div>
+        <InlineTimelineFrame>
+          <EntityTimeline entityType={entityType} entityId={entityId} />
+        </InlineTimelineFrame>
       )}
 
       {/* Barcode tab */}

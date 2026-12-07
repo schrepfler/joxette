@@ -3,18 +3,22 @@ import topicTimeline from './topics/$topic_.timeline.tsx?raw'
 import entityTimeline from './entities/$entityType/$entityId_.timeline.tsx?raw'
 import entityTypeTimeline from './entities/$entityType/timeline.tsx?raw'
 import entityTypePage from './entities/$entityType/index.tsx?raw'
+import datasetTimelines from '../components/stream/DatasetTimelines.tsx?raw'
 import layout from '../components/Layout.tsx?raw'
 
-describe('stream timeline routes', () => {
+// Importing the whole route tree outlasts the default 5 s when the full suite runs in parallel.
+describe('stream timeline routes', { timeout: 30_000 }, () => {
   it('serves /timeline', async () => {
     const { Route } = await import('./timeline')
     expect(Route.options.component).toBeDefined()
   })
   it('puts both timeline pages on StreamTimeline with their default lanes', () => {
-    expect(topicTimeline).toContain('<StreamTimeline')
-    expect(topicTimeline).toContain('defaultLanesBy="partition"')
-    expect(entityTimeline).toContain('<StreamTimeline')
-    expect(entityTimeline).toContain('defaultLanesBy="topic"')
+    // The full pages and the pages' Timeline tabs share these components.
+    expect(topicTimeline).toContain('<TopicTimeline')
+    expect(entityTimeline).toContain('<EntityTimeline')
+    expect(datasetTimelines).toContain('<StreamTimeline')
+    expect(datasetTimelines).toContain('defaultLanesBy="partition"')
+    expect(datasetTimelines).toContain('defaultLanesBy="topic"')
     expect(topicTimeline + entityTimeline).not.toContain('CassetteTimeline')
   })
   it('locks /entities/<type>/timeline to every entity of the type, one lane per entity, with no summary', async () => {

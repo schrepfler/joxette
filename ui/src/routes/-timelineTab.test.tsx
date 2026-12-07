@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router'
+import type { FC } from 'react'
+import { routeTree } from '../routeTree.gen'
+import { ToastProvider } from '../components/Toast'
+
+// The timeline itself is covered by StreamTimeline tests; here only whether the page mounts it.
+vi.mock('../components/stream/StreamTimeline', () => ({
+  StreamTimeline: (p: { lockSource?: boolean }) => <div data-testid="stream-timeline" data-locked={String(!!p.lockSource)} />,
+}))
+vi.mock('../components/DatasetSummaryPanel', () => ({ DatasetSummaryPanel: () => null }))
+
+// The first test of a file pulls in a whole route chunk; under a parallel full run that outlasts 5 s.
+vi.setConfig({ testTimeout: 30_000 })
+const FIND = { timeout: 15_000 }
+
+const Provider = RouterProvider as unknown as FC<{ router: unknown }>
+
+// Every endpoint answers this: an empty page that is also a zeroed stats object.
+const BODY = { data: [], hasMore: false, records: [], messages: [], messageCount: 0, rowCount: 0, fileCount: 0, sizeBytes: 0,
+  inlinedRows: 0, totalRecords: 0, dimensions: {}, countByTopic: {} }
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => new Response(JSON.stringify(/\/(sources|brokers|topics|entities)(\?|$)/.test(String(url)) ? [] : BODY),
+    { status: 200, headers: { 'Content-Type': 'application/json' } })))
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+function mount(path: string) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) })
+  render(<QueryClientProvider client={qc}><ToastProvider><Provider router={router} /></ToastProvider></QueryClientProvider>)
+  return router
+}
+
+const PAGES = [
+  { name: 'entity', path: '/entities/order/o-1', link: 'Open full page timeline for o-1', full: '/entities/order/o-1/timeline' },
+  { name: 'topic', path: '/topics/orders', link: 'Open full page timeline for orders', full: '/topics/orders/timeline' },
+]
+
+describe.each(PAGES)('$name page', ({ path, link, full }) => {
+  it('opens on the Timeline tab with the timeline rendered inline', async () => {
+    mount(path)
+    expect(await screen.findByTestId('stream-timeline', {}, FIND)).toBeTruthy()
+    expect(screen.getByTestId('stream-timeline').getAttribute('data-locked')).toBe('true')
+    expect(screen.queryByText(/Open Timeline/)).toBeNull()
+  })
+
+  it('unmounts the timeline on the Records tab', async () => {
+    mount(path)
+    await screen.findByTestId('stream-timeline', {}, FIND)
+    fireEvent.click(screen.getByRole('tab', { name: /Records/ }))
+    await waitFor(() => expect(screen.queryByTestId('stream-timeline')).toBeNull())
+  })
+
+  it('Open full page links to the full-page route with the search preserved', async () => {
+    const q = 'from=2026-01-01T00:00:00.000Z&to=2026-01-01T01:00:00.000Z&p0.lanes=topic'
+    mount(`${path}?${q}`)
+    const a = await screen.findByRole('link', { name: link }, FIND)
+    expect(a.textContent).toContain('Open full page')
+    const href = a.getAttribute('href')!
+    expect(href.startsWith(`${full}?`)).toBe(true)
+    expect(href).toContain('p0.lanes=topic')
+    expect(href).toContain('from=2026-01-01T00:00:00.000Z')
+    expect(href).toContain('to=2026-01-01T01:00:00.000Z')
+  })
+})

@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   useTable,
@@ -39,6 +39,8 @@ import { useDebounce } from '../../hooks/useDebounce'
 import { Button, Input, Select, Hairline, Tabular, Badge, StatusDot } from '../../design/primitives'
 import type { FragmentDefinition } from '../../transforms/types'
 import { SequenceQueryPanel } from '../../components/SequenceQueryPanel'
+import { OpenFullPageLink } from '../../components/OpenFullPageLink'
+import { TopicTimeline, InlineTimelineFrame } from '../../components/stream/DatasetTimelines'
 import { DatasetSummaryPanel, type DatasetSummarySelection } from '../../components/DatasetSummaryPanel'
 
 
@@ -166,7 +168,7 @@ function TopicDetailPage() {
   const [showTruncateDialog, setShowTruncateDialog] = useState(false)
   const [showAddMatcher, setShowAddMatcher] = useState(false)
   const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence'>('records')
+  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
   const [summarySelection, setSummarySelection] = useState<DatasetSummarySelection | null>(null)
@@ -562,13 +564,14 @@ function TopicDetailPage() {
           {/* ── Actions (toolbar) ───────────────────────────────────── */}
           <section>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Link
-                to="/topics/$topic/timeline"
-                params={{ topic }}
+              <OpenFullPageLink
+                path={`/topics/${encodeURIComponent(topic)}/timeline`}
+                data-testid="btn-open-timeline"
+                aria-label={`Open full page timeline for ${topic}`}
                 style={{ textDecoration: 'none' }}
               >
-                <Button variant="secondary">Timeline</Button>
-              </Link>
+                <Button variant="secondary" tabIndex={-1}>Open full page</Button>
+              </OpenFullPageLink>
               <Button
                 variant="secondary"
                 onClick={() => compactMutation.mutate()}
@@ -722,17 +725,9 @@ function TopicDetailPage() {
           )}
 
           {activeTab === 'timeline' && (
-            <section style={{ marginBottom: 24, textAlign: 'center', padding: '24px 0' }}>
-              <p style={{ margin: '0 0 12px', fontSize: 14, color: 'var(--ink-tertiary)' }}>
-                The full interactive timeline opens in its own page.
-              </p>
-              <a
-                href={`/topics/${encodeURIComponent(topic)}/timeline`}
-                style={{ padding: '0.45rem 1rem', background: 'var(--accent)', color: 'var(--accent-ink)', borderRadius: 4, fontSize: 14, textDecoration: 'none', fontWeight: 500 }}
-              >
-                Open Timeline ⏱
-              </a>
-            </section>
+            <InlineTimelineFrame>
+              <TopicTimeline topic={topic} />
+            </InlineTimelineFrame>
           )}
 
           {activeTab === 'barcode' && (() => {
