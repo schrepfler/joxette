@@ -142,7 +142,7 @@ function EntityInstancePage() {
   const [cursor, setCursor] = useState<string | undefined>()
   const [cursors, setCursors] = useState<string[]>([])
   const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0)
-  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'diff' | 'portrait' | 'state'>('timeline')
+  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'diff' | 'portrait' | 'state' | 'replay'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
 
@@ -448,15 +448,6 @@ function EntityInstancePage() {
         </div>
       )}
 
-      {/* Replay to Topic panel */}
-      <ReplayToTopicPanel
-        mode="entity"
-        entityType={entityType}
-        entityId={entityId}
-        totalCount={statsQuery.data?.messageCount}
-        sourceTopics={sourcesQuery.data?.map(s => s.topic)}
-      />
-
       {/* View mode switcher */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
         <ViewModeBar
@@ -470,6 +461,7 @@ function EntityInstancePage() {
             { id: 'timeline', label: 'Timeline',  icon: '⏱' },
             { id: 'barcode',  label: 'Barcode',   icon: '▦' },
             { id: 'sequence', label: 'Sequence',  icon: '⛓' },
+            { id: 'replay',   label: 'Replay',    icon: '▶' },
           ]}
           active={activeTab}
           onChange={setActiveTab}
@@ -501,6 +493,16 @@ function EntityInstancePage() {
         <InlineTimelineFrame>
           <EntityTimeline entityType={entityType} entityId={entityId} />
         </InlineTimelineFrame>
+      )}
+
+      {activeTab === 'replay' && (
+      <ReplayToTopicPanel
+        mode="entity"
+        entityType={entityType}
+        entityId={entityId}
+        totalCount={statsQuery.data?.messageCount}
+        sourceTopics={sourcesQuery.data?.map(s => s.topic)}
+      />
       )}
 
       {/* Barcode tab */}

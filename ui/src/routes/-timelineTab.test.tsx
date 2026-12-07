@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router'
 import type { FC } from 'react'
+import { InlineTimelineFrame } from '../components/stream/DatasetTimelines'
 import { routeTree } from '../routeTree.gen'
 import { ToastProvider } from '../components/Toast'
 
@@ -49,6 +50,15 @@ describe.each(PAGES)('$name page', ({ path, link, full }) => {
     expect(screen.queryByText(/Open Timeline/)).toBeNull()
   })
 
+  it('opens the replay panel from its own tab, not above the tabs', async () => {
+    mount(path)
+    await screen.findByTestId('stream-timeline')
+    expect(screen.queryByText('Replay to Topic')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: /Replay/ }))
+    expect(await screen.findByText('Replay to Topic', {}, FIND)).toBeTruthy()
+    await waitFor(() => expect(screen.queryByTestId('stream-timeline')).toBeNull())
+  })
+
   it('unmounts the timeline on the Records tab', async () => {
     mount(path)
     await screen.findByTestId('stream-timeline', {}, FIND)
@@ -66,5 +76,28 @@ describe.each(PAGES)('$name page', ({ path, link, full }) => {
     expect(href).toContain('p0.lanes=topic')
     expect(href).toContain('from=2026-01-01T00:00:00.000Z')
     expect(href).toContain('to=2026-01-01T01:00:00.000Z')
+  })
+})
+
+describe('InlineTimelineFrame height', () => {
+  const frameHeight = (top: number, inner: number) => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top } as DOMRect)
+    vi.stubGlobal('innerHeight', inner)
+    render(<InlineTimelineFrame><span /></InlineTimelineFrame>)
+    return screen.getByTestId('inline-timeline')
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it('runs from the measured top to 16px above the window bottom', () => {
+    expect(frameHeight(300, 1000).style.height).toBe('684px')
+  })
+  it('never drops below 480px', () => {
+    expect(frameHeight(700, 784).style.height).toBe('480px')
+  })
+  it('re-measures on window resize', () => {
+    const el = frameHeight(300, 1000)
+    vi.stubGlobal('innerHeight', 900)
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(el.style.height).toBe('584px')
   })
 })

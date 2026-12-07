@@ -168,7 +168,7 @@ function TopicDetailPage() {
   const [showTruncateDialog, setShowTruncateDialog] = useState(false)
   const [showAddMatcher, setShowAddMatcher] = useState(false)
   const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence'>('timeline')
+  const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'replay'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
   const [summarySelection, setSummarySelection] = useState<DatasetSummarySelection | null>(null)
@@ -686,15 +686,6 @@ function TopicDetailPage() {
             )}
           </section>
 
-          {/* ── Replay to topic (untouched, per brief) ──────────────── */}
-          <ReplayToTopicPanel
-            mode="topic"
-            topic={topic}
-            from={from || undefined}
-            to={to || undefined}
-            totalCount={statsQuery.data?.rowCount}
-          />
-
           {/* ── View mode bar ────────────────────────────────────────── */}
           <div style={{ marginBottom: 16 }}>
             <ViewModeBar
@@ -704,6 +695,7 @@ function TopicDetailPage() {
                 { id: 'timeline', label: 'Timeline',  icon: '⏱' },
                 { id: 'barcode',  label: 'Barcode',   icon: '▦' },
                 { id: 'sequence', label: 'Sequence',  icon: '⛓' },
+                { id: 'replay',   label: 'Replay',    icon: '▶' },
               ]}
               active={activeTab}
               onChange={setActiveTab}
@@ -728,6 +720,16 @@ function TopicDetailPage() {
             <InlineTimelineFrame>
               <TopicTimeline topic={topic} />
             </InlineTimelineFrame>
+          )}
+
+          {activeTab === 'replay' && (
+          <ReplayToTopicPanel
+            mode="topic"
+            topic={topic}
+            from={from || undefined}
+            to={to || undefined}
+            totalCount={statsQuery.data?.rowCount}
+          />
           )}
 
           {activeTab === 'barcode' && (() => {

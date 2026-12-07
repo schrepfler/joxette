@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { StreamSource } from '../../api/streamTimeline'
 import { DatasetSummaryPanel } from '../DatasetSummaryPanel'
 import { StreamTimeline } from './StreamTimeline'
@@ -35,11 +35,24 @@ export function TopicTimeline({ topic }: { topic: string }) {
   )
 }
 
-/** Fills the viewport below the page header and tab bar; never collapses. */
+export const INLINE_TIMELINE_MIN_HEIGHT = 480
+const INLINE_TIMELINE_BOTTOM_GAP = 16
+
+/** Fills the viewport from where the frame actually starts down to the window's bottom edge; never below the minimum. */
 export function InlineTimelineFrame({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState(INLINE_TIMELINE_MIN_HEIGHT)
+  useLayoutEffect(() => {
+    const measure = () => {
+      const top = ref.current?.getBoundingClientRect().top ?? 0
+      setHeight(Math.max(INLINE_TIMELINE_MIN_HEIGHT, Math.round(window.innerHeight - top - INLINE_TIMELINE_BOTTOM_GAP)))
+    }
+    measure()
+    window.addEventListener('resize', measure)
+    return () => window.removeEventListener('resize', measure)
+  }, [])
   return (
-    <div data-testid="inline-timeline"
-      style={{ height: 'calc(100vh - 340px)', minHeight: 480, display: 'flex', flexDirection: 'column', marginBottom: 24 }}>
+    <div ref={ref} data-testid="inline-timeline" style={{ height, display: 'flex', flexDirection: 'column' }}>
       {children}
     </div>
   )
