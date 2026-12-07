@@ -15,7 +15,7 @@
 /* toolbar (index.html 101-160) */
 .sv-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
   border-bottom: 1px solid var(--rule); background: var(--surface-raised); }
-.sv-toolbar label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--ink-tertiary); }
+.sv-toolbar label, .sv-toolbar .sv-dim { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--ink-tertiary); }
 .sv-toolbar select, .sv-toolbar input { height: 32px; padding: 0 8px; border: 1px solid var(--rule-strong); border-radius: var(--radius-sm);
   background: var(--surface-paper); color: var(--ink-primary); font: 0.8125rem var(--font-mono); }
 .sv-search { position: relative; flex: 1 1 320px; max-width: 640px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px;

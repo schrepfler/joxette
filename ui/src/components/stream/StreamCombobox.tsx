@@ -15,6 +15,10 @@ interface ComboboxCommon {
   /** Escape with no suggestions showing (the list closed, or only a status line in it). */
   onCancel?(): void
   onBlur?(): void
+  /** Backspace in an empty box (a pill stood here: clear it). */
+  onBackspaceEmpty?(): void
+  /** Escape always calls `onCancel`, even when it only closes the list. */
+  cancelOnEscape?: boolean
   placeholder?: string
   size?: number
   autoFocus?: boolean
@@ -128,13 +132,16 @@ function ComboboxView({ p, open, setOpen, options, status }: {
         setOpen(false)
         p.onCommit(p.value)
       }
+    } else if (e.key === 'Backspace' && p.value === '' && p.onBackspaceEmpty) {
+      e.preventDefault()
+      p.onBackspaceEmpty()
     } else if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
       // The first Escape closes a list of suggestions; with none showing it cancels.
       const closesList = open && options.length > 0
       setOpen(false)
-      if (!closesList) p.onCancel?.()
+      if (!closesList || p.cancelOnEscape) p.onCancel?.()
     }
   }
 

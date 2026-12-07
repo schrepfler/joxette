@@ -152,15 +152,18 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
   const sourceId = source?.kind === 'entity' ? source.id : ''
   const [entityType, setEntityType] = useState(sourceType)
   const [entityId, setEntityId] = useState(sourceId)
-  useEffect(() => { setEntityType(sourceType); setEntityId(sourceId) }, [sourceEntity, sourceType, sourceId])   // M7: follow the URL
+  // × clears the type: without this flag the first recorded type would fill in again.
+  const [typeCleared, setTypeCleared] = useState(false)
+  useEffect(() => { setEntityType(sourceType); setEntityId(sourceId); setTypeCleared(false) }, [sourceEntity, sourceType, sourceId])   // M7: follow the URL
   const typeNames = [...new Set([...(types.data ?? []).map(t => t.entityType), ...(sourceType ? [sourceType] : [])])]
-  const type = entityType || typeNames[0] || ''
+  const type = typeCleared ? '' : entityType || typeNames[0] || ''
   // Every entity of one type: its own select, so picking a type here never changes the entity id form above.
   const sourceAllType = source?.kind === 'entityType' ? source.type : ''
   const [allType, setAllType] = useState(sourceAllType)
-  useEffect(() => setAllType(sourceAllType), [sourceAllType])
+  const [allTypeCleared, setAllTypeCleared] = useState(false)
+  useEffect(() => { setAllType(sourceAllType); setAllTypeCleared(false) }, [sourceAllType])
   const allTypeNames = [...new Set([...(types.data ?? []).map(t => t.entityType), ...(sourceAllType ? [sourceAllType] : [])])]
-  const pickedAllType = allType || allTypeNames[0] || ''
+  const pickedAllType = allTypeCleared ? '' : allType || allTypeNames[0] || ''
   const openType = () => {
     const s = pickedAllType ? parseSource(`entities:${pickedAllType}`) : null
     if (s) {
@@ -213,8 +216,9 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
               <ChoiceCombobox label="Entity type" value={type} choices={typeNames} size={12} onPick={t => {
                 // An id belongs to its type: a new type starts with an empty id.
                 setEntityType(t)
+                setTypeCleared(false)
                 setEntityId('')
-              }} />
+              }} onClear={() => { setTypeCleared(true); setEntityId('') }} />
               <StreamCombobox label="Entity id" placeholder="entity id" value={entityId} onChange={setEntityId} onCommit={openEntity}
                 suggest={t => (type ? entityOptions(type, t) : Promise.resolve([]))} suggestKey={['stream', 'entity-ids', type]} />
               <button type="submit">Open entity</button>
@@ -223,7 +227,8 @@ function SourcePicker({ source, onSource }: { source: StreamSource | null; onSou
           <li className="hint">
             <form onSubmit={(e: FormEvent) => { e.preventDefault(); openType() }}>
               Entity type{' '}
-              <ChoiceCombobox label="Entity type timeline" value={pickedAllType} choices={allTypeNames} size={12} onPick={setAllType} />
+              <ChoiceCombobox label="Entity type timeline" value={pickedAllType} choices={allTypeNames} size={12} onPick={t => { setAllType(t); setAllTypeCleared(false) }}
+                onClear={() => setAllTypeCleared(true)} />
               <button type="submit" disabled={!pickedAllType}>Open type</button>
             </form>
           </li>
@@ -326,7 +331,8 @@ export function StreamToolbar(p: StreamToolbarProps) {
   const [findPath, setFindPath] = useState('$.')
   const [findText, setFindText] = useState('')
   const [findTypeChoice, setFindType] = useState('')
-  const findType = p.entityTypes?.includes(findTypeChoice) ? findTypeChoice : p.entityTypes?.[0] ?? ''
+  const [findTypeCleared, setFindTypeCleared] = useState(false)
+  const findType = findTypeCleared ? '' : p.entityTypes?.includes(findTypeChoice) ? findTypeChoice : p.entityTypes?.[0] ?? ''
   const findBox = useRef<HTMLDivElement>(null)
   useDismiss(findBox, p.findResults !== null, p.onClearFind)
 
@@ -345,7 +351,7 @@ export function StreamToolbar(p: StreamToolbarProps) {
     <div className="sv-toolbar" data-testid="stream-toolbar">
       {!p.lockSource && <SourcePicker source={p.source} onSource={p.onSource} />}
       <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} entityTypes={p.entityTypes ?? []} fields={p.fields ?? null}
-        headerKeys={p.suggestHeaderKeys} onChange={d => d && p.onLanesBy(d)} />
+        headerKeys={p.suggestHeaderKeys} onChange={d => d && p.onLanesBy(d)} clearTo="topic" />
       <DimensionPicker label="Colour" value={p.colourBy} optional entityTypes={p.colourEntityTypes ?? p.entityTypes ?? []}
         fields={p.fields ?? null} headerKeys={p.suggestHeaderKeys} onChange={p.onColourBy} />
 
@@ -391,7 +397,8 @@ export function StreamToolbar(p: StreamToolbarProps) {
         {findKind === 'entity' ? (
           <>
             {(p.entityTypes?.length ?? 0) > 1 && (
-              <ChoiceCombobox label="Entity type for find" value={findType} choices={p.entityTypes!} size={12} onPick={setFindType} />
+              <ChoiceCombobox label="Entity type for find" value={findType} choices={p.entityTypes!} size={12} onPick={t => { setFindType(t); setFindTypeCleared(false) }}
+                onClear={() => setFindTypeCleared(true)} />
             )}
             <StreamCombobox label="Find" placeholder="Find in this window" value={findText} onChange={setFindText}
               onCommit={id => { setFindText(id); if (id) p.onFind(`entity:${id}`) }}

@@ -1,4 +1,5 @@
 import { StreamCombobox } from './StreamCombobox'
+import { PillField } from './StreamPillField'
 import { choiceOptions } from './streamSuggest'
 import { useDraftValue } from './useDraftValue'
 
@@ -10,6 +11,8 @@ export interface ChoiceComboboxProps {
   onPick(value: string): void
   placeholder?: string
   size?: number
+  /** Shows the chosen value as a pill with an × that calls this; without it the value is the box's text. */
+  onClear?(): void
 }
 
 /**
@@ -17,7 +20,7 @@ export interface ChoiceComboboxProps {
  * text. Enter, or leaving the box, takes the exact name (any case), else the only match. Enter on other text marks it
  * invalid and takes nothing; leaving the box with it, or Escape, shows the chosen value again.
  */
-export function ChoiceCombobox({ label, value, choices, onPick, placeholder, size }: ChoiceComboboxProps) {
+export function ChoiceCombobox({ label, value, choices, onPick, placeholder, size, onClear }: ChoiceComboboxProps) {
   const { draft, invalid, edit, restore, markInvalid } = useDraftValue(value)
   /** The choice `text` names: the exact name in any case, else the only one containing it. */
   const resolve = (text: string) => {
@@ -40,10 +43,19 @@ export function ChoiceCombobox({ label, value, choices, onPick, placeholder, siz
     if (hit === undefined) restore()
     else take(hit)
   }
-  return (
-    <StreamCombobox label={label} value={draft ?? value} invalid={invalid} selectOnFocus placeholder={placeholder} size={size}
-      onChange={edit} onCommit={commit} onCancel={restore} onBlur={leave}
+  const box = (fromPill: boolean, done: () => void, clearNow: () => void) => (
+    <StreamCombobox label={label} value={draft ?? (onClear ? '' : value)} invalid={invalid} selectOnFocus placeholder={placeholder}
+      size={size} autoFocus={fromPill} cancelOnEscape={fromPill} onBackspaceEmpty={fromPill ? clearNow : undefined}
+      onChange={edit} onCommit={text => { commit(text); if (resolve(text) !== undefined) done() }}
+      onCancel={() => { restore(); done() }} onBlur={() => { leave(); done() }}
       // Until something is typed the whole list shows: the chosen value is not a filter.
       localOptions={() => choiceOptions(choices, draft ?? '')} />
+  )
+  if (!onClear) return box(false, () => {}, () => {})
+  return (
+    <PillField pill={value || null} pillName={`${label}: ${value}`} clearLabel={`Clear ${label.toLowerCase()}`}
+      onClear={() => { restore(); onClear() }}>
+      {({ fromPill, done, clear }) => box(fromPill, done, clear)}
+    </PillField>
   )
 }

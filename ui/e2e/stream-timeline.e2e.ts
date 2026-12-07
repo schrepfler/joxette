@@ -628,8 +628,8 @@ test('P5: leaving live mode does not move the canvas (the toolbar keeps its heig
 test('autocomplete a JSON path into lanes', async ({ page }) => {
   const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}`)
+  await page.getByRole('button', { name: 'Lanes: Topic' }).click()
   const box = page.getByRole('combobox', { name: 'Lanes', exact: true })
-  await box.click()
   await box.fill('$.st')
   await page.getByRole('option', { name: /\$\.status/ }).click()
   await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('json:$.status')
@@ -639,15 +639,19 @@ test('autocomplete a JSON path into lanes', async ({ page }) => {
 test('pick a header key into lanes', async ({ page }) => {
   const mock = await mockBackend(page)
   await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}`)
+  await expect(page.getByRole('button', { name: 'Lanes: Topic' })).toBeVisible()
+  await page.getByRole('button', { name: 'Lanes: Topic' }).click()
   const box = page.getByRole('combobox', { name: 'Lanes', exact: true })
-  await expect(box).toHaveValue('Topic')
-  await box.click()
   await box.fill('stat')
   await expect.poll(() => mock.headerKeys.at(-1)?.searchParams.get('q') ?? null).toBe('stat')
   await page.getByRole('option', { name: /status-code/ }).click()
   await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('header:status-code')
   await expect.poll(() => lastDensityParam(mock, 'lanesBy')).toBe('header:status-code')
-  await expect(box).toHaveValue('Header · status-code')
+  await expect(page.getByRole('button', { name: 'Lanes: Header · status-code' })).toBeVisible()
+  // × puts the lanes back on topic.
+  await page.getByRole('button', { name: 'Reset Lanes' }).click()
+  await expect(page.getByRole('button', { name: 'Lanes: Topic' })).toBeVisible()
+  await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('topic')
   expect(mock.violations).toEqual([])
 })
 

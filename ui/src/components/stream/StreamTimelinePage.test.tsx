@@ -68,6 +68,11 @@ function mountPage(path: string) {
 const params = (r: ReturnType<typeof mountPage>) => new URLSearchParams(r.history.location.search)
 const TWO = '/?p0.src=topics:orders&p0.lanes=topic&p1.src=topics:payments&p1.lanes=topic'
 /** Types a dimension into a Lanes / Colour box and commits it with Enter. */
+/** A picker's search box; a chosen value shows as a pill, which is clicked first to swap the box in. */
+const pickerBox = (name: string, root: { getByRole: typeof screen.getByRole; queryByRole: typeof screen.queryByRole } = screen) => {
+  if (!root.queryByRole('combobox', { name })) fireEvent.click(root.getByRole('button', { name: new RegExp(`^${name}: `) }))
+  return root.getByRole('combobox', { name }) as HTMLInputElement
+}
 const commitText = (box: HTMLElement, text: string) => {
   fireEvent.focus(box)
   fireEvent.change(box, { target: { value: text } })
@@ -182,7 +187,7 @@ describe('StreamTimelinePage', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' })
     fireEvent.keyDown(within(p1).getByTestId('stream-canvas'), { key: 'ArrowRight' })
     // A URL write in panel 2 lands its selection at once; panel 1's pending write must not land after it.
-    commitText(within(p1).getByRole('combobox', { name: 'Lanes' }), 'partition')
+    commitText(pickerBox('Lanes', within(p1)), 'partition')
     await act(async () => { await new Promise(r => setTimeout(r, URL_WRITE_SETTLE_MS * 3)) })
     expect(params(router).get('p0.sel')).toBeNull()
     expect(params(router).get('p1.sel')).toBe('orders:0:1')
@@ -281,7 +286,7 @@ describe('StreamTimelinePage', () => {
     startDrag(d)
     act(() => targetOn(roots[1])!.onDragEnter!({ source: { data: d } }))
     expect(roots[1].classList.contains('split-target')).toBe(true)
-    commitText(within(roots[1]).getByRole('combobox', { name: 'Lanes' }), 'partition')
+    commitText(pickerBox('Lanes', within(roots[1])), 'partition')
     await waitFor(() => expect(roots[1].classList.contains('split-target')).toBe(false))
   })
 })

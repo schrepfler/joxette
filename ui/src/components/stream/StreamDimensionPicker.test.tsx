@@ -29,7 +29,7 @@ function Picker({ label, initial, optional = false, entityTypes = ['order'], sug
   return (
     <>
       <DimensionPicker label={label} value={value} optional={optional} entityTypes={entityTypes} fields={FIELDS}
-        headerKeys={suggest} onChange={d => { onChange(d); setValue(d) }} />
+        headerKeys={suggest} clearTo={optional ? null : 'topic'} onChange={d => { onChange(d); setValue(d) }} />
       <button type="button" onClick={() => setValue('partition')}>{`${label} elsewhere`}</button>
     </>
   )
@@ -37,7 +37,13 @@ function Picker({ label, initial, optional = false, entityTypes = ['order'], sug
 
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const mount = (el: ReactNode, qc = client()) => render(<QueryClientProvider client={qc}>{el}</QueryClientProvider>)
-const box = (label: string) => screen.getByRole('combobox', { name: label }) as HTMLInputElement
+/** The search box; a chosen value shows as a pill, which is clicked first to swap the box in. */
+const box = (label: string) => {
+  if (!screen.queryByRole('combobox', { name: label })) fireEvent.click(pill(label))
+  return screen.getByRole('combobox', { name: label }) as HTMLInputElement
+}
+const pill = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}: `) })
+const pillText = (label: string) => pill(label).textContent
 /** Each option's label (its first text node), in list order. */
 const labels = () => screen.queryAllByRole('option').map(o => o.childNodes[0].textContent)
 const groups = () => [...document.querySelectorAll('.sv-combo-group')].map(g => g.textContent)
@@ -58,7 +64,7 @@ describe('DimensionPicker', () => {
     vi.useFakeTimers()
     const suggest = headerKeys('a')
     mount(<Picker label="Lanes" initial="header:x-id" suggest={suggest} onChange={vi.fn()} />)
-    expect(box('Lanes').value).toBe('Header · x-id')
+    expect(pillText('Lanes')).toBe('Header · x-id')
     fireEvent.focus(box('Lanes'))
     await settle()
     expect(groups()).toEqual(['Basic', 'Entity', 'JSON paths', 'Headers'])
@@ -152,7 +158,7 @@ describe('DimensionPicker', () => {
     fireEvent.focus(box('Lanes'))
     fireEvent.mouseDown(await screen.findByRole('option', { name: /trace-id/ }))
     expect(onChange).toHaveBeenCalledWith('header:trace-id')
-    expect(box('Lanes').value).toBe('Header · trace-id')
+    expect(pillText('Lanes')).toBe('Header · trace-id')
   })
 
   it.each([
@@ -164,7 +170,7 @@ describe('DimensionPicker', () => {
     type('Lanes', text)
     fireEvent.keyDown(box('Lanes'), { key: 'Enter' })
     expect(onChange).toHaveBeenCalledWith(expected)
-    expect(box('Lanes').value).toBe(dimensionLabel(expected))
+    expect(pillText('Lanes')).toBe(dimensionLabel(expected))
   })
 
   it.each(['header:bad key', 'json:status', 'entity:customer', 'key'])(
@@ -176,8 +182,8 @@ describe('DimensionPicker', () => {
       expect(box('Lanes').getAttribute('aria-invalid')).toBe('true')
       expect(onChange).not.toHaveBeenCalled()
       fireEvent.blur(box('Lanes'))
-      expect(box('Lanes').value).toBe('Topic')
-      expect(box('Lanes').getAttribute('aria-invalid')).toBeNull()
+      expect(pillText('Lanes')).toBe('Topic')
+      expect(screen.queryByRole('combobox', { name: 'Lanes' })).toBeNull()
     })
 
   it('Colour offers None and only the entity types it is given', () => {
@@ -189,13 +195,75 @@ describe('DimensionPicker', () => {
     type('Colour', 'none')
     fireEvent.keyDown(box('Colour'), { key: 'Enter' })
     expect(onChange).toHaveBeenCalledWith(null)
-    expect(box('Colour').value).toBe('None')
+    expect(screen.queryByRole('button', { name: /^Colour: / })).toBeNull()   // None is no pill
+    expect(box('Colour').value).toBe('')
   })
 
   it('follows a dimension changed elsewhere (M7), dropping unfinished text', () => {
     mount(<Picker label="Lanes" initial="topic" suggest={headerKeys('a')} onChange={vi.fn()} />)
     type('Lanes', 'head')
     fireEvent.click(screen.getByRole('button', { name: 'Lanes elsewhere' }))
-    expect(box('Lanes').value).toBe('Partition')
+    expect(pillText('Lanes')).toBe('Partition')
+  })
+
+  describe('pills', () => {
+    it('names the pill and its × buttons', () => {
+      mount(<>
+        <Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={vi.fn()} />
+        <Picker label="Lanes" initial="partition" suggest={headerKeys('a')} onChange={vi.fn()} />
+      </>)
+      expect(screen.getByRole('button', { name: 'Colour: Message type' }).textContent).toBe('Message type')
+      expect(screen.getByRole('button', { name: 'Clear Colour' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Lanes: Partition' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Reset Lanes' })).toBeTruthy()
+      expect(screen.queryByRole('combobox', { name: 'Colour' })).toBeNull()
+    })
+
+    it('× on Colour clears it; × on Lanes goes back to topic', () => {
+      const colour = vi.fn()
+      const lanes = vi.fn()
+      mount(<>
+        <Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={colour} />
+        <Picker label="Lanes" initial="partition" suggest={headerKeys('a')} onChange={lanes} />
+      </>)
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Colour' }))
+      expect(colour).toHaveBeenCalledWith(null)
+      expect(screen.queryByRole('button', { name: /^Colour: / })).toBeNull()
+      expect(screen.getByRole('combobox', { name: 'Colour' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Reset Lanes' }))
+      expect(lanes).toHaveBeenCalledWith('topic')
+      expect(pillText('Lanes')).toBe('Topic')
+    })
+
+    it('clicking the pill opens the search with the whole list; Escape returns to the pill unchanged', () => {
+      const onChange = vi.fn()
+      mount(<Picker label="Lanes" initial="partition" suggest={headerKeys('a')} onChange={onChange} />)
+      fireEvent.click(pill('Lanes'))
+      const input = screen.getByRole('combobox', { name: 'Lanes' }) as HTMLInputElement
+      expect(input.value).toBe('')
+      expect(input.getAttribute('aria-expanded')).toBe('true')
+      expect(labels()).toContain('Topic')
+      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(screen.queryByRole('combobox', { name: 'Lanes' })).toBeNull()
+      expect(pillText('Lanes')).toBe('Partition')
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('Backspace on an empty search box clears like ×', () => {
+      const onChange = vi.fn()
+      mount(<Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={onChange} />)
+      fireEvent.click(pill('Colour'))
+      fireEvent.keyDown(screen.getByRole('combobox', { name: 'Colour' }), { key: 'Backspace' })
+      expect(onChange).toHaveBeenCalledWith(null)
+      expect(screen.queryByRole('button', { name: /^Colour: / })).toBeNull()
+    })
+
+    it('Backspace with text typed only edits the text', () => {
+      const onChange = vi.fn()
+      mount(<Picker label="Colour" initial="messageType" optional suggest={headerKeys('a')} onChange={onChange} />)
+      type('Colour', 'x')
+      fireEvent.keyDown(box('Colour'), { key: 'Backspace' })
+      expect(onChange).not.toHaveBeenCalled()
+    })
   })
 })

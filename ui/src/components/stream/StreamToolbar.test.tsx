@@ -25,6 +25,14 @@ function renderToolbar(extra: Partial<StreamToolbarProps> = {}): StreamToolbarPr
 const listed = (label: string) =>
   within(screen.getByRole('listbox', { name: `${label} suggestions` })).getAllByRole('option').map(o => o.textContent)
 
+/** A chosen entity type shows as a pill; its text. */
+const pillText = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}: `) }).textContent
+/** The type's search box: clicking the pill swaps it in. */
+const openBox = (label: string) => {
+  if (!screen.queryByRole('combobox', { name: label })) fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}: `) }))
+  return screen.getByRole('combobox', { name: label }) as HTMLInputElement
+}
+
 beforeEach(() => {
   vi.spyOn(topicsApi, 'list').mockResolvedValue([])
   vi.spyOn(entitiesApi, 'list').mockResolvedValue([{ entityType: 'order' }, { entityType: 'payment' }] as never)
@@ -38,23 +46,21 @@ describe('StreamToolbar entity type boxes', () => {
   it('the source picker lists a type in use even when the list lacks it, and a new type clears the entity id', async () => {
     renderToolbar({ source: { kind: 'entity', type: 'legacy', id: 'l-1' } })
     fireEvent.click(screen.getByTestId('stream-source'))
-    const type = screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement
-    expect(type.value).toBe('legacy')
+    expect(pillText('Entity type')).toBe('legacy')
     expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('l-1')
-    fireEvent.focus(type)
+    const type = openBox('Entity type')
     await waitFor(() => expect(listed('Entity type')).toEqual(['order', 'payment', 'legacy']))
     fireEvent.change(type, { target: { value: 'PAY' } })
     fireEvent.keyDown(type, { key: 'Enter' })
-    expect(type.value).toBe('payment')
+    expect(pillText('Entity type')).toBe('payment')
     expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('')
   })
 
   it('the entity type timeline row filters its types and opens the picked one', async () => {
     const p = renderToolbar()
     fireEvent.click(screen.getByTestId('stream-source'))
-    const type = screen.getByRole('combobox', { name: 'Entity type timeline' }) as HTMLInputElement
-    await waitFor(() => expect(type.value).toBe('order'))
-    fireEvent.focus(type)
+    await waitFor(() => expect(pillText('Entity type timeline')).toBe('order'))
+    const type = openBox('Entity type timeline')
     fireEvent.change(type, { target: { value: 'pa' } })
     expect(listed('Entity type timeline')).toEqual(['payment'])
     fireEvent.keyDown(type, { key: 'ArrowDown' })
@@ -67,14 +73,13 @@ describe('StreamToolbar entity type boxes', () => {
     const search = vi.spyOn(cassettesApi, 'searchEntities').mockResolvedValue({ data: [], hasMore: false } as never)
     renderToolbar({ entityTypes: ['order', 'customer', 'payment'] })
     fireEvent.change(screen.getByRole('combobox', { name: 'Find by' }), { target: { value: 'entity' } })
-    const type = screen.getByRole('combobox', { name: 'Entity type for find' }) as HTMLInputElement
-    expect(type.value).toBe('order')
-    fireEvent.focus(type)
+    expect(pillText('Entity type for find')).toBe('order')
+    const type = openBox('Entity type for find')
     fireEvent.change(type, { target: { value: 'CUS' } })
     expect(listed('Entity type for find')).toEqual(['customer'])
     fireEvent.keyDown(type, { key: 'ArrowDown' })
     fireEvent.keyDown(type, { key: 'Enter' })
-    expect(type.value).toBe('customer')
+    expect(pillText('Entity type for find')).toBe('customer')
     const find = screen.getByRole('combobox', { name: 'Find' })
     fireEvent.focus(find)
     fireEvent.change(find, { target: { value: 'c-1' } })
@@ -150,15 +155,14 @@ describe('StreamToolbar topic filter', () => {
     const p = renderToolbar({ source: { kind: 'entity', type: 'order', id: 'o-1' } })
     const trigger = screen.getByTestId('stream-source')
     fireEvent.click(trigger)
-    const type = screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement
-    type.focus()
+    const type = openBox('Entity type')
     await waitFor(() => expect(listed('Entity type')).toEqual(['order', 'payment']))
     fireEvent.change(type, { target: { value: 'pay' } })
     fireEvent.keyDown(type, { key: 'Escape' })
     expect(screen.queryByRole('list', { name: 'Recorded topics' })).toBeNull()
     expect(document.activeElement).toBe(trigger)
     fireEvent.click(trigger)
-    expect((screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement).value).toBe('order')
+    expect(pillText('Entity type')).toBe('order')
     expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('o-1')
     expect(p.onSource).not.toHaveBeenCalled()
   })
@@ -166,16 +170,51 @@ describe('StreamToolbar topic filter', () => {
   it('a resolvable entity type typed and left (Tab) is taken before "Open entity"', async () => {
     const p = renderToolbar({ source: { kind: 'entity', type: 'order', id: 'o-1' } })
     fireEvent.click(screen.getByTestId('stream-source'))
-    const type = screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement
-    fireEvent.focus(type)
+    const type = openBox('Entity type')
     await waitFor(() => expect(listed('Entity type')).toEqual(['order', 'payment']))
     fireEvent.change(type, { target: { value: 'pay' } })
     fireEvent.blur(type)
-    expect(type.value).toBe('payment')
+    expect(pillText('Entity type')).toBe('payment')
     const id = screen.getByRole('combobox', { name: 'Entity id' })
     fireEvent.change(id, { target: { value: 'p-1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Open entity' }))
     expect(p.onSource).toHaveBeenCalledWith({ kind: 'entity', type: 'payment', id: 'p-1' })
+  })
+})
+
+describe('StreamToolbar entity type pills', () => {
+  it('× on the source picker type clears the type and the entity id', () => {
+    const p = renderToolbar({ source: { kind: 'entity', type: 'order', id: 'o-1' } })
+    fireEvent.click(screen.getByTestId('stream-source'))
+    expect(screen.getByRole('button', { name: 'Entity type: order' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear entity type' }))
+    expect(screen.queryByRole('button', { name: /^Entity type: / })).toBeNull()
+    expect((screen.getByRole('combobox', { name: 'Entity type' }) as HTMLInputElement).value).toBe('')
+    expect((screen.getByRole('combobox', { name: 'Entity id' }) as HTMLInputElement).value).toBe('')
+    expect(p.onSource).not.toHaveBeenCalled()
+  })
+
+  it('× on the type timeline and Find types clears them', async () => {
+    renderToolbar({ entityTypes: ['order', 'customer'] })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Find by' }), { target: { value: 'entity' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Clear entity type for find' }))
+    expect(screen.queryByRole('button', { name: /^Entity type for find: / })).toBeNull()
+    fireEvent.click(screen.getByTestId('stream-source'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear entity type timeline' }))
+    expect(screen.queryByRole('button', { name: /^Entity type timeline: / })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Open type' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('Escape from the opened search returns to the pill; Backspace on it empty clears', async () => {
+    renderToolbar({ entityTypes: ['order', 'customer'] })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Find by' }), { target: { value: 'entity' } })
+    const box = openBox('Entity type for find')
+    expect(box.value).toBe('')
+    expect(listed('Entity type for find')).toEqual(['order', 'customer'])
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(pillText('Entity type for find')).toBe('order')
+    fireEvent.keyDown(openBox('Entity type for find'), { key: 'Backspace' })
+    expect(screen.queryByRole('button', { name: /^Entity type for find: / })).toBeNull()
   })
 })
 
