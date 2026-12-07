@@ -1,25 +1,28 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { axisStep, clock, colourIndex, drawLaneDensity, duration, rate, readStreamColors, short, softOf, type StreamColors } from './streamDraw'
+import { axisStep, clock, colourIndex, drawLaneDensity, drawLaneMarkers, duration, FADED_ALPHA, rate, readStreamColors, short, softOf, type StreamColors } from './streamDraw'
+import type { DensityBucket, StreamEvent } from '../../api/streamTimeline'
 
 const colors: StreamColors = {
   bg: '#ffffff', surface: '#f9fafb', grid: '#e5e7eb', rule: '#d1d5db', text: '#030712', muted: '#4b5563', faint: '#9ca3af',
   accent: '#166df8', error: '#dc2626', warn: '#b45309', palette: ['#3182ce', '#38a169', '#d69e2e'],
 }
 
-/** Records fill colours and rect heights per fill. */
+/** Records fill colours, alpha and rect heights per fill, and each fillRect's alpha. */
 function recordingContext() {
-  const fills: { style: string; rects: number[][] }[] = []
+  const fills: { style: string; alpha: number; rects: number[][] }[] = []
+  const marks: { alpha: number; x: number }[] = []
   let pending: number[][] = []
   const ctx = {
     fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'top', globalAlpha: 1,
     beginPath: () => { pending = [] },
     rect: (x: number, y: number, w: number, h: number) => { pending.push([x, y, w, h]) },
-    fill: () => { fills.push({ style: String(ctx.fillStyle), rects: pending }) },
-    fillRect: () => {}, fillText: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {},
+    fill: () => { fills.push({ style: String(ctx.fillStyle), alpha: ctx.globalAlpha, rects: pending }) },
+    fillRect: (x: number) => { marks.push({ alpha: ctx.globalAlpha, x }) },
+    fillText: () => {}, moveTo: () => {}, lineTo: () => {}, stroke: () => {}, arc: () => {},
     save: () => {}, restore: () => {}, clip: () => {},
   }
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, fills }
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, fills, marks }
 }
 
 describe('formatting (index.html 810-832)', () => {
@@ -122,3 +125,39 @@ describe('readStreamColors', () => {
   })
 })
 
+describe('legend highlight (spec §2)', () => {
+  const size = { w: 1000, h: 400, dpr: 1 }
+  const densityLane = (highlight: string | null) => ({
+    top: 28, height: 44, colour: '#3182ce', events: [], isDimmed: () => false, highlight,
+    colourOf: (v: string | null) => (v === 'x' ? '#38a169' : '#d69e2e'),
+    buckets: [{ t: 0, count: 4, byColour: { x: 3, y: 1 } }, { t: 10_000, count: 1, byColour: {} }] as DensityBucket[],
+  })
+  it('fades every colour slice but the highlighted one, and the uncoloured rest; the top edges stay', () => {
+    const { ctx, fills } = recordingContext()
+    drawLaneDensity(ctx, densityLane('x'), { t0: 0, t1: 100_000 }, size, 10_000, colors, false)
+    expect(fills.find(f => f.style === softOf('#38a169'))!.alpha).toBe(1)
+    expect(fills.find(f => f.style === softOf('#d69e2e'))!.alpha).toBe(FADED_ALPHA)
+    expect(fills.find(f => f.style === softOf('#3182ce'))!.alpha).toBe(FADED_ALPHA)
+    expect(fills.find(f => f.style === '#3182ce')!.alpha).toBe(1)
+    expect(ctx.globalAlpha).toBe(1)
+  })
+  it('draws every slice at full strength without a highlight', () => {
+    const { ctx, fills } = recordingContext()
+    drawLaneDensity(ctx, densityLane(null), { t0: 0, t1: 100_000 }, size, 10_000, colors, false)
+    expect(fills.map(f => f.alpha)).toEqual(fills.map(() => 1))
+  })
+  const at = (offset: number, colour: string | null): StreamEvent => ({
+    topic: 't', partition: 0, offset, timestamp: new Date(offset * 1000).toISOString(), recordedAt: new Date(offset * 1000).toISOString(),
+    key: null, messageType: null, lane: 'l', colour, entity: null, preview: null,
+  })
+  it.each([
+    ['x', [1, FADED_ALPHA, FADED_ALPHA, FADED_ALPHA]],
+    ['(none)', [FADED_ALPHA, FADED_ALPHA, 1, FADED_ALPHA]],
+    [null, [1, 1, 1, FADED_ALPHA]],
+  ] as const)('with highlight %s fades the other markers, on top of dim chips', (highlight, alphas) => {
+    const { ctx, marks } = recordingContext()
+    drawLaneMarkers(ctx, { top: 28, height: 44, colour: '#3182ce', buckets: [], colourOf: () => '#000', highlight,
+      events: [at(1, 'x'), at(2, 'y'), at(3, null), at(4, 'x')], isDimmed: e => e.offset === 4 }, { t0: 0, t1: 10_000 }, size)
+    expect(marks.map(m => m.alpha)).toEqual(alphas)
+  })
+})

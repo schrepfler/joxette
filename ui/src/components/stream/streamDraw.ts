@@ -2,7 +2,7 @@
 // Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
 // Modified for Joxette: Joxette tokens; density bars come from server buckets and stack by colour share.
 // No StreamView fonts, logos or broker icons are used.
-import type { DensityBucket, StreamEvent } from '../../api/streamTimeline'
+import { NONE_LANE, type DensityBucket, type StreamEvent } from '../../api/streamTimeline'
 import { AXIS_H, eventTime, msPerPx, niceCeil, xAt, type View } from './streamLayout'
 
 const MINUTE = 60_000
@@ -133,6 +133,9 @@ export function drawAxis(ctx: CanvasRenderingContext2D, view: View, size: Size, 
 }
 
 // ---- lanes ---------------------------------------------------------------------------------
+/** The alpha of faded events and colour slices: dim chips and the legend highlight share it. */
+export const FADED_ALPHA = 0.25
+
 export interface DrawLane {
   top: number
   height: number
@@ -141,6 +144,8 @@ export interface DrawLane {
   events: StreamEvent[]
   colourOf(value: string | null): string
   isDimmed(e: StreamEvent): boolean
+  /** The colour value the legend highlights (hover or focus): every other colour value is drawn faded. Null or absent: none. */
+  highlight?: string | null
 }
 
 const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
@@ -205,6 +210,8 @@ export function drawLaneDensity(ctx: CanvasRenderingContext2D, lane: DrawLane, v
   const bottom = lane.top + lane.height - 3
   const room = lane.height - (compact ? 7 : 16)
   const width = Math.max(1, stepMs / perPx - 1)
+  /** A colour value (null: the lane-colour rest) other than the legend's highlight. */
+  const faded = (value: string | null) => lane.highlight != null && value !== lane.highlight
 
   // Pass 1, lane colour: buckets without colour shares, and any count the shares do not cover (on top).
   let any = false
@@ -222,6 +229,7 @@ export function drawLaneDensity(ctx: CanvasRenderingContext2D, lane: DrawLane, v
     any = true
   }
   if (any) {
+    ctx.globalAlpha = faded(null) ? FADED_ALPHA : 1
     ctx.fillStyle = softOf(lane.colour)
     ctx.fill()
   }
@@ -253,10 +261,12 @@ export function drawLaneDensity(ctx: CanvasRenderingContext2D, lane: DrawLane, v
       }
     }
     if (any) {
+      ctx.globalAlpha = faded(value) ? FADED_ALPHA : 1
       ctx.fillStyle = softOf(lane.colourOf(value))
       ctx.fill()
     }
   }
+  ctx.globalAlpha = 1
 
   // Pass 3: the bright top edges.
   ctx.beginPath()
@@ -278,14 +288,14 @@ export function drawLaneDensity(ctx: CanvasRenderingContext2D, lane: DrawLane, v
   return full
 }
 
-/** index.html 1087-1097: a 2 px mark per event, half the lane tall; dimmed events at 25 %. */
+/** index.html 1087-1097: a 2 px mark per event, half the lane tall; dimmed events and other colour values than the legend's highlight faded. */
 export function drawLaneMarkers(ctx: CanvasRenderingContext2D, lane: DrawLane, view: View, size: Size): void {
   const markH = Math.min(24, Math.round(lane.height * 0.5))
   const y = lane.top + (lane.height - markH) / 2
   for (const e of lane.events) {
     const t = eventTime(e)
     if (t < view.t0 || t >= view.t1) continue
-    ctx.globalAlpha = lane.isDimmed(e) ? 0.25 : 1
+    ctx.globalAlpha = lane.isDimmed(e) || (lane.highlight != null && (e.colour ?? NONE_LANE) !== lane.highlight) ? FADED_ALPHA : 1
     ctx.fillStyle = e.colour === null ? lane.colour : lane.colourOf(e.colour)
     ctx.fillRect(snap(xAt(t, view, size.w), size.dpr) - 1, y, 2, markH)
   }

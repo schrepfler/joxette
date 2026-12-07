@@ -41,6 +41,10 @@ export interface StreamCanvasProps {
   colourOfValue: (value: string) => string
   /** The colour dimension, named in the tooltip with the value (colour is never the only cue). */
   colourBy?: string | null
+  /** The legend's highlighted colour value (hover or focus): other colour values are drawn faded. Exposed as `data-highlight`. */
+  highlight?: string | null
+  /** The colour value of the event under the pointer (null off an event), for the legend. Reported only with `colourBy`. */
+  onHoverColour?: (value: string | null) => void
   onView: (v: View, how: { remember: boolean; unpin: boolean }) => void
   onSelect: (e: StreamEvent | null) => void
   /** A stacked panel's index: its hover time is shared, and other panels' hover draws a crosshair here. */
@@ -96,6 +100,13 @@ export function StreamCanvas(props: StreamCanvasProps) {
   const laneIndex = useMemo(() => new Map(props.lanes.map((l, i) => [l.key, i])), [props.lanes])
   const laneIndexRef = useRef(laneIndex)
   laneIndexRef.current = laneIndex
+  /** The colour value last reported through onHoverColour: a pointer move reports only a change. */
+  const hoverColourRef = useRef<string | null>(null)
+  const reportHoverColour = (value: string | null) => {
+    if (hoverColourRef.current === value) return
+    hoverColourRef.current = value
+    propsRef.current.onHoverColour?.(value)
+  }
 
   const setOver = useCallback((v: boolean) => {
     overRef.current = v
@@ -225,12 +236,15 @@ export function StreamCanvas(props: StreamCanvasProps) {
   // ---- base layer (index.html 987-1140) ----------------------------------------------------
   const drawBase = (view: View) => {
     const canvas = baseRef.current
+    const p = propsRef.current
     if (canvas) {
       canvas.dataset.viewFrom = String(Math.round(view.t0))
       canvas.dataset.viewTo = String(Math.round(view.t1))
+      // The legend highlight being drawn, for tests (spec §5: checked through draw state, not pixels).
+      if (p.highlight != null) canvas.dataset.highlight = p.highlight
+      else delete canvas.dataset.highlight
     }
     const ctx = canvas?.getContext('2d', { alpha: false })
-    const p = propsRef.current
     const size = sizeRef.current
     const { colors, mono } = themeRef.current
     if (!ctx || size.w === 0) return
@@ -245,7 +259,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
     const stepMs = p.stepSeconds * 1000
     // One scratch lane, reused for every row.
     const scratch: DrawLane = {
-      top: 0, height: p.laneHeight, colour: '', buckets: [], events: [], isDimmed: p.isDimmed,
+      top: 0, height: p.laneHeight, colour: '', buckets: [], events: [], isDimmed: p.isDimmed, highlight: p.highlight ?? null,
       colourOf: v => (v === null ? scratch.colour : p.colourOfValue(v)),
     }
     for (let i = 0; i < p.lanes.length; i++) {
@@ -401,7 +415,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
     baseDirty.current = true
     frameRef.current()
   }, [props.lanes, props.stepSeconds, props.laneHeight, props.scrollTop, props.compact, props.selectedKey, props.trace,
-    props.isDimmed, props.colourOfValue, theme, size])
+    props.isDimmed, props.colourOfValue, props.highlight, theme, size])
 
   // The view and live: draw only if the resulting view moved (a held live view ignores the prop's position).
   useEffect(() => {
@@ -481,6 +495,11 @@ export function StreamCanvas(props: StreamCanvasProps) {
     setHover(point)
     const panelId = propsRef.current.panelId
     if (panelId !== undefined) setSharedHover(panelId, timeAt(point.x, drawnView.current, sizeRef.current.w))
+    // Spec §2: the legend marks the entry of the event under the pointer.
+    if (propsRef.current.colourBy && !press.current?.dragging) {
+      const ev = pickAt(point.x, point.y)
+      reportHoverColour(ev ? ev.colour ?? NONE_LANE : null)
+    }
     const pr = press.current
     if (!pr) return
     if (!pr.dragging && Math.abs(point.x - pr.x) <= 3) return
@@ -554,6 +573,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
       onPointerLeave={() => {
         setOver(false)
         setHover(null)
+        reportHoverColour(null)
         if (props.panelId !== undefined) setSharedHover(props.panelId, null)
       }}>
       <canvas

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createRef, Profiler, type MutableRefObject } from 'react'
-import { StreamCanvas, type CanvasLane } from './StreamCanvas'
+import { StreamCanvas, type CanvasLane, type StreamCanvasProps } from './StreamCanvas'
 import { streamHoverStore } from '../../stores/streamHover'
 import { AXIS_H } from './streamLayout'
 import type { StreamEvent } from '../../api/streamTimeline'
@@ -343,5 +343,35 @@ describe('StreamCanvas lane snapshot (Alt-drag preview)', () => {
     expect(snapshotRef.current!('0')).toBeNull()                       // scrolled above the axis
     unmount()
     expect(snapshotRef.current).toBeNull()
+  })
+})
+
+describe('legend highlight and hover colour (spec §2)', () => {
+  const coloured: CanvasLane[] = [{ ...lanes[0], events: [{ ...ev(1, 500), colour: 'PAID' }, ev(2, 900)] }]
+  const base: StreamCanvasProps = {
+    lanes: coloured, view: { t0: 0, t1: 1000 }, live: false, stepSeconds: 1, laneHeight: 44, scrollTop: 0,
+    limits: { minMs: 100, maxMs: 1e9 }, compact: false, selectedKey: null, trace: [], isDimmed: () => false,
+    colourOfValue: () => '#000000', colourBy: 'messageType', onView: () => {}, onSelect: () => {},
+  }
+  it('exposes the drawn highlight as data-highlight', () => {
+    const { rerender } = render(<StreamCanvas {...base} highlight="PAID" />)
+    expect(screen.getByTestId('stream-canvas').dataset.highlight).toBe('PAID')
+    rerender(<StreamCanvas {...base} highlight={null} />)
+    expect(screen.getByTestId('stream-canvas').dataset.highlight).toBeUndefined()
+  })
+  it('reports the colour value of the event under the pointer once per change, (none) for none, null off events', () => {
+    const onHoverColour = vi.fn()
+    render(<StreamCanvas {...base} onHoverColour={onHoverColour} />)
+    const canvas = screen.getByTestId('stream-canvas')
+    const y = AXIS_H + 22
+    for (const x of [500, 501, 900, 700]) fireEvent.pointerMove(canvas, { clientX: x, clientY: y, pointerId: 1 })
+    fireEvent.pointerLeave(canvas.parentElement!)
+    expect(onHoverColour.mock.calls.map(c => c[0])).toEqual(['PAID', '(none)', null])
+  })
+  it('reports nothing without a colour dimension', () => {
+    const onHoverColour = vi.fn()
+    render(<StreamCanvas {...base} colourBy={null} onHoverColour={onHoverColour} />)
+    fireEvent.pointerMove(screen.getByTestId('stream-canvas'), { clientX: 500, clientY: AXIS_H + 22, pointerId: 1 })
+    expect(onHoverColour).not.toHaveBeenCalled()
   })
 })
