@@ -473,7 +473,7 @@ test('the topic and entity timeline pages render the new component', async ({ pa
 
 test('the entity type timeline shows one lane per entity', async ({ page }) => {
   const mock = await mockBackend(page)
-  await page.goto(`/entities/order/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await page.goto(`/entities/order/timeline?${windowQuery(FROM, FROM + HOUR)}&lanes=${encodeURIComponent('entity:order')}`)
   await expect.poll(() => lastDensityParam(mock, 'entityType')).toBe('order')
   await expect.poll(() => lastDensityParam(mock, 'lanesBy')).toBe('entity:order')
   await expect(page.getByTestId('stream-lane-o-1')).toBeVisible()
@@ -484,10 +484,22 @@ test('the entity type timeline shows one lane per entity', async ({ page }) => {
   expect(mock.violations).toEqual([])
 })
 
+test('a first visit to a topic gives one lane coloured by message type, with its legend', async ({ page }) => {
+  const mock = await mockBackend(page)
+  await page.goto(`/topics/orders/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await expect.poll(() => lastDensityParam(mock, 'lanesBy')).toBe('topic')
+  expect(lastDensityParam(mock, 'colourBy')).toBe('messageType')
+  await expect(page.getByTestId('stream-canvas')).toHaveAttribute('data-lanes', '1')
+  await expect(page.getByTestId('stream-lane-orders')).toBeVisible()
+  await expect(page.getByTestId('stream-legend')).toHaveAttribute('aria-label', 'Colour legend: messageType')
+  await expect(page.getByTestId('stream-legend-entry')).toHaveCount(2)
+  expect(mock.violations).toEqual([])
+})
+
 test('an entity type timeline opened on an empty window fits onto its recorded range once', async ({ page }) => {
   const mock = await mockBackend(page)
   const empty = FROM + 5 * HOUR
-  await page.goto(`/entities/order/timeline?${windowQuery(empty, empty + HOUR)}`)
+  await page.goto(`/entities/order/timeline?${windowQuery(empty, empty + HOUR)}&lanes=${encodeURIComponent('entity:order')}`)
   await expect.poll(() => mock.range.map(u => u.searchParams.get('entityType'))).toEqual(['order'])
   await expect.poll(() => urlWindow(page).from).toBeLessThan(ENTITY_FROM)
   expect(urlWindow(page).to).toBeGreaterThan(ENTITY_TO - SECOND)

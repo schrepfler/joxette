@@ -153,12 +153,18 @@ describe('StreamTimeline', () => {
     })
   })
 
-  it('first visit groups by the routed entity type, and a lanes change is remembered per source', async () => {
+  it('a first visit lanes by topic and colours by message type, and a lanes change is remembered per source', async () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
     mount('/?src=topics:orders')
-    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('entity:order'))
-    commitText(screen.getByRole('combobox', { name: 'Lanes' }), 'messageType')
-    expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'messageType', colourBy: null })
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'topic', colourBy: 'messageType' }))
+    commitText(screen.getByRole('combobox', { name: 'Lanes' }), 'partition')
+    expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'partition', colourBy: 'messageType' })
+  })
+
+  it('a first visit without message types colours by the first routed entity type', async () => {
+    fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order', 'customer'], messageTypes: false, sampled: 1 })
+    mount('/?src=topics:orders')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'topic', colourBy: 'entity:order' }))
   })
 
   it('an explicit lanes= wins over the remembered grouping', async () => {
@@ -184,13 +190,13 @@ describe('StreamTimeline', () => {
     expect(densitySpy).not.toHaveBeenCalled()
     expect(screen.queryByText(/No events in this range/)).toBeNull()
     await act(async () => answer({ paths: [], entityTypes: [], messageTypes: true, sampled: 1 }))
-    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('messageType'))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'topic', colourBy: 'messageType' }))
   })
 
-  it('falls back to the source default lanes when /fields fails on a first visit', async () => {
+  it('falls back to topic lanes and no colour when /fields fails on a first visit', async () => {
     fieldsSpy.mockRejectedValue(new Error('503 Service Unavailable'))
     mount('/?src=topics:orders')
-    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('partition'))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'topic', colourBy: null }))
   })
 
   it('a source change uses the new source\'s remembered grouping, and going back uses the first one\'s', async () => {
@@ -199,7 +205,7 @@ describe('StreamTimeline', () => {
     ] as unknown as Awaited<ReturnType<typeof topicsApi.list>>)
     localStorage.setItem('joxette.timeline.grouping.orders,payments', '{"lanesBy":"messageType","colourBy":"partition"}')
     mount('/?src=topics:orders')
-    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('partition'))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('topic'))
     commitText(screen.getByRole('combobox', { name: 'Lanes' }), 'topic')
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('topic'))
 
@@ -730,7 +736,7 @@ describe('StreamTimeline final-review fixes', () => {
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('entity:order:o-7'))
   })
 
-  it('opens every entity of a type from the source picker, one lane per entity', async () => {
+  it('opens every entity of a type from the source picker, laned by topic and coloured by the type', async () => {
     vi.spyOn(entitiesApi, 'list').mockResolvedValue([{ entityType: 'order' }, { entityType: 'payment' }] as never)
     const router = mount('/?src=topics:orders&lanes=topic')
     fireEvent.click(await screen.findByTestId('stream-source'))
@@ -740,7 +746,7 @@ describe('StreamTimeline final-review fixes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open type' }))
     await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('entities:payment'))
     await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({
-      source: { kind: 'entityType', type: 'payment' }, lanesBy: 'entity:payment' }))
+      source: { kind: 'entityType', type: 'payment' }, lanesBy: 'topic', colourBy: 'entity:payment' }))
     expect(screen.getByTestId('stream-source').textContent).toBe('payment (all)')
   })
 
@@ -748,7 +754,7 @@ describe('StreamTimeline final-review fixes', () => {
     fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
     mount('/?src=entities:order')
     const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
-    await waitFor(() => expect((lanes as HTMLInputElement).value).toBe('Entity · order'))
+    await waitFor(() => expect((lanes as HTMLInputElement).value).toBe('Topic'))
     expect(optionsOf(lanes)).toContain('Entity · order')
   })
 

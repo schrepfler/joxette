@@ -140,6 +140,7 @@ const FILTER_MODE_TITLES: Record<FilterMode, string> = {
   hide: 'New filters hide: matching events are removed',
   only: 'Show only matching events',
 }
+// The cycle order (nextFilterMode) follows the key order of FILTER_MODE_TITLES.
 const FILTER_MODES = Object.keys(FILTER_MODE_TITLES) as FilterMode[]
 
 /** What a chip's mode does, for its mode button's title. */

@@ -43,17 +43,17 @@ export function writeGrouping(s: StreamSource, g: Grouping, storage: Storage | n
   }
 }
 
-/** The backend's own default: partition for one topic, topic for several topics or an entity, the entity for a type. */
-export function sourceDefaultLanes(s: StreamSource): LaneDimension {
-  if (s.kind === 'entityType') return `entity:${s.type}`
-  return s.kind === 'topics' && s.topics.length === 1 ? 'partition' : 'topic'
-}
-
-export function firstVisitLanes(s: StreamSource, fields: FieldsLike | null): LaneDimension {
-  if (s.kind === 'entityType') return `entity:${s.type}`
-  if (fields && s.kind === 'topics' && fields.entityTypes.length > 0) return `entity:${fields.entityTypes[0]}`
-  if (fields?.messageTypes) return 'messageType'
-  return sourceDefaultLanes(s)
+/**
+ * Spec §1, colour first: a first visit lanes every source kind by `topic` (one topic is one lane) and colours by the
+ * message type when the sample has one, else by an entity type (an entity type source's own; for topics the first
+ * routed one, when it is a valid dimension), else not at all. Without /timeline/fields (it failed) there is no colour.
+ * A single-entity source never gets an entity colour (the server answers 400).
+ */
+export function firstVisitGrouping(s: StreamSource, fields: FieldsLike | null): Grouping {
+  if (!fields) return { lanesBy: 'topic', colourBy: null }
+  if (fields.messageTypes) return { lanesBy: 'topic', colourBy: 'messageType' }
+  const type = s.kind === 'entityType' ? s.type : s.kind === 'topics' ? fields.entityTypes[0] : undefined
+  return { lanesBy: 'topic', colourBy: type === undefined ? null : parseDimension(`entity:${type}`) }
 }
 
 const routedOrUnknown = (d: LaneDimension | null, fields: FieldsLike | null) => {
@@ -89,5 +89,6 @@ export function resolveGrouping(source: StreamSource | null, url: { lanesBy: Lan
     return { lanesBy: remembered.lanesBy, colourBy }
   }
   if (!fieldsSettled) return null
-  return { lanesBy: firstVisitLanes(source, fields), colourBy: url.colourBy }
+  const first = firstVisitGrouping(source, fields)
+  return { lanesBy: first.lanesBy, colourBy: url.colourBy ?? first.colourBy }
 }

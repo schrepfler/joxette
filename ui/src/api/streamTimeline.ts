@@ -28,7 +28,7 @@ export interface StreamQueryParams {
   source: StreamSource
   lanesBy: LaneDimension
   colourBy: LaneDimension | null
-  /** Chips; only mode 'hide' is sent to the server. */
+  /** Chips; only modes 'hide' and 'only' are sent to the server. */
   hide: FilterChip[]
   pinned: string[]
 }

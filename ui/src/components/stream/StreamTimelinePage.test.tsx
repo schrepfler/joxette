@@ -131,7 +131,7 @@ describe('StreamTimelinePage', () => {
   it('titles an entity type panel "<type> (all)"', async () => {
     mountPage('/?p0.src=entities:order&p1.src=topics:payments&p1.lanes=topic')
     expect(await screen.findByText('Timeline 1 · order (all)')).toBeTruthy()
-    await waitFor(() => expect(densitySpy.mock.calls.find(c => c[0].source.kind === 'entityType')?.[0].lanesBy).toBe('entity:order'))
+    await waitFor(() => expect(densitySpy.mock.calls.find(c => c[0].source.kind === 'entityType')?.[0].lanesBy).toBe('topic'))
   })
 
   it('Fit spans every panel\'s source and Back returns to the shared view before it', async () => {
