@@ -28,6 +28,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+// CursorSignature throws until a key is installed; in production CursorSigningKey does that.
+@org.junit.jupiter.api.extension.ExtendWith(com.joxette.replay.CursorSigningKeyTestExtension.class)
 class StreamServiceTest {
 
     static final Instant T0 = Instant.parse("2026-12-06T10:00:00Z");
@@ -327,5 +329,64 @@ class StreamServiceTest {
     void anUnknownEntityTypeInAHideFilterIsNotFound() {
         StreamQuery q = StreamQuery.of("orders.events", null, "topic", null, new String[]{"hide:entity:ghost:1"}, null, T0, T1);
         assertThatThrownBy(() -> service.density(q, 60)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void aSameTypeHideFilterOnEntityLanesDropsThatEntitysRows() throws Exception {
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("orders.events", 0, 2, 6, null, "{}");
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        StreamQuery hide = StreamQuery.of("orders.events", null, "entity:order", null, new String[]{"hide:entity:order:o-1"}, null, T0, T1);
+
+        assertThat(service.events(hide, 10, null, null).events()).extracting(StreamEvent::offset, e -> e.entity().id())
+                .containsExactly(tuple(2L, "o-2"));
+        DensityResponse d = service.density(hide, 60);
+        assertThat(d.lanes()).extracting(DensityLane::lane, DensityLane::total).containsExactly(tuple("o-2", 1L));
+        assertThat(d.unattributed()).isZero();   // hide filters do not touch unattributed
+    }
+
+    @Test
+    void colourByEntityWithTopicLanesCountsOncePerEntity() throws Exception {
+        row("orders.events", 0, 1, 5, null, "{}");
+        row("orders.events", 0, 2, 6, null, "{}");
+        row("orders.events", 0, 3, 7, null, "{}");          // routed to no order
+        entityRow("o-1", 0, 1, 5);
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+
+        DensityResponse d = service.density(q("orders.events", "topic", "entity:order", null), 60);
+
+        assertThat(d.colourBy()).isEqualTo("entity:order");
+        assertThat(d.lanes()).singleElement().satisfies(l -> {
+            assertThat(l.lane()).isEqualTo("orders.events");
+            assertThat(l.total()).isEqualTo(3);
+            assertThat(l.buckets()).singleElement().extracting(DensityBucket::byColour)
+                    .isEqualTo(Map.of("o-1", 2L, "o-2", 1L));
+        });
+        assertThat(d.unattributed()).isEqualTo(1L);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 2, 3})
+    void pagesSplittingOneMessagesEntitiesNeitherSkipNorRepeat(int limit) throws Exception {
+        row("orders.events", 0, 2, 6, null, "{}");
+        row("orders.events", 0, 3, 7, null, "{}");
+        entityRow("o-1", 0, 2, 6);
+        entityRow("o-2", 0, 2, 6);
+        entityRow("o-3", 0, 2, 6);
+        entityRow("o-1", 0, 3, 7);
+        StreamQuery q = q("orders.events", "entity:order", null, null);
+
+        List<String> seen = new ArrayList<>();
+        String cursor = null;
+        for (int page = 0; page < 10; page++) {
+            StreamEventPage p = service.events(q, limit, cursor, null);
+            p.events().forEach(e -> seen.add(e.offset() + ":" + e.entity().id()));
+            if (!p.hasMore()) break;
+            cursor = p.cursor();
+        }
+        assertThat(seen).containsExactly("2:o-1", "2:o-2", "2:o-3", "3:o-1");
     }
 }

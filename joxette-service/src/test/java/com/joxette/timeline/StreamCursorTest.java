@@ -47,4 +47,20 @@ class StreamCursorTest {
         String tampered = "X" + encoded.substring(1);
         assertThatThrownBy(() -> StreamCursor.decode(tampered)).isInstanceOf(InvalidCursorException.class);
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"o-1", "with|pipes|and spaces", "ünï"})
+    void roundTripsAnEntityId(String entityId) {
+        StreamCursor c = new StreamCursor(1_796_515_200_123_456L, "orders.events", 2, 99_000L, entityId);
+        assertThat(StreamCursor.decode(c.encode())).isEqualTo(c);
+    }
+
+    @Test
+    void aCursorWithoutAnEntityIdKeepsTheOriginalEncoding() {
+        String v1 = com.joxette.replay.CursorSignature.sign("s1|" + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("1|0|1|a".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertThat(StreamCursor.decode(v1)).isEqualTo(new StreamCursor(1L, "a", 0, 1L));
+        assertThat(StreamCursor.decode(v1).entityId()).isNull();
+        assertThat(new StreamCursor(1L, "a", 0, 1L).encode()).isEqualTo(v1);
+    }
 }

@@ -286,4 +286,21 @@ class StreamSqlTest {
                 .doesNotContain("OR 1=1");
         assertThat(sql.params()).contains("x' OR 1=1 --", MessageRouter.computeBucket("order", "x' OR 1=1 --", 256));
     }
+
+    @Test
+    void entityHideSubqueryIsBoundedByTheWindow() {
+        StreamQuery q = query("orders.events", "topic", null, new String[]{"hide:entity:order:o-1"}, null);
+        ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of()).withFilterBuckets(Map.of("order", 256));
+        String text = sql.density(src, q, 60, T0, T1).sql();
+        assertThat(text).contains("x.kafka_offset = src.kafka_offset AND x.kafka_timestamp >= make_timestamptz(CAST(? AS BIGINT))"
+                + " AND x.kafka_timestamp < make_timestamptz(CAST(? AS BIGINT)))");
+    }
+
+    @Test
+    void anEntityHideWithoutItsBucketCountIsAProgrammingError() {
+        StreamQuery q = query("orders.events", "topic", null, new String[]{"hide:entity:order:o-1"}, null);
+        ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> sql.density(src, q, 60, T0, T1))
+                .isInstanceOf(IllegalStateException.class);
+    }
 }

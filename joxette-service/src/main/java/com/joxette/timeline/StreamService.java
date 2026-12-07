@@ -150,8 +150,10 @@ public class StreamService {
         String next = null;
         if (hasMore) {
             Fetched last = page.get(page.size() - 1);
+            // with entity lanes one message has a row per entity: the entity id completes the position
+            String entityId = src.entityLanes() == null ? null : last.event().entity().id();
             next = new StreamCursor(last.timestampMicros(), last.event().topic(), last.event().partition(),
-                    last.event().offset()).encode();
+                    last.event().offset(), entityId).encode();
         }
         return new StreamEventPage(page.stream().map(Fetched::event).toList(), next, hasMore);
     }

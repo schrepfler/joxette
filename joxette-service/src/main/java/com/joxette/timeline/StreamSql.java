@@ -67,7 +67,7 @@ public final class StreamSql {
         colour(s, q.colourBy());
         s.text(" AS colour, epoch_ms(time_bucket(to_seconds(").param("CAST(? AS BIGINT)", stepSeconds)
          .text("), kafka_timestamp, " + EPOCH + ")) AS t FROM src");
-        where(s, src, q.hideFilters());
+        where(s, src, q.hideFilters(), alignedFrom, alignedTo);
         s.text("), counted AS (SELECT lane, colour, t, count(*) AS n FROM keyed GROUP BY lane, colour, t)");
         s.text(", totals AS (SELECT lane, sum(n) AS total, ");
         if (q.pinned().isEmpty()) {
@@ -139,7 +139,7 @@ public final class StreamSql {
         s.text(" AS lane, ");
         colour(s, q.colourBy());
         s.text(" AS colour FROM src");
-        where(s, src, q.hideFilters());
+        where(s, src, q.hideFilters(), from, q.to());
         if (find != null) {
             s.text(" AND ");
             find(s, src, find, findEntityTypes, q.from(), q.to());
@@ -148,14 +148,21 @@ public final class StreamSql {
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview" + (withRaw ? ", kafka_value, headers" : "") + " FROM keyed");
+        // With entity lanes a message has one row per entity, so entity_id completes the key. A cursor without one
+        // (an older cursor) resumes after the whole message, as before.
+        boolean byEntity = src.entityLanes() != null;
         if (after != null) {
-            s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset) > (")
+            boolean withEntity = byEntity && after.entityId() != null;
+            s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset" + (withEntity ? ", entity_id" : "") + ") > (")
              .param("CAST(? AS BIGINT)", after.timestampMicros()).text(", ")
              .param("CAST(? AS VARCHAR)", after.topic()).text(", ")
              .param("CAST(? AS INTEGER)", after.partition()).text(", ")
-             .param("CAST(? AS BIGINT)", after.offset()).text(")");
+             .param("CAST(? AS BIGINT)", after.offset());
+            if (withEntity) s.text(", ").param("CAST(? AS VARCHAR)", after.entityId());
+            s.text(")");
         }
-        s.text(" ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset LIMIT ").param("CAST(? AS INTEGER)", limit);
+        s.text(" ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : "") + " LIMIT ")
+         .param("CAST(? AS INTEGER)", limit);
         return s.build();
     }
 
@@ -234,12 +241,12 @@ public final class StreamSql {
         else value(s, d);
     }
 
-    private static void where(Sql s, ResolvedSource src, List<StreamFilter> hide) {
+    private static void where(Sql s, ResolvedSource src, List<StreamFilter> hide, Instant from, Instant to) {
         s.text(" WHERE TRUE");
         for (StreamFilter f : hide) {
             s.text(" AND ");
             if (f.key().kind() == StreamDimension.Kind.ENTITY) {
-                entityHide(s, src, f.key().arg(), f.value());
+                entityHide(s, src, f.key().arg(), f.value(), from, to);
                 continue;
             }
             value(s, f.key());
@@ -252,7 +259,7 @@ public final class StreamSql {
      * type's entity table, else a {@code NOT EXISTS} against it, pruned by the id's bucket. Must sit in a query over the
      * {@code src} CTE. {@code type} matched {@link StreamLimits#ENTITY_TYPE}.
      */
-    private static void entityHide(Sql s, ResolvedSource src, String type, String id) {
+    private static void entityHide(Sql s, ResolvedSource src, String type, String id, Instant from, Instant to) {
         if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) {
             throw new IllegalArgumentException("invalid entity type in a hide filter: " + type);
         }
@@ -262,11 +269,17 @@ public final class StreamSql {
             s.text("entity_id <> ").param("CAST(? AS VARCHAR)", id);
             return;
         }
-        int buckets = src.filterBuckets().getOrDefault(type, StreamCatalog.DEFAULT_BUCKETS);
+        Integer buckets = src.filterBuckets().get(type);
+        if (buckets == null) {
+            throw new IllegalStateException("no bucket count resolved for hide-filter entity type '" + type + "'");
+        }
         s.text("NOT EXISTS (SELECT 1 FROM lake.main.entity_" + type + " x WHERE x.bucket = ")
          .param("CAST(? AS INTEGER)", MessageRouter.computeBucket(type, id, buckets))
          .text(" AND x.entity_id = ").param("CAST(? AS VARCHAR)", id)
-         .text(" AND x.topic = src.topic AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset)");
+         .text(" AND x.topic = src.topic AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset");
+        if (from != null) s.text(" AND x.kafka_timestamp >= make_timestamptz(").param("CAST(? AS BIGINT)", micros(from)).text(")");
+        if (to != null) s.text(" AND x.kafka_timestamp < make_timestamptz(").param("CAST(? AS BIGINT)", micros(to)).text(")");
+        s.text(")");
     }
 
     private static void find(Sql s, ResolvedSource src, StreamFind find, List<EntityTypeBuckets> entityTypes,
