@@ -224,7 +224,7 @@ describe('useStreamData', () => {
     expect(serverDimmed(live, dimKeyOf([{ ...dim, value: 'us' }]))).toBeUndefined()
   })
 
-  it('after a live dim change, refetches the events gap once the new connection opens, and never density', async () => {
+  it('after a live dim change, refetches the reconnect gap (density and events) only once the new connection opens', async () => {
     const d = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 60_000] }))
     const e = vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [event('a', NOW - 60_000, 1)], cursor: null, hasMore: false })
     const input: StreamDataInput = { query: Q, view: VIEW, live: true, widthPx: 1000, nowMs: NOW }
@@ -235,16 +235,18 @@ describe('useStreamData', () => {
     const first = FakeEventSource.latest()
     const dn = d.mock.calls.length
     const dim: FilterChip = { mode: 'dim', key: 'messageType', value: 'Paid' }
+    const withDim = () => e.mock.calls.filter(c => c[0].hide.length === 1).length
     rerender({ ...input, query: { ...Q, hide: [dim] } })
     await waitFor(() => expect(FakeEventSource.latest()).not.toBe(first))
-    await waitFor(() => expect(e.mock.calls.filter(c => c[0].hide.length === 1).length).toBeGreaterThan(0))
+    await waitFor(() => expect(withDim()).toBeGreaterThan(0))
     await waitFor(() => expect(result.current.loading).toBe(false))
     await new Promise(r => setTimeout(r, 50))
-    const beforeOpen = e.mock.calls.filter(c => c[0].hide.length === 1).length
-    expect(d.mock.calls.length).toBe(dn)                             // no gap refetch before the new connection opens
+    expect(d.mock.calls.length).toBe(dn)                             // nothing before the new connection opens
+    const beforeOpen = withDim()
     act(() => FakeEventSource.latest().open())
-    await waitFor(() => expect(e.mock.calls.filter(c => c[0].hide.length === 1).length).toBeGreaterThan(beforeOpen))
-    expect(d.mock.calls.length).toBe(dn)
+    await waitFor(() => expect(d.mock.calls.length).toBeGreaterThan(dn))
+    await waitFor(() => expect(withDim()).toBeGreaterThan(beforeOpen))
+    expect(d.mock.calls.at(-1)![0].hide).toEqual([dim])             // the gap reads the current query (density sends no dim)
   })
 
   it('pinning refetches density but not events', async () => {

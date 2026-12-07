@@ -21,6 +21,8 @@ public final class StreamSql {
     static final String EPOCH = "TIMESTAMPTZ '1970-01-01 00:00:00+00'";
     static final String KEY_TEXT = "COALESCE(TRY(decode(kafka_key)), base64(kafka_key))";
     static final String VALUE_TEXT = "TRY(decode(kafka_value))";
+    /** The columns of an events row ({@code kafka_value, headers} only on request). */
+    private static final String EVENT_COLUMNS = "topic, kafka_partition, kafka_offset, ts_us, ra_us, key_text, message_type, lane, colour, entity_id, preview";
     private static final Pattern ENTITY_TYPE = Pattern.compile("[a-z][a-z0-9_]*");
 
     // ------------------------------------------------------------------ config tables
@@ -130,7 +132,8 @@ public final class StreamSql {
         boolean jsonDims = q.dims().stream().anyMatch(d -> d.key().kind() == StreamDimension.Kind.JSON);
         if (dims) {
             // judged only on the page's rows: an outer select over the limited rows (its params come first in the text)
-            s.text("SELECT page.*, ");
+            // the page's columns, without the ones only the chips read (headers, value_text) unless the caller reads them
+            s.text("SELECT " + EVENT_COLUMNS + (withRaw ? ", kafka_value, headers" : "") + ", ");
             dimmed(s, src, q.dims());
             s.text(" AS dimmed FROM (");
         }
@@ -158,8 +161,8 @@ public final class StreamSql {
         s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview"
-                + (withRaw || dims ? ", kafka_value, headers" : "") + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "")
-                + " FROM keyed");
+                + (withRaw ? ", kafka_value, headers" : dims ? ", headers" : "")
+                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + " FROM keyed");
         // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
         // A cursor without one (an older cursor) resumes after the whole message, as before.
         boolean byEntity = rowPerEntity(src);

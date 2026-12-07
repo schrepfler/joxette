@@ -203,7 +203,8 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
  *
  * A dim change keeps everything else: the live buffer, events mode and, until the new chunks answer, the
  * previous dim chips' events as placeholders (their `dimmed` answers other chips, so `serverDimmed` ignores it
- * and the browser judges them). Live, it also refetches the gap once follow reconnects with the new chips.
+ * and the browser judges them). Density keys do not change, but live, once follow reopens with the new chips,
+ * the reconnect gap is refetched (density and events) as after any reconnect.
  *
  * Live merge: follow events sit in a buffer capped at LIVE_BUFFER_MAX, de-duplicated by event key and
  * pruned once a loaded chunk, fetched after the event arrived, contains it. A reconnect or `available`
@@ -500,24 +501,18 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     void qc.refetchQueries({ queryKey: densityChunkKey(did, s, chunkStartFor(now, s)) })
   }, [qc])
 
-  // A dim change reconnects follow with the new chips. Events that arrive between the new events requests and the new
-  // connection's open would be lost, so once the connection with these chips first opens, the events chunks from the
-  // change on are fetched again (density is not: its key and live counts do not depend on dim chips).
-  const dimGap = useRef<{ baseId: string; dimKey: string; pending: boolean; since: number }>({ baseId, dimKey, pending: false, since: 0 })
+  // A dim change reconnects follow with the new chips. Events published while it reconnected are in neither the loaded
+  // chunks nor the live buffer, so once the connection with these chips first opens, the gap is refetched like after any
+  // reconnect: density and events from the end of the loaded data.
+  const dimGap = useRef({ baseId, dimKey, pending: false })
   if (dimGap.current.baseId !== baseId || dimGap.current.dimKey !== dimKey) {
-    dimGap.current = { baseId, dimKey, pending: live && dimGap.current.baseId === baseId, since: nowMs }
+    dimGap.current = { baseId, dimKey, pending: live && dimGap.current.baseId === baseId }
   }
-  const refetchEventsAfterDimChange = useCallback(() => {
-    const { id: eid, step: s } = latest.current
-    const from = chunkStartFor(dimGap.current.since, s)
-    void qc.refetchQueries({ queryKey: ['stream', 'events', eid, s], predicate: q => (q.queryKey[4] as number) >= from })
-  }, [qc])
-
   const { connected } = useStreamFollow(live && query ? streamTimelineApi.followUrl(query) : null, {
     onOpen: ({ first, dimKey: opened }) => {
       if (!first || !dimGap.current.pending || opened !== dimGap.current.dimKey) return
       dimGap.current.pending = false
-      refetchEventsAfterDimChange()
+      void refetchGap()
     },
     onEvent: e => {
       const k = eventKey(e)

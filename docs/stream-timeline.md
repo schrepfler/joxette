@@ -62,7 +62,8 @@ Header values are the stored text: UTF-8, or standard base64 for non-UTF-8 bytes
 `/events` and `/follow` judge each `dim` chip on the full record and return `dimmed` on every event: `true` when the event
 misses any chip (its value differs from the chip's), `false` when it matches them all. The field is absent without `dim`.
 Dim chips never change which events are returned, their order, the cursor, de-duplication or entity lanes, and `/density`
-does not take them (a dim change refetches events, not density).
+does not take them: in the UI a dim change refetches the events in view, and density only for the live reconnect gap
+(follow reopens with the new chips, and what arrived meanwhile is refetched as after any reconnect).
 
 - Values are the filters' values (`(none)` for NULL), so a chip on a header, or on a JSON path past the 256-character
   `preview`, is judged as reliably as a hide filter. History judges in SQL with bound parameters, over the page's rows only (an outer select after the limit, the value decoded once); follow judges the bus

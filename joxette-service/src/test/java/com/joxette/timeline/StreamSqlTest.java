@@ -421,4 +421,20 @@ class StreamSqlTest {
         assertThat(StreamSql.escapeLike(text)).isEqualTo(escaped);
         assertThat(StreamSql.escapeLike("a\\b")).isEqualTo("a\\\\b");
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "false | topic,kafka_partition,kafka_offset,ts_us,ra_us,key_text,message_type,lane,colour,entity_id,preview,dimmed",
+            "true  | topic,kafka_partition,kafka_offset,ts_us,ra_us,key_text,message_type,lane,colour,entity_id,preview,kafka_value,headers,dimmed",
+    })
+    void dimChipsAddOnlyTheDimmedColumnToAnEventsRow(boolean withRaw, String columns) throws Exception {
+        general("orders.events", 0, 1, 1, "k1", "{\"s\":\"A\"}", "OrderCreated", "region", "eu");
+        StreamQuery q = StreamQuery.of("orders.events", null, null, "topic", null, null, null,
+                new String[]{"json:$.s:B", "header:region:eu"}, T0, T1);
+        List<Map<String, Object>> rows = run(sql.events(both(), q, null, 10, null, List.of(), withRaw));
+        assertThat(rows).singleElement().satisfies(r -> {
+            assertThat(String.join(",", r.keySet())).isEqualTo(columns);
+            assertThat(r.get("dimmed")).isEqualTo(true);
+        });
+    }
 }
