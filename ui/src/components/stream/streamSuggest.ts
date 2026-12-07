@@ -1,6 +1,9 @@
 import { cassettesApi } from '../../api/client'
 import { clock } from './streamDraw'
-import { LOW_CARDINALITY, type FieldsResponse, type FilterKey } from '../../api/streamTimeline'
+import { parseDimension } from './streamUrlState'
+import {
+  LOW_CARDINALITY, type FieldsResponse, type FilterKey, type HeaderKey, type LaneDimension,
+} from '../../api/streamTimeline'
 
 /** One suggestion in a {@link StreamCombobox} list. */
 export interface ComboOption { value: string; label?: string; hint?: string; group?: string; mark?: string }
@@ -9,18 +12,47 @@ export interface ComboOption { value: string; label?: string; hint?: string; gro
  * hide chips (not the moving window): suggestion caches are keyed by it, so panels on different sources never share.
  */
 export type ValueSuggest = ((dim: FilterKey, prefix: string, signal: AbortSignal) => Promise<ComboOption[]>) & { readonly scope: string }
+/**
+ * Header keys for the Lanes / Colour box; `text` is the search (empty: the most common keys). `scope` names the source
+ * and the window to the minute: suggestion caches are keyed by it, so panels on different sources never share.
+ */
+export type HeaderKeySuggest = ((text: string, signal: AbortSignal) => Promise<ComboOption[]>) & { readonly scope: string }
+
+/** Header keys asked for per request (the server allows 1 to 50). */
+export const HEADER_KEYS_LIMIT = 20
+/** The server's limit on the header key search. */
+export const MAX_HEADER_KEY_QUERY = 128
+/** The header-key scope holds the window to this granularity, so a live window refetches at most once a minute. */
+export const HEADER_KEYS_SCOPE_MS = 60_000
+/** The Colour box's label for no colour. */
+export const NONE_LABEL = 'None'
 
 const DETECTED = 'Detected fields'
+const GROUP_BASIC = 'Basic'
+const GROUP_ENTITY = 'Entity'
+const GROUP_JSON = 'JSON paths'
+const GROUP_HEADERS = 'Headers'
+const ENTITY_PREFIX = 'Entity · '
+const HEADER_PREFIX = 'Header · '
+const JSON_PREFIX = 'JSON · '
+
+/** The lane dimensions with a name of their own. `key` is a filter key only: the server rejects it as a lane. */
+const BASIC_DIMENSIONS: { value: LaneDimension; label: string }[] = [
+  { value: 'topic', label: 'Topic' }, { value: 'partition', label: 'Partition' }, { value: 'messageType', label: 'Message type' },
+]
+
+/** "98% · 3 values": how often a field is present and how many values it has (1000 means 1000 or more). */
+const statsHint = (present: number, distinct: number) =>
+  `${Math.round(present * 100)}% · ${distinct}${distinct >= 1000 ? '+' : ''} values`
 
 /** Detected JSON paths containing `text`: low-cardinality first (a good lane), then by how often they are present. */
 export function pathOptions(fields: Pick<FieldsResponse, 'paths'> | null | undefined, text: string): ComboOption[] {
   if (!fields) return []
-  const hint = (present: number, distinct: number) => `${Math.round(present * 100)}% · ${distinct}${distinct >= 1000 ? '+' : ''} values`
   return fields.paths
     .filter(p => p.path.includes(text))
     .map(p => ({ p, low: p.distinct <= LOW_CARDINALITY }))
     .sort((a, b) => Number(b.low) - Number(a.low))   // stable: keeps the server's present-descending order within each group
-    .map(({ p, low }) => ({ value: p.path, group: DETECTED, hint: hint(p.present, p.distinct), ...(low ? { mark: 'good lane' } : {}) }))
+    .map(({ p, low }) => ({ value: p.path, group: DETECTED, hint: statsHint(p.present, p.distinct), ...(low ? { mark: 'good lane' } : {}) }))
 }
 
 /** Entity ids of `type` containing `text` (case-insensitive), most recently active first. */
@@ -30,4 +62,89 @@ export async function entityOptions(type: string, text: string): Promise<ComboOp
     const t = Date.parse(e.lastSeen)
     return { value: e.entityId, ...(Number.isFinite(t) ? { hint: `last seen ${clock(t, 'second')}` } : {}) }
   })
+}
+
+/** What the Lanes / Colour box shows for a dimension. */
+export function dimensionLabel(d: LaneDimension | null): string {
+  if (d === null) return NONE_LABEL
+  const basic = BASIC_DIMENSIONS.find(b => b.value === d)
+  if (basic) return basic.label
+  if (d.startsWith('entity:')) return `${ENTITY_PREFIX}${d.slice(7)}`
+  if (d.startsWith('header:')) return `${HEADER_PREFIX}${d.slice(7)}`
+  return `${JSON_PREFIX}${d.slice(5)}`
+}
+
+/** What a Lanes or Colour box offers. */
+export interface DimensionChoices {
+  /** Colour: None is a choice. */
+  optional: boolean
+  /** Entity types offered as `entity:<type>` (Colour: only the lanes' type while lanes are an entity). */
+  entityTypes: readonly string[]
+  /** The dimension in use; an entity one stays offered even when `entityTypes` does not (yet) list it. */
+  current: LaneDimension | null
+  fields: Pick<FieldsResponse, 'paths'> | null
+}
+
+const containing = (text: string) => {
+  const t = text.trim().toLowerCase()
+  return (o: ComboOption) => t === '' || o.value.toLowerCase().includes(t) || (o.label ?? '').toLowerCase().includes(t)
+}
+
+/**
+ * The options computed at once from data in hand, grouped Basic, Entity, JSON paths, and filtered by a case-insensitive
+ * "contains" on the label or the value. Header keys come from the server (`HeaderKeySuggest`).
+ */
+export function dimensionOptions(c: DimensionChoices, text: string): ComboOption[] {
+  const basic: ComboOption[] = [
+    ...(c.optional ? [{ value: '', label: NONE_LABEL, group: GROUP_BASIC }] : []),
+    ...BASIC_DIMENSIONS.map(b => ({ value: b.value, label: b.label, group: GROUP_BASIC })),
+  ]
+  const entityValues = [...new Set([...c.entityTypes.map(t => `entity:${t}`), ...(c.current?.startsWith('entity:') ? [c.current] : [])])]
+  const entity = entityValues.map(v => ({ value: v, label: `${ENTITY_PREFIX}${v.slice(7)}`, group: GROUP_ENTITY }))
+  const json = pathOptions(c.fields, '').map(o => ({ ...o, value: `json:${o.value}`, label: o.value, group: GROUP_JSON }))
+  return [...basic, ...entity, ...json].filter(containing(text))
+}
+
+export type ParsedDimension = { ok: true; value: LaneDimension | null } | { ok: false }
+
+/**
+ * Free text typed into a Lanes / Colour box: `header:<key>`, `json:<path>`, a bare `$…` path, a basic name or label
+ * (any case), a shown label (`Header · <key>` …), `entity:<type>` for an offered type, and for Colour `None` or nothing.
+ * Validated by {@link parseDimension}; anything else is `{ ok: false }`.
+ */
+export function parseDimensionText(text: string, c: Pick<DimensionChoices, 'optional' | 'entityTypes' | 'current'>): ParsedDimension {
+  const t = text.trim()
+  const lower = t.toLowerCase()
+  if (c.optional && (t === '' || lower === NONE_LABEL.toLowerCase())) return { ok: true, value: null }
+  const basic = BASIC_DIMENSIONS.find(b => b.value.toLowerCase() === lower || b.label.toLowerCase() === lower)
+  if (basic) return { ok: true, value: basic.value }
+  const raw = t.startsWith('$') ? `json:${t}`
+    : t.startsWith(HEADER_PREFIX) ? `header:${t.slice(HEADER_PREFIX.length)}`
+    : t.startsWith(JSON_PREFIX) ? `json:${t.slice(JSON_PREFIX.length)}`
+    : t.startsWith(ENTITY_PREFIX) ? `entity:${t.slice(ENTITY_PREFIX.length)}`
+    : t
+  const d = parseDimension(raw)
+  if (d === null) return { ok: false }
+  if (d.startsWith('entity:') && d !== c.current && !c.entityTypes.includes(d.slice(7))) return { ok: false }
+  return { ok: true, value: d }
+}
+
+/** Header keys as Lanes / Colour options; keys no dimension can carry (outside `[A-Za-z0-9._-]{1,128}`) are left out. */
+export function headerKeyOptions(keys: readonly HeaderKey[]): ComboOption[] {
+  return keys
+    .filter(k => parseDimension(`header:${k.key}`) !== null)
+    .map(k => ({ value: `header:${k.key}`, label: k.key, group: GROUP_HEADERS, hint: statsHint(k.present, k.distinct) }))
+}
+
+/** The header key search for typed text: without a `header:` or `Header · ` prefix, at most the server's 128 characters. */
+export function headerQuery(text: string): string {
+  const t = text.trim()
+  const key = t.toLowerCase().startsWith('header:') ? t.slice(7) : t.startsWith(HEADER_PREFIX) ? t.slice(HEADER_PREFIX.length) : t
+  return key.trim().slice(0, MAX_HEADER_KEY_QUERY)
+}
+
+/** A fixed list's entries containing `text`, case-insensitively, in list order. */
+export function choiceOptions(choices: readonly string[], text: string): ComboOption[] {
+  const t = text.trim().toLowerCase()
+  return choices.filter(c => c.toLowerCase().includes(t)).map(c => ({ value: c }))
 }

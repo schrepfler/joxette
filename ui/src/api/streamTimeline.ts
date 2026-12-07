@@ -48,6 +48,8 @@ export interface DensityResponse {
 export interface FieldPath { path: string; present: number; distinct: number; sampleValues: string[] }
 export interface FieldsResponse { paths: FieldPath[]; entityTypes: string[]; messageTypes: boolean; sampled: number }
 export interface ValueCount { value: string; count: number }
+export interface HeaderKey { key: string; present: number; distinct: number; sampleValues: string[] }
+export interface HeaderKeysResponse { keys: HeaderKey[]; sampled: number }
 export interface StreamEntityRef { type: string; id: string }
 export interface StreamEvent {
   topic: string
@@ -176,6 +178,17 @@ export const streamTimelineApi = {
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
     for (const c of hide) if (c.mode === 'hide') p.push(['filter', encodeFilter(c)])
     return (await getJson<{ values: ValueCount[] }>(url('/timeline/values', p), signal, { quiet: true })).values
+  },
+  /**
+   * `GET /timeline/header-keys`: the source's header keys in the window, the most common first. Without `q` the server
+   * reads its newest 2000 rows; with it every row, keys containing `q` (case-insensitive, literal). Quiet: a suggestion read.
+   */
+  headerKeys(source: StreamSource, fromMs: number, toMs: number, opts: { q?: string; limit?: number },
+    signal?: AbortSignal): Promise<HeaderKeysResponse> {
+    const p: [string, string][] = [...sourceParams(source), ['from', iso(fromMs)], ['to', iso(toMs)]]
+    if (opts.q) p.push(['q', opts.q])
+    if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
+    return getJson(url('/timeline/header-keys', p), signal, { quiet: true })
   },
 
   /**

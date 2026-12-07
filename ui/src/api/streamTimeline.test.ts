@@ -193,3 +193,28 @@ describe('fields and values', () => {
     expect(streamStatusStore.state.available).toBe(false)
   })
 })
+
+describe('headerKeys', () => {
+  it('asks /timeline/header-keys for a source, window, search and limit, without touching availability', async () => {
+    streamStatusStore.setState(() => ({ available: false, detail: 'x' }))
+    const body = { keys: [{ key: 'status-code', present: 1, distinct: 2, sampleValues: ['200'] }], sampled: 5 }
+    const fetchFn = mockFetch(200, body)
+    await expect(streamTimelineApi.headerKeys({ kind: 'entityType', type: 'order' }, 0, 1000, { q: 'sta', limit: 20 }))
+      .resolves.toEqual(body)
+    const u = new URL(String(fetchFn.mock.calls[0][0]))
+    expect(u.pathname).toMatch(/\/timeline\/header-keys$/)
+    expect([...u.searchParams]).toEqual([
+      ['entityType', 'order'], ['from', new Date(0).toISOString()], ['to', new Date(1000).toISOString()], ['q', 'sta'], ['limit', '20'],
+    ])
+    expect(streamStatusStore.state.available).toBe(false)
+  })
+
+  it('leaves q out without search text, and a timeout does not mark the stream unavailable', async () => {
+    const fetchFn = mockFetch(200, { keys: [], sampled: 0 })
+    await streamTimelineApi.headerKeys({ kind: 'topics', topics: ['a'] }, 0, 1, {})
+    expect(new URL(String(fetchFn.mock.calls[0][0])).searchParams.has('q')).toBe(false)
+    mockFetch(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'timed out' })
+    await expect(streamTimelineApi.headerKeys({ kind: 'topics', topics: ['a'] }, 0, 1, {})).rejects.toThrow(StreamUnavailableError)
+    expect(streamStatusStore.state.available).toBe(true)
+  })
+})

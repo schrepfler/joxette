@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { cassettesApi } from '../../api/client'
-import { entityOptions, pathOptions } from './streamSuggest'
+import {
+  choiceOptions, dimensionLabel, dimensionOptions, entityOptions, headerKeyOptions, headerQuery, parseDimensionText, pathOptions,
+  type ComboOption, type DimensionChoices,
+} from './streamSuggest'
 
 const fields = { entityTypes: [], messageTypes: false, sampled: 10, paths: [
   { path: '$.id', present: 1, distinct: 1000, sampleValues: ['1'] },
@@ -26,5 +29,84 @@ describe('pathOptions', () => {
     expect(spy).toHaveBeenCalledWith('order', { q: 'o-1', limit: 20, sortBy: 'lastActive' })
     expect(opts.map(o => o.value)).toEqual(['o-12'])
     expect(opts[0].hint).toMatch(/^last seen /)
+  })
+})
+
+const lanes: DimensionChoices = { optional: false, entityTypes: ['order'], current: 'topic', fields }
+const colour: DimensionChoices = { ...lanes, optional: true, current: null }
+const grouped = (os: ComboOption[]) => os.map(o => `${o.group}:${o.label}`)
+
+describe('dimensionLabel', () => {
+  it.each([
+    ['topic', 'Topic'], ['partition', 'Partition'], ['messageType', 'Message type'], ['entity:order', 'Entity · order'],
+    ['header:x-id', 'Header · x-id'], ['json:$.a.b', 'JSON · $.a.b'], [null, 'None'],
+  ] as const)('shows %s as %s', (d, label) => expect(dimensionLabel(d)).toBe(label))
+})
+
+describe('dimensionOptions', () => {
+  it('groups basic, entity and JSON path options; Colour adds None first', () => {
+    expect(grouped(dimensionOptions(lanes, ''))).toEqual([
+      'Basic:Topic', 'Basic:Partition', 'Basic:Message type', 'Entity:Entity · order',
+      'JSON paths:$.status', 'JSON paths:$.order.state', 'JSON paths:$.id',
+    ])
+    expect(grouped(dimensionOptions(colour, ''))[0]).toBe('Basic:None')
+    expect(dimensionOptions(lanes, '').find(o => o.label === '$.status'))
+      .toMatchObject({ value: 'json:$.status', hint: '90% · 3 values', mark: 'good lane' })
+  })
+
+  it('filters every group by a case-insensitive contains on the label or the value', () => {
+    expect(grouped(dimensionOptions(lanes, 'ORDER'))).toEqual(['Entity:Entity · order', 'JSON paths:$.order.state'])
+    expect(grouped(dimensionOptions(lanes, 'messagetype'))).toEqual(['Basic:Message type'])
+    expect(grouped(dimensionOptions(lanes, 'json:$.st'))).toEqual(['JSON paths:$.status'])
+  })
+
+  it('keeps the current entity dimension listed when the entity types do not include it', () => {
+    expect(grouped(dimensionOptions({ ...lanes, entityTypes: [], current: 'entity:customer' }, 'entity')))
+      .toEqual(['Entity:Entity · customer'])
+  })
+})
+
+describe('parseDimensionText', () => {
+  it.each([
+    ['header:x-trace', 'header:x-trace'], ['$.a.b', 'json:$.a.b'], ['json:$.a[0]', 'json:$.a[0]'], ['partition', 'partition'],
+    ['Message type', 'messageType'], ['  topic ', 'topic'], ['Header · x-id', 'header:x-id'], ['JSON · $.s', 'json:$.s'],
+    ['entity:order', 'entity:order'],
+  ])('commits %j as %s', (text, d) => expect(parseDimensionText(text, lanes)).toEqual({ ok: true, value: d }))
+
+  it.each(['header:bad key', 'json:status', '$', 'entity:customer', 'key', 'None', ''])('rejects %j for Lanes', text =>
+    expect(parseDimensionText(text, lanes)).toEqual({ ok: false }))
+
+  it('takes None or an empty box as no colour', () => {
+    expect(parseDimensionText('none', colour)).toEqual({ ok: true, value: null })
+    expect(parseDimensionText('', colour)).toEqual({ ok: true, value: null })
+  })
+
+  it('accepts the current entity dimension even when the entity types do not include it', () => {
+    expect(parseDimensionText('entity:customer', { ...lanes, entityTypes: [], current: 'entity:customer' }))
+      .toEqual({ ok: true, value: 'entity:customer' })
+  })
+})
+
+describe('header key options', () => {
+  it('offers the keys usable as a dimension, with their share and distinct values', () => {
+    expect(headerKeyOptions([
+      { key: 'status-code', present: 0.98, distinct: 3, sampleValues: ['200'] },
+      { key: 'has space', present: 0.5, distinct: 1, sampleValues: [] },
+      { key: 'trace-id', present: 1, distinct: 1000, sampleValues: [] },
+    ])).toEqual([
+      { value: 'header:status-code', label: 'status-code', group: 'Headers', hint: '98% · 3 values' },
+      { value: 'header:trace-id', label: 'trace-id', group: 'Headers', hint: '100% · 1000+ values' },
+    ])
+  })
+
+  it.each([
+    ['', ''], ['  stat ', 'stat'], ['header:sta', 'sta'], ['Header · sta', 'sta'], ['x'.repeat(200), 'x'.repeat(128)],
+  ])('searches %j as %j', (text, q) => expect(headerQuery(text)).toBe(q))
+})
+
+describe('choiceOptions', () => {
+  it('filters a fixed list by a case-insensitive contains', () => {
+    expect(choiceOptions(['order', 'customer', 'Payment'], 'PAY').map(o => o.value)).toEqual(['Payment'])
+    expect(choiceOptions(['order', 'customer'], '  ').map(o => o.value)).toEqual(['order', 'customer'])
   })
 })
