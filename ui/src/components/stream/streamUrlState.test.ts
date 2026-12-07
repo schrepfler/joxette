@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyStreamToSearch, EMPTY_STREAM_URL_STATE, parseDimension, parseFilter, parseSelected, parseSource, parseStreamSearch,
-  type StreamUrlState,
+  applyPanelsToSearch, applyStreamToSearch, EMPTY_STREAM_URL_STATE, emptyStreamState, MAX_PANELS, parseDimension, parseFilter,
+  parsePanels, parseSelected, parseSource, parseStreamSearch, type StreamUrlState,
 } from './streamUrlState'
 
 const full: StreamUrlState = {
@@ -93,7 +93,7 @@ describe('streamUrlState', () => {
   it('splices only its own params, byte-for-byte for the rest', () => {
     const base = '?q=a%20b&x=%7B%7D&from=2026-12-06T10:00:00.000Z'
     const w = applyStreamToSearch(base, { ...EMPTY_STREAM_URL_STATE, lanesBy: 'topic' })
-    expect(w).toBe(base + '&lanes=topic')
+    expect(w).toBe(base + '&p0.lanes=topic')
     expect(applyStreamToSearch(w, { ...EMPTY_STREAM_URL_STATE, lanesBy: 'topic' })).toBe(w)
     expect(applyStreamToSearch(base, EMPTY_STREAM_URL_STATE)).toBe(base)
   })
@@ -116,5 +116,48 @@ describe('streamUrlState', () => {
   it('ignores garbage params', () => {
     const s = parseStreamSearch('?src=bogus&lanes=offset&f=zzz&lc=nothex:a&lc=00ff00:ok&sel=a')
     expect(s).toEqual({ ...EMPTY_STREAM_URL_STATE, colours: { ok: '#00ff00' } })
+  })
+})
+
+describe('panels', () => {
+  it('reads legacy unprefixed params as panel 0', () => {
+    expect(parsePanels('?src=topics:a&lanes=partition&from=1')).toEqual([
+      { ...emptyStreamState(), source: { kind: 'topics', topics: ['a'] }, lanesBy: 'partition' },
+    ])
+  })
+
+  it('reads prefixed panels and ignores legacy params once a prefixed one exists', () => {
+    const ps = parsePanels('?lanes=topic&p1.src=topics:b&p0.src=topics:a&p0.f=dim:topic:x&p9.src=topics:z')
+    expect(ps.map(p => p.source)).toEqual([{ kind: 'topics', topics: ['a'] }, { kind: 'topics', topics: ['b'] }])
+    expect(ps[0].lanesBy).toBeNull()
+    expect(ps[0].filters).toEqual([{ mode: 'dim', key: 'topic', value: 'x' }])
+  })
+
+  it('writes prefixed params, drops legacy ones and keeps other segments byte-for-byte', () => {
+    const next = applyPanelsToSearch('?from=2026-01-01T00%3A00%3A00Z&lanes=topic&x=%7E',
+      [{ ...emptyStreamState(), source: { kind: 'topics', topics: ['a'] } }, { ...emptyStreamState(), lanesBy: 'messageType' }])
+    expect(next).toBe('?from=2026-01-01T00%3A00%3A00Z&x=%7E&p0.src=topics%3Aa&p1.lanes=messageType')
+  })
+
+  it('round-trips and leaves an unchanged legacy link alone', () => {
+    const legacy = '?src=topics%3Aa&lanes=partition'
+    expect(applyPanelsToSearch(legacy, parsePanels(legacy))).toBe(legacy)
+    const s: StreamUrlState = { ...emptyStreamState(), source: { kind: 'topics', topics: ['a'] }, pinned: ['p 1'] }
+    expect(parsePanels(applyPanelsToSearch('', [s, s]))).toEqual([s, s])
+  })
+
+  it('caps panels at 6', () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ ...emptyStreamState(), lanesBy: 'topic' as const, pinned: [`${i}`] }))
+    expect(parsePanels(applyPanelsToSearch('', many))).toHaveLength(MAX_PANELS)
+  })
+
+  it('a new selection in one panel closes the others', () => {
+    const sel = { topic: 't', partition: 0, offset: 1 }
+    const start = applyPanelsToSearch('', [{ ...emptyStreamState(), selected: sel }, { ...emptyStreamState(), lanesBy: 'topic' }])
+    const next = applyStreamToSearch(start, { ...parseStreamSearch(start, 1), selected: { ...sel, offset: 2 } }, 1)
+    expect(parsePanels(next).map(p => p.selected?.offset ?? null)).toEqual([null, 2])
+    // re-writing panel 0 with its unchanged selection does not close panel 1's
+    const again = applyStreamToSearch(next, parseStreamSearch(next, 0), 0)
+    expect(parsePanels(again).map(p => p.selected?.offset ?? null)).toEqual([null, 2])
   })
 })

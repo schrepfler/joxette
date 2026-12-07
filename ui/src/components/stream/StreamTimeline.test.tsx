@@ -47,7 +47,11 @@ function mount(path: string, summary?: (ctx: SummaryContext) => ReactNode) {
   return router
 }
 
-const sel = (router: ReturnType<typeof mount>) => new URLSearchParams(router.history.location.search).get('sel')
+// Panel 0's selection: `p0.sel` once written; a legacy `sel` mount URL stays as it is until the first write.
+const sel = (router: ReturnType<typeof mount>) => {
+  const q = new URLSearchParams(router.history.location.search)
+  return q.get('p0.sel') ?? q.get('sel')
+}
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
@@ -150,13 +154,13 @@ describe('StreamTimeline', () => {
   it('adds a key chip from the side panel', async () => {
     const router = mount('/?src=topics:orders&sel=orders:0:2')
     fireEvent.click(await screen.findByText('Filter by this key'))
-    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['dim:key:k2']))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['dim:key:k2']))
     expect(screen.getAllByTestId('stream-chip')).toHaveLength(1)
   })
 
   it('shows a chip as expression and value, and edits the value in place', async () => {
     const router = mount('/?src=topics:orders&f=dim:json:$.status:PAID&f=hide:partition:3')
-    const fs = () => new URLSearchParams(router.history.location.search).getAll('f')
+    const fs = () => new URLSearchParams(router.history.location.search).getAll('p0.f')
     const [json, part] = await screen.findAllByTestId('stream-chip')
     expect(json.querySelector('[data-testid=stream-chip-key]')!.textContent).toBe('json:$.status')
     expect(json.querySelector('[data-testid=stream-chip-value]')!.textContent).toBe('PAID')
@@ -188,7 +192,7 @@ describe('StreamTimeline', () => {
     const input = screen.getByRole('textbox', { name: 'New value for key filter' })
     fireEvent.change(input, { target: { value: 'a' } })
     fireEvent.blur(input)
-    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['dim:key:a']))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['dim:key:a']))
   })
 })
 
@@ -258,7 +262,7 @@ describe('StreamTimeline review fixes', () => {
     expect(second.tagName).toBe('BUTTON')
     expect(second.textContent).toContain('payments')
     fireEvent.click(second)   // Enter / Space on a native button
-    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('src')).toBe('topics:orders,payments'))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).get('p0.src')).toBe('topics:orders,payments'))
 
     const input = screen.getByRole('textbox', { name: 'Find' })
     fireEvent.change(input, { target: { value: 'k3' } })
@@ -416,7 +420,7 @@ describe('StreamTimeline final-review fixes', () => {
     await waitFor(() => expect(chip.getAttribute('data-dim-support')).toBe('never'))
     expect(screen.getByTestId('stream-chip-note').textContent).toBe("can't dim")
     fireEvent.click(screen.getByRole('button', { name: /Use hide for header:__TypeId__/ }))
-    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('f')).toEqual(['hide:header:__TypeId__:Order']))
+    await waitFor(() => expect(new URLSearchParams(router.history.location.search).getAll('p0.f')).toEqual(['hide:header:__TypeId__:Order']))
     expect(screen.queryByTestId('stream-chip-note')).toBeNull()
   })
 

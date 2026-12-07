@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { FC } from 'react'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
-import { useStreamUrlState } from './useStreamUrlState'
+import { usePanelsUrlState, useStreamUrlState } from './useStreamUrlState'
 import type { StreamUrlState } from '../components/stream/streamUrlState'
 
 const Provider = RouterProvider as unknown as FC<{ router: unknown }>
@@ -12,10 +12,21 @@ type Setter = (u: (s: StreamUrlState) => StreamUrlState) => void
 let latest: StreamUrlState
 let setter: Setter
 
+let latest1: StreamUrlState
+let setter1: Setter
+let panels: StreamUrlState[]
+let setPanels: (u: (ps: StreamUrlState[]) => StreamUrlState[]) => void
+
 function Probe() {
   const [s, set] = useStreamUrlState()
   latest = s
   setter = set
+  const [s1, set1] = useStreamUrlState(1)
+  latest1 = s1
+  setter1 = set1
+  const [ps, setPs] = usePanelsUrlState()
+  panels = ps
+  setPanels = setPs
   return <div>probe</div>
 }
 
@@ -58,6 +69,24 @@ describe('useStreamUrlState', () => {
       setter(s => ({ ...s, pinned: [...s.pinned, 'b'] }))
     })
     await waitFor(() => expect(latest.pinned).toEqual(['a', 'b']))
-    expect(router.history.location.search).toBe('?x=%7B%7D&pin=a&pin=b')
+    expect(router.history.location.search).toBe('?x=%7B%7D&p0.pin=a&p0.pin=b')
+  })
+
+  it('reads and writes one panel by index, rewriting a legacy link in the prefixed form', async () => {
+    const router = mount('/?pin=a&x=1')
+    await waitFor(() => expect(latest?.pinned).toEqual(['a']))
+    expect(latest1.pinned).toEqual([])
+    act(() => setter1(s => ({ ...s, pinned: ['b'] })))
+    await waitFor(() => expect(latest1.pinned).toEqual(['b']))
+    expect(latest.pinned).toEqual(['a'])
+    expect(router.history.location.search).toBe('?x=1&p0.pin=a&p1.pin=b')
+  })
+
+  it('updates all panels at once', async () => {
+    const router = mount('/?p0.pin=a&p1.pin=b')
+    await waitFor(() => expect(panels?.map(p => p.pinned)).toEqual([['a'], ['b']]))
+    act(() => setPanels(ps => [ps[1], ps[0]]))
+    await waitFor(() => expect(panels.map(p => p.pinned)).toEqual([['b'], ['a']]))
+    expect(router.history.location.search).toBe('?p0.pin=b&p1.pin=a')
   })
 })

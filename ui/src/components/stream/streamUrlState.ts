@@ -24,7 +24,6 @@ export const EMPTY_STREAM_URL_STATE: StreamUrlState = {
   source: null, lanesBy: null, colourBy: null, filters: [], pinned: [], hidden: [], order: [], colours: {}, selected: null,
 }
 
-const OWNED = new Set(['src', 'lanes', 'colour', 'f', 'pin', 'hide', 'ord', 'lc', 'sel'])
 // The same allowlists as the backend's StreamLimits.
 const TOPIC = /^[A-Za-z0-9._-]{1,249}$/
 const HEADER_KEY = /^[A-Za-z0-9._-]{1,128}$/
@@ -120,33 +119,63 @@ function decode(v: string): string | null {
   }
 }
 
-export function parseStreamSearch(search: string): StreamUrlState {
-  const s: StreamUrlState = { ...EMPTY_STREAM_URL_STATE, filters: [], pinned: [], hidden: [], order: [], colours: Object.create(null) as Record<string, string> }
+export const MAX_PANELS = 6
+const FIELDS = new Set(['src', 'lanes', 'colour', 'f', 'pin', 'hide', 'ord', 'lc', 'sel'])
+const PREFIXED = /^p(\d+)\.(src|lanes|colour|f|pin|hide|ord|lc|sel)$/
+
+/** An owned param name: `<field>` (legacy, panel 0) or `p<i>.<field>`. Null for anything else. */
+function ownedParam(name: string): { panel: number | null; field: string } | null {
+  if (FIELDS.has(name)) return { panel: null, field: name }
+  const m = PREFIXED.exec(name)
+  return m ? { panel: Number(m[1]), field: m[2] } : null
+}
+
+export function emptyStreamState(): StreamUrlState {
+  return { ...EMPTY_STREAM_URL_STATE, filters: [], pinned: [], hidden: [], order: [], colours: Object.create(null) as Record<string, string> }
+}
+
+function applyField(s: StreamUrlState, field: string, value: string): void {
+  switch (field) {
+    case 'src': s.source = parseSource(value); break
+    case 'lanes': s.lanesBy = parseDimension(value); break
+    case 'colour': s.colourBy = parseDimension(value); break
+    case 'f': { const f = parseFilter(value); if (f) s.filters.push(f); break }
+    case 'pin': if (value) s.pinned.push(value); break
+    case 'hide': if (value) s.hidden.push(value); break
+    case 'ord': if (value) s.order.push(value); break
+    case 'lc': {
+      const hex = value.slice(0, 6)
+      if (value[6] === ':' && HEX6.test(hex) && value.length > 7) s.colours[value.slice(7)] = `#${hex.toLowerCase()}`
+      break
+    }
+    case 'sel': s.selected = parseSelected(value); break
+    default: break
+  }
+}
+
+/** Every panel's state. Legacy unprefixed params are panel 0 when no prefixed param exists. Panels past 6 are ignored. */
+export function parsePanels(search: string): StreamUrlState[] {
+  const named: { panel: number | null; field: string; value: string }[] = []
   for (const seg of segments(search)) {
     const eq = seg.indexOf('=')
     if (eq < 0) continue
-    const name = seg.slice(0, eq)
-    if (!OWNED.has(name)) continue
-    const value = decode(seg.slice(eq + 1))
-    if (value === null) continue
-    switch (name) {
-      case 'src': s.source = parseSource(value); break
-      case 'lanes': s.lanesBy = parseDimension(value); break
-      case 'colour': s.colourBy = parseDimension(value); break
-      case 'f': { const f = parseFilter(value); if (f) s.filters.push(f); break }
-      case 'pin': if (value) s.pinned.push(value); break
-      case 'hide': if (value) s.hidden.push(value); break
-      case 'ord': if (value) s.order.push(value); break
-      case 'lc': {
-        const hex = value.slice(0, 6)
-        if (value[6] === ':' && HEX6.test(hex) && value.length > 7) s.colours[value.slice(7)] = `#${hex.toLowerCase()}`
-        break
-      }
-      case 'sel': s.selected = parseSelected(value); break
-      default: break
-    }
+    const owned = ownedParam(seg.slice(0, eq))
+    const value = owned && decode(seg.slice(eq + 1))
+    if (owned && value !== null) named.push({ ...owned, value })
   }
-  return s
+  const prefixed = named.some(n => n.panel !== null)
+  const panels: StreamUrlState[] = []
+  for (const n of named) {
+    const i = prefixed ? n.panel : 0
+    if (i === null || i >= MAX_PANELS) continue
+    while (panels.length <= i) panels.push(emptyStreamState())
+    applyField(panels[i], n.field, n.value)
+  }
+  return panels.length ? panels : [emptyStreamState()]
+}
+
+export function parseStreamSearch(search: string, panel = 0): StreamUrlState {
+  return parsePanels(search)[panel] ?? emptyStreamState()
 }
 
 /** The owned segments for a state, in a fixed order. */
@@ -165,14 +194,29 @@ function ownedSegments(s: StreamUrlState): string[] {
   return out
 }
 
+const encodePanels = (panels: StreamUrlState[]) =>
+  panels.slice(0, MAX_PANELS).flatMap((p, i) => ownedSegments(p).map(seg => `p${i}.${seg}`))
+
 /**
- * Rewrites only the params this module owns, after every other raw segment (kept byte-for-byte).
- * Returns `search` itself when the encoded state already equals what it holds.
+ * Rewrites only the owned params (prefixed and legacy), after every other raw segment (kept byte-for-byte).
+ * Returns `search` itself when the encoded state already equals what it holds (an unchanged legacy link stays legacy).
  */
-export function applyStreamToSearch(search: string, s: StreamUrlState): string {
-  const wanted = ownedSegments(s)
-  if (ownedSegments(parseStreamSearch(search)).join('&') === wanted.join('&')) return search
-  const kept = segments(search).filter(seg => !OWNED.has(seg.split('=')[0]))
+export function applyPanelsToSearch(search: string, panels: StreamUrlState[]): string {
+  const wanted = encodePanels(panels)
+  if (encodePanels(parsePanels(search)).join('&') === wanted.join('&')) return search
+  const kept = segments(search).filter(seg => ownedParam(seg.split('=')[0]) === null)
   kept.push(...wanted)
   return kept.length ? `?${kept.join('&')}` : ''
+}
+
+const selKey = (r: SelectedRef | null) => (r ? `${r.topic}:${r.partition}:${r.offset}` : null)
+
+/** Writes one panel. A NEW selection there closes the others: one side panel is open at a time. */
+export function applyStreamToSearch(search: string, s: StreamUrlState, panel = 0): string {
+  const panels = parsePanels(search)
+  while (panels.length <= panel) panels.push(emptyStreamState())
+  const isNewSelection = s.selected !== null && selKey(s.selected) !== selKey(panels[panel].selected)
+  panels[panel] = s
+  if (isNewSelection) panels.forEach((p, i) => { if (i !== panel && p.selected) panels[i] = { ...p, selected: null } })
+  return applyPanelsToSearch(search, panels)
 }

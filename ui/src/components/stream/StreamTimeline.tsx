@@ -48,6 +48,8 @@ export interface StreamTimelineProps {
   summary?: (ctx: SummaryContext) => ReactNode
   /** Topic and entity pages fix their source; /timeline lets the user choose. */
   lockSource?: boolean
+  /** Which stacked timeline this is: its URL params are `p<panel>.*`. */
+  panel?: number
 }
 
 const LIMITS = { minMs: ABS_MIN_SPAN_MS, maxMs: ABS_MAX_SPAN_MS }
@@ -109,13 +111,13 @@ function isEditable(target: EventTarget | null): boolean {
     || target.closest('[contenteditable=""], [contenteditable="true"]') !== null
 }
 
-export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSource = false }: StreamTimelineProps) {
+export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSource = false, panel = 0 }: StreamTimelineProps) {
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const [url, setUrl] = useStreamUrlState()
+  const [url, setUrl] = useStreamUrlState(panel)
   const source = lockSource ? initialSource : url.source ?? initialSource
   const lanesBy = url.lanesBy ?? defaultLanesBy
   const colourBy = url.colourBy
