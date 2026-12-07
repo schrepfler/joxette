@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { topicsApi } from '../../api/client'
-import { NONE_LANE, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import { NONE_LANE, type FieldsResponse, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { TimeWindowBar } from '../TimeWindowBar'
 import { clock, colourIndex, short } from './streamDraw'
 import { parseDimension, parseFilter, parseSource } from './streamUrlState'
@@ -36,6 +36,10 @@ export interface StreamToolbarProps {
   error: string | null
   /** Whether a dim chip can be judged on the events in view (null: not known, treated as fine). */
   dimSupport?(chip: FilterChip): DimSupport | null
+  /** Entity types routed from the source's topics (/timeline/fields): offered as `entity:<type>` lanes and colours. */
+  entityTypes?: string[]
+  /** The source's sampled fields (/timeline/fields), null until it answers. */
+  fields?: FieldsResponse | null
 }
 
 /** Palette slots: the same `--chart-cat-N` tokens and hash the canvas uses for a colour value. */
@@ -122,8 +126,8 @@ function moveOptionFocus(e: React.KeyboardEvent<HTMLElement>) {
 }
 
 /** A lanes / colour dimension: a select, plus a text box for a header key or JSON path. */
-function DimensionPicker({ label, value, optional, onChange }: {
-  label: string; value: LaneDimension | null; optional: boolean; onChange(d: LaneDimension | null): void
+function DimensionPicker({ label, value, optional, entityTypes, onChange }: {
+  label: string; value: LaneDimension | null; optional: boolean; entityTypes: string[]; onChange(d: LaneDimension | null): void
 }) {
   const kind = value === null ? '' : value.startsWith('header:') ? 'header:' : value.startsWith('json:') ? 'json:' : value
   const [arg, setArg] = useState(value && (kind === 'header:' || kind === 'json:') ? value.slice(kind.length) : '')
@@ -134,6 +138,9 @@ function DimensionPicker({ label, value, optional, onChange }: {
     setPending(null)
   }, [value])
   const current = pending ?? kind
+  // The current value stays an option even when /fields does not (yet) list its type.
+  const entityOptions = [...new Set([...entityTypes.map(t => `entity:${t}`), ...(value?.startsWith('entity:') ? [value] : [])])]
+    .map(v => ({ value: v, label: `Entity · ${v.slice(7)}` }))
   const commit = (k: string, a: string) => {
     if (k === '') return onChange(null)
     const d = parseDimension(k === 'header:' || k === 'json:' ? k + a : k)
@@ -154,6 +161,7 @@ function DimensionPicker({ label, value, optional, onChange }: {
       }}>
         {optional && <option value="">None</option>}
         {BASIC.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        {entityOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
       {(current === 'header:' || current === 'json:') && (
         <input aria-label={`${label} ${current === 'header:' ? 'header key' : 'JSON path'}`} value={arg}
@@ -305,8 +313,8 @@ export function StreamToolbar(p: StreamToolbarProps) {
   return (
     <div className="sv-toolbar" data-testid="stream-toolbar">
       {!p.lockSource && <SourcePicker source={p.source} onSource={p.onSource} />}
-      <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} onChange={d => d && p.onLanesBy(d)} />
-      <DimensionPicker label="Colour" value={p.colourBy} optional onChange={p.onColourBy} />
+      <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} entityTypes={p.entityTypes ?? []} onChange={d => d && p.onLanesBy(d)} />
+      <DimensionPicker label="Colour" value={p.colourBy} optional entityTypes={p.entityTypes ?? []} onChange={p.onColourBy} />
 
       <div className="sv-search" role="group" aria-label="Filters">
         {p.filters.map(c => (

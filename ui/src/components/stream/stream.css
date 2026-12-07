@@ -199,3 +199,5 @@
 @media (prefers-reduced-motion: no-preference) {
   .sv-stage [data-testid="stream-canvas"] { transition: opacity 120ms ease-out; }
 }
+
+.sv-unattributed { padding: 2px 10px; color: var(--ink-secondary); font: 0.75rem var(--font-body); }

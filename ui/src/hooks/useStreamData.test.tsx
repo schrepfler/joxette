@@ -62,6 +62,15 @@ describe('pure helpers', () => {
   })
 })
 
+describe('mergeDensity: unattributed', () => {
+  it('sums unattributed across chunks, null when no chunk reports it', () => {
+    const r = (u: number | null) => ({ response: density({}, { unattributed: u }), fetchedAtMs: 0 })
+    expect(mergeDensity([r(2), r(3)], [], 60, false).unattributed).toBe(5)
+    expect(mergeDensity([r(2), r(null)], [], 60, false).unattributed).toBe(2)
+    expect(mergeDensity([r(null)], [], 60, false).unattributed).toBeNull()
+  })
+})
+
 describe('useStreamData', () => {
   it('keys density chunks by query, step and chunk start — never by now', async () => {
     const spy = vi.spyOn(streamTimelineApi, 'density').mockResolvedValue(density({ a: [NOW - 60_000], b: [] }))

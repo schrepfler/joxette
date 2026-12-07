@@ -1,0 +1,76 @@
+import { entityTypeOf, type FieldsResponse, type LaneDimension, type StreamSource } from '../../api/streamTimeline'
+import { parseDimension } from './streamUrlState'
+
+export const GROUPING_KEY_PREFIX = 'joxette.timeline.grouping.'
+
+export interface Grouping { lanesBy: LaneDimension; colourBy: LaneDimension | null }
+type Storage = { getItem(k: string): string | null; setItem(k: string, v: string): void }
+/** The parts of a FieldsResponse the default needs (readonly, so constant test data fits too). */
+type FieldsLike = { readonly entityTypes: readonly string[]; readonly messageTypes: FieldsResponse['messageTypes'] }
+
+function browserStorage(): Storage | null {
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+
+/** The sorted topic list, or `entity:<type>`. */
+export function sourceKey(s: StreamSource): string {
+  return s.kind === 'topics' ? [...s.topics].sort().join(',') : `entity:${s.type}`
+}
+
+export function readGrouping(s: StreamSource, storage: Storage | null = browserStorage()): Grouping | null {
+  try {
+    const raw = storage?.getItem(GROUPING_KEY_PREFIX + sourceKey(s))
+    if (!raw) return null
+    const v = JSON.parse(raw) as { lanesBy?: unknown; colourBy?: unknown }
+    const lanesBy = parseDimension(typeof v.lanesBy === 'string' ? v.lanesBy : null)
+    if (!lanesBy) return null
+    return { lanesBy, colourBy: parseDimension(typeof v.colourBy === 'string' ? v.colourBy : null) }
+  } catch {
+    return null
+  }
+}
+
+export function writeGrouping(s: StreamSource, g: Grouping, storage: Storage | null = browserStorage()): void {
+  try {
+    storage?.setItem(GROUPING_KEY_PREFIX + sourceKey(s), JSON.stringify({ lanesBy: g.lanesBy, colourBy: g.colourBy }))
+  } catch {
+    // private mode, quota, blocked storage: the default is used next time
+  }
+}
+
+/** The backend's own default: partition for one topic, topic for several topics or an entity. */
+export function sourceDefaultLanes(s: StreamSource): LaneDimension {
+  return s.kind === 'topics' && s.topics.length === 1 ? 'partition' : 'topic'
+}
+
+export function firstVisitLanes(s: StreamSource, fields: FieldsLike | null): LaneDimension {
+  if (fields && s.kind === 'topics' && fields.entityTypes.length > 0) return `entity:${fields.entityTypes[0]}`
+  if (fields?.messageTypes) return 'messageType'
+  return sourceDefaultLanes(s)
+}
+
+const routedOrUnknown = (d: LaneDimension | null, fields: FieldsLike | null) => {
+  const type = d ? entityTypeOf(d) : null
+  return type === null || fields === null || fields.entityTypes.includes(type)
+}
+
+/**
+ * The panel's grouping: the URL wins, then the remembered choice, then the first-visit default.
+ * Null while the default still waits for /timeline/fields.
+ */
+export function resolveGrouping(source: StreamSource | null, url: { lanesBy: LaneDimension | null; colourBy: LaneDimension | null },
+                                remembered: Grouping | null, fields: FieldsLike | null, fieldsSettled: boolean,
+                                routeDefault: LaneDimension): Grouping | null {
+  if (url.lanesBy) return { lanesBy: url.lanesBy, colourBy: url.colourBy }
+  if (!source) return { lanesBy: routeDefault, colourBy: url.colourBy }
+  if (remembered && routedOrUnknown(remembered.lanesBy, fields)) {
+    const colourBy = url.colourBy ?? (routedOrUnknown(remembered.colourBy, fields) ? remembered.colourBy : null)
+    return { lanesBy: remembered.lanesBy, colourBy }
+  }
+  if (!fieldsSettled) return null
+  return { lanesBy: firstVisitLanes(source, fields), colourBy: url.colourBy }
+}

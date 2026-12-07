@@ -30,6 +30,7 @@ const DENSITY: DensityResponse = {
 let eventsSpy: MockInstance<typeof streamTimelineApi.events>
 let densitySpy: MockInstance<typeof streamTimelineApi.density>
 let recordSpy: MockInstance<typeof streamTimelineApi.eventRecord>
+let fieldsSpy: MockInstance<typeof streamTimelineApi.fields>
 /** jsdom lays nothing out: give elements a width, as a browser would before the first paint. */
 const STAGE_W = 1200
 
@@ -63,6 +64,8 @@ beforeEach(() => {
     (opts.find ? { events: [EVENTS[2]], cursor: null, hasMore: false } : { events: EVENTS, cursor: null, hasMore: false }))
   recordSpy = vi.spyOn(streamTimelineApi, 'eventRecord').mockResolvedValue(null)
   vi.spyOn(topicsApi, 'list').mockResolvedValue([])
+  fieldsSpy = vi.spyOn(streamTimelineApi, 'fields').mockResolvedValue({ paths: [], entityTypes: [], messageTypes: false, sampled: 0 })
+  localStorage.clear()
   setWindow(T0, T1, URL_SPAN_BOUNDS)
 })
 afterEach(() => {
@@ -73,6 +76,56 @@ afterEach(() => {
 })
 
 describe('StreamTimeline', () => {
+  it('first visit groups by the routed entity type, and a lanes change is remembered per source', async () => {
+    fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order'], messageTypes: true, sampled: 1 })
+    mount('/?src=topics:orders')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('entity:order'))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Lanes' }), { target: { value: 'messageType' } })
+    expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'messageType', colourBy: null })
+  })
+
+  it('an explicit lanes= wins over the remembered grouping', async () => {
+    localStorage.setItem('joxette.timeline.grouping.orders', '{"lanesBy":"messageType","colourBy":null}')
+    mount('/?src=topics:orders&lanes=partition')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('partition'))
+  })
+
+  it('uses the remembered grouping without waiting for /fields, and remembers a colour change', async () => {
+    fieldsSpy.mockReturnValue(new Promise(() => {}))
+    localStorage.setItem('joxette.timeline.grouping.orders', '{"lanesBy":"messageType","colourBy":"partition"}')
+    mount('/?src=topics:orders')
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0]).toMatchObject({ lanesBy: 'messageType', colourBy: 'partition' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Colour' }), { target: { value: 'topic' } })
+    expect(JSON.parse(localStorage.getItem('joxette.timeline.grouping.orders')!)).toEqual({ lanesBy: 'messageType', colourBy: 'topic' })
+  })
+
+  it('waits for /fields before the first density request on a first visit', async () => {
+    let answer: (f: Awaited<ReturnType<typeof streamTimelineApi.fields>>) => void = () => {}
+    fieldsSpy.mockReturnValue(new Promise(r => { answer = r }))
+    mount('/?src=topics:orders')
+    await screen.findByText('Choosing lanes…')
+    expect(densitySpy).not.toHaveBeenCalled()
+    await act(async () => answer({ paths: [], entityTypes: [], messageTypes: true, sampled: 1 }))
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('messageType'))
+  })
+
+  it('offers the routed entity types as lanes and colour options', async () => {
+    fieldsSpy.mockResolvedValue({ paths: [], entityTypes: ['order', 'customer'], messageTypes: false, sampled: 1 })
+    mount('/?src=topics:orders&lanes=topic')
+    const lanes = await screen.findByRole('combobox', { name: 'Lanes' })
+    await waitFor(() => expect(within(lanes).getByRole('option', { name: 'Entity · customer' })).toBeTruthy())
+    expect(within(screen.getByRole('combobox', { name: 'Colour' })).getByRole('option', { name: 'Entity · order' })).toBeTruthy()
+    fireEvent.change(lanes, { target: { value: 'entity:customer' } })
+    await waitFor(() => expect(densitySpy.mock.calls.at(-1)?.[0].lanesBy).toBe('entity:customer'))
+  })
+
+  it('notes the events in the loaded range that have no entity of the lanes type', async () => {
+    // Summed over the loaded chunks: only the first one to be fetched reports any.
+    densitySpy.mockResolvedValueOnce({ ...DENSITY, unattributed: 1234 }).mockResolvedValue({ ...DENSITY, unattributed: 0 })
+    mount('/?src=topics:orders&lanes=entity:order')
+    expect((await screen.findByTestId('stream-unattributed')).textContent).toBe('1.2K events in the loaded range have no order')
+  })
+
   it('opens the selected event from the URL, steps with the arrows and closes with Esc', async () => {
     const router = mount('/?src=topics:orders&sel=orders:0:2')
     await screen.findByTestId('stream-side-panel')
@@ -204,7 +257,7 @@ describe('StreamTimeline review fixes', () => {
     const far = { ...ev(9, Date.now() - 5 * 3_600_000) }
     eventsSpy.mockImplementation(async (_q, _f, _t, opts) => (opts.find ? { events: [far], cursor: null, hasMore: false }
       : { events: [], cursor: null, hasMore: false }))
-    const router = mount('/?src=topics:orders')
+    const router = mount('/?src=topics:orders&lanes=topic')   // Find waits for a known grouping
     const input = await screen.findByRole('textbox', { name: 'Find' })
     fireEvent.change(input, { target: { value: 'k9' } })
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -253,7 +306,7 @@ describe('StreamTimeline review fixes', () => {
     vi.spyOn(topicsApi, 'list').mockResolvedValue([
       { topic: 'orders', mode: 'general', paused: false }, { topic: 'payments', mode: 'general', paused: false },
     ] as unknown as Awaited<ReturnType<typeof topicsApi.list>>)
-    const router = mount('/?src=topics:orders')
+    const router = mount('/?src=topics:orders&lanes=topic')
     fireEvent.click(await screen.findByTestId('stream-source'))
     const first = await screen.findByRole('button', { name: /orders/ , pressed: true })
     first.focus()
@@ -403,7 +456,7 @@ describe('StreamTimeline final-review fixes', () => {
       lanes: from < T0 ? [lane('a', 5, T0 - 1_000), lane('b', 1, T0 - 1_000)] : [lane('b', 9, T0 + 60_000), lane('a', 1, T0 + 60_000), lane('c', 3, T0 + 60_000)] }))
     eventsSpy.mockImplementation(async () => ({ events: [], cursor: null, hasMore: false }))
     setWindow(T0 - 3_600_000, T0, URL_SPAN_BOUNDS)
-    const router = mount('/?src=topics:orders')
+    const router = mount('/?src=topics:orders&lanes=topic')
     const order = () => screen.queryAllByTestId(/^stream-lane-/).map(el => el.getAttribute('data-testid')!.slice('stream-lane-'.length))
     await waitFor(() => expect(order()).toEqual(['a', 'b']))
     await waitFor(() => expect(document.querySelector('.sv-footer')!.textContent).toContain('in view · events'))   // loaded

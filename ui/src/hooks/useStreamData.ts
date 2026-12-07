@@ -31,6 +31,8 @@ export interface EventsChunk { events: StreamEvent[]; truncated: boolean; fetche
 export interface MergedDensity {
   lanes: Map<string, { pinned: boolean; buckets: DensityBucket[] }>
   other: { values: number; buckets: DensityBucket[] } | null
+  /** Events in the loaded chunks with no entity of the lanes / colour type; null when no chunk reports it. */
+  unattributed: number | null
 }
 
 /** Live events counted without keeping the event itself (the live buffer overflowed); t is whole seconds. */
@@ -48,7 +50,10 @@ export function mergeDensity(chunks: DensityChunk[], live: StreamEvent[], stepSe
   const lanes = new Map<string, { pinned: boolean; byT: Map<number, DensityBucket> }>()
   const other = new Map<number, DensityBucket>()
   let otherValues = 0
+  let unattributed: number | null = null
   for (const c of chunks) {
+    const u = c.response.unattributed
+    if (typeof u === 'number') unattributed = (unattributed ?? 0) + u
     for (const l of c.response.lanes) {
       const entry = lanes.get(l.lane) ?? { pinned: l.pinned, byT: new Map() }
       entry.pinned = entry.pinned || l.pinned
@@ -89,6 +94,7 @@ export function mergeDensity(chunks: DensityChunk[], live: StreamEvent[], stepSe
   return {
     lanes: new Map([...lanes].map(([k, v]) => [k, { pinned: v.pinned, buckets: sorted(v.byT) }])),
     other: other.size || otherValues ? { values: otherValues, buckets: sorted(other) } : null,
+    unattributed,
   }
 }
 
@@ -132,6 +138,8 @@ export interface StreamData {
   stale: boolean
   lanes: LaneData[]
   other: { total: number; values: number; buckets: DensityBucket[] } | null
+  /** Events in the loaded range with no entity of the lanes / colour type (an `entity:<type>` dimension); null otherwise. */
+  unattributed: number | null
   events: StreamEvent[]
   visibleTotal: number
   eventsMode: boolean
@@ -538,6 +546,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     stale: held !== null,
     lanes,
     other: merged.other ? { total: otherTotal, values: merged.other.values, buckets: merged.other.buckets } : null,
+    unattributed: merged.unattributed,
     events,
     visibleTotal,
     eventsMode: eventsReady,

@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Debouncer } from '@tanstack/pacer'
 import './stream.css'
 import {
-  streamQueryId, streamTimelineApi, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
+  entityTypeOf, streamQueryId, streamTimelineApi, type FilterChip, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
 } from '../../api/streamTimeline'
 import {
   ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS, goLive, resolveWindow, setWindow, URL_SPAN_BOUNDS, useTimeWindowState,
@@ -17,13 +17,14 @@ import { URL_WRITE_SETTLE_MS } from '../TimeWindowUrlSync'
 import { useDebounce } from '../../hooks/useDebounce'
 import { useElementWidth } from '../../hooks/useElementWidth'
 import { useStreamData } from '../../hooks/useStreamData'
+import { useStreamGrouping } from '../../hooks/useStreamGrouping'
 import { useStreamUrlState } from '../../hooks/useStreamUrlState'
 import { StreamCanvas, type CanvasLane } from './StreamCanvas'
 import { StreamLanes, type GutterLane } from './StreamLanes'
 import { toggleValueChip } from './streamJsonLines'
 import { PANEL_MIN, RECORD_SETTLE_MS, StreamSidePanel, storedPanelWidth } from './StreamSidePanel'
 import { ColourLegend, StreamToolbar } from './StreamToolbar'
-import { clock, colourIndex, readStreamColors, type StreamColors } from './streamDraw'
+import { clock, colourIndex, readStreamColors, short, type StreamColors } from './streamDraw'
 import {
   buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
 } from './streamLayout'
@@ -119,8 +120,6 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   }, [])
   const [url, setUrl] = useStreamUrlState(panel)
   const source = lockSource ? initialSource : url.source ?? initialSource
-  const lanesBy = url.lanesBy ?? defaultLanesBy
-  const colourBy = url.colourBy
   const colors = useStreamColors()
 
   // ---- window (shared 3b store) ----------------------------------------------------------
@@ -133,6 +132,10 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   }, [win.live])
   const resolved = resolveWindow(win, nowMs)
   const view: View = useMemo(() => ({ t0: resolved.from, t1: resolved.to }), [resolved.from, resolved.to])
+  // The URL's lanes win, then the grouping remembered for this source, then a first-visit default from /timeline/fields.
+  const { grouping, fields, remember: rememberGrouping } = useStreamGrouping(source, url, defaultLanesBy, view)
+  const lanesBy = grouping?.lanesBy ?? defaultLanesBy
+  const colourBy = grouping?.colourBy ?? null
   const [history, setHistory] = useState<View[]>([])
 
   const mainRef = useRef<HTMLDivElement>(null)
@@ -152,9 +155,10 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   }, [])
 
   // ---- data -------------------------------------------------------------------------------
-  const query: StreamQueryParams | null = useMemo(() => (source ? {
+  // Nothing is requested until the grouping is known (a first visit waits for /timeline/fields).
+  const query: StreamQueryParams | null = useMemo(() => (source && grouping ? {
     source, lanesBy, colourBy, hide: url.filters.filter(f => f.mode === 'hide'), pinned: url.pinned,
-  } : null), [source, lanesBy, colourBy, url.filters, url.pinned])
+  } : null), [source, grouping, lanesBy, colourBy, url.filters, url.pinned])
   const data = useStreamData({ query: measured ? query : null, view, live: resolved.live, widthPx: Math.max(1, width), nowMs })
 
   // ---- lanes --------------------------------------------------------------------------------
@@ -457,6 +461,8 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
   const summarySettled = useDebounce(summaryNow, SUMMARY_SETTLE_MS)
   const [summaryFrom, summaryTo] = (resolved.live ? summaryNow : summarySettled).split('|').map(Number)
 
+  // The entity type the density's `unattributed` count is about: the lanes', else the colour's.
+  const unattributedType = entityTypeOf(lanesBy) ?? (colourBy ? entityTypeOf(colourBy) : null)
   const empty = source !== null && measured && !data.loading && !data.error && canvasLanes.length === 0
   const dataError = data.error && !failed ? data.error.message : data.error && failed && canvasLanes.length === 0 ? data.error.message : null
 
@@ -465,8 +471,16 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
       <StreamToolbar
         source={source} lockSource={lockSource} onSource={s => setUrlNow(u => ({ ...u, source: s, pinned: [], hidden: [], order: [], selected: null }))}
         lanesBy={lanesBy} colourBy={colourBy}
-        onLanesBy={d => setUrlNow(u => ({ ...u, lanesBy: d, pinned: [], hidden: [], order: [], colours: {} }))}
-        onColourBy={d => setUrlNow(u => ({ ...u, colourBy: d }))}
+        onLanesBy={d => {
+          setUrlNow(u => ({ ...u, lanesBy: d, colourBy, pinned: [], hidden: [], order: [], colours: {} }))
+          rememberGrouping({ lanesBy: d, colourBy })
+        }}
+        onColourBy={d => {
+          setUrlNow(u => ({ ...u, lanesBy, colourBy: d }))
+          rememberGrouping({ lanesBy, colourBy: d })
+        }}
+        // An entity:<type> dimension is a 400 on an entity source.
+        entityTypes={source?.kind === 'topics' ? fields?.entityTypes ?? [] : []} fields={fields}
         filters={url.filters} onFilters={setFilters}
         hidden={url.hidden} onUnhide={l => setUrlNow(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}
@@ -478,6 +492,11 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
         dimSupport={c => chipSupport.get(c) ?? null}
       />
       {colourBy && legend && <ColourLegend dimension={colourBy} entries={legend} />}
+      {data.unattributed && unattributedType ? (
+        <div className="sv-unattributed" role="note" data-testid="stream-unattributed">
+          {short(data.unattributed)} events in the loaded range have no {unattributedType}
+        </div>
+      ) : null}
       <div className="sv-main" ref={mainRef}>
         <StreamLanes
           lanes={gutterLanes} laneHeight={lh} scrollTop={scrollTop} onScroll={setScrollTop} palette={colors.palette}
@@ -500,6 +519,7 @@ export function StreamTimeline({ initialSource, defaultLanesBy, summary, lockSou
             isDimmed={isDimmed} colourOfValue={colourOfValue} colourBy={colourBy} onView={onView} onSelect={select}
           />
           {source === null && <div className="sv-empty">Choose one or more recorded topics to begin.</div>}
+          {source !== null && !grouping && <div className="sv-empty">Choosing lanes…</div>}
           {empty && <div className="sv-empty">No events in this range. Zoom out or press Fit.</div>}
         </div>
         {selected && source && (

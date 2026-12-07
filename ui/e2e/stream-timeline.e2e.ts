@@ -232,11 +232,15 @@ async function mockBackend(page: Page): Promise<Mock> {
     const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
     return route.fulfill({ json: { value: JSON.stringify({ order_id: entityIdOf(offset), status: 'PAID', amount: 99.5 }), headers: [] } })
   })
+  // The first-visit lanes default and the lanes / colour pickers' entity options.
+  await page.route(`${API}/v1/timeline/fields**`, route => route.fulfill({ json: {
+    paths: [{ path: '$.status', present: 1, distinct: 2, sampleValues: ['PAID', 'OPEN'] }], entityTypes: [], messageTypes: true, sampled: 10 } }))
   return mock
 }
 
 const windowQuery = (from: number, to: number) => `from=${new Date(from).toISOString()}&to=${new Date(to).toISOString()}`
-const src = (topics: string) => `src=${encodeURIComponent(`topics:${topics}`)}`
+/** Lanes pinned to `topic`: without a `lanes` param the first visit would group by message type (the fields mock). */
+const src = (topics: string) => `src=${encodeURIComponent(`topics:${topics}`)}&lanes=topic`
 
 /** The drawn view of a pinned window is the URL's `from`/`to` (the canvas exposes only step, mode and lane height). */
 function urlWindow(page: Page): { from: number; to: number } {
@@ -382,13 +386,13 @@ test('a selection in a density view is restored from the URL', async ({ page }) 
 
 test('the topic and entity timeline pages render the new component', async ({ page }) => {
   const mock = await mockBackend(page)
-  await page.goto(`/topics/orders/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await page.goto(`/topics/orders/timeline?${windowQuery(FROM, FROM + HOUR)}&lanes=partition`)
   await expect(page.getByTestId('stream-timeline')).toBeVisible()
   await expect(page.getByTestId('stream-lane-0')).toBeVisible()          // lanesBy=partition
   await expect(page.getByTestId('stream-lane-1')).toBeVisible()
   await expect(page.getByTestId('stream-summary')).toBeVisible()
 
-  await page.goto(`/entities/order/o-1/timeline?${windowQuery(FROM, FROM + HOUR)}`)
+  await page.goto(`/entities/order/o-1/timeline?${windowQuery(FROM, FROM + HOUR)}&lanes=topic`)
   await expect(page.getByTestId('stream-timeline')).toBeVisible()
   await expect(page.getByTestId('stream-lane-orders')).toBeVisible()     // lanesBy=topic
   await expect(page.getByTestId('stream-lane-payments')).toBeVisible()
