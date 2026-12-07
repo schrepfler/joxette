@@ -47,6 +47,8 @@ DuckLake buffers small writes in the catalog database (DuckDB file) before flush
 - Queries transparently read from both inlined data and Parquet files — no application-level UNION needed
 - Replay cursors must be logical (timestamp, partition, offset), not physical (file path, row number), because the same row may move from inlined to Parquet between queries
 
+Configuration (single source of truth): `joxette.catalog.inlining-row-limit` (default **2000**), applied by `DuckLakeManager` as `CALL lake.set_option('data_inlining_row_limit', N)` (persisted in the catalog, global scope; `0` disables inlining, `null` keeps the catalog's value). An insert of ≤ N rows stays inlined; a larger one is written to Parquet directly. Without it DuckLake's default of 10 applies, and every write batch fans out into one tiny file per `(bucket, month)` partition it touches (a 140-row batch → ~75 one-row files). Inlined rows reach Parquet via `ducklake_flush_inlined_data` — per table in a threshold run once a table holds more than `joxette.compaction.threshold.inlined-flush-rows` (default 50000), and for every table at the end of each cron/manual compaction run. `joxette.inline.threshold-mb/-records` were never wired; they are deprecated and `DeprecatedConfigWarner` logs a WARN if set.
+
 ### DuckDB as Catalog
 
 DuckDB is used as the DuckLake catalog database (not PostgreSQL). This means:
@@ -378,7 +380,7 @@ joxette:
 
 ### What Gets Compacted
 
-- **Inlined data flush** — handled automatically by DuckLake, controlled by inline threshold settings
+- **Inlined data flush** — `ducklake_flush_inlined_data`: per table in threshold runs (inlined rows > `threshold.inlined-flush-rows`), for all tables at the end of cron/manual runs
 - **General cassette compaction** — off by default, only needed if service restarts leave undersized files
 - **Entity cassette compaction** — most important; merges small files per bucket into larger ones
 
@@ -394,6 +396,7 @@ joxette:
 - **Cron** — configurable schedule (default: daily at 3am)
 - **REST** — `POST /compaction/trigger` with optional body to scope to specific targets
 - **Lookback** — only merge files that entered the lake more than N days ago (default: 1), via `ducklake_merge_adjacent_files(older_than => …)`, so files still being added to are left alone
+- **File-count threshold** — `CassetteFileCountMonitor` checks the catalog every `threshold.check-interval` (default 5 min) on `healthDuckDbConnection` (a `duplicate()`, metadata only: `ducklake_table_info` + the inlined-data tables, via `CassetteCatalogStats`). A table with more than `entity.max-files` / `general.max-files` (default 20000) live data files, or more than `threshold.inlined-flush-rows` inlined rows, gets a `triggered_by=threshold` run scoped to it (targets: entity types and `general:<topic>`), sent through the compaction singleton (`SingletonThresholdCompactionTrigger`): busy while any run (cron, manual, threshold) is in progress, so they never overlap; the monitor retries next tick. Threshold runs flush only their targets' inlined rows, merge with `threshold.lookback-minutes` (default 0 = files of any age; cost: hot partitions are merged again later) and compact named general topics even when `general.enabled=false`. INFO logs give before/after live file counts. Gauge `joxette.cassette.data.files{table_type, entity_type|topic}`. A cron slot that falls inside a threshold run is skipped until the next slot.
 
 ### Configuration
 
@@ -401,12 +404,19 @@ joxette:
 joxette:
   compaction:
     schedule: "0 3 * * *"
+    threshold:
+      enabled: true
+      check-interval: PT5M
+      lookback-minutes: 0
+      inlined-flush-rows: 50000
     entity:
+      max-files: 20000
       min-files-per-bucket: 10
       target-file-size-mb: 256
       lookback-days: 1
     general:
-      enabled: false
+      enabled: false        # cron only; threshold runs compact a fragmented general table anyway
+      max-files: 20000
       min-files-per-partition: 20
       target-file-size-mb: 256
 ```
@@ -658,10 +668,7 @@ joxette:
   catalog:
     path: "./data/joxette.ducklake"
     object-storage-path: "s3://my-bucket/joxette/data"
-  
-  inline:
-    threshold-mb: 4
-    threshold-records: 50000
+    inlining-row-limit: 2000   # DuckLake data_inlining_row_limit
   
   compaction:
     schedule: "0 3 * * *"

@@ -34,10 +34,12 @@ public record RuntimeConfigResponse(
             String s3Endpoint,
             @Schema(description = "AWS S3 region passed to DuckDB", example = "us-east-1")
             String s3Region,
-            @Schema(description = "Flush inlined data to Parquet once this many MB are buffered", example = "4")
+            @Schema(description = "Deprecated: joxette.inline.threshold-mb has no effect", example = "4",
+                    deprecated = true)
             int inlineThresholdMb,
-            @Schema(description = "Flush inlined data to Parquet once this many records are buffered", example = "50000")
-            int inlineThresholdRecords,
+            @Schema(description = "A cassette table's inlined rows are flushed to Parquet once more than this many "
+                    + "are buffered (joxette.compaction.threshold.inlined-flush-rows)", example = "50000")
+            long inlineThresholdRecords,
             @Schema(description = "Cron expression for the scheduled compaction run (Spring 6-field format)",
                     example = "0 0 3 * * *")
             String compactionSchedule,
@@ -62,7 +64,17 @@ public record RuntimeConfigResponse(
                     example = "20")
             int compactionGeneralMinFilesPerPartition,
             @Schema(description = "General compaction: target Parquet file size in MB", example = "256")
-            int compactionGeneralTargetFileSizeMb) {}
+            int compactionGeneralTargetFileSizeMb,
+            @Schema(description = "DuckLake data_inlining_row_limit applied at startup "
+                    + "(joxette.catalog.inlining-row-limit); null leaves the catalog's value",
+                    example = "2000", nullable = true)
+            Integer inliningRowLimit,
+            @Schema(description = "Live data files per entity cassette table that trigger a threshold compaction run",
+                    example = "20000")
+            int compactionEntityMaxFiles,
+            @Schema(description = "Live data files per general cassette table that trigger a threshold compaction run",
+                    example = "20000")
+            int compactionGeneralMaxFiles) {}
 
     @Schema(description = "Live domain configuration drawn from the config tables")
     public record DomainSummary(

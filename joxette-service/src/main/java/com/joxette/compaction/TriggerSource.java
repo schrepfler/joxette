@@ -6,7 +6,9 @@ import com.fasterxml.jackson.annotation.JsonValue;
 /** What initiated a compaction or retention run. */
 public enum TriggerSource {
     SCHEDULED("scheduled"),
-    MANUAL("manual");
+    MANUAL("manual"),
+    /** A cassette table passed a file-count or inlined-row threshold ({@code CassetteFileCountMonitor}). */
+    THRESHOLD("threshold");
 
     private final String value;
 

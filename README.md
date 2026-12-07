@@ -212,10 +212,10 @@ joxette:
     path: "./data/joxette.ducklake"
     object-storage-path: ""           # e.g. s3://my-bucket/joxette/data
 
-  # Inline-buffering thresholds. DuckLake buffers data here before flushing to Parquet.
-  inline:
-    threshold-mb: 4
-    threshold-records: 50000
+    # DuckLake data inlining: inserts of <= N rows stay in the catalog until flushed to Parquet
+    # (per table once compaction.threshold.inlined-flush-rows is exceeded, and by every
+    # compaction run). joxette.inline.* is deprecated and ignored.
+    inlining-row-limit: 2000
 
   # Kafka connection
   kafka:

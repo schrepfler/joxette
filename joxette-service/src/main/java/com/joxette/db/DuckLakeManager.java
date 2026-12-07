@@ -239,17 +239,20 @@ public class DuckLakeManager {
     }
 
     /**
-     * Applies the {@code data_inlining_row_limit} DuckLake option when
-     * {@code joxette.catalog.inlining-row-limit} is explicitly configured.
+     * Applies {@code joxette.catalog.inlining-row-limit} (default
+     * {@value JoxetteProperties.Catalog#DEFAULT_INLINING_ROW_LIMIT}) as the catalog's global
+     * {@code data_inlining_row_limit}. The option is persisted in the catalog, so it applies
+     * to every connection and survives restarts.
      *
      * <p>Must be called after ATTACH so that the {@code lake} catalog alias is
      * already registered.  A value of {@code 0} disables inlining entirely;
-     * any positive integer overrides DuckLake's built-in default of 10 rows.
+     * any positive integer overrides DuckLake's built-in default of 10 rows;
+     * {@code null} leaves whatever the catalog already holds.
      */
     private void applyInliningRowLimit() {
         Integer limit = properties.getCatalog().getInliningRowLimit();
         if (limit == null) {
-            log.info("DuckLake inlining row limit: default (10)");
+            log.info("DuckLake inlining row limit: default (10) or the value persisted in the catalog");
             return;
         }
         log.info("DuckLake inlining row limit: {} ({})",

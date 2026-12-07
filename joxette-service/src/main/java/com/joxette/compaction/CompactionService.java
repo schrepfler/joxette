@@ -175,6 +175,8 @@ public class CompactionService {
      * serialised via {@code synchronized(duckDB)}.
      */
     public void executeRun(long runId, List<String> targets) {
+        TriggerSource trigger = triggerOf(runId);
+        boolean thresholdRun = trigger == TriggerSource.THRESHOLD;
         int entityTypes = 0;
         int generalTopics = 0;
         FileStats totalFileStats = FileStats.EMPTY;
@@ -185,7 +187,7 @@ public class CompactionService {
             // Started inside the try so a throwing observation handler fails the run
             // through the normal path and still reaches the cleanup in finally.
             observation = MaintenanceObservation.start(
-                    "joxette.compaction", observationRegistry, runId, triggerOf(runId));
+                    "joxette.compaction", observationRegistry, runId, trigger);
             try (Observation.Scope ignored = observation.openScope()) {
                 // Opportunistic reclaim of locks orphaned by a crashed instance, once per
                 // run rather than once per target — both sweeps below cover the whole
@@ -194,17 +196,30 @@ public class CompactionService {
                 // the table per entity type / topic.
                 reclaimOrphanedLocksIfPossible();
 
-                CompactionResult entityResult = compactEntityTypes(targets);
+                // Threshold runs: log the starting layout and flush only the targeted tables'
+                // inlined rows first, so the merge below also sees those freshly written files.
+                Map<String, Long> filesBefore = Map.of();
+                if (thresholdRun) {
+                    filesBefore = liveFileCounts(targetTableNames(targets));
+                    log.info("Threshold compaction run {} starting: targets={} live data files before={}",
+                            runId, targets, filesBefore);
+                    flushInlinedData(targetTableNames(targets));
+                }
+
+                CompactionResult entityResult = compactEntityTypes(targets, thresholdRun);
                 entityTypes    = entityResult.unitsProcessed();
                 totalFileStats = totalFileStats.add(entityResult.fileStats());
 
-                CompactionResult generalResult = compactGeneralIfEnabled(targets);
+                CompactionResult generalResult = compactGeneralIfEnabled(targets, thresholdRun);
                 generalTopics  = generalResult.unitsProcessed();
                 totalFileStats = totalFileStats.add(generalResult.fileStats());
 
                 expireSnapshotsAndCleanup();
 
-                checkpoint();
+                // A threshold run only flushes its own targets (above); flushing every table
+                // here would turn each table's small inlined buffer into one file per partition
+                // every few minutes. The cron and manual runs flush everything.
+                checkpoint(!thresholdRun);
                 filesProcessedCounter.increment(totalFileStats.filesProcessed());
                 filesCreatedCounter.increment(totalFileStats.filesCreated());
                 compactionTimer.record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
@@ -213,6 +228,10 @@ public class CompactionService {
                                 + "files_processed={} files_created={}",
                         runId, entityTypes, generalTopics,
                         totalFileStats.filesProcessed(), totalFileStats.filesCreated());
+                if (thresholdRun) {
+                    log.info("Threshold compaction run {} finished: live data files before={} after={}",
+                            runId, filesBefore, liveFileCounts(targetTableNames(targets)));
+                }
             }
         } catch (Exception e) {
             failure = e;
@@ -415,12 +434,15 @@ public class CompactionService {
     // Entity compaction
     // =========================================================================
 
-    private CompactionResult compactEntityTypes(List<String> targets) throws SQLException {
+    private CompactionResult compactEntityTypes(List<String> targets, boolean thresholdRun) throws SQLException {
         List<String> types = resolveEntityTargets(targets);
+        Duration lookback = thresholdRun
+                ? Duration.ofMinutes(props.getCompaction().getThreshold().getLookbackMinutes())
+                : Duration.ofDays(props.getCompaction().getEntity().getLookbackDays());
         CompactionResult total = CompactionResult.NONE;
         for (String type : types) {
             try {
-                total = total.add(compactEntityType(type));
+                total = total.add(doCompactEntityType(type, lookback));
             } catch (RuntimeException e) {
                 // One malformed target (e.g. an entity-type-shaped string that fails
                 // validateEntityType) must not abort every other target in this run —
@@ -438,11 +460,31 @@ public class CompactionService {
                     .map(etc -> etc.entityType())
                     .toList();
         }
-        return targets.stream().filter(t -> !t.equals("general")).toList();
+        return targets.stream()
+                .filter(t -> !t.equals("general") && !t.startsWith(GENERAL_TARGET_PREFIX))
+                .toList();
     }
 
-    private CompactionResult compactEntityType(String entityType) {
-        return doCompactEntityType(entityType);
+    /**
+     * Target prefix naming one general cassette topic ({@code "general:orders.events"}). Used by
+     * threshold runs, which compact a fragmented general table even when
+     * {@code joxette.compaction.general.enabled} is false (that flag governs the cron run).
+     */
+    public static final String GENERAL_TARGET_PREFIX = "general:";
+
+    /** Lake table names a run's explicit targets resolve to ({@code entity_<type>}, {@code general_<topic>}). */
+    static List<String> targetTableNames(List<String> targets) {
+        if (targets == null) return List.of();
+        List<String> tables = new ArrayList<>();
+        for (String t : targets) {
+            if (t.equals("general")) continue;
+            if (t.startsWith(GENERAL_TARGET_PREFIX)) {
+                tables.add("general_" + normalizeTopicName(t.substring(GENERAL_TARGET_PREFIX.length())));
+            } else {
+                tables.add("entity_" + t);
+            }
+        }
+        return tables;
     }
 
     /**
@@ -475,7 +517,7 @@ public class CompactionService {
      * <p>Idempotent — errors are logged at WARN and the caller receives
      * {@link CompactionResult#NONE}, consistent with the non-fatal compaction error policy.
      */
-    private CompactionResult doCompactEntityType(String entityType) {
+    private CompactionResult doCompactEntityType(String entityType, Duration lookback) {
         SchemaManager.validateEntityType(entityType);
         String lockTarget = CompactionLockManager.targetForEntityType(entityType);
         boolean acquired;
@@ -496,7 +538,6 @@ public class CompactionService {
             int rowGroupMemoryLimitMb = props.getCompaction().getEntity().getRowGroupMemoryLimitMb();
             int batchSize = props.getCompaction().getEntity().getMaxCompactedFilesPerBatch();
             int maxBatches = props.getCompaction().getEntity().getMaxBatchesPerRun();
-            int lookbackDays = props.getCompaction().getEntity().getLookbackDays();
             log.debug("Merging adjacent files for entity_type='{}' in batches of up to {} compacted file(s)",
                     entityType, batchSize);
             synchronized (duckDB) {
@@ -518,7 +559,7 @@ public class CompactionService {
                 // logged and swallowed internally so earlier batches' progress is always
                 // returned instead of being discarded by a catch here.
                 FileStats stats = mergeInBatches("compaction of entity_" + entityType,
-                        () -> executeMergeBatch("entity_" + entityType, maxFileSizeBytes, batchSize, lookbackDays),
+                        () -> executeMergeBatch("entity_" + entityType, maxFileSizeBytes, batchSize, lookback),
                         maxBatches, MERGE_BATCH_RETRY_ATTEMPTS, MERGE_BATCH_RETRY_BASE_DELAY_MS);
                 log.debug("Merged adjacent files for entity_{}: files_processed={} files_created={}",
                         entityType, stats.filesProcessed(), stats.filesCreated());
@@ -628,9 +669,9 @@ public class CompactionService {
      * was transient — defeating the retry this exists to support.
      */
     private FileStats executeMergeBatch(String tableName, long maxFileSizeBytes, int batchSize,
-                                        int lookbackDays) throws SQLException {
+                                        Duration lookback) throws SQLException {
         try (Statement st = duckDB.createStatement();
-             ResultSet rs = st.executeQuery(mergeSql(tableName, maxFileSizeBytes, batchSize, lookbackDays))) {
+             ResultSet rs = st.executeQuery(mergeSql(tableName, maxFileSizeBytes, batchSize, lookback))) {
             FileStats stats = FileStats.EMPTY;
             while (rs.next()) {
                 stats = stats.add(new FileStats(
@@ -650,11 +691,23 @@ public class CompactionService {
      * inline flushes are left alone until they have settled; {@code 0} merges everything.
      */
     static String mergeSql(String tableName, long maxFileSizeBytes, int batchSize, int lookbackDays) {
+        return mergeSql(tableName, maxFileSizeBytes, batchSize, Duration.ofDays(lookbackDays));
+    }
+
+    /**
+     * As {@link #mergeSql(String, long, int, int)} with any lookback: whole days render as
+     * {@code 'N days'}, anything else as {@code 'N minutes'}; zero (or negative) means no
+     * {@code older_than} at all.
+     */
+    static String mergeSql(String tableName, long maxFileSizeBytes, int batchSize, Duration lookback) {
         StringBuilder sql = new StringBuilder("CALL ducklake_merge_adjacent_files('lake', '")
                 .append(tableName).append("', max_compacted_files => ").append(batchSize)
                 .append(", max_file_size => ").append(maxFileSizeBytes);
-        if (lookbackDays > 0) {
-            sql.append(", older_than => now() - INTERVAL '").append(lookbackDays).append(" days'");
+        if (lookback != null && lookback.toMinutes() > 0) {
+            String interval = lookback.toMinutes() % (24 * 60) == 0
+                    ? lookback.toDays() + " days"
+                    : lookback.toMinutes() + " minutes";
+            sql.append(", older_than => now() - INTERVAL '").append(interval).append('\'');
         }
         return sql.append(')').toString();
     }
@@ -669,27 +722,39 @@ public class CompactionService {
     // General cassette compaction
     // =========================================================================
 
-    private CompactionResult compactGeneralIfEnabled(List<String> targets) throws SQLException {
+    private CompactionResult compactGeneralIfEnabled(List<String> targets, boolean thresholdRun) throws SQLException {
+        Duration lookback = thresholdRun
+                ? Duration.ofMinutes(props.getCompaction().getThreshold().getLookbackMinutes())
+                : Duration.ofDays(props.getCompaction().getGeneral().getLookbackDays());
+        // Explicitly named topics ("general:<topic>") are compacted whether or not general
+        // compaction is enabled for the cron run.
+        List<String> named = targets == null ? List.of() : targets.stream()
+                .filter(t -> t.startsWith(GENERAL_TARGET_PREFIX))
+                .map(t -> t.substring(GENERAL_TARGET_PREFIX.length()))
+                .filter(t -> !t.isBlank())
+                .distinct()
+                .toList();
+        CompactionResult total = CompactionResult.NONE;
+        for (String topic : named) {
+            total = total.add(doCompactGeneralTopic(topic, lookback));
+        }
         boolean doGeneral = props.getCompaction().getGeneral().isEnabled()
                 && (targets == null || targets.contains("general"));
-        return doGeneral ? compactGeneralCassette() : CompactionResult.NONE;
+        return doGeneral ? total.add(compactGeneralCassette(named, lookback)) : total;
     }
 
-    private CompactionResult compactGeneralCassette() throws SQLException {
+    private CompactionResult compactGeneralCassette(List<String> alreadyDone, Duration lookback) throws SQLException {
         List<String> topics = configRepo.listTopics().stream()
                 .filter(tc -> tc.mode() != null && tc.mode().writesGeneral())
                 .map(tc -> tc.topic())
+                .filter(t -> !alreadyDone.contains(t))
                 .toList();
 
         CompactionResult total = CompactionResult.NONE;
         for (String topic : topics) {
-            total = total.add(compactGeneralTopic(topic));
+            total = total.add(doCompactGeneralTopic(topic, lookback));
         }
         return total;
-    }
-
-    private CompactionResult compactGeneralTopic(String topic) {
-        return doCompactGeneralTopic(topic);
     }
 
     /**
@@ -699,7 +764,7 @@ public class CompactionService {
      * <p>See {@link #doCompactEntityType} for the function signature reference.
      * Idempotent — errors are logged at WARN and do not rethrow.
      */
-    private CompactionResult doCompactGeneralTopic(String topic) {
+    private CompactionResult doCompactGeneralTopic(String topic, Duration lookback) {
         String tableName = "general_" + normalizeTopicName(topic);
         String lockTarget = CompactionLockManager.targetForLakeTable(tableName).orElseThrow();
         boolean acquired;
@@ -725,7 +790,7 @@ public class CompactionService {
                 // Bounded and retried per batch, for the reasons given on doCompactEntityType.
                 // mergeInBatches never throws; failures are logged there and earlier batches kept.
                 FileStats stats = mergeInBatches("compaction of " + tableName,
-                        () -> executeMergeBatch(tableName, maxFileSizeBytes, batchSize, general.getLookbackDays()),
+                        () -> executeMergeBatch(tableName, maxFileSizeBytes, batchSize, lookback),
                         general.getMaxBatchesPerRun(), MERGE_BATCH_RETRY_ATTEMPTS, MERGE_BATCH_RETRY_BASE_DELAY_MS);
                 log.debug("Merged adjacent files for general cassette topic='{}': files_processed={} files_created={}",
                         topic, stats.filesProcessed(), stats.filesCreated());
@@ -757,38 +822,9 @@ public class CompactionService {
      * The subsequent CHECKPOINT ensures the catalog SQLite/DuckDB file is
      * durable on local disk as well.
      */
-    private void checkpoint() throws SQLException {
+    private void checkpoint(boolean flushAll) throws SQLException {
         synchronized (duckDB) {
-            try (Statement st = duckDB.createStatement();
-                 ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake')")) {
-                // Log column names once at DEBUG so the schema can be confirmed from logs.
-                ResultSetMetaData meta = rs.getMetaData();
-                if (log.isDebugEnabled()) {
-                    StringBuilder cols = new StringBuilder("ducklake_flush_inlined_data result columns:");
-                    for (int i = 1; i <= meta.getColumnCount(); i++) {
-                        cols.append(' ').append(meta.getColumnName(i))
-                            .append('(').append(meta.getColumnTypeName(i)).append(')');
-                    }
-                    log.debug("{}", cols);
-                }
-                // Pick the first column whose name contains "row", "count", or "flush";
-                // fall back to column 1 if none match (schema may evolve).
-                int countCol = 1;
-                for (int i = 1; i <= meta.getColumnCount(); i++) {
-                    String name = meta.getColumnName(i).toLowerCase();
-                    if (name.contains("row") || name.contains("count") || name.contains("flush")) {
-                        countCol = i;
-                        break;
-                    }
-                }
-                long totalFlushed = 0;
-                while (rs.next()) {
-                    totalFlushed += rs.getLong(countCol);
-                }
-                log.debug("Flushed {} inlined rows to Parquet for lake 'lake'", totalFlushed);
-            } catch (SQLException e) {
-                log.warn("ducklake_flush failed ({}); data may remain inlined", e.getMessage());
-            }
+            if (flushAll) flushAllInlinedData();
             // ducklake_flush_inlined_data leaves an implicit transaction open with the
             // catalog updates for the flushed files. CHECKPOINT requires no active
             // transaction — commit first so the WAL can be flushed to disk.
@@ -806,6 +842,75 @@ public class CompactionService {
                 // In-memory DuckDB (e.g. in tests) does not support CHECKPOINT — safe to ignore.
                 log.warn("CHECKPOINT failed ({}); catalog metadata may not be persisted", e.getMessage());
             }
+        }
+    }
+
+    /** Caller holds {@code synchronized(duckDB)}. */
+    private void flushAllInlinedData() {
+        try (Statement st = duckDB.createStatement();
+             ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake')")) {
+            // Log column names once at DEBUG so the schema can be confirmed from logs.
+            ResultSetMetaData meta = rs.getMetaData();
+            if (log.isDebugEnabled()) {
+                StringBuilder cols = new StringBuilder("ducklake_flush_inlined_data result columns:");
+                for (int i = 1; i <= meta.getColumnCount(); i++) {
+                    cols.append(' ').append(meta.getColumnName(i))
+                        .append('(').append(meta.getColumnTypeName(i)).append(')');
+                }
+                log.debug("{}", cols);
+            }
+            // Pick the first column whose name contains "row", "count", or "flush";
+            // fall back to column 1 if none match (schema may evolve).
+            int countCol = 1;
+            for (int i = 1; i <= meta.getColumnCount(); i++) {
+                String name = meta.getColumnName(i).toLowerCase();
+                if (name.contains("row") || name.contains("count") || name.contains("flush")) {
+                    countCol = i;
+                    break;
+                }
+            }
+            long totalFlushed = 0;
+            while (rs.next()) {
+                totalFlushed += rs.getLong(countCol);
+            }
+            log.debug("Flushed {} inlined rows to Parquet for lake 'lake'", totalFlushed);
+        } catch (SQLException e) {
+            log.warn("ducklake_flush failed ({}); data may remain inlined", e.getMessage());
+        }
+    }
+
+    /**
+     * Flushes the inlined rows of just these tables ({@code ducklake_flush_inlined_data} with
+     * {@code table_name =>}), one Parquet file per partition touched. A failing table is logged
+     * and skipped; its rows stay inlined (and readable) until the next flush.
+     */
+    private void flushInlinedData(List<String> tableNames) {
+        synchronized (duckDB) {
+            for (String table : tableNames) {
+                try (Statement st = duckDB.createStatement();
+                     ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake', table_name => '"
+                             + table.replace("'", "''") + "')")) {
+                    long rows = 0;
+                    while (rs.next()) rows += rs.getLong("rows_flushed");
+                    log.debug("Flushed {} inlined rows of {} to Parquet", rows, table);
+                } catch (SQLException e) {
+                    log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush",
+                            table, e.getMessage());
+                    DuckDbSession.rollbackQuietly(duckDB, "ducklake_flush_inlined_data for " + table);
+                }
+            }
+        }
+    }
+
+    /** Live data files of the given tables, for threshold-run logging; empty when unreadable. */
+    private Map<String, Long> liveFileCounts(List<String> tableNames) {
+        synchronized (duckDB) {
+            Map<String, Long> all = CassetteCatalogStats.dataFileCounts(duckDB);
+            Map<String, Long> out = new TreeMap<>();
+            for (String t : tableNames) {
+                if (all.containsKey(t)) out.put(t, all.get(t));
+            }
+            return out;
         }
     }
 

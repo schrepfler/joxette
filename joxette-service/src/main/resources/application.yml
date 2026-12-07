@@ -134,16 +134,22 @@ joxette:
     object-storage-path: "s3://joxette-data/"
     # auto-migrate: true   # set false to skip automatic catalog migration on startup (DuckLake 1.0+)
     # metadata-query-logging: true   # enables DuckLakeMetadata catalog query tracing (DuckLake 1.0+)
-    # inlining-row-limit: 0          # 0 = disable inlining, always write Parquet directly (DuckLake 1.0+ PR #923)
+    # DuckLake data_inlining_row_limit (the only inlining setting; set_option() at startup,
+    # persisted in the catalog). An insert of <= N rows into a cassette table stays in the
+    # catalog DB and reaches Parquet later, one file per partition, when it is flushed
+    # (compaction.threshold.inlined-flush-rows, plus the daily compaction run). Without it,
+    # DuckLake's default of 10 means every write batch becomes ~one tiny Parquet file per
+    # (bucket, month) partition it touches. 0 = disable inlining; unset/null = keep the
+    # catalog's value. Env: JOXETTE_CATALOG_INLININGROWLIMIT
+    inlining-row-limit: 2000
     #   Records per-query elapsed times for ATTACH, ducklake_migrate(), and schema setup.
     #   Entries are drained to SLF4J after startup (and after compaction runs) via:
     #     logging:
     #       level:
     #         com.joxette.catalog.ducklake: DEBUG
 
-  inline:
-    threshold-mb: 4
-    threshold-records: 50000
+  # joxette.inline.threshold-mb / threshold-records are deprecated and do nothing (a WARN is
+  # logged if set): use catalog.inlining-row-limit and compaction.threshold.inlined-flush-rows.
 
   retention:
     schedule: "0 0 1 * * *"
@@ -160,7 +166,21 @@ joxette:
     #   which exist for GET /instances dashboard freshness, not lock-stealing safety — a
     #   merge can legitimately block the heartbeat thread past 90s (see docs/clustering-deployment.md §4.2).
     snapshot-retention-hours: 24
+    # File-count-triggered compaction (CassetteFileCountMonitor), on top of the cron run.
+    # Every check-interval the catalog metadata is read (no object-storage I/O) and a
+    # "threshold" run is requested for each cassette table over entity/general.max-files live
+    # data files or over inlined-flush-rows inlined rows. It goes through the same compaction
+    # singleton and catalog locks as the cron run, so the two never overlap (a busy singleton
+    # means "try again next check"). Gauge: joxette_cassette_data_files{table_type,entity_type|topic}.
+    threshold:
+      enabled: true
+      check-interval: PT5M        # ISO-8601 duration (also used by @Scheduled)
+      lookback-minutes: 0         # threshold runs merge files of any age (the cron's lookback-days
+      #   is what leaves a catch-up burst fragmented for a day). Cost: files in still-hot
+      #   partitions are merged now and again later; inserts never conflict with merges/flushes.
+      inlined-flush-rows: 50000   # flush a table's inlined rows once more than this are buffered
     entity:
+      max-files: 20000  # live data files per entity table that trigger a threshold run (0 = off)
       min-files-per-bucket: 10
       target-file-size-mb: 256
       lookback-days: 1  # merge only files that entered the lake over N days ago (older_than); 0 = all
@@ -178,7 +198,8 @@ joxette:
       #   by memory rather than row count during entity cassette merges.  Prevents OOM on large
       #   buckets.  Defaults to target-file-size-mb (256 MB).  Set to 0 to use the DuckDB default.
     general:
-      enabled: false
+      enabled: false    # cron runs only; threshold runs compact a fragmented general table regardless
+      max-files: 20000  # live data files per general table that trigger a threshold run (0 = off)
       min-files-per-partition: 20
       target-file-size-mb: 256
       lookback-days: 1  # merge only files that entered the lake over N days ago (older_than); 0 = all

@@ -822,6 +822,93 @@ class CompactionServiceTest {
                 .allMatch(sql -> sql.contains("max_compacted_files => 5"));
     }
 
+    // -------------------------------------------------------------------------
+    // Threshold-triggered runs (CassetteFileCountMonitor)
+    // -------------------------------------------------------------------------
+
+    @ParameterizedTest(name = "{0} run in progress blocks a threshold run")
+    @CsvSource({"SCHEDULED", "MANUAL", "THRESHOLD"})
+    void beginRun_threshold_isRejectedWhileAnyRunIsInProgress(TriggerSource running) throws Exception {
+        service.beginRun(running, null);
+
+        assertThatThrownBy(() -> service.beginRun(TriggerSource.THRESHOLD, List.of(ENTITY_TYPE)))
+                .isInstanceOf(com.joxette.api.error.ConflictException.class);
+    }
+
+    @Test
+    void thresholdRun_flushesOnlyItsTargets_andMergesWithTheThresholdLookback() throws Exception {
+        JoxetteProperties props = testProperties();
+        props.getCompaction().getEntity().setLookbackDays(1);      // the cron's lookback ...
+        props.getCompaction().getThreshold().setLookbackMinutes(0); // ... is not used by threshold runs
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionService svc = new CompactionService(conn.connection(), props, configRepo, TEST_METRICS, newLockManager());
+        List<String> targets = List.of(ENTITY_TYPE, CompactionService.GENERAL_TARGET_PREFIX + "orders.events");
+
+        CompactionRun run = svc.beginRun(TriggerSource.THRESHOLD, targets);
+        svc.executeRun(run.id(), targets);
+
+        assertThat(conn.sql())
+                .contains("CALL ducklake_flush_inlined_data('lake', table_name => 'entity_order')",
+                          "CALL ducklake_flush_inlined_data('lake', table_name => 'general_orders_events')")
+                .doesNotContain("CALL ducklake_flush_inlined_data('lake')");
+        // General compaction is disabled for the cron, but a named general target is still merged.
+        assertThat(conn.sql())
+                .filteredOn(sql -> sql.startsWith("CALL ducklake_merge_adjacent_files"))
+                .anyMatch(sql -> sql.contains("'entity_order'"))
+                .anyMatch(sql -> sql.contains("'general_orders_events'"))
+                .noneMatch(sql -> sql.contains("older_than"));
+        assertThat(svc.getRunById(run.id()).triggeredBy()).isEqualTo(TriggerSource.THRESHOLD);
+        assertThat(svc.isRunning()).isFalse();
+    }
+
+    @Test
+    void thresholdRun_withLookbackMinutes_passesThemAsOlderThan() throws Exception {
+        JoxetteProperties props = testProperties();
+        props.getCompaction().getThreshold().setLookbackMinutes(15);
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionService svc = new CompactionService(conn.connection(), props, configRepo, TEST_METRICS, newLockManager());
+
+        CompactionRun run = svc.beginRun(TriggerSource.THRESHOLD, List.of(ENTITY_TYPE));
+        svc.executeRun(run.id(), List.of(ENTITY_TYPE));
+
+        assertThat(conn.sql())
+                .filteredOn(sql -> sql.startsWith("CALL ducklake_merge_adjacent_files('lake', 'entity_order'"))
+                .isNotEmpty()
+                .allMatch(sql -> sql.endsWith("older_than => now() - INTERVAL '15 minutes')"));
+    }
+
+    @Test
+    void scheduledRun_stillFlushesEveryInlinedTable() throws Exception {
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionService svc = new CompactionService(conn.connection(), testProperties(), configRepo,
+                TEST_METRICS, newLockManager());
+
+        svc.runScheduled();
+
+        assertThat(conn.sql()).contains("CALL ducklake_flush_inlined_data('lake')")
+                .noneMatch(sql -> sql.contains("table_name =>"));
+    }
+
+    @Test
+    void thresholdRun_logsStartAndFinish() throws Exception {
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(CompactionService.class);
+        logger.addAppender(appender);
+        try {
+            CompactionRun run = service.beginRun(TriggerSource.THRESHOLD, List.of(ENTITY_TYPE));
+            service.executeRun(run.id(), List.of(ENTITY_TYPE));
+
+            assertThat(appender.list)
+                    .filteredOn(e -> e.getLevel() == Level.INFO)
+                    .extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(m -> m.startsWith("Threshold compaction run " + run.id() + " starting: targets=[order]"))
+                    .anyMatch(m -> m.startsWith("Threshold compaction run " + run.id() + " finished: live data files before="));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
     private JoxetteProperties testProperties() {
         JoxetteProperties props = new JoxetteProperties();
         props.getCompaction().setSchedule("0 0 3 * * *");

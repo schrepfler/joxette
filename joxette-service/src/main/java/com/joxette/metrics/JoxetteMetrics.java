@@ -458,6 +458,22 @@ public class JoxetteMetrics {
         }
     }
 
+    /**
+     * Live Parquet data files in one cassette table ({@code joxette.cassette.data.files}), fed by
+     * {@code CassetteFileCountMonitor}. Tagged {@code table_type=entity|general} plus
+     * {@code entity_type} or {@code topic} only — never per-file or per-entity tags.
+     */
+    public void registerCassetteDataFilesGauge(String tableType, String tagKey, String tagValue, AtomicLong holder) {
+        if (registeredGaugeIds.add("cassette-files:" + tableType + ":" + tagValue)) {
+            retainedGaugeState.add(holder);
+            Gauge.builder("joxette.cassette.data.files", holder, AtomicLong::get)
+                    .description("Live Parquet data files in a cassette table (DuckLake catalog)")
+                    .tag("table_type", tableType)
+                    .tag(tagKey, tagValue)
+                    .register(registry);
+        }
+    }
+
     public void registerInlinedDataGauge(Supplier<Long> bytesSupplier) {
         if (registeredGaugeIds.add("catalog:inlined")) {
             retainedGaugeState.add(bytesSupplier);

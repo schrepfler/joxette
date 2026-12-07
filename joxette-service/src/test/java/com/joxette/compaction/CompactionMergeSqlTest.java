@@ -5,11 +5,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -54,6 +57,28 @@ class CompactionMergeSqlTest {
         assertThat(CompactionService.mergeSql("t", TARGET_FILE_SIZE, 8, 7))
                 .isEqualTo("CALL ducklake_merge_adjacent_files('lake', 't', max_compacted_files => 8, "
                         + "max_file_size => 268435456, older_than => now() - INTERVAL '7 days')");
+    }
+
+    @ParameterizedTest(name = "{0} -> older_than ''{1}''")
+    @CsvSource({
+            "PT0S,  ",
+            "PT15M, 15 minutes",
+            "PT90M, 90 minutes",
+            "P2D,   2 days",
+    })
+    void mergeSql_durationLookback(Duration lookback, String interval) {
+        String olderThan = interval == null ? "" : ", older_than => now() - INTERVAL '" + interval + "'";
+        assertThat(CompactionService.mergeSql("t", TARGET_FILE_SIZE, 8, lookback))
+                .isEqualTo("CALL ducklake_merge_adjacent_files('lake', 't', max_compacted_files => 8, "
+                        + "max_file_size => 268435456" + olderThan + ")");
+    }
+
+    @Test
+    void minuteLookback_runsAgainstDuckLake() throws SQLException {
+        assertThat(DuckDBTestSupport.filesProcessed(conn,
+                CompactionService.mergeSql("t", TARGET_FILE_SIZE, 8, Duration.ofMinutes(5)))).isZero();
+        assertThat(DuckDBTestSupport.filesProcessed(conn,
+                CompactionService.mergeSql("t", TARGET_FILE_SIZE, 8, Duration.ZERO))).isEqualTo(2);
     }
 
     @Test

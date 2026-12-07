@@ -57,7 +57,7 @@ public class ConfigController {
                 s3.getEndpoint(),
                 s3.getRegion(),
                 properties.getInline().getThresholdMb(),
-                properties.getInline().getThresholdRecords(),
+                comp.getThreshold().getInlinedFlushRows(),
                 comp.getSchedule(),
                 properties.getRetention().getSchedule(),
                 properties.getRecording().getBatchSize(),
@@ -67,7 +67,10 @@ public class ConfigController {
                 comp.getEntity().getLookbackDays(),
                 comp.getGeneral().isEnabled(),
                 comp.getGeneral().getMinFilesPerPartition(),
-                comp.getGeneral().getTargetFileSizeMb());
+                comp.getGeneral().getTargetFileSizeMb(),
+                properties.getCatalog().getInliningRowLimit(),
+                comp.getEntity().getMaxFiles(),
+                comp.getGeneral().getMaxFiles());
 
         var domain = new RuntimeConfigResponse.DomainSummary(
                 config.countTopics(),

@@ -124,13 +124,22 @@ public class JoxetteProperties {
          */
         private boolean metadataQueryLogging = false;
         /**
-         * Override DuckLake's {@code data_inlining_row_limit} option after ATTACH
-         * (DuckLake 1.0+, PR #923).  {@code null} leaves the DuckLake default in place
-         * (currently 10 rows).  Set to {@code 0} to disable inlining entirely and always
-         * write Parquet directly — useful for high-throughput topics where inlining adds
-         * overhead rather than saving PUT requests.
+         * DuckLake's {@code data_inlining_row_limit}, applied with
+         * {@code CALL lake.set_option('data_inlining_row_limit', N)} after ATTACH (persisted in
+         * the catalog, global scope). An insert of at most this many rows into a cassette table
+         * is kept in the catalog database instead of being written to Parquet; the rows reach
+         * Parquet later, one file per partition, when they are flushed (see
+         * {@code joxette.compaction.threshold.inlined-flush-rows} and the daily compaction run).
+         *
+         * <p>This is the single source of truth for inlining. Default {@value #DEFAULT_INLINING_ROW_LIMIT}:
+         * a write batch fans out over every {@code (bucket, month)} partition it touches, so with
+         * DuckLake's own default of 10 rows a 140-row batch to a 256-bucket entity table becomes
+         * ~75 one-row Parquet files. {@code 0} disables inlining (always write Parquet);
+         * {@code null} leaves whatever value the catalog already holds.
          */
-        private Integer inliningRowLimit = null;
+        private Integer inliningRowLimit = DEFAULT_INLINING_ROW_LIMIT;
+
+        public static final int DEFAULT_INLINING_ROW_LIMIT = 2000;
         /** Optional S3-compatible storage credentials and endpoint. */
         private S3 s3 = new S3();
 
@@ -210,10 +219,18 @@ public class JoxetteProperties {
     // Inline buffering
     // -----------------------------------------------------------------------
 
+    /**
+     * @deprecated {@code joxette.inline.*} was never wired to DuckLake. The inlining limit is
+     * {@code joxette.catalog.inlining-row-limit}; when inlined rows are flushed is
+     * {@code joxette.compaction.threshold.inlined-flush-rows}. Kept only so the runtime-config
+     * response keeps its shape; setting either key logs a WARN at startup
+     * ({@code DeprecatedConfigWarner}).
+     */
+    @Deprecated
     public static class Inline {
-        /** Flush inlined data to Parquet once this many MB are buffered. */
+        /** Unused (see class javadoc). */
         private int thresholdMb = 4;
-        /** Flush inlined data to Parquet once this many records are buffered. */
+        /** Unused (see class javadoc). */
         private int thresholdRecords = 50_000;
 
         public int getThresholdMb() { return thresholdMb; }
@@ -313,6 +330,60 @@ public class JoxetteProperties {
          */
         private int snapshotRetentionHours = 24;
 
+        private Threshold threshold = new Threshold();
+
+        /**
+         * File-count-triggered compaction, in addition to the cron run. Every
+         * {@link #checkInterval} {@code CassetteFileCountMonitor} reads each cassette table's
+         * live data-file count and inlined row count from the DuckLake catalog and, for tables
+         * over {@link Entity#maxFiles} / {@link General#maxFiles} or {@link #inlinedFlushRows},
+         * asks the compaction singleton for a {@code threshold} run scoped to those tables.
+         * The run shares the singleton and the per-table catalog locks with the cron run, so
+         * the two never overlap.
+         */
+        public static class Threshold {
+            /** Master switch for the monitor (gauges and triggering). */
+            private boolean enabled = true;
+            /** How often the catalog is checked. */
+            private Duration checkInterval = Duration.ofMinutes(5);
+            /**
+             * {@code older_than} for threshold runs, in minutes; {@code 0} merges every file
+             * regardless of age. The cron's day-scale lookback is what leaves a catch-up burst
+             * fragmented for a day, so threshold runs merge recent files too. Trade-off: files
+             * still accumulating in a hot partition are merged now and again later (write
+             * amplification bounded by {@code target-file-size-mb}); DuckLake inserts never
+             * conflict with a merge or flush, so ingestion is unaffected.
+             */
+            private int lookbackMinutes = 0;
+            /**
+             * A table whose inlined (not yet flushed) rows exceed this is flushed to Parquet by
+             * a threshold run (one file per partition touched). Bounds catalog growth from
+             * {@code joxette.catalog.inlining-row-limit}; everything else is flushed by the
+             * daily compaction run. {@code 0} disables row-count-triggered flushes.
+             */
+            private long inlinedFlushRows = 50_000;
+
+            public boolean isEnabled() { return enabled; }
+            public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+            public Duration getCheckInterval() { return checkInterval; }
+            public void setCheckInterval(Duration checkInterval) { this.checkInterval = checkInterval; }
+
+            public int getLookbackMinutes() { return lookbackMinutes; }
+            public void setLookbackMinutes(int lookbackMinutes) {
+                if (lookbackMinutes < 0) {
+                    throw new IllegalArgumentException("lookback-minutes must be >= 0, was " + lookbackMinutes);
+                }
+                this.lookbackMinutes = lookbackMinutes;
+            }
+
+            public long getInlinedFlushRows() { return inlinedFlushRows; }
+            public void setInlinedFlushRows(long inlinedFlushRows) { this.inlinedFlushRows = Math.max(0, inlinedFlushRows); }
+        }
+
+        public Threshold getThreshold() { return threshold; }
+        public void setThreshold(Threshold threshold) { this.threshold = threshold; }
+
         public static class Entity {
             private int minFilesPerBucket = 10;
             private int targetFileSizeMb = 256;
@@ -365,6 +436,17 @@ public class JoxetteProperties {
              */
             private int maxBatchesPerRun = 1000;
 
+            /**
+             * Live Parquet data files in one entity cassette table above which
+             * {@code CassetteFileCountMonitor} triggers a threshold compaction run for that
+             * entity type, instead of waiting for the cron. {@code 0} disables the trigger
+             * for entity tables.
+             */
+            private int maxFiles = 20_000;
+
+            public int getMaxFiles() { return maxFiles; }
+            public void setMaxFiles(int maxFiles) { this.maxFiles = Math.max(0, maxFiles); }
+
             public int getMinFilesPerBucket() { return minFilesPerBucket; }
             public void setMinFilesPerBucket(int minFilesPerBucket) { this.minFilesPerBucket = minFilesPerBucket; }
 
@@ -402,6 +484,15 @@ public class JoxetteProperties {
             private int maxCompactedFilesPerBatch = 8;
             /** As {@link Entity#maxBatchesPerRun}, per general cassette topic. */
             private int maxBatchesPerRun = 1000;
+            /**
+             * As {@link Entity#maxFiles}, for one general cassette table. A threshold run
+             * compacts that topic even when {@link #enabled} is {@code false} (which only
+             * governs the cron run). {@code 0} disables the trigger for general tables.
+             */
+            private int maxFiles = 20_000;
+
+            public int getMaxFiles() { return maxFiles; }
+            public void setMaxFiles(int maxFiles) { this.maxFiles = Math.max(0, maxFiles); }
 
             public boolean isEnabled() { return enabled; }
             public void setEnabled(boolean enabled) { this.enabled = enabled; }
