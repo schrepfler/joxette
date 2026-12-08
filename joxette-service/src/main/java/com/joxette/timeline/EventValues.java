@@ -203,7 +203,7 @@ public final class EventValues {
     }
 
     /** "$.a.b[0]" → ["a", "b", 0]. The path already matched {@link StreamLimits#JSON_PATH}. */
-    static List<Object> steps(String path) {
+    public static List<Object> steps(String path) {
         List<Object> steps = new ArrayList<>();
         int i = 1;
         while (i < path.length()) {

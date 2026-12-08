@@ -212,7 +212,7 @@ public class CassetteBatchWriter implements AutoCloseable {
      * <p>Uses the decoder's CharBuffer output directly to avoid the double-allocation that
      * occurs when first decoding to validate and then constructing a separate String.
      */
-    static String decodeHeaderValue(byte[] bytes) {
+    public static String decodeHeaderValue(byte[] bytes) {
         if (bytes == null || bytes.length == 0) return "";
         try {
             return java.nio.charset.StandardCharsets.UTF_8
