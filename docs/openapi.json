@@ -1269,6 +1269,16 @@
               }
             }
           },
+          "503" : {
+            "description" : "No compaction node available: this node lacks the `compaction` role in catalog clustering mode, or no reachable cluster member has it in pekko-management mode",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
           "500" : {
             "description" : "Database error",
             "content" : {
@@ -3731,7 +3741,11 @@
                       "catalogSizeBytes" : 1073741824,
                       "inlinedDataSizeBytes" : 52428800,
                       "flushedDataSizeBytes" : 1073741824,
-                      "catalogPath" : "./data/joxette.ducklake"
+                      "catalogPath" : "./data/joxette.ducklake",
+                      "recordingEnabled" : true,
+                      "compactionEnabled" : true,
+                      "roles" : [ "compaction", "entity-router", "recorder", "replay" ],
+                      "compactionNodeAvailable" : true
                     }
                   }
                 }
@@ -9953,7 +9967,10 @@
           "inlinedDataSizeBytes" : 52428800,
           "flushedDataSizeBytes" : 1073741824,
           "catalogPath" : "./data/joxette.ducklake",
+          "recordingEnabled" : true,
+          "compactionEnabled" : true,
           "roles" : [ "compaction", "entity-router", "recorder", "replay" ],
+          "compactionNodeAvailable" : true,
           "instanceId" : "myhost:12345",
           "cluster" : {
             "instanceCount" : 1,
@@ -10012,7 +10029,20 @@
           },
           "compactionEnabled" : {
             "type" : "boolean",
-            "description" : "Whether scheduled compaction/retention is enabled on this node",
+            "description" : "Whether scheduled compaction/retention is enabled on this node (joxette.compaction.enabled; they also need the 'compaction' role)",
+            "example" : true
+          },
+          "roles" : {
+            "type" : "array",
+            "description" : "This node's effective roles (joxette.roles; unset or 'all' = every role), sorted. Only 'compaction' is enforced",
+            "example" : [ "compaction", "entity-router", "recorder", "replay" ],
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "compactionNodeAvailable" : {
+            "type" : "boolean",
+            "description" : "Whether a node that can run compaction is available: in catalog mode, whether this node has the 'compaction' role; in pekko-management mode, whether any reachable, Up cluster member has it. Informational only, never makes the node unhealthy",
             "example" : true
           },
           "instanceId" : {

@@ -10,6 +10,7 @@ import { healthApi, type TopicLag } from '../../api/client'
 import { Layout } from '../../components/Layout'
 import { LoadingSpinner } from '../../components/LoadingSpinner'
 import { ErrorMessage } from '../../components/ErrorMessage'
+import { NodeRolesCard } from '../../components/NodeRolesCard'
 import { pageTitle, cardStyle } from '../../styles/shared'
 
 export const Route = createFileRoute('/health/')({
@@ -116,6 +117,8 @@ function HealthPage() {
               </div>
             </div>
           </div>
+
+          <NodeRolesCard health={data} />
 
           <div style={{ ...cardStyle, marginBottom: 24 }}>
             <h3 style={{ margin: '0 0 12px', fontSize: 'var(--type-h4-size)', fontWeight: 600 }}>Active Recorders</h3>

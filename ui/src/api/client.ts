@@ -322,6 +322,15 @@ export interface HealthStatus {
   catalogSizeBytes: number
   inlinedDataSizeBytes: number
   catalogPath: string
+  recordingEnabled?: boolean
+  compactionEnabled?: boolean
+  /** Effective node roles (joxette.roles; unset/'all' = every role), sorted. Only 'compaction' is enforced. */
+  roles?: string[]
+  /**
+   * Catalog mode: this node has the 'compaction' role. Pekko-management: some reachable, Up member has it.
+   * Informational; the node stays UP either way.
+   */
+  compactionNodeAvailable?: boolean
 }
 
 export interface SnapshotInfo {
