@@ -179,6 +179,17 @@ class IndexBootstrapSeedingTest {
     }
 
     @Test
+    void anEntityOnlyStamp_doesNotBlockSeedingYamlFields_onUpgrade() throws Exception {
+        IndexConfigRepository repo = new IndexConfigRepository(conn, props);
+        var plan = TopicIndexPlan.build("feed.v1", List.of(new TopicIndexPlan.EntityRule("fixture", List.of())), List.of());
+        repo.registerStamp(plan.stamp(), plan.topic(), plan.canonicalConfig());   // release A: entity-only stamp
+
+        repo.seedFromBootstrap();
+
+        assertThat(repo.listFields("feed.v1")).hasSize(3);
+    }
+
+    @Test
     void matchers_areSeededWithOrdinals_optionalLabels_andOnlyOnce() throws Exception {
         ConfigRepository config = new ConfigRepository(conn, props);
         config.initialize();

@@ -78,7 +78,7 @@ public class IndexConfigRepository {
 
     /**
      * Seeds {@code joxette.bootstrap.topics[].indexed-fields} on a topic's first start only: while it has no fields and
-     * no stamp history (a stamp means its index config has been live, so fields deleted since stay deleted; as with all
+     * no stamp that ever carried fields (such a stamp means its index config has been live, so fields deleted since stay deleted; as with all
      * bootstrap config, the REST API is the source of truth afterwards). Each list goes through the same {@link IndexValidation}
      * the API uses, against the entity routing the topic has (stored, plus the bootstrap's own); an invalid list is
      * skipped whole with a WARN and never fails startup. Runs after {@code ConfigRepository} seeded topics and entity
@@ -90,7 +90,7 @@ public class IndexConfigRepository {
             if (topic.getIndexedFields() == null || topic.getIndexedFields().isEmpty()) continue;
             try {
                 // fields present, or a stamp (the topic's index config has been live): the API owns it now
-                if (!listFields(topic.getTopic()).isEmpty() || !listStamps(topic.getTopic()).isEmpty()) continue;
+                if (!listFields(topic.getTopic()).isEmpty() || hasFieldStamp(topic.getTopic())) continue;
                 List<IndexedFieldConfig> fields = topic.getIndexedFields().stream()
                         .map(e -> new IndexedFieldConfig(e.getName(), IdSource.fromValue(e.getSource()),
                                 "key".equalsIgnoreCase(e.getSource()) ? null : e.getExpression(), IndexedFieldType.fromWire(e.getType())))
@@ -104,6 +104,11 @@ public class IndexConfigRepository {
                 log.warn("Bootstrap indexed-fields for topic '{}' skipped after an unexpected error", topic.getTopic(), e);
             }
         }
+    }
+
+    /** True when one of the topic's stamps was registered with at least one indexed field (entity-only stamps don't count). */
+    private boolean hasFieldStamp(String topic) throws SQLException {
+        return listStamps(topic).stream().anyMatch(st -> !TopicIndexPlan.parseCanonical(st.config()).fields().isEmpty());
     }
 
     /** The context the API would build ({@link IndexValidation#context}), from the stored tables plus the bootstrap YAML. */
