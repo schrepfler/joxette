@@ -30,7 +30,7 @@ Plan-specific rules (from the code as it is today):
 
 - New Java code for the index lives in package `com.joxette.index` (joxette-service). Timeline-side code stays in `com.joxette.timeline`.
 - Jackson 3 names: `JsonNode.isString()`, `stringValue()`, `asString()`; mappers are `tools.jackson.databind.json.JsonMapper`.
-- `ConfigRepository`, `IndexConfigRepository` and every config write run on the shared connection inside `synchronized (duckDB)`. Matcher and field list rewrites are `DELETE` + `INSERT` statements, each autocommitted, under one held monitor (DuckDB checks `UNIQUE` eagerly inside one transaction). Only the one-off matcher table rebuild (Task A2) uses an explicit transaction.
+- `ConfigRepository`, `IndexConfigRepository` and every config write run on the shared connection inside `synchronized (duckDB)`. Matcher and field list rewrites are `DELETE` + `INSERT` in ONE explicit transaction (autocommit off, rollback on error, autocommit restored in `finally`; start one only when `getAutoCommit()` is true so calls nest) under the held monitor — verified on duckdb_jdbc 2.0.1.0 that delete-then-reinsert of the same PK/UNIQUE values in a different order works inside one transaction (amended 2026-12-08 after the A3 review).
 - Commit only the paths listed in each task's commit step.
 
 ---
