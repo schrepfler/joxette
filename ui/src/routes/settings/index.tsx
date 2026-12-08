@@ -92,6 +92,16 @@ export function DeploymentSection({ deployment: d }: { deployment: DeploymentCon
           </>
         )}
       </ConfigCard>
+      {d.index && (
+        <ConfigCard title="Metadata Index">
+          <KV label="Write Index" value={d.index.enabled ? 'Yes' : 'No'} valueColor={d.index.enabled ? 'var(--signal-live)' : 'var(--ink-tertiary)'} />
+          <KV label="Read Index" value={d.index.readEnabled ? 'Yes' : 'No'} />
+          <KV label="Conflict Check" value={d.index.conflictCheck === 'sampled' ? `sampled (1 in ${d.index.conflictSampleEvery})` : d.index.conflictCheck} />
+          <KV label="Conflict Warn Interval" value={`${d.index.conflictWarnIntervalSeconds} s`} />
+          <KV label="Max Fields / Topic" value={String(d.index.maxFieldsPerTopic)} />
+          <KV label="Max Members / Topic" value={String(d.index.maxMembers)} />
+        </ConfigCard>
+      )}
     </>
   )
 }

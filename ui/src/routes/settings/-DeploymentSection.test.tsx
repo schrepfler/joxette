@@ -50,4 +50,17 @@ describe('DeploymentSection inlining settings', () => {
     expect(screen.getByText('Threshold Run Above')).toBeTruthy()
     expect(screen.getByText(`${(20000).toLocaleString()} files`)).toBeTruthy()
   })
+
+  it('shows the metadata index settings when the server sends them', () => {
+    render(<DeploymentSection deployment={{ ...deployment, index: { enabled: true, readEnabled: true, conflictCheck: 'sampled', conflictSampleEvery: 64, conflictWarnIntervalSeconds: 60, maxFieldsPerTopic: 16, maxMembers: 32 } }} />)
+
+    expect(screen.getByText('Metadata Index')).toBeTruthy()
+    expect(screen.getByText('sampled (1 in 64)')).toBeTruthy()
+  })
+
+  it('hides the metadata index card for an older server', () => {
+    render(<DeploymentSection deployment={deployment} />)
+
+    expect(screen.queryByText('Metadata Index')).toBeNull()
+  })
 })

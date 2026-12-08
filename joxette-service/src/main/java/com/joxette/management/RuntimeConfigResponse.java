@@ -71,7 +71,20 @@ public record RuntimeConfigResponse(
             int compactionEntityMaxFiles,
             @Schema(description = "Live data files per general cassette table that trigger a threshold compaction run",
                     example = "20000")
-            int compactionGeneralMaxFiles) {}
+            int compactionGeneralMaxFiles,
+            @Schema(description = "Metadata index settings (joxette.index.*)")
+            IndexSettings index) {}
+
+    @Schema(description = "Metadata index settings (joxette.index.*), immutable at runtime")
+    public record IndexSettings(
+            @Schema(description = "Writers fill the cassette metadata column", example = "false") boolean enabled,
+            @Schema(description = "Stream timeline reads use the stored index", example = "true") boolean readEnabled,
+            @Schema(description = "all | sampled | off", example = "all") String conflictCheck,
+            @Schema(description = "With sampled: later matchers run when offset % n == 0", example = "64") int conflictSampleEvery,
+            @Schema(description = "At most one conflict WARN per (entity type, topic) per this many seconds", example = "60")
+            long conflictWarnIntervalSeconds,
+            @Schema(description = "Indexed fields per topic", example = "16") int maxFieldsPerTopic,
+            @Schema(description = "Entity types + indexed fields per topic", example = "32") int maxMembers) {}
 
     @Schema(description = "Live domain configuration drawn from the config tables")
     public record DomainSummary(

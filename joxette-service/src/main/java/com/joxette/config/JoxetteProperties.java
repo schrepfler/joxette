@@ -26,6 +26,7 @@ public class JoxetteProperties {
     private StorageConsole storageConsole = new StorageConsole();
     private Security security = new Security();
     private Telemetry telemetry = new Telemetry();
+    private Index index = new Index();
 
     /**
      * This node's roles ({@code JOXETTE_ROLES}, comma-separated). Unset, empty or {@code all}
@@ -1299,6 +1300,69 @@ public class JoxetteProperties {
     }
 
     // -----------------------------------------------------------------------
+    // Metadata index (docs/metadata-index.md)
+    // -----------------------------------------------------------------------
+
+    public static class Index {
+        /** Which later matchers are evaluated after the winner to detect conflicting ids. */
+        public enum ConflictCheck { ALL, SAMPLED, OFF }
+
+        /** Writers fill the cassette {@code metadata} column. Off: metadata stays NULL (release A behaviour). */
+        private boolean enabled = false;
+        /** Stream timeline readers use the stored index; off: every read decodes as before. */
+        private boolean readEnabled = true;
+        private ConflictCheck conflictCheck = ConflictCheck.ALL;
+        /** With {@code sampled}: later matchers run on messages whose {@code offset % n == 0}. */
+        private int conflictSampleEvery = 64;
+        /** At most one conflict WARN per (entity type, topic) per interval. */
+        private Duration conflictWarnInterval = Duration.ofSeconds(60);
+        /** Indexed fields per topic (at most 32). */
+        private int maxFieldsPerTopic = 16;
+        /** Entity types + indexed fields per topic. */
+        private int maxMembers = 32;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+
+        public boolean isReadEnabled() { return readEnabled; }
+        public void setReadEnabled(boolean readEnabled) { this.readEnabled = readEnabled; }
+
+        public ConflictCheck getConflictCheck() { return conflictCheck; }
+        public void setConflictCheck(ConflictCheck conflictCheck) {
+            this.conflictCheck = conflictCheck == null ? ConflictCheck.ALL : conflictCheck;
+        }
+
+        public int getConflictSampleEvery() { return conflictSampleEvery; }
+        public void setConflictSampleEvery(int conflictSampleEvery) {
+            if (conflictSampleEvery < 1) {
+                throw new IllegalArgumentException("joxette.index.conflict-sample-every must be >= 1, got " + conflictSampleEvery);
+            }
+            this.conflictSampleEvery = conflictSampleEvery;
+        }
+
+        public Duration getConflictWarnInterval() { return conflictWarnInterval; }
+        public void setConflictWarnInterval(Duration conflictWarnInterval) {
+            this.conflictWarnInterval = conflictWarnInterval == null ? Duration.ofSeconds(60) : conflictWarnInterval;
+        }
+
+        public int getMaxFieldsPerTopic() { return maxFieldsPerTopic; }
+        public void setMaxFieldsPerTopic(int maxFieldsPerTopic) {
+            if (maxFieldsPerTopic < 1 || maxFieldsPerTopic > 32) {
+                throw new IllegalArgumentException("joxette.index.max-fields-per-topic must be 1..32, got " + maxFieldsPerTopic);
+            }
+            this.maxFieldsPerTopic = maxFieldsPerTopic;
+        }
+
+        public int getMaxMembers() { return maxMembers; }
+        public void setMaxMembers(int maxMembers) {
+            if (maxMembers < 1) {
+                throw new IllegalArgumentException("joxette.index.max-members must be >= 1, got " + maxMembers);
+            }
+            this.maxMembers = maxMembers;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Root getters/setters
     // -----------------------------------------------------------------------
 
@@ -1374,6 +1438,9 @@ public class JoxetteProperties {
 
     public Telemetry getTelemetry() { return telemetry; }
     public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }
+
+    public Index getIndex() { return index; }
+    public void setIndex(Index index) { this.index = index == null ? new Index() : index; }
 
     /** Fails binding on a negative compaction lookback rather than silently treating it as "no limit". */
     private static int requireNonNegativeLookback(int lookbackDays) {

@@ -1183,6 +1183,18 @@ export interface DeploymentConfig {
   inliningRowLimit: number | null
   compactionEntityMaxFiles: number
   compactionGeneralMaxFiles: number
+  index?: IndexDeploymentConfig
+}
+
+/** joxette.index.* (the metadata index); older servers omit it. */
+export interface IndexDeploymentConfig {
+  enabled: boolean
+  readEnabled: boolean
+  conflictCheck: 'all' | 'sampled' | 'off'
+  conflictSampleEvery: number
+  conflictWarnIntervalSeconds: number
+  maxFieldsPerTopic: number
+  maxMembers: number
 }
 
 export interface DomainSummary {

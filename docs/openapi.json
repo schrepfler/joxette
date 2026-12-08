@@ -10233,6 +10233,10 @@
             "format" : "int32",
             "description" : "Live data files per general cassette table that trigger a threshold compaction run",
             "example" : 20000
+          },
+          "index" : {
+            "$ref" : "#/components/schemas/IndexSettings",
+            "description" : "Metadata index settings (joxette.index.*)"
           }
         }
       },
@@ -10257,6 +10261,51 @@
             "format" : "int32",
             "description" : "Total entity source mappings across all entity types",
             "example" : 7
+          }
+        }
+      },
+      "IndexSettings" : {
+        "type" : "object",
+        "description" : "Metadata index settings (joxette.index.*), immutable at runtime",
+        "properties" : {
+          "enabled" : {
+            "type" : "boolean",
+            "description" : "Writers fill the cassette metadata column",
+            "example" : false
+          },
+          "readEnabled" : {
+            "type" : "boolean",
+            "description" : "Stream timeline reads use the stored index",
+            "example" : true
+          },
+          "conflictCheck" : {
+            "type" : "string",
+            "description" : "all | sampled | off",
+            "example" : "all"
+          },
+          "conflictSampleEvery" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "With sampled: later matchers run when offset % n == 0",
+            "example" : 64
+          },
+          "conflictWarnIntervalSeconds" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "At most one conflict WARN per (entity type, topic) per this many seconds",
+            "example" : 60
+          },
+          "maxFieldsPerTopic" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Indexed fields per topic",
+            "example" : 16
+          },
+          "maxMembers" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Entity types + indexed fields per topic",
+            "example" : 32
           }
         }
       },

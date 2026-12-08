@@ -69,7 +69,8 @@ public class ConfigController {
                 comp.getGeneral().getTargetFileSizeMb(),
                 properties.getCatalog().getInliningRowLimit(),
                 comp.getEntity().getMaxFiles(),
-                comp.getGeneral().getMaxFiles());
+                comp.getGeneral().getMaxFiles(),
+                indexSettings(properties.getIndex()));
 
         var domain = new RuntimeConfigResponse.DomainSummary(
                 config.countTopics(),
@@ -77,5 +78,11 @@ public class ConfigController {
                 config.countSourceMappings());
 
         return new RuntimeConfigResponse(deployment, domain);
+    }
+
+    static RuntimeConfigResponse.IndexSettings indexSettings(JoxetteProperties.Index index) {
+        return new RuntimeConfigResponse.IndexSettings(index.isEnabled(), index.isReadEnabled(),
+                index.getConflictCheck().name().toLowerCase(java.util.Locale.ROOT), index.getConflictSampleEvery(),
+                index.getConflictWarnInterval().toSeconds(), index.getMaxFieldsPerTopic(), index.getMaxMembers());
     }
 }
