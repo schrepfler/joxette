@@ -33,6 +33,15 @@ Spec: `docs/superpowers/specs/2026-12-07-metadata-index-design.md`.
 - Bootstrap YAML is only seeded into a (type, topic) pair that has no matchers yet; it is no longer merged into an
   existing list.
 
+### Startup VARIANT probe
+
+At startup a probe attaches a throwaway DuckLake catalog in a temp directory (never the real catalog), writes two
+`from_json` objects and reads the per-member stats, which `/health` reports as `index.variantSupported` and
+`index.variantShredding`. `java.io.tmpdir` must be writable for the probe. If the temp directory cannot be created or
+the throwaway ATTACH fails, that says nothing against VARIANT: new cassette tables keep `VARIANT`,
+`variantShredding` is reported false and a WARN names the cause. Only a failure of the VARIANT checks themselves
+falls back to `JSON`.
+
 ### Deprecated (removed in the release after A)
 
 | Path | Behaviour now | Replacement |

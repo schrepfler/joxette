@@ -252,19 +252,48 @@ class VariantProbeTest {
         }
 
         @Test
-        void probe_whenAttachFails_returnsFalseWithoutShredding() throws Exception {
+        void probe_whenAttachFails_keepsVariantWithoutShredding() throws Exception {
             var manager = schemaManagerFor(memoryCatalogProperties());
             // The alias is taken, so the probe's ATTACH fails.
             exec("ATTACH ':memory:' AS joxette_variant_probe");
             java.util.Set<String> tmpBefore = probeTempDirs();
 
-            assertThat(invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME)).isFalse();
+            assertThat(invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME)).isTrue();
 
             assertThat(manager.isVariantShredding()).isFalse();
             assertThat(probeTempDirs()).isSubsetOf(tmpBefore);
             // not ours: still attached
             assertThat(scalar("SELECT count(*) FROM duckdb_databases() WHERE database_name = 'joxette_variant_probe'"))
                     .isEqualTo(1);
+        }
+
+        @Test
+        void probe_whenTempDirCannotBeCreated_keepsVariantWithoutShredding() throws Exception {
+            var props = memoryCatalogProperties();
+            var manager = new SchemaManager(new DuckLakeManager(conn, props), props) {
+                @Override
+                java.nio.file.Path createProbeDir() throws java.io.IOException {
+                    throw new java.io.IOException("read-only file system");
+                }
+            };
+
+            assertThat(invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME)).isTrue();
+            assertThat(manager.isVariantShredding()).isFalse();
+        }
+
+        @Test
+        void probe_whenTheVariantCheckFails_fallsBackToJson() throws Exception {
+            var props = memoryCatalogProperties();
+            // A schema without "fields": the members the probe reads back are missing, as if VARIANT lost them.
+            var manager = new SchemaManager(new DuckLakeManager(conn, props), props) {
+                @Override
+                String probeSchema() {
+                    return "{\"entities\":{\"e\":\"VARCHAR\"},\"stamp\":\"VARCHAR\"}";
+                }
+            };
+
+            assertThat(invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME)).isFalse();
+            assertThat(manager.isVariantShredding()).isFalse();
         }
 
         private java.util.Set<String> probeTempDirs() throws java.io.IOException {

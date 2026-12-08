@@ -165,7 +165,8 @@ public class SchemaManager {
      *
      * <p>The {@code catalog} argument is only used for the guard that the real catalog is attached (the app cannot
      * run without it); the probe itself does not use it. Returns {@code false} on any failure (temp dir, attach,
-     * SQL, unexpected values) with a WARN; it never throws SQL errors, so startup cannot fail here.
+     * SQL, unexpected values) with a WARN, except that an environmental failure (no writable
+     * {@code java.io.tmpdir}, throwaway ATTACH fails) keeps VARIANT and only reports shredding false; it never throws SQL errors, so startup cannot fail here.
      */
     private boolean probeVariant(Connection conn, String catalog) {
         if (!isCatalogAttached(conn, catalog)) {
@@ -177,16 +178,25 @@ public class SchemaManager {
         Path tmp = null;
         boolean attached = false;
         try {
-            tmp = Files.createTempDirectory("joxette-variant-probe-");
+            try {
+                tmp = createProbeDir();
+            } catch (IOException | RuntimeException e) {
+                return environmentalFailure("could not create a temp directory", e);
+            }
             String lakeFile = tmp.resolve("p.ducklake").toString().replace("'", "''");
             String dataPath = (tmp.resolve("files") + "/").replace("'", "''");
-            exec(conn, "ATTACH 'ducklake:" + lakeFile + "' AS " + PROBE_ALIAS
-                    + " (DATA_PATH '" + dataPath + "', DATA_INLINING_ROW_LIMIT 0)");
+            try {
+                exec(conn, "ATTACH 'ducklake:" + lakeFile + "' AS " + PROBE_ALIAS
+                        + " (DATA_PATH '" + dataPath + "', DATA_INLINING_ROW_LIMIT 0)");
+            } catch (SQLException e) {
+                try { conn.rollback(); } catch (SQLException ignored) { /* the connection stays usable */ }
+                return environmentalFailure("could not attach the throwaway probe catalog", e);
+            }
             attached = true;
             String probeTable = PROBE_ALIAS + ".main.t";
             exec(conn, "CREATE TABLE " + probeTable + " (m VARIANT)");
 
-            String row = "from_json(?, '" + PROBE_SCHEMA + "')::VARIANT";
+            String row = "from_json(?, '" + probeSchema() + "')::VARIANT";
             try (PreparedStatement ps = conn.prepareStatement(
                     "INSERT INTO " + probeTable + " SELECT " + row + " UNION ALL SELECT " + row)) {
                 ps.setString(1, "{\"entities\":{\"e\":\"a\"},\"fields\":{\"n\":1,\"s\":\"x\"},\"stamp\":\"p\"}");
@@ -218,7 +228,7 @@ public class SchemaManager {
             }
             return true;
 
-        } catch (SQLException | IOException | RuntimeException e) {
+        } catch (SQLException | RuntimeException e) {
             log.warn("VARIANT probe failed ({}); falling back to JSON for flexible columns", e.getMessage());
             variantShredding = false;
             try {
@@ -241,17 +251,41 @@ public class SchemaManager {
         }
     }
 
+    /** Overridable in tests: the from_json schema of the probe's values. */
+    String probeSchema() {
+        return PROBE_SCHEMA;
+    }
+
+    /** Overridable in tests: where the throwaway probe catalog lives. */
+    Path createProbeDir() throws IOException {
+        return Files.createTempDirectory("joxette-variant-probe-");
+    }
+
+    /**
+     * A probe that cannot even set up its throwaway catalog says nothing against VARIANT, so it keeps the
+     * default (VARIANT, the confirmed-working type) and only reports shredding as unknown.
+     */
+    private boolean environmentalFailure(String what, Exception e) {
+        variantShredding = false;
+        log.warn("VARIANT probe {} ({}); keeping VARIANT for new cassette tables and reporting shredding as false. "
+                + "java.io.tmpdir must be writable for the probe", what, e.getMessage());
+        return true;
+    }
+
     private static void deleteRecursively(Path dir) {
         try (var walk = Files.walk(dir)) {
             walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
                 try {
                     Files.deleteIfExists(p);
                 } catch (IOException e) {
-                    log.debug("Could not delete VARIANT probe file {}: {}", p, e.getMessage());
+                    log.warn("Could not delete VARIANT probe file {}: {}", p, e.getMessage());
                 }
             });
         } catch (IOException e) {
-            log.debug("Could not clean up the VARIANT probe directory {}: {}", dir, e.getMessage());
+            log.warn("Could not clean up the VARIANT probe directory {}: {}", dir, e.getMessage());
+        }
+        if (Files.exists(dir)) {
+            log.warn("VARIANT probe left its temp directory behind: {}", dir);
         }
     }
 
