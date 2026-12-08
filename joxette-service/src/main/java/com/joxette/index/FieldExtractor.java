@@ -64,7 +64,10 @@ public final class FieldExtractor {
 
     private static FieldValue fromValue(ParsedValue parsed, String path, IndexedFieldType type) {
         return switch (parsed.state()) {
-            case ABSENT, INVALID -> FieldValue.absent();
+            case ABSENT -> FieldValue.absent();
+            // Jackson and DuckDB disagree on validity at the edges (NaN, trailing commas, very long numbers, deep
+            // nesting are DuckDB-only), so NULL is not known to be faithful: skipped, readers use the decode path.
+            case INVALID -> FieldValue.issue(null, FieldIssue.INVALID);
             case DUPLICATE_KEY -> FieldValue.issue(null, FieldIssue.DUPLICATE_KEY);
             case OK -> {
                 JsonNode node = walk(parsed.tree(), EventValues.steps(path));
@@ -159,10 +162,14 @@ public final class FieldExtractor {
         return FieldValue.issue(null, FieldIssue.INVALID);
     }
 
-    /** ISO-8601 with an offset or Z: accepted, normalised to UTC; a local date-time is read as UTC and coerced. */
+    /**
+     * ISO-8601 with an offset or Z: accepted, normalised to UTC; a local date-time is read as UTC and coerced. java.time
+     * reads {@code t} and {@code z} case-insensitively where DuckDB's cast does not, so lower case is coerced too.
+     */
     private static FieldValue timestampFromText(String s) {
+        boolean lowerCase = s.indexOf('t') >= 0 || s.indexOf('z') >= 0;
         try {
-            return timestamp(OffsetDateTime.parse(s).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime(), false);
+            return timestamp(OffsetDateTime.parse(s).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime(), lowerCase);
         } catch (DateTimeParseException withOffset) {
             try {
                 return timestamp(LocalDateTime.parse(s), true);

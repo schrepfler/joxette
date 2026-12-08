@@ -17,7 +17,7 @@ import java.util.TreeMap;
  * value, the plan's stamp and the fields that are not faithful copies. {@code json} is the text bound to
  * {@code from_json(?, plan.schema())::VARIANT}: members of the declared types (matcher ids as JSON integers, BIGINT in the
  * schema), absent members omitted ({@code from_json} reads them as NULL), {@code skipped} only when non-empty and in the
- * plan's field order.
+ * plan's field order. Names outside the plan are dropped.
  */
 public record IndexedMetadata(String stamp, Map<String, String> entities, Map<String, Long> matched,
                               Map<String, Object> fields, Map<String, FieldIssue> issues, String json) {
@@ -37,41 +37,59 @@ public record IndexedMetadata(String stamp, Map<String, String> entities, Map<St
         return of(plan, entities, Map.of(), fields, issues);
     }
 
+    /**
+     * Keeps only the plan's entity types and field names, so the accessors and {@code json} always agree.
+     *
+     * @throws IllegalArgumentException when {@code matched} names a type whose {@code entities} id is absent (spec 3:
+     *                                  {@code matched} is NULL exactly when {@code entities} is)
+     */
     public static IndexedMetadata of(TopicIndexPlan plan, Map<String, String> entities, Map<String, Long> matched,
                                      Map<String, Object> fields, Map<String, FieldIssue> issues) {
+        Map<String, String> planEntities = new TreeMap<>();
+        Map<String, Long> planMatched = new TreeMap<>();
+        for (String type : plan.entityTypes()) {
+            String id = entities.get(type);
+            Long matcher = matched.get(type);
+            if (matcher != null && id == null) {
+                throw new IllegalArgumentException("matched id " + matcher + " for entity type " + type + " without an entity id");
+            }
+            if (id != null) planEntities.put(type, id);
+            if (matcher != null) planMatched.put(type, matcher);
+        }
+        Map<String, Object> planFields = new LinkedHashMap<>();
+        Map<String, FieldIssue> planIssues = new LinkedHashMap<>();   // plan order: the same message, the same text
+        for (IndexedFieldConfig field : plan.fields()) {
+            Object v = fields.get(field.name());
+            if (v != null) planFields.put(field.name(), v);
+            FieldIssue issue = issues.get(field.name());
+            if (issue != null) planIssues.put(field.name(), issue);
+        }
+
         ObjectNode root = JSON.createObjectNode();
         if (!plan.entities().isEmpty()) {
             ObjectNode e = root.putObject("entities");
-            new TreeMap<>(entities).forEach(e::put);
+            planEntities.forEach(e::put);
             ObjectNode m = root.putObject("matched");
-            new TreeMap<>(matched).forEach((type, id) -> m.put(type, id));
+            planMatched.forEach((type, id) -> m.put(type, id));
         }
         if (!plan.fields().isEmpty()) {
             ObjectNode f = root.putObject("fields");
-            for (IndexedFieldConfig field : plan.fields()) {
-                Object v = fields.get(field.name());
+            planFields.forEach((name, v) -> {
                 switch (v) {
-                    case null -> { }
-                    case Long l -> f.put(field.name(), l);
-                    case Double d -> f.put(field.name(), d);
-                    case Boolean b -> f.put(field.name(), b);
-                    case LocalDateTime t -> f.put(field.name(), FieldExtractor.TIMESTAMP_TEXT.format(t));
-                    default -> f.put(field.name(), v.toString());
+                    case Long l -> f.put(name, l);
+                    case Double d -> f.put(name, d);
+                    case Boolean b -> f.put(name, b);
+                    case LocalDateTime t -> f.put(name, FieldExtractor.TIMESTAMP_TEXT.format(t));
+                    default -> f.put(name, v.toString());
                 }
-            }
+            });
         }
         root.put("stamp", plan.stamp());
-        // skipped in the plan's field order, so the same message always yields the same text
-        Map<String, FieldIssue> ordered = new LinkedHashMap<>();
-        for (IndexedFieldConfig field : plan.fields()) {
-            FieldIssue issue = issues.get(field.name());
-            if (issue != null) ordered.put(field.name(), issue);
-        }
-        if (!ordered.isEmpty()) {
+        if (!planIssues.isEmpty()) {
             ArrayNode skipped = root.putArray("skipped");
-            ordered.keySet().forEach(skipped::add);
+            planIssues.keySet().forEach(skipped::add);
         }
-        return new IndexedMetadata(plan.stamp(), entities, matched, fields, ordered, JSON.writeValueAsString(root));
+        return new IndexedMetadata(plan.stamp(), planEntities, planMatched, planFields, planIssues, JSON.writeValueAsString(root));
     }
 
     public List<String> skipped() {

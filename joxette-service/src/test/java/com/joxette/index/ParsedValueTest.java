@@ -24,6 +24,16 @@ class ParsedValueTest {
                 Arguments.of("trailing garbage", utf8("{\"a\":1} x"), ParsedValue.State.INVALID),
                 Arguments.of("not json", utf8("hello"), ParsedValue.State.INVALID),
                 Arguments.of("not utf-8", new byte[]{(byte) 0xC3, (byte) 0x28}, ParsedValue.State.INVALID),
+                // DuckDB rejects the whole document on an unpaired surrogate escape ("no low surrogate in string")
+                Arguments.of("lone high surrogate", utf8("{\"a\":\"\\ud800\"}"), ParsedValue.State.INVALID),
+                Arguments.of("lone low surrogate", utf8("{\"a\":\"\\uDC00\"}"), ParsedValue.State.INVALID),
+                Arguments.of("high then non-surrogate", utf8("{\"a\":\"\\ud800\\u0041\"}"), ParsedValue.State.INVALID),
+                Arguments.of("two highs", utf8("{\"a\":\"\\ud83d\\ud83d\"}"), ParsedValue.State.INVALID),
+                Arguments.of("high at end of string", utf8("{\"a\":\"x\\uD83D\",\"b\":\"\\ude00\"}"), ParsedValue.State.INVALID),
+                Arguments.of("lone surrogate beats duplicate key", utf8("{\"a\":1,\"a\":\"\\ud800\"}"), ParsedValue.State.INVALID),
+                Arguments.of("paired surrogates", utf8("{\"a\":\"\\ud83d\\ude00\"}"), ParsedValue.State.OK),
+                Arguments.of("escaped backslash before ud800", utf8("{\"a\":\"\\\\ud800\"}"), ParsedValue.State.OK),
+                Arguments.of("escaped backslash then lone escape", utf8("{\"a\":\"\\\\\\ud800\"}"), ParsedValue.State.INVALID),
                 // Indexed fields keep Jackson's normal limits: depth only gates the entity-id shortcut.
                 Arguments.of("401 nested objects", utf8(depth(401, "{\"a\":", "}")), ParsedValue.State.OK),
                 Arguments.of("450 nested arrays", utf8(depth(450, "[", "]")), ParsedValue.State.OK),

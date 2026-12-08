@@ -67,6 +67,38 @@ class IndexedMetadataTest {
     }
 
     @Test
+    void matchedWithoutItsEntity_isRejected() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        IndexedMetadata.of(PLAN, Map.of(), Map.of("fixture", 11L), Map.of(), Map.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("fixture");
+        Map<String, String> nullId = new java.util.HashMap<>();
+        nullId.put("fixture", null);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        IndexedMetadata.of(PLAN, nullId, Map.of("fixture", 11L), Map.of(), Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        // an entity without a matcher id (a preview candidate) is fine
+        assertThat(IndexedMetadata.of(PLAN, Map.of("market", "m1"), Map.of(), Map.of(), Map.of()).json())
+                .startsWith("{\"entities\":{\"market\":\"m1\"},\"matched\":{},");
+    }
+
+    @Test
+    void namesOutsideThePlan_areDropped_soAccessorsAndJsonAgree() {
+        IndexedMetadata m = IndexedMetadata.of(PLAN, Map.of("fixture", "13", "player", "p9"),
+                Map.of("fixture", 11L, "player", 3L), Map.of("sportId", 10L, "other", "x"),
+                Map.of("other", FieldIssue.COERCED));
+
+        assertThat(m.entities()).containsOnlyKeys("fixture");
+        assertThat(m.matched()).containsOnlyKeys("fixture");
+        assertThat(m.fields()).containsOnlyKeys("sportId");
+        assertThat(m.jsonFields()).containsOnlyKeys("sportId");
+        assertThat(m.issues()).isEmpty();
+        assertThat(m.partial()).isFalse();
+        assertThat(m.json()).isEqualTo("{\"entities\":{\"fixture\":\"13\"},\"matched\":{\"fixture\":11},"
+                + "\"fields\":{\"sportId\":10},\"stamp\":\"" + PLAN.stamp() + "\"}");
+    }
+
+    @Test
     void fromJson_withThePlanSchema_buildsTypedVariantMembers() throws Exception {
         try (Connection conn = DuckDBTestSupport.newConnection();
              PreparedStatement ps = conn.prepareStatement("SELECT variant_typeof(v) AS o,"

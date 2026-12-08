@@ -68,6 +68,8 @@ class EntityIdExtractorSharedParseTest {
                 Arguments.of("{\"id\":\"\\u00e9\\u65e5\\ud83c\\udf89\"}", "$.id"),
                 Arguments.of("{\"id\":\"a\\\"b\\\\c\\n\\t\\/\"}", "$.id"),
                 Arguments.of("{\"id\":\"\\ud800\"}", "$.id"),
+                Arguments.of("{\"id\":\"x\",\"g\":\"\\ud800\"}", "$.id"),
+                Arguments.of("{\"id\":\"x\",\"g\":\"\\\\ud800\"}", "$.id"),
                 Arguments.of("{\"ключ\":\"значение\"}", "$.ключ"),
                 Arguments.of("{\"a b\":\"x\"}", "$['a b']"),
                 Arguments.of("{\"a.b\":\"x\"}", "$['a.b']"),

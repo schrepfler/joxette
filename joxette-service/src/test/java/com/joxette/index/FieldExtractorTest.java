@@ -69,6 +69,8 @@ class FieldExtractorTest {
                 v("\"2026-12-07T10:00:00\"", TIMESTAMP, LocalDateTime.parse("2026-12-07T10:00:00"), COERCED),
                 v("86400000", TIMESTAMP, LocalDateTime.parse("1970-01-02T00:00:00"), COERCED),
                 v("\"yesterday\"", TIMESTAMP, null, INVALID),
+                // java.time parses 't' and 'z' case-insensitively, DuckDB's TIMESTAMPTZ cast does not
+                v("\"2026-12-07t10:00:00z\"", TIMESTAMP, LocalDateTime.parse("2026-12-07T10:00:00"), COERCED),
                 // Below microseconds TIMESTAMP truncates: the stored value is not the source's instant.
                 v("\"2026-12-07T10:00:00.1234567Z\"", TIMESTAMP, LocalDateTime.parse("2026-12-07T10:00:00.123456"), COERCED),
                 // Outside the years the text form round-trips (and LocalDateTime's range): never stored.
@@ -97,7 +99,11 @@ class FieldExtractorTest {
                 Arguments.of("name into an array", "{\"a\":[1]}", "$.a.b", null, null),
                 Arguments.of("duplicate key", "{\"f\":\"a\",\"f\":\"b\"}", "$.f", null, DUPLICATE_KEY),
                 Arguments.of("duplicate key elsewhere", "{\"f\":\"a\",\"g\":{\"x\":1,\"x\":2}}", "$.f", null, DUPLICATE_KEY),
-                Arguments.of("invalid json", "{\"f\":", "$.f", null, null),
+                // Jackson and DuckDB disagree on validity both ways: an unparsable value is skipped, never NULL-as-faithful
+                Arguments.of("invalid json", "{\"f\":", "$.f", null, INVALID),
+                Arguments.of("NaN elsewhere", "{\"f\":\"x\",\"g\":NaN}", "$.f", null, INVALID),
+                Arguments.of("lone surrogate elsewhere", "{\"f\":\"x\",\"g\":\"\\ud800\"}", "$.f", null, INVALID),
+                Arguments.of("escaped backslash before ud800", "{\"f\":\"x\",\"g\":\"\\\\ud800\"}", "$.f", "x", null),
                 Arguments.of("empty value", "", "$.f", null, null));
     }
 
@@ -175,6 +181,32 @@ class FieldExtractorTest {
     @MethodSource("parityCases")
     void valueSource_nonSkippedValues_readBackAsTheDecodePathText(IndexedFieldType type, String fieldJson) throws SQLException {
         byte[] value = ("{\"f\":" + fieldJson + "}").getBytes(StandardCharsets.UTF_8);
+        IndexedFieldConfig field = new IndexedFieldConfig("f", IdSource.VALUE, "$.f", type);
+        FieldValue fv = FieldExtractor.extract(field, new KafkaMessage("t", 0, 0, 0, null, value, List.of()), new ParsedValue(value));
+
+        String[] row = storedAndDecoded(field, fv, value, "$.f");
+        if (!fv.skipped()) {
+            assertThat(row[0]).as("stored text").isEqualTo(row[1]);
+        }
+    }
+
+    static Stream<Arguments> restOfDocumentCases() {
+        String deep = "[".repeat(600) + "]".repeat(600);
+        String longNumber = "1".repeat(1100);
+        List<String> docs = List.of(
+                "{\"f\":\"x\",\"g\":NaN}", "{\"f\":\"x\",\"g\":Infinity}", "{\"f\":\"x\",\"g\":-Infinity}",
+                "{\"f\":\"x\",}", "{\"f\":\"x\",\"d\":" + deep + "}", "{\"f\":\"x\",\"g\":" + longNumber + "}",
+                "{\"f\":" + "1".repeat(1005) + "}", "{\"f\":\"x\",\"g\":\"\\ud800\"}", "{\"f\":\"x\",\"g\":\"\\udc00\"}",
+                "{\"f\":\"x\",\"g\":\"\\ud800\\u0041\"}", "{\"f\":\"\\ud800\\u0041\"}", "{\"f\":\"x\",\"g\":\"\\\\ud800\"}",
+                "{\"f\":\"\\\\ud800\"}", "{\"f\":\"x\",\"g\":\"\\ud83d\\ude00\"}", "{\"f\":\"x\"} ", "{\"f\":1,\"g\":NaN}",
+                "{\"f\":true,\"g\":[1,]}");
+        return Stream.of(STRING, LONG, BOOLEAN).flatMap(t -> docs.stream().map(d -> Arguments.of(t, d)));
+    }
+
+    @ParameterizedTest(name = "{0} {1}")
+    @MethodSource("restOfDocumentCases")
+    void valueSource_theRestOfTheDocument_neverBreaksAFaithfulCopy(IndexedFieldType type, String doc) throws SQLException {
+        byte[] value = doc.getBytes(StandardCharsets.UTF_8);
         IndexedFieldConfig field = new IndexedFieldConfig("f", IdSource.VALUE, "$.f", type);
         FieldValue fv = FieldExtractor.extract(field, new KafkaMessage("t", 0, 0, 0, null, value, List.of()), new ParsedValue(value));
 
