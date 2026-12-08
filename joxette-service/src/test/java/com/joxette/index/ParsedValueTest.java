@@ -2,7 +2,9 @@ package com.joxette.index;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.stream.Stream;
@@ -22,12 +24,46 @@ class ParsedValueTest {
                 Arguments.of("trailing garbage", utf8("{\"a\":1} x"), ParsedValue.State.INVALID),
                 Arguments.of("not json", utf8("hello"), ParsedValue.State.INVALID),
                 Arguments.of("not utf-8", new byte[]{(byte) 0xC3, (byte) 0x28}, ParsedValue.State.INVALID),
-                Arguments.of("400 nested objects", utf8(depth(400, "{\"a\":", "}")), ParsedValue.State.OK),
-                Arguments.of("401 nested objects", utf8(depth(401, "{\"a\":", "}")), ParsedValue.State.INVALID),
-                Arguments.of("400 nested arrays", utf8(depth(400, "[", "]")), ParsedValue.State.OK),
-                Arguments.of("401 nested arrays", utf8(depth(401, "[", "]")), ParsedValue.State.INVALID),
-                Arguments.of("401 nested, duplicate key inside", utf8("{\"d\":1,\"d\":2,\"n\":" + depth(400, "[", "]") + "}"),
-                        ParsedValue.State.INVALID));
+                // Indexed fields keep Jackson's normal limits: depth only gates the entity-id shortcut.
+                Arguments.of("401 nested objects", utf8(depth(401, "{\"a\":", "}")), ParsedValue.State.OK),
+                Arguments.of("450 nested arrays", utf8(depth(450, "[", "]")), ParsedValue.State.OK),
+                Arguments.of("450 nested, duplicate key inside", utf8("{\"d\":1,\"d\":2,\"n\":" + depth(449, "[", "]") + "}"),
+                        ParsedValue.State.DUPLICATE_KEY));
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "5                         | 0",
+            "null                      | 0",
+            "{}                        | 1",
+            "{\"a\":1}               | 1",
+            "{\"a\":[1,{\"b\":[]}]} | 4",
+            "[[1],[[2]]]               | 3"})
+    void maxDepth_countsNestedContainers(String json, int expected) {
+        assertThat(new ParsedValue(utf8(json)).maxDepth()).isEqualTo(expected);
+    }
+
+    @ParameterizedTest(name = "{0} levels")
+    @ValueSource(ints = {1, 399, 400, 401, 450})
+    void maxDepth_atTheShortcutBoundary(int levels) {
+        ParsedValue objects = new ParsedValue(utf8(depth(levels, "{\"a\":", "}")));
+        ParsedValue arrays = new ParsedValue(utf8(depth(levels, "[", "]")));
+
+        assertThat(objects.state()).isEqualTo(ParsedValue.State.OK);
+        assertThat(objects.maxDepth()).isEqualTo(levels);
+        assertThat(arrays.maxDepth()).isEqualTo(levels);
+        assertThat(objects.parseCount()).isEqualTo(1);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("notOk")
+    void maxDepth_isMinusOneWithoutATree(String name, byte[] bytes) {
+        assertThat(new ParsedValue(bytes).maxDepth()).isEqualTo(-1);
+    }
+
+    static Stream<Arguments> notOk() {
+        return Stream.of(Arguments.of("absent", null), Arguments.of("invalid", utf8("nope")),
+                Arguments.of("duplicate", utf8("{\"a\":1,\"a\":2}")));
     }
 
     static String depth(int levels, String open, String close) {

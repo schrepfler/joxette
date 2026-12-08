@@ -136,6 +136,12 @@ public class EntityIdExtractor {
             "\\$(?:\\.[^.\\[\\]()*?@$'\"\\s,\\\\:!=<>&|~]+|\\['[^'\\\\]*'\\]|\\[\"[^\"\\\\]*\"\\]|\\[-?\\d+\\])*");
 
     /**
+     * Container nesting levels json-smart 2.6.1 accepts (verified: 400 nested objects or arrays parse, 401 are rejected
+     * as a malicious payload). Jackson accepts more, so deeper shared trees skip the shortcut.
+     */
+    static final int JSON_SMART_MAX_NESTING_DEPTH = 400;
+
+    /**
      * Compiled simple paths for the tree read, kept apart from {@link #compiledPaths} so a tree evaluation can never
      * leave provider-specific state in a path the legacy (json-smart) read uses. Empty for a non-simple expression.
      */
@@ -147,9 +153,10 @@ public class EntityIdExtractor {
      * Like {@link #extractDetailed(KafkaMessage, IdSource, String, boolean)}, but a value source with a simple definite
      * path ({@link #SIMPLE_PATH}) reads {@code parsed}'s tree instead of parsing again. The result is exactly the legacy
      * one: only String, Boolean, Integer and Long results come from the tree (their text is the same under json-smart);
-     * any other expression (functions, filters, wildcards, deep scans), a duplicate key, invalid or too deeply nested
-     * JSON, any other result type (null, floats, big integers, objects, arrays) or an exception goes through the legacy
-     * path, which also keeps today's failure logging.
+     * any other expression (functions, filters, wildcards, deep scans), a duplicate key, invalid JSON, a JSON {@code null}
+     * document, one nested deeper than {@link #JSON_SMART_MAX_NESTING_DEPTH} levels, any other result type (null,
+     * floats, big integers, objects, arrays) or an exception goes through the legacy path, which also keeps today's
+     * failure logging.
      */
     public Extraction extractDetailed(KafkaMessage message, ParsedValue parsed, IdSource source, String expression,
                                       boolean logFailures) {
@@ -170,7 +177,9 @@ public class EntityIdExtractor {
             return extractDetailed(message, source, expression, logFailures);
         }
         JsonNode doc = parsed.tree();
-        if (doc != null) {
+        // A JSON null root and a document json-smart would reject as too deep both go to the legacy path, which
+        // reports them exactly as today (failed=true).
+        if (doc != null && !doc.isNull() && parsed.maxDepth() <= JSON_SMART_MAX_NESTING_DEPTH) {
             try {
                 Object result = simpleScalar(treePath.get().read(doc, JACKSON_TREE));
                 if (result instanceof String || result instanceof Boolean

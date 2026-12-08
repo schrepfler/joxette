@@ -91,6 +91,11 @@ class EntityIdExtractorSharedParseTest {
                 Arguments.of("42", "$"),
                 Arguments.of("true", "$"),
                 Arguments.of("null", "$"),
+                Arguments.of("null", "$.a"),
+                Arguments.of("null", "$[0]"),
+                Arguments.of("null", "$.a.b"),
+                Arguments.of("null", "$['a']"),
+                Arguments.of("  null  ", "$.a"),
                 Arguments.of("{\"id\":\"x\"}", "$"),
                 // duplicates
                 Arguments.of("{\"id\":1,\"id\":2}", "$.id"),
@@ -205,6 +210,19 @@ class EntityIdExtractorSharedParseTest {
             "399, array", "400, array", "401, array", "450, array", "499, array"})
     void nestingDepthBoundary_matchesLegacy(int levels, String kind) {
         assertParity(nested(levels, kind).getBytes(StandardCharsets.UTF_8), "$.id");
+    }
+
+    /** The shortcut is skipped (legacy answers) once the shared tree is deeper than json-smart's 400 levels. */
+    @ParameterizedTest(name = "{0} levels, {1} -> {2}")
+    @CsvSource({"400, object, tree", "401, object, legacy", "450, object, legacy",
+            "400, array, tree", "401, array, legacy", "450, array, legacy"})
+    void deepTrees_skipTheShortcut(int levels, String kind, String expected) {
+        KafkaMessage m = new KafkaMessage("t", 0, 0, 0, null,
+                "{\"id\":\"legacy\"}".getBytes(StandardCharsets.UTF_8), List.of());
+        ParsedValue parsed = new ParsedValue(nested(levels, kind).replace("\"x\"", "\"tree\"").getBytes(StandardCharsets.UTF_8));
+
+        assertThat(parsed.state()).isEqualTo(ParsedValue.State.OK);
+        assertThat(extractor.extractDetailed(m, parsed, IdSource.VALUE, "$.id", false).value()).contains(expected);
     }
 
     /** {@code levels} containers in total, counting the outer object that holds the id. */
