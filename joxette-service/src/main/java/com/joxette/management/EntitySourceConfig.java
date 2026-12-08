@@ -1,5 +1,7 @@
 package com.joxette.management;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,7 +36,7 @@ public record EntitySourceConfig(
      * @param idSource     where to evaluate the expression (key, value, or header)
      * @param idExpression JSONPath (value source) or header name (header source); ignored for key
      */
-    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record MatcherConfig(
             Integer id,
             Integer ordinal,

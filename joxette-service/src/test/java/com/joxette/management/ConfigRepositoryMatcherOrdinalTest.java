@@ -8,6 +8,9 @@ import com.joxette.support.DuckDBTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -16,6 +19,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -72,6 +76,61 @@ class ConfigRepositoryMatcherOrdinalTest {
         new ConfigRepository(conn, props).initialize();
 
         assertThat(rows()).containsExactly("0|resultSet|key|null");
+    }
+
+    @Test
+    void bootstrapSeeding_aPairListedTwice_seedsTheFirstListOnly() throws SQLException {
+        var props = props(source("feed", matcher("first", "value", "$.a")), source("feed", matcher("second", "key", null)));
+
+        new ConfigRepository(conn, props).initialize();
+
+        assertThat(rows()).containsExactly("0|first|value|$.a");
+    }
+
+    static Stream<Arguments> invalidYamlLists() {
+        return Stream.of(
+                Arguments.of("exact duplicate", List.of(matcher("a", "value", "$.a"), matcher("b", "value", "$.a"))),
+                Arguments.of("legacy plural source", List.of(matcher("a", "headers", "h"))),
+                Arguments.of("value without expression", List.of(matcher("a", "value", null))));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidYamlLists")
+    void bootstrapSeeding_skipsAnInvalidList_andSeedsTheOthers(String name, List<SourceMapping.Matcher> invalid)
+            throws SQLException {
+        var bad = new SourceMapping();
+        bad.setTopic("feed");
+        bad.setMatchers(invalid);
+        var props = props(bad, source("other", matcher("ok", "key", null)));
+
+        new ConfigRepository(conn, props).initialize();
+
+        assertThat(rows()).isEmpty();
+        assertThat(repo.listMatchers("fixture", "other")).hasSize(1);
+    }
+
+    private static JoxetteProperties props(SourceMapping... sources) {
+        var props = new JoxetteProperties();
+        var entity = new EntityEntry();
+        entity.setType("fixture");
+        entity.setSources(List.of(sources));
+        props.getBootstrap().setEntities(List.of(entity));
+        return props;
+    }
+
+    private static SourceMapping source(String topic, SourceMapping.Matcher... matchers) {
+        var source = new SourceMapping();
+        source.setTopic(topic);
+        source.setMatchers(List.of(matchers));
+        return source;
+    }
+
+    private static SourceMapping.Matcher matcher(String label, String source, String expression) {
+        var m = new SourceMapping.Matcher();
+        m.setMessageType(label);
+        m.setSource(source);
+        m.setExpression(expression);
+        return m;
     }
 
     private List<String> rows() throws SQLException {

@@ -14,13 +14,17 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -301,6 +305,124 @@ class ConfigRepositoryMatchersTest {
         assertThat(repo.deleteEntityMatcher("fixture", "feed", "marketSet")).isFalse();
 
         assertThat(rows()).containsExactly("0|null|value|$.fixture.id");
+    }
+
+    // -------------------------------------------------------------------------
+    // Rows stored before A3's validation, atomic rewrites, created_at
+    // -------------------------------------------------------------------------
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void legacyRows_withDuplicatesOrNoExpression_doNotBlockEditsToTheRest() throws Exception {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    INSERT INTO entity_source_matchers (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                    VALUES ('fixture', 'legacy', 0, 'a', 'value', '$.id'),
+                           ('fixture', 'legacy', 1, 'b', 'value', '$.id'),
+                           ('fixture', 'legacy', 2, 'c', 'header', NULL)""");
+        }
+
+        repo.addEntityMatcher("fixture", "legacy", new MatcherConfig("coverage", IdSource.KEY, null));
+        MatcherConfig inserted = repo.insertMatcher("fixture", "legacy",
+                new MatcherConfig(null, IdSource.VALUE, "$.fixture.id"), 0);
+        int second = repo.listMatchers("fixture", "legacy").get(2).id();
+        repo.updateMatcher("fixture", "legacy", second, null, null, "$.other.id");
+        repo.addEntityMatcher("fixture", "legacy", new MatcherConfig("a", IdSource.VALUE, "$.id.v2"));
+
+        assertThat(repo.listMatchers("fixture", "legacy"))
+                .extracting(m -> m.ordinal() + "|" + m.messageType() + "|" + m.idSource() + "|" + m.idExpression())
+                .containsExactly("0|null|value|$.fixture.id", "1|a|value|$.id.v2", "2|b|value|$.other.id",
+                        "3|c|header|null", "4|coverage|key|null");
+        assertThat(inserted.ordinal()).isZero();
+        // The changed entry itself is still checked against the others.
+        assertThatThrownBy(() -> repo.insertMatcher("fixture", "legacy",
+                new MatcherConfig("d", IdSource.VALUE, "$.other.id"), null))
+                .isInstanceOf(ValidationException.class).hasMessageContaining("duplicate");
+    }
+
+    static Stream<Arguments> failingWrites() {
+        return Stream.of(
+                Arguments.of("replaceMatchers", 1, (Write) r -> r.replaceMatchers("fixture", "feed", List.of(
+                        new MatcherConfig("x", IdSource.KEY, null), new MatcherConfig("y", IdSource.VALUE, "$.y")))),
+                Arguments.of("insertMatcher", 1, (Write) r -> r.insertMatcher("fixture", "feed",
+                        new MatcherConfig("x", IdSource.KEY, null), 0)),
+                Arguments.of("deleteMatcherById", 0, (Write) r -> r.deleteMatcherById("fixture", "feed",
+                        r.listMatchers("fixture", "feed").getFirst().id())),
+                Arguments.of("upsertSource", 1, (Write) r -> r.upsertSource("fixture", "feed", "entity_only", List.of(
+                        new MatcherConfig("x", IdSource.KEY, null), new MatcherConfig("y", IdSource.VALUE, "$.y")))));
+    }
+
+    @ParameterizedTest(name = "{0}: matcher INSERT #{1} (0-based) fails")
+    @MethodSource("failingWrites")
+    void aFailureMidRewrite_leavesThePreviousListAndHeaderIntact(String name, int okInserts, Write write)
+            throws Exception {
+        AtomicInteger insertsBeforeFailure = new AtomicInteger(okInserts);
+        ConfigRepository failing = new ConfigRepository(failSecondMatcherInsert(conn, insertsBeforeFailure),
+                new JoxetteProperties());
+        List<MatcherConfig> before = repo.listMatchers("fixture", "feed");
+
+        assertThatThrownBy(() -> write.apply(failing)).isInstanceOf(SQLException.class).hasMessageContaining("injected");
+
+        assertThat(repo.listMatchers("fixture", "feed")).isEqualTo(before);
+        assertThat(repo.listSources("fixture").getFirst().mode()).isEqualTo(TopicMode.BOTH);
+        assertThat(conn.getAutoCommit()).isTrue();
+        repo.insertMatcher("fixture", "feed", new MatcherConfig("after", IdSource.KEY, null), null);   // usable
+    }
+
+    @Test
+    void rewrite_keepsCreatedAtForKeptIds() throws Exception {
+        try (Statement st = conn.createStatement()) {
+            st.execute("UPDATE entity_source_matchers SET created_at = TIMESTAMPTZ '2020-01-02 03:04:05+00'");
+        }
+        List<MatcherConfig> before = repo.listMatchers("fixture", "feed");
+        List<MatcherConfig> reversed = new ArrayList<>(before);
+        Collections.reverse(reversed);
+        reversed.add(new MatcherConfig("new", IdSource.KEY, null));
+
+        repo.replaceMatchers("fixture", "feed", reversed);
+
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("""
+                     SELECT count(*) FILTER (WHERE created_at = TIMESTAMPTZ '2020-01-02 03:04:05+00'),
+                            count(*) FILTER (WHERE created_at > TIMESTAMPTZ '2021-01-01 00:00:00+00')
+                     FROM entity_source_matchers WHERE entity_type = 'fixture' AND topic = 'feed'""")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getInt(1)).isEqualTo(2);
+            assertThat(rs.getInt(2)).isEqualTo(1);
+        }
+    }
+
+    @FunctionalInterface
+    interface Write {
+        Object apply(ConfigRepository repo) throws Exception;
+    }
+
+    /** {@code conn}, except that INSERTs into entity_source_matchers fail after {@code okInserts} succeeded. */
+    private static Connection failSecondMatcherInsert(Connection conn, AtomicInteger okInserts) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    Object result = invoke(conn, method, args);
+                    if (!method.getName().equals("prepareStatement")
+                            || !((String) args[0]).contains("INSERT INTO entity_source_matchers")) {
+                        return result;
+                    }
+                    PreparedStatement ps = (PreparedStatement) result;
+                    return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
+                            new Class<?>[]{PreparedStatement.class}, (p2, m2, a2) -> {
+                                if (m2.getName().equals("executeUpdate") && okInserts.getAndDecrement() <= 0) {
+                                    throw new SQLException("injected failure");
+                                }
+                                return invoke(ps, m2, a2);
+                            });
+                });
+    }
+
+    private static Object invoke(Object target, java.lang.reflect.Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
     }
 
     private List<String> rows() throws SQLException {
