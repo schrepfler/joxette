@@ -1058,8 +1058,8 @@ public class JoxetteProperties {
                  */
                 public static class Matcher {
                     /**
-                     * Logical name for this message variant (e.g. {@code "marketSet"}).
-                     * Stored verbatim in the {@code message_type} column of the cassette.
+                     * Optional label stored in the entity row's {@code message_type}; absent = the general row's
+                     * label. The list order is the evaluation order.
                      */
                     private String messageType;
                     /** "key", "value", or "header" */

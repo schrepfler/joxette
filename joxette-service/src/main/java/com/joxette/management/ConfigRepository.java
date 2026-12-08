@@ -1,5 +1,8 @@
 package com.joxette.management;
 
+import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
 import jakarta.annotation.PostConstruct;
 import org.springframework.context.annotation.DependsOn;
@@ -272,9 +275,9 @@ public class ConfigRepository {
                     }
                 }
             }
-            // Load matchers and attach to their mappings
+            // Load matchers (evaluation order) and attach to their mappings
             try (PreparedStatement ps = duckDB.prepareStatement("""
-                    SELECT topic, message_type, id_source, id_expression
+                    SELECT topic, id, ordinal, message_type, id_source, id_expression
                     FROM entity_source_matchers
                     WHERE entity_type = ?
                     ORDER BY topic, ordinal
@@ -282,14 +285,8 @@ public class ConfigRepository {
                 ps.setString(1, entityType);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
-                        String topic = rs.getString("topic");
-                        EntitySourceConfig.Builder b = builders.get(topic);
-                        if (b != null) {
-                            b.addMatcher(new EntitySourceConfig.MatcherConfig(
-                                    rs.getString("message_type"),
-                                    IdSource.fromValue(rs.getString("id_source")),
-                                    rs.getString("id_expression")));
-                        }
+                        EntitySourceConfig.Builder b = builders.get(rs.getString("topic"));
+                        if (b != null) b.addMatcher(readMatcher(rs));
                     }
                 }
             }
@@ -298,8 +295,9 @@ public class ConfigRepository {
     }
 
     /**
-     * Upserts the mapping header ({@code entity_source_mappings}) and replaces
-     * all matchers for this {@code (entityType, topic)} pair.
+     * Upserts the mapping header ({@code entity_source_mappings}) and replaces all matchers for this
+     * {@code (entityType, topic)} pair; list order is evaluation order and every matcher gets a new id.
+     * An invalid matcher list is rejected before anything is written.
      */
     public EntitySourceConfig upsertSource(String entityType, String topic,
                                             String mode,
@@ -307,6 +305,9 @@ public class ConfigRepository {
             throws SQLException {
         TopicMode resolvedMode = (mode != null && mode.equals(TopicMode.BOTH.getValue()))
                 ? TopicMode.BOTH : TopicMode.ENTITY_ONLY;
+        List<EntitySourceConfig.MatcherConfig> requested = matchers == null ? List.of()
+                : matchers.stream().map(m -> m.withId(null)).toList();
+        validateMatchers(requested);
         synchronized (duckDB) {
             // Upsert the mapping header
             try (PreparedStatement ps = duckDB.prepareStatement("""
@@ -319,40 +320,9 @@ public class ConfigRepository {
                 ps.setString(3, resolvedMode.getValue());
                 ps.executeUpdate();
             }
-            // Replace all matchers for this mapping
-            try (PreparedStatement ps = duckDB.prepareStatement(
-                    "DELETE FROM entity_source_matchers WHERE entity_type = ? AND topic = ?")) {
-                ps.setString(1, entityType);
-                ps.setString(2, topic);
-                ps.executeUpdate();
-            }
-            if (matchers != null && !matchers.isEmpty()) {
-                // A repeated label still merges into its first slot with the last values, as before the
-                // ordinal column (transitional until Task A3's ordered matcher API).
-                Map<String, EntitySourceConfig.MatcherConfig> byLabel = new LinkedHashMap<>();
-                for (EntitySourceConfig.MatcherConfig m : matchers) byLabel.put(m.messageType(), m);
-                try (PreparedStatement ps = duckDB.prepareStatement("""
-                        INSERT INTO entity_source_matchers
-                            (entity_type, topic, ordinal, message_type, id_source, id_expression)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        """)) {
-                    int ordinal = 0;
-                    for (EntitySourceConfig.MatcherConfig m : byLabel.values()) {
-                        ps.setString(1, entityType);
-                        ps.setString(2, topic);
-                        ps.setInt(3, ordinal++);
-                        ps.setString(4, m.messageType());
-                        ps.setString(5, m.idSource().getValue());
-                        ps.setString(6, m.idExpression());
-                        ps.addBatch();
-                    }
-                    ps.executeBatch();
-                }
-            }
+            rewriteMatchers(entityType, topic, requested);
+            return new EntitySourceConfig(entityType, topic, resolvedMode, listMatchers(entityType, topic));
         }
-        List<EntitySourceConfig.MatcherConfig> resolved =
-                matchers != null ? List.copyOf(matchers) : List.of();
-        return new EntitySourceConfig(entityType, topic, resolvedMode, resolved);
     }
 
     public boolean deleteSource(String entityType, String topic) throws SQLException {
@@ -373,55 +343,231 @@ public class ConfigRepository {
     }
 
     /**
-     * Inserts or updates a single matcher for an existing source mapping.
-     * Does NOT touch other matchers for the same (entityType, topic) pair.
+     * Deprecated label-addressed write (spec 4.6), removed in Task A4 when the controller moves to
+     * {@link #insertMatcher}/{@link #updateMatcher}. When exactly one matcher of the pair has {@code matcher}'s label it
+     * is replaced in place (id and position kept, as the old upsert did); with no such matcher, {@code matcher} is
+     * appended; with several, the label is ambiguous ({@link ConflictException}). A null label never matches.
      */
+    @Deprecated
     public EntitySourceConfig.MatcherConfig addEntityMatcher(
-            String entityType, String topic, EntitySourceConfig.MatcherConfig matcher)
-            throws SQLException {
+            String entityType, String topic, EntitySourceConfig.MatcherConfig matcher) throws SQLException {
         synchronized (duckDB) {
-            // Same label: update in place (keeps its ordinal). New label: append at the next ordinal.
-            try (PreparedStatement ps = duckDB.prepareStatement("""
-                    UPDATE entity_source_matchers SET id_source = ?, id_expression = ?
-                    WHERE entity_type = ? AND topic = ? AND message_type = ?
-                    """)) {
-                ps.setString(1, matcher.idSource().getValue());
-                ps.setString(2, matcher.idExpression());
-                ps.setString(3, entityType);
-                ps.setString(4, topic);
-                ps.setString(5, matcher.messageType());
-                if (ps.executeUpdate() > 0) return matcher;
-            }
-            try (PreparedStatement ps = duckDB.prepareStatement("""
-                    INSERT INTO entity_source_matchers
-                        (entity_type, topic, ordinal, message_type, id_source, id_expression)
-                    SELECT ?, ?, COALESCE(MAX(ordinal) + 1, 0), ?, ?, ?
-                    FROM entity_source_matchers WHERE entity_type = ? AND topic = ?
-                    """)) {
-                ps.setString(1, entityType);
-                ps.setString(2, topic);
-                ps.setString(3, matcher.messageType());
-                ps.setString(4, matcher.idSource().getValue());
-                ps.setString(5, matcher.idExpression());
-                ps.setString(6, entityType);
-                ps.setString(7, topic);
-                ps.executeUpdate();
-            }
+            List<EntitySourceConfig.MatcherConfig> list = new ArrayList<>(listMatchers(entityType, topic));
+            int index = indexOfLabel(list, matcher.messageType(), entityType, topic);
+            if (index < 0) return insertMatcher(entityType, topic, matcher, null);
+            EntitySourceConfig.MatcherConfig old = list.get(index);
+            list.set(index, new EntitySourceConfig.MatcherConfig(old.id(), old.ordinal(), old.messageType(),
+                    matcher.idSource(), matcher.idExpression()));
+            validateMatchers(list);
+            rewriteMatchers(entityType, topic, list);
+            return listMatchers(entityType, topic).get(index);
         }
-        return matcher;
     }
 
-    /** Deletes a single matcher by messageType. Returns {@code true} if a row was removed. */
-    public boolean deleteEntityMatcher(String entityType, String topic, String messageType)
-            throws SQLException {
+    /**
+     * Deprecated label-addressed delete (spec 4.4/4.6), removed in Task A4 when the controller deletes by id.
+     * {@code false} when no matcher of the pair has {@code messageType}; {@link ConflictException} when several do.
+     */
+    @Deprecated
+    public boolean deleteEntityMatcher(String entityType, String topic, String messageType) throws SQLException {
         synchronized (duckDB) {
-            try (PreparedStatement ps = duckDB.prepareStatement(
-                    "DELETE FROM entity_source_matchers" +
-                    " WHERE entity_type = ? AND topic = ? AND message_type = ?")) {
+            List<EntitySourceConfig.MatcherConfig> list = listMatchers(entityType, topic);
+            int index = indexOfLabel(list, messageType, entityType, topic);
+            return index >= 0 && deleteMatcherById(entityType, topic, list.get(index).id());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Ordered entity matchers (spec 4.2): ordinal = evaluation order, id = API identity
+    // -------------------------------------------------------------------------
+
+    public static final int MAX_MATCHERS_PER_SOURCE = 32;
+
+    /** The pair's matchers in evaluation order. */
+    public List<EntitySourceConfig.MatcherConfig> listMatchers(String entityType, String topic) throws SQLException {
+        List<EntitySourceConfig.MatcherConfig> out = new ArrayList<>();
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement("""
+                    SELECT id, ordinal, message_type, id_source, id_expression
+                    FROM entity_source_matchers WHERE entity_type = ? AND topic = ? ORDER BY ordinal
+                    """)) {
                 ps.setString(1, entityType);
                 ps.setString(2, topic);
-                ps.setString(3, messageType);
-                return ps.executeUpdate() > 0;
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) out.add(readMatcher(rs));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Replaces the pair's matchers by {@code matchers}, ordinal = list index. An entry carrying one of the pair's ids
+     * keeps it; an entry without one gets a new id; the pair's other matchers are deleted. This is also the reorder
+     * operation.
+     */
+    public List<EntitySourceConfig.MatcherConfig> replaceMatchers(String entityType, String topic,
+            List<EntitySourceConfig.MatcherConfig> matchers) throws SQLException {
+        validateMatchers(matchers);
+        synchronized (duckDB) {
+            Set<Integer> own = new HashSet<>();
+            for (EntitySourceConfig.MatcherConfig m : listMatchers(entityType, topic)) own.add(m.id());
+            Set<Integer> listed = new HashSet<>();
+            for (EntitySourceConfig.MatcherConfig m : matchers) {
+                if (m.id() == null) continue;
+                if (!own.contains(m.id())) {
+                    throw ValidationException.field("matchers",
+                            "matcher id " + m.id() + " does not belong to " + entityType + "/" + topic);
+                }
+                if (!listed.add(m.id())) {
+                    throw ValidationException.field("matchers", "matcher id " + m.id() + " is listed more than once");
+                }
+            }
+            rewriteMatchers(entityType, topic, matchers);
+            return listMatchers(entityType, topic);
+        }
+    }
+
+    /** Inserts {@code matcher} at {@code position} (null = append); never updates. Returns the stored matcher. */
+    public EntitySourceConfig.MatcherConfig insertMatcher(String entityType, String topic,
+            EntitySourceConfig.MatcherConfig matcher, Integer position) throws SQLException {
+        synchronized (duckDB) {
+            List<EntitySourceConfig.MatcherConfig> list = new ArrayList<>(listMatchers(entityType, topic));
+            int at = position == null ? list.size() : position;
+            if (at < 0 || at > list.size()) {
+                throw ValidationException.field("position", "must be between 0 and " + list.size());
+            }
+            list.add(at, matcher.withId(null));
+            validateMatchers(list);
+            rewriteMatchers(entityType, topic, list);
+            return listMatchers(entityType, topic).get(at);
+        }
+    }
+
+    /**
+     * Changes one matcher in place; position and id are kept. A null argument keeps the current value; an empty
+     * {@code messageType} clears the label. {@link ResourceNotFoundException} when the pair has no matcher {@code id}.
+     */
+    public EntitySourceConfig.MatcherConfig updateMatcher(String entityType, String topic, int id,
+            String messageType, IdSource idSource, String idExpression) throws SQLException {
+        synchronized (duckDB) {
+            List<EntitySourceConfig.MatcherConfig> list = new ArrayList<>(listMatchers(entityType, topic));
+            int index = indexOfId(list, id);
+            if (index < 0) throw new ResourceNotFoundException("No matcher " + id + " for " + entityType + "/" + topic);
+            EntitySourceConfig.MatcherConfig old = list.get(index);
+            list.set(index, new EntitySourceConfig.MatcherConfig(old.id(), old.ordinal(),
+                    messageType == null ? old.messageType() : blankToNull(messageType),
+                    idSource == null ? old.idSource() : idSource,
+                    idExpression == null ? old.idExpression() : idExpression));
+            validateMatchers(list);
+            rewriteMatchers(entityType, topic, list);
+            return listMatchers(entityType, topic).get(index);
+        }
+    }
+
+    /** Deletes one matcher by id and renumbers the rest. {@code false} when the pair has no such matcher. */
+    public boolean deleteMatcherById(String entityType, String topic, int id) throws SQLException {
+        synchronized (duckDB) {
+            List<EntitySourceConfig.MatcherConfig> list = new ArrayList<>(listMatchers(entityType, topic));
+            int index = indexOfId(list, id);
+            if (index < 0) return false;
+            list.remove(index);
+            rewriteMatchers(entityType, topic, list);
+            return true;
+        }
+    }
+
+    /** At most 32 per pair; a source; an expression for value/header; no exact (source, expression) duplicates. */
+    public static void validateMatchers(List<EntitySourceConfig.MatcherConfig> matchers) {
+        if (matchers.size() > MAX_MATCHERS_PER_SOURCE) {
+            throw ValidationException.field("matchers",
+                    "at most " + MAX_MATCHERS_PER_SOURCE + " matchers per entity type and topic");
+        }
+        Set<String> seen = new HashSet<>();
+        for (EntitySourceConfig.MatcherConfig m : matchers) {
+            if (m.idSource() == null) throw ValidationException.field("idSource", "is required (key, value or header)");
+            boolean needsExpression = m.idSource() != IdSource.KEY;
+            if (needsExpression && (m.idExpression() == null || m.idExpression().isBlank())) {
+                throw ValidationException.field("idExpression",
+                        "an expression is required for source " + m.idSource().getValue());
+            }
+            String identity = m.idSource().getValue() + '\u0000' + (needsExpression ? m.idExpression().trim() : "");
+            if (!seen.add(identity)) {
+                throw ValidationException.field("matchers", "duplicate matcher (" + m.idSource().getValue()
+                        + (needsExpression ? " " + m.idExpression() : "") + "): the second can never win");
+            }
+        }
+    }
+
+    private static int indexOfId(List<EntitySourceConfig.MatcherConfig> list, int id) {
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id() != null && list.get(i).id() == id) return i;
+        }
+        return -1;
+    }
+
+    /** Index of the single matcher labelled {@code label}; -1 for none (a null label never matches); 409 for several. */
+    private static int indexOfLabel(List<EntitySourceConfig.MatcherConfig> list, String label,
+                                    String entityType, String topic) {
+        int found = -1;
+        if (label == null) return found;
+        for (int i = 0; i < list.size(); i++) {
+            if (!label.equals(list.get(i).messageType())) continue;
+            if (found >= 0) {
+                throw new ConflictException("Several matchers of " + entityType + "/" + topic + " are labelled '"
+                        + label + "'; address them by id");
+            }
+            found = i;
+        }
+        return found;
+    }
+
+    private static EntitySourceConfig.MatcherConfig readMatcher(ResultSet rs) throws SQLException {
+        return new EntitySourceConfig.MatcherConfig(rs.getInt("id"), rs.getInt("ordinal"), rs.getString("message_type"),
+                IdSource.fromValue(rs.getString("id_source")), rs.getString("id_expression"));
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
+    }
+
+    /**
+     * Rewrites the pair's rows: one DELETE, then one INSERT per matcher (ordinal = list index, kept ids re-used), each
+     * autocommitted, all under the shared monitor so no other statement runs in between. Not one transaction because
+     * DuckDB checks UNIQUE/PRIMARY KEY eagerly: re-inserting an ordinal or id deleted earlier in the same transaction
+     * fails. Callers validate first, so the INSERTs only fail on a database error.
+     */
+    private void rewriteMatchers(String entityType, String topic, List<EntitySourceConfig.MatcherConfig> matchers)
+            throws SQLException {
+        synchronized (duckDB) {
+            try (PreparedStatement del = duckDB.prepareStatement(
+                    "DELETE FROM entity_source_matchers WHERE entity_type = ? AND topic = ?")) {
+                del.setString(1, entityType);
+                del.setString(2, topic);
+                del.executeUpdate();
+            }
+            if (matchers.isEmpty()) return;
+            try (PreparedStatement withId = duckDB.prepareStatement("""
+                    INSERT INTO entity_source_matchers
+                        (id, entity_type, topic, ordinal, message_type, id_source, id_expression)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)""");
+                 PreparedStatement newId = duckDB.prepareStatement("""
+                    INSERT INTO entity_source_matchers
+                        (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                    VALUES (?, ?, ?, ?, ?, ?)""")) {
+                for (int i = 0; i < matchers.size(); i++) {
+                    EntitySourceConfig.MatcherConfig m = matchers.get(i);
+                    PreparedStatement ps = m.id() != null ? withId : newId;
+                    int p = 1;
+                    if (m.id() != null) ps.setInt(p++, m.id());
+                    ps.setString(p++, entityType);
+                    ps.setString(p++, topic);
+                    ps.setInt(p++, i);
+                    ps.setString(p++, blankToNull(m.messageType()));
+                    ps.setString(p++, m.idSource().getValue());
+                    ps.setString(p, m.idExpression());
+                    ps.executeUpdate();
+                }
             }
         }
     }
@@ -576,9 +722,7 @@ public class ConfigRepository {
                  PreparedStatement psMatcher = duckDB.prepareStatement("""
                     INSERT INTO entity_source_matchers
                         (entity_type, topic, ordinal, message_type, id_source, id_expression)
-                    SELECT ?, ?, COALESCE(MAX(ordinal) + 1, 0), ?, ?, ?
-                    FROM entity_source_matchers WHERE entity_type = ? AND topic = ?
-                    HAVING NOT (bool_or(message_type IS NOT DISTINCT FROM ?) IS TRUE)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """)) {
                 for (var e : properties.getBootstrap().getEntities()) {
                     for (var src : e.getSources()) {
@@ -589,18 +733,17 @@ public class ConfigRepository {
                         psMapping.setString(3, m.getValue());
                         psMapping.addBatch();
 
-                        // Seeding runs on every start: a label already present is left alone (as with the old
-                        // UNIQUE label); a missing one is appended at the next ordinal, so a fresh catalog gets
-                        // ordinal = list index.
+                        // Seeding runs on every start: a pair is seeded only while it has no matchers (after that the
+                        // REST API owns the list). YAML list order is the ordinal; the label may be absent.
+                        if (!listMatchers(e.getType(), src.getTopic()).isEmpty()) continue;
+                        int ordinal = 0;
                         for (var matcher : src.getMatchers()) {
                             psMatcher.setString(1, e.getType());
                             psMatcher.setString(2, src.getTopic());
-                            psMatcher.setString(3, matcher.getMessageType());
-                            psMatcher.setString(4, matcher.getSource());
-                            psMatcher.setString(5, matcher.getExpression());
-                            psMatcher.setString(6, e.getType());
-                            psMatcher.setString(7, src.getTopic());
-                            psMatcher.setString(8, matcher.getMessageType());
+                            psMatcher.setInt(3, ordinal++);
+                            psMatcher.setString(4, blankToNull(matcher.getMessageType()));
+                            psMatcher.setString(5, matcher.getSource());
+                            psMatcher.setString(6, matcher.getExpression());
                             psMatcher.addBatch();
                         }
                     }

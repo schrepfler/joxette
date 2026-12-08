@@ -58,7 +58,8 @@ public class SchemaManager {
 
     /**
      * {@code entity_source_matchers}: matchers of one (entity type, topic) in evaluation order. {@code id} is the matcher's
-     * stable API identity, {@code ordinal} its dense 0-based position; {@code message_type} is a label only (NULL = the
+     * stable API identity, {@code ordinal} its 0-based position, kept dense ({@code 0..n-1}) because every
+     * {@code ConfigRepository} matcher write rewrites the pair's whole list; {@code message_type} is a label only (NULL = the
      * general row's label). {@code %s} is the table name (the migration builds {@code entity_source_matchers_v2}).
      */
     public static final String ENTITY_SOURCE_MATCHERS_DDL = """
@@ -774,8 +775,10 @@ public class SchemaManager {
     /**
      * Spec 4.3: rebuilds {@code entity_source_matchers} once with {@code ordinal} and without
      * {@code UNIQUE (entity_type, topic, message_type)} — DuckDB can't drop a UNIQUE with ALTER. Today's implicit order
-     * ({@code id}) becomes the ordinal, so routing doesn't change; ids are kept and the sequence continues. Runs only
-     * when the table has no {@code ordinal} column, in one transaction on the shared connection.
+     * ({@code id}) becomes the ordinal, so routing doesn't change; ids are kept and the sequence continues. A legacy
+     * {@code id_source = 'headers'} (first schema) is copied as {@code 'header'}. Runs only when the table has no
+     * {@code ordinal} column, in one transaction on the shared connection; any other row the new CHECKs reject rolls
+     * the whole rebuild back.
      */
     static void migrateEntitySourceMatchers(Connection conn) throws SQLException {
         synchronized (conn) {
@@ -790,7 +793,9 @@ public class SchemaManager {
                             (id, entity_type, topic, ordinal, message_type, id_source, id_expression, created_at)
                         SELECT id, entity_type, topic,
                                CAST(row_number() OVER (PARTITION BY entity_type, topic ORDER BY id) - 1 AS INTEGER),
-                               message_type, id_source, id_expression, created_at
+                               message_type,
+                               CASE WHEN id_source = 'headers' THEN 'header' ELSE id_source END,
+                               id_expression, created_at
                         FROM entity_source_matchers
                         """);
                 st.execute("DROP TABLE entity_source_matchers");

@@ -104,9 +104,10 @@ CREATE TABLE IF NOT EXISTS entity_source_mappings (
 
 CREATE SEQUENCE IF NOT EXISTS seq_entity_source_matchers START 1;
 
--- Matchers of one (entity_type, topic) in evaluation order: `ordinal` is the dense 0-based
--- position (first id wins), `id` the stable API identity, `message_type` a label only
--- (NULL = the general row's label). Mirrors SchemaManager.ENTITY_SOURCE_MATCHERS_DDL.
+-- Matchers of one (entity_type, topic) in evaluation order: `ordinal` is the 0-based position
+-- (first id wins), kept dense (0..n-1) because every ConfigRepository matcher write rewrites the
+-- pair's list; `id` the stable API identity, `message_type` a label only (NULL = the general
+-- row's label). Mirrors SchemaManager.ENTITY_SOURCE_MATCHERS_DDL.
 CREATE TABLE IF NOT EXISTS entity_source_matchers (
     id            INTEGER PRIMARY KEY DEFAULT nextval('seq_entity_source_matchers'),
     entity_type   VARCHAR NOT NULL,

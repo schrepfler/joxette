@@ -17,9 +17,8 @@ import java.util.List;
  * </dl>
  *
  * <h2>Matchers</h2>
- * <p>Each matcher describes one message variant (identified by {@code messageType})
- * that carries the entity's ID. The router tries matchers in declaration order
- * and stops at the first one that yields an ID.
+ * <p>Each matcher says where one message variant carries the entity's ID. The router
+ * tries matchers in {@code ordinal} order and stops at the first one that yields an ID.
  */
 public record EntitySourceConfig(
         String entityType,
@@ -28,17 +27,29 @@ public record EntitySourceConfig(
         List<MatcherConfig> matchers
 ) {
     /**
-     * Configuration for one message-variant matcher.
+     * One entity-id matcher. Matchers of a (type, topic) run in {@code ordinal} order and the first that yields an id
+     * wins. {@code id} is the stable API identity; both are null in request bodies that create matchers.
      *
-     * @param messageType  logical label stored in the cassette's {@code message_type} column
+     * @param messageType  label stored in the entity row's {@code message_type}; null = the general row's label
      * @param idSource     where to evaluate the expression (key, value, or header)
-     * @param idExpression JSONPath (for value source) or header name (for headers source)
+     * @param idExpression JSONPath (value source) or header name (header source); ignored for key
      */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public record MatcherConfig(
+            Integer id,
+            Integer ordinal,
             String messageType,
             IdSource idSource,
             String idExpression
-    ) {}
+    ) {
+        public MatcherConfig(String messageType, IdSource idSource, String idExpression) {
+            this(null, null, messageType, idSource, idExpression);
+        }
+
+        public MatcherConfig withId(Integer newId) {
+            return new MatcherConfig(newId, ordinal, messageType, idSource, idExpression);
+        }
+    }
 
     /** Mutable builder used when assembling from multi-query DB results. */
     public static class Builder {

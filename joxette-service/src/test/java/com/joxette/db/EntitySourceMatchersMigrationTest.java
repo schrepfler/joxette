@@ -91,35 +91,67 @@ class EntitySourceMatchersMigrationTest {
     }
 
     @Test
+    void migration_normalisesTheLegacyPluralHeadersSource() throws SQLException {
+        // The first schema's CHECK allowed 'headers' (plural); the rebuild copies such a row as 'header'.
+        recreateLegacyTable("CHECK (id_source IN ('key', 'value', 'headers'))", "headers");
+
+        SchemaManager.migrateEntitySourceMatchers(conn);
+
+        assertThat(SchemaManager.hasColumn(conn, "entity_source_matchers", "ordinal")).isTrue();
+        assertThat(matcherRows()).containsExactly("1|0|value|$.marketSet.fixtureId", "2|1|header|fixture-id");
+    }
+
+    @Test
     void migration_rollsBackAndKeepsEveryMatcher_whenARowCannotBeCopied() throws SQLException {
-        // The first schema's CHECK allowed 'headers' (plural); the new table rejects such a row.
-        try (Statement st = conn.createStatement()) {
-            st.execute("DROP TABLE entity_source_matchers");
-            st.execute("""
-                    CREATE TABLE entity_source_matchers (
-                        id INTEGER PRIMARY KEY DEFAULT nextval('seq_entity_source_matchers'),
-                        entity_type VARCHAR NOT NULL, topic VARCHAR NOT NULL, message_type VARCHAR NOT NULL,
-                        id_source VARCHAR NOT NULL CHECK (id_source IN ('key', 'value', 'headers')),
-                        id_expression VARCHAR, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                        UNIQUE (entity_type, topic, message_type))""");
-            st.execute("""
-                    INSERT INTO entity_source_matchers (entity_type, topic, message_type, id_source, id_expression) VALUES
-                      ('fixture', 'feed', 'marketSet', 'value', '$.marketSet.fixtureId'),
-                      ('fixture', 'feed', 'coverage',  'headers', 'fixture-id')""");
-        }
+        // A source the new CHECK rejects and the migration does not map: the rebuild fails and rolls back.
+        recreateLegacyTable("", "payload");
 
         assertThatThrownBy(() -> SchemaManager.migrateEntitySourceMatchers(conn)).isInstanceOf(SQLException.class);
 
         assertThat(conn.getAutoCommit()).isTrue();
         assertThat(SchemaManager.hasColumn(conn, "entity_source_matchers", "ordinal")).isFalse();
+        assertThat(matcherRows()).containsExactly("1|null|value|$.marketSet.fixtureId", "2|null|payload|fixture-id");
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("""
-                     SELECT count(*), (SELECT count(*) FROM information_schema.tables
-                                       WHERE table_name = 'entity_source_matchers_v2')
-                     FROM entity_source_matchers""")) {
+             ResultSet rs = st.executeQuery(
+                     "SELECT count(*) FROM information_schema.tables WHERE table_name = 'entity_source_matchers_v2'")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getInt(1)).isEqualTo(2);
-            assertThat(rs.getInt(2)).isZero();
+            assertThat(rs.getInt(1)).isZero();
         }
+    }
+
+    private void recreateLegacyTable(String idSourceCheck, String secondSource) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE entity_source_matchers");
+            st.execute("DROP SEQUENCE seq_entity_source_matchers");
+            st.execute("CREATE SEQUENCE seq_entity_source_matchers START 1");
+            st.execute("""
+                    CREATE TABLE entity_source_matchers (
+                        id INTEGER PRIMARY KEY DEFAULT nextval('seq_entity_source_matchers'),
+                        entity_type VARCHAR NOT NULL, topic VARCHAR NOT NULL, message_type VARCHAR NOT NULL,
+                        id_source VARCHAR NOT NULL %s,
+                        id_expression VARCHAR, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                        UNIQUE (entity_type, topic, message_type))""".formatted(idSourceCheck));
+        }
+        try (var ps = conn.prepareStatement("""
+                INSERT INTO entity_source_matchers (entity_type, topic, message_type, id_source, id_expression) VALUES
+                  ('fixture', 'feed', 'marketSet', 'value', '$.marketSet.fixtureId'),
+                  ('fixture', 'feed', 'coverage',  ?, 'fixture-id')""")) {
+            ps.setString(1, secondSource);
+            ps.executeUpdate();
+        }
+    }
+
+    /** {@code id|ordinal|id_source|id_expression}; ordinal is {@code null} before the migration. */
+    private List<String> matcherRows() throws SQLException {
+        boolean migrated = SchemaManager.hasColumn(conn, "entity_source_matchers", "ordinal");
+        List<String> out = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id, " + (migrated ? "ordinal" : "NULL")
+                     + ", id_source, id_expression FROM entity_source_matchers ORDER BY id")) {
+            while (rs.next()) {
+                out.add(rs.getInt(1) + "|" + rs.getString(2) + "|" + rs.getString(3) + "|" + rs.getString(4));
+            }
+        }
+        return out;
     }
 }

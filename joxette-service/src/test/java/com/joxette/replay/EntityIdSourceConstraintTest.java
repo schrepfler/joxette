@@ -36,9 +36,9 @@ class EntityIdSourceConstraintTest {
     void setUp() throws SQLException {
         conn      = DuckDBTestSupport.newConnection();
         extractor = new EntityIdExtractor();
-        // Seed minimal prerequisite rows so FK-like checks pass (DuckDB
-        // doesn't enforce FKs, but the INSERT still needs a mapping row to
-        // satisfy the UNIQUE constraint on entity_source_matchers).
+        // Seed the entity type and mapping header the matcher rows belong to. DuckDB
+        // has no FKs here, so they only keep the fixture realistic; each test inserts
+        // a single matcher at ordinal 0, clear of UNIQUE (entity_type, topic, ordinal).
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('_test', 1)")) {
             ps.executeUpdate();
@@ -66,7 +66,7 @@ class EntityIdSourceConstraintTest {
                     (entity_type, topic, ordinal, message_type, id_source, id_expression)
                 VALUES ('_test', '_topic', 0, ?, ?, '$.id')
                 """)) {
-            ps.setString(1, idSource);   // unique message_type per test run
+            ps.setString(1, idSource);   // label only
             ps.setString(2, idSource);
             ps.executeUpdate();          // must not throw
         }

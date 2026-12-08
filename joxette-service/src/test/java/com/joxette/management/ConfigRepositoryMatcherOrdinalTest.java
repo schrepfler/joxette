@@ -14,13 +14,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The existing matcher writes keep working on the ordinal table (Task A2): every insert gets the next ordinal, a write
- * with an existing label still updates that matcher in place, and list order is evaluation order.
+ * Bootstrap seeding on the ordinal table: YAML list order is the ordinal, a label may be absent, and a pair is seeded
+ * only while it has no matchers (seeding runs on every start; after that the REST API owns the list).
  */
 class ConfigRepositoryMatcherOrdinalTest {
 
@@ -39,32 +40,14 @@ class ConfigRepositoryMatcherOrdinalTest {
     }
 
     @Test
-    void upsertSource_thenAddMatcher_assignsOrdinalsInListOrder_andUpdatesByLabel() throws SQLException {
-        repo.upsertSource("fixture", "feed", "entity_only", List.of(
-                new MatcherConfig("resultSet", IdSource.VALUE, "$.resultSet.fixtureId"),
-                new MatcherConfig("marketSet", IdSource.VALUE, "$.marketSet.fixtureId"),
-                new MatcherConfig("resultSet", IdSource.VALUE, "$.resultSet.id")));   // same label: merged, first slot
-        repo.addEntityMatcher("fixture", "feed", new MatcherConfig("coverage", IdSource.HEADER, "fixture-id"));
-        repo.addEntityMatcher("fixture", "feed", new MatcherConfig("marketSet", IdSource.KEY, null));   // update in place
-
-        assertThat(rows()).containsExactly(
-                "0|resultSet|value|$.resultSet.id",
-                "1|marketSet|key|null",
-                "2|coverage|header|fixture-id");
-        assertThat(repo.listSources("fixture").getFirst().matchers())
-                .extracting(MatcherConfig::messageType)
-                .containsExactly("resultSet", "marketSet", "coverage");
-    }
-
-    @Test
-    void bootstrapSeeding_usesListIndexOrdinals_andSkipsLabelsAlreadyPresent() throws SQLException {
+    void bootstrapSeeding_usesListIndexOrdinals_andSeedsOnlyAnEmptyPair() throws SQLException {
         var props = new JoxetteProperties();
         var entity = new EntityEntry();
         entity.setType("fixture");
         var source = new SourceMapping();
         source.setTopic("feed");
         List<SourceMapping.Matcher> matchers = new ArrayList<>();
-        for (String label : List.of("marketSet", "resultSet")) {
+        for (String label : Arrays.asList("marketSet", null, "resultSet")) {
             var m = new SourceMapping.Matcher();
             m.setMessageType(label);
             m.setSource("value");
@@ -79,17 +62,16 @@ class ConfigRepositoryMatcherOrdinalTest {
 
         assertThat(rows()).containsExactly(
                 "0|marketSet|value|$.marketSet.fixtureId",
-                "1|resultSet|value|$.resultSet.fixtureId");
+                "1|null|value|$.null.fixtureId",
+                "2|resultSet|value|$.resultSet.fixtureId");
 
-        // Seeding runs on every start: labels already present are left alone, a missing one is appended.
+        // A list changed through the API survives later starts untouched.
         repo.upsertSource("fixture", "feed", "entity_only",
                 List.of(new MatcherConfig("resultSet", IdSource.KEY, null)));
         new ConfigRepository(conn, props).initialize();
         new ConfigRepository(conn, props).initialize();
 
-        assertThat(rows()).containsExactly(
-                "0|resultSet|key|null",
-                "1|marketSet|value|$.marketSet.fixtureId");
+        assertThat(rows()).containsExactly("0|resultSet|key|null");
     }
 
     private List<String> rows() throws SQLException {
