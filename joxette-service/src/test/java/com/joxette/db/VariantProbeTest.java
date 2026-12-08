@@ -102,7 +102,7 @@ class VariantProbeTest {
 
         /**
          * The core contract: VARIANT survives the full DuckLake cycle.
-         * The probe disables inlining ({@code data_inlining_row_limit=0}) so the row is
+         * The probe attaches a throwaway catalog with inlining disabled so the rows are
          * sent through DuckLake's Parquet serialisation path rather than buffered in the
          * catalog DB.  The SELECT asserts that the JSON payload is intact after the cycle.
          *
@@ -221,54 +221,78 @@ class VariantProbeTest {
     }
 
     // -------------------------------------------------------------------------
-    // Inlining limit restore after probe
+    // The real catalog is never touched by the probe
     // -------------------------------------------------------------------------
 
     @Nested
-    class InliningRestoreTests {
+    class RealCatalogUntouchedTests {
 
-        @Test
-        void probeVariant_whenInliningLimitIsNull_restoresToDefault() throws Exception {
-            var props = memoryCatalogPropertiesWithInlining(null);
+        @ParameterizedTest(name = "configured inlining limit {0}")
+        @org.junit.jupiter.params.provider.NullSource
+        @org.junit.jupiter.params.provider.ValueSource(ints = {0, 50})
+        void probe_leavesTheRealCatalogUntouched(Integer limit) throws Exception {
+            var props = memoryCatalogPropertiesWithInlining(limit);
             var manager = schemaManagerFor(props);
+            exec("CALL lake.set_option('data_inlining_row_limit', 123)");
+            String optionBefore = readInliningRowLimitOption();
+            long snapshotsBefore = scalar("SELECT count(*) FROM lake.snapshots()");
+            long filesBefore = scalar("SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file");
+            java.util.Set<String> tmpBefore = probeTempDirs();
 
-            invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME);
+            assertThat(invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME)).isTrue();
 
-            // null configured → restore to DuckLake default of 10
-            assertThat(readInliningRowLimitOption())
-                    .as("inlining row limit must be restored to DuckLake default (10) after probe")
-                    .isEqualTo("10");
+            assertThat(readInliningRowLimitOption()).isEqualTo(optionBefore).isEqualTo("123");
+            assertThat(scalar("SELECT count(*) FROM lake.snapshots()")).isEqualTo(snapshotsBefore);
+            assertThat(scalar("SELECT count(*) FROM __ducklake_metadata_lake.ducklake_data_file")).isEqualTo(filesBefore);
+            assertThat(scalar("SELECT count(*) FROM duckdb_tables() WHERE table_name = '__variant_probe'")).isZero();
+            assertThat(scalar("SELECT count(*) FROM duckdb_databases() WHERE database_name = 'joxette_variant_probe'"))
+                    .as("probe catalog detached").isZero();
+            assertThat(probeTempDirs()).as("temp directory deleted").isSubsetOf(tmpBefore);
+            assertThat(manager.isVariantShredding()).isTrue();
         }
 
         @Test
-        void probeVariant_whenInliningLimitIsZero_restoresToZero() throws Exception {
-            var props = memoryCatalogPropertiesWithInlining(0);
-            var manager = schemaManagerFor(props);
+        void probe_whenAttachFails_returnsFalseWithoutShredding() throws Exception {
+            var manager = schemaManagerFor(memoryCatalogProperties());
+            // The alias is taken, so the probe's ATTACH fails.
+            exec("ATTACH ':memory:' AS joxette_variant_probe");
+            java.util.Set<String> tmpBefore = probeTempDirs();
 
-            invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME);
+            assertThat(invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME)).isFalse();
 
-            assertThat(readInliningRowLimitOption())
-                    .as("inlining row limit must be restored to configured value (0) after probe")
-                    .isEqualTo("0");
+            assertThat(manager.isVariantShredding()).isFalse();
+            assertThat(probeTempDirs()).isSubsetOf(tmpBefore);
+            // not ours: still attached
+            assertThat(scalar("SELECT count(*) FROM duckdb_databases() WHERE database_name = 'joxette_variant_probe'"))
+                    .isEqualTo(1);
         }
 
-        @Test
-        void probeVariant_whenInliningLimitIsPositive_restoresToConfiguredValue() throws Exception {
-            var props = memoryCatalogPropertiesWithInlining(50);
-            var manager = schemaManagerFor(props);
+        private java.util.Set<String> probeTempDirs() throws java.io.IOException {
+            try (var s = java.nio.file.Files.list(java.nio.file.Path.of(System.getProperty("java.io.tmpdir")))) {
+                return s.map(p -> p.getFileName().toString())
+                        .filter(n -> n.startsWith("joxette-variant-probe-"))
+                        .collect(java.util.stream.Collectors.toSet());
+            }
+        }
 
-            invokeProbeVariant(manager, conn, DuckLakeManager.CATALOG_NAME);
+        private void exec(String sql) throws SQLException {
+            try (Statement st = conn.createStatement()) {
+                st.execute(sql);
+            }
+        }
 
-            assertThat(readInliningRowLimitOption())
-                    .as("inlining row limit must be restored to configured value (50) after probe")
-                    .isEqualTo("50");
+        private long scalar(String sql) throws SQLException {
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+                rs.next();
+                return rs.getLong(1);
+            }
         }
 
         private String readInliningRowLimitOption() throws SQLException {
             try (Statement st = conn.createStatement();
                  ResultSet rs = st.executeQuery(
                          "SELECT value FROM ducklake_options('" + DuckLakeManager.CATALOG_NAME + "')" +
-                         " WHERE option_name = 'data_inlining_row_limit'")) {
+                         " WHERE option_name = 'data_inlining_row_limit' AND scope = 'GLOBAL'")) {
                 return rs.next() ? rs.getString("value") : null;
             }
         }

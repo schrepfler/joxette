@@ -8,6 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -110,6 +113,8 @@ public class SchemaManager {
     /** Set by the probe: from_json-built object members shred with min/max stats (spec 9). */
     private boolean variantShredding;
 
+    private static final String PROBE_ALIAS = "joxette_variant_probe";
+
     private static final String PROBE_SCHEMA =
             "{\"entities\":{\"e\":\"VARCHAR\"},\"fields\":{\"n\":\"BIGINT\",\"s\":\"VARCHAR\"},\"stamp\":\"VARCHAR\"}";
 
@@ -148,63 +153,37 @@ public class SchemaManager {
     // -------------------------------------------------------------------------
 
     /**
-     * Tests whether VARIANT survives a full DuckLake write/read round-trip through Parquet.
+     * Tests whether VARIANT objects survive a DuckLake Parquet round-trip and shred with per-member stats.
      *
-     * <p>Steps:
-     * <ol>
-     *   <li>Verify the catalog is attached (guard against silent ATTACH failures).</li>
-     *   <li>Disable DuckLake data inlining ({@code data_inlining_row_limit=0}) so the probe
-     *       row is serialised to a Parquet file, not buffered in the catalog database.
-     *       This is the critical difference from a plain in-memory test: the VARIANT binary
-     *       encoding must survive the Parquet write/read cycle.</li>
-     *   <li>Create a one-column probe table, insert a JSON value cast to {@code VARIANT},
-     *       read it back, and assert that the payload is intact.</li>
-     *   <li>Always drop the probe table and restore the original inlining limit in
-     *       {@code finally}, even when an exception aborts earlier steps.</li>
-     * </ol>
+     * <p>The probe never touches the real catalog: it attaches a throwaway DuckLake catalog in a temp directory
+     * (alias {@code joxette_variant_probe}, {@code DATA_INLINING_ROW_LIMIT 0} so rows are written to Parquet and
+     * carry file stats), inserts two objects built with {@code from_json(?, schema)::VARIANT} (a quoted literal
+     * cast to VARIANT stores a VARCHAR scalar and proves nothing), checks {@code variant_typeof} and member
+     * round-trip, then reads that catalog's {@code ducklake_file_variant_stats} (sets {@link #isVariantShredding()}).
+     * In {@code finally} it detaches the catalog and deletes the temp directory. Other nodes sharing the real
+     * catalog are unaffected, and no option, snapshot or file is written to it.
      *
-     * <p>The probe builds real objects with {@code from_json(?, schema)::VARIANT} (a quoted literal cast to
-     * VARIANT stores a VARCHAR scalar and proves nothing), checks {@code variant_typeof} and member
-     * round-trip, then reads {@code ducklake_file_variant_stats} for per-member min/max (sets
-     * {@link #isVariantShredding()}). Inlining is disabled catalog-wide for the duration of the probe and restored in
-     * {@code finally}. A table-scoped option would be cleaner but DuckLake leaves an orphan TABLE-scope
-     * option row after the table is dropped and offers no way to unset it.
-     *
-     * <p>Returns {@code false} on any failure — including VARIANT not being recognised,
-     * Parquet serialisation failing, or the value changing during the round-trip.
-     *
-     * <p><b>Observed behaviour (duckdb_jdbc 1.5.3.0 + current ducklake extension):</b>
-     * VARIANT is supported and survives the Parquet round-trip correctly, including the
-     * two fixes shipped in 1.5.3: correct VARIANT selection-vector indexing and correct
-     * small-decimal Parquet encoding (e.g. {@code 0.01}, {@code 99.50}, {@code 1234567.89}).
-     * The {@code metadata} column in cassette tables is therefore created as {@code VARIANT},
-     * enabling DuckDB's shredded JSON encoding for up to 100× faster analytical queries.
-     * Should a future DuckLake build regress on Parquet VARIANT serialisation, the probe
-     * will automatically fall back to the {@code JSON} type with no schema change required.
+     * <p>The {@code catalog} argument is only used for the guard that the real catalog is attached (the app cannot
+     * run without it); the probe itself does not use it. Returns {@code false} on any failure (temp dir, attach,
+     * SQL, unexpected values) with a WARN; it never throws SQL errors, so startup cannot fail here.
      */
     private boolean probeVariant(Connection conn, String catalog) {
-        // Guard: verify the catalog is actually attached before issuing any DDL against it.
         if (!isCatalogAttached(conn, catalog)) {
             log.warn("DuckLake catalog '{}' is not attached; skipping VARIANT probe, falling back to JSON", catalog);
             return false;
         }
 
-        String probeTable = catalog + ".main.__variant_probe";
-        boolean inliningDisabled = false;
+        variantShredding = false;
+        Path tmp = null;
+        boolean attached = false;
         try {
-            exec(conn, "DROP TABLE IF EXISTS " + probeTable);
-
-            // Disable inlining so the probe row goes to Parquet rather than the catalog DB.
-            // This is a DuckLake 1.0+ feature; on older builds the call fails silently and
-            // the probe runs against inlined data (still catches VARIANT parse errors).
-            try (Statement stmt = conn.createStatement()) {
-                stmt.execute("CALL " + catalog + ".set_option('data_inlining_row_limit', 0)");
-                inliningDisabled = true;
-                log.debug("VARIANT probe: inlining disabled to force Parquet serialisation path");
-            } catch (SQLException e) {
-                log.debug("VARIANT probe: could not disable inlining ({}); probe uses inlined path", e.getMessage());
-            }
-
+            tmp = Files.createTempDirectory("joxette-variant-probe-");
+            String lakeFile = tmp.resolve("p.ducklake").toString().replace("'", "''");
+            String dataPath = (tmp.resolve("files") + "/").replace("'", "''");
+            exec(conn, "ATTACH 'ducklake:" + lakeFile + "' AS " + PROBE_ALIAS
+                    + " (DATA_PATH '" + dataPath + "', DATA_INLINING_ROW_LIMIT 0)");
+            attached = true;
+            String probeTable = PROBE_ALIAS + ".main.t";
             exec(conn, "CREATE TABLE " + probeTable + " (m VARIANT)");
 
             String row = "from_json(?, '" + PROBE_SCHEMA + "')::VARIANT";
@@ -232,17 +211,16 @@ public class SchemaManager {
                 log.warn("VARIANT probe: members did not round-trip (got {}); falling back to JSON", roundTripped);
                 return false;
             }
-            variantShredding = inliningDisabled && probeShredding(conn, catalog);
+            variantShredding = probeShredding(conn);
             if (!variantShredding) {
                 log.warn("VARIANT probe: values round-trip but object members are not shredded with stats; the metadata "
                         + "index is still written (correct values, no row-group skipping)");
             }
             return true;
 
-        } catch (SQLException e) {
+        } catch (SQLException | IOException | RuntimeException e) {
             log.warn("VARIANT probe failed ({}); falling back to JSON for flexible columns", e.getMessage());
-            // Reset DuckDB connection state – a failed statement leaves a "pending query"
-            // error on the connection that will break every subsequent execute() call.
+            variantShredding = false;
             try {
                 conn.rollback();
             } catch (SQLException rollbackEx) {
@@ -250,53 +228,41 @@ public class SchemaManager {
             }
             return false;
         } finally {
-            // Drop the probe table regardless of outcome — DDL in DuckDB auto-commits,
-            // so it persists even after a rollback() in the catch block above.
-            try {
-                exec(conn, "DROP TABLE IF EXISTS " + probeTable);
-            } catch (SQLException e) {
-                log.debug("Could not drop VARIANT probe table on cleanup: {}", e.getMessage());
+            if (attached) {
+                try {
+                    exec(conn, "DETACH " + PROBE_ALIAS);
+                } catch (SQLException e) {
+                    log.warn("Could not detach the VARIANT probe catalog ({})", e.getMessage());
+                }
             }
-            // Vacuum to physically delete the probe's Parquet files from object storage.
-            // Without this, DROP TABLE only removes the catalog entry; the files accumulate
-            // across restarts until the next scheduled compaction/vacuum run.
-            try {
-                exec(conn, "CALL " + catalog + ".ducklake_vacuum()");
-                log.debug("VARIANT probe: vacuum complete, Parquet files removed");
-            } catch (SQLException e) {
-                log.debug("Could not vacuum after VARIANT probe drop ({}); files will be cleaned by next compaction", e.getMessage());
-            }
-            // Restore inlining to the user-configured limit (or DuckLake's default of 10).
-            if (inliningDisabled) {
-                restoreInliningAfterProbe(conn, catalog);
+            if (tmp != null) {
+                deleteRecursively(tmp);
             }
         }
     }
 
-    /**
-     * Restores {@code data_inlining_row_limit} after the VARIANT probe's temporary override.
-     * Re-applies {@code joxette.catalog.inlining-row-limit} when explicitly configured, or
-     * falls back to DuckLake's built-in default of 10 rows.
-     */
-    private void restoreInliningAfterProbe(Connection conn, String catalog) {
-        Integer configured = properties.getCatalog().getInliningRowLimit();
-        int restoreTo = configured != null ? configured : 10;
-        try (Statement stmt = conn.createStatement()) {
-            stmt.execute("CALL " + catalog + ".set_option('data_inlining_row_limit', " + restoreTo + ")");
-            log.debug("VARIANT probe: inlining row limit restored to {}", restoreTo);
-        } catch (SQLException e) {
-            log.debug("Could not restore inlining limit after VARIANT probe ({})", e.getMessage());
+    private static void deleteRecursively(Path dir) {
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    log.debug("Could not delete VARIANT probe file {}: {}", p, e.getMessage());
+                }
+            });
+        } catch (IOException e) {
+            log.debug("Could not clean up the VARIANT probe directory {}: {}", dir, e.getMessage());
         }
     }
 
     /** Spec 9 step 3: per-member stats rows with the declared shredded types and the expected min/max. */
-    private boolean probeShredding(Connection conn, String catalog) {
-        String meta = "__ducklake_metadata_" + catalog;
+    private boolean probeShredding(Connection conn) {
+        String meta = "__ducklake_metadata_" + PROBE_ALIAS;
         String sql = "SELECT s.variant_path, s.shredded_type, s.min_value, s.max_value"
                 + " FROM " + meta + ".ducklake_file_variant_stats s"
                 + " JOIN " + meta + ".ducklake_data_file df ON df.data_file_id = s.data_file_id"
                 + " JOIN " + meta + ".ducklake_table t ON t.table_id = df.table_id"
-                + " WHERE t.table_name = '__variant_probe' AND t.end_snapshot IS NULL AND df.end_snapshot IS NULL";
+                + " WHERE t.table_name = 't' AND t.end_snapshot IS NULL AND df.end_snapshot IS NULL";
         Map<String, String[]> stats = new HashMap<>();
         try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             while (rs.next()) {
