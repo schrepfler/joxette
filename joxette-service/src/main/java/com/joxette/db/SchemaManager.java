@@ -76,6 +76,27 @@ public class SchemaManager {
             )
             """;
 
+    /** Spec 6.1: per-topic indexed fields and the stamp registry (plain DuckDB, never deleted with a topic). */
+    public static final List<String> INDEX_CONFIG_DDL = List.of("""
+            CREATE TABLE IF NOT EXISTS topic_indexed_fields (
+                topic       VARCHAR NOT NULL,
+                name        VARCHAR NOT NULL,
+                ordinal     INTEGER NOT NULL,
+                source      VARCHAR NOT NULL CHECK (source IN ('key', 'value', 'header')),
+                expression  VARCHAR,
+                type        VARCHAR NOT NULL CHECK (type IN ('string', 'long', 'double', 'boolean', 'timestamp')),
+                created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (topic, name),
+                UNIQUE (topic, ordinal)
+            )""", """
+            CREATE TABLE IF NOT EXISTS metadata_index_stamps (
+                stamp         VARCHAR PRIMARY KEY,
+                topic         VARCHAR NOT NULL,
+                config        JSON    NOT NULL,
+                first_used_at TIMESTAMPTZ NOT NULL
+            )""");
+
     private final DuckLakeManager duckLakeManager;
     private final JoxetteProperties properties;
 
@@ -502,6 +523,8 @@ public class SchemaManager {
                     node_roles         VARCHAR
                 )
                 """);
+
+            for (String ddl : INDEX_CONFIG_DDL) stmt.execute(ddl);
 
             log.debug("Config tables ready");
         }

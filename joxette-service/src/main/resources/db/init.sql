@@ -120,6 +120,27 @@ CREATE TABLE IF NOT EXISTS entity_source_matchers (
     UNIQUE (entity_type, topic, ordinal)
 );
 
+-- Metadata index (spec 6.1). Mirrors SchemaManager.INDEX_CONFIG_DDL.
+CREATE TABLE IF NOT EXISTS topic_indexed_fields (
+    topic       VARCHAR NOT NULL,
+    name        VARCHAR NOT NULL,
+    ordinal     INTEGER NOT NULL,
+    source      VARCHAR NOT NULL CHECK (source IN ('key', 'value', 'header')),
+    expression  VARCHAR,
+    type        VARCHAR NOT NULL CHECK (type IN ('string', 'long', 'double', 'boolean', 'timestamp')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (topic, name),
+    UNIQUE (topic, ordinal)
+);
+
+CREATE TABLE IF NOT EXISTS metadata_index_stamps (
+    stamp         VARCHAR PRIMARY KEY,
+    topic         VARCHAR NOT NULL,
+    config        JSON    NOT NULL,
+    first_used_at TIMESTAMPTZ NOT NULL
+);
+
 -- Known-entities registry: plain DuckDB so ON CONFLICT is enforced.
 -- PRIMARY KEY (entity_type, entity_id) guarantees deduplication.
 CREATE TABLE IF NOT EXISTS known_entities (

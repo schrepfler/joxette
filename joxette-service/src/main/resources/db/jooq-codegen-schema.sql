@@ -14,6 +14,8 @@
 --   - entity_source_mappings
 --   - entity_source_matchers
 --   - topic_message_type_matchers
+--   - topic_indexed_fields
+--   - metadata_index_stamps
 --   - known_entities
 --   - compaction_history
 --   - retention_history
@@ -67,6 +69,27 @@ CREATE TABLE entity_source_matchers (
     id_expression VARCHAR,
     created_at    TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
     UNIQUE (entity_type, topic, ordinal)
+);
+
+-- Metadata index: indexed fields per topic and the stamp registry.
+CREATE TABLE topic_indexed_fields (
+    topic       VARCHAR NOT NULL,
+    name        VARCHAR NOT NULL,
+    ordinal     INTEGER NOT NULL,
+    source      VARCHAR NOT NULL,
+    expression  VARCHAR,
+    type        VARCHAR NOT NULL,
+    created_at  TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    PRIMARY KEY (topic, name),
+    UNIQUE (topic, ordinal)
+);
+
+CREATE TABLE metadata_index_stamps (
+    stamp         VARCHAR PRIMARY KEY,
+    topic         VARCHAR NOT NULL,
+    config        VARCHAR NOT NULL,
+    first_used_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
 -- Known-entities registry: PRIMARY KEY enforces deduplication.
