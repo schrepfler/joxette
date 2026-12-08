@@ -149,7 +149,11 @@ class EntityIdExtractorSharedParseTest {
             "{\"id\":7}                    | {\"id\":8}           | $.id | 7",
             "{\"id\":12345678901}          | {\"id\":12345678902} | $.id | 12345678901",
             "{\"id\":true}                 | {\"id\":false}       | $.id | true",
-            "{\"l\":[1,2,3]}               | {\"l\":[1]}          | $.l.length() | 3",
+            "{\"a b\":\"tree\"}           | {\"a b\":\"legacy\"} | $['a b'] | tree",
+            "{\"l\":[\"p\",\"tree\"]}      | {\"l\":[\"p\",\"q\"]}  | $.l[-1] | tree",
+            "{\"l\":[1,2,3]}               | {\"l\":[1]}          | $.l.length() | 1",
+            "{\"l\":[\"tree\"]}            | {\"l\":[\"legacy\"]} | $.l[0:1] | [\"legacy\"]",
+            "{\"a\":{\"b\":\"tree\"}}      | {\"a\":{\"b\":\"legacy\"}} | $..b | [\"legacy\"]",
             "{\"id\":1.5}                  | {\"id\":2.5}         | $.id | 2.5",
             "{\"id\":12345678901234567890} | {\"id\":\"legacy\"}  | $.id | legacy",
             "{\"o\":{\"x\":1}}             | {\"o\":\"legacy\"}   | $.o  | legacy",
@@ -161,6 +165,53 @@ class EntityIdExtractorSharedParseTest {
         ParsedValue parsed = new ParsedValue(treeJson.getBytes(StandardCharsets.UTF_8));
 
         assertThat(extractor.extractDetailed(m, parsed, IdSource.VALUE, path, false).value()).contains(expected);
+    }
+
+    /**
+     * Jayway parses function parameters lazily with whichever provider evaluates first and caches them in the compiled
+     * path; the shared path must never poison the legacy one. Shared runs FIRST on a fresh extractor.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "$.concat($.a,\"-\",$.b)",
+            "$.a.concat(\"-z\")",
+            "$.l.length()",
+            "$.l.first()",
+            "$.l.last()",
+            "$.l.sum()",
+            "$.o[?(@.t == 'b')].v",
+            "$.o[?(@.t == $.k)].v",
+            "$.o[*].v",
+            "$..v"})
+    void sharedPathFirst_neverChangesTheLegacyResult(String path) {
+        byte[] value = ("{\"a\":\"x\",\"b\":\"y\",\"k\":\"b\",\"l\":[\"p\",\"q\"],"
+                + "\"o\":[{\"t\":\"a\",\"v\":1},{\"t\":\"b\",\"v\":2}]}").getBytes(StandardCharsets.UTF_8);
+        KafkaMessage m = new KafkaMessage("t", 0, 0, 0, null, value, List.of());
+        EntityIdExtractor.Extraction expected = new EntityIdExtractor().extractDetailed(m, IdSource.VALUE, path, false);
+
+        EntityIdExtractor fresh = new EntityIdExtractor();
+        EntityIdExtractor.Extraction shared = fresh.extractDetailed(m, new ParsedValue(value), IdSource.VALUE, path, false);
+        EntityIdExtractor.Extraction legacyAfter = fresh.extractDetailed(m, IdSource.VALUE, path, false);
+
+        assertThat(shared.value()).isEqualTo(expected.value());
+        assertThat(shared.failed()).isEqualTo(expected.failed());
+        assertThat(legacyAfter.value()).isEqualTo(expected.value());
+        assertThat(legacyAfter.failed()).isEqualTo(expected.failed());
+    }
+
+    /** json-smart accepts 400 nesting levels and rejects 401; the shared parse must agree exactly. */
+    @ParameterizedTest(name = "{0} levels, {1}")
+    @CsvSource({"399, object", "400, object", "401, object", "450, object", "499, object",
+            "399, array", "400, array", "401, array", "450, array", "499, array"})
+    void nestingDepthBoundary_matchesLegacy(int levels, String kind) {
+        assertParity(nested(levels, kind).getBytes(StandardCharsets.UTF_8), "$.id");
+    }
+
+    /** {@code levels} containers in total, counting the outer object that holds the id. */
+    static String nested(int levels, String kind) {
+        String open = kind.equals("object") ? "{\"a\":" : "[";
+        String close = kind.equals("object") ? "}" : "]";
+        return "{\"id\":\"x\",\"n\":" + open.repeat(levels - 1) + "1" + close.repeat(levels - 1) + "}";
     }
 
     private void assertParity(byte[] value, String path) {

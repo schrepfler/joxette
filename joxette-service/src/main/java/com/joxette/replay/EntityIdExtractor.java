@@ -17,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Extracts a scalar entity ID from a {@link KafkaMessage} using a configured
@@ -117,18 +118,38 @@ public class EntityIdExtractor {
         };
     }
 
-    /** Jayway over the shared Jackson 3 tree (spec 5.3): one parse per message, however many matchers run. */
+    /**
+     * Jayway over the shared Jackson 3 tree (spec 5.3): one parse per message, however many matchers run. Used only for
+     * {@link #SIMPLE_PATH simple definite paths}.
+     */
     private static final Configuration JACKSON_TREE = Configuration.builder()
             .jsonProvider(new Jackson3JsonNodeJsonProvider())
             .mappingProvider(new Jackson3MappingProvider())
             .build();
 
     /**
-     * Like {@link #extractDetailed(KafkaMessage, IdSource, String, boolean)}, but a value source reads {@code parsed}'s
-     * tree instead of parsing again. The result is exactly the legacy one: only String, Boolean, Integer and Long results
-     * come from the tree (their text is the same under json-smart); a duplicate key, invalid JSON, any other result type
-     * (floats, big integers, objects, arrays, deep scans) or an exception goes through the legacy path, which also keeps
-     * today's failure logging.
+     * {@code $} followed only by {@code .name}, {@code ['name']}, {@code ["name"]} or {@code [n]} segments: no function
+     * calls, filters, wildcards, slices, unions or deep scans. Those can embed sub-paths that Jayway parses lazily with
+     * whichever provider evaluates first and caches inside the compiled path, so they always take the legacy path.
+     */
+    private static final Pattern SIMPLE_PATH = Pattern.compile(
+            "\\$(?:\\.[^.\\[\\]()*?@$'\"\\s,\\\\:!=<>&|~]+|\\['[^'\\\\]*'\\]|\\[\"[^\"\\\\]*\"\\]|\\[-?\\d+\\])*");
+
+    /**
+     * Compiled simple paths for the tree read, kept apart from {@link #compiledPaths} so a tree evaluation can never
+     * leave provider-specific state in a path the legacy (json-smart) read uses. Empty for a non-simple expression.
+     */
+    private final LoadingCache<String, Optional<JsonPath>> treePaths = Caffeine.newBuilder()
+            .maximumSize(1_000)
+            .build(e -> SIMPLE_PATH.matcher(e).matches() ? Optional.of(JsonPath.compile(e)) : Optional.empty());
+
+    /**
+     * Like {@link #extractDetailed(KafkaMessage, IdSource, String, boolean)}, but a value source with a simple definite
+     * path ({@link #SIMPLE_PATH}) reads {@code parsed}'s tree instead of parsing again. The result is exactly the legacy
+     * one: only String, Boolean, Integer and Long results come from the tree (their text is the same under json-smart);
+     * any other expression (functions, filters, wildcards, deep scans), a duplicate key, invalid or too deeply nested
+     * JSON, any other result type (null, floats, big integers, objects, arrays) or an exception goes through the legacy
+     * path, which also keeps today's failure logging.
      */
     public Extraction extractDetailed(KafkaMessage message, ParsedValue parsed, IdSource source, String expression,
                                       boolean logFailures) {
@@ -139,10 +160,19 @@ public class EntityIdExtractor {
         if (value == null || value.length == 0 || expression == null) {
             return Extraction.of(Optional.empty());
         }
+        Optional<JsonPath> treePath;
+        try {
+            treePath = treePaths.get(expression);
+        } catch (RuntimeException e) {
+            treePath = Optional.empty();
+        }
+        if (treePath.isEmpty()) {
+            return extractDetailed(message, source, expression, logFailures);
+        }
         JsonNode doc = parsed.tree();
         if (doc != null) {
             try {
-                Object result = simpleScalar(compiledPaths.get(expression).read(doc, JACKSON_TREE));
+                Object result = simpleScalar(treePath.get().read(doc, JACKSON_TREE));
                 if (result instanceof String || result instanceof Boolean
                         || result instanceof Integer || result instanceof Long) {
                     return Extraction.of(Optional.of(result.toString()));
