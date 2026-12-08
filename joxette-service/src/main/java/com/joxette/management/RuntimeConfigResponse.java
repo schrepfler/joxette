@@ -80,7 +80,7 @@ public record RuntimeConfigResponse(
             @Schema(description = "Writers fill the cassette metadata column", example = "false") boolean enabled,
             @Schema(description = "Stream timeline reads use the stored index", example = "true") boolean readEnabled,
             @Schema(description = "all | sampled | off", example = "all") String conflictCheck,
-            @Schema(description = "With sampled: later matchers run when offset % n == 0", example = "64") int conflictSampleEvery,
+            @Schema(description = "Sampled cadence (offset % n == 0): with sampled every later matcher runs only on it; with all only expensive later value matchers (deep scans, filters, functions) do", example = "64") int conflictSampleEvery,
             @Schema(description = "At most one conflict WARN per (entity type, topic) per this many seconds", example = "60")
             long conflictWarnIntervalSeconds,
             @Schema(description = "Indexed fields per topic", example = "16") int maxFieldsPerTopic,

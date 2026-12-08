@@ -204,7 +204,10 @@ add the nested class before the `// Root getters/setters` banner:
         /** Stream timeline readers use the stored index; off: every read decodes as before. */
         private boolean readEnabled = true;
         private ConflictCheck conflictCheck = ConflictCheck.ALL;
-        /** With {@code sampled}: later matchers run on messages whose {@code offset % n == 0}. */
+        /**
+         * The sampled cadence: messages whose {@code offset % n == 0}. With {@code sampled} every later matcher runs only
+         * on it; with {@code all} only expensive later value matchers (deep scans, filters, functions) do (A10 review).
+         */
         private int conflictSampleEvery = 64;
         /** At most one conflict WARN per (entity type, topic) per interval. */
         private Duration conflictWarnInterval = Duration.ofSeconds(60);
@@ -274,7 +277,7 @@ In `RuntimeConfigResponse`, add a trailing component to `DeploymentConfig` (afte
             @Schema(description = "Writers fill the cassette metadata column", example = "false") boolean enabled,
             @Schema(description = "Stream timeline reads use the stored index", example = "true") boolean readEnabled,
             @Schema(description = "all | sampled | off", example = "all") String conflictCheck,
-            @Schema(description = "With sampled: later matchers run when offset % n == 0", example = "64") int conflictSampleEvery,
+            @Schema(description = "Sampled cadence (offset % n == 0): with sampled every later matcher runs only on it; with all only expensive later value matchers (deep scans, filters, functions) do", example = "64") int conflictSampleEvery,
             @Schema(description = "At most one conflict WARN per (entity type, topic) per this many seconds", example = "60")
             long conflictWarnIntervalSeconds,
             @Schema(description = "Indexed fields per topic", example = "16") int maxFieldsPerTopic,
@@ -1643,7 +1646,7 @@ public class IndexConfigRepository {
 
     /**
      * Registers {@code stamp} for {@code topic} unless it exists. A stamp that exists with a different config document
-     * is a hash collision: it fails loudly (the caller keeps its previous routing snapshot) rather than aliasing.
+     * is a hash collision: it fails loudly (the router leaves that topic unindexed for this reload, A10 review) rather than aliasing.
      */
     public void registerStamp(String stamp, String topic, String canonicalConfig) throws SQLException {
         synchronized (duckDB) {
@@ -3362,6 +3365,24 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 ### Task A10: Router — one snapshot per batch, plans, parse once, stamp registration
 
+> **Amended after the A10 review (user decisions, 2026-12-08); the code below predates them, the committed code is
+> authoritative:**
+> - **Per-topic isolation, not reload failure.** A topic whose plan can't be built (e.g. an entity type over 64
+>   characters) or whose stamp can't be registered (collision, failed insert) routes with the new config but writes no
+>   metadata and no stamp (`snapshot().plan(topic)` is empty); `joxette.index.plan.failures{topic, reason=invalid|stamp}`
+>   counts reloads, with a WARN at most once per topic per 10 min. Other topics publish; `reload()` throws only when
+>   reading the config fails. The invariant "a stamp exists in the registry before any row carries it" is unchanged.
+>   The test `aStampCollision_failsTheReload_andKeepsThePreviousSnapshot` below became
+>   `aStampCollision_leavesOnlyThatTopicUnindexed_andTheReloadProceeds`.
+> - Stamps confirmed in this process aren't registered again (an identical reload does no registry writes); a failed
+>   registration is retried on the next reload.
+> - Reload listeners run one by one, each in its own try/catch with a WARN.
+> - The max-members WARN is rate-limited like plan failures.
+> - `Evaluation.indexFailed()` counts `joxette.index.build.failures{topic}` (B1's `joxette.index.rows` counts rows).
+> - Conflict check `all`: later matchers that `EntityIdExtractor.isTreeEvaluable` accepts (key, header, simple value
+>   paths) run on every message; other later value matchers only on the sampled cadence (spec 5.4).
+> - A header with a null value is a failed extraction (counted), not an NPE that fails the batch.
+
 **Files:**
 - Modify: `joxette-service/src/main/java/com/joxette/replay/MessageRouter.java`
 - Modify: `joxette-service/src/main/java/com/joxette/replay/RouteDecision.java`
@@ -3592,7 +3613,8 @@ public record RouteDecision(
     /**
      * Reloads all routing configuration. The new tables, including each topic's {@link TopicIndexPlan}, are built
      * fully, every non-empty plan's stamp is registered (spec 7.3), and only then is the snapshot published: a stamp
-     * always exists in the registry before any row carries it. If registration fails the previous snapshot stays.
+     * always exists in the registry before any row carries it. (Amended: a failed registration leaves only that topic
+     * unindexed; see the note at the top of this task.)
      */
     public synchronized void reload() throws SQLException {
         Map<String, TopicMode> topicModes = new HashMap<>();
@@ -4103,7 +4125,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Consumes: `IndexConfigRepository`, `ConfigRepository.findTopic/listEntityTypes/listSources`, `MessageRouter.snapshot()/reload()`, `ConfigEventBus.publishEntityConfig`, `SchemaManager.isVariantShredding()`, `JoxetteProperties.Index`.
 - Produces: `IndexValidation.validate(List<IndexedFieldConfig>, IndexValidation.Context)`, `IndexValidation.Context(List<IndexedFieldConfig> current, List<String> historicalConfigs, Set<String> entityTypes, Map<String,List<IndexedFieldConfig>> siblingFields, int maxFieldsPerTopic, int maxMembers)`, `IndexValidation.MAX_PATH_DEPTH = 6`; `TopicIndexController.FieldRequest(name, source, expression, type, position)`, `FieldPatch(source, expression)`, `EntityPlan(type, matchers)`, `IndexPlanResponse(enabled, stamp, fields, entities, variantShredding)`, `StampResponse(stamp, firstUsedAt, config)`, `static IndexedFieldConfig toField(FieldRequest)`, `IndexValidation.Context context(String topic)` (package-private on the controller); endpoints `GET /topics/{topic}/index`, `PUT|POST /topics/{topic}/index/fields`, `PATCH|DELETE /topics/{topic}/index/fields/{name}`, `GET /topics/{topic}/index/stamps`.
 
-Every write validates, replaces the list, reloads the local router synchronously (so the new stamp is registered before the call returns) and publishes `EntityConfigChanged("*", "index_fields_changed")` so other nodes' `EntityConfigWatcher`s reload too.
+Every write validates, replaces the list, reloads the local router synchronously (so the new stamp is registered before the call returns; since the A10 review a stamp that can't be registered no longer fails the reload but leaves the topic unindexed, so the write should check `router.snapshot().plan(topic)` carries the new fields and surface it if not) and publishes `EntityConfigChanged("*", "index_fields_changed")` so other nodes' `EntityConfigWatcher`s reload too.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -11068,7 +11090,7 @@ UI wiring of `matcher:<type>` in the stream toolbar (suggestions, URL state, chi
 | 6.4 `GET /topics/{t}/index`, fields PUT/POST/PATCH/DELETE, stamps, preview (candidate matcher ids, `matched` per message), `/timeline/record` metadata | A12, A13, A16 |
 | 7.1 Canonical document, sorted keys, `algo`, matcher ids hashed, labels (names) and other inputs excluded; SHA-256 → 16 hex | A6 |
 | 7.2 Per-topic, content-addressed stamps | A6, A10 |
-| 7.3 Register before publish, collision fails the reload, readers cache (30 s + on reload), unknown = incompatible | A5, A10, C1, C5 (`addReloadListener`) |
+| 7.3 Register before publish, a collision leaves only that topic unindexed (per-topic isolation), readers cache (30 s + on reload), unknown = incompatible | A5, A10, C1, C5 (`addReloadListener`) |
 | 7.4 Compatibility per dimension (fields by definition + algo; entity types and `matcher:<type>` by presence) | C1, C9 (S_T for matchers) |
 | 8.1 Which dimensions substitute (string/long/boolean json; string header/key; entity) | C1 (`substitutable`), C5 |
 | 8.2 Arms, S as intersection, `skipped IS NULL`, same column list, pushdown (verified + explicit IN) | C2, C8 |

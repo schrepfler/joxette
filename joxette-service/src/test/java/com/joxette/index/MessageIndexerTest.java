@@ -101,6 +101,46 @@ class MessageIndexerTest {
         }
     }
 
+    static final MatcherConfig DEEP_SCAN = new MatcherConfig(8, null, null, IdSource.VALUE, "$..id");
+
+    /**
+     * {@code all}: a later deep-scan matcher (a legacy re-parse and walk) runs only on the sampled cadence
+     * (offset % 64 == 0); later key/header/simple-path matchers run on every message. {@code sampled}: all on cadence.
+     */
+    @ParameterizedTest(name = "{0} at offset {1}: deep scan evaluated={2}, simple later matchers evaluated={3}")
+    @CsvSource({"ALL, 7, false, true", "ALL, 128, true, true", "SAMPLED, 7, false, false", "SAMPLED, 128, true, true",
+            "OFF, 128, false, false"})
+    void anExpensiveLaterMatcher_runsOnlyOnTheSampledCadence(ConflictCheck check, long offset, boolean deepEvaluated,
+                                                            boolean simpleEvaluated) {
+        EntityIdExtractor extractor = new EntityIdExtractor();
+        MessageIndexer cadenced = new MessageIndexer(extractor);
+        KafkaMessage m = msg(offset, "{\"fixtureId\":\"1\",\"fixture\":{\"id\":\"2\"}}", "h-3");
+        TopicIndexPlan p = TopicIndexPlan.build("feed", List.of(
+                new TopicIndexPlan.EntityRule("fixture", List.of(A, DEEP_SCAN)),
+                new TopicIndexPlan.EntityRule("market", List.of(A, B, H))), List.of());
+
+        MessageIndexer.Evaluation ev = cadenced.evaluate(m, new ParsedValue(m.value()), p, check, 64, false, null);
+
+        assertThat(extractor.legacyParseCount()).isEqualTo(deepEvaluated ? 1 : 0);
+        assertThat(ev.conflicts().stream().filter(c -> c.entityType().equals("fixture")).count())
+                .isEqualTo(deepEvaluated ? 1 : 0);   // $..id yields ["2"], not "1"
+        assertThat(ev.conflicts().stream().filter(c -> c.entityType().equals("market")).map(MessageIndexer.Conflict::ordinal))
+                .containsExactlyElementsOf(simpleEvaluated ? List.of(1, 2) : List.of());
+        assertThat(ev.winners().get("fixture").id()).isEqualTo("1");
+    }
+
+    @Test
+    void aDeepScanDecidingMatcher_alwaysRuns() {
+        EntityIdExtractor extractor = new EntityIdExtractor();
+        KafkaMessage m = msg(7, "{\"x\":{\"id\":\"5\"}}", null);
+
+        MessageIndexer.Evaluation ev = new MessageIndexer(extractor).evaluate(m, new ParsedValue(m.value()),
+                plan(List.of(A, DEEP_SCAN), List.of()), ConflictCheck.ALL, 64, false, null);
+
+        assertThat(ev.winners().get("fixture").id()).isEqualTo("[\"5\"]");
+        assertThat(extractor.legacyParseCount()).isEqualTo(1);
+    }
+
     @ParameterizedTest(name = "{0}: {1} parse(s)")
     @CsvSource({"OFF, 0", "ALL, 1"})
     void laterMatchersOnlyRunWhenChecked(ConflictCheck check, int parses) {

@@ -154,6 +154,15 @@ class EntityIdExtractorTest {
         assertThat(extractor.extract(msg, IdSource.HEADER, "x-entity-id")).isEmpty();
     }
 
+    @ParameterizedTest(name = "{0} {1} -> {2}")
+    @org.junit.jupiter.params.provider.CsvSource(nullValues = "NULL", value = {
+            "KEY, NULL, true", "HEADER, x-id, true", "VALUE, $.a.b, true", "VALUE, $.a[0], true",
+            "VALUE, $..id, false", "VALUE, $.a[?(@.x)], false", "VALUE, $.a.length(), false", "VALUE, $.a[*], false",
+            "VALUE, NULL, true"})
+    void isTreeEvaluable_onlyForKeyHeaderAndSimplePaths(IdSource source, String expression, boolean expected) {
+        assertThat(extractor.isTreeEvaluable(source, expression)).isEqualTo(expected);
+    }
+
     @Test
     void unknownSourceThrows() {
         assertThatThrownBy(() -> IdSource.fromValue("payload"))

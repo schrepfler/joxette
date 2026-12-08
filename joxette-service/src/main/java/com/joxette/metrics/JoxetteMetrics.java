@@ -312,13 +312,14 @@ public class JoxetteMetrics {
     }
 
     /**
-     * Topics whose metadata index plan could not be used on a reload ({@code reason} = {@code invalid}: the plan does
-     * not build, e.g. an entity type the index cannot name; {@code stamp}: registering its stamp failed). The topic
-     * routes as before, with NULL metadata, until a reload succeeds for it.
+     * Reloads on which a topic's metadata index plan could not be used, counted once per (reload, topic): it counts
+     * reloads, not messages. {@code reason} = {@code invalid}: the plan does not build, e.g. an entity type the index
+     * cannot name; {@code stamp}: registering its stamp failed. The topic routes with the new config, with NULL metadata,
+     * until a reload succeeds for it.
      */
     public Counter indexPlanFailures(String topic, String reason) {
         return Counter.builder("joxette.index.plan.failures")
-                .description("Reloads on which a topic's metadata index plan could not be used (the topic records without metadata)")
+                .description("Reloads (not messages) on which a topic's metadata index plan could not be used; the topic records without metadata")
                 .tag("topic", topic)
                 .tag("reason", reason)
                 .register(registry);

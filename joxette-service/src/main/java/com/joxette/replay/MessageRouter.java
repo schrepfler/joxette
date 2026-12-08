@@ -76,8 +76,8 @@ public class MessageRouter {
 
     private static final Logger log = LoggerFactory.getLogger(MessageRouter.class);
 
-    /** At most one plan-failure WARN per topic per interval (reloads can come in bursts). */
-    private static final long PLAN_FAILURE_WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(10);
+    /** At most one plan WARN (failure, member cap) per topic per interval (reloads can come in bursts). */
+    private static final long PLAN_WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(10);
 
     private final ConfigRepository configRepo;
     private final EntityIdExtractor extractor;
@@ -88,8 +88,13 @@ public class MessageRouter {
     private final MessageIndexer indexer;
     private final ConflictReporter conflicts;
     private final List<Runnable> reloadListeners = new CopyOnWriteArrayList<>();
-    /** topic → System.nanoTime() of its last plan-failure WARN. */
-    private final ConcurrentMap<String, Long> lastPlanFailureWarn = new ConcurrentHashMap<>();
+    /** kind + topic → System.nanoTime() of its last plan WARN. */
+    private final ConcurrentMap<String, Long> lastPlanWarn = new ConcurrentHashMap<>();
+    /**
+     * stamp → canonical config of every registration confirmed in this process. Stamps are never deleted from the
+     * registry, so a confirmed one needs no INSERT + SELECT on the next reload. Guarded by {@code this} (reload()).
+     */
+    private final Map<String, String> confirmedStamps = new HashMap<>();
 
     /** Snapshot of routing state, replaced atomically on reload(). */
     private volatile RoutingTables tables;
@@ -185,13 +190,14 @@ public class MessageRouter {
                 routing.put(topic, routingOnly(topic, rules));
                 continue;
             }
-            if (plan.members() > index.getMaxMembers()) {
-                log.warn("MessageRouter: topic '{}' has {} metadata members (entity types + fields), over joxette.index.max-members={}",
-                        topic, plan.members(), index.getMaxMembers());
+            if (plan.members() > index.getMaxMembers() && planWarnDue("members", topic)) {
+                log.warn("MessageRouter: topic '{}' has {} metadata members (entity types + fields), over joxette.index.max-members={} "
+                        + "(not logged again for this topic for 10 minutes)", topic, plan.members(), index.getMaxMembers());
             }
-            if (indexRepo != null && !plan.isEmpty()) {
+            if (indexRepo != null && !plan.isEmpty() && !plan.canonicalConfig().equals(confirmedStamps.get(plan.stamp()))) {
                 try {
                     indexRepo.registerStamp(plan.stamp(), plan.topic(), plan.canonicalConfig());
+                    confirmedStamps.put(plan.stamp(), plan.canonicalConfig());
                 } catch (SQLException | RuntimeException e) {
                     planFailure(topic, "stamp", e.getMessage());
                     routing.put(topic, plan);
@@ -209,7 +215,14 @@ public class MessageRouter {
                 Map.copyOf(topicMatchers),
                 Map.copyOf(routing),
                 Map.copyOf(plans));
-        reloadListeners.forEach(Runnable::run);
+        for (Runnable listener : reloadListeners) {
+            // a throwing listener must not escape reload(): the config watcher actors calling it would stop
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                log.warn("MessageRouter: reload listener {} failed; the new routing tables are published anyway", listener, e);
+            }
+        }
 
         log.info("MessageRouter: loaded {} topic mode(s), {} entity source mapping(s), {} topic matcher(s), {} indexed topic(s)",
                 topicModes.size(),
@@ -230,18 +243,23 @@ public class MessageRouter {
 
     private void planFailure(String topic, String reason, String detail) {
         metrics.indexPlanFailures(topic, reason).increment();
-        long now = System.nanoTime();
-        boolean[] warn = {false};
-        lastPlanFailureWarn.compute(topic, (t, last) -> {
-            if (last != null && now - last < PLAN_FAILURE_WARN_INTERVAL_NANOS) return last;
-            warn[0] = true;
-            return now;
-        });
-        if (warn[0]) {
+        if (planWarnDue("failure", topic)) {
             log.warn("MessageRouter: metadata index plan for topic '{}' not usable ({}: {}); the topic routes as before "
                     + "and records without metadata (further failures for this topic are not logged for 10 minutes)",
                     topic, reason, detail);
         }
+    }
+
+    /** True at most once per {@code kind} and topic per {@link #PLAN_WARN_INTERVAL_NANOS}. */
+    private boolean planWarnDue(String kind, String topic) {
+        long now = System.nanoTime();
+        boolean[] due = {false};
+        lastPlanWarn.compute(kind + '\u0000' + topic, (k, last) -> {
+            if (last != null && now - last < PLAN_WARN_INTERVAL_NANOS) return last;
+            due[0] = true;
+            return now;
+        });
+        return due[0];
     }
 
     /** The current routing tables, fixed for one batch (spec 5.1): a reload never splits a batch across two configs. */

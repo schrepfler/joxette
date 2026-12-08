@@ -10442,7 +10442,7 @@
           "conflictSampleEvery" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "With sampled: later matchers run when offset % n == 0",
+            "description" : "Sampled cadence (offset % n == 0): with sampled every later matcher runs only on it; with all only expensive later value matchers (deep scans, filters, functions) do",
             "example" : 64
           },
           "conflictWarnIntervalSeconds" : {

@@ -420,7 +420,7 @@ public class TopicRecorder {
      * any I/O. Called from {@link #recordBatch}, inside the {@code joxette.route}
      * observation, after {@code batchWeighted} coalescing.
      */
-    private WriteBatch buildWriteBatch(List<ConsumerRecord<String, byte[]>> batch) {
+    WriteBatch buildWriteBatch(List<ConsumerRecord<String, byte[]>> batch) {
         long nowMs = System.currentTimeMillis();
         long oldestKafkaTs = batch.stream().mapToLong(ConsumerRecord::timestamp).min().orElse(nowMs);
         long lagMs = nowMs - oldestKafkaTs;

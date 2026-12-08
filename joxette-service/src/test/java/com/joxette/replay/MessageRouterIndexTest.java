@@ -123,25 +123,59 @@ class MessageRouterIndexTest {
         MessageRouter.RoutingSnapshot before = router.snapshot();
         String oldStamp = before.plan("feed").stamp();
         assertThat(index.registered).contains("feed@" + oldStamp);
-        int registeredBefore = index.registered.size();
 
         index.fields.put("feed", List.of());
         router.reload();
 
         assertThat(before.plan("feed").stamp()).isEqualTo(oldStamp);
-        assertThat(router.snapshot().plan("feed").stamp()).isNotEqualTo(oldStamp);
-        assertThat(index.registered).hasSize(registeredBefore * 2);
+        String newStamp = router.snapshot().plan("feed").stamp();
+        assertThat(newStamp).isNotEqualTo(oldStamp);
+        assertThat(index.registered).contains("feed@" + newStamp);
     }
 
     @Test
-    void reloadListeners_runAfterEachReload() throws Exception {
+    void reloadListeners_runAfterEachReload_andAThrowingOneNeitherEscapesNorStopsTheOthers() throws Exception {
         MessageRouter router = router();
         int[] calls = {0};
+        router.addReloadListener(() -> { throw new IllegalStateException("listener boom"); });
         router.addReloadListener(() -> calls[0]++);
+        index.fields.put("feed", List.of());
 
-        router.reload();
+        router.reload();   // does not throw
 
         assertThat(calls[0]).isEqualTo(1);
+        assertThat(router.snapshot().plan("feed").fields()).isEmpty();
+    }
+
+    @Test
+    void aStampConfirmedInThisProcess_isNotRegisteredAgain() throws Exception {
+        MessageRouter router = router();
+        List<String> afterFirst = List.copyOf(index.registered);
+        assertThat(afterFirst).hasSize(2);
+
+        router.reload();
+        assertThat(index.registered).isEqualTo(afterFirst);   // identical config: no registry writes
+
+        index.fields.put("feed", List.of());
+        router.reload();
+        assertThat(index.registered).hasSize(3);              // only the changed topic's new stamp
+
+        index.fields.put("feed", List.of(STATUS));
+        router.reload();
+        assertThat(index.registered).hasSize(3);              // reverting returns to a confirmed stamp
+    }
+
+    @Test
+    void aFailedRegistration_isRetriedOnTheNextReload() throws Exception {
+        index.collideOn.add("feed");
+        MessageRouter router = router();
+        assertThat(router.snapshot().plan("feed").isEmpty()).isTrue();
+
+        index.collideOn.clear();
+        router.reload();
+
+        assertThat(router.snapshot().plan("feed").fields()).containsExactly(STATUS);
+        assertThat(index.registered).anyMatch(r -> r.startsWith("feed@"));
     }
 
     @Test

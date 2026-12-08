@@ -283,13 +283,16 @@ Conflict check: after the winner, later matchers for the same (type, topic) are 
 
 | Mode | Behaviour | Cost | Detects |
 |---|---|---|---|
-| `all` (default) | every later matcher, every message | one path evaluation per later matcher on the shared parse (no re-parse); expected to be small next to the +15–30 % VARIANT write cost, to be confirmed by the performance guard in section 13 | every conflict |
+| `all` (default) | later key, header and simple-path value matchers (the shared-parse allow-list, `EntityIdExtractor.isTreeEvaluable`) on every message; other value matchers (deep scans, filters, functions, wildcards) on the `sampled` cadence | one lookup per cheap later matcher on the shared parse (no re-parse); an expensive one costs a re-parse and walk on 1 message in `conflict-sample-every` | every conflict between cheap matchers; conflicts involving an expensive later matcher when frequent |
 | `sampled` | later matchers on 1 message in `conflict-sample-every` (default 64), chosen by `offset % n == 0`, so it is deterministic and spread over partitions | 1/n of the above | conflicts that are frequent; a rare one can go unseen |
 | `off` | never | none | nothing |
 
-`all` is the default because the parse-once change removes the expensive part; `sampled` exists for topics with many
-matchers or very large values (Jayway deep scans like `$..id` are linear in document size). The mode is global, not
-per topic, in v1.
+`all` is the default because the parse-once change removes the expensive part for paths the shared tree can answer.
+A later matcher the tree can't answer (Jayway deep scans like `$..id` are linear in document size, and they re-parse
+the value) runs in `all` mode only on the `sampled` cadence: the same `offset % conflict-sample-every == 0` rule and the
+same `n`. Finding the winner is unchanged: deciding matchers always run, whatever their expression. `sampled` applies
+the cadence to every later matcher, for topics with many matchers or very large values. The mode is global, not per
+topic, in v1.
 
 A conflict is a later matcher that yields a non-blank id **different** from the winner. The same id again is not a
 conflict, and a later matcher that throws is ignored (not logged, not counted: the first-match semantics already
@@ -477,8 +480,9 @@ A canonical JSON document per topic, with sorted keys and no insignificant white
 - Not hashed: topic mode, message-type matchers, retention, buckets.
 
 `stamp` = the first 8 bytes of SHA-256 over the UTF-8 canonical document, as 16 lower-case hex characters. The
-registry's primary key catches a collision: registering a stamp that exists with a different `config` fails the
-reload loudly (the old config stays active) rather than silently aliasing.
+registry's primary key catches a collision: registering a stamp that exists with a different `config` fails that
+topic's registration loudly rather than silently aliasing. The topic then records without metadata until a reload
+registers its stamp (section 7.3); other topics are unaffected.
 
 ### 7.2 Why per-topic and content-addressed
 
@@ -491,7 +495,18 @@ the hash keeps stamps distinct.
 `MessageRouter.reload()` builds the new snapshot, computes each topic's stamp, inserts unknown stamps into
 `metadata_index_stamps` (`ON CONFLICT DO NOTHING`, on the shared connection inside `synchronized(duckDB)`, like every
 config write) and only then publishes the snapshot. A stamp therefore always exists in the registry before any row
-carries it. If the insert fails, the reload fails and the previous snapshot stays.
+carries it.
+
+Failures are isolated per topic, never per reload. If a topic's plan can't be built (for example an entity type the
+index can't name, which the entity API allows) or its stamp can't be registered (a collision or a failed insert), that
+topic routes with the new config exactly as it would without the index, but writes no metadata and no stamp: its rows
+get `NULL` metadata. Each such reload counts `joxette.index.plan.failures{topic, reason=invalid|stamp}` (it counts
+reloads, not messages) and logs a WARN at most once per topic per 10 minutes. Every other topic publishes its new plan
+in the same snapshot. The invariant holds unchanged: a stamp exists in the registry before any row carries it. Stamps
+confirmed in this process aren't registered again on later reloads (stamps are never deleted from the registry), so
+periodic reloads write nothing when the config is unchanged; a failed registration is retried on the next reload.
+Reload listeners (reader caches) run after the snapshot is published, each isolated: one that throws is logged and
+doesn't stop the others or fail the reload.
 
 Readers cache the registry (one small table) and refresh on config change events and on a 30 s timer. An unknown
 stamp in a row (written by another node moments ago) is treated as not compatible, which is always safe: the reader
@@ -729,7 +744,9 @@ All meters follow the cardinality rules: no entity ids, offsets, keys, stamps or
 1. **Release A (schema, off by default).** Matcher table migration (4.3), new config tables (6.1), new probe (9),
    matcher API (4.4), index config API (6.4) and preview. `joxette.index.enabled=false`: routing changes only by
    parse-once and the single snapshot per batch; metadata stays `NULL`. The conflict check runs anyway (it needs no
-   storage), so operators see conflicts before enabling the index.
+   storage), so operators see conflicts before enabling the index; in the default `all` mode expensive later matchers
+   (deep scans, filters, functions) are checked only on the sampled cadence (5.4), so its cost stays one lookup per
+   cheap later matcher. Stamps are registered on reload even while the index is off.
 2. **Release B (write).** With `joxette.index.enabled=true` writers fill `metadata`. Readers still ignore it. Verify
    on a real catalog: stats rows in `ducklake_file_variant_stats`, size and write-time overhead, `joxette.index.*`
    meters.
@@ -756,7 +773,8 @@ Unit (no DuckDB):
 
 - Matcher ordering: first non-blank id wins; a throwing matcher is skipped; reorder via `PUT` changes the winner.
 - Conflict check: same id later → no conflict; different id → one counter increment per (message, type); `sampled`
-  selects `offset % n == 0`; `off` never evaluates later matchers; WARN rate limit (fake clock).
+  selects `offset % n == 0`; `all` evaluates cheap later matchers always and expensive ones (deep scans) only on that
+  cadence; `off` never evaluates later matchers; WARN rate limit (fake clock).
 - Field coercion table (5.5), parameterized (`@ParameterizedTest` with `@CsvSource`/`@MethodSource`): each type ×
   accepted / coerced / invalid input; number raw-text preservation (`1e21`, `1.50`); `non_scalar`, `too_long`,
   duplicate keys.

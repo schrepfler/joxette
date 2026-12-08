@@ -20,7 +20,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * Evaluates one message against a {@link TopicIndexPlan} on one shared parse (spec 5.3–5.5): per entity type the
  * matchers run in ordinal order and the first present id wins; later matchers run for the conflict check per the
- * configured mode; with {@code withMetadata} the indexed fields are extracted and the {@link IndexedMetadata} built,
+ * configured mode (in {@code all}, expensive value matchers only on the sampled cadence); with {@code withMetadata}
+ * the indexed fields are extracted and the {@link IndexedMetadata} built,
  * including the winning matchers' ids ({@code matched}).
  *
  * <p>One message can never fail its batch: a matcher that throws, however unexpectedly, is a failed extraction (skipped,
@@ -64,19 +65,17 @@ public final class MessageIndexer {
     public Evaluation evaluate(KafkaMessage message, ParsedValue parsed, TopicIndexPlan plan,
                                JoxetteProperties.Index.ConflictCheck check, int sampleEvery,
                                boolean withMetadata, FailureListener failures) {
-        boolean checkLater = switch (check) {
-            case ALL -> true;
-            case SAMPLED -> Math.floorMod(message.offset(), Math.max(1, sampleEvery)) == 0;
-            case OFF -> false;
-        };
+        // spec 5.4: the sampled cadence; in `all` mode it still gates later matchers that are expensive to evaluate
+        boolean onCadence = Math.floorMod(message.offset(), Math.max(1, sampleEvery)) == 0;
         Map<String, Winner> winners = new LinkedHashMap<>();
         List<Conflict> conflicts = new ArrayList<>(0);
         for (TopicIndexPlan.EntityRule rule : plan.entities()) {
             Winner winner = null;
             List<EntitySourceConfig.MatcherConfig> matchers = rule.matchers();
             for (int i = 0; i < matchers.size(); i++) {
-                if (winner != null && !checkLater) break;
+                if (winner != null && check == JoxetteProperties.Index.ConflictCheck.OFF) break;
                 EntitySourceConfig.MatcherConfig m = matchers.get(i);
+                if (winner != null && !checkLater(check, onCadence, m)) continue;
                 boolean deciding = winner == null;
                 EntityIdExtractor.Extraction ex = extract(message, parsed, m, deciding && failures != null);
                 if (ex.failed()) {
@@ -102,6 +101,20 @@ public final class MessageIndexer {
             warnIndexFailure(message, e);
             return new Evaluation(winners, conflicts, null, true);
         }
+    }
+
+    /**
+     * Whether a later (non-deciding) matcher runs for the conflict check. {@code all}: a key, header or simple-path value
+     * matcher (one lookup on the shared parse) always; any other value matcher (deep scan, filter, function: a re-parse
+     * and a walk) only on the sampled cadence. {@code sampled}: every matcher on the cadence only.
+     */
+    private boolean checkLater(JoxetteProperties.Index.ConflictCheck check, boolean onCadence,
+                               EntitySourceConfig.MatcherConfig m) {
+        return switch (check) {
+            case ALL -> onCadence || extractor.isTreeEvaluable(m.idSource(), m.idExpression());
+            case SAMPLED -> onCadence;
+            case OFF -> false;
+        };
     }
 
     /** The extractor catches what it expects; anything else is a failed extraction too, never an exception. */

@@ -141,6 +141,9 @@ public class EntityIdExtractor {
      */
     static final int JSON_SMART_MAX_NESTING_DEPTH = 400;
 
+    /** See {@link #legacyParseCount()}. */
+    private final java.util.concurrent.atomic.LongAdder legacyParses = new java.util.concurrent.atomic.LongAdder();
+
     /**
      * Compiled simple paths for the tree read, kept apart from {@link #compiledPaths} so a tree evaluation can never
      * leave provider-specific state in a path the legacy (json-smart) read uses. Empty for a non-simple expression.
@@ -209,6 +212,27 @@ public class EntityIdExtractor {
         return node;
     }
 
+    /**
+     * Whether evaluating {@code expression} on a message costs one cheap lookup: a key or header matcher, or a value
+     * matcher with a {@link #SIMPLE_PATH simple definite path}, which reads the shared tree. Anything else (deep scans,
+     * filters, functions, wildcards) re-parses the value and walks it. The conflict check uses this to decide which later
+     * matchers run on every message (spec 5.4).
+     */
+    public boolean isTreeEvaluable(IdSource source, String expression) {
+        if (source != IdSource.VALUE) return true;
+        if (expression == null) return true;
+        try {
+            return treePaths.get(expression).isPresent();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Values parsed by the legacy (json-smart) path since startup; tests use it to prove a matcher was not evaluated. */
+    public long legacyParseCount() {
+        return legacyParses.sum();
+    }
+
     private Optional<String> extractFromKey(String key) {
         return Optional.ofNullable(key).filter(k -> !k.isBlank());
     }
@@ -223,6 +247,7 @@ public class EntityIdExtractor {
             // Decode to String before passing to JsonPath: avoids the InputStreamReader +
             // json-smart character-by-character reader path, reducing CPU by ~15% per profile.
             JsonPath compiled = compiledPaths.get(expression);
+            legacyParses.increment();
             Object result = compiled.read(new String(value, StandardCharsets.UTF_8));
             if (result == null) {
                 return Extraction.of(Optional.empty());

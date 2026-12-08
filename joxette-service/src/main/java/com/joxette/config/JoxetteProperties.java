@@ -1312,7 +1312,10 @@ public class JoxetteProperties {
         /** Stream timeline readers use the stored index; off: every read decodes as before. */
         private boolean readEnabled = true;
         private ConflictCheck conflictCheck = ConflictCheck.ALL;
-        /** With {@code sampled}: later matchers run on messages whose {@code offset % n == 0}. */
+        /**
+         * The sampled cadence: messages whose {@code offset % n == 0}. With {@code sampled} every later matcher runs only
+         * on it; with {@code all} only expensive later value matchers (deep scans, filters, functions) do.
+         */
         private int conflictSampleEvery = 64;
         /** At most one conflict WARN per (entity type, topic) per interval. */
         private Duration conflictWarnInterval = Duration.ofSeconds(60);

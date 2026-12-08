@@ -134,6 +134,8 @@ class MessageRouterParityTest {
             {"", null, null, "s-3"},
             // a header with a null value: today an NPE that failed the batch, now a failed extraction (counted)
             {"{\"score\":5}", null, "\u0000NULL", "\u0000NULL"},
+            // a later matcher that fails after a winner (null header after fixtureId wins): not logged, not counted
+            {"{\"fixtureId\":\"1\",\"score\":5}", null, "\u0000NULL", null},
     };
 
     static KafkaMessage message(String[] row) {
