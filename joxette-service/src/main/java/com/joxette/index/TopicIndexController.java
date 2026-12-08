@@ -178,12 +178,14 @@ public class TopicIndexController {
             }
             List<IndexedFieldConfig> stored = index.listFields(topic);
             TopicIndexPlan plan = router.snapshot().plan(topic);
-            List<String> expectedTypes = ctx.entityTypes().stream().sorted().toList();
-            if (!plan.fields().equals(stored) || !plan.entityTypes().equals(expectedTypes)) {
+            // fields only: entity routing may change concurrently (EntityController), and a topic whose entity routing
+            // can't be indexed has an empty plan, which is right when no field is stored (deleting the last one)
+            if (!plan.fields().equals(stored)) {
                 throw new UpstreamUnavailableException("The indexed fields of topic '" + topic + "' were stored, but its "
-                        + "index plan could not be applied on this node (the config stamp could not be registered, see the "
-                        + "joxette.index.plan.failures metric and the log). The topic records without metadata until a "
-                        + "later reload registers it; the next config change or periodic reload retries.");
+                        + "index plan could not be applied on this node (the plan could not be built or its config stamp "
+                        + "could not be registered; see the joxette.index.plan.failures metric and the log). The topic "
+                        + "records without metadata until a later reload applies it; the next config change or periodic "
+                        + "reload retries.");
             }
             return stored;
         } finally {
@@ -203,7 +205,9 @@ public class TopicIndexController {
                 if (sources.stream().noneMatch(s -> s.topic().equals(topic))) continue;
                 types.add(etc.entityType());
                 for (EntitySourceConfig s : sources) {
-                    if (!s.topic().equals(topic) && !siblings.containsKey(s.topic())) {
+                    // only siblings that actually write this entity table share its field types
+                    if (!s.topic().equals(topic) && !siblings.containsKey(s.topic())
+                            && config.findTopic(s.topic()).map(t -> t.mode().writesEntities()).orElse(false)) {
                         siblings.put(s.topic(), index.listFields(s.topic()));
                     }
                 }

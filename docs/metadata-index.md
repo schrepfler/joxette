@@ -67,6 +67,15 @@ storing, the write reloads the router and checks that the topic's plan carries t
 config stamp couldn't be registered: a collision or a failed insert), the write answers `503 ERR_UPSTREAM_UNAVAILABLE`;
 the stored list stays, the topic records without metadata, and the next reload retries the registration.
 
+Type checks compare names case-insensitively, like the collision rule: `sportid` can't take a different type from a
+`sportId` declared earlier on the topic or on a sibling topic. Siblings are the other topics mapped to the same entity
+type whose mode writes entity rows (`entity_only`/`both`).
+
+Known gaps. Validation is serialized per node only: two nodes that declare the same name with different types at the
+same moment can both succeed. The worst case is that field's stats in entity files merged across both types are poisoned
+(spec 6.2) until it's renamed; nothing else is affected. The type-consistency check also runs only on field writes:
+changing a topic's mode or its entity-source mappings doesn't re-check the fields it now shares with sibling topics.
+
 ### Deprecated (removed in the release after A)
 
 | Path | Behaviour now | Replacement |

@@ -76,21 +76,23 @@ public final class IndexValidation {
             }
         }
         checkPlan(fields, ctx);
+        // keyed case-insensitively, like the in-list collision rule: sportId and sportid are one member to DuckDB
         Map<String, IndexedFieldType> declared = new HashMap<>();
-        for (IndexedFieldConfig f : ctx.current()) declared.put(f.name(), f.type());
+        for (IndexedFieldConfig f : ctx.current()) declared.put(f.name().toLowerCase(Locale.ROOT), f.type());
         for (String config : ctx.historicalConfigs()) {
-            for (IndexedFieldConfig f : TopicIndexPlan.parseCanonical(config).fields()) declared.putIfAbsent(f.name(), f.type());
+            for (IndexedFieldConfig f : TopicIndexPlan.parseCanonical(config).fields()) declared.putIfAbsent(f.name().toLowerCase(Locale.ROOT), f.type());
         }
         for (IndexedFieldConfig f : fields) {
-            IndexedFieldType before = declared.get(f.name());
+            IndexedFieldType before = declared.get(f.name().toLowerCase(Locale.ROOT));
             if (before != null && before != f.type()) {
                 throw new ConflictException("Field '" + f.name() + "' was declared " + before.wire()
-                        + "; its type can't change (it would poison the field's stats in merged files). Use a new name.");
+                        + "; its type can't change (it would poison the field's stats in merged files). Use a new name (names compare case-insensitively).");
             }
             for (Map.Entry<String, List<IndexedFieldConfig>> sibling : ctx.siblingFields().entrySet()) {
                 for (IndexedFieldConfig other : sibling.getValue()) {
-                    if (other.name().equals(f.name()) && other.type() != f.type()) {
-                        throw new ConflictException("Field '" + f.name() + "' is " + other.type().wire() + " on topic '"
+                    if (other.name().equalsIgnoreCase(f.name()) && other.type() != f.type()) {
+                        throw new ConflictException("Field '" + f.name() + "' is " + other.type().wire()
+                                + " (as '" + other.name() + "') on topic '"
                                 + sibling.getKey() + "', which feeds the same entity table; declare it with the same type");
                     }
                 }

@@ -202,4 +202,39 @@ class TopicIndexControllerTest {
         router.reload();
         assertThat(router.snapshot().plan("feed.v1").fields()).extracting(IndexedFieldConfig::name).containsExactly("status");
     }
+
+    @Test
+    void deletingTheLastField_onATopicFeedingAnUnnameableEntityType_is204() throws Exception {
+        putFields("feed.v1", "[{\"name\":\"status\",\"source\":\"value\",\"expression\":\"$.status\",\"type\":\"string\"}]", 200);
+        config.upsertEntityType("Bad-Type", 4);
+        config.upsertSource("Bad-Type", "feed.v1", "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.x")));
+        router.reload();
+
+        mvc.perform(delete("/topics/feed.v1/index/fields/status")).andExpect(status().isNoContent());
+        putFields("feed.v1", "[]", 200);
+        assertThat(index.listFields("feed.v1")).isEmpty();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            // history: seqNo was long under an earlier stamp; seqno is the same member to DuckDB
+            "history differs only in case | seqNo | long | seqno | string",
+            // sibling: feed.v2 (feeds fixture too) declares sportId long
+            "sibling differs only in case | ''    | ''   | sportid | string"})
+    void typeChecks_compareNamesCaseInsensitively_409(String name, String earlier, String earlierType, String field,
+                                                      String type) throws Exception {
+        if (!earlier.isEmpty()) {
+            putFields("feed.v1", "[{\"name\":\"" + earlier + "\",\"source\":\"value\",\"expression\":\"$.x\",\"type\":\""
+                    + earlierType + "\"}]", 200);
+            putFields("feed.v1", "[]", 200);
+        }
+        putFields("feed.v1", "[{\"name\":\"" + field + "\",\"source\":\"value\",\"expression\":\"$.x\",\"type\":\""
+                + type + "\"}]", 409);
+    }
+
+    @Test
+    void siblingThatDoesNotWriteEntities_isNotTypeChecked() throws Exception {
+        config.upsertTopic("feed.v2", "general", false);   // still mapped to fixture, but writes no entity rows
+        putFields("feed.v1", "[{\"name\":\"sportId\",\"source\":\"value\",\"expression\":\"$.sport\",\"type\":\"string\"}]", 200);
+    }
 }
