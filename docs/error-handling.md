@@ -20,7 +20,7 @@ response with a stable set of extension fields. Clients can rely on the
 | `timestamp`   | string   | Joxette extension   | ISO-8601 instant the error response was constructed.                 |
 | `path`        | string   | Joxette extension   | Request URI that produced the error.                                 |
 | `traceId`     | string   | Joxette extension   | Correlation ID copied from SLF4J MDC when present.                   |
-| `errors`      | array    | Joxette extension   | Per-field validation failures (bean-validation only).                |
+| `errors`      | array    | Joxette extension   | Per-field validation failures: bean validation, and `ValidationException.field(...)` (one entry). |
 
 The response `Content-Type` is always `application/problem+json`, including
 for validation failures and 500 fallbacks. Bodies never contain stack traces

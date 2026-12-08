@@ -42,6 +42,31 @@ the throwaway ATTACH fails, that says nothing against VARIANT: new cassette tabl
 `variantShredding` is reported false and a WARN names the cause. Only a failure of the VARIANT checks themselves
 falls back to `JSON`.
 
+### Indexed fields (API only in release A; nothing is written until `joxette.index.enabled`)
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/v1/topics/{topic}/index` | Effective plan: `{enabled, stamp, fields, entities: [{type, matchers}], variantShredding}` |
+| `PUT` | `/v1/topics/{topic}/index/fields` | Replace the ordered field list |
+| `POST` | `/v1/topics/{topic}/index/fields` | Add one field (`position` optional) |
+| `PATCH` | `/v1/topics/{topic}/index/fields/{name}` | Change `source`/`expression` (never `type`) |
+| `DELETE` | `/v1/topics/{topic}/index/fields/{name}` | Remove one field |
+| `GET` | `/v1/topics/{topic}/index/stamps` | Stamp history, newest first |
+
+A field is `{name, source: value|header|key, expression, type: string|long|double|boolean|timestamp}`. Names match
+`[a-z][a-zA-Z0-9_]{0,62}` and must be unique per topic compared case-insensitively (`sportId` and `sportid` collide:
+the stored metadata is a JSON object whose keys DuckDB compares case-insensitively); value paths use the timeline subset
+`$.a.b[0]` (at most 6 steps). A name keeps its first declared type forever on a topic (409), and every topic feeding one
+entity type must declare a shared name with the same type (409). Caps: `joxette.index.max-fields-per-topic` (16, at most
+32) and `joxette.index.max-members` (32: entity types + fields).
+
+Every write builds the candidate index plan the way the router will, so the API never stores a list the router would
+refuse: a field-list problem is a `400` whose `errors` extension names the field (`[{field, message}]`); a topic that
+feeds an entity type the index can't name (allowed by the entity API) is a `409` while fields are declared. After
+storing, the write reloads the router and checks that the topic's plan carries the stored fields. If it doesn't (its
+config stamp couldn't be registered: a collision or a failed insert), the write answers `503 ERR_UPSTREAM_UNAVAILABLE`;
+the stored list stays, the topic records without metadata, and the next reload retries the registration.
+
 ### Deprecated (removed in the release after A)
 
 | Path | Behaviour now | Replacement |

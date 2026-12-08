@@ -15,6 +15,9 @@
     "name" : "Streams",
     "description" : "CRUD for named derived stream definitions. Each definition stores source filters, optional SOL sequence processing, a transform pipeline, and an output mode under a reusable slug."
   }, {
+    "name" : "Metadata index",
+    "description" : "Indexed fields, the effective index plan and the stamp history of a topic"
+  }, {
     "name" : "Configuration",
     "description" : "Effective runtime configuration and live domain summary for operator diagnostics."
   }, {
@@ -273,6 +276,84 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/TopicConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/topics/{topic}/index/fields" : {
+      "put" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "Replace the ordered list of indexed fields (also reorders)",
+        "operationId" : "replaceIndexFields",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/FieldRequest"
+                }
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/IndexedFieldConfig"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "Add one indexed field (optional 0-based position, default: append)",
+        "operationId" : "addIndexField",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/FieldRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndexedFieldConfig"
                 }
               }
             }
@@ -2722,6 +2803,75 @@
         }
       }
     },
+    "/v1/topics/{topic}/index/fields/{name}" : {
+      "delete" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "Remove one indexed field (rows that carry it keep it)",
+        "operationId" : "deleteIndexField",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK"
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "Change an indexed field's source or expression (its type can't change)",
+        "operationId" : "patchIndexField",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "name",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/FieldPatch"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndexedFieldConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/entities/{type}/sources/{topic}/matchers/{id}" : {
       "delete" : {
         "tags" : [ "entity-controller" ],
@@ -2798,6 +2948,64 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/MatcherConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/topics/{topic}/index" : {
+      "get" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "The topic's effective index plan",
+        "description" : "What the recorder on this node applies now: entity types with their matchers in order, indexed fields, the config stamp and the VARIANT probe result.",
+        "operationId" : "getIndexPlan",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndexPlanResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/topics/{topic}/index/stamps" : {
+      "get" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "The topic's config stamps, newest first, with the config each one hashes",
+        "operationId" : "listIndexStamps",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/StampResponse"
+                  }
                 }
               }
             }
@@ -6871,6 +7079,55 @@
           }
         }
       },
+      "FieldRequest" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "source" : {
+            "type" : "string"
+          },
+          "expression" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "position" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "IndexedFieldConfig" : {
+        "type" : "object",
+        "description" : "An indexed field: a typed value copied from the message into metadata.fields",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "description" : "[a-z][a-zA-Z0-9_]{0,62}, unique per topic",
+            "example" : "sportId"
+          },
+          "source" : {
+            "type" : "string",
+            "description" : "value | header | key",
+            "enum" : [ "key", "value", "header" ],
+            "example" : "value"
+          },
+          "expression" : {
+            "type" : "string",
+            "description" : "value: a $.a.b[0] path (depth <= 6); header: the header key; key: none",
+            "example" : "$.fixture.sportId"
+          },
+          "type" : {
+            "type" : "string",
+            "description" : "string | long | double | boolean | timestamp",
+            "enum" : [ "string", "long", "double", "boolean", "timestamp" ],
+            "example" : "long"
+          }
+        }
+      },
       "SourceOptions" : {
         "type" : "object",
         "properties" : {
@@ -9261,6 +9518,17 @@
         },
         "required" : [ "brokerId" ]
       },
+      "FieldPatch" : {
+        "type" : "object",
+        "properties" : {
+          "source" : {
+            "type" : "string"
+          },
+          "expression" : {
+            "type" : "string"
+          }
+        }
+      },
       "PatchMatcherRequest" : {
         "type" : "object",
         "properties" : {
@@ -9272,6 +9540,62 @@
           },
           "idExpression" : {
             "type" : "string"
+          }
+        }
+      },
+      "EntityPlan" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "matchers" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/MatcherConfig"
+            }
+          }
+        }
+      },
+      "IndexPlanResponse" : {
+        "type" : "object",
+        "properties" : {
+          "enabled" : {
+            "type" : "boolean"
+          },
+          "stamp" : {
+            "type" : "string"
+          },
+          "fields" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexedFieldConfig"
+            }
+          },
+          "entities" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/EntityPlan"
+            }
+          },
+          "variantShredding" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "StampResponse" : {
+        "type" : "object",
+        "properties" : {
+          "stamp" : {
+            "type" : "string"
+          },
+          "firstUsedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "config" : {
+            "type" : "object",
+            "additionalProperties" : { }
           }
         }
       },
