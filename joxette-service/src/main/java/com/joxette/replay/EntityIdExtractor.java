@@ -2,11 +2,17 @@ package com.joxette.replay;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
+import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
+import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
+import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
+import com.joxette.index.ParsedValue;
+import com.joxette.management.IdSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -109,6 +115,59 @@ public class EntityIdExtractor {
             case VALUE  -> extractFromJsonDetailed(message.value(), expression, message.topic(), logFailures);
             case HEADER -> Extraction.of(extractFromHeaders(message.headers(), expression));
         };
+    }
+
+    /** Jayway over the shared Jackson 3 tree (spec 5.3): one parse per message, however many matchers run. */
+    private static final Configuration JACKSON_TREE = Configuration.builder()
+            .jsonProvider(new Jackson3JsonNodeJsonProvider())
+            .mappingProvider(new Jackson3MappingProvider())
+            .build();
+
+    /**
+     * Like {@link #extractDetailed(KafkaMessage, IdSource, String, boolean)}, but a value source reads {@code parsed}'s
+     * tree instead of parsing again. The result is exactly the legacy one: only String, Boolean, Integer and Long results
+     * come from the tree (their text is the same under json-smart); a duplicate key, invalid JSON, any other result type
+     * (floats, big integers, objects, arrays, deep scans) or an exception goes through the legacy path, which also keeps
+     * today's failure logging.
+     */
+    public Extraction extractDetailed(KafkaMessage message, ParsedValue parsed, IdSource source, String expression,
+                                      boolean logFailures) {
+        if (source != IdSource.VALUE || parsed == null) {
+            return extractDetailed(message, source, expression, logFailures);
+        }
+        byte[] value = message.value();
+        if (value == null || value.length == 0 || expression == null) {
+            return Extraction.of(Optional.empty());
+        }
+        JsonNode doc = parsed.tree();
+        if (doc != null) {
+            try {
+                Object result = simpleScalar(compiledPaths.get(expression).read(doc, JACKSON_TREE));
+                if (result instanceof String || result instanceof Boolean
+                        || result instanceof Integer || result instanceof Long) {
+                    return Extraction.of(Optional.of(result.toString()));
+                }
+            } catch (PathNotFoundException e) {
+                return Extraction.of(Optional.empty());
+            } catch (RuntimeException e) {
+                // the legacy path below decides, and logs, exactly as before
+            }
+        }
+        return extractDetailed(message, source, expression, logFailures);
+    }
+
+    /**
+     * Jayway's Jackson 3 provider returns leaf {@link JsonNode}s for definite paths (functions such as {@code length()}
+     * return plain Java values). Unwraps the node kinds whose text matches json-smart's; anything else, including
+     * {@code null} nodes, is returned as-is so the caller falls back to the legacy path.
+     */
+    private static Object simpleScalar(Object result) {
+        if (!(result instanceof JsonNode node)) return result;
+        if (node.isString()) return node.stringValue();
+        if (node.isBoolean()) return node.booleanValue();
+        if (node.isInt()) return node.intValue();
+        if (node.isLong()) return node.longValue();
+        return node;
     }
 
     private Optional<String> extractFromKey(String key) {
