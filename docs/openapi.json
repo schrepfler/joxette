@@ -3876,7 +3876,12 @@
                       "recordingEnabled" : true,
                       "compactionEnabled" : true,
                       "roles" : [ "compaction", "entity-router", "recorder", "replay" ],
-                      "compactionNodeAvailable" : true
+                      "compactionNodeAvailable" : true,
+                      "index" : {
+                        "enabled" : false,
+                        "variantSupported" : true,
+                        "variantShredding" : true
+                      }
                     }
                   }
                 }
@@ -10138,6 +10143,11 @@
             "instanceCount" : 1,
             "alive" : 1,
             "stale" : 0
+          },
+          "index" : {
+            "enabled" : false,
+            "variantSupported" : true,
+            "variantShredding" : true
           }
         },
         "properties" : {
@@ -10224,6 +10234,31 @@
           "backgroundTasks" : {
             "$ref" : "#/components/schemas/BackgroundTasksSummary",
             "description" : "Summary of background tasks managed by BackgroundTaskRegistry"
+          },
+          "index" : {
+            "$ref" : "#/components/schemas/IndexHealth",
+            "description" : "Metadata index state"
+          }
+        }
+      },
+      "IndexHealth" : {
+        "type" : "object",
+        "description" : "Metadata index: whether writers fill it and what the startup VARIANT probe found",
+        "properties" : {
+          "enabled" : {
+            "type" : "boolean",
+            "description" : "joxette.index.enabled",
+            "example" : false
+          },
+          "variantSupported" : {
+            "type" : "boolean",
+            "description" : "VARIANT round-trips as an object through DuckLake Parquet",
+            "example" : true
+          },
+          "variantShredding" : {
+            "type" : "boolean",
+            "description" : "Object members shred with per-member stats (row-group skipping)",
+            "example" : true
           }
         }
       },

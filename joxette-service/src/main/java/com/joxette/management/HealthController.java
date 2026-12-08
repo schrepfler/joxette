@@ -2,6 +2,7 @@ package com.joxette.management;
 
 import com.joxette.cluster.InstanceRegistry;
 import com.joxette.config.JoxetteProperties;
+import com.joxette.db.SchemaManager;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.recording.RecordingCoordinator;
@@ -116,7 +117,8 @@ public class HealthController {
               "roles": ["compaction", "entity-router", "recorder", "replay"],
               "compactionNodeAvailable": true,
               "instanceId": "myhost:12345",
-              "cluster": {"instanceCount": 1, "alive": 1, "stale": 0}
+              "cluster": {"instanceCount": 1, "alive": 1, "stale": 0},
+              "index": {"enabled": false, "variantSupported": true, "variantShredding": true}
             }""")
     public record HealthStatus(
             @Schema(description = "Liveness status; always 'UP' when the endpoint responds", example = "UP")
@@ -158,8 +160,39 @@ public class HealthController {
                     example = "{\"instanceCount\": 1, \"alive\": 1, \"stale\": 0}")
             ClusterSummary cluster,
             @Schema(description = "Summary of background tasks managed by BackgroundTaskRegistry")
-            BackgroundTasksSummary backgroundTasks
-    ) {}
+            BackgroundTasksSummary backgroundTasks,
+            @Schema(description = "Metadata index state")
+            IndexHealth index
+    ) {
+        public HealthStatus(String status, List<String> activeRecorders, List<TopicLag> consumerLag, long catalogSizeBytes,
+                            long inlinedDataSizeBytes, long flushedDataSizeBytes, String catalogPath, boolean recordingEnabled,
+                            boolean compactionEnabled, List<String> roles, boolean compactionNodeAvailable, String instanceId,
+                            ClusterSummary cluster, BackgroundTasksSummary backgroundTasks) {
+            this(status, activeRecorders, consumerLag, catalogSizeBytes, inlinedDataSizeBytes, flushedDataSizeBytes,
+                    catalogPath, recordingEnabled, compactionEnabled, roles, compactionNodeAvailable, instanceId, cluster,
+                    backgroundTasks, null);
+        }
+    }
+
+    @Schema(description = "Metadata index: whether writers fill it and what the startup VARIANT probe found")
+    public record IndexHealth(
+            @Schema(description = "joxette.index.enabled", example = "false") boolean enabled,
+            @Schema(description = "VARIANT round-trips as an object through DuckLake Parquet", example = "true") boolean variantSupported,
+            @Schema(description = "Object members shred with per-member stats (row-group skipping)", example = "true")
+            boolean variantShredding) {}
+
+    private SchemaManager schemaManager;
+
+    /** Optional so the existing unit tests' constructor stays valid; Spring always provides it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSchemaManager(SchemaManager schemaManager) {
+        this.schemaManager = schemaManager;
+    }
+
+    static IndexHealth indexHealth(JoxetteProperties properties, SchemaManager schema) {
+        return new IndexHealth(properties.getIndex().isEnabled(),
+                schema != null && schema.isVariantSupported(), schema != null && schema.isVariantShredding());
+    }
 
     public record BackgroundTasksSummary(
             @Schema(description = "Number of background tasks currently running", example = "1")
@@ -313,7 +346,8 @@ public class HealthController {
                       "recordingEnabled": true,
                       "compactionEnabled": true,
                       "roles": ["compaction", "entity-router", "recorder", "replay"],
-                      "compactionNodeAvailable": true
+                      "compactionNodeAvailable": true,
+                      "index": {"enabled": false, "variantSupported": true, "variantShredding": true}
                     }""")))
     })
     @GetMapping(value = "/health", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -339,7 +373,8 @@ public class HealthController {
                 compactionAvailability.available(),
                 instanceRegistry.getInstanceId(),
                 cluster,
-                bgTasks);
+                bgTasks,
+                indexHealth(properties, schemaManager));
     }
 
     /** Reads the instance registry and computes alive/stale counts. */

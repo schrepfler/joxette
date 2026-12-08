@@ -9,10 +9,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Creates all application tables and DuckDB macros at startup.
@@ -103,6 +107,12 @@ public class SchemaManager {
     /** Set during init; other beans may read this after the context is ready. */
     private boolean variantSupported;
 
+    /** Set by the probe: from_json-built object members shred with min/max stats (spec 9). */
+    private boolean variantShredding;
+
+    private static final String PROBE_SCHEMA =
+            "{\"entities\":{\"e\":\"VARCHAR\"},\"fields\":{\"n\":\"BIGINT\",\"s\":\"VARCHAR\"},\"stamp\":\"VARCHAR\"}";
+
     public SchemaManager(DuckLakeManager duckLakeManager, JoxetteProperties properties) {
         this.duckLakeManager = duckLakeManager;
         this.properties      = properties;
@@ -114,7 +124,8 @@ public class SchemaManager {
         String    catalog  = duckLakeManager.getCatalogName();
 
         variantSupported = probeVariant(conn, catalog);
-        log.info("VARIANT type through DuckLake Parquet: {}", variantSupported ? "supported" : "not supported (using JSON)");
+        log.info("VARIANT type through DuckLake Parquet: {} (object shredding with stats: {})",
+                variantSupported ? "supported" : "not supported (using JSON)", variantShredding ? "yes" : "no");
 
         createConfigTables(conn);
         registerMacros(conn);
@@ -152,6 +163,13 @@ public class SchemaManager {
      *       {@code finally}, even when an exception aborts earlier steps.</li>
      * </ol>
      *
+     * <p>The probe builds real objects with {@code from_json(?, schema)::VARIANT} (a quoted literal cast to
+     * VARIANT stores a VARCHAR scalar and proves nothing), checks {@code variant_typeof} and member
+     * round-trip, then reads {@code ducklake_file_variant_stats} for per-member min/max (sets
+     * {@link #isVariantShredding()}). Inlining is disabled catalog-wide for the duration of the probe and restored in
+     * {@code finally}. A table-scoped option would be cleaner but DuckLake leaves an orphan TABLE-scope
+     * option row after the table is dropped and offers no way to unset it.
+     *
      * <p>Returns {@code false} on any failure — including VARIANT not being recognised,
      * Parquet serialisation failing, or the value changing during the round-trip.
      *
@@ -187,27 +205,38 @@ public class SchemaManager {
                 log.debug("VARIANT probe: could not disable inlining ({}); probe uses inlined path", e.getMessage());
             }
 
-            exec(conn, "CREATE TABLE " + probeTable + " (v VARIANT)");
-            exec(conn, "INSERT INTO " + probeTable + " VALUES ('{\"probe\":true,\"x\":1}'::VARIANT)");
+            exec(conn, "CREATE TABLE " + probeTable + " (m VARIANT)");
 
-            String roundTripped;
-            try (Statement stmt = conn.createStatement();
-                 var rs = stmt.executeQuery("SELECT v::VARCHAR FROM " + probeTable)) {
-                if (!rs.next()) {
-                    log.warn("VARIANT probe: no row returned after INSERT; falling back to JSON");
-                    return false;
-                }
-                roundTripped = rs.getString(1);
+            String row = "from_json(?, '" + PROBE_SCHEMA + "')::VARIANT";
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO " + probeTable + " SELECT " + row + " UNION ALL SELECT " + row)) {
+                ps.setString(1, "{\"entities\":{\"e\":\"a\"},\"fields\":{\"n\":1,\"s\":\"x\"},\"stamp\":\"p\"}");
+                ps.setString(2, "{\"entities\":{\"e\":\"b\"},\"fields\":{\"n\":2,\"s\":\"y\"},\"stamp\":\"p\"}");
+                ps.executeUpdate();
             }
 
-            // Assert that the JSON payload survives the round-trip intact.
-            if (roundTripped == null || !roundTripped.contains("probe")) {
-                log.warn("VARIANT probe: value did not round-trip correctly (got: {}); falling back to JSON",
-                         roundTripped);
+            List<Long> roundTripped = new ArrayList<>();
+            try (Statement stmt = conn.createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT variant_typeof(m) AS t, CAST(m.fields.n AS BIGINT) AS n FROM "
+                         + probeTable + " ORDER BY n")) {
+                while (rs.next()) {
+                    String type = rs.getString("t");
+                    if (type == null || !type.startsWith("OBJECT")) {
+                        log.warn("VARIANT probe: a from_json object was stored as {}; falling back to JSON", type);
+                        return false;
+                    }
+                    roundTripped.add(rs.getLong("n"));
+                }
+            }
+            if (!roundTripped.equals(List.of(1L, 2L))) {
+                log.warn("VARIANT probe: members did not round-trip (got {}); falling back to JSON", roundTripped);
                 return false;
             }
-
-            log.debug("VARIANT probe: round-trip value = {}", roundTripped);
+            variantShredding = inliningDisabled && probeShredding(conn, catalog);
+            if (!variantShredding) {
+                log.warn("VARIANT probe: values round-trip but object members are not shredded with stats; the metadata "
+                        + "index is still written (correct values, no row-group skipping)");
+            }
             return true;
 
         } catch (SQLException e) {
@@ -258,6 +287,35 @@ public class SchemaManager {
         } catch (SQLException e) {
             log.debug("Could not restore inlining limit after VARIANT probe ({})", e.getMessage());
         }
+    }
+
+    /** Spec 9 step 3: per-member stats rows with the declared shredded types and the expected min/max. */
+    private boolean probeShredding(Connection conn, String catalog) {
+        String meta = "__ducklake_metadata_" + catalog;
+        String sql = "SELECT s.variant_path, s.shredded_type, s.min_value, s.max_value"
+                + " FROM " + meta + ".ducklake_file_variant_stats s"
+                + " JOIN " + meta + ".ducklake_data_file df ON df.data_file_id = s.data_file_id"
+                + " JOIN " + meta + ".ducklake_table t ON t.table_id = df.table_id"
+                + " WHERE t.table_name = '__variant_probe' AND t.end_snapshot IS NULL AND df.end_snapshot IS NULL";
+        Map<String, String[]> stats = new HashMap<>();
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) {
+                stats.put(rs.getString(1), new String[]{rs.getString(2), rs.getString(3), rs.getString(4)});
+            }
+        } catch (SQLException e) {
+            log.warn("VARIANT probe: could not read ducklake_file_variant_stats ({})", e.getMessage());
+            try { conn.rollback(); } catch (SQLException ignored) { /* the connection stays usable */ }
+            return false;
+        }
+        String[] n = stats.get("\"fields\".\"n\"");
+        String[] e = stats.get("\"entities\".\"e\"");
+        return n != null && "int64".equals(n[0]) && "1".equals(n[1]) && "2".equals(n[2])
+                && e != null && "varchar".equals(e[0]) && "a".equals(e[1]) && "b".equals(e[2]);
+    }
+
+    /** Whether from_json-built VARIANT objects shred with per-member stats (Parquet row-group skipping works). */
+    public boolean isVariantShredding() {
+        return variantShredding;
     }
 
     /**
