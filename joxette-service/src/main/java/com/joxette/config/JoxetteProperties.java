@@ -1022,6 +1022,33 @@ public class JoxetteProperties {
 
             public String getStartFrom() { return startFrom; }
             public void setStartFrom(String startFrom) { this.startFrom = startFrom; }
+
+            /** Metadata index fields seeded for this topic while it has none (YAML key {@code indexed-fields}). */
+            private List<IndexedFieldEntry> indexedFields = new ArrayList<>();
+
+            public static class IndexedFieldEntry {
+                private String name;
+                /** value | header | key */
+                private String source = "value";
+                /** value: $.a.b[0] path; header: header key; key: unset */
+                private String expression;
+                /** string | long | double | boolean | timestamp */
+                private String type = "string";
+
+                public String getName() { return name; }
+                public void setName(String name) { this.name = name; }
+                public String getSource() { return source; }
+                public void setSource(String source) { this.source = source; }
+                public String getExpression() { return expression; }
+                public void setExpression(String expression) { this.expression = expression; }
+                public String getType() { return type; }
+                public void setType(String type) { this.type = type; }
+            }
+
+            public List<IndexedFieldEntry> getIndexedFields() { return indexedFields; }
+            public void setIndexedFields(List<IndexedFieldEntry> indexedFields) {
+                this.indexedFields = indexedFields == null ? new ArrayList<>() : indexedFields;
+            }
         }
 
         public static class EntityEntry {

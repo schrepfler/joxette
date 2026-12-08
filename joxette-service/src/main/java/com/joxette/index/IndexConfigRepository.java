@@ -3,6 +3,9 @@ package com.joxette.index;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.ConfigTransactions;
 import com.joxette.management.IdSource;
+import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.JsonNode;
@@ -15,17 +18,21 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Plain-DuckDB config for the metadata index: {@code topic_indexed_fields} and the {@code metadata_index_stamps}
  * registry. Every statement runs on the shared connection inside {@code synchronized (duckDB)}.
  */
 @Repository
-@DependsOn("dbSchemaManager")
+@DependsOn({"dbSchemaManager", "managementConfigRepository"})
 public class IndexConfigRepository {
+
+    private static final Logger log = LoggerFactory.getLogger(IndexConfigRepository.class);
 
     /** One registered stamp: the canonical config document that was hashed. */
     public record StampRow(String stamp, String topic, Instant firstUsedAt, String config) {}
@@ -65,6 +72,73 @@ public class IndexConfigRepository {
             }
         }
         return out;
+    }
+
+    /**
+     * Seeds {@code joxette.bootstrap.topics[].indexed-fields} for topics that have no fields yet (as with all bootstrap
+     * config, the REST API is the source of truth afterwards). Each list goes through the same {@link IndexValidation}
+     * the API uses, against the entity routing the topic has (stored, plus the bootstrap's own); an invalid list is
+     * skipped whole with a WARN and never fails startup. Runs after {@code ConfigRepository} seeded topics and entity
+     * sources and before anything (the router's first reload) reads the tables.
+     */
+    @PostConstruct
+    public void seedFromBootstrap() {
+        for (var topic : properties.getBootstrap().getTopics()) {
+            if (topic.getIndexedFields() == null || topic.getIndexedFields().isEmpty()) continue;
+            try {
+                if (!listFields(topic.getTopic()).isEmpty()) continue;
+                List<IndexedFieldConfig> fields = topic.getIndexedFields().stream()
+                        .map(e -> new IndexedFieldConfig(e.getName(), IdSource.fromValue(e.getSource()),
+                                "key".equalsIgnoreCase(e.getSource()) ? null : e.getExpression(), IndexedFieldType.fromWire(e.getType())))
+                        .toList();
+                IndexValidation.validate(fields, seedContext(topic.getTopic(), topic.getMode()));
+                replaceFields(topic.getTopic(), fields);
+                log.info("Bootstrap seeded {} indexed field(s) for topic '{}'", fields.size(), topic.getTopic());
+            } catch (Exception e) {
+                log.warn("Bootstrap indexed-fields for topic '{}' skipped: {}", topic.getTopic(), e.getMessage());
+            }
+        }
+    }
+
+    /** The context the API would build ({@link IndexValidation#context}), from the stored tables plus the bootstrap YAML. */
+    private IndexValidation.Context seedContext(String topic, String bootstrapMode) throws SQLException {
+        Map<String, Set<String>> topicsByType = new LinkedHashMap<>();   // entity type → topics feeding it
+        Map<String, String> modes = new LinkedHashMap<>();               // topic → mode
+        for (var t : properties.getBootstrap().getTopics()) modes.put(t.getTopic(), t.getMode());
+        for (var e : properties.getBootstrap().getEntities()) {
+            for (var s : e.getSources()) topicsByType.computeIfAbsent(e.getType(), k -> new LinkedHashSet<>()).add(s.getTopic());
+        }
+        synchronized (duckDB) {
+            try (Statement st = duckDB.createStatement()) {
+                try (ResultSet rs = st.executeQuery("SELECT entity_type, topic FROM entity_source_mappings")) {
+                    while (rs.next()) topicsByType.computeIfAbsent(rs.getString(1), k -> new LinkedHashSet<>()).add(rs.getString(2));
+                }
+                try (ResultSet rs = st.executeQuery("SELECT topic, mode FROM topic_configs")) {
+                    while (rs.next()) modes.put(rs.getString(1), rs.getString(2));
+                }
+            }
+        }
+        modes.putIfAbsent(topic, bootstrapMode);
+        Set<String> types = new LinkedHashSet<>();
+        Map<String, List<IndexedFieldConfig>> siblings = new LinkedHashMap<>();
+        if (writesEntities(modes.get(topic))) {
+            for (var entry : topicsByType.entrySet()) {
+                if (!entry.getValue().contains(topic)) continue;
+                types.add(entry.getKey());
+                for (String other : entry.getValue()) {
+                    if (!other.equals(topic) && !siblings.containsKey(other) && writesEntities(modes.get(other))) {
+                        siblings.put(other, listFields(other));
+                    }
+                }
+            }
+        }
+        List<String> history = listStamps(topic).stream().map(StampRow::config).toList();
+        return new IndexValidation.Context(listFields(topic), history, types, siblings,
+                properties.getIndex().getMaxFieldsPerTopic(), properties.getIndex().getMaxMembers());
+    }
+
+    private static boolean writesEntities(String mode) {
+        return "entity_only".equals(mode) || "both".equals(mode);
     }
 
     /** Replaces the topic's fields; ordinal = list index. Callers validate first (the API layer). */
