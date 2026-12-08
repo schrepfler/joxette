@@ -61,7 +61,10 @@ clustering:
 #
 # With embedded backend these are ignored — everything collapses into one
 # all-in-one pod (roles: [all]). With quack/postgresql each enabled tier becomes
-# its own Deployment with the listed roles.
+# its own Deployment with the listed roles (JOXETTE_ROLES, also the pods' Pekko
+# cluster roles). Only `compaction` is enforced: compaction and retention run
+# only on pods with it, so keep the compaction tier enabled. recorder,
+# entity-router and replay are labels; use replayEnabled to turn off replay.
 # ----------------------------------------------------------------------------
 # Replicas default to 1 so the defaults render cleanly with the default embedded
 # backend (which collapses tiers into one pod and ignores these anyway). When you
@@ -117,6 +120,9 @@ tiers:
         # opt in once the adapter is confirmed serving this metric.
         enabled: false
   compaction:
+    # The only tier that runs compaction/retention. Disabling it leaves the
+    # release with no compaction node (/health compactionNodeAvailable=false,
+    # POST /compaction/trigger answers 503).
     enabled: true
     # replicas always 1 — the chart pins it regardless of this value.
     roles: [compaction]

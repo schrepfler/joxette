@@ -10,6 +10,7 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import com.joxette.config.ConditionalOnCompactionRole;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -55,9 +56,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * so a slow catalog read or singleton ask can't delay retention or reconciliation. Catalog reads use
  * {@code healthDuckDbConnection} (a {@code duplicate()} of the shared connection), never the shared
  * connection itself.
+ *
+ * <p>Registered only on nodes with the {@code compaction} role and with
+ * {@code joxette.compaction.enabled} not {@code false}.
  */
 @Component
 @ConditionalOnProperty(name = "joxette.compaction.enabled", matchIfMissing = true)
+@ConditionalOnCompactionRole
 public class CassetteFileCountMonitor {
 
     private static final Logger log = LoggerFactory.getLogger(CassetteFileCountMonitor.class);

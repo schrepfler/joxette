@@ -50,7 +50,8 @@ class HealthControllerProblemDetailTest {
         HealthController controller = new HealthController(
                 coordinator, properties, adminClient, duckDB,
                 metricsRegistry, instanceRegistry, taskRegistry,
-                new JoxetteMetrics(new SimpleMeterRegistry()));
+                new JoxetteMetrics(new SimpleMeterRegistry()),
+                new com.joxette.cluster.CompactionNodeAvailability(properties));
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

@@ -2,6 +2,7 @@ package com.joxette.compaction;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import com.joxette.config.ConditionalOnCompactionRole;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -22,9 +23,13 @@ import org.springframework.stereotype.Component;
  * configured in {@link com.joxette.config.SchedulingConfig}, which is a
  * single-threaded pool.  The {@link RetentionService} guards against overlapping
  * runs with an {@link java.util.concurrent.atomic.AtomicBoolean}.
+ *
+ * <p>Registered only on nodes with the {@code compaction} role and with
+ * {@code joxette.compaction.enabled} not {@code false}.
  */
 @Component
 @ConditionalOnProperty(name = "joxette.compaction.enabled", matchIfMissing = true)
+@ConditionalOnCompactionRole
 public class RetentionScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(RetentionScheduler.class);

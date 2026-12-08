@@ -66,7 +66,8 @@ class HealthControllerInlinedDataSizeTest {
         HealthController controller = new HealthController(
                 coordinator, new JoxetteProperties(), brokerConnectionFactory, duckDB,
                 new PrometheusMeterRegistry(PrometheusConfig.DEFAULT), instanceRegistry, taskRegistry,
-                new JoxetteMetrics(new PrometheusMeterRegistry(PrometheusConfig.DEFAULT)));
+                new JoxetteMetrics(new PrometheusMeterRegistry(PrometheusConfig.DEFAULT)),
+                new com.joxette.cluster.CompactionNodeAvailability(new JoxetteProperties()));
 
         HealthController.HealthStatus status = controller.health();
 

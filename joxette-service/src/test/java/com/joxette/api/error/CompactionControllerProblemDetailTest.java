@@ -111,7 +111,8 @@ class CompactionControllerProblemDetailTest {
     @Test
     void trigger_whileAlreadyRunning_returnsConflictProblem() throws Exception {
         CompactionController controller = new CompactionController(
-                compactionService, retentionService, reconciliationService, busySingleton, actorSystem, props, taskRegistry(), lockManager);
+                compactionService, retentionService, reconciliationService, busySingleton, actorSystem, props, taskRegistry(), lockManager,
+                new com.joxette.cluster.CompactionNodeAvailability(new com.joxette.config.JoxetteProperties()));
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -134,7 +135,8 @@ class CompactionControllerProblemDetailTest {
     @Test
     void status_duckDbUnavailable_returnsUpstreamUnavailableProblem() throws Exception {
         CompactionController controller = new CompactionController(
-                compactionService, retentionService, reconciliationService, acceptingSingleton, actorSystem, props, taskRegistry(), lockManager);
+                compactionService, retentionService, reconciliationService, acceptingSingleton, actorSystem, props, taskRegistry(), lockManager,
+                new com.joxette.cluster.CompactionNodeAvailability(new com.joxette.config.JoxetteProperties()));
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -156,7 +158,8 @@ class CompactionControllerProblemDetailTest {
     @Test
     void history_runtime_returnsInternalProblemWithoutDetails() throws Exception {
         CompactionController controller = new CompactionController(
-                compactionService, retentionService, reconciliationService, acceptingSingleton, actorSystem, props, taskRegistry(), lockManager);
+                compactionService, retentionService, reconciliationService, acceptingSingleton, actorSystem, props, taskRegistry(), lockManager,
+                new com.joxette.cluster.CompactionNodeAvailability(new com.joxette.config.JoxetteProperties()));
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

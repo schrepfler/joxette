@@ -34,6 +34,11 @@ import java.util.concurrent.CompletableFuture;
  * write-through projection (useful for SQL queries when the catalog backend is
  * PostgreSQL). The ground-truth for membership is now this actor's in-memory state.
  *
+ * <h2>Compaction role</h2>
+ * <p>Every membership or reachability change is passed to {@link CompactionNodeAvailability},
+ * which tracks whether a reachable, Up member has the {@code compaction} role (and WARNs, rate
+ * limited, in {@code pekko-management} mode when none has).
+ *
  * <h2>Thread safety</h2>
  * <p>All state mutations happen inside the actor's single-threaded mailbox.
  * {@link #currentMembers()} reads a volatile snapshot — safe from any thread.
@@ -45,6 +50,7 @@ public class ClusterEventListener {
     private static final Duration ASK_TIMEOUT = Duration.ofSeconds(5);
 
     private final ActorSystem<Void> system;
+    private final CompactionNodeAvailability compactionAvailability;
 
     // Spawned actor reference — set during @PostConstruct
     private ActorRef<ClusterListenerCommand> listenerActor;
@@ -74,8 +80,9 @@ public class ClusterEventListener {
     // Spring lifecycle
     // -------------------------------------------------------------------------
 
-    public ClusterEventListener(ActorSystem<Void> system) {
+    public ClusterEventListener(ActorSystem<Void> system, CompactionNodeAvailability compactionAvailability) {
         this.system = system;
+        this.compactionAvailability = compactionAvailability;
     }
 
     @PostConstruct
@@ -137,8 +144,10 @@ public class ClusterEventListener {
                                     ? members.get(addr).reachable()
                                     : true;
                             members.put(addr, new MemberView(addr, status, reachable, m.getRoles()));
-                            log.info("Cluster member {}: {} status={}", addr, e.getClass().getSimpleName(), status);
+                            log.info("Cluster member {}: {} status={} roles={}",
+                                    addr, e.getClass().getSimpleName(), status, m.getRoles());
                         }
+                        compactionAvailability.onMembership(members.values());
                         return Behaviors.same();
                     })
                     .onMessage(ReachabilityEvent.class, msg -> {
@@ -149,6 +158,7 @@ public class ClusterEventListener {
                             members.put(addr, new MemberView(prev.address(), prev.status(), reachable, prev.roles()));
                         }
                         log.info("Cluster member {} reachability: {}", addr, reachable ? "reachable" : "unreachable");
+                        compactionAvailability.onMembership(members.values());
                         return Behaviors.same();
                     })
                     .onMessage(GetMembers.class, msg -> {

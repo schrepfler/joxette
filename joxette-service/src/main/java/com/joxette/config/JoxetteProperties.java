@@ -27,6 +27,13 @@ public class JoxetteProperties {
     private Security security = new Security();
     private Telemetry telemetry = new Telemetry();
 
+    /**
+     * This node's roles ({@code JOXETTE_ROLES}, comma-separated). Unset, empty or {@code all}
+     * means every role. Also passed to Pekko as {@code pekko.cluster.roles}. Only
+     * {@code compaction} is enforced; see {@link NodeRoles}.
+     */
+    private List<String> roles = new ArrayList<>();
+
     // -----------------------------------------------------------------------
     // Clustering
     // -----------------------------------------------------------------------
@@ -225,11 +232,12 @@ public class JoxetteProperties {
 
     public static class Compaction {
         /**
-         * Whether to run the scheduled compaction and retention jobs on this node.
-         * Set {@code false} to designate specific nodes as compaction runners.
-         * Cross-node safety is guaranteed by the {@code compaction_locks} catalog table
-         * regardless of how many nodes have compaction enabled.
-         * The {@code POST /compaction/trigger} endpoint remains available on all nodes.
+         * Whether to run the scheduled compaction and retention jobs on this node. They run
+         * only on nodes that also have the {@code compaction} role ({@code joxette.roles};
+         * unset means all roles). Cross-node safety is guaranteed by the
+         * {@code compaction_locks} catalog table regardless of how many nodes run compaction.
+         * {@code false} stops the cron and the file-count monitor but leaves
+         * {@code POST /compaction/trigger} working on a node that can reach the singleton.
          */
         private boolean enabled = true;
 
@@ -1324,6 +1332,15 @@ public class JoxetteProperties {
 
     public Clustering getClustering() { return clustering; }
     public void setClustering(Clustering clustering) { this.clustering = clustering; }
+
+    public List<String> getRoles() { return roles; }
+    public void setRoles(List<String> roles) { this.roles = roles == null ? new ArrayList<>() : new ArrayList<>(roles); }
+
+    /** Effective roles: {@link #getRoles()} normalised, with unset/empty/{@code all} expanded. */
+    public java.util.Set<String> effectiveRoles() { return NodeRoles.effective(roles); }
+
+    /** True when this node has {@code role} (directly or through {@code all}/unset). */
+    public boolean hasRole(String role) { return effectiveRoles().contains(role); }
 
     public Telemetry getTelemetry() { return telemetry; }
     public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }

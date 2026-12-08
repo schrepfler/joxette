@@ -402,6 +402,7 @@ joxette:
   - INFO logs give before/after live file counts; gauge `joxette.cassette.data.files{table_type, entity_type|topic}`.
   - Inlined-row counting reads `__ducklake_metadata_lake.*` directly, i.e. the embedded-catalog naming; on another catalog backend it reports 0 inlined rows (so only the file-count trigger works there).
 - **Exclusivity** — `CompactionSingletonActor` is the only owner of the cron (there is no `@Scheduled` compaction job) and runs one compaction at a time: per process in `clustering.mode: catalog`, cluster-wide in `pekko-management`. Across processes in catalog mode, per-table `compaction_locks` keep two merges off the same table. A cron slot that fires during a threshold run runs as soon as that run finishes; one that fires during a cron/manual run is skipped. `compaction.enabled=false` stops this node's singleton from scheduling cron runs and the monitor from starting.
+- **Placement (`compaction` role)** — `joxette.roles` (env `JOXETTE_ROLES`, comma-separated; unset/empty/`all` = every role) is bound in `JoxetteProperties` and passed to Pekko as `pekko.cluster.roles`. Only `compaction` is enforced: the singleton is created with `ClusterSingletonSettings.withRole("compaction")` (`PekkoConfig.compactionSingletonActor`), and `CassetteFileCountMonitor` / `RetentionScheduler` carry `@ConditionalOnCompactionRole`. So in catalog mode a node without the role runs no compaction cron, threshold check or retention cron; in pekko-management mode the singleton lands on the oldest Up `compaction` member. `POST /compaction/trigger` goes to the singleton when `CompactionNodeAvailability` says a compaction node is available, else 503: catalog mode = this node lacks the role (triggers are never routed between processes); pekko-management = no reachable Up member has it (WARN on membership change, at most every 5 min). `recorder`/`entity-router`/`replay` are labels only. See `docs/clustering-deployment.md` §3.
 
 ### Configuration
 
@@ -559,9 +560,9 @@ of Spring/Kafka. See [`docs/replay-pipeline.puml`](docs/replay-pipeline.puml).
 | Method | Path | Description |
 |---|---|---|
 | GET | `/compaction/status` | Running/idle, last run, next scheduled, stats |
-| POST | `/compaction/trigger` | Trigger compaction (optional body: `{"targets": ["order", "payment"]}` — bare entity type names, or the literal `"general"` to also compact general cassettes; omit/null targets to compact everything). **Not** `"entity:"`-prefixed — that's the internal compaction-lock naming convention only, and is rejected as an invalid entity type. |
+| POST | `/compaction/trigger` | Trigger compaction (optional body: `{"targets": ["order", "payment"]}` — bare entity type names, or the literal `"general"` to also compact general cassettes; omit/null targets to compact everything). **Not** `"entity:"`-prefixed — that's the internal compaction-lock naming convention only, and is rejected as an invalid entity type. 503 when no compaction node is available (see Compaction → Placement). |
 | GET | `/compaction/history` | Past compaction runs with stats |
-| GET | `/health` | Liveness, consumer lag, catalog size, inlined data size |
+| GET | `/health` | Liveness, consumer lag, catalog size, inlined data size, effective `roles`, `compactionNodeAvailable` (informational, never unhealthy) |
 | GET | `/metrics` | Prometheus-compatible metrics |
 
 ### Pagination

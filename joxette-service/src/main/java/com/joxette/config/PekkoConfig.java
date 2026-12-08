@@ -12,15 +12,18 @@ import com.joxette.replay.ReplayCoordinatorActor;
 import com.joxette.telemetry.TelemetryShutdownFlush;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
+import com.typesafe.config.ConfigValueFactory;
 import jakarta.annotation.PreDestroy;
 import org.apache.pekko.actor.Address;
 import org.apache.pekko.actor.CoordinatedShutdown;
 import org.apache.pekko.actor.typed.ActorRef;
 import org.apache.pekko.actor.typed.ActorSystem;
+import org.apache.pekko.actor.typed.Behavior;
 import org.apache.pekko.actor.typed.javadsl.Behaviors;
 import org.apache.pekko.cluster.MemberStatus;
 import org.apache.pekko.cluster.typed.Cluster;
 import org.apache.pekko.cluster.typed.ClusterSingleton;
+import org.apache.pekko.cluster.typed.ClusterSingletonSettings;
 import org.apache.pekko.cluster.typed.Join;
 import org.apache.pekko.cluster.typed.SingletonActor;
 import org.slf4j.Logger;
@@ -32,6 +35,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 
+import java.util.ArrayList;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +57,9 @@ import java.util.concurrent.TimeUnit;
  *   <li>A {@link Executor} backed by virtual threads is provided for offloading
  *       blocking work (DuckDB, Kafka) from actor mailbox threads via
  *       {@code context.pipeToSelf(CompletableFuture.supplyAsync(…, vtExecutor), …)}.</li>
+ *   <li>The effective {@code joxette.roles} become {@code pekko.cluster.roles}, so
+ *       {@code Member.getRoles()} reflects them, and the compaction singleton is restricted
+ *       to the {@code compaction} role.</li>
  * </ul>
  */
 @Configuration
@@ -91,6 +99,20 @@ public class PekkoConfig {
         boolean pekkoManagement =
                 clustering.getMode() == JoxetteProperties.ClusteringMode.PEKKO_MANAGEMENT;
 
+        Set<String> roles = joxetteProperties.effectiveRoles();
+        log.info("Starting Joxette with roles: {} (joxette.roles={})", roles, joxetteProperties.getRoles());
+        Set<String> unknown = NodeRoles.unknown(joxetteProperties.getRoles());
+        if (!unknown.isEmpty()) {
+            log.warn("Unknown role(s) in joxette.roles: {} (known: {}, or 'all'); passed to Pekko as-is",
+                    unknown, NodeRoles.ALL_ROLES);
+        }
+        if (!roles.contains(NodeRoles.COMPACTION)) {
+            log.info("No 'compaction' role on this node: the compaction cron, file-count monitor and retention "
+                    + "cron do not run here{}", pekkoManagement
+                    ? "; the compaction singleton runs on a member with the role"
+                    : "; POST /compaction/trigger answers 503 here (catalog mode does not route to other nodes)");
+        }
+
         Config config = buildConfig(clustering, pekkoManagement);
 
         actorSystem = ActorSystem.create(Behaviors.empty(), "joxette", config);
@@ -120,7 +142,7 @@ public class PekkoConfig {
      */
     private Config buildConfig(JoxetteProperties.Clustering clustering, boolean pekkoManagement) {
         Config base = ConfigFactory.load("pekko");
-        Config overlay = ConfigFactory.empty();
+        Config overlay = rolesOverlay(joxetteProperties.effectiveRoles());
         if (remotePort > 0) {
             overlay = overlay.withFallback(ConfigFactory.parseString(
                     "pekko.remote.artery.canonical.port = " + remotePort));
@@ -129,6 +151,24 @@ public class PekkoConfig {
             overlay = overlay.withFallback(buildManagementOverlay(clustering));
         }
         return overlay.withFallback(base);
+    }
+
+    /** {@code pekko.cluster.roles} set to the given (effective) roles. */
+    public static Config rolesOverlay(Set<String> roles) {
+        return ConfigFactory.empty().withValue("pekko.cluster.roles",
+                ConfigValueFactory.fromIterable(new ArrayList<>(roles)));
+    }
+
+    /**
+     * The compaction singleton, restricted to members with the {@code compaction} role. In
+     * {@code pekko-management} mode it lands on the oldest such member; on a node without the role
+     * {@code init} only creates a proxy. In {@code catalog} mode (one-member cluster) a node without
+     * the role never hosts it, so no compaction cron runs there.
+     */
+    public static SingletonActor<CompactionSingletonActor.CompactionCommand> compactionSingletonActor(
+            ActorSystem<?> system, Behavior<CompactionSingletonActor.CompactionCommand> behavior) {
+        return SingletonActor.of(behavior, "compaction-singleton")
+                .withSettings(ClusterSingletonSettings.create(system).withRole(NodeRoles.COMPACTION));
     }
 
     private Config buildManagementOverlay(JoxetteProperties.Clustering clustering) {
@@ -215,19 +255,19 @@ public class PekkoConfig {
      * Registers the compaction singleton and returns its proxy reference.
      *
      * <p>Exactly one {@link CompactionSingletonActor} runs across the cluster at any
-     * time.  Pekko migrates it automatically on node failure.  All callers (scheduler
-     * and REST controller) communicate via this proxy, which buffers messages during
-     * migration so callers need no awareness of re-election.
+     * time, on a member with the {@code compaction} role.  Pekko migrates it automatically
+     * on node failure.  All callers (file-count monitor and REST controller) communicate via
+     * this proxy, which buffers messages during migration so callers need no awareness of
+     * re-election.  Callers check {@code CompactionNodeAvailability} first, because the proxy
+     * buffers indefinitely when no member has the role.
      */
     @Bean
     public ActorRef<CompactionSingletonActor.CompactionCommand> compactionSingleton(
             ActorSystem<Void> system,
             @org.springframework.beans.factory.annotation.Qualifier("pekkoVtExecutor") Executor vtExecutor) {
         ClusterSingleton singleton = ClusterSingleton.get(system);
-        return singleton.init(
-                SingletonActor.of(
-                        CompactionSingletonActor.create(compactionService, joxetteProperties, vtExecutor),
-                        "compaction-singleton"));
+        return singleton.init(compactionSingletonActor(system,
+                CompactionSingletonActor.create(compactionService, joxetteProperties, vtExecutor)));
     }
 
     /**

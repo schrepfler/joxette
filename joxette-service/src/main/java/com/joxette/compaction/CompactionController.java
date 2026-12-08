@@ -49,7 +49,12 @@ import java.util.List;
  * <p>The endpoint returns {@code 202 Accepted} with the initial
  * {@link CompactionRun} record (status {@code "running"}).  Use
  * {@code GET /compaction/history} or {@code GET /compaction/status} to follow
- * progress.  Returns {@code 409 Conflict} if a compaction is already running.
+ * progress.  Returns {@code 409 Conflict} if a compaction is already running, and
+ * {@code 503} when no compaction node is available: in {@code catalog} clustering mode a
+ * node without the {@code compaction} role (triggers are not routed to other processes);
+ * in {@code pekko-management} mode a cluster with no reachable, Up {@code compaction}
+ * member. Otherwise the trigger goes to the compaction singleton, which in
+ * {@code pekko-management} mode may run on another node.
  */
 @Tag(name = "Compaction",
      description = "Manage DuckLake compaction runs that merge small Parquet files to reduce read amplification.")
@@ -68,6 +73,7 @@ public class CompactionController {
     private final JoxetteProperties   props;
     private final BackgroundTaskRegistry taskRegistry;
     private final CompactionLockManager lockManager;
+    private final com.joxette.cluster.CompactionNodeAvailability compactionAvailability;
 
     public CompactionController(
             CompactionService compactionService,
@@ -77,7 +83,8 @@ public class CompactionController {
             ActorSystem<?> system,
             JoxetteProperties props,
             BackgroundTaskRegistry taskRegistry,
-            CompactionLockManager lockManager) {
+            CompactionLockManager lockManager,
+            com.joxette.cluster.CompactionNodeAvailability compactionAvailability) {
         this.compactionService   = compactionService;
         this.retentionService    = retentionService;
         this.reconciliationService = reconciliationService;
@@ -86,6 +93,7 @@ public class CompactionController {
         this.props               = props;
         this.taskRegistry        = taskRegistry;
         this.lockManager         = lockManager;
+        this.compactionAvailability = compactionAvailability;
     }
 
     // =========================================================================
@@ -156,6 +164,11 @@ public class CompactionController {
                       "detail": "Compaction already in progress",
                       "errorCode": "ERR_CONFLICT"
                     }"""))),
+        @ApiResponse(responseCode = "503", description = "No compaction node available: this node lacks the " +
+                "`compaction` role in catalog clustering mode, or no reachable cluster member has it in " +
+                "pekko-management mode",
+            content = @Content(mediaType = "application/problem+json",
+                schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))
     })
@@ -168,6 +181,7 @@ public class CompactionController {
                     schema = @Schema(implementation = TriggerRequest.class),
                     examples = @ExampleObject(value = "{\"targets\": [\"order\", \"payment\"]}")))
             @Valid @RequestBody(required = false) TriggerRequest body) {
+        compactionAvailability.requireAvailableForTrigger();
         List<String> targets = (body != null) ? body.targets() : null;
         String traceparent = com.joxette.telemetry.TraceParent.current();
         CompactionSingletonActor.TriggerReply reply = AskPattern.<CompactionSingletonActor.CompactionCommand, CompactionSingletonActor.TriggerReply>ask(

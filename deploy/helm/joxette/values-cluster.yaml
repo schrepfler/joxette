@@ -54,6 +54,8 @@ tiers:
         enabled: false
   compaction:
     enabled: true
+    # Only this tier runs compaction/retention; the singleton is restricted to
+    # the `compaction` Pekko role.
     roles: [compaction]
     replayEnabled: false
 

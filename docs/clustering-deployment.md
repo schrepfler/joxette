@@ -20,10 +20,12 @@ multi-instance deployment.
   pointed at the same embedded catalog file **will corrupt it**. Horizontal
   scale-out therefore requires a shared catalog backend — **Quack (Stage 2)** or
   **PostgreSQL (Stage 3)** — from [`catalog-scaling.md`](catalog-scaling.md).
-- **Roles, not replicas, are the scaling lever.** `joxette.roles` decides which
-  subsystems start on a node: `recorder`, `entity-router`, `compaction`,
-  `replay`. Scale recorders and replay nodes horizontally; keep compaction to a
-  single active node.
+- **Roles label tiers; only `compaction` is enforced.** `joxette.roles`
+  (`recorder`, `entity-router`, `compaction`, `replay`, default `all`) becomes
+  the node's Pekko cluster roles. Today only `compaction` changes behaviour: the
+  compaction singleton, its cron, the file-count monitor and the retention cron
+  run only on nodes with it (§3). Scale recorders and replay nodes horizontally;
+  keep compaction to a single active node.
 - **Cross-process coordination runs through the shared catalog, not Pekko.**
   Each process currently forms its **own single-node Pekko cluster** (see
   [Pekko: current single-node model](#pekko-current-single-node-model)). What
@@ -129,36 +131,81 @@ Spring context if `ATTACH` fails, and `CatalogHealthIndicator` surfaces it at
 
 ## 3. Instance roles
 
-`joxette.roles` (a list) selects which subsystems start. Gating is implemented
-by `@ConditionalOnRole("<role>")` (backed by `OnRoleCondition`, a Spring
-`Condition` that binds `joxette.roles` from any property source). Default is
-`[all]`.
+`joxette.roles` (a list; env `JOXETTE_ROLES`, comma-separated) names this node's
+roles. Unset, empty, or containing `all` means every role, so local runs, docker
+compose and the embedded all-in-one pod behave as before. The effective set is
+also passed to Pekko as `pekko.cluster.roles`, so `Member.getRoles()` (and
+`GET /instances/topology`) shows it (Pekko adds its own `dc-default`).
 
-| Role | What it starts | Gated component(s) |
+**Only `compaction` is enforced.** `recorder`, `entity-router` and `replay` are
+labels for now: every node still runs Kafka consumers (unless
+`joxette.recording.enabled=false`) and the replay API (unless
+`joxette.replay.enabled=false`).
+
+| Role | Effect today | Component(s) |
 |---|---|---|
-| `recorder` | Kafka consumers writing to general cassettes | `RecordingStartupRunner` |
-| `entity-router` | Entity extraction/routing within the recording pipeline (**requires `recorder`**) | recording pipeline |
-| `compaction` | Cron compaction + retention jobs and `POST /compaction/trigger` | `CompactionSingletonActor` (cron timer), `CassetteFileCountMonitor`, `RetentionScheduler` |
-| `replay` | The `GET/POST /cassettes/**` replay API | replay controllers |
-| `all` | Synthetic alias → all four roles (default) | — |
+| `compaction` | **Enforced.** The compaction singleton (and its cron), the file-count-triggered compaction monitor and the retention cron run only on nodes with this role | `CompactionSingletonActor` (`ClusterSingletonSettings.withRole("compaction")`), `CassetteFileCountMonitor` and `RetentionScheduler` (`@ConditionalOnCompactionRole`) |
+| `recorder` | Label only | — |
+| `entity-router` | Label only | — |
+| `replay` | Label only (use `joxette.replay.enabled`) | — |
+| `all` | Alias for all four roles (default) | — |
 
-The active set is logged at startup (`Starting Joxette with roles: […]`) and
-reported under `GET /health` (`roles`, `instanceId`). `replay` can additionally
-be turned off independently with `joxette.replay.enabled=false`.
+`joxette.compaction.enabled=false` still turns off the cron, the file-count
+monitor and the retention cron on a node that has the role.
+
+### Where compaction runs
+
+- **`catalog` mode** (default; each process is its own one-member cluster): a
+  node without the `compaction` role never hosts the compaction singleton, so no
+  compaction cron, threshold check or retention cron runs there.
+- **`pekko-management` mode** (shared cluster): the singleton is restricted to
+  the `compaction` role, so it runs on the oldest Up member that has it, and
+  moves to another such member if that one leaves.
+
+### `POST /compaction/trigger` on a node without the role
+
+- **`pekko-management` mode:** the trigger goes to the compaction singleton
+  through its proxy, wherever it runs, exactly as before. If no reachable, Up
+  member has the `compaction` role the endpoint answers **503**
+  (`ERR_UPSTREAM_UNAVAILABLE`) instead of waiting out the proxy ask timeout.
+- **`catalog` mode:** triggers were never routed between processes, so a node
+  without the role answers **503** with a detail telling you to send the request
+  to a node with the `compaction` role (in the Helm chart, the compaction tier).
+
+### Missing compaction node
+
+`GET /health` reports `roles` (the effective set) and `compactionNodeAvailable`:
+in `catalog` mode whether this node has the role, in `pekko-management` mode
+whether any reachable, Up member has it. It is informational and never makes
+the node unhealthy. In `pekko-management` mode a membership change that leaves
+no reachable compaction member logs a WARN (at most once every 5 minutes) and an
+INFO when one is back.
+
+The active set is logged at startup (`Starting Joxette with roles: […]`);
+unknown role names are logged as a WARN and passed to Pekko as-is.
 
 ```yaml
 # All-in-one (default)
 joxette: { roles: [all] }
 
-# Dedicated write node — Kafka consumers + entity routing, no API, no compaction
+# Write node — no compaction (recorder/entity-router are labels)
 joxette: { roles: [recorder, entity-router] }
 
 # Single compaction/maintenance node
 joxette: { roles: [compaction] }
 
-# Stateless read-only replay node
+# Read node — no compaction; also set joxette.recording.enabled=false
 joxette: { roles: [replay] }
 ```
+
+### Follow-ups
+
+Only `compaction` is enforced. Gating Kafka consumers on `recorder`, entity
+routing on `entity-router` and the replay API on `replay` is not implemented;
+until then use `joxette.recording.enabled` and `joxette.replay.enabled` for
+those tiers. (ADR-0001 removed the earlier static role system; the `compaction`
+role is a narrow exception to it, because the singleton needs a placement rule
+in a shared cluster.)
 
 ---
 
@@ -242,7 +289,8 @@ row in the `compaction_locks` table (plain DuckDB, not DuckLake):
 
 Because the lock lives in the shared catalog, it works across processes **when the
 catalog is shared (Stage 2/3)**. This is what makes it safe even if more than one
-`compaction` node is accidentally running.
+`compaction`-role node is running (in `catalog` mode each such node runs its own
+singleton and cron).
 
 ### 4.3 `joxette_instances` heartbeat registry (observability)
 
@@ -275,7 +323,8 @@ Consequences for deployment:
 
 - The **`ClusterSingleton` compaction actor is per-process**, not cluster-wide. It
   prevents overlapping compaction *within* a process; it does **not** elect a
-  single compaction node across pods.
+  single compaction node across pods. It only runs in processes with the
+  `compaction` role (§3).
 - Cross-pod compaction safety comes from the **`compaction_locks` table**
   (§4.2), not from Pekko. The practical rule is therefore: **run exactly one
   `compaction`-role node**, and rely on the lock table as a backstop.
@@ -327,7 +376,7 @@ Kafka ─▶│ recorder ×N       │   │ compaction ×1    │   │ replay 
 |---|---|---|---|
 | Recorders | `recorder`, `entity-router` | Horizontal — up to the partition count | Kafka consumer group balances partitions; KIP-848 rebalance |
 | Replay API | `replay` | Horizontal — stateless | Reads only; put behind a load balancer |
-| Compaction | `compaction` | **Exactly one** | Cron-driven; `compaction_locks` is the cross-pod backstop |
+| Compaction | `compaction` | **Exactly one** | The only tier that runs compaction/retention (role enforced); `compaction_locks` is the cross-pod backstop |
 
 A pure write-only recorder node should also set `joxette.replay.enabled=false`.
 
@@ -452,6 +501,7 @@ The same rules apply on VMs / bare metal / `docker compose`:
 ```yaml
 joxette:
   roles: [all]                       # recorder | entity-router | compaction | replay | all
+                                     # only 'compaction' is enforced (§3); also pekko.cluster.roles
 
   clustering:
     mode: catalog                    # catalog (self-join, default) | pekko-management (shared cluster)
@@ -512,11 +562,12 @@ capabilities that aren't wired yet:
 1. **Shared Pekko cluster is opt-in.** By default (`joxette.clustering.mode:
    catalog`) processes self-join one-member clusters (`seed-nodes = []`),
    `ClusterSingleton` is per-process, and cross-pod compaction safety relies on
-   the `compaction_locks` table — so **run exactly one `compaction` node**.
+   the `compaction_locks` table — so **run exactly one `compaction` node**
+   (nodes without the role run no compaction).
    Setting `joxette.clustering.mode: pekko-management` engages Pekko Management
    Cluster Bootstrap + `kubernetes-api` discovery + a `coordination.k8s.io` Lease
    behind the SBR/singleton, forming a real shared cluster where the compaction
-   singleton is genuinely cluster-wide. This requires running in Kubernetes with
+   singleton is genuinely cluster-wide and restricted to `compaction`-role members. This requires running in Kubernetes with
    the pod RBAC and headless Service described in
    [`operator-design.md`](operator-design.md) §8.2.
 2. **No shipped Kubernetes/Helm manifests.** §6 describes the intended patterns

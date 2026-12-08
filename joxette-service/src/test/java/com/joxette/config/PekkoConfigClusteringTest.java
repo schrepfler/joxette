@@ -85,4 +85,20 @@ class PekkoConfigClusteringTest {
         assertThat(new JoxetteProperties.Clustering().getMode())
                 .isEqualTo(JoxetteProperties.ClusteringMode.CATALOG);
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "'',                       'compaction,entity-router,recorder,replay'",
+            "all,                      'compaction,entity-router,recorder,replay'",
+            "compaction,               compaction",
+            "'recorder,entity-router', 'entity-router,recorder'"
+    })
+    void rolesOverlaySetsPekkoClusterRoles(String configured, String expected) {
+        JoxetteProperties props = new JoxetteProperties();
+        props.setRoles(configured.isEmpty() ? java.util.List.of() : java.util.List.of(configured.split(",")));
+        Config merged = PekkoConfig.rolesOverlay(props.effectiveRoles())
+                .withFallback(ConfigFactory.load("pekko"))
+                .resolve();
+        assertThat(merged.getStringList("pekko.cluster.roles")).containsExactly(expected.split(","));
+    }
 }

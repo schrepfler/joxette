@@ -4,6 +4,12 @@
 **Date:** 2026-06-01  
 **Authors:** Srdan Srepfler
 
+> **Amendment (2026-12-08):** `joxette.roles` is bound again for one purpose:
+> the `compaction` role decides where the compaction singleton, its cron, the
+> file-count monitor and the retention cron run (and is passed to Pekko as
+> `pekko.cluster.roles`). The other roles stay labels. See
+> [`../clustering-deployment.md`](../clustering-deployment.md) §3.
+
 ---
 
 ## Context

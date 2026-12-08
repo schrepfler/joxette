@@ -111,7 +111,10 @@ public class HealthController {
               "inlinedDataSizeBytes": 52428800,
               "flushedDataSizeBytes": 1073741824,
               "catalogPath": "./data/joxette.ducklake",
+              "recordingEnabled": true,
+              "compactionEnabled": true,
               "roles": ["compaction", "entity-router", "recorder", "replay"],
+              "compactionNodeAvailable": true,
               "instanceId": "myhost:12345",
               "cluster": {"instanceCount": 1, "alive": 1, "stale": 0}
             }""")
@@ -135,8 +138,18 @@ public class HealthController {
             String catalogPath,
             @Schema(description = "Whether recording (Kafka consumers) is enabled on this node", example = "true")
             boolean recordingEnabled,
-            @Schema(description = "Whether scheduled compaction/retention is enabled on this node", example = "true")
+            @Schema(description = "Whether scheduled compaction/retention is enabled on this node "
+                    + "(joxette.compaction.enabled; they also need the 'compaction' role)", example = "true")
             boolean compactionEnabled,
+            @Schema(description = "This node's effective roles (joxette.roles; unset or 'all' = every role), "
+                    + "sorted. Only 'compaction' is enforced",
+                    example = "[\"compaction\", \"entity-router\", \"recorder\", \"replay\"]")
+            List<String> roles,
+            @Schema(description = "Whether a node that can run compaction is available: in catalog mode, "
+                    + "whether this node has the 'compaction' role; in pekko-management mode, whether any "
+                    + "reachable, Up cluster member has it. Informational only, never makes the node unhealthy",
+                    example = "true")
+            boolean compactionNodeAvailable,
             @Schema(description = "Unique identifier for this instance in hostname:pid format",
                     example = "myhost:12345")
             String instanceId,
@@ -167,6 +180,7 @@ public class HealthController {
     private final PrometheusMeterRegistry metricsRegistry;
     private final InstanceRegistry       instanceRegistry;
     private final BackgroundTaskRegistry taskRegistry;
+    private final com.joxette.cluster.CompactionNodeAvailability compactionAvailability;
 
     /**
      * Cached consumer lag result — refreshed at most once every 15 seconds
@@ -194,7 +208,8 @@ public class HealthController {
             PrometheusMeterRegistry metricsRegistry,
             InstanceRegistry instanceRegistry,
             BackgroundTaskRegistry taskRegistry,
-            JoxetteMetrics joxetteMetrics) {
+            JoxetteMetrics joxetteMetrics,
+            com.joxette.cluster.CompactionNodeAvailability compactionAvailability) {
         this.coordinator              = coordinator;
         this.properties               = properties;
         this.brokerConnectionFactory  = brokerConnectionFactory;
@@ -203,6 +218,7 @@ public class HealthController {
         this.instanceRegistry         = instanceRegistry;
         this.taskRegistry             = taskRegistry;
         this.joxetteMetrics           = joxetteMetrics;
+        this.compactionAvailability   = compactionAvailability;
     }
 
     @PostConstruct
@@ -291,8 +307,12 @@ public class HealthController {
                       ],
                       "catalogSizeBytes": 1073741824,
                       "inlinedDataSizeBytes": 52428800,
-              "flushedDataSizeBytes": 1073741824,
-                      "catalogPath": "./data/joxette.ducklake"
+                      "flushedDataSizeBytes": 1073741824,
+                      "catalogPath": "./data/joxette.ducklake",
+                      "recordingEnabled": true,
+                      "compactionEnabled": true,
+                      "roles": ["compaction", "entity-router", "recorder", "replay"],
+                      "compactionNodeAvailable": true
                     }""")))
     })
     @GetMapping(value = "/health", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -314,6 +334,8 @@ public class HealthController {
                 properties.getCatalog().getPath(),
                 properties.getRecording().isEnabled(),
                 properties.getCompaction().isEnabled(),
+                List.copyOf(properties.effectiveRoles()),
+                compactionAvailability.available(),
                 instanceRegistry.getInstanceId(),
                 cluster,
                 bgTasks);
