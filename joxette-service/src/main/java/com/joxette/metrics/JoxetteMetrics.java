@@ -299,6 +299,18 @@ public class JoxetteMetrics {
                 .register(registry);
     }
 
+    /**
+     * Messages where a later entity matcher yielded a different id than the winning one, once per (message, entity
+     * type). Tags are entity type and topic only: never ids or ordinals.
+     */
+    public Counter entityMatcherConflicts(String entityType, String topic) {
+        return Counter.builder("joxette.entity.matcher.conflicts")
+                .description("Messages where a later entity matcher disagreed with the winning matcher's id")
+                .tag("entity_type", entityType)
+                .tag("topic", topic)
+                .register(registry);
+    }
+
     // =========================================================================
     // Kafka client metric bridging
     // =========================================================================
