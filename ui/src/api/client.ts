@@ -323,12 +323,13 @@ export interface HealthStatus {
   inlinedDataSizeBytes: number
   catalogPath: string
   recordingEnabled?: boolean
+  /** This node runs scheduled compaction/retention: joxette.compaction.enabled and the 'compaction' role. */
   compactionEnabled?: boolean
-  /** Effective node roles (joxette.roles; unset/'all' = every role), sorted. Only 'compaction' is enforced. */
+  /** This node's effective roles (joxette.roles; unset/'all' = every role), sorted. Only 'compaction' is enforced. */
   roles?: string[]
   /**
-   * Catalog mode: this node has the 'compaction' role. Pekko-management: some reachable, Up member has it.
-   * Informational; the node stays UP either way.
+   * Cluster-level: some node with the 'compaction' role is available (catalog mode: this node or a live
+   * joxette_instances row; pekko-management: a reachable, Up member). Informational; the node stays UP.
    */
   compactionNodeAvailable?: boolean
 }
@@ -1223,6 +1224,8 @@ export interface InstanceRecord {
   lastHeartbeat: string
   kafkaAssignments: Record<string, number[]>
   status: string
+  /** Effective roles; null for rows written by versions that did not record them (they ran every role). */
+  roles?: string[] | null
 }
 
 export interface MemberView {

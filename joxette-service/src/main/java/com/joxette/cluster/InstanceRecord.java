@@ -16,11 +16,14 @@ import java.util.Map;
  * @param instanceId         stable {@code hostname:pid} identifier
  * @param recordingEnabled   whether Kafka consumers start on this node
  * @param compactionEnabled  whether scheduled compaction/retention runs on this node
+ *                           ({@code joxette.compaction.enabled} and the {@code compaction} role)
  * @param catalogBackend     one of {@code EMBEDDED_DUCKDB}, {@code QUACK}, {@code POSTGRESQL}
  * @param startedAt          when this JVM process started
  * @param lastHeartbeat      timestamp of the most recent 30-second heartbeat
  * @param kafkaAssignments   map of topic → assigned partition numbers
  * @param status             {@code "alive"} or {@code "stale"} (computed)
+ * @param roles              the instance's effective roles ({@code joxette.roles}); {@code null}
+ *                           for rows written before roles were recorded (those ran every role)
  */
 public record InstanceRecord(
         String instanceId,
@@ -30,5 +33,6 @@ public record InstanceRecord(
         Instant startedAt,
         Instant lastHeartbeat,
         Map<String, List<Integer>> kafkaAssignments,
-        String status
+        String status,
+        List<String> roles
 ) {}

@@ -13,6 +13,13 @@ describe('NodeRolesCard', () => {
     expect(getByText('recorder')).toBeTruthy()
     expect(getByText('compaction node available')).toBeTruthy()
   })
+  it('shows the cluster-level flag even when this node lacks the role', () => {
+    const { getByText, queryByText } = render(
+      <NodeRolesCard health={{ roles: ['replay'], compactionNodeAvailable: true }} />)
+    expect(getByText('replay')).toBeTruthy()
+    expect(getByText('compaction node available')).toBeTruthy()
+    expect(queryByText('no compaction node')).toBeNull()
+  })
   it('warns when no compaction node is available', () => {
     const { getByText } = render(
       <NodeRolesCard health={{ roles: ['replay'], compactionNodeAvailable: false }} />)

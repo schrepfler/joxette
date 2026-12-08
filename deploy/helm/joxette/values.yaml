@@ -120,9 +120,11 @@ tiers:
         # opt in once the adapter is confirmed serving this metric.
         enabled: false
   compaction:
-    # The only tier that runs compaction/retention. Disabling it leaves the
-    # release with no compaction node (/health compactionNodeAvailable=false,
-    # POST /compaction/trigger answers 503).
+    # The only tier that runs compaction/retention. Gets its own Service,
+    # <fullname>-compaction: in catalog clustering mode send POST
+    # /compaction/trigger there (other pods answer 503). Disabling the tier
+    # leaves the release with no compaction node (/health
+    # compactionNodeAvailable=false, a WARN every 5 min, trigger answers 503).
     enabled: true
     # replicas always 1 — the chart pins it regardless of this value.
     roles: [compaction]

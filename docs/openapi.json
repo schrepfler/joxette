@@ -9776,6 +9776,12 @@
           },
           "status" : {
             "type" : "string"
+          },
+          "roles" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
           }
         }
       },
@@ -10029,7 +10035,7 @@
           },
           "compactionEnabled" : {
             "type" : "boolean",
-            "description" : "Whether scheduled compaction/retention is enabled on this node (joxette.compaction.enabled; they also need the 'compaction' role)",
+            "description" : "Whether scheduled compaction/retention runs on this node: joxette.compaction.enabled and the 'compaction' role",
             "example" : true
           },
           "roles" : {
@@ -10042,7 +10048,7 @@
           },
           "compactionNodeAvailable" : {
             "type" : "boolean",
-            "description" : "Whether a node that can run compaction is available: in catalog mode, whether this node has the 'compaction' role; in pekko-management mode, whether any reachable, Up cluster member has it. Informational only, never makes the node unhealthy",
+            "description" : "Cluster-level: whether some node with the 'compaction' role is available. Catalog mode: this node or a live joxette_instances row has the role; pekko-management mode: a reachable, Up cluster member has it. This node's own role is in 'roles'. Informational only, never makes the node unhealthy",
             "example" : true
           },
           "instanceId" : {

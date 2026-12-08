@@ -493,7 +493,8 @@ public class SchemaManager {
                     catalog_backend    VARCHAR     NOT NULL,
                     started_at         TIMESTAMPTZ NOT NULL,
                     last_heartbeat     TIMESTAMPTZ NOT NULL,
-                    kafka_assignments  JSON
+                    kafka_assignments  JSON,
+                    node_roles         VARCHAR
                 )
                 """);
 
@@ -839,6 +840,10 @@ public class SchemaManager {
               "ALTER TABLE joxette_instances ADD COLUMN IF NOT EXISTS recording_enabled BOOLEAN DEFAULT true" },
             { "add_compaction_enabled",
               "ALTER TABLE joxette_instances ADD COLUMN IF NOT EXISTS compaction_enabled BOOLEAN DEFAULT true" },
+            // Comma-separated effective roles (NodeRoles). Not named "roles": drop_roles above
+            // removes that legacy column on every startup.
+            { "add_node_roles",
+              "ALTER TABLE joxette_instances ADD COLUMN IF NOT EXISTS node_roles VARCHAR" },
         };
         for (String[] m : migrations) {
             try (Statement st = conn.createStatement()) {

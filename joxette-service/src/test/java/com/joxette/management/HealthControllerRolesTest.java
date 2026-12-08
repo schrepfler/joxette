@@ -49,7 +49,9 @@ class HealthControllerRolesTest {
             "CATALOG,          '',                      false, 'compaction,entity-router,recorder,replay', true",
             "CATALOG,          'recorder,entity-router', false, 'entity-router,recorder',                   false",
             "PEKKO_MANAGEMENT, replay,                  true,  replay,                                     true",
-            "PEKKO_MANAGEMENT, replay,                  false, replay,                                     false"
+            "PEKKO_MANAGEMENT, replay,                  false, replay,                                     false",
+            // catalog mode: another live instance with the role counts (cluster-level flag)
+            "CATALOG,          replay,                  true,  replay,                                     true"
     })
     void reportsRolesAndCompactionNodeAvailability(JoxetteProperties.ClusteringMode mode, String roles,
                                                    boolean otherHasCompaction, String expectedRoles,
@@ -62,6 +64,13 @@ class HealthControllerRolesTest {
                 ? List.of(new ClusterEventListener.MemberView("self", "up", true, props.effectiveRoles()),
                           new ClusterEventListener.MemberView("other", "up", true, Set.of("compaction")))
                 : List.of(new ClusterEventListener.MemberView("self", "up", true, props.effectiveRoles())));
+
+        if (mode == JoxetteProperties.ClusteringMode.CATALOG) {
+            availability.onRegistry(otherHasCompaction
+                    ? List.of(new com.joxette.cluster.InstanceRecord("other:1", true, true, "QUACK",
+                            java.time.Instant.EPOCH, java.time.Instant.EPOCH, Map.of(), "alive", List.of("compaction")))
+                    : List.of());
+        }
 
         RecordingCoordinator coordinator = mock(RecordingCoordinator.class);
         when(coordinator.listRunning()).thenReturn(Map.of());

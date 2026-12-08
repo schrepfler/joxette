@@ -314,4 +314,34 @@ class JoxetteClusterResourcesTest {
         assertThat(JoxetteClusterResources.build(cluster(spec)))
                 .noneMatch(PodDisruptionBudget.class::isInstance);
     }
+
+    @Test
+    void sharedBackendAddsACompactionTierServiceAndTriggerEndpointEnv() {
+        JoxetteClusterSpec spec = new JoxetteClusterSpec();
+        spec.setImage("joxette-service:test");
+        spec.getCatalog().setBackend(CatalogBackend.quack);
+        spec.getCatalog().setUri("quack://q:5432/joxette");
+
+        var objs = JoxetteClusterResources.build(cluster(spec));
+        Service svc = objs.stream().filter(Service.class::isInstance).map(Service.class::cast)
+                .filter(s -> s.getMetadata().getName().equals("prod-compaction"))
+                .findFirst().orElseThrow();
+        assertThat(svc.getSpec().getSelector())
+                .containsEntry("app.kubernetes.io/component", "compaction");
+        assertThat(objs).filteredOn(Deployment.class::isInstance)
+                .map(Deployment.class::cast)
+                .allSatisfy(d -> assertThat(d.getSpec().getTemplate().getSpec().getContainers().get(0).getEnv())
+                        .anyMatch(e -> "JOXETTE_COMPACTION_TRIGGER-ENDPOINT".equals(e.getName())
+                                && "http://prod-compaction:8080".equals(e.getValue())));
+    }
+
+    @Test
+    void embeddedHasNoCompactionTierService() {
+        JoxetteClusterSpec spec = new JoxetteClusterSpec();
+        spec.setImage("joxette-service:test");
+        spec.getCatalog().setBackend(CatalogBackend.embedded);
+        assertThat(JoxetteClusterResources.build(cluster(spec)))
+                .filteredOn(Service.class::isInstance).map(Service.class::cast)
+                .noneMatch(s -> s.getMetadata().getName().endsWith("-compaction"));
+    }
 }

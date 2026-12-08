@@ -154,4 +154,71 @@ class CompactionNodeAvailabilityTest {
                     .hasMessageContaining("'compaction' role");
         }
     }
+
+    // ---------------------------------------------------------------------
+    // catalog mode: cluster-level availability from the joxette_instances registry
+    // ---------------------------------------------------------------------
+
+    private static InstanceRecord row(String id, String status, List<String> roles) {
+        return new InstanceRecord(id, true, true, "QUACK", java.time.Instant.EPOCH, java.time.Instant.EPOCH,
+                java.util.Map.of(), status, roles);
+    }
+
+    static Stream<Arguments> registries() {
+        return Stream.of(
+                Arguments.of(List.of(row("self:1", "alive", List.of("recorder")),
+                                     row("cmp:1", "alive", List.of("compaction"))), true),
+                Arguments.of(List.of(row("self:1", "alive", List.of("recorder")),
+                                     row("cmp:1", "stale", List.of("compaction"))), false),
+                Arguments.of(List.of(row("self:1", "alive", List.of("recorder")),
+                                     row("old:1", "alive", null)), true),          // legacy row: every role
+                Arguments.of(List.of(row("self:1", "alive", List.of("recorder")),
+                                     row("rep:1", "alive", List.of("replay"))), false));
+    }
+
+    @ParameterizedTest
+    @MethodSource("registries")
+    void catalog_availabilityIsSomeLiveInstanceWithTheRole(List<InstanceRecord> rows, boolean expected) {
+        var a = new CompactionNodeAvailability(props(JoxetteProperties.ClusteringMode.CATALOG, "recorder"), now::get);
+        a.onRegistry(rows);
+        assertThat(a.available()).isEqualTo(expected);
+        assertThat(warnings()).isEqualTo(expected ? 0 : 1);
+        // Triggers are never routed in catalog mode: 503 on this node either way.
+        assertThatThrownBy(a::requireAvailableForTrigger).isInstanceOf(UpstreamUnavailableException.class);
+    }
+
+    @Test
+    void catalog_noWarnWhileThisNodeHasTheRole() {
+        var a = new CompactionNodeAvailability(props(JoxetteProperties.ClusteringMode.CATALOG, "compaction"), now::get);
+        a.onRegistry(List.of(row("self:1", "alive", List.of("compaction"))));
+        a.onRegistry(List.of());
+        assertThat(a.available()).isTrue();
+        assertThat(warnings()).isZero();
+    }
+
+    @Test
+    void catalog_warnIsRateLimitedAcrossHeartbeats() {
+        var a = new CompactionNodeAvailability(props(JoxetteProperties.ClusteringMode.CATALOG, "recorder"), now::get);
+        var none = List.of(row("self:1", "alive", List.of("recorder")));
+        a.onRegistry(none);
+        now.addAndGet(30_000);
+        a.onRegistry(none);
+        assertThat(warnings()).isEqualTo(1);
+        now.addAndGet(CompactionNodeAvailability.WARN_INTERVAL.toMillis());
+        a.onRegistry(none);
+        assertThat(warnings()).isEqualTo(2);
+    }
+
+    @Test
+    void catalog_triggerDetailNamesTheEndpointAndLiveCompactionInstances() {
+        JoxetteProperties p = props(JoxetteProperties.ClusteringMode.CATALOG, "replay");
+        p.getCompaction().setTriggerEndpoint("http://joxette-compaction:8080");
+        var a = new CompactionNodeAvailability(p, now::get);
+        a.onRegistry(List.of(row("self:1", "alive", List.of("replay")),
+                             row("cmp-0:7", "alive", List.of("compaction"))));
+        assertThatThrownBy(a::requireAvailableForTrigger)
+                .isInstanceOf(UpstreamUnavailableException.class)
+                .hasMessageContaining("http://joxette-compaction:8080")
+                .hasMessageContaining("cmp-0:7");
+    }
 }

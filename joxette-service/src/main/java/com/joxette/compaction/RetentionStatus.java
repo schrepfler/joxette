@@ -10,7 +10,8 @@ import java.time.Instant;
  * @param lastRun           most-recent entry from {@code retention_history};
  *                          {@code null} if no run has ever occurred
  * @param nextScheduledRun  next cron fire time, or {@code null} if it cannot be
- *                          determined (e.g. the cron expression is invalid)
+ *                          determined (e.g. the cron expression is invalid) or no cron runs on
+ *                          this node (no {@code compaction} role, or compaction.enabled=false)
  * @param running           {@code true} while a retention run is actively executing
  */
 @Schema(description = "Live retention enforcement status summary", example = """

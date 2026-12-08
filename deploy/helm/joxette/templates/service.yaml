@@ -14,6 +14,33 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
       protocol: TCP
+{{- if and (ne .Values.catalog.backend "embedded") .Values.tiers.compaction.enabled }}
+---
+{{- /*
+Compaction-tier Service — reaches only the pod(s) with the `compaction` role. In
+catalog clustering mode POST /compaction/trigger must be sent here: the main
+Service load-balances across every tier, and pods without the role answer 503
+(triggers are not routed between processes). Pods get its URL as
+JOXETTE_COMPACTION_TRIGGER-ENDPOINT for the 503 detail.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "joxette.fullname" . }}-compaction
+  labels:
+    {{- include "joxette.labels" . | nindent 4 }}
+    app.kubernetes.io/component: compaction
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "joxette.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: compaction
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
 {{- if eq .Values.clustering.mode "pekko-management" }}
 ---
 {{- /*

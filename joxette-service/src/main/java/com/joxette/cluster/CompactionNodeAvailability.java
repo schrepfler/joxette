@@ -10,22 +10,31 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.Collection;
+import java.util.List;
 import java.util.function.LongSupplier;
 
 /**
- * Whether a node that can run the compaction singleton is available.
+ * Whether some node that can run compaction is available, cluster-wide, in both clustering modes.
  *
  * <ul>
- *   <li>{@code catalog} mode: every process is its own one-member cluster and triggers are never
- *       routed to another process, so the answer is this node's own {@code compaction} role.</li>
+ *   <li>{@code catalog} mode: every process is its own one-member Pekko cluster, so the answer comes
+ *       from the shared {@code joxette_instances} registry: this node has the {@code compaction}
+ *       role, or some {@code alive} instance row lists it ({@link InstanceRegistry} pushes each
+ *       snapshot in via {@link #onRegistry}). Rows written before roles were recorded count as
+ *       having every role.</li>
  *   <li>{@code pekko-management} mode: the singleton is restricted to the {@code compaction} role,
- *       so the answer is whether any reachable, Up member has it. {@link ClusterEventListener}
- *       feeds membership changes in; when none has the role a WARN is logged, at most once per
- *       {@link #WARN_INTERVAL}.</li>
+ *       so the answer is whether any reachable, Up member has it ({@link ClusterEventListener}
+ *       feeds membership changes into {@link #onMembership}).</li>
  * </ul>
  *
- * <p>Reported under {@code GET /health} ({@code compactionNodeAvailable}); it never makes the node
- * unhealthy. {@code POST /compaction/trigger} answers 503 when it is false.
+ * <p>When no node has the role a WARN is logged (at most once per {@link #WARN_INTERVAL}; in
+ * pekko-management on membership changes, in catalog mode on registry heartbeats, every 30 s) and
+ * an INFO when one is back. Reported under {@code GET /health} ({@code compactionNodeAvailable});
+ * it never makes the node unhealthy.
+ *
+ * <p>{@code POST /compaction/trigger} needs more than availability in catalog mode: triggers are
+ * not routed between processes, so a node without the role answers 503 even when another
+ * instance has it ({@link #requireAvailableForTrigger}).
  */
 @Component
 public class CompactionNodeAvailability {
@@ -38,6 +47,8 @@ public class CompactionNodeAvailability {
     private final LongSupplier clock;
 
     private volatile boolean clusterHasCompactionMember;
+    private volatile boolean registryHasCompactionInstance;
+    private volatile List<String> registryCompactionInstances = List.of();
     private long lastWarnAt = Long.MIN_VALUE;
     private boolean warned;
 
@@ -60,15 +71,16 @@ public class CompactionNodeAvailability {
         return props.hasRole(NodeRoles.COMPACTION);
     }
 
-    /** See the class doc for what "available" means in each clustering mode. */
+    /** Cluster-level: see the class doc for how each clustering mode decides. */
     public boolean available() {
-        return pekkoManagement() ? clusterHasCompactionMember : localNodeHasRole();
+        return pekkoManagement()
+                ? clusterHasCompactionMember
+                : localNodeHasRole() || registryHasCompactionInstance;
     }
 
     /**
-     * Called on every membership or reachability change with the full current membership.
-     * Normally called only from the listener actor's mailbox; synchronized so tests and any other
-     * caller see consistent WARN state.
+     * pekko-management: called on every membership or reachability change with the full current
+     * membership (from the listener actor's mailbox).
      */
     public synchronized void onMembership(Collection<ClusterEventListener.MemberView> members) {
         boolean anyUp = false;
@@ -80,42 +92,86 @@ public class CompactionNodeAvailability {
         }
         clusterHasCompactionMember = found;
         if (!pekkoManagement()) return;
+        report(found, anyUp, "No reachable, Up cluster member has the 'compaction' role (" + members.size()
+                + " member(s) known)");
+    }
 
+    /**
+     * catalog mode: called with each {@code joxette_instances} snapshot (startup and every
+     * heartbeat). Ignored for availability in pekko-management mode.
+     */
+    public synchronized void onRegistry(List<InstanceRecord> instances) {
+        List<String> withRole = instances.stream()
+                .filter(r -> "alive".equals(r.status()))
+                .filter(r -> hasCompactionRole(r.roles()))
+                .map(InstanceRecord::instanceId)
+                .sorted()
+                .toList();
+        registryCompactionInstances = withRole;
+        registryHasCompactionInstance = !withRole.isEmpty();
+        if (pekkoManagement()) return;
+        boolean anyAlive = instances.stream().anyMatch(r -> "alive".equals(r.status()));
+        boolean found = localNodeHasRole() || !withRole.isEmpty();
+        report(found, anyAlive || localNodeHasRole(), "No live instance in joxette_instances has the "
+                + "'compaction' role (" + instances.size() + " row(s))");
+    }
+
+    /** Legacy rows (written before roles were recorded) have null roles: they ran everything. */
+    static boolean hasCompactionRole(List<String> roles) {
+        return roles == null || roles.isEmpty() || roles.contains(NodeRoles.COMPACTION)
+                || roles.contains(NodeRoles.ALL);
+    }
+
+    private void report(boolean found, boolean anyLive, String what) {
         if (found) {
             if (warned) {
-                log.info("A reachable cluster member with the 'compaction' role is available again; "
-                        + "the compaction singleton can run");
+                log.info("A node with the 'compaction' role is available again; compaction and retention can run");
                 warned = false;
             }
             return;
         }
-        if (!anyUp) return; // cluster still forming
+        if (!anyLive) return; // cluster still forming / registry not read yet
         long now = clock.getAsLong();
         if (lastWarnAt == Long.MIN_VALUE || now - lastWarnAt >= WARN_INTERVAL.toMillis()) {
             lastWarnAt = now;
             warned = true;
-            log.warn("No reachable, Up cluster member has the 'compaction' role ({} member(s) known): "
-                    + "scheduled and threshold compaction will not run and POST /compaction/trigger "
-                    + "answers 503 until one joins. Set joxette.roles (JOXETTE_ROLES) to include "
-                    + "'compaction' on at least one node.", members.size());
+            log.warn("{}: scheduled compaction, threshold compaction and retention will not run, and "
+                    + "POST /compaction/trigger answers 503, until one is available. Set joxette.roles "
+                    + "(JOXETTE_ROLES) to include 'compaction' on at least one node.", what);
         }
     }
 
     /**
-     * Throws a 503 when no compaction node is available, so a manual trigger fails fast instead of
-     * waiting out the singleton-proxy ask timeout.
+     * Throws a 503 when this node cannot have a trigger run: pekko-management with no compaction
+     * member (fails fast instead of waiting out the singleton-proxy ask timeout), or catalog mode on
+     * a node without the role (triggers are never routed between processes).
      */
     public void requireAvailableForTrigger() {
-        if (available()) return;
         if (pekkoManagement()) {
+            if (clusterHasCompactionMember) return;
             throw new UpstreamUnavailableException(
                     "No compaction node available: no reachable, Up cluster member has the 'compaction' "
                     + "role, so the compaction singleton cannot run. Start a node whose joxette.roles "
                     + "includes 'compaction'.");
         }
-        throw new UpstreamUnavailableException(
-                "No compaction node available: this node's roles are " + props.effectiveRoles()
-                + " (no 'compaction' role) and in joxette.clustering.mode=catalog triggers are not "
-                + "routed to other nodes. Send POST /compaction/trigger to a node with the 'compaction' role.");
+        if (localNodeHasRole()) return;
+        StringBuilder detail = new StringBuilder("This node cannot run compaction: its roles are ")
+                .append(props.effectiveRoles())
+                .append(" (no 'compaction' role) and in joxette.clustering.mode=catalog triggers are not "
+                        + "routed to other nodes. ");
+        String endpoint = props.getCompaction().getTriggerEndpoint();
+        if (endpoint != null && !endpoint.isBlank()) {
+            detail.append("Send POST /compaction/trigger to ").append(endpoint.strip())
+                  .append(" (the compaction tier).");
+        } else {
+            detail.append("Send POST /compaction/trigger to a node with the 'compaction' role.");
+        }
+        List<String> instances = registryCompactionInstances;
+        if (!instances.isEmpty()) {
+            detail.append(" Live instances with the role: ").append(instances).append('.');
+        } else {
+            detail.append(" No live instance currently has the role.");
+        }
+        throw new UpstreamUnavailableException(detail.toString());
     }
 }

@@ -83,6 +83,9 @@ public final class JoxetteClusterResources {
                         spec.getTiers().getReplay().getResources()));
             }
             if (spec.getTiers().getCompaction().isEnabled()) {
+                // Only this tier has the `compaction` role; in catalog clustering mode
+                // POST /compaction/trigger must reach it directly (mirrors the Helm chart).
+                out.add(compactionService(name));
                 // Compaction is pinned to a single active node regardless of spec.
                 out.add(tierDeployment(name, spec, "compaction",
                         List.of("compaction"), false, 1,
@@ -277,6 +280,21 @@ public final class JoxetteClusterResources {
                 .build();
     }
 
+    /** Mirrors deploy/helm/joxette/templates/service.yaml {@code <fullname>-compaction}. */
+    private static Service compactionService(String name) {
+        Map<String, String> l = labels(name);
+        l.put("app.kubernetes.io/component", "compaction");
+        Map<String, String> sel = selector(name);
+        sel.put("app.kubernetes.io/component", "compaction");
+        return new ServiceBuilder()
+                .withNewMetadata().withName(name + "-compaction").withLabels(l).endMetadata()
+                .withNewSpec()
+                .withSelector(sel)
+                .addNewPort().withName("http").withPort(HTTP_PORT).withNewTargetPort("http").endPort()
+                .endSpec()
+                .build();
+    }
+
     private static Service headlessService(String name, JoxetteClusterSpec spec) {
         boolean mgmt = spec.getClustering().getMode() == ClusteringMode.pekko_management;
         var builder = new ServiceBuilder()
@@ -319,6 +337,10 @@ public final class JoxetteClusterResources {
         add(env, "JOXETTE_ROLES", String.join(",", roles));
         add(env, "JOXETTE_REPLAY_ENABLED", String.valueOf(replayEnabled));
         add(env, "JOXETTE_CLUSTERING_MODE", clusteringModeValue(spec));
+        if (spec.getCatalog().getBackend() != CatalogBackend.embedded
+                && spec.getTiers().getCompaction().isEnabled()) {
+            add(env, "JOXETTE_COMPACTION_TRIGGER-ENDPOINT", "http://" + name + "-compaction:" + HTTP_PORT);
+        }
         add(env, "JOXETTE_KAFKA_BOOTSTRAP-SERVERS", spec.getKafka().getBootstrapServers());
         add(env, "JOXETTE_KAFKA_CONSUMER-GROUP", spec.getKafka().getConsumerGroup());
         add(env, "JOXETTE_KAFKA_GROUP-PROTOCOL", spec.getKafka().getGroupProtocol());

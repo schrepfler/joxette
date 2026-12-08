@@ -100,4 +100,18 @@ class ClusterRolesIntegrationTest {
                 })));
         started.expectMessage(Duration.ofSeconds(10), "started");
     }
+
+    @Test
+    void compactionSingletonDoesNotStartOnANodeWithoutTheRole() {
+        startSelfJoinedNode(props("recorder"));
+        TestProbe<String> started = kit.createTestProbe();
+        ClusterSingleton.get(kit.system()).init(PekkoConfig.compactionSingletonActor(kit.system(),
+                Behaviors.setup(ctx -> {
+                    started.getRef().tell("started");
+                    return Behaviors.empty();
+                })));
+        // The singleton manager hands over within a second or two on a role node (see the
+        // positive test); give it ample time here and require silence.
+        started.expectNoMessage(Duration.ofSeconds(3));
+    }
 }

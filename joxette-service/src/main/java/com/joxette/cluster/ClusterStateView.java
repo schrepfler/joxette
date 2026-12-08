@@ -24,6 +24,7 @@ public record ClusterStateView(
      * @param instanceId         stable {@code hostname:pid} identifier
      * @param recordingEnabled   whether Kafka consumers are started on this node
      * @param compactionEnabled  whether scheduled compaction/retention runs on this node
+     *                           ({@code joxette.compaction.enabled} and the {@code compaction} role)
      * @param catalogBackend     one of {@code EMBEDDED_DUCKDB}, {@code QUACK}, {@code POSTGRESQL}
      * @param startedAt          when this JVM process started
      * @param lastHeartbeat      timestamp of the most recent 30-second heartbeat

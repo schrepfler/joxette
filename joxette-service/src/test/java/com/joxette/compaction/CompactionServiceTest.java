@@ -233,6 +233,23 @@ class CompactionServiceTest {
         assertThat(status.nextScheduledRun()).isNotNull(); // computed from cron
     }
 
+    @org.junit.jupiter.params.ParameterizedTest(name = "{0} roles={1} enabled={2} -> next run reported={3}")
+    @org.junit.jupiter.params.provider.CsvSource({
+            "CATALOG,          compaction, true,  true",
+            "CATALOG,          recorder,   true,  false",
+            "CATALOG,          compaction, false, false",
+            "PEKKO_MANAGEMENT, recorder,   true,  true"   // the cron runs on the singleton's host
+    })
+    void getStatus_nextScheduledRun_onlyWhereTheCronRuns(JoxetteProperties.ClusteringMode mode, String role,
+                                                         boolean enabled, boolean reported) throws Exception {
+        JoxetteProperties props = testProperties();
+        props.getClustering().setMode(mode);
+        props.setRoles(List.of(role));
+        props.getCompaction().setEnabled(enabled);
+        CompactionService s = new CompactionService(duckDB, props, configRepo, TEST_METRICS, newLockManager());
+        assertThat(s.getStatus().nextScheduledRun() != null).isEqualTo(reported);
+    }
+
     @Test
     void getStatus_afterRun_showsLastRun() throws Exception {
         CompactionRun run = service.beginRun(TriggerSource.MANUAL, null);

@@ -138,16 +138,17 @@ public class HealthController {
             String catalogPath,
             @Schema(description = "Whether recording (Kafka consumers) is enabled on this node", example = "true")
             boolean recordingEnabled,
-            @Schema(description = "Whether scheduled compaction/retention is enabled on this node "
-                    + "(joxette.compaction.enabled; they also need the 'compaction' role)", example = "true")
+            @Schema(description = "Whether scheduled compaction/retention runs on this node: "
+                    + "joxette.compaction.enabled and the 'compaction' role", example = "true")
             boolean compactionEnabled,
             @Schema(description = "This node's effective roles (joxette.roles; unset or 'all' = every role), "
                     + "sorted. Only 'compaction' is enforced",
                     example = "[\"compaction\", \"entity-router\", \"recorder\", \"replay\"]")
             List<String> roles,
-            @Schema(description = "Whether a node that can run compaction is available: in catalog mode, "
-                    + "whether this node has the 'compaction' role; in pekko-management mode, whether any "
-                    + "reachable, Up cluster member has it. Informational only, never makes the node unhealthy",
+            @Schema(description = "Cluster-level: whether some node with the 'compaction' role is available. "
+                    + "Catalog mode: this node or a live joxette_instances row has the role; pekko-management "
+                    + "mode: a reachable, Up cluster member has it. This node's own role is in 'roles'. "
+                    + "Informational only, never makes the node unhealthy",
                     example = "true")
             boolean compactionNodeAvailable,
             @Schema(description = "Unique identifier for this instance in hostname:pid format",
@@ -333,7 +334,7 @@ public class HealthController {
                 flushedDataSizeBytes(),
                 properties.getCatalog().getPath(),
                 properties.getRecording().isEnabled(),
-                properties.getCompaction().isEnabled(),
+                properties.compactionScheduled(),
                 List.copyOf(properties.effectiveRoles()),
                 compactionAvailability.available(),
                 instanceRegistry.getInstanceId(),

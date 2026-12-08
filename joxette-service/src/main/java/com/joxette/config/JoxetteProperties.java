@@ -242,6 +242,14 @@ public class JoxetteProperties {
         private boolean enabled = true;
 
         /**
+         * Where to send {@code POST /compaction/trigger} when this node cannot run it
+         * (catalog clustering mode, no {@code compaction} role), e.g. the Helm chart's
+         * {@code http://<release>-compaction:8080}. Only used in the 503 detail; triggers are
+         * not forwarded. Unset = no hint.
+         */
+        private String triggerEndpoint;
+
+        /**
          * Cron expression for the scheduled compaction run.
          * Uses Spring 6-field format: {@code <sec> <min> <hour> <dom> <month> <dow>}.
          * Default: daily at 03:00:00.
@@ -518,6 +526,9 @@ public class JoxetteProperties {
             public int getMaxBatchesPerRun() { return maxBatchesPerRun; }
             public void setMaxBatchesPerRun(int maxBatchesPerRun) { this.maxBatchesPerRun = maxBatchesPerRun; }
         }
+
+        public String getTriggerEndpoint() { return triggerEndpoint; }
+        public void setTriggerEndpoint(String triggerEndpoint) { this.triggerEndpoint = triggerEndpoint; }
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -1341,6 +1352,14 @@ public class JoxetteProperties {
 
     /** True when this node has {@code role} (directly or through {@code all}/unset). */
     public boolean hasRole(String role) { return effectiveRoles().contains(role); }
+
+    /**
+     * True when this node runs the scheduled compaction/retention jobs:
+     * {@code joxette.compaction.enabled} and the {@code compaction} role.
+     */
+    public boolean compactionScheduled() {
+        return compaction.isEnabled() && hasRole(NodeRoles.COMPACTION);
+    }
 
     public Telemetry getTelemetry() { return telemetry; }
     public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }

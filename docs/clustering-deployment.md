@@ -169,17 +169,51 @@ monitor and the retention cron on a node that has the role.
   member has the `compaction` role the endpoint answers **503**
   (`ERR_UPSTREAM_UNAVAILABLE`) instead of waiting out the proxy ask timeout.
 - **`catalog` mode:** triggers were never routed between processes, so a node
-  without the role answers **503** with a detail telling you to send the request
-  to a node with the `compaction` role (in the Helm chart, the compaction tier).
+  without the role answers **503**. The detail names
+  `joxette.compaction.trigger-endpoint` when set and the live instances that have
+  the role (from `joxette_instances`). Forwarding was considered and not done:
+  the registry holds no reachable address and forwarding would have to carry the
+  API key.
+
+  **Helm/operator:** with a shared catalog, the main Service load-balances
+  across every tier, so a trigger sent there (including the UI's Trigger button)
+  usually lands on a recorder/replay pod and gets 503. The chart and the operator
+  therefore add a **compaction-tier Service, `<fullname>-compaction`** (selector
+  `app.kubernetes.io/component: compaction`), and set
+  `JOXETTE_COMPACTION_TRIGGER-ENDPOINT=http://<fullname>-compaction:8080` on
+  every pod so the 503 detail points at it. Send manual triggers there, e.g.
+  `kubectl port-forward svc/<fullname>-compaction 8080:8080`. The embedded
+  all-in-one pod has every role and needs nothing.
+
+`POST /compaction/trigger-retention` and `POST /compaction/trigger-reconciliation`
+are not gated: they run locally on whichever node receives them (per-target
+`compaction_locks` still apply).
 
 ### Missing compaction node
 
-`GET /health` reports `roles` (the effective set) and `compactionNodeAvailable`:
-in `catalog` mode whether this node has the role, in `pekko-management` mode
-whether any reachable, Up member has it. It is informational and never makes
-the node unhealthy. In `pekko-management` mode a membership change that leaves
-no reachable compaction member logs a WARN (at most once every 5 minutes) and an
-INFO when one is back.
+`GET /health` reports this node's own `roles` (effective set),
+`compactionEnabled` (this node runs the scheduled jobs: `joxette.compaction.enabled`
+**and** the role) and the cluster-level `compactionNodeAvailable`:
+
+- `catalog` mode: this node has the role, or some `alive` row in
+  `joxette_instances` does. Each instance records its effective roles in the
+  `node_roles` column on every upsert; rows from older versions (no roles) count
+  as having every role, since those processes ran everything.
+- `pekko-management` mode: some reachable, Up cluster member has the role.
+
+It is informational and never makes the node unhealthy. When no node has the
+role a WARN is logged at most once every 5 minutes, and an INFO when one is back.
+In `pekko-management` mode the check runs on membership/reachability changes, so
+a cluster that never changes after the first WARN is not re-warned; in `catalog`
+mode it runs on every registry heartbeat (30 s).
+
+`compaction_enabled` in `joxette_instances` (and the Cluster page badge) has the
+same meaning as `compactionEnabled` above. `GET /compaction/status` and
+`GET /compaction/retention-status` return `nextScheduledRun: null` on nodes where
+that cron does not run (catalog mode without the role or with
+`compaction.enabled=false`; retention likewise in both modes). In
+`pekko-management` mode the compaction schedule is still reported, because the
+cron runs on whichever member hosts the singleton.
 
 The active set is logged at startup (`Starting Joxette with roles: […]`);
 unknown role names are logged as a WARN and passed to Pekko as-is.
@@ -198,7 +232,20 @@ joxette: { roles: [compaction] }
 joxette: { roles: [replay] }
 ```
 
+### Rolling upgrade to role-restricted compaction (`pekko-management`)
+
+Pods from before this change run an unrestricted compaction singleton manager;
+new pods run one restricted to the `compaction` role. While both versions are in
+the cluster, two singleton instances can briefly run at once (the oldest member
+overall, and the oldest `compaction` member). Per-target `compaction_locks` keep
+two merges off the same table. If strict single-runner exclusivity matters for
+that window, do a full restart (scale to zero, then up) instead of a rolling
+update. Catalog mode is unaffected: each process was already its own singleton.
+
 ### Follow-ups
+
+`ReconciliationScheduler` is gated only by `joxette.reconciliation.enabled`, not
+by the role; it runs on every node. Gating it is a follow-up.
 
 Only `compaction` is enforced. Gating Kafka consumers on `recorder`, entity
 routing on `entity-router` and the replay API on `replay` is not implemented;

@@ -260,7 +260,8 @@ public final class DuckDBTestSupport {
                         catalog_backend    VARCHAR     NOT NULL,
                         started_at         TIMESTAMPTZ NOT NULL,
                         last_heartbeat     TIMESTAMPTZ NOT NULL,
-                        kafka_assignments  JSON
+                        kafka_assignments  JSON,
+                        node_roles         VARCHAR
                     )""");
 
             st.execute("CREATE SEQUENCE IF NOT EXISTS seq_retention_history START 1");
@@ -488,7 +489,7 @@ public final class DuckDBTestSupport {
      */
     public static com.joxette.cluster.InstanceRegistry newInstanceRegistry(Connection conn) {
         return new com.joxette.cluster.InstanceRegistry(
-                conn, null, null, null, new tools.jackson.databind.ObjectMapper());
+                conn, null, null, null, new tools.jackson.databind.ObjectMapper(), null);
     }
 
     /**
@@ -507,6 +508,20 @@ public final class DuckDBTestSupport {
                 ON CONFLICT (instance_id) DO UPDATE SET last_heartbeat = now()
                 """)) {
             ps.setString(1, instanceId);
+            ps.executeUpdate();
+        }
+    }
+
+    /** As {@link #registerLiveInstance(Connection, String)}, with {@code node_roles} set (comma-separated). */
+    public static void registerLiveInstance(Connection conn, String instanceId, String nodeRoles) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                INSERT INTO joxette_instances
+                    (instance_id, catalog_backend, started_at, last_heartbeat, node_roles)
+                VALUES (?, 'EMBEDDED_DUCKDB', now(), now(), ?)
+                ON CONFLICT (instance_id) DO UPDATE SET last_heartbeat = now(), node_roles = EXCLUDED.node_roles
+                """)) {
+            ps.setString(1, instanceId);
+            ps.setString(2, nodeRoles);
             ps.executeUpdate();
         }
     }

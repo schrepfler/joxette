@@ -1,7 +1,11 @@
 import type { HealthStatus } from '../api/client'
 import { cardStyle } from '../styles/shared'
 
-/** This node's roles and whether a compaction node is available, from GET /health. */
+/**
+ * This node's roles and whether some node in the cluster can run compaction, from GET /health.
+ * The roles are local; the availability badge is cluster-level (a replay pod in a healthy tiered
+ * release shows "replay" plus "compaction node available").
+ */
 export function NodeRolesCard({ health }: { health: Pick<HealthStatus, 'roles' | 'compactionNodeAvailable'> }) {
   // Older servers don't send these fields.
   if (health.roles === undefined && health.compactionNodeAvailable === undefined) return null
@@ -14,11 +18,16 @@ export function NodeRolesCard({ health }: { health: Pick<HealthStatus, 'roles' |
         ))}
         {health.compactionNodeAvailable !== undefined && (
           health.compactionNodeAvailable ? (
-            <span className="jx-badge jx-badge-success">compaction node available</span>
+            <span
+              className="jx-badge jx-badge-success"
+              title="Some node in the cluster has the 'compaction' role."
+            >
+              compaction node available
+            </span>
           ) : (
             <span
               className="jx-badge jx-badge-warn"
-              title="No node with the 'compaction' role is available: scheduled compaction does not run and POST /compaction/trigger answers 503."
+              title="No node in the cluster has the 'compaction' role: scheduled compaction and retention do not run."
             >
               no compaction node
             </span>

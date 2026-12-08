@@ -119,6 +119,10 @@ Shared environment block for all pods. `roles` and `replayEnabled` vary per tier
   value: {{ .replayEnabled | quote }}
 - name: JOXETTE_CLUSTERING_MODE
   value: {{ $ctx.Values.clustering.mode | quote }}
+{{- if and (ne $ctx.Values.catalog.backend "embedded") $ctx.Values.tiers.compaction.enabled }}
+- name: JOXETTE_COMPACTION_TRIGGER-ENDPOINT
+  value: {{ printf "http://%s-compaction:%v" (include "joxette.fullname" $ctx) $ctx.Values.service.port | quote }}
+{{- end }}
 - name: JOXETTE_KAFKA_BOOTSTRAP-SERVERS
   value: {{ $ctx.Values.kafka.bootstrapServers | quote }}
 - name: JOXETTE_KAFKA_CONSUMER-GROUP

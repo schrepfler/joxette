@@ -512,6 +512,9 @@ public class RetentionService {
     }
 
     private Instant computeNextScheduledRun() {
+        // The retention cron (RetentionScheduler) only exists on nodes with compaction.enabled and
+        // the compaction role, in both clustering modes.
+        if (!props.compactionScheduled()) return null;
         try {
             CronExpression expr = CronExpression.parse(props.getRetention().getSchedule());
             LocalDateTime next = expr.next(LocalDateTime.now());

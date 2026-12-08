@@ -200,7 +200,7 @@ public class InstanceController {
         ClusterStateView.SelfNodeView self = new ClusterStateView.SelfNodeView(
                 selfId,
                 properties.getRecording().isEnabled(),
-                properties.getCompaction().isEnabled(),
+                properties.compactionScheduled(),
                 selfRecord != null ? selfRecord.catalogBackend() : "unknown",
                 selfRecord != null ? selfRecord.startedAt() : null,
                 selfRecord != null ? selfRecord.lastHeartbeat() : null,

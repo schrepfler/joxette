@@ -69,6 +69,7 @@ public class InstanceRegistry {
     private final DuckLakeManager duckLakeManager;
     private final RecordingCoordinator coordinator;
     private final ObjectMapper objectMapper;
+    private final CompactionNodeAvailability compactionAvailability;
 
     /** Stable {@code hostname:pid} for this JVM process. Computed once at construction. */
     private final String instanceId;
@@ -82,12 +83,14 @@ public class InstanceRegistry {
             JoxetteProperties properties,
             DuckLakeManager duckLakeManager,
             @Lazy RecordingCoordinator coordinator,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            CompactionNodeAvailability compactionAvailability) {
         this.connection      = connection;
         this.properties      = properties;
         this.duckLakeManager = duckLakeManager;
         this.coordinator     = coordinator;
         this.objectMapper    = objectMapper;
+        this.compactionAvailability = compactionAvailability;
         this.instanceId      = localInstanceId();
     }
 
@@ -99,20 +102,32 @@ public class InstanceRegistry {
     public void initialize() {
         reapStaleInstances();
         upsertSelf();
+        publishRegistrySnapshot();
         heartbeatThread = Thread.startVirtualThread(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 try {
                     Thread.sleep(30_000);
                     sendHeartbeat();
+                    publishRegistrySnapshot();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
             }
         });
-        log.info("Instance registry active: instanceId={}, recording={}, compaction={}",
+        log.info("Instance registry active: instanceId={}, recording={}, compaction={}, roles={}",
                 instanceId,
                 properties.getRecording().isEnabled(),
-                properties.getCompaction().isEnabled());
+                properties.compactionScheduled(),
+                properties.effectiveRoles());
+    }
+
+    /** Hands the current rows to {@link CompactionNodeAvailability} (catalog-mode availability + WARN). */
+    void publishRegistrySnapshot() {
+        try {
+            compactionAvailability.onRegistry(listAll());
+        } catch (RuntimeException e) {
+            log.debug("Could not publish registry snapshot: {}", e.getMessage());
+        }
     }
 
     @PreDestroy
@@ -198,7 +213,7 @@ public class InstanceRegistry {
                 try (Statement st = connection.createStatement();
                      ResultSet rs = st.executeQuery(
                              "SELECT instance_id, recording_enabled, compaction_enabled, " +
-                             "catalog_backend, started_at, last_heartbeat, kafka_assignments " +
+                             "catalog_backend, started_at, last_heartbeat, kafka_assignments, node_roles " +
                              "FROM joxette_instances ORDER BY instance_id")) {
                     while (rs.next()) {
                         result.add(mapRow(rs, aliveAfter));
@@ -222,22 +237,24 @@ public class InstanceRegistry {
 
     private void upsertSelf() {
         boolean recEnabled  = properties.getRecording().isEnabled();
-        boolean cmpEnabled  = properties.getCompaction().isEnabled();
+        boolean cmpEnabled  = properties.compactionScheduled();
+        String  nodeRoles   = String.join(",", properties.effectiveRoles());
         String  backend     = duckLakeManager.getBackend().name();
         String  assignmentsJson = buildKafkaAssignmentsJson();
 
         String sql =
                 "INSERT INTO joxette_instances " +
                 "    (instance_id, recording_enabled, compaction_enabled, catalog_backend," +
-                "     started_at, last_heartbeat, kafka_assignments) " +
-                "VALUES (?, ?, ?, ?, ?, now(), ?) " +
+                "     started_at, last_heartbeat, kafka_assignments, node_roles) " +
+                "VALUES (?, ?, ?, ?, ?, now(), ?, ?) " +
                 "ON CONFLICT (instance_id) DO UPDATE SET " +
                 "    recording_enabled  = EXCLUDED.recording_enabled, " +
                 "    compaction_enabled = EXCLUDED.compaction_enabled, " +
                 "    catalog_backend    = EXCLUDED.catalog_backend, " +
                 "    started_at         = EXCLUDED.started_at, " +
                 "    last_heartbeat     = EXCLUDED.last_heartbeat, " +
-                "    kafka_assignments  = EXCLUDED.kafka_assignments";
+                "    kafka_assignments  = EXCLUDED.kafka_assignments, " +
+                "    node_roles         = EXCLUDED.node_roles";
 
         try {
             synchronized (connection) {
@@ -248,6 +265,7 @@ public class InstanceRegistry {
                     ps.setString(4, backend);
                     ps.setTimestamp(5, Timestamp.from(startedAt));
                     ps.setString(6, assignmentsJson);
+                    ps.setString(7, nodeRoles);
                     ps.executeUpdate();
                 }
             }
@@ -318,7 +336,12 @@ public class InstanceRegistry {
         }
 
         String status = heartbeat.isAfter(aliveAfter) ? "alive" : "stale";
-        return new InstanceRecord(id, recEnabled, cmpEnabled, backend, started, heartbeat, kafkaAssignments, status);
+        String rolesStr = rs.getString("node_roles");
+        List<String> roles = (rolesStr == null || rolesStr.isBlank())
+                ? null
+                : Arrays.stream(rolesStr.split(",")).map(String::strip).filter(r -> !r.isEmpty()).toList();
+        return new InstanceRecord(id, recEnabled, cmpEnabled, backend, started, heartbeat, kafkaAssignments,
+                status, roles);
     }
 
     /**

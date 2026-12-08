@@ -14,6 +14,19 @@ Topology        : role tiers —
 Reach the REST API:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "joxette.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
   curl http://localhost:{{ .Values.service.port }}/v1/health
+{{- if ne .Values.catalog.backend "embedded" }}
+{{- if .Values.tiers.compaction.enabled }}
+
+Compaction runs only on the compaction tier (role `compaction`). Trigger it through
+svc/{{ include "joxette.fullname" . }}-compaction{{ if eq .Values.clustering.mode "catalog" }}: in catalog
+clustering mode other pods answer POST /compaction/trigger with 503{{ end }}.
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "joxette.fullname" . }}-compaction {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- else }}
+
+WARNING: tiers.compaction.enabled=false: no pod has the `compaction` role, so
+scheduled compaction, threshold compaction and retention do not run.
+{{- end }}
+{{- end }}
 
 {{- if eq .Values.clustering.mode "pekko-management" }}
 
