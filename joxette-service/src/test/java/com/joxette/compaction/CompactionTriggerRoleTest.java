@@ -93,7 +93,8 @@ class CompactionTriggerRoleTest {
         tasks.start();
         CompactionController controller = new CompactionController(
                 mock(CompactionService.class), mock(RetentionService.class), mock(ReconciliationService.class),
-                singleton, kit.system(), props, tasks, mock(CompactionLockManager.class), availability);
+                singleton, kit.system(), props, tasks, mock(CompactionLockManager.class), availability,
+                new CompactionTriggerForwarder());
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

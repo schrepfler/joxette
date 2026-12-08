@@ -242,10 +242,11 @@ public class JoxetteProperties {
         private boolean enabled = true;
 
         /**
-         * Where to send {@code POST /compaction/trigger} when this node cannot run it
-         * (catalog clustering mode, no {@code compaction} role), e.g. the Helm chart's
-         * {@code http://<release>-compaction:8080}. Only used in the 503 detail; triggers are
-         * not forwarded. Unset = no hint.
+         * Base URL of the compaction tier, e.g. the Helm chart's
+         * {@code http://<release>-compaction:8080}. In catalog clustering mode a node without
+         * the {@code compaction} role forwards {@code POST /compaction/trigger} to
+         * {@code <endpoint>/v1/compaction/trigger} and relays the answer. Unset = no forwarding
+         * (503 on such nodes).
          */
         private String triggerEndpoint;
 
@@ -1359,6 +1360,16 @@ public class JoxetteProperties {
      */
     public boolean compactionScheduled() {
         return compaction.isEnabled() && hasRole(NodeRoles.COMPACTION);
+    }
+
+    /**
+     * Whether the compaction cron's next fire time is meaningful from this node: in
+     * pekko-management mode it runs on whichever member hosts the singleton; in catalog mode only
+     * where {@link #compactionScheduled()}.
+     */
+    public boolean compactionCronVisibleHere() {
+        return (clustering != null && clustering.getMode() == ClusteringMode.PEKKO_MANAGEMENT)
+                || compactionScheduled();
     }
 
     public Telemetry getTelemetry() { return telemetry; }

@@ -182,8 +182,9 @@ class CompactionNodeAvailabilityTest {
         var a = new CompactionNodeAvailability(props(JoxetteProperties.ClusteringMode.CATALOG, "recorder"), now::get);
         a.onRegistry(rows);
         assertThat(a.available()).isEqualTo(expected);
-        assertThat(warnings()).isEqualTo(expected ? 0 : 1);
-        // Triggers are never routed in catalog mode: 503 on this node either way.
+        assertThat(warnings()).as("one snapshot, inside the startup grace: never a WARN").isZero();
+        // Without a trigger endpoint a catalog-mode node without the role answers 503 either way.
+        assertThat(a.forwardEndpoint()).isNull();
         assertThatThrownBy(a::requireAvailableForTrigger).isInstanceOf(UpstreamUnavailableException.class);
     }
 
@@ -197,16 +198,45 @@ class CompactionNodeAvailabilityTest {
     }
 
     @Test
-    void catalog_warnIsRateLimitedAcrossHeartbeats() {
+    void catalog_warnNeedsThreeMissingHeartbeatsAfterTheGrace_thenIsRateLimited() {
         var a = new CompactionNodeAvailability(props(JoxetteProperties.ClusteringMode.CATALOG, "recorder"), now::get);
         var none = List.of(row("self:1", "alive", List.of("recorder")));
+        // Inside the startup grace: no WARN however many heartbeats miss it.
+        for (int i = 0; i < 4; i++) { a.onRegistry(none); now.addAndGet(20_000); }
+        assertThat(warnings()).isZero();
+
+        now.addAndGet(CompactionNodeAvailability.STARTUP_GRACE.toMillis());
+        a.onRegistry(List.of(row("cmp:1", "alive", List.of("compaction"))));   // back: counter resets
         a.onRegistry(none);
+        a.onRegistry(none);
+        assertThat(warnings()).as("two misses").isZero();
+        a.onRegistry(none);
+        assertThat(warnings()).as("third consecutive miss").isEqualTo(1);
         now.addAndGet(30_000);
         a.onRegistry(none);
-        assertThat(warnings()).isEqualTo(1);
+        assertThat(warnings()).as("rate limited").isEqualTo(1);
         now.addAndGet(CompactionNodeAvailability.WARN_INTERVAL.toMillis());
         a.onRegistry(none);
         assertThat(warnings()).isEqualTo(2);
+    }
+
+    @ParameterizedTest(name = "roles={0}, endpoint={1} -> forward to {2}")
+    @CsvSource(nullValues = "NONE", value = {
+            "recorder,   http://joxette-compaction:8080, http://joxette-compaction:8080",
+            "recorder,   NONE,                           NONE",
+            "compaction, http://joxette-compaction:8080, NONE"
+    })
+    void catalog_forwardEndpoint(String role, String endpoint, String expected) {
+        JoxetteProperties p = props(JoxetteProperties.ClusteringMode.CATALOG, role);
+        p.getCompaction().setTriggerEndpoint(endpoint);
+        assertThat(new CompactionNodeAvailability(p, now::get).forwardEndpoint()).isEqualTo(expected);
+    }
+
+    @Test
+    void pekkoManagement_neverForwards() {
+        JoxetteProperties p = props(JoxetteProperties.ClusteringMode.PEKKO_MANAGEMENT, "recorder");
+        p.getCompaction().setTriggerEndpoint("http://joxette-compaction:8080");
+        assertThat(new CompactionNodeAvailability(p, now::get).forwardEndpoint()).isNull();
     }
 
     @Test
@@ -218,7 +248,7 @@ class CompactionNodeAvailabilityTest {
                              row("cmp-0:7", "alive", List.of("compaction"))));
         assertThatThrownBy(a::requireAvailableForTrigger)
                 .isInstanceOf(UpstreamUnavailableException.class)
-                .hasMessageContaining("http://joxette-compaction:8080")
+                .hasMessageContaining("http://joxette-compaction:8080/v1/compaction/trigger")
                 .hasMessageContaining("cmp-0:7");
     }
 }

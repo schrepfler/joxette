@@ -17,9 +17,10 @@ Reach the REST API:
 {{- if ne .Values.catalog.backend "embedded" }}
 {{- if .Values.tiers.compaction.enabled }}
 
-Compaction runs only on the compaction tier (role `compaction`). Trigger it through
-svc/{{ include "joxette.fullname" . }}-compaction{{ if eq .Values.clustering.mode "catalog" }}: in catalog
-clustering mode other pods answer POST /compaction/trigger with 503{{ end }}.
+Compaction runs only on the compaction tier (role `compaction`), reachable as
+svc/{{ include "joxette.fullname" . }}-compaction (POST /v1/compaction/trigger).
+{{- if eq .Values.clustering.mode "catalog" }} Other pods forward manual triggers
+there (JOXETTE_COMPACTION_TRIGGER-ENDPOINT).{{ end }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "joxette.fullname" . }}-compaction {{ .Values.service.port }}:{{ .Values.service.port }}
 {{- else }}
 

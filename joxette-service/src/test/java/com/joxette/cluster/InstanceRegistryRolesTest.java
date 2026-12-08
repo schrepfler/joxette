@@ -43,6 +43,10 @@ class InstanceRegistryRolesTest {
     }
 
     private CompactionNodeAvailability start(String roles, boolean compactionEnabled) {
+        return start(roles, compactionEnabled, conn);
+    }
+
+    private CompactionNodeAvailability start(String roles, boolean compactionEnabled, Connection snapshotConn) {
         JoxetteProperties props = new JoxetteProperties();
         props.setRoles(Arrays.asList(roles.split(",")));
         props.getCompaction().setEnabled(compactionEnabled);
@@ -51,7 +55,7 @@ class InstanceRegistryRolesTest {
         RecordingCoordinator coordinator = mock(RecordingCoordinator.class);
         when(coordinator.activeTopics()).thenReturn(Set.of());
         CompactionNodeAvailability availability = new CompactionNodeAvailability(props);
-        registry = new InstanceRegistry(conn, props, lake, coordinator, new ObjectMapper(), availability);
+        registry = new InstanceRegistry(conn, snapshotConn, props, lake, coordinator, new ObjectMapper(), availability);
         registry.initialize();
         return availability;
     }
@@ -93,5 +97,18 @@ class InstanceRegistryRolesTest {
         assertThat(availability.localNodeHasRole()).isFalse();
         List<InstanceRecord> rows = registry.listAll();
         assertThat(rows).hasSize(2);
+    }
+
+    @org.junit.jupiter.api.Test
+    void failedSnapshotReadKeepsTheLastGoodSnapshot() throws Exception {
+        Connection snapshotConn = ((org.duckdb.DuckDBConnection) conn).duplicate();
+        DuckDBTestSupport.registerLiveInstance(conn, "cmp:1", "compaction");
+        CompactionNodeAvailability availability = start("recorder", true, snapshotConn);
+        assertThat(availability.available()).isTrue();
+
+        snapshotConn.close();                  // the next read fails
+        registry.publishRegistrySnapshot();
+
+        assertThat(availability.available()).as("last good snapshot stands").isTrue();
     }
 }

@@ -17,11 +17,11 @@ spec:
 {{- if and (ne .Values.catalog.backend "embedded") .Values.tiers.compaction.enabled }}
 ---
 {{- /*
-Compaction-tier Service — reaches only the pod(s) with the `compaction` role. In
-catalog clustering mode POST /compaction/trigger must be sent here: the main
-Service load-balances across every tier, and pods without the role answer 503
-(triggers are not routed between processes). Pods get its URL as
-JOXETTE_COMPACTION_TRIGGER-ENDPOINT for the 503 detail.
+Compaction-tier Service — reaches only the pod(s) with the `compaction` role. The
+main Service load-balances across every tier; in catalog clustering mode pods
+without the role forward POST /v1/compaction/trigger here (their
+JOXETTE_COMPACTION_TRIGGER-ENDPOINT). Must not select other tiers, or forwarded
+triggers hit the loop guard (503).
 */}}
 apiVersion: v1
 kind: Service

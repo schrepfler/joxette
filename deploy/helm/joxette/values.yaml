@@ -121,8 +121,8 @@ tiers:
         enabled: false
   compaction:
     # The only tier that runs compaction/retention. Gets its own Service,
-    # <fullname>-compaction: in catalog clustering mode send POST
-    # /compaction/trigger there (other pods answer 503). Disabling the tier
+    # <fullname>-compaction; in catalog clustering mode other pods forward
+    # POST /v1/compaction/trigger there. Disabling the tier
     # leaves the release with no compaction node (/health
     # compactionNodeAvailable=false, a WARN every 5 min, trigger answers 503).
     enabled: true

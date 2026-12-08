@@ -59,7 +59,8 @@ class CompactionControllerReconciliationTest {
         CompactionController controller = new CompactionController(
                 compactionService, retentionService, reconciliationService,
                 compactionSingleton, actorSystem, props, taskRegistry, lockManager,
-                new com.joxette.cluster.CompactionNodeAvailability(new JoxetteProperties()));
+                new com.joxette.cluster.CompactionNodeAvailability(new JoxetteProperties()),
+                new CompactionTriggerForwarder());
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

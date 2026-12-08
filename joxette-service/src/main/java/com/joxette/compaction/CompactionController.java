@@ -49,12 +49,14 @@ import java.util.List;
  * <p>The endpoint returns {@code 202 Accepted} with the initial
  * {@link CompactionRun} record (status {@code "running"}).  Use
  * {@code GET /compaction/history} or {@code GET /compaction/status} to follow
- * progress.  Returns {@code 409 Conflict} if a compaction is already running, and
- * {@code 503} when no compaction node is available: in {@code catalog} clustering mode a
- * node without the {@code compaction} role (triggers are not routed to other processes);
- * in {@code pekko-management} mode a cluster with no reachable, Up {@code compaction}
- * member. Otherwise the trigger goes to the compaction singleton, which in
- * {@code pekko-management} mode may run on another node.
+ * progress.  Returns {@code 409 Conflict} if a compaction is already running.
+ *
+ * <p>Routing: in {@code pekko-management} mode the trigger goes to the compaction singleton
+ * wherever it runs, or 503 when no reachable, Up member has the {@code compaction} role. In
+ * {@code catalog} mode a node with the role runs it locally; a node without it forwards the
+ * request to {@code joxette.compaction.trigger-endpoint} ({@link CompactionTriggerForwarder},
+ * status and body relayed), or answers 503 when that is unset, unreachable, or the request was
+ * already forwarded once ({@value CompactionTriggerForwarder#FORWARDED_HEADER}).
  */
 @Tag(name = "Compaction",
      description = "Manage DuckLake compaction runs that merge small Parquet files to reduce read amplification.")
@@ -74,6 +76,7 @@ public class CompactionController {
     private final BackgroundTaskRegistry taskRegistry;
     private final CompactionLockManager lockManager;
     private final com.joxette.cluster.CompactionNodeAvailability compactionAvailability;
+    private final CompactionTriggerForwarder triggerForwarder;
 
     public CompactionController(
             CompactionService compactionService,
@@ -84,7 +87,8 @@ public class CompactionController {
             JoxetteProperties props,
             BackgroundTaskRegistry taskRegistry,
             CompactionLockManager lockManager,
-            com.joxette.cluster.CompactionNodeAvailability compactionAvailability) {
+            com.joxette.cluster.CompactionNodeAvailability compactionAvailability,
+            CompactionTriggerForwarder triggerForwarder) {
         this.compactionService   = compactionService;
         this.retentionService    = retentionService;
         this.reconciliationService = reconciliationService;
@@ -94,6 +98,7 @@ public class CompactionController {
         this.taskRegistry        = taskRegistry;
         this.lockManager         = lockManager;
         this.compactionAvailability = compactionAvailability;
+        this.triggerForwarder = triggerForwarder;
     }
 
     // =========================================================================
@@ -164,23 +169,38 @@ public class CompactionController {
                       "detail": "Compaction already in progress",
                       "errorCode": "ERR_CONFLICT"
                     }"""))),
-        @ApiResponse(responseCode = "503", description = "No compaction node available: this node lacks the " +
-                "`compaction` role in catalog clustering mode, or no reachable cluster member has it in " +
-                "pekko-management mode",
+        @ApiResponse(responseCode = "503", description = "No compaction node available: in catalog clustering " +
+                "mode this node lacks the `compaction` role and joxette.compaction.trigger-endpoint is unset, " +
+                "unreachable or the request was already forwarded once (when set, the request is forwarded " +
+                "there and its status and body are relayed); in pekko-management mode no reachable cluster " +
+                "member has the role",
             content = @Content(mediaType = "application/problem+json",
                 schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))
     })
     @PostMapping(value = "/trigger", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<CompactionRun> trigger(
+    public ResponseEntity<?> trigger(
             @io.swagger.v3.oas.annotations.parameters.RequestBody(
                 description = "Optional list of entity-type targets. Omit or set targets to null to compact all.",
                 required = false,
                 content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                     schema = @Schema(implementation = TriggerRequest.class),
                     examples = @ExampleObject(value = "{\"targets\": [\"order\", \"payment\"]}")))
-            @Valid @RequestBody(required = false) TriggerRequest body) {
+            @Valid @RequestBody(required = false) TriggerRequest body,
+            @io.swagger.v3.oas.annotations.Parameter(hidden = true)
+            @RequestHeader org.springframework.http.HttpHeaders headers) {
+        String forwardTo = compactionAvailability.forwardEndpoint();
+        if (forwardTo != null) {
+            if (headers.containsHeader(CompactionTriggerForwarder.FORWARDED_HEADER)) {
+                throw new com.joxette.api.error.UpstreamUnavailableException(
+                        "Compaction trigger was forwarded to a node without the 'compaction' role, which would "
+                        + "forward it again (to " + CompactionTriggerForwarder.triggerUrl(forwardTo) + "). "
+                        + "joxette.compaction.trigger-endpoint must point at the compaction tier, not at a "
+                        + "Service that also selects other tiers.");
+            }
+            return triggerForwarder.forward(forwardTo, body, headers);
+        }
         compactionAvailability.requireAvailableForTrigger();
         List<String> targets = (body != null) ? body.targets() : null;
         String traceparent = com.joxette.telemetry.TraceParent.current();

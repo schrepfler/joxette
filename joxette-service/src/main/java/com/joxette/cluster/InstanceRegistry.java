@@ -65,6 +65,11 @@ public class InstanceRegistry {
     static final Duration ALIVE_THRESHOLD = Duration.ofSeconds(90);
 
     private final Connection connection;
+    /**
+     * Health/metrics {@code duplicate()} used for the availability snapshot, so the 30 s registry read
+     * never waits on the shared connection's monitor; falls back to {@link #connection} when absent.
+     */
+    private final Connection snapshotConnection;
     private final JoxetteProperties properties;
     private final DuckLakeManager duckLakeManager;
     private final RecordingCoordinator coordinator;
@@ -78,14 +83,17 @@ public class InstanceRegistry {
     /** Background virtual thread driving the 30-second heartbeat loop. */
     private volatile Thread heartbeatThread;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public InstanceRegistry(
             Connection connection,
+            @org.springframework.beans.factory.annotation.Qualifier("healthDuckDbConnection") Connection healthConnection,
             JoxetteProperties properties,
             DuckLakeManager duckLakeManager,
             @Lazy RecordingCoordinator coordinator,
             ObjectMapper objectMapper,
             CompactionNodeAvailability compactionAvailability) {
         this.connection      = connection;
+        this.snapshotConnection = healthConnection != null ? healthConnection : connection;
         this.properties      = properties;
         this.duckLakeManager = duckLakeManager;
         this.coordinator     = coordinator;
@@ -121,13 +129,21 @@ public class InstanceRegistry {
                 properties.effectiveRoles());
     }
 
-    /** Hands the current rows to {@link CompactionNodeAvailability} (catalog-mode availability + WARN). */
+    /**
+     * Hands the current rows to {@link CompactionNodeAvailability} (catalog-mode availability + WARN).
+     * A failed read is skipped, so the last good snapshot stands instead of reading as "no
+     * compaction node".
+     */
     void publishRegistrySnapshot() {
+        if (compactionAvailability == null) return;
+        List<InstanceRecord> rows;
         try {
-            compactionAvailability.onRegistry(listAll());
-        } catch (RuntimeException e) {
-            log.debug("Could not publish registry snapshot: {}", e.getMessage());
+            rows = readAll(snapshotConnection);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("Registry snapshot read failed; keeping the last one: {}", e.getMessage());
+            return;
         }
+        compactionAvailability.onRegistry(rows);
     }
 
     @PreDestroy
@@ -206,22 +222,30 @@ public class InstanceRegistry {
 
     /** Returns all rows from {@code joxette_instances} with the computed {@code status} field. */
     public List<InstanceRecord> listAll() {
-        Instant aliveAfter = Instant.now().minus(ALIVE_THRESHOLD);
-        List<InstanceRecord> result = new ArrayList<>();
         try {
-            synchronized (connection) {
-                try (Statement st = connection.createStatement();
-                     ResultSet rs = st.executeQuery(
-                             "SELECT instance_id, recording_enabled, compaction_enabled, " +
-                             "catalog_backend, started_at, last_heartbeat, kafka_assignments, node_roles " +
-                             "FROM joxette_instances ORDER BY instance_id")) {
-                    while (rs.next()) {
-                        result.add(mapRow(rs, aliveAfter));
-                    }
-                }
-            }
+            return readAll(connection);
         } catch (SQLException e) {
             log.warn("Failed to list instances: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<InstanceRecord> readAll(Connection conn) throws SQLException {
+        Instant aliveAfter = Instant.now().minus(ALIVE_THRESHOLD);
+        List<InstanceRecord> result = new ArrayList<>();
+        synchronized (conn) {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery(
+                         "SELECT instance_id, recording_enabled, compaction_enabled, " +
+                         "catalog_backend, started_at, last_heartbeat, kafka_assignments, node_roles " +
+                         "FROM joxette_instances ORDER BY instance_id")) {
+                while (rs.next()) {
+                    result.add(mapRow(rs, aliveAfter));
+                }
+            } catch (SQLException e) {
+                if (conn != connection) com.joxette.db.DuckDbSession.rollbackQuietly(conn, "registry snapshot");
+                throw e;
+            }
         }
         return Collections.unmodifiableList(result);
     }

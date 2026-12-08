@@ -1090,12 +1090,7 @@ public class CompactionService {
     // =========================================================================
 
     private Instant computeNextScheduledRun() {
-        // catalog mode: this process's singleton owns the cron only when it has the role and
-        // compaction.enabled; pekko-management: the cron runs on whichever member hosts the
-        // singleton, so the schedule is still reported.
-        boolean pekkoManagement = props.getClustering() != null
-                && props.getClustering().getMode() == com.joxette.config.JoxetteProperties.ClusteringMode.PEKKO_MANAGEMENT;
-        if (!pekkoManagement && !props.compactionScheduled()) return null;
+        if (!props.compactionCronVisibleHere()) return null;
         try {
             CronExpression expr = CronExpression.parse(props.getCompaction().getSchedule());
             LocalDateTime next = expr.next(LocalDateTime.now());

@@ -168,26 +168,34 @@ monitor and the retention cron on a node that has the role.
   through its proxy, wherever it runs, exactly as before. If no reachable, Up
   member has the `compaction` role the endpoint answers **503**
   (`ERR_UPSTREAM_UNAVAILABLE`) instead of waiting out the proxy ask timeout.
-- **`catalog` mode:** triggers were never routed between processes, so a node
-  without the role answers **503**. The detail names
-  `joxette.compaction.trigger-endpoint` when set and the live instances that have
-  the role (from `joxette_instances`). Forwarding was considered and not done:
-  the registry holds no reachable address and forwarding would have to carry the
-  API key.
+- **`catalog` mode:** a node with the role runs the trigger locally. A node
+  without it **forwards** the request when `joxette.compaction.trigger-endpoint`
+  is set: `POST <endpoint>/v1/compaction/trigger` with the same JSON body, the
+  caller's `X-API-Key` / `Authorization` (and `traceparent`) headers passed
+  through, and `X-Joxette-Forwarded: 1`. The compaction node's status and body
+  (202 run, 409/400/503 ProblemDetail) are relayed unchanged. Connect timeout is
+  2 s and read timeout 15 s; a connection failure or timeout becomes **503**
+  naming the URL. A request that already carries `X-Joxette-Forwarded` and lands
+  on another node without the role gets **503** instead of a second hop. This
+  only happens when the endpoint points at a Service that also selects other
+  tiers.
+  Without the endpoint the node answers **503**. The detail names the live
+  instances that have the role (from `joxette_instances`) and says to send
+  `POST /v1/compaction/trigger` to one of them.
 
   **Helm/operator:** with a shared catalog, the main Service load-balances
-  across every tier, so a trigger sent there (including the UI's Trigger button)
-  usually lands on a recorder/replay pod and gets 503. The chart and the operator
-  therefore add a **compaction-tier Service, `<fullname>-compaction`** (selector
-  `app.kubernetes.io/component: compaction`), and set
-  `JOXETTE_COMPACTION_TRIGGER-ENDPOINT=http://<fullname>-compaction:8080` on
-  every pod so the 503 detail points at it. Send manual triggers there, e.g.
-  `kubectl port-forward svc/<fullname>-compaction 8080:8080`. The embedded
+  across every tier. The chart and the operator therefore add a
+  **compaction-tier Service, `<fullname>-compaction`** (selector
+  `app.kubernetes.io/component: compaction`) and set
+  `JOXETTE_COMPACTION_TRIGGER-ENDPOINT=http://<fullname>-compaction:8080` on every
+  pod. A trigger sent through the main Service, including the UI's Trigger
+  button, is forwarded to the compaction tier, i.e.
+  `http://<fullname>-compaction:8080/v1/compaction/trigger`. The embedded
   all-in-one pod has every role and needs nothing.
 
 `POST /compaction/trigger-retention` and `POST /compaction/trigger-reconciliation`
-are not gated: they run locally on whichever node receives them (per-target
-`compaction_locks` still apply).
+are not gated or forwarded: they run locally on whichever node receives them
+(per-target `compaction_locks` still apply).
 
 ### Missing compaction node
 
@@ -204,8 +212,12 @@ are not gated: they run locally on whichever node receives them (per-target
 It is informational and never makes the node unhealthy. When no node has the
 role a WARN is logged at most once every 5 minutes, and an INFO when one is back.
 In `pekko-management` mode the check runs on membership/reachability changes, so
-a cluster that never changes after the first WARN is not re-warned; in `catalog`
-mode it runs on every registry heartbeat (30 s).
+a cluster that never changes after the first WARN is not re-warned. In `catalog`
+mode it runs on every registry heartbeat (30 s) and only WARNs once the role has
+been missing for 3 consecutive heartbeats and at least 2 minutes after startup,
+which keeps the compaction tier's `Recreate` rollout quiet. The registry snapshot
+is read on the health `duplicate()` connection. A failed read keeps the last good
+snapshot rather than reporting "no compaction node".
 
 `compaction_enabled` in `joxette_instances` (and the Cluster page badge) has the
 same meaning as `compactionEnabled` above. `GET /compaction/status` and

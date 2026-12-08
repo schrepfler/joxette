@@ -489,7 +489,7 @@ public final class DuckDBTestSupport {
      */
     public static com.joxette.cluster.InstanceRegistry newInstanceRegistry(Connection conn) {
         return new com.joxette.cluster.InstanceRegistry(
-                conn, null, null, null, new tools.jackson.databind.ObjectMapper(), null);
+                conn, null, null, null, null, new tools.jackson.databind.ObjectMapper(), null);
     }
 
     /**

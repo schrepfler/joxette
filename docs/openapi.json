@@ -1270,7 +1270,7 @@
             }
           },
           "503" : {
-            "description" : "No compaction node available: this node lacks the `compaction` role in catalog clustering mode, or no reachable cluster member has it in pekko-management mode",
+            "description" : "No compaction node available: in catalog clustering mode this node lacks the `compaction` role and joxette.compaction.trigger-endpoint is unset, unreachable or the request was already forwarded once (when set, the request is forwarded there and its status and body are relayed); in pekko-management mode no reachable cluster member has the role",
             "content" : {
               "application/problem+json" : {
                 "schema" : {

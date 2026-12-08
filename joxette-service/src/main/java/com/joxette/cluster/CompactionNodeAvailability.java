@@ -28,8 +28,9 @@ import java.util.function.LongSupplier;
  * </ul>
  *
  * <p>When no node has the role a WARN is logged (at most once per {@link #WARN_INTERVAL}; in
- * pekko-management on membership changes, in catalog mode on registry heartbeats, every 30 s) and
- * an INFO when one is back. Reported under {@code GET /health} ({@code compactionNodeAvailable});
+ * pekko-management on membership changes, in catalog mode on registry heartbeats, every 30 s,
+ * once it has been missing for {@value #MISSING_SNAPSHOTS_BEFORE_WARN} consecutive heartbeats and
+ * not within {@link #STARTUP_GRACE} of startup) and an INFO when one is back. Reported under {@code GET /health} ({@code compactionNodeAvailable});
  * it never makes the node unhealthy.
  *
  * <p>{@code POST /compaction/trigger} needs more than availability in catalog mode: triggers are
@@ -42,6 +43,13 @@ public class CompactionNodeAvailability {
     private static final Logger log = LoggerFactory.getLogger(CompactionNodeAvailability.class);
 
     static final Duration WARN_INTERVAL = Duration.ofMinutes(5);
+    /** catalog mode: no WARN this soon after startup (peers may not have heartbeated yet). */
+    static final Duration STARTUP_GRACE = Duration.ofMinutes(2);
+    /**
+     * catalog mode: consecutive registry snapshots without a compaction instance before the WARN,
+     * so the compaction tier's Recreate rollout (old pod gone, new one not yet registered) is quiet.
+     */
+    static final int MISSING_SNAPSHOTS_BEFORE_WARN = 3;
 
     private final JoxetteProperties props;
     private final LongSupplier clock;
@@ -51,6 +59,8 @@ public class CompactionNodeAvailability {
     private volatile List<String> registryCompactionInstances = List.of();
     private long lastWarnAt = Long.MIN_VALUE;
     private boolean warned;
+    private final long createdAt;
+    private int consecutiveMissingSnapshots;
 
     @Autowired
     public CompactionNodeAvailability(JoxetteProperties props) {
@@ -60,6 +70,7 @@ public class CompactionNodeAvailability {
     CompactionNodeAvailability(JoxetteProperties props, LongSupplier clock) {
         this.props = props;
         this.clock = clock;
+        this.createdAt = clock.getAsLong();
     }
 
     private boolean pekkoManagement() {
@@ -92,13 +103,16 @@ public class CompactionNodeAvailability {
         }
         clusterHasCompactionMember = found;
         if (!pekkoManagement()) return;
-        report(found, anyUp, "No reachable, Up cluster member has the 'compaction' role (" + members.size()
-                + " member(s) known)");
+        report(found, anyUp, true, "No reachable, Up cluster member has the 'compaction' role ("
+                + members.size() + " member(s) known)");
     }
 
     /**
-     * catalog mode: called with each {@code joxette_instances} snapshot (startup and every
-     * heartbeat). Ignored for availability in pekko-management mode.
+     * catalog mode: called with each successfully read {@code joxette_instances} snapshot (startup
+     * and every heartbeat; a failed read is not reported, so the last good snapshot stands).
+     * Ignored for availability in pekko-management mode. The WARN needs
+     * {@value #MISSING_SNAPSHOTS_BEFORE_WARN} consecutive snapshots without a compaction instance
+     * and {@link #STARTUP_GRACE} since startup.
      */
     public synchronized void onRegistry(List<InstanceRecord> instances) {
         List<String> withRole = instances.stream()
@@ -112,8 +126,12 @@ public class CompactionNodeAvailability {
         if (pekkoManagement()) return;
         boolean anyAlive = instances.stream().anyMatch(r -> "alive".equals(r.status()));
         boolean found = localNodeHasRole() || !withRole.isEmpty();
-        report(found, anyAlive || localNodeHasRole(), "No live instance in joxette_instances has the "
-                + "'compaction' role (" + instances.size() + " row(s))");
+        consecutiveMissingSnapshots = found ? 0 : consecutiveMissingSnapshots + 1;
+        boolean warnable = consecutiveMissingSnapshots >= MISSING_SNAPSHOTS_BEFORE_WARN
+                && clock.getAsLong() - createdAt >= STARTUP_GRACE.toMillis();
+        report(found, anyAlive || localNodeHasRole(), warnable, "No live instance in joxette_instances has "
+                + "had the 'compaction' role for " + consecutiveMissingSnapshots + " consecutive heartbeats ("
+                + instances.size() + " row(s))");
     }
 
     /** Legacy rows (written before roles were recorded) have null roles: they ran everything. */
@@ -122,7 +140,7 @@ public class CompactionNodeAvailability {
                 || roles.contains(NodeRoles.ALL);
     }
 
-    private void report(boolean found, boolean anyLive, String what) {
+    private void report(boolean found, boolean anyLive, boolean warnable, String what) {
         if (found) {
             if (warned) {
                 log.info("A node with the 'compaction' role is available again; compaction and retention can run");
@@ -130,7 +148,7 @@ public class CompactionNodeAvailability {
             }
             return;
         }
-        if (!anyLive) return; // cluster still forming / registry not read yet
+        if (!anyLive || !warnable) return; // cluster still forming / grace / not missing long enough
         long now = clock.getAsLong();
         if (lastWarnAt == Long.MIN_VALUE || now - lastWarnAt >= WARN_INTERVAL.toMillis()) {
             lastWarnAt = now;
@@ -139,6 +157,16 @@ public class CompactionNodeAvailability {
                     + "POST /compaction/trigger answers 503, until one is available. Set joxette.roles "
                     + "(JOXETTE_ROLES) to include 'compaction' on at least one node.", what);
         }
+    }
+
+    /**
+     * The endpoint a manual trigger is forwarded to: catalog mode, this node lacks the role and
+     * {@code joxette.compaction.trigger-endpoint} is set; otherwise {@code null}.
+     */
+    public String forwardEndpoint() {
+        if (pekkoManagement() || localNodeHasRole()) return null;
+        String endpoint = props.getCompaction().getTriggerEndpoint();
+        return endpoint == null || endpoint.isBlank() ? null : endpoint.strip();
     }
 
     /**
@@ -161,10 +189,11 @@ public class CompactionNodeAvailability {
                         + "routed to other nodes. ");
         String endpoint = props.getCompaction().getTriggerEndpoint();
         if (endpoint != null && !endpoint.isBlank()) {
-            detail.append("Send POST /compaction/trigger to ").append(endpoint.strip())
+            detail.append("Send POST ").append(com.joxette.compaction.CompactionTriggerForwarder.triggerUrl(endpoint))
                   .append(" (the compaction tier).");
         } else {
-            detail.append("Send POST /compaction/trigger to a node with the 'compaction' role.");
+            detail.append("Send POST /v1/compaction/trigger to a node with the 'compaction' role, or set "
+                    + "joxette.compaction.trigger-endpoint to forward it.");
         }
         List<String> instances = registryCompactionInstances;
         if (!instances.isEmpty()) {
