@@ -76,6 +76,27 @@ same moment can both succeed. The worst case is that field's stats in entity fil
 (spec 6.2) until it's renamed; nothing else is affected. The type-consistency check also runs only on field writes:
 changing a topic's mode or its entity-source mappings doesn't re-check the fields it now shares with sibling topics.
 
+### Preview
+
+`POST /v1/topics/{topic}/index/preview` evaluates a candidate index config without writing anything (no config row, no
+matcher, no stamp registration, no catalog row; it takes no write lock). Body: `{fields?, entities?: {<type>:
+[{id?, messageType?, idSource, idExpression}]}, messages?: [{key, value, headers: [{key, value}]}] (<= 100, values <=
+1 MiB) | from, to, sample (<= 2000, default 200; newest first, stops early at 64 MiB of values)}`. Omitted
+`fields`/`entities` default to the current config; an entity type mapped to `[]` is removed from the candidate. A matcher
+may carry the `id` of one of the (type, topic) pair's existing matchers: it keeps that identity in `matched` and in the
+candidate's stamp; a matcher without one records no `matched` id. Per message: `{partition, offset, timestamp,
+entities, matched, fields, skipped, conflicts: [{type, winnerOrdinal, winnerId, ordinal, id}]}`; totals: per-matcher
+wins (`matcherHits: [{type, ordinal, hits}]`), per-field skips (`fieldSkips`) and the `stamp` the candidate would get.
+Every later matcher runs for the conflict check (mode `all`, no sampling cadence).
+
+Validation is the field API's (400 with `errors`, `ConfigRepository`'s matcher checks, an unknown or repeated matcher
+id is a 400), without the type-stability and sibling checks (those are 409s on the write). Supplied messages get
+partition 0, offsets 0..n-1 and the current time. Sampled messages come from the general cassette
+(`entity_only` topics: supply messages instead; a topic with nothing recorded yet samples nothing) and are read on the
+stream timeline's pool (per-query `duplicate()`s of `streamsDuckDbConnection`, 10 s timeout, 503 on timeout), never
+on the shared connection; their header values are the stored text (base64 where the original bytes weren't UTF-8).
+`POST …/matchers/preview` stays for single-expression checks.
+
 ### Deprecated (removed in the release after A)
 
 | Path | Behaviour now | Replacement |

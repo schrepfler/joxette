@@ -19,7 +19,7 @@ public final class StreamSql {
     public record EntityTypeBuckets(String type, int buckets) {}
 
     static final String EPOCH = "TIMESTAMPTZ '1970-01-01 00:00:00+00'";
-    static final String KEY_TEXT = "COALESCE(TRY(decode(kafka_key)), base64(kafka_key))";
+    public static final String KEY_TEXT = "COALESCE(TRY(decode(kafka_key)), base64(kafka_key))";
     static final String VALUE_TEXT = "TRY(decode(kafka_value))";
     /** The columns of an events row ({@code kafka_value, headers} only on request). */
     private static final String EVENT_COLUMNS = "topic, kafka_partition, kafka_offset, ts_us, ra_us, key_text, message_type, lane, colour, entity_id, preview";
@@ -523,7 +523,7 @@ public final class StreamSql {
         return src.entityLanes() != null || src.entityType() != null;
     }
 
-    static long micros(Instant t) {
+    public static long micros(Instant t) {
         return Math.addExact(Math.multiplyExact(t.getEpochSecond(), 1_000_000L), t.getNano() / 1_000L);
     }
 

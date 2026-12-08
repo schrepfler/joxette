@@ -1058,6 +1058,44 @@
         }
       }
     },
+    "/v1/topics/{topic}/index/preview" : {
+      "post" : {
+        "tags" : [ "Metadata index" ],
+        "summary" : "Evaluate a candidate index config without writing anything",
+        "description" : "Body: {fields?, entities?: {<type>: [{id?, messageType?, idSource, idExpression}]}, messages?: [{key, value, headers}] (<= 100, values <= 1 MiB) | from, to, sample (<= 2000, default 200; newest first, stops early at 64 MiB of values)}. Omitted fields/entities default to the current config; an entity type mapped to [] is removed. A matcher may carry the id of one of the pair's existing matchers, kept in matched and in the stamp. Per message: entities, matched, fields, skipped, conflicts; totals: per-matcher wins, per-field skips and the stamp the candidate would get. POST /matchers/preview stays for single-expression checks.",
+        "operationId" : "previewIndex",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/IndexPreviewRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/IndexPreviewResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/streams" : {
       "get" : {
         "tags" : [ "Streams" ],
@@ -7705,6 +7743,201 @@
           },
           "idExpression" : {
             "type" : "string"
+          }
+        }
+      },
+      "IndexPreviewHeader" : {
+        "type" : "object",
+        "properties" : {
+          "key" : {
+            "type" : "string"
+          },
+          "value" : {
+            "type" : "string"
+          }
+        }
+      },
+      "IndexPreviewMatcher" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
+      },
+      "IndexPreviewMessage" : {
+        "type" : "object",
+        "properties" : {
+          "key" : {
+            "type" : "string"
+          },
+          "value" : {
+            "type" : "string"
+          },
+          "headers" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewHeader"
+            }
+          }
+        }
+      },
+      "IndexPreviewRequest" : {
+        "type" : "object",
+        "properties" : {
+          "fields" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FieldRequest"
+            }
+          },
+          "entities" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "array",
+              "items" : {
+                "$ref" : "#/components/schemas/IndexPreviewMatcher"
+              }
+            }
+          },
+          "messages" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewMessage"
+            }
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "sample" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "IndexPreviewConflict" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "winnerOrdinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "winnerId" : {
+            "type" : "string"
+          },
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "id" : {
+            "type" : "string"
+          }
+        }
+      },
+      "IndexPreviewMatcherHits" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "hits" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "IndexPreviewMessageResult" : {
+        "type" : "object",
+        "properties" : {
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "timestamp" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "entities" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "matched" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int64"
+            }
+          },
+          "fields" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          },
+          "skipped" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "conflicts" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewConflict"
+            }
+          }
+        }
+      },
+      "IndexPreviewResponse" : {
+        "type" : "object",
+        "properties" : {
+          "stamp" : {
+            "type" : "string"
+          },
+          "messages" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewMessageResult"
+            }
+          },
+          "matcherHits" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewMatcherHits"
+            }
+          },
+          "fieldSkips" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int64"
+            }
           }
         }
       },
