@@ -103,6 +103,8 @@ public class MessageRouter {
         this(configRepo, extractor, metrics, null, new JoxetteProperties());
     }
 
+    // Constructor injection of IndexConfigRepository guarantees its @PostConstruct bootstrap seeding completes before the
+    // first reload(); don't make this dependency lazy.
     @Autowired
     public MessageRouter(ConfigRepository configRepo, EntityIdExtractor extractor, JoxetteMetrics metrics,
                          IndexConfigRepository indexRepo, JoxetteProperties properties) {

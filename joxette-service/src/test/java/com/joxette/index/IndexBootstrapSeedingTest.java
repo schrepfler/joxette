@@ -146,6 +146,39 @@ class IndexBootstrapSeedingTest {
     }
 
     @Test
+    void aTopicWhoseFieldsWereDeletedAfterItsIndexWentLive_isNotReseeded() throws Exception {
+        IndexConfigRepository repo = new IndexConfigRepository(conn, props);
+        repo.seedFromBootstrap();
+        var plan = TopicIndexPlan.build("feed.v1", List.of(), repo.listFields("feed.v1"));
+        repo.registerStamp(plan.stamp(), plan.topic(), plan.canonicalConfig());   // what a router reload does
+        repo.replaceFields("feed.v1", List.of());                                // the user deletes them
+
+        new IndexConfigRepository(conn, props).seedFromBootstrap();               // restart
+
+        assertThat(repo.listFields("feed.v1")).isEmpty();
+    }
+
+    @Test
+    void aTopicAddedToYamlLater_isSeeded_whileAnEarlierOneStaysDeleted() throws Exception {
+        IndexConfigRepository repo = new IndexConfigRepository(conn, props);
+        repo.seedFromBootstrap();
+        var plan = TopicIndexPlan.build("feed.v1", List.of(), repo.listFields("feed.v1"));
+        repo.registerStamp(plan.stamp(), plan.topic(), plan.canonicalConfig());
+        repo.replaceFields("feed.v1", List.of());
+        var added = new JoxetteProperties.Bootstrap.TopicEntry();
+        added.setTopic("feed.new");
+        added.setIndexedFields(List.of(field("status", "value", "$.status", "string")));
+        var topics = new ArrayList<>(props.getBootstrap().getTopics());
+        topics.add(added);
+        props.getBootstrap().setTopics(topics);
+
+        new IndexConfigRepository(conn, props).seedFromBootstrap();
+
+        assertThat(repo.listFields("feed.v1")).isEmpty();
+        assertThat(repo.listFields("feed.new")).hasSize(1);
+    }
+
+    @Test
     void matchers_areSeededWithOrdinals_optionalLabels_andOnlyOnce() throws Exception {
         ConfigRepository config = new ConfigRepository(conn, props);
         config.initialize();

@@ -1,5 +1,7 @@
 package com.joxette.index;
 
+import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.ConfigTransactions;
 import com.joxette.management.IdSource;
@@ -75,8 +77,9 @@ public class IndexConfigRepository {
     }
 
     /**
-     * Seeds {@code joxette.bootstrap.topics[].indexed-fields} for topics that have no fields yet (as with all bootstrap
-     * config, the REST API is the source of truth afterwards). Each list goes through the same {@link IndexValidation}
+     * Seeds {@code joxette.bootstrap.topics[].indexed-fields} on a topic's first start only: while it has no fields and
+     * no stamp history (a stamp means its index config has been live, so fields deleted since stay deleted; as with all
+     * bootstrap config, the REST API is the source of truth afterwards). Each list goes through the same {@link IndexValidation}
      * the API uses, against the entity routing the topic has (stored, plus the bootstrap's own); an invalid list is
      * skipped whole with a WARN and never fails startup. Runs after {@code ConfigRepository} seeded topics and entity
      * sources and before anything (the router's first reload) reads the tables.
@@ -86,7 +89,8 @@ public class IndexConfigRepository {
         for (var topic : properties.getBootstrap().getTopics()) {
             if (topic.getIndexedFields() == null || topic.getIndexedFields().isEmpty()) continue;
             try {
-                if (!listFields(topic.getTopic()).isEmpty()) continue;
+                // fields present, or a stamp (the topic's index config has been live): the API owns it now
+                if (!listFields(topic.getTopic()).isEmpty() || !listStamps(topic.getTopic()).isEmpty()) continue;
                 List<IndexedFieldConfig> fields = topic.getIndexedFields().stream()
                         .map(e -> new IndexedFieldConfig(e.getName(), IdSource.fromValue(e.getSource()),
                                 "key".equalsIgnoreCase(e.getSource()) ? null : e.getExpression(), IndexedFieldType.fromWire(e.getType())))
@@ -94,8 +98,10 @@ public class IndexConfigRepository {
                 IndexValidation.validate(fields, seedContext(topic.getTopic(), topic.getMode()));
                 replaceFields(topic.getTopic(), fields);
                 log.info("Bootstrap seeded {} indexed field(s) for topic '{}'", fields.size(), topic.getTopic());
-            } catch (Exception e) {
+            } catch (ConflictException | ValidationException | IllegalArgumentException e) {
                 log.warn("Bootstrap indexed-fields for topic '{}' skipped: {}", topic.getTopic(), e.getMessage());
+            } catch (Exception e) {
+                log.warn("Bootstrap indexed-fields for topic '{}' skipped after an unexpected error", topic.getTopic(), e);
             }
         }
     }
