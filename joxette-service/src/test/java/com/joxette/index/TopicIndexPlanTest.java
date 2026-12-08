@@ -66,8 +66,10 @@ class TopicIndexPlanTest {
     @Test
     void stamp_dependsOnMatcherOrder_matcherIds_topicAndFieldType() {
         TopicIndexPlan base = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID, BY_NESTED))), List.of(SPORT));
-        assertThat(plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_NESTED, BY_ID))), List.of(SPORT)).stamp())
-                .isNotEqualTo(base.stamp());
+        assertThat(plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(
+                new MatcherConfig(12, 0, null, IdSource.VALUE, "$.fixture.id"),
+                new MatcherConfig(11, 1, "fixtureEvent", IdSource.VALUE, "$.fixtureId")))), List.of(SPORT)).stamp())
+                .as("swapped ordinals").isNotEqualTo(base.stamp());
         assertThat(plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID.withId(99), BY_NESTED))), List.of(SPORT))
                 .stamp()).as("same expression, another matcher").isNotEqualTo(base.stamp());
         assertThat(TopicIndexPlan.build("feed.v2", base.entities(), base.fields()).stamp()).isNotEqualTo(base.stamp());
@@ -124,4 +126,66 @@ class TopicIndexPlanTest {
         assertThatThrownBy(() -> plan(List.of(new TopicIndexPlan.EntityRule("Bad-Type", List.of(BY_ID))), List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void matchers_areSortedByOrdinal_whenAllOrdinalsAreSet_elseKeepListOrder() {
+        TopicIndexPlan sorted = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_NESTED, BY_ID))), List.of());
+        assertThat(sorted.stamp())
+                .isEqualTo(plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID, BY_NESTED))), List.of()).stamp());
+        assertThat(TopicIndexPlan.parseCanonical(sorted.canonicalConfig()).matcherIds().get("fixture")).containsExactly(11L, 12L);
+
+        MatcherConfig unsaved = new MatcherConfig(null, IdSource.HEADER, "fixture-id");
+        TopicIndexPlan listOrder = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_NESTED, unsaved, BY_ID))),
+                List.of());
+        assertThat(TopicIndexPlan.parseCanonical(listOrder.canonicalConfig()).matcherIds().get("fixture"))
+                .containsExactly(12L, null, 11L);
+    }
+
+    @Test
+    void duplicateEntityTypes_areRejected() {
+        assertThatThrownBy(() -> plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID)),
+                new TopicIndexPlan.EntityRule("fixture", List.of(BY_NESTED))), List.of()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("fixture");
+    }
+
+    @ParameterizedTest(name = "{0} and {1} collide")
+    @org.junit.jupiter.params.provider.CsvSource({"sportId,sportid", "status,status", "a_B,a_b"})
+    void fieldNames_collidingCaseInsensitively_areRejected(String first, String second) {
+        assertThatThrownBy(() -> plan(List.of(), List.of(
+                new IndexedFieldConfig(first, IdSource.VALUE, "$.a", IndexedFieldType.STRING),
+                new IndexedFieldConfig(second, IdSource.VALUE, "$.b", IndexedFieldType.LONG))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(first).hasMessageContaining(second);
+    }
+
+    @Test
+    void parseCanonical_keepsEntityTypesSorted() {
+        List<TopicIndexPlan.EntityRule> rules = Stream.of("zeta", "alpha", "mu", "beta", "omega", "kappa", "delta")
+                .map(t -> new TopicIndexPlan.EntityRule(t, List.of(BY_ID))).toList();
+        TopicIndexPlan.CanonicalConfig c = TopicIndexPlan.parseCanonical(plan(rules, List.of()).canonicalConfig());
+        assertThat(c.entityTypes()).isInstanceOf(java.util.SortedSet.class)
+                .containsExactly("alpha", "beta", "delta", "kappa", "mu", "omega", "zeta");
+        assertThatThrownBy(() -> c.entityTypes().add("x")).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    void parseCanonical_corruptFieldType_isAnIllegalState() {
+        String corrupt = "{\"algo\":1,\"entities\":[],\"fields\":[{\"expression\":null,\"name\":\"x\",\"source\":\"key\","
+                + "\"type\":\"bogus\"}],\"topic\":\"t\"}";
+        assertThatThrownBy(() -> TopicIndexPlan.parseCanonical(corrupt)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("bogus");
+    }
+
+    /** Pins Jackson's escaping of quotes, backslashes, control characters and non-ASCII (UTF-8, not escaped). */
+    @Test
+    void stamp_pinsEscapingOfNonAsciiAndControlCharacters() {
+        MatcherConfig odd = new MatcherConfig(7, 0, null, IdSource.HEADER, "gr\u00f6\u00dfe \"id\"\t\\\u001f\u20ac");
+        TopicIndexPlan p = TopicIndexPlan.build("t", List.of(new TopicIndexPlan.EntityRule("x", List.of(odd))), List.of());
+        assertThat(p.canonicalConfig()).isEqualTo("{\"algo\":1,\"entities\":[{\"matchers\":[{\"expression\":"
+                + "\"gr\u00f6\u00dfe \\\"id\\\"\\t\\\\\\u001F\u20ac\",\"id\":7,\"source\":\"header\"}],\"type\":\"x\"}],"
+                + "\"fields\":[],\"topic\":\"t\"}");
+        assertThat(p.stamp()).isEqualTo(ESCAPED_GOLDEN_STAMP);
+    }
+
+    static final String ESCAPED_GOLDEN_STAMP = "1bf15a42c9e9212c";
 }

@@ -14,11 +14,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
@@ -36,10 +39,16 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    /** One entity type routed from the topic, with its matchers in ordinal order. */
+    /**
+     * One entity type routed from the topic, with its matchers in ordinal order: sorted by {@code ordinal} when every
+     * matcher has one (stored matchers always do), otherwise kept in list order (an unsaved preview candidate). Either
+     * way, a matcher's position here is its ordinal under the stamp, so {@code matcherIds} positions equal ordinals.
+     */
     public record EntityRule(String entityType, List<EntitySourceConfig.MatcherConfig> matchers) {
         public EntityRule {
-            matchers = List.copyOf(matchers);
+            matchers = matchers.stream().allMatch(m -> m.ordinal() != null)
+                    ? matchers.stream().sorted(Comparator.comparing(EntitySourceConfig.MatcherConfig::ordinal)).toList()
+                    : List.copyOf(matchers);
         }
     }
 
@@ -62,9 +71,21 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
                 throw new IllegalArgumentException("entity type not usable in SQL: " + r.entityType());
             }
         }
+        // DuckDB rejects from_json schemas with duplicate keys, compared case-insensitively ("Duplicate keys in object
+        // in JSON structure"): such a plan would fail every insert of the topic.
+        for (int i = 1; i < sorted.size(); i++) {
+            if (sorted.get(i).entityType().equals(sorted.get(i - 1).entityType())) {
+                throw new IllegalArgumentException("entity type listed twice: " + sorted.get(i).entityType());
+            }
+        }
+        Map<String, String> byFolded = new HashMap<>();
         for (IndexedFieldConfig f : fields) {
             if (f.name() == null || !FIELD_NAME.matcher(f.name()).matches()) {
                 throw new IllegalArgumentException("indexed field name not usable in SQL: " + f.name());
+            }
+            String clash = byFolded.putIfAbsent(f.name().toLowerCase(Locale.ROOT), f.name());
+            if (clash != null) {
+                throw new IllegalArgumentException("indexed field names collide (case-insensitively): " + clash + ", " + f.name());
             }
         }
         String canonical = canonical(topic, sorted, fields);
@@ -159,9 +180,19 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
         return sb.append("\"stamp\":\"VARCHAR\",\"skipped\":\"VARCHAR[]\"}").toString();
     }
 
+    /** A registry row is not request input: an unknown type there is corruption, not a 400. */
+    private static IndexedFieldType storedFieldType(String wire) {
+        try {
+            return IndexedFieldType.fromWire(wire);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("corrupt canonical config: unknown field type '" + wire + "'", e);
+        }
+    }
+
+    /** Reads a stored canonical document; {@code entityTypes} is sorted and unmodifiable. */
     public static CanonicalConfig parseCanonical(String json) {
         JsonNode root = JSON.readTree(json);
-        Set<String> types = new TreeSet<>();
+        SortedSet<String> types = new TreeSet<>();
         Map<String, List<Long>> matcherIds = new LinkedHashMap<>();
         JsonNode entities = root.get("entities");
         for (int i = 0; entities != null && i < entities.size(); i++) {
@@ -182,9 +213,9 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
             JsonNode expression = f.get("expression");
             fields.add(new IndexedFieldConfig(f.get("name").stringValue(), IdSource.fromValue(f.get("source").stringValue()),
                     expression == null || expression.isNull() ? null : expression.stringValue(),
-                    IndexedFieldType.fromWire(f.get("type").stringValue())));
+                    storedFieldType(f.get("type").stringValue())));
         }
-        return new CanonicalConfig(root.get("algo").intValue(), root.get("topic").stringValue(), Set.copyOf(types),
+        return new CanonicalConfig(root.get("algo").intValue(), root.get("topic").stringValue(), Collections.unmodifiableSortedSet(types),
                 List.copyOf(fields), Collections.unmodifiableMap(matcherIds));
     }
 }
