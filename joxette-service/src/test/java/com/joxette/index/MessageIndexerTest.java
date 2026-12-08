@@ -15,7 +15,11 @@ import com.joxette.replay.EntityRoute;
 import com.joxette.replay.MessageRouter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.joxette.replay.KafkaMessage;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -308,5 +312,25 @@ class MessageIndexerTest {
         MessageIndexer.Evaluation without = run(p, m, new ParsedValue(m.value()), ConflictCheck.ALL, false);
         assertThat(without.metadata()).isNull();
         assertThat(without.indexFailed()).isFalse();
+    }
+
+    @ParameterizedTest(name = "warnOnIndexFailure={0} -> {1} WARN(s)")
+    @CsvSource({"true, 1", "false, 0"})
+    void aFailedMetadataBuild_isLoggedUnlessTheIndexerIsQuiet(boolean warn, int expectedWarns) {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(MessageIndexer.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            KafkaMessage m = new KafkaMessage("feed", 0, 0, 0, null,
+                    "{\"fixtureId\":\"1\"}".getBytes(StandardCharsets.UTF_8), EXPLODING_HEADERS);
+            MessageIndexer.Evaluation ev = new MessageIndexer(new EntityIdExtractor(), warn).evaluate(m, new ParsedValue(m.value()),
+                    plan(List.of(A), List.of(TYPE)), ConflictCheck.ALL, 1, true, null);
+
+            assertThat(ev.indexFailed()).isTrue();
+            assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN).hasSize(expectedWarns);
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 }

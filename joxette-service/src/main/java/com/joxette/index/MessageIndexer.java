@@ -55,11 +55,19 @@ public final class MessageIndexer {
     }
 
     private final EntityIdExtractor extractor;
+    /** False for the preview: a failed build is reported per message there, never logged. */
+    private final boolean warnOnIndexFailure;
     /** topic → System.nanoTime() of its last index-failure WARN. */
     private final ConcurrentMap<String, Long> lastFailureWarn = new ConcurrentHashMap<>();
 
     public MessageIndexer(EntityIdExtractor extractor) {
+        this(extractor, true);
+    }
+
+    /** {@code warnOnIndexFailure=false}: a metadata build that throws is only flagged ({@link Evaluation#indexFailed()}). */
+    public MessageIndexer(EntityIdExtractor extractor, boolean warnOnIndexFailure) {
         this.extractor = extractor;
+        this.warnOnIndexFailure = warnOnIndexFailure;
     }
 
     public Evaluation evaluate(KafkaMessage message, ParsedValue parsed, TopicIndexPlan plan,
@@ -98,7 +106,7 @@ public final class MessageIndexer {
         try {
             return new Evaluation(winners, conflicts, metadata(message, parsed, plan, winners));
         } catch (RuntimeException e) {
-            warnIndexFailure(message, e);
+            if (warnOnIndexFailure) warnIndexFailure(message, e);
             return new Evaluation(winners, conflicts, null, true);
         }
     }

@@ -294,6 +294,14 @@ public class MessageRouter {
             return p != null ? p : TopicIndexPlan.empty(topic);
         }
 
+        /**
+         * Whether the reload that made this snapshot built and registered a plan for {@code topic} (an empty one counts).
+         * False for a topic whose plan failed (it routes without an index) or that this snapshot doesn't know.
+         */
+        public boolean hasPlan(String topic) {
+            return t.plans().containsKey(topic);
+        }
+
         /** Time spent building metadata in this snapshot's route() calls (joxette.index.build). */
         public long metadataNanos() {
             return metadataNanos;

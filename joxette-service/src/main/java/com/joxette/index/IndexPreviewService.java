@@ -6,6 +6,7 @@ import com.joxette.config.JoxetteProperties;
 import com.joxette.db.SchemaManager;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.EntitySourceConfig;
+import com.joxette.management.EntityTypeConfig;
 import com.joxette.management.IdSource;
 import com.joxette.management.TopicConfig;
 import com.joxette.management.TopicMode;
@@ -18,15 +19,19 @@ import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamQueryExecutor;
 import com.joxette.timeline.StreamSql;
 import io.swagger.v3.oas.annotations.media.Schema;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -42,6 +47,13 @@ import java.util.TreeMap;
  * {@link #MAX_MESSAGES} supplied messages of at most {@link #MAX_VALUE_CHARS} characters each, or
  * {@link #MAX_SAMPLE} sampled rows whose values together stop the sample at {@link #MAX_SAMPLE_BYTES}; the candidate is
  * bounded by the index caps (fields per topic, members) and {@link ConfigRepository#MAX_MATCHERS_PER_SOURCE}.
+ * Evaluation has a wall-clock budget ({@link #EVALUATION_BUDGET}) checked before each message; when it runs out, or the
+ * sample stops at the byte cap, the response carries what was evaluated with {@code truncated} and its reason.
+ *
+ * <p>Omitted parts of the candidate come from the stored config (what ingest routes: the topic's entity sources when its
+ * mode writes entity rows, and its indexed fields), not from the router's index plan, which is empty for a topic whose
+ * plan failed ({@code currentPlanUsable=false}). Conflicts are always checked in mode {@code all} on every message,
+ * whatever {@code joxette.index.conflict-check} ingest uses (echoed as {@code conflictCheck}).
  */
 @Service
 public class IndexPreviewService {
@@ -53,6 +65,10 @@ public class IndexPreviewService {
     public static final int MAX_VALUE_CHARS = 1 << 20;
     /** The sample stops early (newest first) once the values read reach this many bytes. */
     public static final long MAX_SAMPLE_BYTES = 64L << 20;
+    /** Wall-clock budget for evaluating the messages (the sampling query has its own 10 s timeout). */
+    public static final Duration EVALUATION_BUDGET = Duration.ofSeconds(10);
+    public static final String TRUNCATED_TIME = "time";
+    public static final String TRUNCATED_BYTES = "bytes";
 
     // schema names: the matcher preview (MatcherPreviewController) already owns PreviewRequest/PreviewResponse
 
@@ -75,38 +91,86 @@ public class IndexPreviewService {
     @Schema(name = "IndexPreviewMessageResult")
     public record MessageResult(int partition, long offset, Instant timestamp, Map<String, String> entities,
                                 Map<String, Long> matched, Map<String, Object> fields, List<String> skipped,
-                                List<ConflictView> conflicts) {}
+                                List<ConflictView> conflicts, boolean indexFailed) {}
     @Schema(name = "IndexPreviewMatcherHits")
     public record MatcherHits(String type, int ordinal, long hits) {}
+    /** A condition the write would refuse (409) or that makes ingest ignore part of the candidate; preview still answers 200. */
+    @Schema(name = "IndexPreviewWarning")
+    public record Warning(String field, String reason) {}
     @Schema(name = "IndexPreviewResponse")
     public record PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits,
-                                  Map<String, Long> fieldSkips) {}
+                                  Map<String, Long> fieldSkips, boolean truncated, String truncatedReason,
+                                  boolean indexEnabled, boolean currentPlanUsable, String conflictCheck,
+                                  List<Warning> warnings) {}
+
+    record Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips,
+                     boolean timedOut) {}
+
+    private record Sample(List<KafkaMessage> messages, boolean bytesTruncated) {}
 
     private final ConfigRepository config;
+    private final IndexConfigRepository index;
     private final MessageRouter router;
     private final MessageIndexer indexer;
     private final StreamQueryExecutor executor;
     private final JoxetteProperties properties;
+    private final Clock clock;
+    private final Duration budget;
+    private final long maxSampleBytes;
 
-    public IndexPreviewService(ConfigRepository config, MessageRouter router, EntityIdExtractor extractor,
+    @Autowired
+    public IndexPreviewService(ConfigRepository config, IndexConfigRepository index, MessageRouter router,
+                               EntityIdExtractor extractor,
                                @Qualifier("streamQueryExecutor") StreamQueryExecutor executor, JoxetteProperties properties) {
+        this(config, index, router, extractor, executor, properties, Clock.systemUTC(), EVALUATION_BUDGET, MAX_SAMPLE_BYTES);
+    }
+
+    /** Tests: an injectable clock, evaluation budget and sample byte cap. */
+    IndexPreviewService(ConfigRepository config, IndexConfigRepository index, MessageRouter router, EntityIdExtractor extractor,
+                        StreamQueryExecutor executor, JoxetteProperties properties, Clock clock, Duration budget,
+                        long maxSampleBytes) {
         this.config = config;
+        this.index = index;
         this.router = router;
-        this.indexer = new MessageIndexer(extractor);
+        this.indexer = new MessageIndexer(extractor, false);   // a failed build is flagged per message, never logged
         this.executor = executor;
         this.properties = properties;
+        this.clock = clock;
+        this.budget = budget;
+        this.maxSampleBytes = maxSampleBytes;
     }
 
     public PreviewResponse preview(String topic, PreviewRequest req) throws SQLException {
         TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
         if (req == null) throw ValidationException.field("body", "is required");
-        TopicIndexPlan candidate = candidate(topic, req);
-        List<KafkaMessage> messages = req.messages() != null ? supplied(topic, req.messages()) : sampled(topic, tc, req);
+        boolean sampling = req.messages() == null;
+        if (!sampling && (req.from() != null || req.to() != null || req.sample() != null)) {
+            throw ValidationException.field("messages", "send either messages or from/to/sample, not both");
+        }
+        TopicIndexPlan candidate = candidate(topic, tc, req);
+        List<Warning> warnings = warnings(topic, tc, candidate);
+        Sample sample = sampling ? sampled(topic, tc, req) : new Sample(supplied(topic, req.messages()), false);
+        Evaluated ev = evaluate(candidate, sample.messages());
+        String reason = ev.timedOut() ? TRUNCATED_TIME : sample.bytesTruncated() ? TRUNCATED_BYTES : null;
+        JoxetteProperties.Index cfg = properties.getIndex();
+        return new PreviewResponse(candidate.stamp(), ev.messages(), ev.matcherHits(), ev.fieldSkips(), reason != null,
+                reason, cfg.isEnabled(), router.snapshot().hasPlan(topic), cfg.getConflictCheck().name().toLowerCase(Locale.ROOT),
+                warnings);
+    }
 
+    /** Evaluates {@code messages} in order until done or the budget runs out (checked before each message). */
+    Evaluated evaluate(TopicIndexPlan candidate, List<KafkaMessage> messages) {
+        long start = clock.millis();
+        long budgetMs = budget.toMillis();
+        boolean timedOut = false;
         List<MessageResult> results = new ArrayList<>(messages.size());
         Map<String, TreeMap<Integer, Long>> hits = new TreeMap<>();
         Map<String, Long> skips = new TreeMap<>();
         for (KafkaMessage m : messages) {
+            if (clock.millis() - start >= budgetMs) {
+                timedOut = true;
+                break;
+            }
             // ALL with a cadence of 1: every later matcher runs, so every conflict in the sample is reported
             MessageIndexer.Evaluation ev = indexer.evaluate(m, new ParsedValue(m.value()), candidate,
                     JoxetteProperties.Index.ConflictCheck.ALL, 1, true, null);
@@ -124,18 +188,47 @@ public class IndexPreviewService {
             results.add(new MessageResult(m.partition(), m.offset(), Instant.ofEpochMilli(m.timestampMs()), entities,
                     matched, fields, skipped, ev.conflicts().stream()
                     .map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(), c.winnerId(), c.ordinal(), c.id()))
-                    .toList()));
+                    .toList(), ev.indexFailed()));
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
         hits.forEach((type, byOrdinal) -> byOrdinal.forEach((ordinal, n) -> matcherHits.add(new MatcherHits(type, ordinal, n))));
-        return new PreviewResponse(candidate.stamp(), results, matcherHits, skips);
+        return new Evaluated(results, matcherHits, skips, timedOut);
     }
 
-    private TopicIndexPlan candidate(String topic, PreviewRequest req) throws SQLException {
-        TopicIndexPlan current = router.snapshot().plan(topic);
+    /**
+     * Non-fatal: the write's 409 conditions for the candidate's fields (type stability, sibling types; same context as
+     * {@code PUT …/index/fields}) and entity rules on a topic whose mode writes no entity rows.
+     */
+    private List<Warning> warnings(String topic, TopicConfig tc, TopicIndexPlan candidate) throws SQLException {
+        List<Warning> out = new ArrayList<>();
+        if (!tc.mode().writesEntities() && !candidate.entities().isEmpty()) {
+            out.add(new Warning("entities", "topic '" + topic + "' has mode " + tc.mode().getValue()
+                    + ", which writes no entity rows: ingest routes none of the candidate's entity types "
+                    + candidate.entityTypes() + " from it"));
+        }
+        for (IndexValidation.Conflict c : IndexValidation.conflicts(candidate.fields(),
+                IndexValidation.context(topic, config, index, properties))) {
+            out.add(new Warning("fields." + c.field(), c.reason()));
+        }
+        return out;
+    }
+
+    /** What ingest routes for the topic now, from the stored config (the router's own builder rules). */
+    private List<TopicIndexPlan.EntityRule> storedRules(String topic, TopicConfig tc) throws SQLException {
+        List<TopicIndexPlan.EntityRule> rules = new ArrayList<>();
+        if (!tc.mode().writesEntities()) return rules;
+        for (EntityTypeConfig etc : config.listEntityTypes()) {
+            for (EntitySourceConfig src : config.listSources(etc.entityType())) {
+                if (src.topic().equals(topic)) rules.add(new TopicIndexPlan.EntityRule(etc.entityType(), src.matchers()));
+            }
+        }
+        return rules;
+    }
+
+    private TopicIndexPlan candidate(String topic, TopicConfig tc, PreviewRequest req) throws SQLException {
         List<IndexedFieldConfig> fields;
         if (req.fields() == null) {
-            fields = current.fields();
+            fields = index.listFields(topic);
         } else {
             if (req.fields().stream().anyMatch(f -> f == null)) {
                 throw ValidationException.field("fields", "must not contain null entries");
@@ -143,7 +236,7 @@ public class IndexPreviewService {
             fields = req.fields().stream().map(TopicIndexController::toField).toList();
         }
         Map<String, List<EntitySourceConfig.MatcherConfig>> rules = new TreeMap<>();
-        for (TopicIndexPlan.EntityRule r : current.entities()) rules.put(r.entityType(), r.matchers());
+        for (TopicIndexPlan.EntityRule r : storedRules(topic, tc)) rules.put(r.entityType(), r.matchers());
         if (req.entities() != null) {
             for (Map.Entry<String, List<PreviewMatcher>> e : req.entities().entrySet()) {
                 String type = e.getKey();
@@ -228,7 +321,7 @@ public class IndexPreviewService {
         return out;
     }
 
-    private List<KafkaMessage> sampled(String topic, TopicConfig tc, PreviewRequest req) {
+    private Sample sampled(String topic, TopicConfig tc, PreviewRequest req) {
         if (req.from() == null || req.to() == null || !req.from().isBefore(req.to())) {
             throw ValidationException.field("from", "from and to (from < to) are required when no messages are supplied");
         }
@@ -241,7 +334,7 @@ public class IndexPreviewService {
         boolean exists = executor.query(new SqlQuery("SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' "
                 + "AND schema_name = 'main' AND table_name = CAST(? AS VARCHAR)", List.of(tableName)),
                 rs -> rs.next() && rs.getLong(1) > 0);
-        if (!exists) return List.of();   // nothing recorded yet
+        if (!exists) return new Sample(List.of(), false);   // nothing recorded yet
         // the identifier comes from a registered topic, normalized to [a-z0-9_]
         SqlQuery q = new SqlQuery("SELECT kafka_partition, kafka_offset, epoch_ms(kafka_timestamp) AS ts_ms, "
                 + StreamSql.KEY_TEXT + " AS key_text, kafka_value, headers FROM lake.main." + tableName
@@ -251,7 +344,8 @@ public class IndexPreviewService {
         return executor.query(q, rs -> {
             List<KafkaMessage> out = new ArrayList<>();
             long bytes = 0;
-            while (bytes < MAX_SAMPLE_BYTES && rs.next()) {
+            while (rs.next()) {
+                if (bytes >= maxSampleBytes) return new Sample(out, true);   // newest first: a prefix of the sample
                 List<KafkaMessage.Header> headers = new ArrayList<>();
                 // stored header values are text (base64 when the original bytes weren't UTF-8)
                 for (CassetteRecord.Header h : TopicReplayService.mapHeaders(rs.getObject("headers"))) {
@@ -262,7 +356,7 @@ public class IndexPreviewService {
                 out.add(new KafkaMessage(topic, rs.getInt("kafka_partition"), rs.getLong("kafka_offset"), rs.getLong("ts_ms"),
                         rs.getString("key_text"), value, headers));
             }
-            return out;
+            return new Sample(out, false);
         });
     }
 }

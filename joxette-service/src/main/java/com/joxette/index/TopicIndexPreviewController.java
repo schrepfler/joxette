@@ -26,10 +26,13 @@ public class TopicIndexPreviewController {
     @Operation(summary = "Evaluate a candidate index config without writing anything",
             description = "Body: {fields?, entities?: {<type>: [{id?, messageType?, idSource, idExpression}]}, "
                     + "messages?: [{key, value, headers}] (<= 100, values <= 1 MiB) | from, to, sample (<= 2000, default 200; "
-                    + "newest first, stops early at 64 MiB of values)}. Omitted fields/entities default to the current "
-                    + "config; an entity type mapped to [] is removed. A matcher may carry the id of one of the pair's "
-                    + "existing matchers, kept in matched and in the stamp. Per message: entities, matched, fields, skipped, "
-                    + "conflicts; totals: per-matcher wins, per-field skips and the stamp the candidate would get. "
+                    + "newest first)}; messages and from/to/sample are exclusive. Omitted fields/entities default to the "
+                    + "stored config (what ingest routes); an entity type mapped to [] is removed. A matcher may carry the "
+                    + "id of one of the pair's existing matchers, kept in matched and in the stamp. Per message: entities, "
+                    + "matched, fields, skipped, conflicts (always checked in mode all), indexFailed; totals: per-matcher "
+                    + "wins, per-field skips, the stamp the candidate would get, indexEnabled, currentPlanUsable, the "
+                    + "ingest conflictCheck and non-fatal warnings (what the write would refuse with 409). Evaluation stops "
+                    + "after 10 s and sampling at 64 MiB of values: truncated=true with truncatedReason time|bytes. "
                     + "POST /matchers/preview stays for single-expression checks.")
     @PostMapping(value = "/preview", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public IndexPreviewService.PreviewResponse previewIndex(@PathVariable String topic,

@@ -9,9 +9,7 @@ import com.joxette.config.events.EntityConfigChanged;
 import com.joxette.db.SchemaManager;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.EntitySourceConfig;
-import com.joxette.management.EntityTypeConfig;
 import com.joxette.management.IdSource;
-import com.joxette.management.TopicConfig;
 import com.joxette.replay.MessageRouter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -23,12 +21,9 @@ import tools.jackson.databind.json.JsonMapper;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
@@ -195,26 +190,7 @@ public class TopicIndexController {
 
     /** Validation context: current fields, stamp history, entity types fed by the topic and their sibling topics. */
     IndexValidation.Context context(String topic) throws SQLException {
-        List<String> history = index.listStamps(topic).stream().map(IndexConfigRepository.StampRow::config).toList();
-        TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
-        Set<String> types = new LinkedHashSet<>();
-        Map<String, List<IndexedFieldConfig>> siblings = new LinkedHashMap<>();
-        if (tc.mode().writesEntities()) {
-            for (EntityTypeConfig etc : config.listEntityTypes()) {
-                List<EntitySourceConfig> sources = config.listSources(etc.entityType());
-                if (sources.stream().noneMatch(s -> s.topic().equals(topic))) continue;
-                types.add(etc.entityType());
-                for (EntitySourceConfig s : sources) {
-                    // only siblings that actually write this entity table share its field types
-                    if (!s.topic().equals(topic) && !siblings.containsKey(s.topic())
-                            && config.findTopic(s.topic()).map(t -> t.mode().writesEntities()).orElse(false)) {
-                        siblings.put(s.topic(), index.listFields(s.topic()));
-                    }
-                }
-            }
-        }
-        return new IndexValidation.Context(index.listFields(topic), history, types, siblings,
-                properties.getIndex().getMaxFieldsPerTopic(), properties.getIndex().getMaxMembers());
+        return IndexValidation.context(topic, config, index, properties);
     }
 
     public static IndexedFieldConfig toField(FieldRequest r) {

@@ -1,12 +1,22 @@
 package com.joxette.index;
 
 import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.ValidationException;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.management.ConfigRepository;
+import com.joxette.management.EntitySourceConfig;
+import com.joxette.management.EntityTypeConfig;
 import com.joxette.management.IdSource;
+import com.joxette.management.TopicConfig;
 import com.joxette.timeline.EventValues;
 import com.joxette.timeline.StreamLimits;
 
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -76,6 +86,20 @@ public final class IndexValidation {
             }
         }
         checkPlan(fields, ctx);
+        List<Conflict> conflicts = conflicts(fields, ctx);
+        if (!conflicts.isEmpty()) throw new ConflictException(conflicts.getFirst().reason());
+    }
+
+    /** One type-stability or sibling-type problem: a 409 on a write, a warning in a preview. */
+    public record Conflict(String field, String reason) {}
+
+    /**
+     * The 409 conditions of {@link #validate} that don't depend on the list's syntax, all of them, in list order: a name
+     * redeclared with another type (on this topic now or in its stamp history) and a name whose type differs from a
+     * sibling topic's. Names compare case-insensitively.
+     */
+    public static List<Conflict> conflicts(List<IndexedFieldConfig> fields, Context ctx) {
+        List<Conflict> out = new ArrayList<>();
         // keyed case-insensitively, like the in-list collision rule: sportId and sportid are one member to DuckDB
         Map<String, IndexedFieldType> declared = new HashMap<>();
         for (IndexedFieldConfig f : ctx.current()) declared.put(f.name().toLowerCase(Locale.ROOT), f.type());
@@ -85,19 +109,48 @@ public final class IndexValidation {
         for (IndexedFieldConfig f : fields) {
             IndexedFieldType before = declared.get(f.name().toLowerCase(Locale.ROOT));
             if (before != null && before != f.type()) {
-                throw new ConflictException("Field '" + f.name() + "' was declared " + before.wire()
-                        + "; its type can't change (it would poison the field's stats in merged files). Use a new name (names compare case-insensitively).");
+                out.add(new Conflict(f.name(), "Field '" + f.name() + "' was declared " + before.wire()
+                        + "; its type can't change (it would poison the field's stats in merged files). Use a new name (names compare case-insensitively)."));
             }
             for (Map.Entry<String, List<IndexedFieldConfig>> sibling : ctx.siblingFields().entrySet()) {
                 for (IndexedFieldConfig other : sibling.getValue()) {
                     if (other.name().equalsIgnoreCase(f.name()) && other.type() != f.type()) {
-                        throw new ConflictException("Field '" + f.name() + "' is " + other.type().wire()
+                        out.add(new Conflict(f.name(), "Field '" + f.name() + "' is " + other.type().wire()
                                 + " (as '" + other.name() + "') on topic '"
-                                + sibling.getKey() + "', which feeds the same entity table; declare it with the same type");
+                                + sibling.getKey() + "', which feeds the same entity table; declare it with the same type"));
                     }
                 }
             }
         }
+        return out;
+    }
+
+    /**
+     * The context a field write validates against: the topic's current fields, its stamp history, the entity types it
+     * feeds (when its mode writes entity rows) and the fields of their sibling topics that write the same entity tables.
+     */
+    public static Context context(String topic, ConfigRepository config, IndexConfigRepository index,
+                                  JoxetteProperties properties) throws SQLException {
+        List<String> history = index.listStamps(topic).stream().map(IndexConfigRepository.StampRow::config).toList();
+        TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
+        Set<String> types = new LinkedHashSet<>();
+        Map<String, List<IndexedFieldConfig>> siblings = new LinkedHashMap<>();
+        if (tc.mode().writesEntities()) {
+            for (EntityTypeConfig etc : config.listEntityTypes()) {
+                List<EntitySourceConfig> sources = config.listSources(etc.entityType());
+                if (sources.stream().noneMatch(s -> s.topic().equals(topic))) continue;
+                types.add(etc.entityType());
+                for (EntitySourceConfig s : sources) {
+                    // only siblings that actually write this entity table share its field types
+                    if (!s.topic().equals(topic) && !siblings.containsKey(s.topic())
+                            && config.findTopic(s.topic()).map(t -> t.mode().writesEntities()).orElse(false)) {
+                        siblings.put(s.topic(), index.listFields(s.topic()));
+                    }
+                }
+            }
+        }
+        return new Context(index.listFields(topic), history, types, siblings,
+                properties.getIndex().getMaxFieldsPerTopic(), properties.getIndex().getMaxMembers());
     }
 
     /**

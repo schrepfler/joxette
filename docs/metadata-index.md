@@ -80,21 +80,43 @@ changing a topic's mode or its entity-source mappings doesn't re-check the field
 
 `POST /v1/topics/{topic}/index/preview` evaluates a candidate index config without writing anything (no config row, no
 matcher, no stamp registration, no catalog row; it takes no write lock). Body: `{fields?, entities?: {<type>:
-[{id?, messageType?, idSource, idExpression}]}, messages?: [{key, value, headers: [{key, value}]}] (<= 100, values <=
-1 MiB) | from, to, sample (<= 2000, default 200; newest first, stops early at 64 MiB of values)}`. Omitted
-`fields`/`entities` default to the current config; an entity type mapped to `[]` is removed from the candidate. A matcher
-may carry the `id` of one of the (type, topic) pair's existing matchers: it keeps that identity in `matched` and in the
-candidate's stamp; a matcher without one records no `matched` id. Per message: `{partition, offset, timestamp,
-entities, matched, fields, skipped, conflicts: [{type, winnerOrdinal, winnerId, ordinal, id}]}`; totals: per-matcher
-wins (`matcherHits: [{type, ordinal, hits}]`), per-field skips (`fieldSkips`) and the `stamp` the candidate would get.
-Every later matcher runs for the conflict check (mode `all`, no sampling cadence).
+[{id?, messageType?, idSource, idExpression}]}}` plus either `messages: [{key, value, headers: [{key, value}]}]` or a
+window `from`, `to`, `sample` (sending both is a `400`). Omitted `fields`/`entities` default to the stored config, i.e.
+what ingest routes (the topic's entity sources when its mode writes entity rows, and its indexed fields), even when this
+node's index plan for the topic failed; an entity type mapped to `[]` is removed from the candidate. A matcher may carry
+the `id` of one of the (type, topic) pair's existing matchers: it keeps that identity in `matched` and in the
+candidate's stamp; a matcher without one records no `matched` id; an unknown or repeated id is a `400`.
 
-Validation is the field API's (400 with `errors`, `ConfigRepository`'s matcher checks, an unknown or repeated matcher
-id is a 400), without the type-stability and sibling checks (those are 409s on the write). Supplied messages get
-partition 0, offsets 0..n-1 and the current time. Sampled messages come from the general cassette
+Response:
+
+- per message `{partition, offset, timestamp, entities, matched, fields, skipped, conflicts: [{type, winnerOrdinal,
+  winnerId, ordinal, id}], indexFailed}` (`indexFailed`: building the metadata threw; ingest would record the message
+  without metadata; preview logs nothing for it);
+- `matcherHits: [{type, ordinal, hits}]` (wins per matcher), `fieldSkips` (per field), `stamp` (what the candidate would
+  get);
+- `indexEnabled` (`joxette.index.enabled`), `currentPlanUsable` (false when this node's router has no usable plan for
+  the topic: its plan failed to build or its stamp to register, so ingest records it without metadata), `conflictCheck`
+  (ingest's `joxette.index.conflict-check`; preview always checks every later matcher on every message, as `all` with no
+  sampling cadence);
+- `warnings: [{field, reason}]`, non-fatal (still `200`): what `PUT …/index/fields` would refuse with `409` (a field's
+  type changing on the topic, now or in its stamp history, or differing from a sibling topic's; `field` is
+  `fields.<name>`; same validation context as the write, so siblings are those of the entity types the topic feeds now),
+  and entity rules on a topic whose mode writes no entity rows (`field` `entities`);
+- `truncated`, `truncatedReason` (`time` | `bytes`): see the limits.
+
+Syntax and caps are validated like the field API (`400` with `errors`) and by `ConfigRepository`'s matcher checks.
+
+Limits: at most 100 supplied messages, values up to 1 MiB each; `sample` 1..2000 (default 200), newest first; the
+sample stops once the values read reach 64 MiB (`truncated`, reason `bytes`: the newest messages up to that point);
+evaluation stops after 10 s of wall-clock time, checked before each message (`truncated`, reason `time`: the messages
+evaluated so far). The sampling query has its own 10 s timeout (`503`).
+
+Supplied messages get partition 0, offsets 0..n-1 and the current time. Sampled messages come from the general cassette
 (`entity_only` topics: supply messages instead; a topic with nothing recorded yet samples nothing) and are read on the
-stream timeline's pool (per-query `duplicate()`s of `streamsDuckDbConnection`, 10 s timeout, 503 on timeout), never
-on the shared connection; their header values are the stored text (base64 where the original bytes weren't UTF-8).
+stream timeline's pool (per-query `duplicate()`s of `streamsDuckDbConnection`), never on the shared connection.
+Header matchers and header fields on sampled messages see the stored header text, not the bytes ingest saw: a value that
+wasn't UTF-8 is stored base64 (ingest decodes the raw bytes), and a null value is stored as `""`, so their results can
+differ from ingest for binary or null header values. Keys are the stored text too (UTF-8, or base64).
 `POST …/matchers/preview` stays for single-expression checks.
 
 ### Deprecated (removed in the release after A)

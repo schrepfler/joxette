@@ -9,10 +9,15 @@ import com.joxette.management.EntitySourceConfig.MatcherConfig;
 import com.joxette.management.IdSource;
 import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.replay.EntityIdExtractor;
+import com.joxette.replay.KafkaMessage;
 import com.joxette.replay.MessageRouter;
 import com.joxette.support.DuckDBTestSupport;
 import com.joxette.timeline.StreamQueryExecutor;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.slf4j.LoggerFactory;
 import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,10 +31,16 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.AbstractList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -53,11 +64,12 @@ class IndexPreviewServiceTest {
     MessageRouter router;
     ConfigRepository config;
     IndexConfigRepository index;
+    JoxetteProperties props;
 
     @BeforeEach
     void setUp() throws Exception {
         conn = DuckDBTestSupport.newConnection();
-        JoxetteProperties props = new JoxetteProperties();
+        props = new JoxetteProperties();
         config = new ConfigRepository(conn, props);
         index = new IndexConfigRepository(conn, props);
         config.upsertTopic("feed", "both", false);
@@ -66,7 +78,7 @@ class IndexPreviewServiceTest {
         index.replaceFields("feed", List.of(new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING)));
         router = new MessageRouter(config, new EntityIdExtractor(), new JoxetteMetrics(new SimpleMeterRegistry()), index, props);
         executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 2);
-        service = new IndexPreviewService(config, router, new EntityIdExtractor(), executor, props);
+        service = new IndexPreviewService(config, index, router, new EntityIdExtractor(), executor, props);
         DuckDBTestSupport.createGeneralCassetteTable(conn, "feed");
         DuckDBTestSupport.insertCassetteRow(conn, "feed", 0, 1, T0, T0, "k1",
                 "{\"fixtureId\":\"1\",\"fixture\":{\"id\":\"2\"},\"status\":{\"o\":1}}".getBytes(StandardCharsets.UTF_8));
@@ -105,6 +117,11 @@ class IndexPreviewServiceTest {
                 new IndexPreviewService.MatcherHits("fixture", 1, 1));
         assertThat(r.fieldSkips()).containsEntry("status", 1L);
         assertThat(r.stamp()).isNotEqualTo(router.snapshot().plan("feed").stamp());
+        assertThat(r.truncated()).isFalse();
+        assertThat(r.truncatedReason()).isNull();
+        assertThat(r.currentPlanUsable()).isTrue();
+        assertThat(r.warnings()).isEmpty();
+        assertThat(first.indexFailed()).isFalse();
     }
 
     @Test
@@ -209,6 +226,7 @@ class IndexPreviewServiceTest {
                 Arguments.of("null matcher", new IndexPreviewService.PreviewRequest(null, Map.of("fixture",
                         Collections.singletonList(null)), ok, null, null, null), "null"),
                 Arguments.of("sample 0", new IndexPreviewService.PreviewRequest(null, null, null, T0, T0.plusSeconds(1), 0), "sample"),
+                Arguments.of("messages and a window", new IndexPreviewService.PreviewRequest(null, null, ok, null, null, 5), "not both"),
                 Arguments.of("from after to", new IndexPreviewService.PreviewRequest(null, null, null, T0.plusSeconds(1), T0, 5), "from"));
     }
 
@@ -271,6 +289,143 @@ class IndexPreviewServiceTest {
         assertThat(r.messages()).hasSize(100);
         assertThat(r.matcherHits()).containsExactly(new IndexPreviewService.MatcherHits("fixture", 0, 100));
         assertThat(r.fieldSkips()).isEmpty();
+    }
+
+    /** A clock that advances one second each time it is read. */
+    static final class TickingClock extends Clock {
+        final AtomicLong millis = new AtomicLong();
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return Instant.ofEpochMilli(millis.getAndAdd(1000)); }
+    }
+
+    @Test
+    void evaluation_stopsAtTheTimeBudget_andSaysSo() throws Exception {
+        var bounded = new IndexPreviewService(config, index, router, new EntityIdExtractor(), executor, props,
+                new TickingClock(), Duration.ofSeconds(3), IndexPreviewService.MAX_SAMPLE_BYTES);
+        List<IndexPreviewService.PreviewMessage> msgs = IntStream.range(0, 5)
+                .mapToObj(i -> new IndexPreviewService.PreviewMessage(null, "{\"fixtureId\":\"" + i + "\"}", null)).toList();
+
+        IndexPreviewService.PreviewResponse r = bounded.preview("feed", new IndexPreviewService.PreviewRequest(null, null, msgs, null, null, null));
+
+        // start read at 0 s; checks at 1 s and 2 s pass, the one at 3 s hits the budget
+        assertThat(r.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(0L, 1L);
+        assertThat(r.truncated()).isTrue();
+        assertThat(r.truncatedReason()).isEqualTo("time");
+        assertThat(r.matcherHits()).containsExactly(new IndexPreviewService.MatcherHits("fixture", 0, 2));
+    }
+
+    @Test
+    void sampling_stopsAtTheByteCap_andSaysSo() throws Exception {
+        var bounded = new IndexPreviewService(config, index, router, new EntityIdExtractor(), executor, props,
+                Clock.systemUTC(), IndexPreviewService.EVALUATION_BUDGET, 10);
+
+        IndexPreviewService.PreviewResponse r = bounded.preview("feed",
+                new IndexPreviewService.PreviewRequest(null, null, null, T0, T0.plusSeconds(60), 10));
+
+        assertThat(r.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(2L);
+        assertThat(r.truncated()).isTrue();
+        assertThat(r.truncatedReason()).isEqualTo("bytes");
+    }
+
+    @Test
+    void aTopicWhosePlanFailed_previewsItsStoredConfig_andSaysThePlanIsUnusable() throws Exception {
+        IndexConfigRepository failing = new IndexConfigRepository(conn, props) {
+            @Override
+            public void registerStamp(String stamp, String topic, String canonicalConfig) throws SQLException {
+                throw new SQLException("simulated registration failure");
+            }
+        };
+        config.upsertTopic("feed2", "both", false);
+        config.upsertSource("fixture", "feed2", "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.fid")));
+        MessageRouter failed = new MessageRouter(config, new EntityIdExtractor(), new JoxetteMetrics(new SimpleMeterRegistry()),
+                failing, props);
+        assertThat(failed.snapshot().plan("feed2").isEmpty()).as("precondition: no usable plan").isTrue();
+        var s = new IndexPreviewService(config, failing, failed, new EntityIdExtractor(), executor, props);
+
+        IndexPreviewService.PreviewResponse r = s.preview("feed2", new IndexPreviewService.PreviewRequest(null, null,
+                List.of(new IndexPreviewService.PreviewMessage(null, "{\"fid\":\"5\"}", null)), null, null, null));
+
+        assertThat(r.currentPlanUsable()).isFalse();
+        assertThat(r.messages().getFirst().entities()).containsEntry("fixture", "5");
+        long storedId = config.listMatchers("fixture", "feed2").getFirst().id();
+        assertThat(r.messages().getFirst().matched()).containsEntry("fixture", storedId);
+        assertThat(r.stamp()).isNotEqualTo(TopicIndexPlan.empty("feed2").stamp());
+    }
+
+    @Test
+    void aMetadataBuildThatThrows_isFlaggedPerMessage_withoutTheIngestWarn() {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(MessageIndexer.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        List<KafkaMessage.Header> exploding = new AbstractList<>() {
+            @Override public KafkaMessage.Header get(int i) { throw new IllegalStateException("boom"); }
+            @Override public int size() { throw new IllegalStateException("boom"); }
+        };
+        TopicIndexPlan plan = TopicIndexPlan.build("feed", List.of(new TopicIndexPlan.EntityRule("fixture",
+                List.of(new MatcherConfig(null, IdSource.VALUE, "$.fixtureId")))),
+                List.of(new IndexedFieldConfig("typeId", IdSource.HEADER, "x-type", IndexedFieldType.STRING)));
+        try {
+            IndexPreviewService.Evaluated ev = service.evaluate(plan, List.of(new KafkaMessage("feed", 0, 0, 0, null,
+                    "{\"fixtureId\":\"1\"}".getBytes(StandardCharsets.UTF_8), exploding)));
+
+            assertThat(ev.messages().getFirst().indexFailed()).isTrue();
+            assertThat(ev.messages().getFirst().entities()).containsEntry("fixture", "1");
+            assertThat(appender.list).filteredOn(e -> e.getLevel() == Level.WARN).isEmpty();
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    interface Setup {
+        void apply(IndexPreviewServiceTest t) throws Exception;
+    }
+
+    static Stream<Arguments> warnings() {
+        var msg = List.of(new IndexPreviewService.PreviewMessage(null, "{}", null));
+        return Stream.of(
+                Arguments.of("type change on the topic", (Setup) t -> {}, "feed",
+                        new IndexPreviewService.PreviewRequest(List.of(new TopicIndexController.FieldRequest("status", "value",
+                                "$.status", "long", null)), null, msg, null, null, null), "fields.status", "was declared string"),
+                Arguments.of("type differs from a sibling topic", (Setup) t -> {
+                            t.config.upsertTopic("feed2", "both", false);
+                            t.config.upsertSource("fixture", "feed2", "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.fid")));
+                            t.index.replaceFields("feed2", List.of(new IndexedFieldConfig("sportId", IdSource.VALUE, "$.s", IndexedFieldType.LONG)));
+                        }, "feed",
+                        new IndexPreviewService.PreviewRequest(List.of(new TopicIndexController.FieldRequest("sportId", "value",
+                                "$.sportId", "string", null)), null, msg, null, null, null), "fields.sportId", "feed2"),
+                Arguments.of("entities on a general topic", (Setup) t -> t.config.upsertTopic("plain", "general", false), "plain",
+                        new IndexPreviewService.PreviewRequest(null, Map.of("fixture", List.of(
+                                new IndexPreviewService.PreviewMatcher(null, "value", "$.fixtureId"))), msg, null, null, null),
+                        "entities", "writes no entity rows"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("warnings")
+    void writeRefusals_areNonFatalWarnings(String name, Setup setup, String topic, IndexPreviewService.PreviewRequest request,
+                                           String field, String reason) throws Exception {
+        setup.apply(this);
+
+        IndexPreviewService.PreviewResponse r = service.preview(topic, request);
+
+        assertThat(r.warnings()).singleElement().satisfies(w -> {
+            assertThat(w.field()).isEqualTo(field);
+            assertThat(w.reason()).contains(reason);
+        });
+        assertThat(r.messages()).hasSize(1);
+    }
+
+    @Test
+    void theResponseEchoesTheIngestSettings() throws Exception {
+        props.getIndex().setEnabled(true);
+        props.getIndex().setConflictCheck(JoxetteProperties.Index.ConflictCheck.SAMPLED);
+
+        IndexPreviewService.PreviewResponse r = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null,
+                List.of(), null, null, null));
+
+        assertThat(r.indexEnabled()).isTrue();
+        assertThat(r.conflictCheck()).isEqualTo("sampled");
     }
 
     /** Every config/registry table's rows, as text: the "nothing written" check. */
