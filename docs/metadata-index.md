@@ -11,6 +11,7 @@ Spec: `docs/superpowers/specs/2026-12-07-metadata-index-design.md`.
 - `messageType` is optional (a label only). Without one, the entity row's `message_type` is the general row's label.
 - New: `PUT /v1/entities/{type}/sources/{topic}/matchers` (replace the ordered list, also reorders),
   `POST …/matchers` with optional `position`, `PATCH …/matchers/{id}`, `DELETE …/matchers/{id}`.
+- `PUT …/matchers` with `[]` removes every matcher of the pair (the source mapping itself stays).
 - Limits: at most 32 matchers per (type, topic); an exact duplicate (same source and expression) is a 400.
 
 ### Response and validation changes
@@ -37,7 +38,7 @@ Spec: `docs/superpowers/specs/2026-12-07-metadata-index-design.md`.
 | Path | Behaviour now | Replacement |
 |---|---|---|
 | `POST …/matchers` with a `messageType` exactly one matcher already has | updates that matcher in place (`position` ignored); 409 if several have it | `PATCH …/matchers/{id}` |
-| `DELETE …/matchers/{messageType}` (non-numeric segment) | deletes the single matcher with that label; 409 if several, 404 if none | `DELETE …/matchers/{id}` |
+| `DELETE …/matchers/{messageType}` (non-numeric segment) | deletes the single matcher with that label; 409 if several, 404 if none. A label made only of digits is read as an id; delete it by id. | `DELETE …/matchers/{id}` |
 
 Both answer with `Deprecation: true` and a `Link: </v1/entities/{type}/sources/{topic}/matchers/{id}>;
 rel="successor-version"` header, and log a `Deprecated: …` WARN at most once per hour per route and (type, topic).

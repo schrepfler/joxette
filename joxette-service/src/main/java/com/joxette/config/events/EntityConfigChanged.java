@@ -10,5 +10,5 @@ import java.io.Serializable;
  * keeping in-memory routing tables consistent without requiring a restart.
  */
 public record EntityConfigChanged(String entityType, String changeType) implements Serializable {
-    // changeType: "created" | "updated" | "deleted" | "source_added" | "source_deleted"
+    // changeType: "created" | "updated" | "deleted" | "source_added" | "source_updated" | "source_deleted"
 }

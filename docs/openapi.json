@@ -2723,6 +2723,38 @@
       }
     },
     "/v1/entities/{type}/sources/{topic}/matchers/{id}" : {
+      "delete" : {
+        "tags" : [ "entity-controller" ],
+        "description" : "`id` is a numeric matcher id. A non-numeric segment is the deprecated label form (one release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of digits is read as an id; delete it by id.",
+        "operationId" : "deleteMatcher_1",
+        "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK"
+          }
+        }
+      },
       "patch" : {
         "tags" : [ "entity-controller" ],
         "operationId" : "patchMatcher",
@@ -5759,40 +5791,6 @@
           }
         }, {
           "name" : "topic",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK"
-          }
-        }
-      }
-    },
-    "/v1/entities/{type}/sources/{topic}/matchers/{matcher}" : {
-      "delete" : {
-        "tags" : [ "entity-controller" ],
-        "description" : "`matcher` is a numeric matcher id. A non-numeric segment is the deprecated label form (one release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`.",
-        "operationId" : "deleteMatcher_1",
-        "parameters" : [ {
-          "name" : "type",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "topic",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "matcher",
           "in" : "path",
           "required" : true,
           "schema" : {

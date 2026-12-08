@@ -360,35 +360,36 @@ public class EntityController {
     }
 
     /**
-     * {@code matcher} is a numeric id; the rest are renumbered. A non-numeric segment is the deprecated label form (one
+     * {@code id} is a numeric matcher id; the rest are renumbered. A non-numeric segment is the deprecated label form (one
      * release): it deletes the single matcher with that {@code messageType}, 409 when several have it, 404 when none.
      */
-    @DeleteMapping("/{type}/sources/{topic}/matchers/{matcher}")
+    @DeleteMapping("/{type}/sources/{topic}/matchers/{id}")
     @Operation(operationId = "deleteMatcher_1",   // pinned: the generated id it had before
-            description = "`matcher` is a numeric matcher id. A non-numeric segment is the deprecated label form (one "
+            description = "`id` is a numeric matcher id. A non-numeric segment is the deprecated label form (one "
                     + "release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and "
-                    + "answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`.")
+                    + "answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of "
+                    + "digits is read as an id; delete it by id.")
     @SuppressWarnings("deprecation")
     public ResponseEntity<Void> deleteMatcher(
             @PathVariable String type,
             @PathVariable String topic,
-            @PathVariable String matcher) throws SQLException {
-        if (matcher.matches("[0-9]{1,9}")) {
-            if (!config.deleteMatcherById(type, topic, Integer.parseInt(matcher))) {
-                throw new ResourceNotFoundException("No matcher " + matcher + " for " + type + "/" + topic);
+            @PathVariable("id") String segment) throws SQLException {
+        if (segment.matches("[0-9]{1,9}")) {
+            if (!config.deleteMatcherById(type, topic, Integer.parseInt(segment))) {
+                throw new ResourceNotFoundException("No matcher " + segment + " for " + type + "/" + topic);
             }
             publish(type, "source_deleted");
             return ResponseEntity.noContent().build();
         }
         int id;
         synchronized (duckDB) {
-            List<EntitySourceConfig.MatcherConfig> same = withLabel(type, topic, matcher);
-            if (same.isEmpty()) throw ResourceNotFoundException.entityMatcher(type, topic, matcher);
+            List<EntitySourceConfig.MatcherConfig> same = withLabel(type, topic, segment);
+            if (same.isEmpty()) throw ResourceNotFoundException.entityMatcher(type, topic, segment);
             id = same.getFirst().id();
-            config.deleteEntityMatcher(type, topic, matcher);   // 409 when several have the label
+            config.deleteEntityMatcher(type, topic, segment);   // 409 when several have the label
         }
         warnDeprecated("DELETE", type, topic, "Deprecated: DELETE …/matchers/{} (by messageType) deleted matcher {} of "
-                + "{}/{}; use DELETE …/matchers/{}", matcher, id, type, topic, id);
+                + "{}/{}; use DELETE …/matchers/{}", segment, id, type, topic, id);
         publish(type, "source_deleted");
         return ResponseEntity.noContent().header("Deprecation", "true").header("Link", successorLink(type, topic, id)).build();
     }
