@@ -1,0 +1,49 @@
+# Metadata index
+
+Spec: `docs/superpowers/specs/2026-12-07-metadata-index-design.md`.
+
+## Release A (this release)
+
+### Ordered entity matchers
+
+- `entity_source_matchers` has an explicit `ordinal` (0-based, dense). Matchers of a (type, topic) run in ordinal order;
+  the first that yields an id wins. The upgrade keeps today's order (by `id`) and every `id`.
+- `messageType` is optional (a label only). Without one, the entity row's `message_type` is the general row's label.
+- New: `PUT /v1/entities/{type}/sources/{topic}/matchers` (replace the ordered list, also reorders),
+  `POST …/matchers` with optional `position`, `PATCH …/matchers/{id}`, `DELETE …/matchers/{id}`.
+- Limits: at most 32 matchers per (type, topic); an exact duplicate (same source and expression) is a 400.
+
+### Response and validation changes
+
+- `GET /v1/entities/{type}/sources` (and every matcher response) adds `id` and `ordinal` to each matcher. A null
+  `messageType` or `idExpression` is now **omitted** from the JSON instead of being returned as `null`; clients must
+  treat a missing field as null.
+- `POST /v1/entities/{type}/sources` keeps repeated labels as separate matchers (it used to merge them) and returns 400
+  for an exact duplicate, a value/header matcher without an expression, or more than 32 matchers.
+- `POST …/matchers` no longer requires `messageType`; `idSource` is required (`key`, `value` or `header`; anything else
+  is a 400, it used to be a 500).
+- `PUT …/matchers` validates the whole list it is given. A pair that still holds exact duplicates stored before this
+  release (same source and expression twice) answers **400** to a `PUT` of its list as stored, including a pure
+  reorder, until the duplicates are removed. The 400 detail names both colliding entries by list index, id and label,
+  for example `duplicate matcher (value $.id): [0] (id 3, messageType 'a') and [2] (id 5, messageType 'b') are the
+  same; the second can never win, remove one`. Drop one of them from the `PUT` body, or `DELETE …/matchers/{id}` it
+  first. Single-matcher writes (`POST`, `PATCH`, `DELETE`) still work on such a pair; only the changed matcher is
+  checked against the others, and one WARN per pair is logged.
+- Bootstrap YAML is only seeded into a (type, topic) pair that has no matchers yet; it is no longer merged into an
+  existing list.
+
+### Deprecated (removed in the release after A)
+
+| Path | Behaviour now | Replacement |
+|---|---|---|
+| `POST …/matchers` with a `messageType` exactly one matcher already has | updates that matcher in place (`position` ignored); 409 if several have it | `PATCH …/matchers/{id}` |
+| `DELETE …/matchers/{messageType}` (non-numeric segment) | deletes the single matcher with that label; 409 if several, 404 if none | `DELETE …/matchers/{id}` |
+
+Both answer with `Deprecation: true` and a `Link: </v1/entities/{type}/sources/{topic}/matchers/{id}>;
+rel="successor-version"` header, and log a `Deprecated: …` WARN at most once per hour per route and (type, topic).
+A `POST` whose `messageType` no matcher has inserts as the new API does, with no deprecation header.
+
+### Downgrade
+
+An older binary ignores the `ordinal` column but fails on duplicate `message_type`s per (type, topic): before
+downgrading past release A, make labels unique (or delete the duplicates).

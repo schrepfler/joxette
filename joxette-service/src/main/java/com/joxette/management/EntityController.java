@@ -2,11 +2,14 @@ package com.joxette.management;
 
 import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.ValidationException;
 import com.joxette.config.events.ConfigEventBus;
 import com.joxette.config.events.EntityConfigChanged;
 import com.joxette.db.SchemaManager;
 import com.joxette.management.IdSource;
 import com.joxette.replay.KnownEntitiesRepository;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.slf4j.Logger;
@@ -14,10 +17,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.util.UriUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Management API for entity-type configuration and source mappings.
@@ -36,6 +44,10 @@ import java.util.List;
  * GET    /entities/{type}/sources       list source-topic mappings
  * POST   /entities/{type}/sources       add / update a source-topic mapping
  * DELETE /entities/{type}/sources/{t}   remove a source-topic mapping
+ * PUT    /entities/{type}/sources/{t}/matchers        replace the ordered matcher list (also reorders)
+ * POST   /entities/{type}/sources/{t}/matchers        insert a matcher (optional position; default append)
+ * PATCH  /entities/{type}/sources/{t}/matchers/{id}   change one matcher in place
+ * DELETE /entities/{type}/sources/{t}/matchers/{id}   delete one matcher (a non-numeric label: deprecated)
  * </pre>
  */
 @RestController
@@ -58,7 +70,14 @@ public class EntityController {
             List<EntitySourceConfig.MatcherConfig> matchers
     ) {}
     public record SetRetentionRequest(Integer days) {}
-    public record AddMatcherRequest(@NotBlank String messageType, String idSource, String idExpression) {}
+    /** {@code messageType} is optional (a label); {@code position} is 0-based, absent = append. */
+    // Schema name differs from TopicController.AddMatcherRequest, which would otherwise shadow this one in the OpenAPI doc.
+    @Schema(name = "AddEntityMatcherRequest")
+    public record AddMatcherRequest(String messageType, String idSource, String idExpression, Integer position) {}
+    /** One entry of the full ordered list for {@code PUT …/matchers}: with an {@code id} it keeps that matcher. */
+    public record ReplaceMatcherEntry(Integer id, String messageType, String idSource, String idExpression) {}
+    /** Absent fields keep their value; an empty {@code messageType} clears the label. */
+    public record PatchMatcherRequest(String messageType, String idSource, String idExpression) {}
 
     /**
      * {@code duckDB} is the same singleton {@link Connection} bean injected into
@@ -202,35 +221,175 @@ public class EntityController {
     }
 
     // -------------------------------------------------------------------------
-    // Per-matcher management  (POST/DELETE …/sources/{topic}/matchers)
+    // Ordered matchers of one source mapping, addressed by id (spec 4.4). The label-addressed forms (POST upsert on an
+    // existing messageType, DELETE …/matchers/{messageType}) are deprecated for one release (spec 4.6).
     // -------------------------------------------------------------------------
 
+    /** Deprecated-path WARNs: at most one per (route, type, topic) per this interval. */
+    static final Duration DEPRECATION_WARN_INTERVAL = Duration.ofHours(1);
+    private final ConcurrentMap<String, Long> lastDeprecationWarn = new ConcurrentHashMap<>();
+
+    private static IdSource parseSource(String raw) {
+        if (raw == null) return null;
+        try {
+            return IdSource.fromValue(raw);
+        } catch (IllegalArgumentException e) {
+            throw ValidationException.field("idSource", "must be key, value or header (got '" + raw + "')");
+        }
+    }
+
+    private static String matcherPath(String type, String topic, int id) {
+        return "/v1/entities/" + UriUtils.encodePathSegment(type, StandardCharsets.UTF_8) + "/sources/"
+                + UriUtils.encodePathSegment(topic, StandardCharsets.UTF_8) + "/matchers/" + id;
+    }
+
+    private static String successorLink(String type, String topic, int id) {
+        return "<" + matcherPath(type, topic, id) + ">; rel=\"successor-version\"";
+    }
+
+    private void requireSource(String type, String topic) throws SQLException {
+        config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
+        if (config.listSources(type).stream().noneMatch(s -> s.topic().equals(topic))) {
+            throw ResourceNotFoundException.entitySource(type, topic);
+        }
+    }
+
+    private List<EntitySourceConfig.MatcherConfig> withLabel(String type, String topic, String label) throws SQLException {
+        return config.listMatchers(type, topic).stream().filter(m -> label.equals(m.messageType())).toList();
+    }
+
+    private void warnDeprecated(String route, String type, String topic, String format, Object... args) {
+        long now = System.nanoTime();
+        boolean[] due = {false};
+        lastDeprecationWarn.compute(route + '\u0000' + type + '\u0000' + topic, (k, prev) -> {
+            if (prev == null || now - prev >= DEPRECATION_WARN_INTERVAL.toNanos()) {
+                due[0] = true;
+                return now;
+            }
+            return prev;
+        });
+        if (due[0]) log.warn(format, args);
+    }
+
+    /**
+     * Replaces the pair's ordered list (also the reorder operation): an entry with an {@code id} keeps it, one without
+     * gets a new one, matchers left out are deleted. The whole list is validated, so exact duplicates kept from before
+     * validation must be removed in the same call (the 400 names the colliding entries).
+     */
+    @PutMapping(value = "/{type}/sources/{topic}/matchers",
+                consumes = MediaType.APPLICATION_JSON_VALUE,
+                produces = MediaType.APPLICATION_JSON_VALUE)
+    public List<EntitySourceConfig.MatcherConfig> replaceMatchers(
+            @PathVariable String type,
+            @PathVariable String topic,
+            @RequestBody List<ReplaceMatcherEntry> body) throws SQLException {
+        if (body.contains(null)) throw ValidationException.field("matchers", "entries must not be null");
+        List<EntitySourceConfig.MatcherConfig> list = body.stream()
+                .map(e -> new EntitySourceConfig.MatcherConfig(e.id(), null, e.messageType(), parseSource(e.idSource()),
+                        e.idExpression()))
+                .toList();
+        List<EntitySourceConfig.MatcherConfig> stored;
+        synchronized (duckDB) {
+            requireSource(type, topic);
+            stored = config.replaceMatchers(type, topic, list);
+        }
+        publish(type, "source_updated");
+        return stored;
+    }
+
+    /**
+     * Inserts a matcher at {@code position} (0-based; absent = append). Deprecated for one release: a
+     * {@code messageType} that exactly one matcher of the pair already has updates that matcher in place instead
+     * ({@code Deprecation} + {@code Link} headers, {@code position} ignored); several are a 409.
+     */
     @PostMapping(value = "/{type}/sources/{topic}/matchers",
                  consumes = MediaType.APPLICATION_JSON_VALUE,
                  produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "addMatcher_1",   // pinned: the generated id it had before; keeps TopicController's "addMatcher"
+            description = "Inserts a matcher at `position` (0-based; absent = append). Deprecated for one release: a "
+                    + "`messageType` that exactly one matcher already has updates that matcher in place and answers with "
+                    + "`Deprecation: true` and a `Link` to `PATCH …/matchers/{id}`; several are a 409.")
+    @SuppressWarnings("deprecation")
     public ResponseEntity<EntitySourceConfig.MatcherConfig> addMatcher(
             @PathVariable String type,
             @PathVariable String topic,
-            @Valid @RequestBody AddMatcherRequest body) throws SQLException {
+            @RequestBody AddMatcherRequest body) throws SQLException {
         config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
-        EntitySourceConfig.MatcherConfig matcher = config.addEntityMatcher(
-                type, topic,
-                new EntitySourceConfig.MatcherConfig(body.messageType(),
-                        IdSource.fromValue(body.idSource()), body.idExpression()));
-        publish(type, "source_added");
-        return ResponseEntity.status(201).body(matcher);
+        IdSource source = parseSource(body.idSource());
+        String label = body.messageType() == null || body.messageType().isBlank() ? null : body.messageType();
+        EntitySourceConfig.MatcherConfig requested = new EntitySourceConfig.MatcherConfig(label, source, body.idExpression());
+        boolean inPlace;
+        EntitySourceConfig.MatcherConfig stored;
+        synchronized (duckDB) {
+            List<EntitySourceConfig.MatcherConfig> same = label == null ? List.of() : withLabel(type, topic, label);
+            if (same.size() > 1) {
+                throw new ConflictException("Several matchers of " + type + "/" + topic + " are labelled '" + label
+                        + "'; address them by id");
+            }
+            inPlace = same.size() == 1;
+            stored = inPlace ? config.addEntityMatcher(type, topic, requested)
+                             : config.insertMatcher(type, topic, requested, body.position());
+        }
+        if (!inPlace) {
+            publish(type, "source_added");
+            return ResponseEntity.status(201).body(stored);
+        }
+        int id = stored.id();
+        warnDeprecated("POST", type, topic, "Deprecated: POST …/matchers with existing messageType '{}' updated matcher "
+                + "{} of {}/{} in place; use PATCH …/matchers/{} (the next release always inserts)",
+                label, id, type, topic, id);
+        publish(type, "source_updated");
+        return ResponseEntity.status(201).header("Deprecation", "true")
+                .header("Link", successorLink(type, topic, id)).body(stored);
     }
 
-    @DeleteMapping("/{type}/sources/{topic}/matchers/{messageType}")
+    /** Changes one matcher in place (position and id kept); absent fields keep their value, {@code ""} clears the label. */
+    @PatchMapping(value = "/{type}/sources/{topic}/matchers/{id}",
+                  consumes = MediaType.APPLICATION_JSON_VALUE,
+                  produces = MediaType.APPLICATION_JSON_VALUE)
+    public EntitySourceConfig.MatcherConfig patchMatcher(
+            @PathVariable String type,
+            @PathVariable String topic,
+            @PathVariable int id,
+            @RequestBody PatchMatcherRequest body) throws SQLException {
+        config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
+        EntitySourceConfig.MatcherConfig updated = config.updateMatcher(type, topic, id, body.messageType(),
+                parseSource(body.idSource()), body.idExpression());
+        publish(type, "source_updated");
+        return updated;
+    }
+
+    /**
+     * {@code matcher} is a numeric id; the rest are renumbered. A non-numeric segment is the deprecated label form (one
+     * release): it deletes the single matcher with that {@code messageType}, 409 when several have it, 404 when none.
+     */
+    @DeleteMapping("/{type}/sources/{topic}/matchers/{matcher}")
+    @Operation(operationId = "deleteMatcher_1",   // pinned: the generated id it had before
+            description = "`matcher` is a numeric matcher id. A non-numeric segment is the deprecated label form (one "
+                    + "release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and "
+                    + "answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`.")
+    @SuppressWarnings("deprecation")
     public ResponseEntity<Void> deleteMatcher(
             @PathVariable String type,
             @PathVariable String topic,
-            @PathVariable String messageType) throws SQLException {
-        boolean deleted = config.deleteEntityMatcher(type, topic, messageType);
-        if (!deleted) {
-            throw ResourceNotFoundException.entityMatcher(type, topic, messageType);
+            @PathVariable String matcher) throws SQLException {
+        if (matcher.matches("[0-9]{1,9}")) {
+            if (!config.deleteMatcherById(type, topic, Integer.parseInt(matcher))) {
+                throw new ResourceNotFoundException("No matcher " + matcher + " for " + type + "/" + topic);
+            }
+            publish(type, "source_deleted");
+            return ResponseEntity.noContent().build();
         }
+        int id;
+        synchronized (duckDB) {
+            List<EntitySourceConfig.MatcherConfig> same = withLabel(type, topic, matcher);
+            if (same.isEmpty()) throw ResourceNotFoundException.entityMatcher(type, topic, matcher);
+            id = same.getFirst().id();
+            config.deleteEntityMatcher(type, topic, matcher);   // 409 when several have the label
+        }
+        warnDeprecated("DELETE", type, topic, "Deprecated: DELETE …/matchers/{} (by messageType) deleted matcher {} of "
+                + "{}/{}; use DELETE …/matchers/{}", matcher, id, type, topic, id);
         publish(type, "source_deleted");
-        return ResponseEntity.noContent().build();
+        return ResponseEntity.noContent().header("Deprecation", "true").header("Link", successorLink(type, topic, id)).build();
     }
 }

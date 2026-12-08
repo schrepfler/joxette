@@ -486,6 +486,97 @@
         }
       }
     },
+    "/v1/entities/{type}/sources/{topic}/matchers" : {
+      "put" : {
+        "tags" : [ "entity-controller" ],
+        "operationId" : "replaceMatchers",
+        "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ReplaceMatcherEntry"
+                }
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/MatcherConfig"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "entity-controller" ],
+        "description" : "Inserts a matcher at `position` (0-based; absent = append). Deprecated for one release: a `messageType` that exactly one matcher already has updates that matcher in place and answers with `Deprecation: true` and a `Link` to `PATCH …/matchers/{id}`; several are a 409.",
+        "operationId" : "addMatcher_1",
+        "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AddEntityMatcherRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MatcherConfig"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/entities/{type}/retention" : {
       "put" : {
         "tags" : [ "entity-controller" ],
@@ -1156,49 +1247,6 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/EntitySourceConfig"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/entities/{type}/sources/{topic}/matchers" : {
-      "post" : {
-        "tags" : [ "entity-controller" ],
-        "operationId" : "addMatcher_1",
-        "parameters" : [ {
-          "name" : "type",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "topic",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/AddMatcherRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/MatcherConfig"
                 }
               }
             }
@@ -2667,6 +2715,57 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/BrokerConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/entities/{type}/sources/{topic}/matchers/{id}" : {
+      "patch" : {
+        "tags" : [ "entity-controller" ],
+        "operationId" : "patchMatcher",
+        "parameters" : [ {
+          "name" : "type",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PatchMatcherRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MatcherConfig"
                 }
               }
             }
@@ -5673,9 +5772,10 @@
         }
       }
     },
-    "/v1/entities/{type}/sources/{topic}/matchers/{messageType}" : {
+    "/v1/entities/{type}/sources/{topic}/matchers/{matcher}" : {
       "delete" : {
         "tags" : [ "entity-controller" ],
+        "description" : "`matcher` is a numeric matcher id. A non-numeric segment is the deprecated label form (one release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`.",
         "operationId" : "deleteMatcher_1",
         "parameters" : [ {
           "name" : "type",
@@ -5692,7 +5792,7 @@
             "type" : "string"
           }
         }, {
-          "name" : "messageType",
+          "name" : "matcher",
           "in" : "path",
           "required" : true,
           "schema" : {
@@ -7055,6 +7155,47 @@
           }
         }
       },
+      "ReplaceMatcherEntry" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
+      },
+      "MatcherConfig" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string",
+            "enum" : [ "key", "value", "header" ]
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
+      },
       "UpdateBrokerRequest" : {
         "type" : "object",
         "properties" : {
@@ -7599,21 +7740,6 @@
         },
         "required" : [ "topic" ]
       },
-      "MatcherConfig" : {
-        "type" : "object",
-        "properties" : {
-          "messageType" : {
-            "type" : "string"
-          },
-          "idSource" : {
-            "type" : "string",
-            "enum" : [ "key", "value", "header" ]
-          },
-          "idExpression" : {
-            "type" : "string"
-          }
-        }
-      },
       "EntitySourceConfig" : {
         "type" : "object",
         "properties" : {
@@ -7632,6 +7758,24 @@
             "items" : {
               "$ref" : "#/components/schemas/MatcherConfig"
             }
+          }
+        }
+      },
+      "AddEntityMatcherRequest" : {
+        "type" : "object",
+        "properties" : {
+          "messageType" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
+            "type" : "string"
+          },
+          "position" : {
+            "type" : "integer",
+            "format" : "int32"
           }
         }
       },
@@ -9113,6 +9257,20 @@
           }
         },
         "required" : [ "brokerId" ]
+      },
+      "PatchMatcherRequest" : {
+        "type" : "object",
+        "properties" : {
+          "messageType" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
       },
       "TimelineValueCount" : {
         "type" : "object",

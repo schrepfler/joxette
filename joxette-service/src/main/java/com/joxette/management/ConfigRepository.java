@@ -351,8 +351,8 @@ public class ConfigRepository {
     }
 
     /**
-     * Deprecated label-addressed write (spec 4.6), removed in Task A4 when the controller moves to
-     * {@link #insertMatcher}/{@link #updateMatcher}. When exactly one matcher of the pair has {@code matcher}'s label it
+     * Deprecated label-addressed write (spec 4.6), reachable only through the deprecated {@code POST …/matchers} upsert
+     * and removed with it in the release after A; new code uses {@link #insertMatcher}/{@link #updateMatcher}. When exactly one matcher of the pair has {@code matcher}'s label it
      * is replaced in place (id and position kept, as the old upsert did); with no such matcher, {@code matcher} is
      * appended; with several, the label is ambiguous ({@link ConflictException}). A null label never matches.
      */
@@ -373,7 +373,8 @@ public class ConfigRepository {
     }
 
     /**
-     * Deprecated label-addressed delete (spec 4.4/4.6), removed in Task A4 when the controller deletes by id.
+     * Deprecated label-addressed delete (spec 4.4/4.6), reachable only through the deprecated
+     * {@code DELETE …/matchers/{messageType}} and removed with it in the release after A; new code deletes by id.
      * {@code false} when no matcher of the pair has {@code messageType}; {@link ConflictException} when several do.
      */
     @Deprecated
@@ -492,10 +493,12 @@ public class ConfigRepository {
      */
     public static void validateMatchers(List<EntitySourceConfig.MatcherConfig> matchers) {
         if (matchers.size() > MAX_MATCHERS_PER_SOURCE) throw tooMany();
-        Set<String> seen = new HashSet<>();
-        for (EntitySourceConfig.MatcherConfig m : matchers) {
+        Map<String, Integer> seen = new HashMap<>();
+        for (int i = 0; i < matchers.size(); i++) {
+            EntitySourceConfig.MatcherConfig m = matchers.get(i);
             validateEntry(m);
-            if (!seen.add(identity(m))) throw duplicate(m);
+            Integer first = seen.putIfAbsent(identity(m), i);
+            if (first != null) throw duplicate(matchers, first, i);
         }
     }
 
@@ -542,6 +545,28 @@ public class ConfigRepository {
     private static ValidationException tooMany() {
         return ValidationException.field("matchers",
                 "at most " + MAX_MATCHERS_PER_SOURCE + " matchers per entity type and topic");
+    }
+
+    /**
+     * Names both colliding entries of a client list by index, id and label, so a client re-sending a list that still
+     * holds duplicates stored before validation can see which one to drop.
+     */
+    private static ValidationException duplicate(List<EntitySourceConfig.MatcherConfig> list, int first, int second) {
+        EntitySourceConfig.MatcherConfig m = list.get(second);
+        boolean withExpression = m.idSource() != IdSource.KEY;
+        return ValidationException.field("matchers", "duplicate matcher (" + m.idSource().getValue()
+                + (withExpression ? " " + m.idExpression() : "") + "): " + describe(list, first) + " and "
+                + describe(list, second) + " are the same; the second can never win, remove one");
+    }
+
+    private static String describe(List<EntitySourceConfig.MatcherConfig> list, int index) {
+        EntitySourceConfig.MatcherConfig m = list.get(index);
+        StringBuilder sb = new StringBuilder("[").append(index).append(']');
+        List<String> parts = new ArrayList<>();
+        if (m.id() != null) parts.add("id " + m.id());
+        if (m.messageType() != null) parts.add("messageType '" + m.messageType() + "'");
+        if (!parts.isEmpty()) sb.append(" (").append(String.join(", ", parts)).append(')');
+        return sb.toString();
     }
 
     private static ValidationException duplicate(EntitySourceConfig.MatcherConfig m) {
