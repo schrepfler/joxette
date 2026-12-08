@@ -173,6 +173,20 @@ expression twice for one pair) are a `400`: the second can never win and never c
   for reorder. Drag-to-reorder uses `@atlaskit/pragmatic-drag-and-drop` (project rule), but the editor redesign itself is
   the separate brainstorm; v1 only has to keep the existing form working with the new keys.
 
+### 4.6 Compatibility for existing clients (one release)
+
+Release A keeps today's matcher endpoints working so existing clients (the current UI tagging-rule and entity source
+screens, scripts) don't break while they move to id-based calls:
+
+- `POST …/matchers` with a `messageType` that exactly one existing matcher of the pair already has **updates that
+  matcher in place** (today's upsert), and logs a deprecation WARN; with no match it appends, with several it is a
+  `409 ERR_CONFLICT`. From the release after A, `POST` always inserts.
+- `DELETE …/matchers/{messageType}` stays as described in 4.4.
+- `GET` responses only add fields (`id`, `ordinal`); nothing is renamed or removed.
+- The migration (4.3) keeps the existing matchers in their current evaluation order (today's implicit `id` order), so
+  routing results are unchanged by the upgrade.
+- Each deprecated path carries `Deprecation: true` and a `Link` to the replacement, and is listed in the release notes.
+
 ## 5. Ingest path
 
 ### 5.1 Where
@@ -579,6 +593,16 @@ record's stamp is in `<S>` and the field isn't skipped, else it decodes as today
 topic sources read `metadata.entities` when present, else today's `resolveEntityRoutes`. Because the bus record and the
 stored row hold the same metadata, live and history agree, including on edge cases such as a non-scalar value under a
 `string` field (skipped, so both decode).
+
+### 8.7 Field suggestions endpoint (existing reader of `metadata`)
+
+`GET /cassettes/topics/{t}/fields` and `/cassettes/entities/{type}/fields` (`FieldSuggestionsService`, used by the UI's
+field autocomplete via `ui/src/api/client.ts`) list JSON keys found in the `metadata` column. Because `metadata` has
+always been `NULL`, they return only the envelope fields today — a latent bug; they were meant to suggest message
+fields. Once the index fills `metadata`, they would start suggesting `entities.*`, `fields.*` and `stamp` instead.
+Release A therefore changes them to sample the message value (`TRY(decode(kafka_value))`, the same source and limits as
+`/timeline/fields`) and never read `metadata`. Indexed fields, when useful to show, come from the index config API
+(6.4), not from sampling `metadata`.
 
 ## 9. VARIANT probe and preconditions
 
