@@ -104,20 +104,19 @@ CREATE TABLE IF NOT EXISTS entity_source_mappings (
 
 CREATE SEQUENCE IF NOT EXISTS seq_entity_source_matchers START 1;
 
--- Each source mapping can have multiple matchers — one per message variant
--- that carries the entity ID (e.g. marketSet, resultSet, coverage all carry
--- fixtureId for the same logical fixture entity).
+-- Matchers of one (entity_type, topic) in evaluation order: `ordinal` is the dense 0-based
+-- position (first id wins), `id` the stable API identity, `message_type` a label only
+-- (NULL = the general row's label). Mirrors SchemaManager.ENTITY_SOURCE_MATCHERS_DDL.
 CREATE TABLE IF NOT EXISTS entity_source_matchers (
-    id           INTEGER PRIMARY KEY
-                   DEFAULT nextval('seq_entity_source_matchers'),
-    entity_type  VARCHAR NOT NULL,
-    topic        VARCHAR NOT NULL,
-    message_type VARCHAR NOT NULL,
-    id_source    VARCHAR NOT NULL
-                   CHECK (id_source IN ('key', 'value', 'header')),
+    id            INTEGER PRIMARY KEY DEFAULT nextval('seq_entity_source_matchers'),
+    entity_type   VARCHAR NOT NULL,
+    topic         VARCHAR NOT NULL,
+    ordinal       INTEGER NOT NULL CHECK (ordinal >= 0),
+    message_type  VARCHAR,
+    id_source     VARCHAR NOT NULL DEFAULT 'value' CHECK (id_source IN ('key', 'value', 'header')),
     id_expression VARCHAR,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (entity_type, topic, message_type)
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (entity_type, topic, ordinal)
 );
 
 -- Known-entities registry: plain DuckDB so ON CONFLICT is enforced.

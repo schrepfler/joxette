@@ -277,7 +277,7 @@ public class ConfigRepository {
                     SELECT topic, message_type, id_source, id_expression
                     FROM entity_source_matchers
                     WHERE entity_type = ?
-                    ORDER BY topic, id
+                    ORDER BY topic, ordinal
                     """)) {
                 ps.setString(1, entityType);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -327,20 +327,23 @@ public class ConfigRepository {
                 ps.executeUpdate();
             }
             if (matchers != null && !matchers.isEmpty()) {
+                // A repeated label still merges into its first slot with the last values, as before the
+                // ordinal column (transitional until Task A3's ordered matcher API).
+                Map<String, EntitySourceConfig.MatcherConfig> byLabel = new LinkedHashMap<>();
+                for (EntitySourceConfig.MatcherConfig m : matchers) byLabel.put(m.messageType(), m);
                 try (PreparedStatement ps = duckDB.prepareStatement("""
                         INSERT INTO entity_source_matchers
-                            (entity_type, topic, message_type, id_source, id_expression)
-                        VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT (entity_type, topic, message_type) DO UPDATE SET
-                            id_source = excluded.id_source,
-                            id_expression = excluded.id_expression
+                            (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                        VALUES (?, ?, ?, ?, ?, ?)
                         """)) {
-                    for (EntitySourceConfig.MatcherConfig m : matchers) {
+                    int ordinal = 0;
+                    for (EntitySourceConfig.MatcherConfig m : byLabel.values()) {
                         ps.setString(1, entityType);
                         ps.setString(2, topic);
-                        ps.setString(3, m.messageType());
-                        ps.setString(4, m.idSource().getValue());
-                        ps.setString(5, m.idExpression());
+                        ps.setInt(3, ordinal++);
+                        ps.setString(4, m.messageType());
+                        ps.setString(5, m.idSource().getValue());
+                        ps.setString(6, m.idExpression());
                         ps.addBatch();
                     }
                     ps.executeBatch();
@@ -377,19 +380,31 @@ public class ConfigRepository {
             String entityType, String topic, EntitySourceConfig.MatcherConfig matcher)
             throws SQLException {
         synchronized (duckDB) {
+            // Same label: update in place (keeps its ordinal). New label: append at the next ordinal.
+            try (PreparedStatement ps = duckDB.prepareStatement("""
+                    UPDATE entity_source_matchers SET id_source = ?, id_expression = ?
+                    WHERE entity_type = ? AND topic = ? AND message_type = ?
+                    """)) {
+                ps.setString(1, matcher.idSource().getValue());
+                ps.setString(2, matcher.idExpression());
+                ps.setString(3, entityType);
+                ps.setString(4, topic);
+                ps.setString(5, matcher.messageType());
+                if (ps.executeUpdate() > 0) return matcher;
+            }
             try (PreparedStatement ps = duckDB.prepareStatement("""
                     INSERT INTO entity_source_matchers
-                        (entity_type, topic, message_type, id_source, id_expression)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT (entity_type, topic, message_type) DO UPDATE SET
-                        id_source     = excluded.id_source,
-                        id_expression = excluded.id_expression
+                        (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                    SELECT ?, ?, COALESCE(MAX(ordinal) + 1, 0), ?, ?, ?
+                    FROM entity_source_matchers WHERE entity_type = ? AND topic = ?
                     """)) {
                 ps.setString(1, entityType);
                 ps.setString(2, topic);
                 ps.setString(3, matcher.messageType());
                 ps.setString(4, matcher.idSource().getValue());
                 ps.setString(5, matcher.idExpression());
+                ps.setString(6, entityType);
+                ps.setString(7, topic);
                 ps.executeUpdate();
             }
         }
@@ -560,9 +575,10 @@ public class ConfigRepository {
                     """);
                  PreparedStatement psMatcher = duckDB.prepareStatement("""
                     INSERT INTO entity_source_matchers
-                        (entity_type, topic, message_type, id_source, id_expression)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT DO NOTHING
+                        (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                    SELECT ?, ?, COALESCE(MAX(ordinal) + 1, 0), ?, ?, ?
+                    FROM entity_source_matchers WHERE entity_type = ? AND topic = ?
+                    HAVING NOT (bool_or(message_type IS NOT DISTINCT FROM ?) IS TRUE)
                     """)) {
                 for (var e : properties.getBootstrap().getEntities()) {
                     for (var src : e.getSources()) {
@@ -573,12 +589,18 @@ public class ConfigRepository {
                         psMapping.setString(3, m.getValue());
                         psMapping.addBatch();
 
+                        // Seeding runs on every start: a label already present is left alone (as with the old
+                        // UNIQUE label); a missing one is appended at the next ordinal, so a fresh catalog gets
+                        // ordinal = list index.
                         for (var matcher : src.getMatchers()) {
                             psMatcher.setString(1, e.getType());
                             psMatcher.setString(2, src.getTopic());
                             psMatcher.setString(3, matcher.getMessageType());
                             psMatcher.setString(4, matcher.getSource());
                             psMatcher.setString(5, matcher.getExpression());
+                            psMatcher.setString(6, e.getType());
+                            psMatcher.setString(7, src.getTopic());
+                            psMatcher.setString(8, matcher.getMessageType());
                             psMatcher.addBatch();
                         }
                     }

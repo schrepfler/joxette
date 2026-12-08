@@ -55,17 +55,18 @@ CREATE TABLE entity_source_mappings (
     UNIQUE (entity_type, topic)
 );
 
--- Each source mapping can have multiple matchers — one per message variant
--- that carries the entity ID.
+-- Matchers of one (entity_type, topic) in evaluation order: `ordinal` is the dense 0-based
+-- position (first id wins), `id` the stable API identity, `message_type` a label only.
 CREATE TABLE entity_source_matchers (
     id            INTEGER PRIMARY KEY DEFAULT nextval('seq_entity_source_matchers'),
     entity_type   VARCHAR NOT NULL,
     topic         VARCHAR NOT NULL,
-    message_type  VARCHAR NOT NULL,
+    ordinal       INTEGER NOT NULL,
+    message_type  VARCHAR,
     id_source     VARCHAR NOT NULL,
     id_expression VARCHAR,
     created_at    TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
-    UNIQUE (entity_type, topic, message_type)
+    UNIQUE (entity_type, topic, ordinal)
 );
 
 -- Known-entities registry: PRIMARY KEY enforces deduplication.

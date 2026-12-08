@@ -63,8 +63,8 @@ class EntityIdSourceConstraintTest {
     void validIdSource_isAcceptedByDbConstraint(String idSource) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("""
                 INSERT INTO entity_source_matchers
-                    (entity_type, topic, message_type, id_source, id_expression)
-                VALUES ('_test', '_topic', ?, ?, '$.id')
+                    (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                VALUES ('_test', '_topic', 0, ?, ?, '$.id')
                 """)) {
             ps.setString(1, idSource);   // unique message_type per test run
             ps.setString(2, idSource);
@@ -82,8 +82,8 @@ class EntityIdSourceConstraintTest {
         assertThatThrownBy(() -> {
             try (PreparedStatement ps = conn.prepareStatement("""
                     INSERT INTO entity_source_matchers
-                        (entity_type, topic, message_type, id_source, id_expression)
-                    VALUES ('_test', '_topic', ?, ?, '$.id')
+                        (entity_type, topic, ordinal, message_type, id_source, id_expression)
+                    VALUES ('_test', '_topic', 0, ?, ?, '$.id')
                     """)) {
                 ps.setString(1, idSource + "_msg");
                 ps.setString(2, idSource);

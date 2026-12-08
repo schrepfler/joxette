@@ -56,6 +56,25 @@ public class SchemaManager {
     static final String GENERAL_PARTITIONED_BY = "epoch_day(recorded_at)";
     static final String ENTITY_PARTITIONED_BY  = "bucket, epoch_month(recorded_at)";
 
+    /**
+     * {@code entity_source_matchers}: matchers of one (entity type, topic) in evaluation order. {@code id} is the matcher's
+     * stable API identity, {@code ordinal} its dense 0-based position; {@code message_type} is a label only (NULL = the
+     * general row's label). {@code %s} is the table name (the migration builds {@code entity_source_matchers_v2}).
+     */
+    public static final String ENTITY_SOURCE_MATCHERS_DDL = """
+            CREATE TABLE IF NOT EXISTS %s (
+                id            INTEGER PRIMARY KEY DEFAULT nextval('seq_entity_source_matchers'),
+                entity_type   VARCHAR NOT NULL,
+                topic         VARCHAR NOT NULL,
+                ordinal       INTEGER NOT NULL CHECK (ordinal >= 0),
+                message_type  VARCHAR,
+                id_source     VARCHAR NOT NULL DEFAULT 'value' CHECK (id_source IN ('key', 'value', 'header')),
+                id_expression VARCHAR,
+                created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (entity_type, topic, ordinal)
+            )
+            """;
+
     private final DuckLakeManager duckLakeManager;
     private final JoxetteProperties properties;
 
@@ -284,23 +303,8 @@ public class SchemaManager {
 
             stmt.execute("CREATE SEQUENCE IF NOT EXISTS seq_entity_source_matchers START 1");
 
-            // Each source mapping can have multiple matchers — one per message variant
-            // that carries the entity ID (e.g. marketSet, resultSet, coverage all carry
-            // fixtureId for the same logical fixture entity).
-            stmt.execute("""
-                CREATE TABLE IF NOT EXISTS entity_source_matchers (
-                    id           INTEGER PRIMARY KEY
-                                   DEFAULT nextval('seq_entity_source_matchers'),
-                    entity_type  VARCHAR NOT NULL,
-                    topic        VARCHAR NOT NULL,
-                    message_type VARCHAR NOT NULL,
-                    id_source    VARCHAR NOT NULL DEFAULT 'value'
-                                   CHECK (id_source IN ('key', 'value', 'header')),
-                    id_expression VARCHAR,
-                    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    UNIQUE (entity_type, topic, message_type)
-                )
-                """);
+            // One row per matcher; evaluation order is `ordinal` (first id wins). See ENTITY_SOURCE_MATCHERS_DDL.
+            stmt.execute(ENTITY_SOURCE_MATCHERS_DDL.formatted("entity_source_matchers"));
 
             // Known-entities registry: plain DuckDB so ON CONFLICT is enforced.
             stmt.execute("""
@@ -506,6 +510,7 @@ public class SchemaManager {
         // active statements on the same connection simultaneously; opening a second
         // Statement while the outer try-with-resources Statement is still open leaves
         // the connection in a "pending query" state and silently drops the ALTER TABLE.
+        migrateEntitySourceMatchers(conn);
         migrateCompactionHistory(conn);
         migrateKnownEntities(conn);
         migrateJoxetteInstances(conn);
@@ -765,6 +770,55 @@ public class SchemaManager {
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * Spec 4.3: rebuilds {@code entity_source_matchers} once with {@code ordinal} and without
+     * {@code UNIQUE (entity_type, topic, message_type)} — DuckDB can't drop a UNIQUE with ALTER. Today's implicit order
+     * ({@code id}) becomes the ordinal, so routing doesn't change; ids are kept and the sequence continues. Runs only
+     * when the table has no {@code ordinal} column, in one transaction on the shared connection.
+     */
+    static void migrateEntitySourceMatchers(Connection conn) throws SQLException {
+        synchronized (conn) {
+            if (hasColumn(conn, "entity_source_matchers", "ordinal")) return;
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (Statement st = conn.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS entity_source_matchers_v2");
+                st.execute(ENTITY_SOURCE_MATCHERS_DDL.formatted("entity_source_matchers_v2"));
+                st.execute("""
+                        INSERT INTO entity_source_matchers_v2
+                            (id, entity_type, topic, ordinal, message_type, id_source, id_expression, created_at)
+                        SELECT id, entity_type, topic,
+                               CAST(row_number() OVER (PARTITION BY entity_type, topic ORDER BY id) - 1 AS INTEGER),
+                               message_type, id_source, id_expression, created_at
+                        FROM entity_source_matchers
+                        """);
+                st.execute("DROP TABLE entity_source_matchers");
+                st.execute("ALTER TABLE entity_source_matchers_v2 RENAME TO entity_source_matchers");
+                conn.commit();
+                log.info("entity_source_matchers migrated: explicit ordinal, message_type is a label only");
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        }
+    }
+
+    /** Whether {@code main.<table>} of the attached main database has {@code column}. */
+    static boolean hasColumn(Connection conn, String table, String column) throws SQLException {
+        try (java.sql.PreparedStatement ps = conn.prepareStatement("""
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_catalog = current_database() AND table_schema = 'main' AND table_name = ? AND column_name = ?
+                """)) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (var rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
+            }
+        }
+    }
 
     /**
      * Idempotent migration: adds columns to {@code compaction_history} that did
