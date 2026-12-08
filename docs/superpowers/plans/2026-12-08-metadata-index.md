@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Fill the always-NULL `metadata VARIANT` column of every general and entity cassette row at recording time with a small typed, shredded index (`{entities, fields, stamp, skipped}`), and let the stream timeline read it instead of decoding `kafka_value` or probing entity tables, row by row, only where the row's config stamp proves the stored value is the one today's config would produce. Spec: `docs/superpowers/specs/2026-12-07-metadata-index-design.md` (approved).
+**Goal:** Fill the always-NULL `metadata VARIANT` column of every general and entity cassette row at recording time with a small typed, shredded index (`{entities, matched, fields, stamp, skipped}`), and let the stream timeline read it instead of decoding `kafka_value` or probing entity tables, row by row, only where the row's config stamp proves the stored value is the one today's config would produce. Spec: `docs/superpowers/specs/2026-12-07-metadata-index-design.md` (approved).
 
-**Architecture:** Three releases, each behind a switch. **A** (index off): ordered entity matchers (`entity_source_matchers.ordinal`, id-based API, compat for one release), per-topic indexed-field config + stamp registry tables and REST API, preview, a real VARIANT shredding probe, a parse-once router that takes one routing snapshot per batch and runs the matcher conflict check (counter + rate-limited WARN), field suggestions that sample the message value, and `metadata` on `/timeline/record`. **B** (`joxette.index.enabled`): `TopicRecorder` attaches an `IndexedMetadata` (typed JSON built in Java) to every routed message and both writers bind `from_json(?, '<schema>')::VARIANT`; the recording bus carries it. **C** (`joxette.index.read-enabled`): a cached `StampRegistry` gives each request its compatible stamp set S; `StreamSql` splits every source select into arm I (`stamp IN S AND skipped IS NULL`, indexed expressions) and arm F (all other rows, today's expressions), entity filters/find/lanes/attribution read `metadata.entities`, follow reads bus metadata.
+**Architecture:** Three releases, each behind a switch. **A** (index off): ordered entity matchers (`entity_source_matchers.ordinal`, id-based API, compat for one release), per-topic indexed-field config + stamp registry tables and REST API, preview, a real VARIANT shredding probe, a parse-once router that takes one routing snapshot per batch and runs the matcher conflict check (counter + rate-limited WARN), field suggestions that sample the message value, and `metadata` on `/timeline/record`. **B** (`joxette.index.enabled`): `TopicRecorder` attaches an `IndexedMetadata` (typed JSON built in Java) to every routed message and both writers bind `from_json(?, '<schema>')::VARIANT`; the recording bus carries it. **C** (`joxette.index.read-enabled`): a cached `StampRegistry` gives each request its compatible stamp set S; `StreamSql` splits every source select into arm I (`stamp IN S AND skipped IS NULL`, indexed expressions) and arm F (all other rows, today's expressions), entity filters/find/lanes/attribution read `metadata.entities`, follow reads bus metadata, and a new `matcher:<type>` dimension reads `metadata.matched` (which matcher produced each entity id; names via `/timeline/matchers`).
 
 **Tech Stack:** Java 25, Spring Boot 4, DuckDB 2.0.1 (`org.duckdb:duckdb_jdbc:2.0.1.0`) + DuckLake `08089b16dc`, Jackson 3 (`tools.jackson.*`), Jayway json-path 3.0.0 (`Jackson3JsonNodeJsonProvider`), Micrometer, JUnit 5 + AssertJ + Awaitility + Mockito + Testcontainers Kafka; React + TypeScript + Vitest + TanStack Query (pnpm).
 
@@ -61,18 +61,18 @@ Plan-specific rules (from the code as it is today):
 | `joxette-service/src/main/java/com/joxette/index/IndexedFieldType.java` | Create | Declared field types and their `from_json` types |
 | `joxette-service/src/main/java/com/joxette/index/IndexedFieldConfig.java` | Create | One indexed field (name, source, expression, type) |
 | `joxette-service/src/main/java/com/joxette/index/IndexConfigRepository.java` | Create | `topic_indexed_fields` CRUD, stamp registry writes/reads, bootstrap seeding |
-| `joxette-service/src/main/java/com/joxette/index/TopicIndexPlan.java` | Create | Per-topic rules, canonical config, stamp, `from_json` schema; canonical parsing |
+| `joxette-service/src/main/java/com/joxette/index/TopicIndexPlan.java` | Create | Per-topic rules, canonical config (incl. matcher ids), stamp, `from_json` schema (incl. `matched`); canonical parsing |
 | `joxette-service/src/main/java/com/joxette/index/ParsedValue.java` | Create | Lazy, parse-once strict Jackson tree of a message value |
 | `joxette-service/src/main/java/com/joxette/replay/EntityIdExtractor.java` | Modify | Shared-parse extraction with exact legacy fallback |
 | `joxette-service/src/main/java/com/joxette/index/FieldIssue.java`, `FieldValue.java`, `FieldExtractor.java` | Create | Field extraction and coercion (spec 5.5) |
-| `joxette-service/src/main/java/com/joxette/index/IndexedMetadata.java` | Create | One message's index and its JSON text |
-| `joxette-service/src/main/java/com/joxette/index/MessageIndexer.java` | Create | Matchers in ordinal order, conflict check, fields, metadata |
+| `joxette-service/src/main/java/com/joxette/index/IndexedMetadata.java` | Create | One message's index (entities, matched, fields, skipped) and its JSON text |
+| `joxette-service/src/main/java/com/joxette/index/MessageIndexer.java` | Create | Matchers in ordinal order, winning matcher ids, conflict check, fields, metadata |
 | `joxette-service/src/main/java/com/joxette/index/ConflictReporter.java` | Create | Conflict counter + rate-limited WARN |
 | `joxette-service/src/main/java/com/joxette/index/FieldIssueReporter.java` | Create | `joxette.index.field.issues` + rate-limited WARN |
 | `joxette-service/src/main/java/com/joxette/index/IndexValidation.java` | Create | Field list validation (syntax, caps, type stability, cross-topic) |
 | `joxette-service/src/main/java/com/joxette/index/TopicIndexController.java` | Create | `/topics/{topic}/index…` endpoints |
 | `joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java` | Create | `POST /topics/{topic}/index/preview` |
-| `joxette-service/src/main/java/com/joxette/index/StampRegistry.java`, `IndexCompatibility.java` | Create | Reader-side cached registry and compatibility sets |
+| `joxette-service/src/main/java/com/joxette/index/StampRegistry.java`, `IndexCompatibility.java` | Create | Reader-side cached registry and compatibility sets; current matcher names and per-stamp matcher positions (C9) |
 | `joxette-service/src/main/java/com/joxette/metrics/JoxetteMetrics.java` | Modify | Conflict, field issue, rows and build meters |
 | `joxette-service/src/main/java/com/joxette/replay/MessageRouter.java`, `RouteDecision.java` | Modify | Snapshot per batch, plans, parse once, metadata, stamp registration |
 | `joxette-service/src/main/java/com/joxette/recording/TopicRecorder.java`, `WriteBatch.java` | Modify | One snapshot per batch; carry metadata and plan |
@@ -82,9 +82,11 @@ Plan-specific rules (from the code as it is today):
 | `joxette-service/src/main/java/com/joxette/management/HealthController.java` | Modify | `index` section on `/health` |
 | `joxette-service/src/main/java/com/joxette/replay/FieldSuggestionsService.java` | Modify | Sample the message value, never `metadata` |
 | `joxette-service/src/main/java/com/joxette/timeline/IndexRead.java`, `IndexReadResolver.java`, `StampRegistryLoader.java`, `IndexHint.java`, `MetadataJson.java` | Create | Read-side plumbing |
-| `joxette-service/src/main/java/com/joxette/timeline/StreamSql.java`, `StreamService.java`, `StreamFollowService.java`, `StreamTimelineConfig.java`, `StreamRecord.java`, `FieldPath.java`, `HeaderKey.java`, `EventValues.java` | Modify | Arms, attribution, hints, follow parity, record metadata |
+| `joxette-service/src/main/java/com/joxette/timeline/StreamSql.java`, `StreamService.java`, `StreamFollowService.java`, `StreamTimelineConfig.java`, `StreamRecord.java`, `FieldPath.java`, `HeaderKey.java`, `EventValues.java` | Modify | Arms, attribution, hints, follow parity, record metadata; `matcher:<type>` columns and live values (C9) |
+| `joxette-service/src/main/java/com/joxette/timeline/StreamDimension.java`, `StreamFilter.java`, `StreamQuery.java`, `StreamTimelineController.java` | Modify | `matcher:<type>` parsing, id-or-`(none)` values, topics-source rule, `GET /timeline/matchers` (C9) |
+| `joxette-service/src/main/java/com/joxette/timeline/MatcherLabel.java`, `MatchersResponse.java` | Create | Matcher id → name / position for the `matcher:` dimension (C9) |
 | `joxette-service/src/test/java/com/joxette/support/DuckDBTestSupport.java` | Modify | Test schema mirrors the new config tables; VARIANT cassette helpers |
-| `ui/src/api/client.ts`, `ui/src/lib/matchers.ts`, `ui/src/routes/entities/$entityType/index.tsx`, `ui/src/routes/settings/index.tsx` | Modify/Create | Id-keyed matchers, reorder, index settings card |
+| `ui/src/api/client.ts`, `ui/src/lib/matchers.ts`, `ui/src/routes/entities/$entityType/index.tsx`, `ui/src/routes/settings/index.tsx` | Modify/Create | Id-keyed matchers, reorder, optional matcher name, index settings card |
 | `docs/metadata-index.md` | Create | Release notes, config, API, deprecations, downgrade rule |
 | `docs/stream-timeline.md`, `CLAUDE.md`, `docs/openapi.json` | Modify | Read-path docs, regenerated API |
 
@@ -1774,7 +1776,9 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 **Interfaces:**
 - Consumes: `IndexedFieldConfig`, `EntitySourceConfig.MatcherConfig`.
-- Produces: `TopicIndexPlan(String topic, List<EntityRule> entities, List<IndexedFieldConfig> fields, String canonicalConfig, String stamp, String schema)`; `TopicIndexPlan.ALGO = 1`; `TopicIndexPlan.FIELD_NAME`, `ENTITY_TYPE` patterns; `static TopicIndexPlan build(String, List<EntityRule>, List<IndexedFieldConfig>)`, `static TopicIndexPlan empty(String)`, `isEmpty()`, `members()`, `entityTypes(): List<String>`; `TopicIndexPlan.EntityRule(String entityType, List<MatcherConfig> matchers)`; `TopicIndexPlan.CanonicalConfig(int algo, String topic, Set<String> entityTypes, List<IndexedFieldConfig> fields)`; `static CanonicalConfig parseCanonical(String json)`.
+- Produces: `TopicIndexPlan(String topic, List<EntityRule> entities, List<IndexedFieldConfig> fields, String canonicalConfig, String stamp, String schema)`; `TopicIndexPlan.ALGO = 1`; `TopicIndexPlan.FIELD_NAME`, `ENTITY_TYPE` patterns; `static TopicIndexPlan build(String, List<EntityRule>, List<IndexedFieldConfig>)`, `static TopicIndexPlan empty(String)`, `isEmpty()`, `members()`, `entityTypes(): List<String>`; `TopicIndexPlan.EntityRule(String entityType, List<MatcherConfig> matchers)`; `TopicIndexPlan.CanonicalConfig(int algo, String topic, Set<String> entityTypes, List<IndexedFieldConfig> fields, Map<String, List<Long>> matcherIds)`; `static CanonicalConfig parseCanonical(String json)`.
+
+Amended 2026-12-08 (spec 3, 7.1): `metadata.matched.<type>` stores the winning matcher's stable id, so the canonical config hashes each matcher's `id` (a stamp pins the id → position/source/expression mapping; a matcher without an id, only possible in a preview candidate, hashes `"id": null`), and the `from_json` schema declares `"matched":{"<type>":"BIGINT",…}` next to `entities`. `CanonicalConfig.matcherIds` gives readers each type's matcher ids in ordinal order (null entries for id-less matchers). `members()` still counts configured rules (entity types + fields), as `joxette.index.max-members` does; each entity type's `matched` member comes with it.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1796,8 +1800,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TopicIndexPlanTest {
 
-    static final MatcherConfig BY_ID = new MatcherConfig("fixtureEvent", IdSource.VALUE, "$.fixtureId");
-    static final MatcherConfig BY_NESTED = new MatcherConfig(null, IdSource.VALUE, "$.fixture.id");
+    static final MatcherConfig BY_ID = new MatcherConfig(11, 0, "fixtureEvent", IdSource.VALUE, "$.fixtureId");
+    static final MatcherConfig BY_NESTED = new MatcherConfig(12, 1, null, IdSource.VALUE, "$.fixture.id");
     static final IndexedFieldConfig STATUS = new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING);
     static final IndexedFieldConfig SPORT = new IndexedFieldConfig("sportId", IdSource.VALUE, "$.fixture.sportId", IndexedFieldType.LONG);
 
@@ -1810,28 +1814,32 @@ class TopicIndexPlanTest {
         TopicIndexPlan p = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID, BY_NESTED))), List.of(STATUS, SPORT));
 
         assertThat(p.canonicalConfig()).isEqualTo("{\"algo\":1,\"entities\":[{\"matchers\":["
-                + "{\"expression\":\"$.fixtureId\",\"source\":\"value\"},{\"expression\":\"$.fixture.id\",\"source\":\"value\"}],"
+                + "{\"expression\":\"$.fixtureId\",\"id\":11,\"source\":\"value\"},"
+                + "{\"expression\":\"$.fixture.id\",\"id\":12,\"source\":\"value\"}],"
                 + "\"type\":\"fixture\"}],\"fields\":["
                 + "{\"expression\":\"$.fixture.sportId\",\"name\":\"sportId\",\"source\":\"value\",\"type\":\"long\"},"
                 + "{\"expression\":\"$.status\",\"name\":\"status\",\"source\":\"value\",\"type\":\"string\"}],"
                 + "\"topic\":\"feed.v1\"}");
         assertThat(p.stamp()).matches("[0-9a-f]{16}");
-        assertThat(p.schema()).isEqualTo("{\"entities\":{\"fixture\":\"VARCHAR\"},"
+        assertThat(p.schema()).isEqualTo("{\"entities\":{\"fixture\":\"VARCHAR\"},\"matched\":{\"fixture\":\"BIGINT\"},"
                 + "\"fields\":{\"sportId\":\"BIGINT\",\"status\":\"VARCHAR\"},\"stamp\":\"VARCHAR\",\"skipped\":\"VARCHAR[]\"}");
     }
 
     static Stream<Arguments> sameStamp() {
         var a = new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID));
-        var b = new TopicIndexPlan.EntityRule("market", List.of(new MatcherConfig(null, IdSource.KEY, null)));
+        var b = new TopicIndexPlan.EntityRule("market", List.of(new MatcherConfig(21, 0, null, IdSource.KEY, null)));
         return Stream.of(
                 Arguments.of("field order", plan(List.of(a), List.of(STATUS, SPORT)), plan(List.of(a), List.of(SPORT, STATUS))),
                 Arguments.of("entity type order", plan(List.of(a, b), List.of()), plan(List.of(b, a), List.of())),
-                Arguments.of("matcher label", plan(List.of(a), List.of()),
+                Arguments.of("matcher label (name)", plan(List.of(a), List.of()),
                         plan(List.of(new TopicIndexPlan.EntityRule("fixture",
-                                List.of(new MatcherConfig("other", IdSource.VALUE, "$.fixtureId")))), List.of())),
+                                List.of(new MatcherConfig(11, 0, "other", IdSource.VALUE, "$.fixtureId")))), List.of())),
+                Arguments.of("matcher ordinal field (list order is what counts)", plan(List.of(a), List.of()),
+                        plan(List.of(new TopicIndexPlan.EntityRule("fixture",
+                                List.of(new MatcherConfig(11, 5, "fixtureEvent", IdSource.VALUE, "$.fixtureId")))), List.of())),
                 Arguments.of("key matcher expression", plan(List.of(b), List.of()),
                         plan(List.of(new TopicIndexPlan.EntityRule("market",
-                                List.of(new MatcherConfig(null, IdSource.KEY, "ignored")))), List.of())));
+                                List.of(new MatcherConfig(21, 0, null, IdSource.KEY, "ignored")))), List.of())));
     }
 
     @ParameterizedTest(name = "{0} does not change the stamp")
@@ -1841,18 +1849,22 @@ class TopicIndexPlanTest {
     }
 
     @Test
-    void stamp_dependsOnMatcherOrder_topicAndFieldType() {
+    void stamp_dependsOnMatcherOrder_matcherIds_topicAndFieldType() {
         TopicIndexPlan base = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID, BY_NESTED))), List.of(SPORT));
         assertThat(plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_NESTED, BY_ID))), List.of(SPORT)).stamp())
                 .isNotEqualTo(base.stamp());
+        assertThat(plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID.withId(99), BY_NESTED))), List.of(SPORT))
+                .stamp()).as("same expression, another matcher").isNotEqualTo(base.stamp());
         assertThat(TopicIndexPlan.build("feed.v2", base.entities(), base.fields()).stamp()).isNotEqualTo(base.stamp());
         assertThat(plan(base.entities(), List.of(new IndexedFieldConfig("sportId", IdSource.VALUE, "$.fixture.sportId",
                 IndexedFieldType.STRING))).stamp()).isNotEqualTo(base.stamp());
     }
 
     @Test
-    void parseCanonical_readsBackTheConfig() {
-        TopicIndexPlan p = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_ID))), List.of(STATUS, SPORT));
+    void parseCanonical_readsBackTheConfig_withMatcherIdsInOrder() {
+        MatcherConfig unsaved = new MatcherConfig(null, IdSource.HEADER, "fixture-id");
+        TopicIndexPlan p = plan(List.of(new TopicIndexPlan.EntityRule("fixture", List.of(BY_NESTED, BY_ID, unsaved))),
+                List.of(STATUS, SPORT));
 
         TopicIndexPlan.CanonicalConfig c = TopicIndexPlan.parseCanonical(p.canonicalConfig());
 
@@ -1860,6 +1872,8 @@ class TopicIndexPlanTest {
         assertThat(c.topic()).isEqualTo("feed.v1");
         assertThat(c.entityTypes()).containsExactly("fixture");
         assertThat(c.fields()).containsExactlyInAnyOrder(STATUS, SPORT);
+        assertThat(c.matcherIds().get("fixture")).containsExactly(12L, 11L, null);
+        assertThat(p.canonicalConfig()).contains("{\"expression\":\"fixture-id\",\"id\":null,\"source\":\"header\"}");
     }
 
     @Test
@@ -1895,8 +1909,11 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Collections;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -1922,8 +1939,12 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
         }
     }
 
-    /** A stamp's canonical config, as readers and validation need it. */
-    public record CanonicalConfig(int algo, String topic, Set<String> entityTypes, List<IndexedFieldConfig> fields) {}
+    /**
+     * A stamp's canonical config, as readers and validation need it. {@code matcherIds}: entity type → its matchers' ids
+     * in ordinal order (a null entry is a matcher without an id); the position of an id is its ordinal under this stamp.
+     */
+    public record CanonicalConfig(int algo, String topic, Set<String> entityTypes, List<IndexedFieldConfig> fields,
+                                  Map<String, List<Long>> matcherIds) {}
 
     public TopicIndexPlan {
         entities = List.copyOf(entities);
@@ -1976,6 +1997,9 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
                 ObjectNode mo = matchers.addObject();
                 if (m.idSource() == IdSource.KEY || m.idExpression() == null) mo.putNull("expression");
                 else mo.put("expression", m.idExpression());
+                // metadata.matched stores the id, so the stamp pins it (spec 7.1); the label (name) is not hashed
+                if (m.id() == null) mo.putNull("id");
+                else mo.put("id", m.id().longValue());
                 mo.put("source", m.idSource().getValue());
             }
             e.put("type", r.entityType());
@@ -2012,6 +2036,11 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
                 if (i > 0) sb.append(',');
                 sb.append('"').append(sortedEntities.get(i).entityType()).append("\":\"VARCHAR\"");
             }
+            sb.append("},\"matched\":{");
+            for (int i = 0; i < sortedEntities.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append('"').append(sortedEntities.get(i).entityType()).append("\":\"BIGINT\"");
+            }
             sb.append("},");
         }
         if (!fields.isEmpty()) {
@@ -2029,8 +2058,19 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
     public static CanonicalConfig parseCanonical(String json) {
         JsonNode root = JSON.readTree(json);
         Set<String> types = new TreeSet<>();
+        Map<String, List<Long>> matcherIds = new LinkedHashMap<>();
         JsonNode entities = root.get("entities");
-        for (int i = 0; entities != null && i < entities.size(); i++) types.add(entities.get(i).get("type").stringValue());
+        for (int i = 0; entities != null && i < entities.size(); i++) {
+            String type = entities.get(i).get("type").stringValue();
+            types.add(type);
+            List<Long> ids = new ArrayList<>();
+            JsonNode matchers = entities.get(i).get("matchers");
+            for (int j = 0; matchers != null && j < matchers.size(); j++) {
+                JsonNode id = matchers.get(j).get("id");
+                ids.add(id == null || id.isNull() ? null : id.longValue());
+            }
+            matcherIds.put(type, Collections.unmodifiableList(ids));
+        }
         List<IndexedFieldConfig> fields = new ArrayList<>();
         JsonNode fieldArray = root.get("fields");
         for (int i = 0; fieldArray != null && i < fieldArray.size(); i++) {
@@ -2041,7 +2081,7 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
                     IndexedFieldType.fromWire(f.get("type").stringValue())));
         }
         return new CanonicalConfig(root.get("algo").intValue(), root.get("topic").stringValue(), Set.copyOf(types),
-                List.copyOf(fields));
+                List.copyOf(fields), Collections.unmodifiableMap(matcherIds));
     }
 }
 ```
@@ -2053,7 +2093,7 @@ public record TopicIndexPlan(String topic, List<EntityRule> entities, List<Index
 ```bash
 git add joxette-service/src/main/java/com/joxette/index/TopicIndexPlan.java \
   joxette-service/src/test/java/com/joxette/index/TopicIndexPlanTest.java
-git commit -m "TopicIndexPlan: canonical config, content-addressed stamp and from_json schema
+git commit -m "TopicIndexPlan: canonical config with matcher ids, content-addressed stamp and from_json schema
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
@@ -2352,7 +2392,9 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 **Interfaces:**
 - Consumes: `ParsedValue`, `IndexedFieldConfig`, `TopicIndexPlan`, `EventValues.steps(String)`, `CassetteBatchWriter.decodeHeaderValue(byte[])` (package-private → this task makes it `public`).
-- Produces: `FieldIssue {COERCED, INVALID, NON_SCALAR, TOO_LONG, DUPLICATE_KEY}` with `tag()`; `FieldValue(Object value, FieldIssue issue)` (`absent()`, `ok(Object)`, `skipped()`); `FieldExtractor.extract(IndexedFieldConfig, KafkaMessage, ParsedValue): FieldValue`, `FieldExtractor.MAX_STRING_CHARS = 1024`, `FieldExtractor.TIMESTAMP_TEXT` (formatter `yyyy-MM-dd HH:mm:ss.SSSSSS`); `IndexedMetadata(String stamp, Map<String,String> entities, Map<String,Object> fields, Map<String,FieldIssue> issues, String json)` with `static of(TopicIndexPlan, Map<String,String>, Map<String,Object>, Map<String,FieldIssue>)`, `skipped(): List<String>`, `partial()`, `jsonFields(): Map<String,Object>` (timestamps as text).
+- Produces: `FieldIssue {COERCED, INVALID, NON_SCALAR, TOO_LONG, DUPLICATE_KEY}` with `tag()`; `FieldValue(Object value, FieldIssue issue)` (`absent()`, `ok(Object)`, `skipped()`); `FieldExtractor.extract(IndexedFieldConfig, KafkaMessage, ParsedValue): FieldValue`, `FieldExtractor.MAX_STRING_CHARS = 1024`, `FieldExtractor.TIMESTAMP_TEXT` (formatter `yyyy-MM-dd HH:mm:ss.SSSSSS`); `IndexedMetadata(String stamp, Map<String,String> entities, Map<String,Long> matched, Map<String,Object> fields, Map<String,FieldIssue> issues, String json)` with `static of(TopicIndexPlan, Map<String,String> entities, Map<String,Long> matched, Map<String,Object> fields, Map<String,FieldIssue> issues)` and the convenience `static of(TopicIndexPlan, Map<String,String>, Map<String,Object>, Map<String,FieldIssue>)` (no matched ids), `skipped(): List<String>`, `partial()`, `jsonFields(): Map<String,Object>` (timestamps as text).
+
+`matched` (spec 3, amended 2026-12-08) maps an entity type to the id of the matcher that won for it; the JSON writes it as `"matched":{"<type>":<id>}` whenever the plan has entity rules, typed `BIGINT` by the plan's schema (Task A6).
 
 Resolved rules on top of the spec table (5.5): a JSON floating-point number, or an integer outside the `BIGINT` range, under a `string` field is stored with Jackson's text and listed in `skipped` (`coerced`): DuckDB's `json_extract_string` prints these its own way (`1.50` → `1.5`, `1e21` stays `1e21`), so only integers in range and strings are faithful.
 
@@ -2504,8 +2546,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class IndexedMetadataTest {
 
     static final TopicIndexPlan PLAN = TopicIndexPlan.build("feed",
-            List.of(new TopicIndexPlan.EntityRule("fixture", List.of(new MatcherConfig(null, IdSource.VALUE, "$.id"))),
-                    new TopicIndexPlan.EntityRule("market", List.of(new MatcherConfig(null, IdSource.VALUE, "$.m")))),
+            List.of(new TopicIndexPlan.EntityRule("fixture", List.of(new MatcherConfig(11, 0, null, IdSource.VALUE, "$.id"))),
+                    new TopicIndexPlan.EntityRule("market", List.of(new MatcherConfig(21, 0, null, IdSource.VALUE, "$.m")))),
             List.of(new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING),
                     new IndexedFieldConfig("sportId", IdSource.VALUE, "$.sportId", IndexedFieldType.LONG),
                     new IndexedFieldConfig("price", IdSource.VALUE, "$.p", IndexedFieldType.DOUBLE),
@@ -2518,15 +2560,23 @@ class IndexedMetadataTest {
         fields.put("price", 1.5);
         fields.put("inPlay", true);
         fields.put("ts", LocalDateTime.parse("2026-12-07T10:00:00.123456"));
-        return IndexedMetadata.of(PLAN, Map.of("fixture", "13"), fields, Map.of("status", FieldIssue.NON_SCALAR));
+        return IndexedMetadata.of(PLAN, Map.of("fixture", "13"), Map.of("fixture", 11L), fields,
+                Map.of("status", FieldIssue.NON_SCALAR));
     }
 
     @Test
     void json_writesTypedMembers_omitsAbsentOnes_andListsSkipped() {
-        assertThat(sample().json()).isEqualTo("{\"entities\":{\"fixture\":\"13\"},"
+        assertThat(sample().json()).isEqualTo("{\"entities\":{\"fixture\":\"13\"},\"matched\":{\"fixture\":11},"
                 + "\"fields\":{\"sportId\":10,\"price\":1.5,\"inPlay\":true,\"ts\":\"2026-12-07 10:00:00.123456\"},"
                 + "\"stamp\":\"" + PLAN.stamp() + "\",\"skipped\":[\"status\"]}");
         assertThat(sample().partial()).isTrue();
+        assertThat(sample().matched()).containsExactly(Map.entry("fixture", 11L));
+    }
+
+    @Test
+    void theShortFactory_writesAnEmptyMatchedObject_whenThePlanHasEntityRules() {
+        assertThat(IndexedMetadata.of(PLAN, Map.of(), Map.of(), Map.of()).json())
+                .isEqualTo("{\"entities\":{},\"matched\":{},\"fields\":{},\"stamp\":\"" + PLAN.stamp() + "\"}");
     }
 
     @Test
@@ -2535,6 +2585,7 @@ class IndexedMetadataTest {
              PreparedStatement ps = conn.prepareStatement("SELECT variant_typeof(v) AS o,"
                      + " variant_typeof(v.fields.\"sportId\") AS n, variant_typeof(v.fields.ts) AS t,"
                      + " variant_typeof(v.fields.price) AS d, variant_typeof(v.entities.fixture) AS e,"
+                     + " variant_typeof(v.matched.fixture) AS m, CAST(v.matched.fixture AS BIGINT) AS mi,"
                      + " CAST(v.stamp AS VARCHAR) AS s, CAST(v.skipped AS VARCHAR[]) AS k"
                      + " FROM (SELECT from_json(?, '" + PLAN.schema() + "')::VARIANT AS v)")) {
             ps.setString(1, sample().json());
@@ -2545,6 +2596,8 @@ class IndexedMetadataTest {
                 assertThat(rs.getString("t")).isEqualTo("TIMESTAMP_MICROS");
                 assertThat(rs.getString("d")).isEqualTo("DOUBLE");
                 assertThat(rs.getString("e")).isEqualTo("VARCHAR");
+                assertThat(rs.getString("m")).isEqualTo("INT64");
+                assertThat(rs.getLong("mi")).isEqualTo(11L);
                 assertThat(rs.getString("s")).isEqualTo(PLAN.stamp());
                 assertThat(rs.getArray("k").getArray()).isEqualTo(new Object[]{"status"});
             }
@@ -2779,27 +2832,37 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * One message's index (spec 3): entity type → routed id, field name → typed value, the plan's stamp and the fields that
- * are not faithful copies. {@code json} is the text bound to {@code from_json(?, plan.schema())::VARIANT}: members of
- * the declared types, absent members omitted ({@code from_json} reads them as NULL), {@code skipped} only when non-empty.
+ * One message's index (spec 3): entity type → routed id, entity type → id of the matcher that won, field name → typed
+ * value, the plan's stamp and the fields that are not faithful copies. {@code json} is the text bound to
+ * {@code from_json(?, plan.schema())::VARIANT}: members of the declared types (matcher ids as JSON integers, BIGINT in the
+ * schema), absent members omitted ({@code from_json} reads them as NULL), {@code skipped} only when non-empty.
  */
-public record IndexedMetadata(String stamp, Map<String, String> entities, Map<String, Object> fields,
-                              Map<String, FieldIssue> issues, String json) {
+public record IndexedMetadata(String stamp, Map<String, String> entities, Map<String, Long> matched,
+                              Map<String, Object> fields, Map<String, FieldIssue> issues, String json) {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     public IndexedMetadata {
         entities = java.util.Collections.unmodifiableMap(new TreeMap<>(entities));
+        matched = java.util.Collections.unmodifiableMap(new TreeMap<>(matched));
         fields = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(fields));
         issues = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(issues));
     }
 
+    /** Without matcher ids (callers that index no entity matchers, and tests). */
     public static IndexedMetadata of(TopicIndexPlan plan, Map<String, String> entities, Map<String, Object> fields,
                                      Map<String, FieldIssue> issues) {
+        return of(plan, entities, Map.of(), fields, issues);
+    }
+
+    public static IndexedMetadata of(TopicIndexPlan plan, Map<String, String> entities, Map<String, Long> matched,
+                                     Map<String, Object> fields, Map<String, FieldIssue> issues) {
         ObjectNode root = JSON.createObjectNode();
         if (!plan.entities().isEmpty()) {
             ObjectNode e = root.putObject("entities");
             new TreeMap<>(entities).forEach(e::put);
+            ObjectNode m = root.putObject("matched");
+            new TreeMap<>(matched).forEach(m::put);
         }
         if (!plan.fields().isEmpty()) {
             ObjectNode f = root.putObject("fields");
@@ -2820,7 +2883,7 @@ public record IndexedMetadata(String stamp, Map<String, String> entities, Map<St
             ArrayNode skipped = root.putArray("skipped");
             issues.keySet().forEach(skipped::add);
         }
-        return new IndexedMetadata(plan.stamp(), entities, fields, issues, JSON.writeValueAsString(root));
+        return new IndexedMetadata(plan.stamp(), entities, matched, fields, issues, JSON.writeValueAsString(root));
     }
 
     public List<String> skipped() {
@@ -2854,7 +2917,7 @@ git add joxette-service/src/main/java/com/joxette/index/FieldIssue.java \
   joxette-service/src/main/java/com/joxette/recording/CassetteBatchWriter.java \
   joxette-service/src/test/java/com/joxette/index/FieldExtractorTest.java \
   joxette-service/src/test/java/com/joxette/index/IndexedMetadataTest.java
-git commit -m "Indexed field extraction with declared-type coercion and the typed metadata JSON
+git commit -m "Indexed field extraction with declared-type coercion and the typed metadata JSON (with matched ids)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
@@ -2873,6 +2936,8 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Produces: `MessageIndexer(EntityIdExtractor)`; `Evaluation evaluate(KafkaMessage, ParsedValue, TopicIndexPlan, ConflictCheck, int sampleEvery, boolean withMetadata, FailureListener failures)`; records `MessageIndexer.Winner(int ordinal, String id, MatcherConfig matcher)`, `Conflict(String entityType, int winnerOrdinal, String winnerId, int ordinal, String id)`, `Evaluation(Map<String,Winner> winners, List<Conflict> conflicts, IndexedMetadata metadata)`; `MessageIndexer.FailureListener`; `ConflictReporter(JoxetteMetrics, Duration)` / `(JoxetteMetrics, Duration, LongSupplier nanoClock)`, `report(KafkaMessage, List<Conflict>)`, `warnings(): long`; `JoxetteMetrics.entityMatcherConflicts(String entityType, String topic): Counter` (`joxette.entity.matcher.conflicts`).
 
 Semantics kept from today: the first matcher whose extraction is *present* wins (today's `Optional.isPresent()`; key ids are already non-blank), a matcher that throws is skipped (logged and counted only while no winner exists, exactly as today), and later matchers that throw are ignored.
+
+Amended 2026-12-08 (spec 5.4): the metadata also records **which** matcher won — `matched.<type>` = the winner's stable `MatcherConfig.id` (as a long), never its ordinal or label; a winner without an id (a preview candidate) records nothing for its type. Conflicts never change it.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2898,9 +2963,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class MessageIndexerTest {
 
-    static final MatcherConfig A = new MatcherConfig(null, IdSource.VALUE, "$.fixtureId");
-    static final MatcherConfig B = new MatcherConfig(null, IdSource.VALUE, "$.fixture.id");
-    static final MatcherConfig H = new MatcherConfig(null, IdSource.HEADER, "fixture-id");
+    static final MatcherConfig A = new MatcherConfig(1, null, null, IdSource.VALUE, "$.fixtureId");
+    static final MatcherConfig B = new MatcherConfig(2, null, null, IdSource.VALUE, "$.fixture.id");
+    static final MatcherConfig H = new MatcherConfig(3, null, null, IdSource.HEADER, "fixture-id");
     static final IndexedFieldConfig STATUS = new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING);
     static final IndexedFieldConfig SPORT = new IndexedFieldConfig("sportId", IdSource.VALUE, "$.sportId", IndexedFieldType.LONG);
     static final IndexedFieldConfig TYPE = new IndexedFieldConfig("typeId", IdSource.HEADER, "x-type", IndexedFieldType.STRING);
@@ -3000,9 +3065,36 @@ class MessageIndexerTest {
         IndexedMetadata md = run(p, m, new ParsedValue(m.value()), ConflictCheck.ALL, true).metadata();
 
         assertThat(md.entities()).containsEntry("fixture", "1");
+        assertThat(md.matched()).containsEntry("fixture", 1L);
         assertThat(md.fields()).containsEntry("sportId", 10L).doesNotContainKey("status");
         assertThat(md.skipped()).containsExactly("status");
         assertThat(md.stamp()).isEqualTo(p.stamp());
+    }
+
+    @ParameterizedTest(name = "{0}: matched {1}")
+    @CsvSource(delimiter = '|', value = {
+            "{\"fixtureId\":\"1\"}                          | 1",
+            "{\"fixture\":{\"id\":\"2\"}}                   | 2",
+            "{\"fixtureId\":\"1\",\"fixture\":{\"id\":\"2\"}} | 2"})
+    void matched_isTheWinnersId_notItsOrdinal_andAConflictDoesNotChangeIt(String json, long matcherId) {
+        KafkaMessage m = msg(0, json, null);
+        // B (id 2) first: ordinal 0 holds id 2, ordinal 1 holds id 1
+        IndexedMetadata md = run(plan(List.of(B, A), List.of()), m, new ParsedValue(m.value()), ConflictCheck.ALL, true).metadata();
+
+        assertThat(md.matched()).containsExactly(java.util.Map.entry("fixture", matcherId));
+    }
+
+    @Test
+    void noWinner_orAnIdLessWinner_recordsNoMatcher() {
+        KafkaMessage none = msg(0, "{\"other\":1}", null);
+        assertThat(run(plan(List.of(A), List.of()), none, new ParsedValue(none.value()), ConflictCheck.ALL, true)
+                .metadata().matched()).isEmpty();
+
+        KafkaMessage hit = msg(0, "{\"fixtureId\":\"1\"}", null);
+        MatcherConfig unsaved = new MatcherConfig(null, IdSource.VALUE, "$.fixtureId");
+        IndexedMetadata md = run(plan(List.of(unsaved), List.of()), hit, new ParsedValue(hit.value()), ConflictCheck.ALL, true).metadata();
+        assertThat(md.entities()).containsEntry("fixture", "1");
+        assertThat(md.matched()).isEmpty();
     }
 }
 ```
@@ -3091,7 +3183,8 @@ import java.util.TreeMap;
 /**
  * Evaluates one message against a {@link TopicIndexPlan} on one shared parse (spec 5.3–5.5): per entity type the
  * matchers run in ordinal order and the first present id wins; later matchers run for the conflict check per the
- * configured mode; with {@code withMetadata} the indexed fields are extracted and the {@link IndexedMetadata} built.
+ * configured mode; with {@code withMetadata} the indexed fields are extracted and the {@link IndexedMetadata} built,
+ * including the winning matchers' ids ({@code matched}).
  */
 public final class MessageIndexer {
 
@@ -3149,7 +3242,12 @@ public final class MessageIndexer {
         IndexedMetadata metadata = null;
         if (withMetadata && !plan.isEmpty()) {
             Map<String, String> entities = new TreeMap<>();
-            winners.forEach((type, w) -> entities.put(type, w.id()));
+            Map<String, Long> matched = new TreeMap<>();
+            winners.forEach((type, w) -> {
+                entities.put(type, w.id());
+                // spec 5.4: the winning matcher's stable id, never its ordinal or label
+                if (w.matcher().id() != null) matched.put(type, w.matcher().id().longValue());
+            });
             Map<String, Object> values = new LinkedHashMap<>();
             Map<String, FieldIssue> issues = new LinkedHashMap<>();
             for (IndexedFieldConfig f : plan.fields()) {
@@ -3157,7 +3255,7 @@ public final class MessageIndexer {
                 if (v.value() != null) values.put(f.name(), v.value());
                 if (v.issue() != null) issues.put(f.name(), v.issue());
             }
-            metadata = IndexedMetadata.of(plan, entities, values, issues);
+            metadata = IndexedMetadata.of(plan, entities, matched, values, issues);
         }
         return new Evaluation(winners, conflicts, metadata);
     }
@@ -3256,7 +3354,7 @@ git add joxette-service/src/main/java/com/joxette/index/MessageIndexer.java \
   joxette-service/src/main/java/com/joxette/metrics/JoxetteMetrics.java \
   joxette-service/src/test/java/com/joxette/index/MessageIndexerTest.java \
   joxette-service/src/test/java/com/joxette/index/ConflictReporterTest.java
-git commit -m "MessageIndexer: ordinal-ordered matchers, conflict check modes, conflict counter and rate-limited WARN
+git commit -m "MessageIndexer: ordinal-ordered matchers, winning matcher ids, conflict check modes, conflict counter and WARN
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
@@ -3335,9 +3433,9 @@ class MessageRouterIndexTest {
         config.addEntityType("market", 16);
         config.addEntityType("fixture", 16);
         config.addSource("fixture", "feed", TopicMode.BOTH, List.of(
-                new MatcherConfig(null, IdSource.VALUE, "$.fixtureId"),
-                new MatcherConfig("nested", IdSource.VALUE, "$.fixture.id")));
-        config.addSource("market", "feed", TopicMode.BOTH, List.of(new MatcherConfig("m", IdSource.VALUE, "$.marketId")));
+                new MatcherConfig(31, 0, null, IdSource.VALUE, "$.fixtureId"),
+                new MatcherConfig(32, 1, "nested", IdSource.VALUE, "$.fixture.id")));
+        config.addSource("market", "feed", TopicMode.BOTH, List.of(new MatcherConfig(41, 0, "m", IdSource.VALUE, "$.marketId")));
         config.addTopicMatcher("feed", "FixtureEvent", IdSource.VALUE, "$.fixtureId");
         index = new StubIndexRepo();
         index.fields.put("feed", List.of(STATUS));
@@ -3372,6 +3470,7 @@ class MessageRouterIndexTest {
         assertThat(d.metadata() != null).isEqualTo(enabled);
         if (enabled) {
             assertThat(d.metadata().entities()).containsEntry("fixture", "f1").doesNotContainKey("market");
+            assertThat(d.metadata().matched()).containsEntry("fixture", 31L).doesNotContainKey("market");
             assertThat(d.metadata().fields()).containsEntry("status", "LIVE");
         }
         assertThat(registry.get("joxette.entity.matcher.conflicts").tag("entity_type", "fixture").counter().count())
@@ -4500,9 +4599,9 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 **Interfaces:**
 - Consumes: `MessageIndexer`, `TopicIndexPlan`, `IndexValidation`, `ConfigRepository.validateMatchers`, `MessageRouter.snapshot()`, `StreamQueryExecutor` bean `streamQueryExecutor` (timeline duplicate-connection pool), `TopicReplayService.mapHeaders`.
-- Produces: `IndexPreviewService.preview(String topic, PreviewRequest): PreviewResponse`; records `PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities, List<PreviewMessage> messages, Instant from, Instant to, Integer sample)`, `PreviewMatcher(String messageType, String idSource, String idExpression)`, `PreviewMessage(String key, String value, List<PreviewHeader> headers)`, `PreviewHeader(String key, String value)`, `MessageResult(int partition, long offset, Instant timestamp, Map<String,String> entities, Map<String,Object> fields, List<String> skipped, List<ConflictView> conflicts)`, `ConflictView(String type, int winnerOrdinal, String winnerId, int ordinal, String id)`, `MatcherHits(String type, int ordinal, long hits)`, `PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String,Long> fieldSkips)`; `StreamSql.KEY_TEXT` and `StreamSql.micros(Instant)` become `public`.
+- Produces: `IndexPreviewService.preview(String topic, PreviewRequest): PreviewResponse`; records `PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities, List<PreviewMessage> messages, Instant from, Instant to, Integer sample)`, `PreviewMatcher(Integer id, String messageType, String idSource, String idExpression)` (+ 3-arg constructor without `id`), `PreviewMessage(String key, String value, List<PreviewHeader> headers)`, `PreviewHeader(String key, String value)`, `MessageResult(int partition, long offset, Instant timestamp, Map<String,String> entities, Map<String,Long> matched, Map<String,Object> fields, List<String> skipped, List<ConflictView> conflicts)`, `ConflictView(String type, int winnerOrdinal, String winnerId, int ordinal, String id)`, `MatcherHits(String type, int ordinal, long hits)`, `PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String,Long> fieldSkips)`; `StreamSql.KEY_TEXT` and `StreamSql.micros(Instant)` become `public`.
 
-Nothing is written. Omitted `fields`/`entities` default to the current config; an entity type mapped to `[]` is removed from the candidate.
+Nothing is written. Omitted `fields`/`entities` default to the current config; an entity type mapped to `[]` is removed from the candidate. A candidate matcher may carry the `id` of an existing matcher: it keeps that identity in `matched` and in the candidate's stamp (spec 6.4, 7.1); a matcher without one records no `matched` id.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -4581,6 +4680,7 @@ class IndexPreviewServiceTest {
         assertThat(r.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(2L, 1L);
         IndexPreviewService.MessageResult first = r.messages().get(1);
         assertThat(first.entities()).containsEntry("fixture", "1");
+        assertThat(first.matched()).as("candidate matchers without ids").isEmpty();
         assertThat(first.skipped()).containsExactly("status");
         assertThat(first.conflicts()).containsExactly(new IndexPreviewService.ConflictView("fixture", 0, "1", 1, "2"));
         assertThat(r.messages().getFirst().fields()).containsEntry("status", "LIVE");
@@ -4600,6 +4700,8 @@ class IndexPreviewServiceTest {
 
         assertThat(r.stamp()).isEqualTo(router.snapshot().plan("feed").stamp());
         assertThat(r.messages().getFirst().entities()).containsEntry("fixture", "9");
+        long matcherId = router.snapshot().plan("feed").entities().getFirst().matchers().getFirst().id();
+        assertThat(r.messages().getFirst().matched()).containsEntry("fixture", matcherId);
         assertThat(r.messages().getFirst().fields()).containsEntry("status", "OPEN");
     }
 
@@ -4669,12 +4771,18 @@ public class IndexPreviewService {
 
     public record PreviewHeader(String key, String value) {}
     public record PreviewMessage(String key, String value, List<PreviewHeader> headers) {}
-    public record PreviewMatcher(String messageType, String idSource, String idExpression) {}
+    /** A candidate matcher; {@code id} (optional) is an existing matcher's id, kept in {@code matched} and the stamp. */
+    public record PreviewMatcher(Integer id, String messageType, String idSource, String idExpression) {
+        public PreviewMatcher(String messageType, String idSource, String idExpression) {
+            this(null, messageType, idSource, idExpression);
+        }
+    }
     public record PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities,
                                  List<PreviewMessage> messages, Instant from, Instant to, Integer sample) {}
     public record ConflictView(String type, int winnerOrdinal, String winnerId, int ordinal, String id) {}
     public record MessageResult(int partition, long offset, Instant timestamp, Map<String, String> entities,
-                                Map<String, Object> fields, List<String> skipped, List<ConflictView> conflicts) {}
+                                Map<String, Long> matched, Map<String, Object> fields, List<String> skipped,
+                                List<ConflictView> conflicts) {}
     public record MatcherHits(String type, int ordinal, long hits) {}
     public record PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits,
                                   Map<String, Long> fieldSkips) {}
@@ -4708,11 +4816,12 @@ public class IndexPreviewService {
             ev.winners().forEach((type, w) -> hits.merge(type + '\u0000' + w.ordinal(), 1L, Long::sum));
             IndexedMetadata md = ev.metadata();
             Map<String, String> entities = md == null ? Map.of() : md.entities();
+            Map<String, Long> matched = md == null ? Map.of() : md.matched();
             Map<String, Object> fields = md == null ? Map.of() : md.jsonFields();
             List<String> skipped = md == null ? List.of() : md.skipped();
             skipped.forEach(f -> skips.merge(f, 1L, Long::sum));
-            results.add(new MessageResult(m.partition(), m.offset(), Instant.ofEpochMilli(m.timestampMs()), entities, fields,
-                    skipped, ev.conflicts().stream().map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(),
+            results.add(new MessageResult(m.partition(), m.offset(), Instant.ofEpochMilli(m.timestampMs()), entities, matched,
+                    fields, skipped, ev.conflicts().stream().map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(),
                             c.winnerId(), c.ordinal(), c.id())).toList()));
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
@@ -4739,7 +4848,8 @@ public class IndexPreviewService {
                     return;
                 }
                 List<EntitySourceConfig.MatcherConfig> matchers = list.stream()
-                        .map(p -> new EntitySourceConfig.MatcherConfig(p.messageType(), source(p.idSource()), p.idExpression()))
+                        .map(p -> new EntitySourceConfig.MatcherConfig(p.id(), null, p.messageType(), source(p.idSource()),
+                                p.idExpression()))
                         .toList();
                 ConfigRepository.validateMatchers(matchers);
                 rules.put(type, matchers);
@@ -5367,7 +5477,7 @@ public record StreamRecord(
         @Schema(description = "Base64url-encoded value (no padding); null when the value was null") String value,
         @Schema(description = "Headers; header values are the stored text (UTF-8, or standard base64 for non-UTF-8 bytes)")
         List<CassetteRecord.Header> headers,
-        @Schema(description = "The stored metadata index ({entities, fields, stamp, skipped}), or null when the row has none",
+        @Schema(description = "The stored metadata index ({entities, matched, fields, stamp, skipped}), or null when the row has none",
                 nullable = true)
         Map<String, Object> metadata) {
 
@@ -5436,7 +5546,7 @@ and in `record(...)`:
                     TopicReplayService.mapHeaders(rs.getObject("headers")), parsed);
 ```
 
-Add a sentence to the `/timeline/record` `@Operation` description in `StreamTimelineController`: "`metadata` is the stored metadata index (entities, fields, stamp, skipped) or null." Regenerate OpenAPI and report the diff.
+Add a sentence to the `/timeline/record` `@Operation` description in `StreamTimelineController`: "`metadata` is the stored metadata index (entities, matched, fields, stamp, skipped) or null." Regenerate OpenAPI and report the diff.
 
 - [ ] **Step 4: Run — expect PASS** (same command as Step 2, plus `StreamServiceTest,StreamSqlTest,StreamTimelineControllerTest`)
 
@@ -5454,7 +5564,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 ```
 
-### Task A17: UI — matchers keyed by id, ordered, reorderable, optional label
+### Task A17: UI — matchers keyed by id, ordered, reorderable, optional name
 
 **Files:**
 - Modify: `ui/src/api/client.ts`
@@ -5466,6 +5576,8 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Produces: TS `MatcherConfig {id?, ordinal?, messageType?: string | null, idSource, idExpression}`, `AddEntityMatcherRequest`, `ReplaceMatcherEntry`, `PatchMatcherRequest`; `entitiesApi.addMatcher(type, topic, AddEntityMatcherRequest)`, `entitiesApi.replaceMatchers(type, topic, ReplaceMatcherEntry[])`, `entitiesApi.updateMatcher(type, topic, id, PatchMatcherRequest)`, `entitiesApi.deleteMatcher(type, topic, id: number)`; `moveMatcher(list, index, delta)`, `toEntry(m)`, `matcherLabel(m)` in `ui/src/lib/matchers.ts`.
 
 Reordering uses ↑/↓ buttons and `PUT …/matchers`; no drag and drop is added (the editor redesign is a separate brainstorm). The topic tagging-rule API (`topicsApi` matchers, `AddMatcherRequest`) is unchanged.
+
+Amended 2026-12-08 (spec 4.5): a matcher's label is its optional **name** — it identifies the message shape the matcher handles (e.g. "marketSet shape") and is what the timeline's `matcher:<type>` dimension shows (Task C9). The API field stays `messageType` in this release and the name is still written to the entity row's `message_type`, so the editor presents the field as "Name" with a hint saying so; an unnamed matcher shows as `#<position>` (1-based), the same label `/timeline/matchers` gives it.
 
 - [ ] **Step 1: Write the failing test** `ui/src/lib/matchers.test.ts`
 
@@ -5494,12 +5606,13 @@ describe('moveMatcher', () => {
 })
 
 describe('toEntry / matcherLabel', () => {
-  it('drops the ordinal and keeps a missing label null', () => {
+  it('drops the ordinal and keeps a missing name null', () => {
     expect(toEntry(list[2])).toEqual({ id: 3, messageType: null, idSource: 'header', idExpression: 'fixture-id' })
   })
-  it('labels an unlabelled matcher', () => {
+  it('shows the name, or #<position> for an unnamed matcher', () => {
     expect(matcherLabel(list[0])).toBe('marketSet')
-    expect(matcherLabel(list[1])).toBe('(general label)')
+    expect(matcherLabel(list[1])).toBe('#2')
+    expect(matcherLabel(list[2])).toBe('#3')
   })
 })
 ```
@@ -5517,7 +5630,10 @@ describe('toEntry / matcherLabel', () => {
 export interface MatcherConfig {
   id?: number
   ordinal?: number
-  /** Label stored in the entity row's message_type; absent/null = the general row's label. */
+  /**
+   * The matcher's optional name (the message shape it handles). Also written to the entity row's message_type;
+   * absent/null = the entity row keeps the general row's label.
+   */
   messageType?: string | null
   idSource: string
   idExpression: string
@@ -5579,9 +5695,9 @@ export function moveMatcher(list: MatcherConfig[], index: number, delta: -1 | 1)
   return next.map(toEntry)
 }
 
-/** How the matcher's label shows in the editor. */
+/** How a matcher shows: its name, or `#<position>` (1-based) when unnamed — as `/timeline/matchers` labels it. */
 export function matcherLabel(m: MatcherConfig): string {
-  return m.messageType ?? '(general label)'
+  return m.messageType ?? `#${(m.ordinal ?? 0) + 1}`
 }
 ```
 
@@ -5633,7 +5749,7 @@ export function matcherLabel(m: MatcherConfig): string {
             <thead>
               <tr>
                 <th style={{ ...thStyle, width: 32 }}>#</th>
-                <th style={thStyle}>Message Type</th>
+                <th style={thStyle}>Name</th>
                 <th style={thStyle}>ID Source</th>
                 <th style={thStyle}>ID Expression</th>
                 <th style={{ ...thStyle, width: 132 }}>Actions</th>
@@ -5656,13 +5772,13 @@ export function matcherLabel(m: MatcherConfig): string {
             </tbody>
 ```
 
-5. The add form: the label field shows `Message Type` (no `*`), loses `required`, and its placeholder reads `optional, e.g. orderCreated`.
+5. The add form: the label field shows `Name` (no `*`), loses `required`, its placeholder reads `optional, e.g. marketSet shape`, and a hint under it reads `Identifies the message shape this matcher handles. Also written as the entity row's message type; unnamed matchers keep the general row's label.`
 6. The confirm dialog:
 
 ```tsx
       {confirmDeleteMatcher && (
         <ConfirmDialog
-          message={`Delete matcher #${(confirmDeleteMatcher.ordinal ?? 0) + 1} (${matcherLabel(confirmDeleteMatcher)}) from ${source.topic}?`}
+          message={`Delete matcher ${matcherLabel(confirmDeleteMatcher)} from ${source.topic}?`}
           onConfirm={() => { if (confirmDeleteMatcher.id != null) deleteMatcherMutation.mutate(confirmDeleteMatcher.id); setConfirmDeleteMatcher(null) }}
           onCancel={() => setConfirmDeleteMatcher(null)}
         />
@@ -5677,7 +5793,7 @@ export function matcherLabel(m: MatcherConfig): string {
 
 ```bash
 git add ui/src/api/client.ts ui/src/lib/matchers.ts ui/src/lib/matchers.test.ts 'ui/src/routes/entities/$entityType/index.tsx'
-git commit -m "UI: entity matchers keyed by id, shown in evaluation order, reorderable, with an optional label
+git commit -m "UI: entity matchers keyed by id, shown in evaluation order, reorderable, with an optional name
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
@@ -5857,6 +5973,8 @@ class TopicRecorderIndexTest {
             return;
         }
         assertThat(wb.generalMetadataAt(0).json()).contains("\"fixture\":\"f1\"").contains("\"status\":\"LIVE\"");
+        long matcherId = wb.indexPlan().entities().getFirst().matchers().getFirst().id();
+        assertThat(wb.generalMetadataAt(0).json()).contains("\"matched\":{\"fixture\":" + matcherId + "}");
         assertThat(wb.entityItems().get(1).metadata()).isSameAs(wb.generalMetadataAt(1));
         assertThat(registry.get("joxette.index.field.issues").tag("topic", "feed").tag("field", "status")
                 .tag("reason", "non_scalar").counter().count()).isEqualTo(1.0);
@@ -6342,7 +6460,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class IndexedCassetteWriteTest {
 
     static final TopicIndexPlan PLAN = TopicIndexPlan.build("feed",
-            List.of(new TopicIndexPlan.EntityRule("fixture", List.of(new MatcherConfig(null, IdSource.VALUE, "$.fixtureId")))),
+            List.of(new TopicIndexPlan.EntityRule("fixture", List.of(new MatcherConfig(7, 0, null, IdSource.VALUE, "$.fixtureId")))),
             List.of(new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING),
                     new IndexedFieldConfig("sportId", IdSource.VALUE, "$.sportId", IndexedFieldType.LONG)));
     static final String[] VALUES = {
@@ -6429,6 +6547,8 @@ class IndexedCassetteWriteTest {
     @ParameterizedTest(name = "{0}.{1}: {2} {3}..{4}")
     @CsvSource({
             "general_feed,   \"entities\".\"fixture\", varchar, f1, f3",
+            "general_feed,   \"matched\".\"fixture\",  int64,   7,  7",
+            "entity_fixture, \"matched\".\"fixture\",  int64,   7,  7",
             "general_feed,   \"fields\".\"sportId\",   int64,   5,  30",
             "general_feed,   \"fields\".\"status\",    varchar, LIVE, OPEN",
             "entity_fixture, \"fields\".\"sportId\",   int64,   5,  30"})
@@ -7035,12 +7155,22 @@ class MetadataIndexRecordingIT {
             }
         });
 
+        List<Long> matcherIds = new java.util.ArrayList<>();   // in ordinal order: [$.fixtureId, $.fixture.id]
+        try (Statement st = duckDB.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id FROM entity_source_matchers WHERE entity_type = 'mi_fixture'"
+                     + " AND topic = '" + TOPIC + "' ORDER BY ordinal")) {
+            while (rs.next()) matcherIds.add(rs.getLong(1));
+        }
+        assertThat(matcherIds).hasSize(2);
         try (Statement st = duckDB.createStatement();
              ResultSet rs = st.executeQuery("SELECT CAST(metadata.entities.mi_fixture AS VARCHAR) AS id,"
+                     + " CAST(metadata.matched.mi_fixture AS BIGINT) AS matcher,"
                      + " CAST(metadata.fields.\"status\" AS VARCHAR) AS status FROM lake.main.general_mi_poly ORDER BY kafka_offset")) {
             List<String> rows = new java.util.ArrayList<>();
-            while (rs.next()) rows.add(rs.getString("id") + "/" + rs.getString("status"));
-            assertThat(rows).containsExactly("f1/LIVE", "f2/OPEN", "f3/VOID");
+            while (rs.next()) rows.add(rs.getString("id") + "/" + rs.getLong("matcher") + "/" + rs.getString("status"));
+            // the matcher that matched each message, by id: f3 also matches the second matcher (a conflict), the first wins
+            assertThat(rows).containsExactly("f1/" + matcherIds.get(0) + "/LIVE", "f2/" + matcherIds.get(1) + "/OPEN",
+                    "f3/" + matcherIds.get(0) + "/VOID");
         }
         try (Statement st = duckDB.createStatement();
              ResultSet rs = st.executeQuery("SELECT entity_id FROM lake.main.entity_mi_fixture ORDER BY kafka_offset")) {
@@ -7073,10 +7203,10 @@ class MetadataIndexRecordingIT {
 ## Release B: writing the index
 
 Set `joxette.index.enabled=true`. Every general and entity row of a topic with entity rules or indexed fields gets
-`metadata = {entities, fields, stamp, skipped?}` built with `from_json(?, '<schema>')::VARIANT`; topics with neither keep
+`metadata = {entities, matched, fields, stamp, skipped?}` built with `from_json(?, '<schema>')::VARIANT`; topics with neither keep
 NULL. Tables created as `JSON` (a failed probe) keep NULL. Readers ignore the column until release C.
 
-Verify on a real catalog: rows in `ducklake_file_variant_stats` for `"entities"."<type>"` and every field,
+Verify on a real catalog: rows in `ducklake_file_variant_stats` for `"entities"."<type>"`, `"matched"."<type>"` and every field,
 `joxette.index.rows{outcome}`, `joxette.index.field.issues{field,reason}`, `joxette.index.build`, and the
 performance guard (`-Djoxette.perf=true -Dtest=MetadataIndexWriteCostTest`):
 
@@ -9907,14 +10037,15 @@ harmless).
 
 `CLAUDE.md`:
 
-- In both cassette DDL blocks, change the `metadata` comment to `-- metadata index {entities, fields, stamp, skipped}; NULL unless joxette.index.enabled (docs/metadata-index.md)`.
+- In both cassette DDL blocks, change the `metadata` comment to `-- metadata index {entities, matched, fields, stamp, skipped}; NULL unless joxette.index.enabled (docs/metadata-index.md)`.
 - Add under "Important Design Notes", after "### Unified Read Path":
 
 ```markdown
 ### Metadata Index
-`metadata VARIANT` holds `{entities, fields, stamp, skipped}` built at ingest (`com.joxette.index`): the router takes one
-snapshot per batch, parses each value once, runs entity matchers in `ordinal` order (first id wins; later matchers only
-for the conflict check, `joxette.entity.matcher.conflicts`), extracts typed indexed fields per topic
+`metadata VARIANT` holds `{entities, matched, fields, stamp, skipped}` built at ingest (`com.joxette.index`): the router
+takes one snapshot per batch, parses each value once, runs entity matchers in `ordinal` order (first id wins and its
+matcher's stable id goes to `matched`; later matchers only for the conflict check, `joxette.entity.matcher.conflicts`),
+extracts typed indexed fields per topic
 (`/v1/topics/{topic}/index`), and writers bind `from_json(?, '<schema>')::VARIANT` (never `'{…}'::VARIANT`). Stamps are
 content hashes of a topic's index config, registered in `metadata_index_stamps` before any row carries them. Timeline
 reads split each source into arm I (stamp compatible, nothing skipped: read the members) and arm F (everything else, read
@@ -9935,6 +10066,979 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 ```
 
+### Task C9: `matcher:<type>` dimension — which matcher matched, by id
+
+**Files:**
+- Modify: `joxette-service/src/main/java/com/joxette/timeline/StreamDimension.java`, `StreamFilter.java`, `StreamQuery.java`
+- Modify: `joxette-service/src/main/java/com/joxette/timeline/IndexRead.java`, `StreamSql.java`, `IndexReadResolver.java`
+- Modify: `joxette-service/src/main/java/com/joxette/timeline/EventValues.java`, `MetadataJson.java`, `StreamFollowService.java`
+- Modify: `joxette-service/src/main/java/com/joxette/timeline/StreamService.java`, `StreamTimelineController.java`, `StampRegistryLoader.java`
+- Modify: `joxette-service/src/main/java/com/joxette/index/StampRegistry.java`, `IndexCompatibility.java`
+- Create: `joxette-service/src/main/java/com/joxette/timeline/MatcherLabel.java`, `MatchersResponse.java`
+- Modify: `docs/stream-timeline.md`, `docs/metadata-index.md`, `docs/openapi.json` (regenerated)
+- Test: `joxette-service/src/test/java/com/joxette/timeline/StreamQueryMatcherTest.java`, `StreamSqlMatcherTest.java`, `IndexReadResolverMatcherTest.java`, `StreamFollowMatcherTest.java`, `StampRegistryLoaderMatcherNamesTest.java`
+
+**Interfaces:**
+- Consumes: `metadata.matched` (Tasks A8, A9, B2), `CanonicalConfig.matcherIds` (A6), `IndexCompatibility.entityStamps` (C1), `IndexRead`/`StreamSql` arms (C2–C5), `MetadataJson.parse` and the follow `toEvent`s (C5, C7).
+- Produces: `StreamDimension.Kind.MATCHER` (`matcher:<type>`); `StreamQuery.matcherTypes(): List<String>`, `static StreamQuery.requireTopics(StreamDimension, String field)`; `IndexRead(List<String> stamps, Map<StreamDimension,String> members, List<String> entityTypes, boolean lanesFromGeneral, boolean withMetadata, Map<String, List<String>> matchers)` (the 5-arg constructor stays and passes no matchers), `IndexRead.matcherMember(String type)`, `IndexRead.matcherColumn(String type)`; `StampRegistry.Snapshot(…, Set<String> variantTables, Map<Long,String> matcherNames)` (the 4-arg constructor stays); `IndexCompatibility.MatcherName(long id, String name, int ordinal)`, `IndexCompatibility.matcherNames(Snapshot, List<String> topics, String type)`; `IndexReadResolver.matcherNames(List<String> topics, String type)`; `EventValues.Fields(…, Map<String,String> entities, Map<String,String> matched)` (6- and 7-arg constructors stay); `MetadataJson.Parsed(String stamp, Map<String,String> entities, Map<String,String> matched)`; `StreamFollowService.indexedMatchers(String metadataJson, Function<String, Set<String>> stampTypes)`; `StreamService.matchers(StreamSource, String type): MatchersResponse`; `MatcherLabel(long id, String name, int ordinal, String label)`, `MatchersResponse(String type, List<MatcherLabel> matchers)`; endpoint `GET /v1/timeline/matchers?topics=…&type=<type>`.
+
+Spec 8.8 (amended 2026-12-08): a lane/colour dimension and filter key `matcher:<type>` whose value is the id (as text) of the matcher that produced the row's `<type>` id. It is answered only from the index: each base select of the `src` CTE projects `mx_<type>` = `CASE WHEN CAST(metadata.stamp AS VARCHAR) IN (<S_T>) THEN CAST(metadata.matched."<type>" AS VARCHAR) END`, where `<S_T>` is the type's compatible set of spec 7.4 (stamps of the source topics whose config routes the type — the entity-type set, `IndexCompatibility.entityStamps`), bound as parameters. Every other row (no metadata, a stamp outside `<S_T>`, no winner) is `(none)`; there is no decode fallback. The column is the same in arm I and arm F (it depends on neither fields nor `skipped`), so it is independent of S and of whether the request has arms at all. When it can't be served (reads off, a table without VARIANT `metadata`) the column is a `NULL` literal — every row `(none)`, no error. Topic sources only: `entity=` / `entityType=` with a `matcher:` lane, colour, filter or dim (or `/values?dim=matcher:…`) is a `400`. Filter values are matcher ids (digits) or `(none)`. Names: `/timeline/matchers` maps the ids to `{id, name, ordinal, label}` — `name` is the matcher's current label (from `entity_source_matchers`, since labels aren't hashed), `ordinal` its position in the newest stamp listing it (from the registry's stored config), `label` = name or `#<ordinal + 1>`. Live: `/follow` reads `matched` from the bus record's metadata when its stamp is known and routes the type (`IndexReadResolver.stampEntityTypes`, exactly the S_T test), else `(none)`.
+
+- [ ] **Step 1: Write the failing tests**
+
+`StreamQueryMatcherTest.java`:
+
+```java
+package com.joxette.timeline;
+
+import com.joxette.api.error.ValidationException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.time.Instant;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class StreamQueryMatcherTest {
+
+    static final Instant T0 = Instant.parse("2026-12-07T10:00:00Z");
+    static final Instant T1 = T0.plusSeconds(60);
+
+    @Test
+    void parsesLanesFiltersAndDimChips() {
+        StreamQuery q = StreamQuery.of("feed", null, null, "matcher:fixture", "entity:fixture",
+                new String[]{"only:matcher:fixture:42", "hide:matcher:fixture:(none)"}, null,
+                new String[]{"matcher:market:7"}, T0, T1);
+
+        assertThat(q.lanesBy()).isEqualTo(new StreamDimension(StreamDimension.Kind.MATCHER, "fixture"));
+        assertThat(q.lanesBy().wire()).isEqualTo("matcher:fixture");
+        assertThat(q.serverFilters()).extracting(StreamFilter::value).containsExactly("42", "(none)");
+        assertThat(q.matcherTypes()).containsExactly("fixture", "market");
+    }
+
+    @ParameterizedTest(name = "lanes {0}, filter {1}, entity {2}")
+    @CsvSource(delimiter = '|', value = {
+            "matcher:Bad-Type | | ",
+            "partition       | only:matcher:fixture:abc | ",
+            "partition       | only:matcher:fixture:-1  | ",
+            "matcher:fixture | | fixture:f-1",
+            "partition       | only:matcher:fixture:1   | fixture:f-1"})
+    void rejectsBadTypes_nonIdValues_andNonTopicSources(String lanes, String filter, String entity) {
+        assertThatThrownBy(() -> StreamQuery.of(entity == null ? "feed" : null, entity, null, lanes, null,
+                filter == null ? null : new String[]{filter}, null, T0, T1)).isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void followRejectsMatcherDimChipsOnAnEntitySource() {
+        assertThatThrownBy(() -> StreamQuery.forFollow(null, "fixture:f-1", null, null, null, null,
+                new String[]{"matcher:fixture:1"})).isInstanceOf(ValidationException.class);
+    }
+}
+```
+
+`StreamSqlMatcherTest.java`:
+
+```java
+package com.joxette.timeline;
+
+import com.joxette.support.DuckDBTestSupport;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class StreamSqlMatcherTest {
+
+    static final Instant T0 = Instant.parse("2026-12-07T10:00:00Z");
+    static final Instant T1 = Instant.parse("2026-12-07T11:00:00Z");
+    static final String SCHEMA = "{\"entities\":{\"order\":\"VARCHAR\"},\"matched\":{\"order\":\"BIGINT\"},"
+            + "\"fields\":{\"status\":\"VARCHAR\"},\"stamp\":\"VARCHAR\",\"skipped\":\"VARCHAR[]\"}";
+    static final String S1 = "00000000000000f1";   // routes order: in S_T
+    static final String S0 = "00000000000000f0";   // not in S_T
+    static final StreamDimension STATUS = new StreamDimension(StreamDimension.Kind.JSON, "$.status");
+    static final StreamDimension MATCHER = new StreamDimension(StreamDimension.Kind.MATCHER, "order");
+    static final IndexRead NO_ARMS = new IndexRead(List.of(), Map.of(), List.of(), false, false, Map.of("order", List.of(S1)));
+    static final IndexRead WITH_ARMS = new IndexRead(List.of(S1), Map.of(STATUS, IndexRead.fieldMember("status")), List.of(),
+            false, false, Map.of("order", List.of(S1)));
+    static final IndexRead UNSERVED = new IndexRead(List.of(), Map.of(), List.of(), false, false, Map.of("order", List.of()));
+
+    Connection conn;
+    final StreamSql sql = new StreamSql();
+    final ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of("orders.events", false));
+
+    @BeforeEach
+    void setUp() throws Exception {
+        conn = DuckDBTestSupport.newConnection();
+        DuckDBTestSupport.createGeneralCassetteTable(conn, "orders.events");
+        DuckDBTestSupport.variantMetadata(conn, "lake.main.general_orders_events");
+        row(1, "LIVE", md(S1, "o-1", 11L, "LIVE"));
+        row(2, "OPEN", md(S1, "o-2", 12L, "OPEN"));
+        row(3, "LIVE", md(S0, "o-3", 11L, "LIVE"));   // stamp outside S_T
+        row(4, "LIVE", null);                          // recorded without the index
+        row(5, "LIVE", md(S1, null, null, "LIVE"));    // indexed, no matcher won
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        conn.close();
+    }
+
+    void row(long offset, String status, String metadata) throws Exception {
+        DuckDBTestSupport.insertIndexedRow(conn, "orders.events", 0, offset, T0.plusSeconds(offset), "k" + offset,
+                "{\"status\":\"" + status + "\"}", null, null, metadata, SCHEMA);
+    }
+
+    static String md(String stamp, String orderId, Long matcherId, String status) {
+        return "{\"entities\":" + (orderId == null ? "{}" : "{\"order\":\"" + orderId + "\"}")
+                + ",\"matched\":" + (matcherId == null ? "{}" : "{\"order\":" + matcherId + "}")
+                + ",\"fields\":{\"status\":\"" + status + "\"},\"stamp\":\"" + stamp + "\"}";
+    }
+
+    List<Map<String, Object>> run(SqlQuery q) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement(q.sql())) {
+            q.bind(ps);
+            try (ResultSet rs = ps.executeQuery()) {
+                ResultSetMetaData md = rs.getMetaData();
+                List<Map<String, Object>> out = new ArrayList<>();
+                while (rs.next()) {
+                    Map<String, Object> r = new LinkedHashMap<>();
+                    for (int i = 1; i <= md.getColumnCount(); i++) r.put(md.getColumnLabel(i), rs.getObject(i));
+                    out.add(r);
+                }
+                return out;
+            }
+        }
+    }
+
+    Map<String, Long> lanes(SqlQuery q) throws Exception {
+        Map<String, Long> out = new TreeMap<>();
+        for (Map<String, Object> r : run(q)) out.merge(String.valueOf(r.get("lane")), ((Number) r.get("n")).longValue(), Long::sum);
+        return out;
+    }
+
+    static StreamQuery q(String lanesBy, String... filters) {
+        return StreamQuery.of("orders.events", null, null, lanesBy, null, filters.length == 0 ? null : filters, null, T0, T1);
+    }
+
+    static Stream<Arguments> reads() {
+        return Stream.of(Arguments.of("without arms", NO_ARMS), Arguments.of("next to arm I/F", WITH_ARMS));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("reads")
+    void lanesAndValues_areTheWinningMatcherIds_forStampsInS_T_andNoneOtherwise(String name, IndexRead read) throws Exception {
+        assertThat(lanes(sql.density(src, q("matcher:order"), 60, T0, T1, read)))
+                .isEqualTo(Map.of("(none)", 3L, "11", 1L, "12", 1L));
+        assertThat(run(sql.values(src, MATCHER, List.of(), null, 10, T0, T1, read)))
+                .extracting(r -> r.get("v") + "=" + r.get("n")).containsExactly("(none)=3", "11=1", "12=1");
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "only:matcher:order:11     | 1",
+            "hide:matcher:order:11     | 2,3,4,5",
+            "only:matcher:order:(none) | 3,4,5"})
+    void filters_keepOrDropByMatcherId(String filter, String offsets) throws Exception {
+        assertThat(run(sql.events(src, q("partition", filter), null, 10, null, List.of(), false, NO_ARMS)))
+                .extracting(r -> String.valueOf(r.get("kafka_offset"))).containsExactly(offsets.split(","));
+    }
+
+    @Test
+    void dimChips_areJudgedOnThePagesMatcherColumn() throws Exception {
+        StreamQuery query = StreamQuery.of("orders.events", null, null, "partition", null, null, null,
+                new String[]{"matcher:order:12"}, T0, T1);
+
+        assertThat(run(sql.events(src, query, null, 10, null, List.of(), false, NO_ARMS)))
+                .extracting(r -> r.get("kafka_offset") + ":" + r.get("dimmed"))
+                .containsExactly("1:true", "2:false", "3:true", "4:true", "5:true");
+    }
+
+    @Test
+    void anUnservedOrUnresolvedDimension_isAllNone_andReadsNoMetadata() throws Exception {
+        assertThat(lanes(sql.density(src, q("matcher:order"), 60, T0, T1, UNSERVED))).isEqualTo(Map.of("(none)", 5L));
+        assertThat(lanes(sql.density(src, q("matcher:order"), 60, T0, T1, IndexRead.NONE))).isEqualTo(Map.of("(none)", 5L));
+        assertThat(sql.density(src, q("matcher:order"), 60, T0, T1, UNSERVED).sql()).doesNotContain("metadata");
+    }
+
+    @Test
+    void theColumnIsGatedOnS_T_withBoundStamps_andOtherRequestsAreUnchanged() {
+        SqlQuery query = sql.density(src, q("matcher:order"), 60, T0, T1, NO_ARMS);
+
+        assertThat(query.sql()).contains("CASE WHEN CAST(metadata.stamp AS VARCHAR) IN (CAST(? AS VARCHAR))"
+                + " THEN CAST(metadata.matched.\"order\" AS VARCHAR) END AS mx_order");
+        assertThat(query.params()).contains(S1);
+        assertThat(sql.density(src, q("partition"), 60, T0, T1, IndexRead.NONE))
+                .isEqualTo(sql.density(src, q("partition"), 60, T0, T1));
+    }
+}
+```
+
+`IndexReadResolverMatcherTest.java`:
+
+```java
+package com.joxette.timeline;
+
+import com.joxette.index.IndexCompatibility;
+import com.joxette.index.IndexedFieldConfig;
+import com.joxette.index.IndexedFieldType;
+import com.joxette.index.StampRegistry;
+import com.joxette.index.TopicIndexPlan;
+import com.joxette.management.EntitySourceConfig.MatcherConfig;
+import com.joxette.management.IdSource;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class IndexReadResolverMatcherTest {
+
+    static final Instant T0 = Instant.parse("2026-12-07T10:00:00Z");
+    static final IndexedFieldConfig STATUS = new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING);
+    static final MatcherConfig CREATED = new MatcherConfig(5, 0, "orderCreated", IdSource.VALUE, "$.orderId");
+    static final MatcherConfig NESTED = new MatcherConfig(6, 1, null, IdSource.VALUE, "$.order.id");
+    static final TopicIndexPlan OLD = TopicIndexPlan.build("feed", List.of(), List.of(STATUS));   // no entity rules yet
+    static final TopicIndexPlan NOW = TopicIndexPlan.build("feed",
+            List.of(new TopicIndexPlan.EntityRule("order", List.of(CREATED, NESTED))), List.of(STATUS));
+    static final TopicIndexPlan REORDERED = TopicIndexPlan.build("feed",
+            List.of(new TopicIndexPlan.EntityRule("order", List.of(NESTED, CREATED))), List.of(STATUS));
+    static final ResolvedSource TOPICS = ResolvedSource.ofTopics(List.of("feed"), Map.of("feed", false));
+
+    static StampRegistry registry(Set<String> variantTables) {
+        StampRegistry.Snapshot s = new StampRegistry.Snapshot(
+                Map.of(OLD.stamp(), TopicIndexPlan.parseCanonical(OLD.canonicalConfig()),
+                       NOW.stamp(), TopicIndexPlan.parseCanonical(NOW.canonicalConfig()),
+                       REORDERED.stamp(), TopicIndexPlan.parseCanonical(REORDERED.canonicalConfig())),
+                Map.of("feed", List.of(REORDERED.stamp(), NOW.stamp(), OLD.stamp())),   // newest first
+                Map.of("feed", List.of(STATUS)), variantTables, Map.of(5L, "orderCreated"));
+        return new StampRegistry(() -> s);
+    }
+
+    final IndexReadResolver resolver = new IndexReadResolver(registry(Set.of("general_feed")), () -> true);
+
+    static StreamQuery q(String lanes, String colour) {
+        return StreamQuery.of("feed", null, null, lanes, colour, null, null, T0, T0.plusSeconds(60));
+    }
+
+    @Test
+    void aMatcherDimension_readsTheStampsThatRouteTheType_withoutArms() {
+        IndexRead r = resolver.density(TOPICS, q("matcher:order", null));
+
+        assertThat(r.matchers()).containsOnlyKeys("order");
+        assertThat(r.matchers().get("order")).containsExactlyInAnyOrder(NOW.stamp(), REORDERED.stamp());
+        assertThat(r.active()).isFalse();
+    }
+
+    @Test
+    void nextToAFieldDimension_theArmsAndTheMatcherColumnAreResolvedIndependently() {
+        IndexRead r = resolver.density(TOPICS, q("matcher:order", "json:$.status"));
+
+        assertThat(r.stamps()).containsExactlyInAnyOrder(OLD.stamp(), NOW.stamp(), REORDERED.stamp());
+        assertThat(r.matchers().get("order")).containsExactlyInAnyOrder(NOW.stamp(), REORDERED.stamp());
+    }
+
+    @Test
+    void eventsResolveDimChips_andValuesResolveTheDimension() {
+        StreamQuery chips = StreamQuery.of("feed", null, null, "partition", null, null, null,
+                new String[]{"matcher:order:5"}, T0, T0.plusSeconds(60));
+
+        assertThat(resolver.events(TOPICS, chips, null, List.of()).matchers()).containsOnlyKeys("order");
+        assertThat(resolver.values(TOPICS, new StreamDimension(StreamDimension.Kind.MATCHER, "order"), List.of()).matchers())
+                .containsOnlyKeys("order");
+        assertThat(resolver.density(TOPICS, q("partition", null)).matchers()).isEmpty();
+    }
+
+    @Test
+    void readsOff_haveNoColumn_andANonVariantTableGetsANullColumn() {
+        assertThat(new IndexReadResolver(registry(Set.of("general_feed")), () -> false)
+                .density(TOPICS, q("matcher:order", null)).matchers()).isEmpty();
+        assertThat(new IndexReadResolver(registry(Set.of()), () -> true)
+                .density(TOPICS, q("matcher:order", null)).matchers().get("order")).isEmpty();
+    }
+
+    @Test
+    void names_areTheCurrentName_orTheMatchersPositionInTheNewestStamp() {
+        assertThat(resolver.matcherNames(List.of("feed"), "order")).containsExactly(
+                new IndexCompatibility.MatcherName(6, null, 0),
+                new IndexCompatibility.MatcherName(5, "orderCreated", 1));
+        assertThat(resolver.matcherNames(List.of("feed"), "payment")).isEmpty();
+    }
+}
+```
+
+`StreamFollowMatcherTest.java`:
+
+```java
+package com.joxette.timeline;
+
+import com.joxette.replay.CassetteRecord;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class StreamFollowMatcherTest {
+
+    static final Instant T0 = Instant.parse("2026-12-07T10:00:00Z");
+    static final String KNOWN = "00000000000000f1";
+    static final Function<String, Set<String>> STAMPS = s -> KNOWN.equals(s) ? Set.of("fixture") : null;
+
+    static CassetteRecord record(String stamp) {
+        String md = stamp == null ? null
+                : "{\"entities\":{\"fixture\":\"f-1\"},\"matched\":{\"fixture\":42},\"stamp\":\"" + stamp + "\"}";
+        return new CassetteRecord("feed", 0, 1, T0, T0, "k",
+                Base64.getUrlEncoder().withoutPadding().encodeToString("{}".getBytes()), List.of(), null, md);
+    }
+
+    @ParameterizedTest(name = "stamp {0} -> lane {1}")
+    @CsvSource({"00000000000000f1, 42", "ffffffffffffffff, (none)", ", (none)"})
+    void matcherLanes_comeFromKnownBusMetadata_likeHistory(String stamp, String lane) {
+        StreamQuery q = StreamQuery.forFollow("feed", null, null, "matcher:fixture", null, null);
+
+        assertThat(StreamFollowService.toEvent(record(stamp), q, null, STAMPS).lane()).isEqualTo(lane);
+    }
+
+    @ParameterizedTest(name = "{0}: kept={1}")
+    @CsvSource({"only:matcher:fixture:42, true", "hide:matcher:fixture:42, false", "only:matcher:fixture:(none), false",
+            "only:matcher:fixture:7, false"})
+    void matcherFilters_applyToLiveRecords(String filter, boolean kept) {
+        StreamQuery q = StreamQuery.forFollow("feed", null, null, "partition", null, new String[]{filter});
+
+        assertThat(StreamFollowService.toEvent(record(KNOWN), q, null, STAMPS) != null).isEqualTo(kept);
+    }
+}
+```
+
+`StampRegistryLoaderMatcherNamesTest.java`:
+
+```java
+package com.joxette.timeline;
+
+import com.joxette.config.JoxetteProperties;
+import com.joxette.index.StampRegistry;
+import com.joxette.management.ConfigRepository;
+import com.joxette.management.EntitySourceConfig.MatcherConfig;
+import com.joxette.management.IdSource;
+import com.joxette.support.DuckDBTestSupport;
+import org.duckdb.DuckDBConnection;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.time.Duration;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class StampRegistryLoaderMatcherNamesTest {
+
+    @Test
+    void loadsTheCurrentNameOfEveryNamedMatcher_byId() throws Exception {
+        try (Connection conn = DuckDBTestSupport.newConnection()) {
+            ConfigRepository config = new ConfigRepository(conn, new JoxetteProperties());
+            config.upsertTopic("feed", "both", false);
+            config.upsertEntityType("order", 16);
+            config.upsertSource("order", "feed", "both", List.of(
+                    new MatcherConfig("orderCreated", IdSource.VALUE, "$.orderId"),
+                    new MatcherConfig(null, IdSource.VALUE, "$.order.id")));
+            List<MatcherConfig> stored = config.listSources("order").getFirst().matchers();
+
+            try (StreamQueryExecutor executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 1)) {
+                StampRegistry.Snapshot s = new StampRegistryLoader(executor).load();
+
+                assertThat(s.matcherNames()).containsExactly(
+                        java.util.Map.entry(stored.getFirst().id().longValue(), "orderCreated"));
+            }
+        }
+    }
+}
+```
+
+- [ ] **Step 2: Run — expect a compile failure** (`Kind.MATCHER`, the 6-arg `IndexRead`, `matcherNames` missing)
+
+`JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service test -Dtest='StreamQueryMatcherTest,StreamSqlMatcherTest,IndexReadResolverMatcherTest,StreamFollowMatcherTest,StampRegistryLoaderMatcherNamesTest' -Dsurefire.failIfNoSpecifiedTests=false`
+
+- [ ] **Step 3: Implement**
+
+1. `StreamDimension.java` — the kind, its parse branch (after the `entity:` branch) and its wire form:
+
+```java
+    public enum Kind { TOPIC, PARTITION, MESSAGE_TYPE, KEY, HEADER, JSON, ENTITY, MATCHER }
+```
+
+```java
+        if (raw.startsWith("matcher:")) {
+            String type = raw.substring("matcher:".length());
+            if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) {
+                throw ValidationException.field(field, "matcher entity type must match " + StreamLimits.ENTITY_TYPE.pattern()
+                        + " (got '" + type + "')");
+            }
+            return new StreamDimension(Kind.MATCHER, type);
+        }
+        throw ValidationException.field(field, "must be topic, partition, messageType, header:<key>, json:<path>, "
+                + "entity:<type> or matcher:<type> (got '" + raw + "')");
+```
+
+```java
+            case MATCHER -> "matcher:" + arg;
+```
+
+   and the `lane(...)` Javadoc lists `matcher:&lt;type&gt;`.
+
+2. `StreamFilter.java` — `matcher:` keys contain a colon like `entity:` keys, and their values are matcher ids (add `import java.util.regex.Pattern;` and the constant):
+
+```java
+    /** A matcher filter's value: an entity_source_matchers id. */
+    private static final Pattern MATCHER_ID = Pattern.compile("[0-9]{1,19}");
+```
+
+```java
+        if (rest.startsWith("header:") || rest.startsWith("json:") || rest.startsWith("entity:") || rest.startsWith("matcher:")) {
+```
+
+   and before `return new StreamFilter(mode, key, value);`:
+
+```java
+        if (key.kind() == StreamDimension.Kind.MATCHER && !StreamLimits.NONE.equals(value) && !MATCHER_ID.matcher(value).matches()) {
+            throw ValidationException.field(field, "matcher value must be a matcher id or " + StreamLimits.NONE
+                    + " (got '" + value + "')");
+        }
+```
+
+3. `StreamQuery.java` — the compact constructor rejects `matcher:` on non-topic sources (every construction path, `values` included, goes through it), plus two helpers:
+
+```java
+    public StreamQuery {
+        filters = List.copyOf(filters);
+        pinned = List.copyOf(pinned);
+        dims = dims == null ? List.of() : List.copyOf(dims);
+        if (source != null && !(source instanceof StreamSource.Topics)) {
+            requireTopics(lanesBy, "lanesBy");
+            requireTopics(colourBy, "colourBy");
+            for (StreamFilter f : filters) requireTopics(f.key(), "filter");
+            for (StreamFilter f : dims) requireTopics(f.key(), "dim");
+        }
+    }
+
+    /** Spec 8.8: {@code matcher:<type>} reads the general tables' metadata index, so it needs a topics source. */
+    static void requireTopics(StreamDimension d, String field) {
+        if (d != null && d.kind() == StreamDimension.Kind.MATCHER) {
+            throw ValidationException.field(field, "matcher:<type> needs a topics source (topics=...)");
+        }
+    }
+
+    /** Entity types of the matcher:<type> lanes, colour, filters and dim chips, distinct, in order. */
+    public List<String> matcherTypes() {
+        List<StreamDimension> all = new ArrayList<>();
+        all.add(lanesBy);
+        if (colourBy != null) all.add(colourBy);
+        for (StreamFilter f : filters) all.add(f.key());
+        for (StreamFilter f : dims) all.add(f.key());
+        return all.stream().filter(d -> d != null && d.kind() == StreamDimension.Kind.MATCHER)
+                .map(StreamDimension::arg).distinct().toList();
+    }
+```
+
+4. `IndexRead.java` — replace the file (Task C2's version plus `matchers`):
+
+```java
+package com.joxette.timeline;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * How one request reads the metadata index (spec 8.2, 8.8). {@code stamps} is S: rows whose stamp is in it and that
+ * skipped nothing are arm I. {@code members} maps each substituted json/header/key dimension to its VARIANT member path
+ * (in column order: ix_0, ix_1, …). {@code entityTypes} are the entity types whose filters and find read
+ * {@code metadata.entities} in arm I (topic sources). {@code lanesFromGeneral}: entity lanes read the general tables in
+ * arm I. {@code withMetadata}: events also select the row's stamp and entities (attribution). {@code matchers}: each
+ * matcher:&lt;type&gt; of the request → S_T, the stamps whose {@code metadata.matched.<type>} may be read (empty = the
+ * dimension can't be served: a NULL column); projected as {@code mx_<type>} in every base select, arms or not. Built
+ * from validated names only; every stamp and value is bound.
+ */
+public record IndexRead(List<String> stamps, Map<StreamDimension, String> members, List<String> entityTypes,
+                        boolean lanesFromGeneral, boolean withMetadata, Map<String, List<String>> matchers) {
+
+    public static final IndexRead NONE = new IndexRead(List.of(), Map.of(), List.of(), false, false);
+
+    private static final Pattern FIELD_MEMBER = Pattern.compile("metadata\\.fields\\.\"[a-z][a-zA-Z0-9_]{0,62}\"");
+
+    public IndexRead {
+        stamps = List.copyOf(stamps);
+        members = Collections.unmodifiableMap(new LinkedHashMap<>(members));
+        entityTypes = List.copyOf(entityTypes);
+        for (String m : members.values()) {
+            if (!FIELD_MEMBER.matcher(m).matches()) throw new IllegalArgumentException("not a field member: " + m);
+        }
+        for (String t : entityTypes) {
+            if (!StreamLimits.ENTITY_TYPE.matcher(t).matches()) throw new IllegalArgumentException("invalid entity type: " + t);
+        }
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> m : matchers.entrySet()) {
+            if (!StreamLimits.ENTITY_TYPE.matcher(m.getKey()).matches()) {
+                throw new IllegalArgumentException("invalid entity type: " + m.getKey());
+            }
+            copy.put(m.getKey(), List.copyOf(m.getValue()));
+        }
+        matchers = Collections.unmodifiableMap(copy);
+    }
+
+    /** Without matcher dimensions. */
+    public IndexRead(List<String> stamps, Map<StreamDimension, String> members, List<String> entityTypes,
+                     boolean lanesFromGeneral, boolean withMetadata) {
+        this(stamps, members, entityTypes, lanesFromGeneral, withMetadata, Map.of());
+    }
+
+    /** Arm I exists: at least one compatible stamp. */
+    public boolean active() {
+        return !stamps.isEmpty();
+    }
+
+    /** {@code metadata.fields."<name>"}: chained dot access (a dotted string in variant_extract matches nothing). */
+    public static String fieldMember(String name) {
+        return "metadata.fields.\"" + name + "\"";
+    }
+
+    public static String entityMember(String type) {
+        if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) throw new IllegalArgumentException("invalid entity type: " + type);
+        return "metadata.entities." + type;
+    }
+
+    /** {@code metadata.matched."<type>"}: the id of the matcher that won for the type (spec 3). */
+    public static String matcherMember(String type) {
+        if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) throw new IllegalArgumentException("invalid entity type: " + type);
+        return "metadata.matched.\"" + type + "\"";
+    }
+
+    /** The {@code src} column carrying a matcher dimension's value. */
+    public static String matcherColumn(String type) {
+        if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) throw new IllegalArgumentException("invalid entity type: " + type);
+        return "mx_" + type;
+    }
+}
+```
+
+5. `StreamSql.java`:
+
+   - `extras(...)` (Task C2) projects the matcher columns in every base select — arm I, arm F and the no-arms path alike — right after the `ix_k` block and before the `withMetadata` extras:
+
+```java
+        for (Map.Entry<String, List<String>> m : s.index.matchers().entrySet()) {
+            s.text(", ");
+            matcherValue(s, m.getKey(), m.getValue());
+            s.text(" AS " + IndexRead.matcherColumn(m.getKey()));
+        }
+```
+
+```java
+    /**
+     * Spec 8.8: the winning matcher's id as text for rows whose stamp is in S_T, else NULL ({@code (none)}); a NULL
+     * literal when the dimension can't be served (no stamp routes the type, or a table without VARIANT metadata).
+     */
+    private static void matcherValue(Sql s, String type, List<String> stamps) {
+        if (stamps.isEmpty()) {
+            s.text("CAST(NULL AS VARCHAR)");
+            return;
+        }
+        s.text("CASE WHEN CAST(metadata.stamp AS VARCHAR) IN (");
+        for (int i = 0; i < stamps.size(); i++) {
+            if (i > 0) s.text(", ");
+            s.param("CAST(? AS VARCHAR)", stamps.get(i));
+        }
+        s.text(") THEN CAST(" + IndexRead.matcherMember(type) + " AS VARCHAR) END");
+    }
+```
+
+   - the switch in `value(Sql, StreamDimension, String, String)` gains
+
+```java
+            case MATCHER -> s.text(s.matcherColumn(d.arg()));
+```
+
+     (hide, only and dim filters on `matcher:` keys then go through the generic `value(...) = ?` / `<> ?` paths unchanged: `(none)` matches NULL);
+   - `events(..., IndexRead index)` carries the columns through `keyed` and the page select, next to Task C5's `meta` (the dims outer select needs nothing more: `dimmed` reads the page's columns):
+
+```java
+        String mx = s.matcherColumns();
+        …
+        s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
+                + " kafka_value, headers, message_type, entity_id" + meta + mx + ", ");
+        …
+        s.text(" SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
+                + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
+                + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview"
+                + (withRaw ? ", kafka_value, headers" : dims ? ", headers" : "")
+                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + meta + mx + " FROM keyed");
+```
+
+   - the `Sql` builder gains:
+
+```java
+        /** {@code mx_<type>} when this request projects the type's matcher column, else a NULL literal ((none)). */
+        String matcherColumn(String type) {
+            return index.matchers().containsKey(type) ? IndexRead.matcherColumn(type) : "CAST(NULL AS VARCHAR)";
+        }
+
+        /** {@code , mx_<a>, mx_<b>…}: the matcher columns, carried through the events statement's selects. */
+        String matcherColumns() {
+            StringBuilder out = new StringBuilder();
+            for (String type : index.matchers().keySet()) out.append(", ").append(IndexRead.matcherColumn(type));
+            return out.toString();
+        }
+```
+
+   With no `matcher:` dimension the map is empty and every statement is byte-for-byte Task C5's.
+
+6. `IndexReadResolver.java` — the three public resolvers wrap their result (`resolve(...)` is unchanged):
+
+```java
+    public IndexRead density(ResolvedSource src, StreamQuery q) {
+        List<StreamDimension> dims = dims(q.lanesBy(), q.colourBy(), q.serverFilters());
+        return withMatchers(resolve(src, dims, q.entityFilterTypes(), List.of(), !readsMessageType(dims), false), src,
+                matcherTypes(dims));
+    }
+
+    public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) {
+        List<StreamDimension> dims = dims(dim, null, filters);
+        List<String> types = filters.stream().filter(f -> f.mode() != StreamFilter.Mode.DIM)
+                .map(StreamFilter::key).filter(k -> k.kind() == StreamDimension.Kind.ENTITY)
+                .map(StreamDimension::arg).distinct().toList();
+        return withMatchers(resolve(src, dims, types, List.of(), !readsMessageType(dims), false), src, matcherTypes(dims));
+    }
+```
+
+   `events(...)` returns `withMatchers(resolve(src, dims, q.entityFilterTypes(), findTypes, false, withMetadata), src, q.matcherTypes())` (dim chips included), and add:
+
+```java
+    /** Names for a matcher:&lt;type&gt; dimension's ids over {@code topics}; empty when reads are off. */
+    public List<IndexCompatibility.MatcherName> matcherNames(List<String> topics, String type) {
+        if (!on()) return List.of();
+        return IndexCompatibility.matcherNames(registry.current(), topics, type);
+    }
+
+    private static List<String> matcherTypes(List<StreamDimension> dims) {
+        return dims.stream().filter(d -> d.kind() == StreamDimension.Kind.MATCHER).map(StreamDimension::arg).distinct().toList();
+    }
+
+    /**
+     * Spec 8.8: each matcher:&lt;type&gt; gets S_T — the stamps of the source topics that route the type — when every table
+     * the request reads has VARIANT metadata, else no stamps (a NULL column: every row reads (none)). Independent of S
+     * and of the arms, since matched depends on neither fields nor skipped. Reads off: no column at all (also NULL).
+     */
+    private IndexRead withMatchers(IndexRead read, ResolvedSource src, List<String> types) {
+        if (types.isEmpty() || !on() || !(src.source() instanceof StreamSource.Topics)) return read;
+        StampRegistry.Snapshot snap = registry.current();
+        boolean variant = snap.variantTables().containsAll(tables(src))
+                && src.topics().stream().allMatch(t -> snap.variantTables().contains(bare(t.table())));
+        Map<String, List<String>> matchers = new LinkedHashMap<>();
+        for (String type : types) {
+            matchers.put(type, variant ? new ArrayList<>(new TreeSet<>(entityStamps(snap, src.laneTopics(), type))) : List.of());
+        }
+        return new IndexRead(read.stamps(), read.members(), read.entityTypes(), read.lanesFromGeneral(), read.withMetadata(),
+                matchers);
+    }
+```
+
+   (import `com.joxette.index.IndexCompatibility` is already there).
+
+7. `StampRegistry.java` — the snapshot keeps the current matcher names (labels aren't hashed, so they come from the config table, refreshed with the registry; a matcher write reloads the router, whose reload listener invalidates the registry):
+
+```java
+    public record Snapshot(Map<String, TopicIndexPlan.CanonicalConfig> byStamp, Map<String, List<String>> stampsByTopic,
+                           Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables,
+                           Map<Long, String> matcherNames) {
+        public static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of(), Map.of(), Set.of(), Map.of());
+
+        public Snapshot {
+            byStamp = Map.copyOf(byStamp);
+            stampsByTopic = Map.copyOf(stampsByTopic);
+            currentFields = Map.copyOf(currentFields);
+            variantTables = Set.copyOf(variantTables);
+            matcherNames = Map.copyOf(matcherNames);
+        }
+
+        /** Without matcher names. */
+        public Snapshot(Map<String, TopicIndexPlan.CanonicalConfig> byStamp, Map<String, List<String>> stampsByTopic,
+                        Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables) {
+            this(byStamp, stampsByTopic, currentFields, variantTables, Map.of());
+        }
+    }
+```
+
+   and its Javadoc gains `@param matcherNames matcher id → its current name (label); unnamed matchers are absent`.
+
+8. `StampRegistryLoader.load()` — before the `return`:
+
+```java
+        Map<Long, String> names = new HashMap<>();
+        executor.query(new SqlQuery("SELECT id, message_type FROM entity_source_matchers WHERE message_type IS NOT NULL",
+                List.of()), rs -> {
+            while (rs.next()) names.put(rs.getLong("id"), rs.getString("message_type"));
+            return null;
+        });
+        return new StampRegistry.Snapshot(byStamp, byTopic, fields, variant, names);
+```
+
+9. `IndexCompatibility.java` (imports `java.util.LinkedHashMap`, `java.util.Map`):
+
+```java
+    /** A matcher id seen in a stamp: its current name (null when unnamed or deleted) and its position in that stamp. */
+    public record MatcherName(long id, String name, int ordinal) {}
+
+    /**
+     * Spec 8.8: every matcher id the stamps of {@code topics} record for {@code type}, newest stamp first; each id once,
+     * with its ordinal in the newest stamp that lists it (a reorder or delete keeps the position it recorded under).
+     */
+    public static List<MatcherName> matcherNames(StampRegistry.Snapshot s, List<String> topics, String type) {
+        Map<Long, MatcherName> out = new LinkedHashMap<>();
+        for (String topic : topics) {
+            for (String stamp : s.stampsByTopic().getOrDefault(topic, List.of())) {
+                TopicIndexPlan.CanonicalConfig c = s.byStamp().get(stamp);
+                if (c == null || c.algo() != TopicIndexPlan.ALGO) continue;
+                List<Long> ids = c.matcherIds().getOrDefault(type, List.of());
+                for (int i = 0; i < ids.size(); i++) {
+                    Long id = ids.get(i);
+                    if (id != null) out.putIfAbsent(id, new MatcherName(id, s.matcherNames().get(id), i));
+                }
+            }
+        }
+        return List.copyOf(out.values());
+    }
+```
+
+10. `EventValues.java` — `Fields` carries the matcher ids and `value(...)` reads them:
+
+```java
+    /**
+     * … (as before) … {@code matched} maps an entity type to the id (as text) of the matcher that won for it, from bus
+     * metadata whose stamp routes the type (spec 8.8); empty otherwise, so matcher dimensions read (none).
+     */
+    public record Fields(String topic, int partition, String messageType, String key, byte[] value,
+                         List<Map.Entry<String, String>> headers, Map<String, String> entities, Map<String, String> matched) {
+        public Fields {
+            entities = entities == null ? Map.of() : Map.copyOf(entities);
+            matched = matched == null ? Map.of() : Map.copyOf(matched);
+        }
+
+        public Fields(String topic, int partition, String messageType, String key, byte[] value,
+                      List<Map.Entry<String, String>> headers, Map<String, String> entities) {
+            this(topic, partition, messageType, key, value, headers, entities, Map.of());
+        }
+
+        public Fields(String topic, int partition, String messageType, String key, byte[] value,
+                      List<Map.Entry<String, String>> headers) {
+            this(topic, partition, messageType, key, value, headers, Map.of(), Map.of());
+        }
+    }
+```
+
+```java
+            case MATCHER -> f.matched().get(d.arg());
+```
+
+11. `MetadataJson.java` — `Parsed` gains the matcher ids (as text, like `CAST(… AS VARCHAR)`):
+
+```java
+    public record Parsed(String stamp, Map<String, String> entities, Map<String, String> matched) {}
+```
+
+```java
+            return new Parsed(stamp == null || stamp.isNull() ? null : stamp.stringValue(), ids(root.get("entities")),
+                    ids(root.get("matched")));
+```
+
+12. `StreamFollowService.java` (Task C7's version) — `fields(...)` gains a trailing `Map<String, String> matched` passed to the 8-arg `EventValues.Fields`; in `toEvent(CassetteRecord, StreamQuery, EntityAttributor, Function<String, Set<String>>)` the `fields(...)` call becomes
+
+```java
+        Map<String, String> matched = q.matcherTypes().isEmpty() ? Map.of() : indexedMatchers(r.indexMetadata(), stampTypes);
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), byType, matched);
+```
+
+    the entity-record `toEvent` passes `Map.of()` (matcher dimensions need a topics source), and add:
+
+```java
+    /**
+     * The record's winning matcher ids by type, for the types its stamp routes (history's S_T test); empty when it has no
+     * metadata, an unknown stamp, or reads are off — matcher dimensions then read (none), as history does.
+     */
+    static Map<String, String> indexedMatchers(String metadataJson, Function<String, Set<String>> stampTypes) {
+        MetadataJson.Parsed parsed = MetadataJson.parse(metadataJson);
+        if (parsed == null || parsed.stamp() == null) return Map.of();
+        Set<String> types = stampTypes.apply(parsed.stamp());
+        if (types == null) return Map.of();
+        Map<String, String> out = new java.util.TreeMap<>();
+        for (String type : types) {
+            String id = parsed.matched().get(type);
+            if (id != null) out.put(type, id);
+        }
+        return out;
+    }
+```
+
+13. `MatcherLabel.java` and `MatchersResponse.java`:
+
+```java
+package com.joxette.timeline;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
+
+@JsonInclude(JsonInclude.Include.ALWAYS)
+@Schema(name = "TimelineMatcherLabel", description = "One value of a matcher:<type> dimension and how to show it")
+public record MatcherLabel(
+        @Schema(description = "The matcher's stable id: the dimension's value") long id,
+        @Schema(description = "The matcher's current name (its label); null when unnamed or deleted") String name,
+        @Schema(description = "0-based position in the newest config stamp that lists it") int ordinal,
+        @Schema(description = "What to show: the name, or #<ordinal + 1> without one", example = "marketSet shape") String label) {
+}
+```
+
+```java
+package com.joxette.timeline;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import java.util.List;
+
+@JsonInclude(JsonInclude.Include.ALWAYS)
+@Schema(description = "Names for the values of a matcher:<type> dimension")
+public record MatchersResponse(
+        @Schema(description = "The entity type") String type,
+        @Schema(description = "Every matcher id the source topics' stamps record for the type, newest stamp first") List<MatcherLabel> matchers) {
+    public MatchersResponse {
+        matchers = List.copyOf(matchers);
+    }
+}
+```
+
+14. `StreamService.java` — `values(...)` starts with `if (!(source instanceof StreamSource.Topics)) StreamQuery.requireTopics(dim, "dim");`, and add:
+
+```java
+    // ------------------------------------------------------------------ matcher names
+
+    /** Spec 8.8: id → name / position for a matcher:&lt;type&gt; dimension over a topics source. */
+    public MatchersResponse matchers(StreamSource source, String type) {
+        if (type == null || !StreamLimits.ENTITY_TYPE.matcher(type).matches()) {
+            throw ValidationException.field("type", "entity type must match " + StreamLimits.ENTITY_TYPE.pattern());
+        }
+        ResolvedSource src = catalog.resolve(new StreamQuery(source, StreamDimension.TOPIC, null, List.of(), List.of(), null, null));
+        List<MatcherLabel> out = indexReads.matcherNames(src.laneTopics(), type).stream()
+                .map(m -> new MatcherLabel(m.id(), m.name(), m.ordinal(), m.name() != null ? m.name() : "#" + (m.ordinal() + 1)))
+                .toList();
+        return new MatchersResponse(type, out);
+    }
+```
+
+15. `StreamTimelineController.java` — the `lanesBy` parameter descriptions gain `| matcher:<type>`, and:
+
+```java
+    @Operation(summary = "Names for a matcher:<type> dimension",
+            description = "The matcher ids the source topics' metadata-index stamps record for entity type `type`, with "
+                    + "each matcher's current name and its position in the newest stamp that lists it. `label` is what to "
+                    + "show for the dimension's value: the name, or #<position> (1-based) when the matcher is unnamed or "
+                    + "deleted. Empty when index reads are off.")
+    @GetMapping("/matchers")
+    public MatchersResponse matchers(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam String topics,
+            @Parameter(description = "The entity type of the matcher:<type> dimension") @RequestParam String type) {
+        return service.matchers(StreamSource.parse(topics, null, null), type);
+    }
+```
+
+- [ ] **Step 4: Run — expect PASS** (same command as Step 2, plus `StreamSqlTest,StreamSqlIndexArmsTest,StreamSqlIndexEntityTest,StreamSqlIndexLanesTest,IndexReadResolverTest,StreamFollowIndexTest,EventValuesTest,StreamServiceTest,StreamTimelineControllerTest`), then regenerate OpenAPI (Test commands table) and report the diff: `/timeline/matchers`, `TimelineMatcherLabel`, `MatchersResponse`, the `lanesBy` descriptions. Finish with the release C module check again (`JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service verify` → PASS).
+
+- [ ] **Step 5: Docs**
+
+`docs/stream-timeline.md` — at the end of the "Metadata index" section (Task C8):
+
+```markdown
+### Matcher dimension
+
+`matcher:<type>` (lanes, colour, `hide`/`only`/`dim` filter keys; topic sources only) shows which entity matcher
+produced each event's `<type>` id. Its values are matcher ids (stable across renames and reorders); `only`/`hide` take an
+id or `(none)`. It reads `metadata.matched.<type>` for rows whose stamp routes the type and nothing else: rows recorded
+without the index, under a stamp that doesn't route the type, or with no matching matcher are `(none)`, and with index
+reads off every row is `(none)`. `GET /v1/timeline/matchers?topics=…&type=<type>` returns `{id, name, ordinal, label}`
+per id (`label` = the matcher's current name, or `#<position>` in the newest stamp that lists it) for showing the values.
+Live `/follow` reads the same ids from the bus record's metadata.
+```
+
+`docs/metadata-index.md` — append:
+
+```markdown
+## Which matcher matched
+
+Every indexed row also records, per entity type, the id of the matcher whose id won (`metadata.matched.<type>`, a
+`BIGINT`), and the stamp pins each matcher's id. Matcher labels are optional names for the message shape a matcher
+handles; the API field is still `messageType` and entity rows still get the label in `message_type`. The stream timeline's
+`matcher:<type>` dimension groups and filters by it (see `docs/stream-timeline.md#matcher-dimension`).
+```
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add joxette-service/src/main/java/com/joxette/timeline/StreamDimension.java \
+  joxette-service/src/main/java/com/joxette/timeline/StreamFilter.java \
+  joxette-service/src/main/java/com/joxette/timeline/StreamQuery.java \
+  joxette-service/src/main/java/com/joxette/timeline/IndexRead.java \
+  joxette-service/src/main/java/com/joxette/timeline/StreamSql.java \
+  joxette-service/src/main/java/com/joxette/timeline/IndexReadResolver.java \
+  joxette-service/src/main/java/com/joxette/timeline/EventValues.java \
+  joxette-service/src/main/java/com/joxette/timeline/MetadataJson.java \
+  joxette-service/src/main/java/com/joxette/timeline/StreamFollowService.java \
+  joxette-service/src/main/java/com/joxette/timeline/StreamService.java \
+  joxette-service/src/main/java/com/joxette/timeline/StreamTimelineController.java \
+  joxette-service/src/main/java/com/joxette/timeline/StampRegistryLoader.java \
+  joxette-service/src/main/java/com/joxette/timeline/MatcherLabel.java \
+  joxette-service/src/main/java/com/joxette/timeline/MatchersResponse.java \
+  joxette-service/src/main/java/com/joxette/index/StampRegistry.java \
+  joxette-service/src/main/java/com/joxette/index/IndexCompatibility.java \
+  joxette-service/src/test/java/com/joxette/timeline/StreamQueryMatcherTest.java \
+  joxette-service/src/test/java/com/joxette/timeline/StreamSqlMatcherTest.java \
+  joxette-service/src/test/java/com/joxette/timeline/IndexReadResolverMatcherTest.java \
+  joxette-service/src/test/java/com/joxette/timeline/StreamFollowMatcherTest.java \
+  joxette-service/src/test/java/com/joxette/timeline/StampRegistryLoaderMatcherNamesTest.java \
+  docs/stream-timeline.md docs/metadata-index.md docs/openapi.json
+git commit -m "Timeline matcher:<type> dimension: which matcher matched, by id, from metadata.matched; /timeline/matchers names
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
+```
+
+UI wiring of `matcher:<type>` in the stream toolbar (suggestions, URL state, chips, showing `label` from `/timeline/matchers`) is left to the matcher-UI work (spec 14, question 9); the API above is complete for it.
+
 ---
 
 ## Spec coverage
@@ -9943,43 +11047,45 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 |---|---|
 | 1 Goal — fill `metadata`; readers use it when the stamp proves it, fall back per row | B1, B2, C2–C5, C8 |
 | 2 Non-goals — no backfill, no new syntax, entity tables unchanged, no matcher-editor redesign | (respected: no task adds them; A17 only re-keys the existing form) |
-| 3 Data shape `{entities, fields, stamp, skipped}`, naming, declared types via `from_json` | A6 (schema), A8 (JSON, types), B2 (writers) |
+| 3 Data shape `{entities, matched, fields, stamp, skipped}`, naming, declared types via `from_json` (`matched` members `BIGINT`) | A6 (schema), A8 (JSON, types), A9 (`matched` = winner's id), B2 (writers, `"matched"` stats), B4 (end to end) |
 | 3 NULL metadata for topics with no rules and no fields | A10 (`buildMetadata` only for non-empty plans), B1, B2 |
 | 4.1–4.2 Matcher list with `ordinal`, `id` identity, optional `message_type`, first-match evaluation | A2, A3, A9, A10 |
 | 4.3 Migration (rebuild once, keep order and ids, one transaction) | A2 |
 | 4.4 REST: GET adds id/ordinal, PUT replace/reorder, POST position, PATCH, DELETE by id, label DELETE deprecated | A4 |
 | 4.4 Validation: ≤ 32 matchers, exact duplicates 400; writes reload the router | A3, A4 |
-| 4.5 Bootstrap list order = ordinal, optional `messageType`; UI uses ids and PUT for reorder | A3 (seeding code), A14 (seeding test), A17 |
-| 4.6 Compatibility: POST upsert-by-label (WARN, 409 on several), label DELETE, `Deprecation` + `Link`, release notes, order kept | A2, A4 (`docs/metadata-index.md`) |
+| 4.5 Bootstrap list order = ordinal, optional `messageType`; UI uses ids and PUT for reorder; labels are optional matcher names | A3 (seeding code), A14 (seeding test), A17 (editor shows "Name", `#<position>` when unnamed) |
+| 4.6 Compatibility: POST upsert-by-label (WARN, 409 on several), label DELETE, `Deprecation` + `Link`, release notes, order kept; API field stays `messageType`, entity rows keep the label in `message_type` | A2, A4 (`docs/metadata-index.md`); no task changes the field or the entity rows |
 | 5.1 One snapshot per batch, plan per topic, one stamp per batch, metadata on RouteDecision/WriteBatch, bus gets it | A10, B1, B3 |
 | 5.2 `from_json(?, '<schema>')::VARIANT`, schema from validated names, NULL when nothing to index | A6, B2 |
 | 5.3 Parse once, lazy, strict duplicate detection, invalid UTF-8/JSON → no value fields | A7, A8, A9 |
-| 5.4 Entity ids = today's ids; conflict check `all`/`sampled`/`off`; counter tags; rate-limited WARN | A7 (exact legacy ids), A9, A10 |
+| 5.4 Entity ids = today's ids; winning matcher id in `matched`; conflict check `all`/`sampled`/`off`; counter tags; rate-limited WARN | A7 (exact legacy ids), A9, A10 |
 | 5.5 Indexed fields: sources, `FieldPath` subset, header/key text, coercion table, 1024 cap, skipped reasons | A8, A12 (expression rules) |
 | 5.6 Entity rows get the same metadata | B1 (same object), B2 (entity writer) |
 | 5.7 Cost bounds: zero cost for empty plans, member cap, performance guard | A10 (members WARN), A12 (`max-members` 400), B2 (guard) |
 | 6.1 `topic_indexed_fields`, `metadata_index_stamps`; stamps never deleted | A5 |
 | 6.2 Validation: caps, names, paths, type stability (current + history), cross-topic types | A12 |
 | 6.3 Bootstrap `indexed-fields` and `joxette.index.*` | A1, A14 |
-| 6.4 `GET /topics/{t}/index`, fields PUT/POST/PATCH/DELETE, stamps, preview, `/timeline/record` metadata | A12, A13, A16 |
-| 7.1 Canonical document, sorted keys, `algo`, excluded inputs; SHA-256 → 16 hex | A6 |
+| 6.4 `GET /topics/{t}/index`, fields PUT/POST/PATCH/DELETE, stamps, preview (candidate matcher ids, `matched` per message), `/timeline/record` metadata | A12, A13, A16 |
+| 7.1 Canonical document, sorted keys, `algo`, matcher ids hashed, labels (names) and other inputs excluded; SHA-256 → 16 hex | A6 |
 | 7.2 Per-topic, content-addressed stamps | A6, A10 |
 | 7.3 Register before publish, collision fails the reload, readers cache (30 s + on reload), unknown = incompatible | A5, A10, C1, C5 (`addReloadListener`) |
-| 7.4 Compatibility per dimension (fields by definition + algo; entity types by presence) | C1 |
+| 7.4 Compatibility per dimension (fields by definition + algo; entity types and `matcher:<type>` by presence) | C1, C9 (S_T for matchers) |
 | 8.1 Which dimensions substitute (string/long/boolean json; string header/key; entity) | C1 (`substitutable`), C5 |
 | 8.2 Arms, S as intersection, `skipped IS NULL`, same column list, pushdown (verified + explicit IN) | C2, C8 |
 | 8.3 Entity lanes, `unattributed`, filters, `find=entity`, attribution | C3, C4, C5 |
 | 8.4 Per endpoint (density, events, values, fields/header-keys hints, record, follow) | C2–C7, A16 |
 | 8.5 Resolve once per request; off when disabled or not VARIANT | C5 |
-| 8.6 Live parity (bus metadata) | B3, C7 |
+| 8.6 Live parity (bus metadata) | B3, C7, C9 (matcher ids) |
 | 8.7 Field suggestions read the value, never `metadata` | A15 |
+| 8.8 `matcher:<type>` dimension: syntax and validation, topics only, `CASE WHEN stamp IN S_T` column in every base select, `(none)` otherwise, NULL when unserved, `/timeline/matchers` names (current name, position in the newest stamp, `#<position>`), follow | C9 (API only; the stream toolbar's UI wiring is spec 14 q. 9) |
 | 9 Probe: from_json objects, round-trip, `ducklake_file_variant_stats`, outcomes on `/health` and `GET …/index`; writers check column type | A11, A12 (`variantShredding`), B2 |
 | 10 Meters (`conflicts`, `field.issues`, `rows`, `build`), span keys, WARNs, `/health` index, runtime config | A9, A11, B1, A1 |
 | 11 Limits | A3, A8, A12 (enforced); documented in A12/B4 docs |
-| 12 Release A / B / C structure, switches, mixed versions, rollback, downgrade note | A1–A17, B1–B4, C1–C8; `docs/metadata-index.md` (A4, B4, C8) |
+| 12 Release A / B / C structure, switches, mixed versions, rollback, downgrade note | A1–A17, B1–B4, C1–C9; `docs/metadata-index.md` (A4, B4, C8, C9) |
 | 12 Backfill | Out of scope (spec: later, optional) |
-| 13 Unit tests (ordering, conflicts, coercion, stamp, compatibility, arm SQL, parse-once) | A3, A6–A10, C1–C4 |
+| 13 Unit tests (ordering, conflicts, coercion, stamp, `matched`, compatibility, arm SQL, parse-once, matcher dimension) | A3, A6–A10, C1–C4, C9 |
 | 13 Real DuckLake (probe, writer stats/merge, row-group skipping, pushdown through arms, exactness, mixed windows, entity lanes, migration) | A2, A11, B2, C8 |
 | 13 End-to-end (polymorphic matchers, conflict counter; expression change; follow parity; performance guard) | B4; C8 (expression change at the DuckLake level); C7 (follow parity, unit level); B2 (guard) |
 | 14 Open question 1 (NULL members) | Answered while planning: `from_json` keeps absent members as variant NULLs; Java omits absent members, `from_json` fills them |
 | 14 Open questions 2–6 | Not resolved by this plan (TIMESTAMP kept per spec; no typed ranges; no value-clustered sort; global conflict mode; no stamp pruning) |
+| 14 Open questions 7–9 (names of deleted matchers, per-stamp positions, `name` alias and the timeline UI for `matcher:`) | Not resolved by this plan; C9 resolves names from the current table and positions from the newest stamp |

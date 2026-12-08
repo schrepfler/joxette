@@ -1,6 +1,8 @@
 # Ingest-time metadata index: design
 
-Date: 2026-12-07. Status: design, not implemented.
+Date: 2026-12-07. Status: design, not implemented. Amended 2026-12-08: the index also records which matcher matched
+(`matched`, section 3), matcher labels are optional names (4.5), and the timeline gains a `matcher:<type>` dimension
+(8.8).
 
 Inputs: `.superpowers/sdd/variant-index-experiment.md` (DuckDB 2.0.1 / duckdb_jdbc 2.0.1.0, ducklake `08089b16dc`),
 `.superpowers/sdd/entity-type-perf-findings.md`, `docs/stream-timeline.md`, and the recording, config and timeline code
@@ -11,12 +13,14 @@ as of commit `bb96f22`.
 Fill the `metadata VARIANT` column, which every general and entity cassette table already has and which is always
 `NULL` today, at recording time with a small, typed, shredded index of each message:
 
-- the id of every entity type the message is routed to, and
+- the id of every entity type the message is routed to,
+- the stable id of the matcher that produced each of those entity ids, and
 - a per-topic list of configured "indexed fields" (from the value, a header or the key), with declared types.
 
 Readers, the stream timeline first, use these values instead of decoding `kafka_value` or probing entity tables with
 `EXISTS`, whenever the row's config stamp says the stored value is the one the current config would produce. Rows
-without a usable stamp fall back, row by row, to what the timeline does today. The user sees no new syntax.
+without a usable stamp fall back, row by row, to what the timeline does today. The user sees no new syntax for
+existing dimensions; the one addition is the `matcher:<type>` dimension (8.8), which only the index can answer.
 
 What this buys, given the experiment:
 
@@ -32,7 +36,7 @@ What this buys, given the experiment:
 ## 2. Non-goals
 
 - No backfill of existing rows in v1. Section 12 sketches an optional one.
-- No new timeline syntax and no new filter operators. Range filters on typed fields are possible in ad-hoc SQL but are
+- No new timeline syntax except the `matcher:<type>` dimension (8.8), and no new filter operators. Range filters on typed fields are possible in ad-hoc SQL but are
   not exposed by the timeline in v1.
 - No change to entity cassette tables' role: per-entity history still comes from `lake.main.entity_<type>`. Their
   `metadata` column is filled too (section 5.6), but the tables, their partitioning and their sort order stay as they are.
@@ -48,6 +52,7 @@ One VARIANT object per row:
 ```json
 {
   "entities": { "fixture": "13375450", "market": "m-991" },
+  "matched":  { "fixture": 42, "market": 7 },
   "fields":   { "status": "LIVE", "sportId": 10, "inPlay": true },
   "stamp":    "9f2c4e1a07b3d6e5",
   "skipped":  ["status"]
@@ -57,6 +62,7 @@ One VARIANT object per row:
 | Key | Type | Present when | Meaning |
 |---|---|---|---|
 | `entities` | object, `VARCHAR` per member | the topic has at least one entity type mapped and applied by the router | entity type → id, exactly the id the router wrote to `entity_<type>` for this message. A type with no id for this message is `NULL` (section 5.4). At most one id per (message, type). |
+| `matched` | object, `BIGINT` per member | whenever `entities` is | entity type → the `entity_source_matchers.id` of the matcher whose id won for this message (section 5.4): the matcher's stable numeric id, never its ordinal or label. `NULL` exactly when the type's `entities` member is `NULL`. |
 | `fields` | object, member type = declared type | the topic has at least one indexed field | field name → typed value. `NULL` when the source has no value. |
 | `stamp` | `VARCHAR`, 16 lower-case hex characters | always, when `metadata` is not `NULL` | the config stamp (section 7) of the rules that built this row |
 | `skipped` | `VARCHAR[]` | only when non-empty | names of indexed fields whose stored value is not a faithful copy of the source (coerced, nulled, non-scalar, too long). Readers never substitute a skipped field (section 8.1). |
@@ -70,6 +76,9 @@ Names:
 - Indexed field names must match `[a-z][a-zA-Z0-9_]{0,62}`. They are unique per topic. In SQL they are always
   written double-quoted (`metadata.fields."sportId"`), so case is preserved.
 - `entities` and `fields` are separate namespaces: a field can be called `fixture` even when an entity type is.
+  `matched` has the same keys as `entities`.
+- `matched` is built like every other member, typed: the `from_json` schema declares each of its members `BIGINT`
+  (section 5.2), so it shreds with stats like a `long` field.
 
 Declared types and how they are built (the experiment showed only declared types shred; JSON numbers cast with
 `::JSON::VARIANT` don't):
@@ -109,7 +118,7 @@ CREATE TABLE entity_source_matchers (
     entity_type   VARCHAR NOT NULL,
     topic         VARCHAR NOT NULL,
     ordinal       INTEGER NOT NULL CHECK (ordinal >= 0),
-    message_type  VARCHAR,                       -- label only; NULL = keep the general row's label
+    message_type  VARCHAR,                       -- the matcher's optional name (4.5); NULL = keep the general row's label
     id_source     VARCHAR NOT NULL DEFAULT 'value' CHECK (id_source IN ('key', 'value', 'header')),
     id_expression VARCHAR,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -120,7 +129,8 @@ CREATE TABLE entity_source_matchers (
 - `id` is the matcher's stable identity for the API. `ordinal` is its 0-based position; positions are dense
   (`0..n-1`) after every write.
 - `message_type` becomes optional. With `NULL`, the entity row's `message_type` is the general row's label from
-  `topic_message_type_matchers` (today that column would be the matcher's label; nothing else changes).
+  `topic_message_type_matchers` (today that column would be the matcher's label; nothing else changes). Its intended
+  meaning is the matcher's **name** (4.5): it identifies the message shape the matcher handles.
 - Evaluation: matchers for a (type, topic) run in `ordinal` order; the first one that yields a non-blank id wins. That
   id is the entity's id for the message. A matcher that throws (bad JSON) counts as "no id" and evaluation continues,
   as today.
@@ -172,6 +182,12 @@ expression twice for one pair) are a `400`: the second can never win and never c
   `ordinal` order and must stop treating `messageType` as the key: it uses `id` for delete and edit, and `PUT …/matchers`
   for reorder. Drag-to-reorder uses `@atlaskit/pragmatic-drag-and-drop` (project rule), but the editor redesign itself is
   the separate brainstorm; v1 only has to keep the existing form working with the new keys.
+- **Matcher labels are names.** A matcher's label (`messageType`) is an optional **name** that identifies the message
+  shape the matcher handles (for example "marketSet shape"), separate from the general row's message type. It is not
+  identity (that is `id`) and not evaluation order (that is `ordinal`). The UI presents it as the matcher's name: the
+  editor's column and form field are "Name", an unnamed matcher shows as `#<position>` (1-based), and the timeline's
+  `matcher:<type>` dimension (8.8) shows names. Renaming a matcher never invalidates stored data: labels are not part of
+  the config stamp (7.1) and readers resolve names when they read (8.8).
 
 ### 4.6 Compatibility for existing clients (one release)
 
@@ -182,7 +198,10 @@ screens, scripts) don't break while they move to id-based calls:
   matcher in place** (today's upsert), and logs a deprecation WARN; with no match it appends, with several it is a
   `409 ERR_CONFLICT`. From the release after A, `POST` always inserts.
 - `DELETE …/matchers/{messageType}` stays as described in 4.4.
-- `GET` responses only add fields (`id`, `ordinal`); nothing is renamed or removed.
+- `GET` responses only add fields (`id`, `ordinal`); nothing is renamed or removed. In particular the matcher's name
+  stays in the API field `messageType` in this release; a `name` alias may be added by a later UI/API task, and only
+  if it is cheap. Entity cassette rows keep getting the matcher's label in `message_type` exactly as today: no change
+  to stored entity data or routing.
 - The migration (4.3) keeps the existing matchers in their current evaluation order (today's implicit `id` order), so
   routing results are unchanged by the upgrade.
 - Each deprecated path carries `Deprecation: true` and a `Link` to the replacement, and is listed in the release notes.
@@ -200,8 +219,8 @@ anything is enqueued on the write channel. No I/O; the drain VT only binds one m
    indexed fields, `from_json` schema string and stamp. One batch therefore has one stamp.
 2. Per message, the router parses the value **once** (section 5.3) and runs, against that one parse:
    topic message-type matchers, entity matchers (with the conflict check, section 5.4) and indexed fields (5.5).
-3. The result is an `IndexedMetadata` (entities map, fields map with typed Java values, skipped list) plus its JSON
-   text, attached to the `RouteDecision`.
+3. The result is an `IndexedMetadata` (entities map, matched map of winning matcher ids, fields map with typed Java
+   values, skipped list) plus its JSON text, attached to the `RouteDecision`.
 4. `WriteBatch` gains the batch's `TopicIndexPlan` (for the schema string) and, per general record and per entity item,
    the metadata JSON text (or `null`). `CassetteRecordingBus` gets the `IndexedMetadata` objects for follow parity
    (section 8.6).
@@ -218,6 +237,7 @@ bound with `ps.setString(json)`, where `<schema>` is the batch's constant schema
 
 ```json
 {"entities":{"fixture":"VARCHAR","market":"VARCHAR"},
+ "matched":{"fixture":"BIGINT","market":"BIGINT"},
  "fields":{"status":"VARCHAR","sportId":"BIGINT","inPlay":"BOOLEAN"},
  "stamp":"VARCHAR","skipped":"VARCHAR[]"}
 ```
@@ -255,6 +275,8 @@ another parse.
 For each entity type mapped from the topic (and applied by the router on this node), matchers run in `ordinal` order.
 The first non-blank id wins and becomes both the `EntityRoute` (unchanged) and `metadata.entities.<type>`. The id string
 is exactly what `EntityIdExtractor` produces today (Jayway result `toString()`), so it equals `entity_<type>.entity_id`.
+The winning matcher's stable `id` (4.2) becomes `metadata.matched.<type>`, written as a JSON integer. A matcher without
+an id (only possible in a preview candidate, 6.4) leaves the member `NULL`. Conflicts (below) never change `matched`.
 
 Conflict check: after the winner, later matchers for the same (type, topic) are evaluated too, according to
 `joxette.index.conflict-check`:
@@ -327,7 +349,8 @@ type's table, and the stamp lets readers partition rows exactly (section 8.3).
 - Per row on write: from the experiment, +15–30 % write time with 3 members on the multi-row `VALUES` path; the SQL-only
   measurement was 27 → 62–71 ms per 10k rows at 10 members and ~265 ms at 50. The 16-field default cap plus a handful of
   entity types keeps a topic under ~25 members. `joxette.index.max-members` (default 32) caps entities + fields per
-  topic; config that would exceed it is rejected with `400`.
+  topic; config that would exceed it is rejected with `400`. The cap counts configured rules: each entity type also
+  adds its `matched` member, so a row has up to 2 × entity types + fields physical members (one small `BIGINT` each).
 - Size: +14 % (3), +26 % (10), +64 % (50 members) on top of NULL metadata. `metadata` is not in
   `skip_stats_columns` (VARIANT can't be).
 
@@ -398,7 +421,7 @@ source of truth.
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/topics/{topic}/index` | `{enabled, stamp, fields: [...], entities: [{type, matchers: [...]}], variantShredding}` — the effective plan |
+| `GET` | `/topics/{topic}/index` | `{enabled, stamp, fields: [...], entities: [{type, matchers: [...]}], variantShredding}` — the effective plan; matchers carry `id` |
 | `PUT` | `/topics/{topic}/index/fields` | Replace the ordered field list (also reorders) |
 | `POST` | `/topics/{topic}/index/fields` | Add one field (optional `position`) |
 | `PATCH` | `/topics/{topic}/index/fields/{name}` | Change `source`/`expression` (not `type`, section 6.2) |
@@ -409,13 +432,14 @@ source of truth.
 Needed by the matcher-UI brainstorm, and in scope here only as API:
 
 - `POST /topics/{topic}/index/preview` evaluates a candidate config (body: `{fields?, entities?: {<type>: [matchers]}}`,
-  defaulting to the current config for anything omitted) against either supplied messages (`messages: [{key, value,
+  defaulting to the current config for anything omitted; a candidate matcher may carry the `id` of an existing matcher,
+  which keeps its identity in `matched` and in the stamp) against either supplied messages (`messages: [{key, value,
   headers}]`, ≤ 100) or the newest `sample` recorded messages of the topic in a window (`from`, `to`, `sample` ≤ 2000,
   read on the timeline's `streamsDuckDbConnection` pool). Per message it returns `{partition, offset, timestamp,
-  entities, fields, skipped, conflicts: [{type, winnerOrdinal, winnerId, ordinal, id}]}` and in total per-matcher hit
+  entities, matched, fields, skipped, conflicts: [{type, winnerOrdinal, winnerId, ordinal, id}]}` and in total per-matcher hit
   counts, per-field skip counts and the stamp the candidate would get. Nothing is written. It supersedes
   `POST /matchers/preview`, which stays for single-expression checks.
-- `GET /v1/timeline/record` gains `metadata` (the stored `entities`, `fields`, `stamp`, `skipped`, or `null`), so a
+- `GET /v1/timeline/record` gains `metadata` (the stored `entities`, `matched`, `fields`, `stamp`, `skipped`, or `null`), so a
   timeline can show what was indexed for an event next to its value.
 
 ## 7. Config stamp
@@ -430,8 +454,8 @@ A canonical JSON document per topic, with sorted keys and no insignificant white
   "topic": "feed.betgenius.fixture.v1",
   "entities": [
     {"type": "fixture", "matchers": [
-      {"source": "value", "expression": "$.fixtureId"},
-      {"source": "value", "expression": "$.fixture.id"}]}
+      {"expression": "$.fixtureId", "id": 42, "source": "value"},
+      {"expression": "$.fixture.id", "id": 43, "source": "value"}]}
   ],
   "fields": [
     {"name": "sportId", "source": "value", "expression": "$.fixture.sportId", "type": "long"},
@@ -442,7 +466,10 @@ A canonical JSON document per topic, with sorted keys and no insignificant white
 
 - `entities`: the entity types whose rules the router applies to this topic on this node, sorted by type, each with
   its matchers in `ordinal` order. A topic whose mode doesn't write entities, or a node whose router doesn't extract
-  them, hashes `"entities": []`. Matcher `messageType` labels are excluded (they don't affect metadata).
+  them, hashes `"entities": []`. Each matcher includes its stable `id`, because `matched` stores it: a stamp pins the
+  id → (position, source, expression) mapping, so replacing a matcher by a new one with the same expression is a new
+  stamp. Matcher `messageType` labels (names) are excluded: they don't affect stored metadata, so renaming a matcher
+  keeps the stamp and readers resolve names at read time (8.8).
 - `fields`: sorted by name (the field `ordinal` is display order and doesn't affect values).
 - `algo`: the extraction-semantics version, a constant in code. It is bumped whenever the Java extraction or
   coercion behaviour changes in a way that could change a stored value (for example the number-text rule), which
@@ -483,6 +510,9 @@ without invalidating every row when an unrelated field is added.
   matchers. The metadata id was written by the same evaluation that wrote `entity_<T>`, so it is exactly what the
   entity-table `EXISTS` reads today. Requiring today's matchers instead would push older rows to the fallback, which
   for attribution is today's-config extraction: the limit this design removes.
+- **Matcher of entity type T on topic t (`matcher:<T>`, 8.8):** the same set as the entity type: stamps of t whose
+  config includes T. `matched.T` was written by the same evaluation, and matcher ids are global and stable, so any such
+  stamp's value is valid; the stamp's config says where that id stood (its ordinal) when the row was written.
 
 A row is used from the index for a set of dimensions only when its stamp is compatible for all of them and none of the
 field dimensions is in its `skipped` list (section 8.1).
@@ -490,7 +520,8 @@ field dimensions is in its `skipped` list (section 8.1).
 ## 8. Read path
 
 All of this is in `com.joxette.timeline` (`StreamSql`, `StreamService`, `StreamFollowService`, `EventValues`). Nothing
-changes in URLs, parameters or response shapes except the two additions in 6.4 and the `indexed` hints in 8.4.
+changes in URLs, parameters or response shapes except the two additions in 6.4, the `indexed` hints in 8.4 and the
+`matcher:<type>` dimension with its `/timeline/matchers` lookup (8.8).
 
 ### 8.1 Which dimensions substitute
 
@@ -577,6 +608,8 @@ entity dimension uses `metadata.entities.<other>` in arm I and today's probe in 
 | `/timeline/header-keys` | Unchanged scan; each key gains `indexed: {name}` likewise. |
 | `/timeline/follow` | See 8.6. |
 | `/timeline/range`, `/timeline/record` | Range unchanged; record gains `metadata` (6.4). |
+| `/timeline/density`, `/events`, `/values`, `/follow` with `matcher:<type>` | Section 8.8. |
+| `/timeline/matchers` | **New** (8.8): matcher id → name / position for a `matcher:<type>` dimension. |
 | Replay, SOL, sequence matching | Unchanged in v1. |
 
 ### 8.5 Compatibility sets in the service
@@ -603,6 +636,34 @@ fields. Once the index fills `metadata`, they would start suggesting `entities.*
 Release A therefore changes them to sample the message value (`TRY(decode(kafka_value))`, the same source and limits as
 `/timeline/fields`) and never read `metadata`. Indexed fields, when useful to show, come from the index config API
 (6.4), not from sampling `metadata`.
+
+### 8.8 Matcher dimension (`matcher:<type>`)
+
+A new timeline dimension shows which matcher produced each message's entity id, for example to see how the traffic of a
+polymorphic topic splits across message shapes.
+
+- **Syntax.** `matcher:<type>` is accepted wherever `entity:<type>` is: `lanesBy`, `colourBy`, and filter keys with
+  `hide:`, `only:` and `dim:` (`only:matcher:fixture:42`). `<type>` is validated like `entity:<type>`
+  (`StreamLimits.ENTITY_TYPE`). A filter value is a matcher id (decimal digits) or `(none)`; anything else is a
+  `400 ERR_VALIDATION`. Lane, colour and value strings are matcher ids as text, so filters round-trip.
+- **Where.** Only on topic sources (`topics=`); with `entity=` or `entityType=` (or a `matcher:` `dim` on `/values` over
+  them) it is a `400`. It combines freely with other dimensions, including `entity:<type>` lanes.
+- **Value.** `CASE WHEN CAST(metadata.stamp AS VARCHAR) IN (<S_T>) THEN CAST(metadata.matched."<type>" AS VARCHAR) END`,
+  where `<S_T>` is the compatible set of 7.4 (bound parameters), projected once per base select of the `src` CTE (both
+  arms alike, since it does not depend on fields or `skipped`). Rows without metadata, with a stamp outside `<S_T>`, or
+  without a winning matcher read `NULL`, i.e. the `(none)` lane. There is no fallback: the matcher that won for an
+  unindexed row is not recorded anywhere, and re-running today's matchers would answer a different question.
+- **Unavailable.** With `read-enabled=false`, the index disabled, or a table the query reads whose `metadata` column is
+  not VARIANT, the value is a `NULL` literal: every row is `(none)`, and no error is raised (so a UI toggle doesn't
+  break a saved view).
+- **Names.** Values stay ids (stable across renames and reorders). `GET /v1/timeline/matchers?topics=…&type=<type>`
+  returns, for every matcher id found in the source topics' stamps for that type, `{id, name, ordinal, label}`: `name`
+  is the matcher's current label (null when unnamed or deleted), `ordinal` its position in the newest stamp that lists
+  it, and `label` is `name`, or `#<ordinal + 1>` when there is none. Names come from the current matcher table because
+  they are not hashed (7.1); positions come from the registry's stored config, so a reordered or deleted matcher keeps
+  the position it had when it recorded. The UI shows `label` wherever the dimension's values appear.
+- **Follow.** The bus record carries the same metadata (8.6), so live events read `matched.<type>` when the record's
+  stamp is known and includes the type, else `(none)`, exactly as history.
 
 ## 9. VARIANT probe and preconditions
 
@@ -631,7 +692,7 @@ readers treat it as having no compatible stamps.
 
 ## 10. Observability
 
-All meters follow the cardinality rules: no entity ids, offsets, keys or stamps as tags.
+All meters follow the cardinality rules: no entity ids, offsets, keys, stamps or matcher ids as tags.
 
 | Meter | Type | Tags | Meaning |
 |---|---|---|---|
@@ -655,7 +716,7 @@ All meters follow the cardinality rules: no entity ids, offsets, keys or stamps 
 - String values: ≤ 1024 characters, else `NULL` + skipped.
 - Types: fixed per (topic, field name) and per (entity type, field name) across its topics (6.2). `HUGEINT`/`UBIGINT`
   are not offered (no stats in the experiment).
-- Ids: one per (message, entity type).
+- Ids: one per (message, entity type), and one winning matcher id per (message, entity type).
 - File skipping: none until DuckLake uses variant stats in planning; row-group skipping only. General tables are
   sorted by `kafka_timestamp`, so an entity id or a field value isn't clustered: row groups skip only when values are
   time-correlated (status, sport) or after compaction groups them. Entity tables are sorted by `entity_id`, so entity
@@ -672,8 +733,8 @@ All meters follow the cardinality rules: no entity ids, offsets, keys or stamps 
 2. **Release B (write).** With `joxette.index.enabled=true` writers fill `metadata`. Readers still ignore it. Verify
    on a real catalog: stats rows in `ducklake_file_variant_stats`, size and write-time overhead, `joxette.index.*`
    meters.
-3. **Release C (read).** Timeline arms and follow parity, behind `joxette.index.read-enabled` (default true once B is
-   verified), so reads can be switched off without stopping writes.
+3. **Release C (read).** Timeline arms and follow parity, and the `matcher:<type>` dimension (8.8), behind
+   `joxette.index.read-enabled` (default true once B is verified), so reads can be switched off without stopping writes.
 4. Mixed versions (rolling upgrade, catalog-mode cluster): older nodes write `NULL` metadata; readers send those rows
    to arm F. Nodes with different configs compute different stamps; both are registered, and readers handle both.
 
@@ -699,8 +760,13 @@ Unit (no DuckDB):
 - Field coercion table (5.5), parameterized (`@ParameterizedTest` with `@CsvSource`/`@MethodSource`): each type ×
   accepted / coerced / invalid input; number raw-text preservation (`1e21`, `1.50`); `non_scalar`, `too_long`,
   duplicate keys.
-- Stamp: canonical JSON is order-independent for fields and types, order-dependent for matchers; `messageType` labels,
-  mode and retention don't change it; `algo` does; collision detection.
+- Stamp: canonical JSON is order-independent for fields and types, order-dependent for matchers; matcher ids change it;
+  `messageType` labels (names), mode and retention don't; `algo` does; collision detection.
+- `matched`: the winning matcher's id (not its ordinal) is recorded, also after a reorder; a later conflicting matcher
+  doesn't change it; a type without a winner has no member.
+- Matcher dimension: `matcher:<type>` parsing and validation (type pattern, id or `(none)` values, topic sources only);
+  lanes, filters (`only`, `hide`, `(none)`) and dim chips from `matched` for stamps in `<S_T>`, `(none)` for every other
+  row; a `NULL` literal when reads are off; id → name / `#<position>` resolution from the registry.
 - Compatibility sets (7.4) and arm SQL generation in `StreamSql` (golden SQL with bound parameters, empty `<S>` → today's
   SQL byte for byte).
 - Parse-once: a topic with only header rules never parses the value.
@@ -708,8 +774,8 @@ Unit (no DuckDB):
 Real DuckLake (local `DATA_PATH`, inlining disabled where files are asserted; JDBC `2.0.1.0`):
 
 - Probe: passes on the real build; a forced failure (simulated) falls back as in section 9.
-- Writer: metadata round-trips; `variant_typeof` is `OBJECT`; `ducklake_file_variant_stats` has `"entities"."<t>"`
-  and every declared field with the declared `shredded_type` and correct min/max; a batch with a coerced value keeps
+- Writer: metadata round-trips; `variant_typeof` is `OBJECT`; `ducklake_file_variant_stats` has `"entities"."<t>"`,
+  `"matched"."<t>"` (`int64`) and every declared field with the declared `shredded_type` and correct min/max; a batch with a coerced value keeps
   stats (declared build); after `ducklake_merge_adjacent_files` stats survive.
 - Row-group skipping: one file with 10 row groups (`parquet_row_group_size`), `EXPLAIN ANALYZE` data read for
   `CAST(metadata.fields."status" AS VARCHAR) = ?`, `CAST(metadata.fields."sportId" AS BIGINT) > ?` and
@@ -728,7 +794,7 @@ Real DuckLake (local `DATA_PATH`, inlining disabled where files are asserted; JD
 End-to-end (Testcontainers Kafka + the service):
 
 - Record a polymorphic topic with two matchers per type (ids in different fields), assert entity table rows, metadata
-  ids and no conflicts; then produce a message where both match different ids and assert the counter and one WARN.
+  ids, `matched` = the id of the matcher that matched each message, and no conflicts; then produce a message where both match different ids and assert the counter and one WARN.
 - Change an indexed field's expression mid-stream; assert stamps in the registry and that the timeline returns the
   same lanes as with `read-enabled=false` across the change.
 - Follow parity: a live session and a history query over the same window return the same lanes, colours, dims and
@@ -750,3 +816,10 @@ End-to-end (Testcontainers Kafka + the service):
 5. Should the conflict-check mode be per topic? v1 keeps it global.
 6. Retention of `metadata_index_stamps`: rows are tiny and stamps change only on config edits, so v1 never prunes. A
    later job could drop stamps no row references once retention has deleted their data.
+7. Matcher names are resolved from the current matcher table, so a deleted matcher loses its name (it shows as
+   `#<position>`). Should the registry also keep the last known name per matcher id (unhashed, updated on rename)?
+8. A matcher's position can differ between stamps (after a reorder); `/timeline/matchers` reports the newest. Is a
+   per-stamp position ever worth showing?
+9. Should the API gain a `name` alias for `messageType` (4.6)? Only if cheap, in the UI/API task that redesigns the
+   matcher editor; the stream timeline's UI wiring of `matcher:<type>` (suggestions, chips, showing `label`) belongs to
+   that UI work too.
