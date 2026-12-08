@@ -114,7 +114,7 @@ public class EntityIdExtractor {
         return switch (source) {
             case KEY    -> Extraction.of(extractFromKey(message.key()));
             case VALUE  -> extractFromJsonDetailed(message.value(), expression, message.topic(), logFailures);
-            case HEADER -> Extraction.of(extractFromHeaders(message.headers(), expression));
+            case HEADER -> extractFromHeaders(message, expression, logFailures);
         };
     }
 
@@ -239,13 +239,26 @@ public class EntityIdExtractor {
         }
     }
 
-    private Optional<String> extractFromHeaders(List<KafkaMessage.Header> headers, String headerName) {
+    /**
+     * The first header named {@code headerName}, as UTF-8. A first match with a null value (Kafka allows it) is a
+     * failed extraction, never an exception: it used to throw from {@code new String(null)} and fail the whole batch.
+     */
+    private Extraction extractFromHeaders(KafkaMessage message, String headerName, boolean logFailures) {
+        List<KafkaMessage.Header> headers = message.headers();
         if (headers == null || headerName == null) {
-            return Optional.empty();
+            return Extraction.of(Optional.empty());
         }
-        return headers.stream()
-                .filter(h -> headerName.equals(h.key()))
-                .findFirst()
-                .map(h -> new String(h.value(), StandardCharsets.UTF_8));
+        for (KafkaMessage.Header h : headers) {
+            if (!headerName.equals(h.key())) continue;
+            if (h.value() == null) {
+                String reason = "header '" + headerName + "' has a null value";
+                if (logFailures) {
+                    log.warn("EntityIdExtractor: extraction failed for topic '{}': {}", message.topic(), reason);
+                }
+                return Extraction.failure(reason);
+            }
+            return Extraction.of(Optional.of(new String(h.value(), StandardCharsets.UTF_8)));
+        }
+        return Extraction.of(Optional.empty());
     }
 }

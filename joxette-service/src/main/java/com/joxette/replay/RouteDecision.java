@@ -25,8 +25,14 @@ import java.util.List;
 public record RouteDecision(
         KafkaMessage message,
         GeneralRoute generalRoute,
-        List<EntityRoute> entityRoutes
+        List<EntityRoute> entityRoutes,
+        /** The message's metadata index; null when joxette.index.enabled is off or the topic indexes nothing. */
+        com.joxette.index.IndexedMetadata metadata
 ) {
+    public RouteDecision(KafkaMessage message, GeneralRoute generalRoute, List<EntityRoute> entityRoutes) {
+        this(message, generalRoute, entityRoutes, null);
+    }
+
     /** Convenience: true when the message should be written to the general cassette. */
     public boolean routeToGeneral() {
         return generalRoute != null;

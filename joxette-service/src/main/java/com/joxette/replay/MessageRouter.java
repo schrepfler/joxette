@@ -1,5 +1,12 @@
 package com.joxette.replay;
 
+import com.joxette.config.JoxetteProperties;
+import com.joxette.index.ConflictReporter;
+import com.joxette.index.IndexConfigRepository;
+import com.joxette.index.IndexedFieldConfig;
+import com.joxette.index.MessageIndexer;
+import com.joxette.index.ParsedValue;
+import com.joxette.index.TopicIndexPlan;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.EntitySourceConfig;
 import com.joxette.management.EntityTypeConfig;
@@ -9,16 +16,22 @@ import com.joxette.management.TopicMode;
 import com.joxette.metrics.JoxetteMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Component;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.stream.Collectors;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Routes each {@link KafkaMessage} to its target cassette destinations based
@@ -31,10 +44,16 @@ import java.util.stream.Collectors;
  * entity may be referenced by {@code marketSet}, {@code resultSet},
  * {@code coverage}, etc. messages, all on the same topic).
  *
- * <p>For each incoming message the router tries every matcher for every entity
- * mapping whose topic matches.  The first matcher that successfully extracts an
- * ID produces an {@link EntityRoute} carrying the matched {@code messageType}.
- * Multiple entity types can independently match the same message.
+ * <p>Each topic carries a {@link TopicIndexPlan}: its entity rules (types sorted by
+ * name, matchers in {@code ordinal} order) and indexed fields. Per message the value
+ * is parsed at most once ({@link ParsedValue}) and evaluated by {@link MessageIndexer}:
+ * per entity type the first matcher that yields an ID wins and produces an
+ * {@link EntityRoute} carrying its {@code messageType} (an unlabelled matcher takes
+ * the general row's label); later matchers run only for the conflict check
+ * ({@code joxette.index.conflict-check}), which never changes routing. With
+ * {@code joxette.index.enabled} the same evaluation builds the message's
+ * {@link RouteDecision#metadata()}. Recorders route a batch through one
+ * {@link #snapshot()}, so one batch sees one config.
  *
  * <h2>General-cassette routing</h2>
  * <p>Enabled when:
@@ -57,48 +76,78 @@ public class MessageRouter {
 
     private static final Logger log = LoggerFactory.getLogger(MessageRouter.class);
 
+    /** At most one plan-failure WARN per topic per interval (reloads can come in bursts). */
+    private static final long PLAN_FAILURE_WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(10);
+
     private final ConfigRepository configRepo;
     private final EntityIdExtractor extractor;
     private final JoxetteMetrics metrics;
+    /** Null in unit tests built with the 3-arg constructor: no indexed fields, no stamp registry. */
+    private final IndexConfigRepository indexRepo;
+    private final JoxetteProperties.Index index;
+    private final MessageIndexer indexer;
+    private final ConflictReporter conflicts;
+    private final List<Runnable> reloadListeners = new CopyOnWriteArrayList<>();
+    /** topic → System.nanoTime() of its last plan-failure WARN. */
+    private final ConcurrentMap<String, Long> lastPlanFailureWarn = new ConcurrentHashMap<>();
 
     /** Snapshot of routing state, replaced atomically on reload(). */
     private volatile RoutingTables tables;
 
     public MessageRouter(ConfigRepository configRepo, EntityIdExtractor extractor, JoxetteMetrics metrics) {
+        this(configRepo, extractor, metrics, null, new JoxetteProperties());
+    }
+
+    @Autowired
+    public MessageRouter(ConfigRepository configRepo, EntityIdExtractor extractor, JoxetteMetrics metrics,
+                         IndexConfigRepository indexRepo, JoxetteProperties properties) {
         this.configRepo = configRepo;
         this.extractor  = extractor;
         this.metrics    = metrics;
+        this.indexRepo  = indexRepo;
+        this.index      = properties.getIndex();
+        this.indexer    = new MessageIndexer(extractor);
+        this.conflicts  = new ConflictReporter(metrics, index.getConflictWarnInterval());
         try {
             reload();
         } catch (SQLException e) {
             log.warn("MessageRouter: initial config load from DB failed ({}); starting with empty routing tables", e.getMessage());
-            this.tables = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of());
+            this.tables = RoutingTables.EMPTY;
         }
     }
 
+    /** Whether writers fill the metadata index (joxette.index.enabled). */
+    public boolean indexEnabled() {
+        return index.isEnabled();
+    }
+
+    /** Runs after every successful reload (readers drop their cached stamp registry). */
+    public void addReloadListener(Runnable listener) {
+        reloadListeners.add(listener);
+    }
+
     /**
-     * Reloads all routing configuration from the database.
+     * Reloads all routing configuration from the database. The new tables, including each topic's
+     * {@link TopicIndexPlan}, are built fully, every non-empty plan's stamp is registered (spec 7.3), and only then is
+     * the snapshot published: a stamp always exists in the registry before any row carries it.
      *
-     * <p>The swap is atomic: a new {@link RoutingTables} object is built fully
-     * before replacing the field, so in-flight {@link #route} calls always see
-     * a consistent snapshot.
+     * <p>Per topic, not per reload: a topic whose plan cannot be built (e.g. an entity type the index cannot name) or
+     * whose stamp cannot be registered (a collision, a failed insert) routes exactly as before, records NULL metadata,
+     * and is counted ({@code joxette.index.plan.failures}) with a rate-limited WARN; every other topic reloads normally.
      *
-     * @throws SQLException if the DB query fails
+     * @throws SQLException if reading the routing or field config fails; the previous snapshot then stays
      */
-    public void reload() throws SQLException {
-        // 1. Topic modes
+    public synchronized void reload() throws SQLException {
         Map<String, TopicMode> topicModes = new HashMap<>();
         for (var tc : configRepo.listTopics()) {
             topicModes.put(tc.topic(), tc.mode());
         }
 
-        // 2. Entity type → bucket count
         Map<String, Integer> entityBuckets = new HashMap<>();
         for (EntityTypeConfig etc : configRepo.listEntityTypes()) {
             entityBuckets.put(etc.entityType(), etc.buckets());
         }
 
-        // 3. topic → list of EntitySourceEntry (all entity types)
         Map<String, List<EntitySourceEntry>> topicSourceEntries = new HashMap<>();
         for (EntityTypeConfig etc : configRepo.listEntityTypes()) {
             for (EntitySourceConfig src : configRepo.listSources(etc.entityType())) {
@@ -108,7 +157,6 @@ public class MessageRouter {
             }
         }
 
-        // 4. topic → ordered list of message-type matchers for general cassette tagging
         Map<String, List<TopicMatcherEntry>> topicMatchers = new HashMap<>();
         for (TopicMatcherConfig m : configRepo.listAllTopicMatchers()) {
             topicMatchers
@@ -116,113 +164,227 @@ public class MessageRouter {
                     .add(new TopicMatcherEntry(m.messageType(), m.idSource(), m.idExpression()));
         }
 
+        Map<String, List<IndexedFieldConfig>> fields = indexRepo == null ? Map.of() : indexRepo.listAllFields();
+        Set<String> planTopics = new TreeSet<>(topicModes.keySet());
+        planTopics.addAll(topicSourceEntries.keySet());
+        planTopics.addAll(fields.keySet());
+        Map<String, TopicIndexPlan> routing = new HashMap<>();
+        Map<String, TopicIndexPlan> plans = new HashMap<>();
+        for (String topic : planTopics) {
+            List<TopicIndexPlan.EntityRule> rules = new ArrayList<>();
+            if (topicModes.getOrDefault(topic, TopicMode.GENERAL).writesEntities()) {
+                for (EntitySourceEntry e : topicSourceEntries.getOrDefault(topic, List.of())) {
+                    rules.add(new TopicIndexPlan.EntityRule(e.entityType(), e.matchers()));
+                }
+            }
+            TopicIndexPlan plan;
+            try {
+                plan = TopicIndexPlan.build(topic, rules, fields.getOrDefault(topic, List.of()));
+            } catch (RuntimeException e) {
+                planFailure(topic, "invalid", e.getMessage());
+                routing.put(topic, routingOnly(topic, rules));
+                continue;
+            }
+            if (plan.members() > index.getMaxMembers()) {
+                log.warn("MessageRouter: topic '{}' has {} metadata members (entity types + fields), over joxette.index.max-members={}",
+                        topic, plan.members(), index.getMaxMembers());
+            }
+            if (indexRepo != null && !plan.isEmpty()) {
+                try {
+                    indexRepo.registerStamp(plan.stamp(), plan.topic(), plan.canonicalConfig());
+                } catch (SQLException | RuntimeException e) {
+                    planFailure(topic, "stamp", e.getMessage());
+                    routing.put(topic, plan);
+                    continue;
+                }
+            }
+            routing.put(topic, plan);
+            plans.put(topic, plan);
+        }
+
         this.tables = new RoutingTables(
                 Map.copyOf(topicModes),
                 Map.copyOf(entityBuckets),
                 Map.copyOf(topicSourceEntries),
-                Map.copyOf(topicMatchers));
+                Map.copyOf(topicMatchers),
+                Map.copyOf(routing),
+                Map.copyOf(plans));
+        reloadListeners.forEach(Runnable::run);
 
-        log.info("MessageRouter: loaded {} topic mode(s), {} entity source mapping(s), {} topic matcher(s)",
+        log.info("MessageRouter: loaded {} topic mode(s), {} entity source mapping(s), {} topic matcher(s), {} indexed topic(s)",
                 topicModes.size(),
                 topicSourceEntries.values().stream().mapToInt(List::size).sum(),
-                topicMatchers.values().stream().mapToInt(List::size).sum());
+                topicMatchers.values().stream().mapToInt(List::size).sum(),
+                plans.values().stream().filter(p -> !p.isEmpty()).count());
     }
 
     /**
-     * Computes a {@link RouteDecision} for {@code message}.
-     *
-     * <p>For each source-entry whose topic matches, every matcher is tried in
-     * declaration order.  The first matcher that yields an entity ID produces
-     * one {@link EntityRoute} (with the matched {@code messageType}).  If no
-     * matcher matches, the source-entry produces no route for this message.
-     *
-     * <p>When the {@code entity-router} role is not active on this instance, entity
-     * extraction is skipped entirely — only the general-cassette routing decision is
-     * computed.  Messages on {@code entity_only} topics are silently dropped on
-     * such nodes (no general route, no entity route).
+     * The entity rules of a topic whose index plan can't be built, sorted by entity type like a built plan, without the
+     * index's name validation: routing never depended on it. Never registered, never handed to a writer.
+     */
+    private static TopicIndexPlan routingOnly(String topic, List<TopicIndexPlan.EntityRule> rules) {
+        List<TopicIndexPlan.EntityRule> sorted = rules.stream()
+                .sorted(Comparator.comparing(TopicIndexPlan.EntityRule::entityType)).toList();
+        return new TopicIndexPlan(topic, sorted, List.of(), null, null, null);
+    }
+
+    private void planFailure(String topic, String reason, String detail) {
+        metrics.indexPlanFailures(topic, reason).increment();
+        long now = System.nanoTime();
+        boolean[] warn = {false};
+        lastPlanFailureWarn.compute(topic, (t, last) -> {
+            if (last != null && now - last < PLAN_FAILURE_WARN_INTERVAL_NANOS) return last;
+            warn[0] = true;
+            return now;
+        });
+        if (warn[0]) {
+            log.warn("MessageRouter: metadata index plan for topic '{}' not usable ({}: {}); the topic routes as before "
+                    + "and records without metadata (further failures for this topic are not logged for 10 minutes)",
+                    topic, reason, detail);
+        }
+    }
+
+    /** The current routing tables, fixed for one batch (spec 5.1): a reload never splits a batch across two configs. */
+    public RoutingSnapshot snapshot() {
+        return new RoutingSnapshot(tables);
+    }
+
+    /** One batch's view of the routing tables. Not thread-safe: use it from one thread. */
+    public final class RoutingSnapshot {
+        private final RoutingTables t;
+        private long metadataNanos;
+
+        private RoutingSnapshot(RoutingTables t) {
+            this.t = t;
+        }
+
+        public RouteDecision route(KafkaMessage message) {
+            return route(message, new ParsedValue(message.value()));
+        }
+
+        /** As {@link #route(KafkaMessage)} on a caller-supplied parse (tests use it to prove parse-once). */
+        RouteDecision route(KafkaMessage message, ParsedValue parsed) {
+            return MessageRouter.this.route(t, message, parsed, this);
+        }
+
+        /**
+         * The topic's index plan in this snapshot: an empty plan for an unknown topic, or for one whose plan could not be
+         * built or registered on the reload that made this snapshot.
+         */
+        public TopicIndexPlan plan(String topic) {
+            TopicIndexPlan p = t.plans().get(topic);
+            return p != null ? p : TopicIndexPlan.empty(topic);
+        }
+
+        /** Time spent building metadata in this snapshot's route() calls (joxette.index.build). */
+        public long metadataNanos() {
+            return metadataNanos;
+        }
+    }
+
+    /**
+     * Computes a {@link RouteDecision} for {@code message} on the current tables. Recorders route a whole batch through
+     * one {@link #snapshot()} instead.
      */
     public RouteDecision route(KafkaMessage message) {
-        RoutingTables t = this.tables;
+        return route(this.tables, message, new ParsedValue(message.value()), null);
+    }
 
+    private RouteDecision route(RoutingTables t, KafkaMessage message, ParsedValue parsed, RoutingSnapshot snapshot) {
         TopicMode topicMode = t.topicModes().getOrDefault(message.topic(), TopicMode.GENERAL);
         boolean routeToGeneral = topicMode.writesGeneral();
-
-        List<EntityRoute> entityRoutes = new ArrayList<>();
         if (topicMode.writesEntities()) {
-            List<EntitySourceEntry> entries =
-                    t.topicSourceEntries().getOrDefault(message.topic(), List.of());
-
-            for (EntitySourceEntry entry : entries) {
-                matchEntry(t, entry, message, true).ifPresent(entityRoutes::add);
-                // Per-mapping mode promotion
-                if (entry.mappingMode() == TopicMode.BOTH) {
-                    routeToGeneral = true;
-                }
+            for (EntitySourceEntry entry : t.topicSourceEntries().getOrDefault(message.topic(), List.of())) {
+                if (entry.mappingMode() == TopicMode.BOTH) routeToGeneral = true;   // per-mapping mode promotion
             }
         }
-
-        // Determine message_type for general cassette via topic_message_type_matchers.
-        // Matchers are tried in insertion order; first match wins.
-        GeneralRoute generalRoute = null;
-        if (routeToGeneral) {
-            String messageType = null;
-            for (TopicMatcherEntry m : t.topicMatchers().getOrDefault(message.topic(), List.of())) {
-                if (extractor.extract(message, m.idSource(), m.idExpression()).isPresent()) {
-                    messageType = m.messageType();
-                    break;
-                }
-            }
-            generalRoute = new GeneralRoute(messageType);
+        TopicIndexPlan rules = t.routing().get(message.topic());
+        TopicIndexPlan plan = t.plans().get(message.topic());
+        boolean buildMetadata = index.isEnabled() && plan != null && !plan.isEmpty();
+        MessageIndexer.Evaluation ev = null;
+        if (rules != null && (!rules.entities().isEmpty() || buildMetadata)) {
+            long start = buildMetadata ? System.nanoTime() : 0L;
+            ev = indexer.evaluate(message, parsed, buildMetadata ? plan : rules, index.getConflictCheck(),
+                    index.getConflictSampleEvery(), buildMetadata, (type, matcher, reason) -> {
+                        log.warn("MessageRouter: entity-id extraction failed topic='{}' entityType='{}' " +
+                                        "messageType='{}' source={} expression='{}': {}",
+                                message.topic(), type, matcher.messageType(), matcher.idSource(), matcher.idExpression(), reason);
+                        metrics.entityExtractionFailures(message.topic(), type).increment();
+                    });
+            if (buildMetadata && snapshot != null) snapshot.metadataNanos += System.nanoTime() - start;
+            if (ev.indexFailed()) metrics.indexBuildFailures(message.topic()).increment();
+            if (!ev.conflicts().isEmpty()) conflicts.report(message, ev.conflicts());
         }
 
+        Label label = new Label(t, message, parsed, true);
+        List<EntityRoute> entityRoutes = ev == null ? List.of() : routes(t, rules, ev, message, label);
+        GeneralRoute generalRoute = routeToGeneral ? new GeneralRoute(label.get()) : null;
         if (generalRoute == null && entityRoutes.isEmpty()) {
             log.trace("No route for message topic='{}' partition={} offset={}",
                     message.topic(), message.partition(), message.offset());
         }
-        return new RouteDecision(message, generalRoute, List.copyOf(entityRoutes));
+        return new RouteDecision(message, generalRoute, entityRoutes, ev == null ? null : ev.metadata());
     }
 
     /**
-     * The entity routes {@link #route} produces for {@code message}, without logging or
-     * counting extraction failures. Read paths (the stream timeline) use it to attribute
-     * recorded events to entities with exactly the recorder's rules.
+     * The entity routes {@link #route} produces for {@code message}, without logging, counting failures or checking
+     * conflicts. Read paths (the stream timeline) use it to attribute events with exactly the recorder's rules.
      */
     public List<EntityRoute> resolveEntityRoutes(KafkaMessage message) {
         RoutingTables t = this.tables;
         TopicMode topicMode = t.topicModes().getOrDefault(message.topic(), TopicMode.GENERAL);
-        if (!topicMode.writesEntities()) return List.of();
+        TopicIndexPlan rules = t.routing().get(message.topic());
+        if (!topicMode.writesEntities() || rules == null || rules.entities().isEmpty()) return List.of();
+        ParsedValue parsed = new ParsedValue(message.value());
+        MessageIndexer.Evaluation ev = indexer.evaluate(message, parsed, rules, JoxetteProperties.Index.ConflictCheck.OFF,
+                1, false, null);
+        return routes(t, rules, ev, message, new Label(t, message, parsed, false));
+    }
+
+    private static List<EntityRoute> routes(RoutingTables t, TopicIndexPlan rules, MessageIndexer.Evaluation ev,
+                                            KafkaMessage message, Label label) {
         List<EntityRoute> routes = new ArrayList<>();
-        for (EntitySourceEntry entry : t.topicSourceEntries().getOrDefault(message.topic(), List.of())) {
-            matchEntry(t, entry, message, false).ifPresent(routes::add);
+        for (TopicIndexPlan.EntityRule rule : rules.entities()) {
+            MessageIndexer.Winner w = ev.winners().get(rule.entityType());
+            if (w == null) continue;
+            // a matcher without a label (possible since matchers are keyed by id) takes the general row's label
+            String messageType = w.matcher().messageType() != null ? w.matcher().messageType() : label.get();
+            int bucketCount = t.entityBuckets().getOrDefault(rule.entityType(), 256);
+            routes.add(new EntityRoute(rule.entityType(), w.id(), computeBucket(rule.entityType(), w.id(), bucketCount),
+                    messageType, message.topic()));
         }
         return List.copyOf(routes);
     }
 
-    /** Tries the entry's matchers in declaration order; the first extracted id wins. */
-    private Optional<EntityRoute> matchEntry(RoutingTables t, EntitySourceEntry entry, KafkaMessage message,
-                                             boolean recordFailures) {
-        for (EntitySourceConfig.MatcherConfig matcher : entry.matchers()) {
-            EntityIdExtractor.Extraction extraction =
-                    extractor.extractDetailed(message, matcher.idSource(), matcher.idExpression(), recordFailures);
-            if (extraction.failed()) {
-                if (recordFailures) {
-                    log.warn("MessageRouter: entity-id extraction failed topic='{}' entityType='{}' " +
-                                    "messageType='{}' source={} expression='{}': {}",
-                            message.topic(), entry.entityType(), matcher.messageType(),
-                            matcher.idSource(), matcher.idExpression(), extraction.failureReason());
-                    metrics.entityExtractionFailures(message.topic(), entry.entityType()).increment();
-                }
-                continue;
-            }
-            Optional<String> entityId = extraction.value();
-            if (entityId.isPresent()) {
-                int bucketCount = t.entityBuckets().getOrDefault(entry.entityType(), 256);
-                int bucket = computeBucket(entry.entityType(), entityId.get(), bucketCount);
-                return Optional.of(new EntityRoute(entry.entityType(), entityId.get(), bucket,
-                        matcher.messageType(), message.topic()));
-            }
+    /** The general row's label from topic_message_type_matchers (first match wins), computed at most once. */
+    private final class Label {
+        private final RoutingTables t;
+        private final KafkaMessage message;
+        private final ParsedValue parsed;
+        private final boolean logFailures;
+        private boolean computed;
+        private String value;
+
+        Label(RoutingTables t, KafkaMessage message, ParsedValue parsed, boolean logFailures) {
+            this.t = t;
+            this.message = message;
+            this.parsed = parsed;
+            this.logFailures = logFailures;
         }
-        return Optional.empty();
+
+        String get() {
+            if (!computed) {
+                computed = true;
+                for (TopicMatcherEntry m : t.topicMatchers().getOrDefault(message.topic(), List.of())) {
+                    if (extractor.extractDetailed(message, parsed, m.idSource(), m.idExpression(), logFailures)
+                            .value().isPresent()) {
+                        value = m.messageType();
+                        break;
+                    }
+                }
+            }
+            return value;
+        }
     }
 
     /**
@@ -248,10 +410,19 @@ public class MessageRouter {
     /** Internal transfer object for one topic_message_type_matchers row. */
     private record TopicMatcherEntry(String messageType, IdSource idSource, String idExpression) {}
 
-    /** Immutable snapshot of all routing tables, swapped atomically on reload. */
+    /**
+     * Immutable snapshot of all routing tables, swapped atomically on reload. {@code routing}: per topic, the entity rules
+     * the router applies (the topic's {@link TopicIndexPlan}, or for a topic whose plan could not be built, an
+     * unvalidated routing-only one). {@code plans}: the usable index plans; a topic missing here records without metadata.
+     */
     private record RoutingTables(
             Map<String, TopicMode> topicModes,
             Map<String, Integer> entityBuckets,
             Map<String, List<EntitySourceEntry>> topicSourceEntries,
-            Map<String, List<TopicMatcherEntry>> topicMatchers) {}
+            Map<String, List<TopicMatcherEntry>> topicMatchers,
+            Map<String, TopicIndexPlan> routing,
+            Map<String, TopicIndexPlan> plans) {
+
+        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+    }
 }

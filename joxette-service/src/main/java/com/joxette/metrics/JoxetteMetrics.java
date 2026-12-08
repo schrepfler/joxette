@@ -311,6 +311,27 @@ public class JoxetteMetrics {
                 .register(registry);
     }
 
+    /**
+     * Topics whose metadata index plan could not be used on a reload ({@code reason} = {@code invalid}: the plan does
+     * not build, e.g. an entity type the index cannot name; {@code stamp}: registering its stamp failed). The topic
+     * routes as before, with NULL metadata, until a reload succeeds for it.
+     */
+    public Counter indexPlanFailures(String topic, String reason) {
+        return Counter.builder("joxette.index.plan.failures")
+                .description("Reloads on which a topic's metadata index plan could not be used (the topic records without metadata)")
+                .tag("topic", topic)
+                .tag("reason", reason)
+                .register(registry);
+    }
+
+    /** Messages whose metadata build threw: routed and recorded as usual, with NULL metadata. */
+    public Counter indexBuildFailures(String topic) {
+        return Counter.builder("joxette.index.build.failures")
+                .description("Messages whose metadata index build threw (recorded without metadata)")
+                .tag("topic", topic)
+                .register(registry);
+    }
+
     // =========================================================================
     // Kafka client metric bridging
     // =========================================================================

@@ -431,9 +431,11 @@ public class TopicRecorder {
         List<String> generalMessageTypes = new ArrayList<>();
         List<WriteBatch.EntityWriteItem> entityItems = new ArrayList<>();
 
+        // one routing snapshot per batch (spec 5.1): a reload never splits a batch across two configs
+        MessageRouter.RoutingSnapshot routing = router.snapshot();
         for (ConsumerRecord<String, byte[]> record : batch) {
             KafkaMessage msg = toKafkaMessage(record);
-            RouteDecision decision = router.route(msg);
+            RouteDecision decision = routing.route(msg);
 
             GeneralRoute gr = decision.generalRoute();
             if (gr != null) {

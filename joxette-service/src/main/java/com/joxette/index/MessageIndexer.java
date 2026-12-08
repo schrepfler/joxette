@@ -110,6 +110,10 @@ public final class MessageIndexer {
         try {
             return extractor.extractDetailed(message, parsed, m.idSource(), m.idExpression(), logFailures);
         } catch (RuntimeException e) {
+            // the reason goes to the FailureListener (the router's WARN); the stack trace is kept at DEBUG
+            log.debug("Entity-id extraction threw unexpectedly for topic '{}' partition {} offset {} (source {}, "
+                    + "expression '{}')", message.topic(), message.partition(), message.offset(), m.idSource(),
+                    m.idExpression(), e);
             return new EntityIdExtractor.Extraction(Optional.empty(), true, e.toString());
         }
     }

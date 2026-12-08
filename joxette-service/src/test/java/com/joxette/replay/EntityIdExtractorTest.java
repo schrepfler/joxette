@@ -140,6 +140,21 @@ class EntityIdExtractorTest {
     // -----------------------------------------------------------------------
 
     @Test
+    void header_withANullValue_isAFailure_notAnException() {
+        List<KafkaMessage.Header> headers = new java.util.ArrayList<>();
+        headers.add(new KafkaMessage.Header("x-entity-id", null));
+        headers.add(new KafkaMessage.Header("x-entity-id", "ENT-2".getBytes(StandardCharsets.UTF_8)));
+        KafkaMessage msg = messageWithHeaders("orders.events", headers);
+
+        EntityIdExtractor.Extraction result = extractor.extractDetailed(msg, IdSource.HEADER, "x-entity-id");
+
+        assertThat(result.failed()).isTrue();
+        assertThat(result.value()).isEmpty();
+        assertThat(result.failureReason()).contains("x-entity-id");
+        assertThat(extractor.extract(msg, IdSource.HEADER, "x-entity-id")).isEmpty();
+    }
+
+    @Test
     void unknownSourceThrows() {
         assertThatThrownBy(() -> IdSource.fromValue("payload"))
                 .isInstanceOf(IllegalArgumentException.class);
