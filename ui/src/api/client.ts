@@ -59,10 +59,39 @@ export interface EntityTypeConfig {
   retentionDays?: number
 }
 
+/** An entity-id matcher. Matchers run in `ordinal` order; the first id wins. `id` is the stable API key. */
 export interface MatcherConfig {
-  messageType: string
+  id?: number
+  ordinal?: number
+  /**
+   * The matcher's optional name (the message shape it handles). Also written to the entity row's message_type;
+   * absent/null = the entity row keeps the general row's label.
+   */
+  messageType?: string | null
   idSource: string
   idExpression: string
+}
+
+export interface AddEntityMatcherRequest {
+  messageType?: string
+  idSource: string
+  idExpression: string
+  /** 0-based insert position; default appends. */
+  position?: number
+}
+
+/** One entry of PUT …/matchers: an entry with an id keeps it; list order is the evaluation order. */
+export interface ReplaceMatcherEntry {
+  id?: number
+  messageType?: string | null
+  idSource: string
+  idExpression: string
+}
+
+export interface PatchMatcherRequest {
+  messageType?: string
+  idSource?: string
+  idExpression?: string
 }
 
 export interface EntitySourceConfig {
@@ -463,10 +492,14 @@ export const entitiesApi = {
     request<EntitySourceConfig>(`/entities/${encodeURIComponent(type)}/sources`, { method: 'POST', body: JSON.stringify(body) }),
   deleteSource: (type: string, topic: string) =>
     request<void>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}`, { method: 'DELETE' }),
-  addMatcher: (type: string, topic: string, body: AddMatcherRequest) =>
+  addMatcher: (type: string, topic: string, body: AddEntityMatcherRequest) =>
     request<MatcherConfig>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}/matchers`, { method: 'POST', body: JSON.stringify(body) }),
-  deleteMatcher: (type: string, topic: string, messageType: string) =>
-    request<void>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}/matchers/${encodeURIComponent(messageType)}`, { method: 'DELETE' }),
+  replaceMatchers: (type: string, topic: string, body: ReplaceMatcherEntry[]) =>
+    request<MatcherConfig[]>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}/matchers`, { method: 'PUT', body: JSON.stringify(body) }),
+  updateMatcher: (type: string, topic: string, id: number, body: PatchMatcherRequest) =>
+    request<MatcherConfig>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}/matchers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteMatcher: (type: string, topic: string, id: number) =>
+    request<void>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}/matchers/${id}`, { method: 'DELETE' }),
 }
 
 // ---- Cassettes ----

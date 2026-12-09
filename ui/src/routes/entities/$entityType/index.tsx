@@ -17,7 +17,8 @@ import {
   type EntityInfo,
   type EntitySortBy,
   type AddSourceRequest,
-  type AddMatcherRequest,
+  type AddEntityMatcherRequest,
+  type ReplaceMatcherEntry,
 } from '../../../api/client'
 import { Layout } from '../../../components/Layout'
 import { LoadingSpinner } from '../../../components/LoadingSpinner'
@@ -35,6 +36,7 @@ import { SunburstDistributionPanel } from '../../../components/SunburstDistribut
 import { SolEditor } from '../../../components/SolEditor'
 import { SolExplorerPanel } from '../../../components/SolExplorerPanel'
 import { useQueries } from '@tanstack/react-query'
+import { fromEntries, matcherLabel, moveMatcher } from '../../../lib/matchers'
 
 export const Route = createFileRoute('/entities/$entityType/')({
   component: EntityTypeDetailPage,
@@ -69,7 +71,9 @@ function AddSourceModal({ entityType, onClose }: { entityType: string; onClose: 
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    const payload = matchers.filter(m => m.idExpression.trim())
+    const payload = matchers
+      .filter(m => m.idExpression.trim())
+      .map(m => ({ ...m, messageType: m.messageType?.trim() || null }))
     mutation.mutate({ topic, mode, matchers: payload })
   }
 
@@ -97,7 +101,7 @@ function AddSourceModal({ entityType, onClose }: { entityType: string; onClose: 
               >+ Add Matcher</button>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '140px 90px 1fr 28px', gap: '4px 6px', marginBottom: 4, paddingBottom: 4, borderBottom: '1px solid #e2e8f0' }}>
-              <span style={{ fontSize: 11, color: '#718096', fontWeight: 600 }}>Message type</span>
+              <span style={{ fontSize: 11, color: '#718096', fontWeight: 600 }} title="Identifies the message shape this matcher handles. Also written as the entity row's message type.">Name</span>
               <span style={{ fontSize: 11, color: '#718096', fontWeight: 600 }}>Source</span>
               <span style={{ fontSize: 11, color: '#718096', fontWeight: 600 }}>Expression *</span>
               <span />
@@ -106,8 +110,9 @@ function AddSourceModal({ entityType, onClose }: { entityType: string; onClose: 
               <div key={i} style={{ display: 'grid', gridTemplateColumns: '140px 90px 1fr 28px', gap: '4px 6px', marginBottom: 6, alignItems: 'center' }}>
                 <input
                   style={{ ...inputStyleFull, fontSize: 13 }}
-                  placeholder="e.g. orderCreated"
-                  value={m.messageType}
+                  placeholder="optional"
+                  aria-label={`Matcher ${i + 1} name`}
+                  value={m.messageType ?? ''}
                   onChange={e => updateMatcher(i, { messageType: e.target.value })}
                 />
                 <select style={{ ...inputStyleFull, fontSize: 13 }} value={m.idSource} onChange={e => updateMatcher(i, { idSource: e.target.value })}>
@@ -153,32 +158,59 @@ function SourceCard({
   const qc = useQueryClient()
   const { addToast } = useToast()
   const [showAddMatcher, setShowAddMatcher] = useState(false)
-  const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<string | null>(null)
+  const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<MatcherConfig | null>(null)
+  const sourcesKey = ['entities', entityType, 'sources']
+  const invalidate = () => void qc.invalidateQueries({ queryKey: sourcesKey })
 
   const addMatcherMutation = useMutation({
-    mutationFn: (body: AddMatcherRequest) => entitiesApi.addMatcher(entityType, source.topic, body),
+    mutationFn: (body: AddEntityMatcherRequest) => entitiesApi.addMatcher(entityType, source.topic, body),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['entities', entityType, 'sources'] })
+      invalidate()
       addToast('Matcher added', 'success')
       setShowAddMatcher(false)
+      matcherForm.reset()
     },
     onError: (e: Error) => addToast(e.message, 'error'),
   })
 
   const deleteMatcherMutation = useMutation({
-    mutationFn: (messageType: string) => entitiesApi.deleteMatcher(entityType, source.topic, messageType),
+    mutationFn: (id: number) => entitiesApi.deleteMatcher(entityType, source.topic, id),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['entities', entityType, 'sources'] })
+      invalidate()
       addToast('Matcher deleted', 'success')
     },
     onError: (e: Error) => addToast(e.message, 'error'),
   })
 
+  // Reorder sends the whole ordered id list (PUT …/matchers); the new order shows at once and rolls back on error.
+  const reorderMutation = useMutation({
+    mutationFn: (entries: ReplaceMatcherEntry[]) => entitiesApi.replaceMatchers(entityType, source.topic, entries),
+    onMutate: async (entries) => {
+      await qc.cancelQueries({ queryKey: sourcesKey })
+      const previous = qc.getQueryData<EntitySourceConfig[]>(sourcesKey)
+      qc.setQueryData<EntitySourceConfig[]>(sourcesKey, old =>
+        old?.map(s => s.topic === source.topic ? { ...s, matchers: fromEntries(entries) } : s))
+      return { previous }
+    },
+    onError: (e: Error, _entries, ctx) => {
+      if (ctx?.previous) qc.setQueryData(sourcesKey, ctx.previous)
+      addToast(e.message, 'error')
+    },
+    onSettled: invalidate,
+  })
+
+  // Buttons stay enabled while a reorder is in flight (disabling would drop keyboard focus); extra presses are ignored.
+  function move(index: number, delta: -1 | 1) {
+    if (reorderMutation.isPending) return
+    const entries = moveMatcher(source.matchers, index, delta)
+    if (entries) reorderMutation.mutate(entries)
+  }
+
   const matcherForm = useForm({
     defaultValues: { messageType: '', idSource: 'value', idExpression: '' },
     onSubmit: async ({ value }) => {
       addMatcherMutation.mutate({
-        messageType: value.messageType.trim(),
+        messageType: value.messageType.trim() || undefined,
         idSource: value.idSource,
         idExpression: value.idExpression.trim(),
       })
@@ -213,20 +245,24 @@ function SourceCard({
           <table aria-label="Entity ID matchers for this source" style={{ ...tableStyle, marginBottom: '0.5rem' }}>
             <thead>
               <tr>
-                <th style={thStyle}>Message Type</th>
+                <th style={{ ...thStyle, width: 32 }}>#</th>
+                <th style={thStyle}>Name</th>
                 <th style={thStyle}>ID Source</th>
                 <th style={thStyle}>ID Expression</th>
-                <th style={{ ...thStyle, width: 72 }}>Actions</th>
+                <th style={{ ...thStyle, width: 132 }}>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {source.matchers.map(m => (
-                <tr key={m.messageType}>
-                  <td style={tdStyle}><code style={monoStyle}>{m.messageType}</code></td>
+              {source.matchers.map((m, i) => (
+                <tr key={m.id ?? `${i}-${m.idSource}-${m.idExpression}`}>
+                  <td style={tdStyle}>{i + 1}</td>
+                  <td style={tdStyle}><code style={monoStyle}>{matcherLabel(m)}</code></td>
                   <td style={tdStyle}>{m.idSource}</td>
                   <td style={tdStyle}><code style={monoStyle}>{m.idExpression}</code></td>
-                  <td style={tdStyle}>
-                    <button style={dangerBtnSmall} onClick={() => setConfirmDeleteMatcher(m.messageType)}>Delete</button>
+                  <td style={{ ...tdStyle, display: 'flex', gap: 4 }}>
+                    <button style={secondaryBtnSmall} aria-label={`Move matcher ${i + 1} up`} disabled={i === 0} aria-busy={reorderMutation.isPending} onClick={() => move(i, -1)}>↑</button>
+                    <button style={secondaryBtnSmall} aria-label={`Move matcher ${i + 1} down`} disabled={i === source.matchers.length - 1} aria-busy={reorderMutation.isPending} onClick={() => move(i, 1)}>↓</button>
+                    <button style={dangerBtnSmall} aria-label={`Delete matcher ${matcherLabel(m)}`} disabled={m.id == null} onClick={() => setConfirmDeleteMatcher(m)}>Delete</button>
                   </td>
                 </tr>
               ))}
@@ -242,14 +278,18 @@ function SourceCard({
             <matcherForm.Field name="messageType">
               {(f) => (
                 <div>
-                  <label style={{ ...labelStyle, marginBottom: 3 }}>Message Type *</label>
+                  <label htmlFor={`matcher-name-${source.topic}`} style={{ ...labelStyle, marginBottom: 3 }}>Name</label>
                   <input
-                    style={{ ...inputStyle, width: 150 }}
-                    placeholder="e.g. orderCreated"
+                    id={`matcher-name-${source.topic}`}
+                    style={{ ...inputStyle, width: 190 }}
+                    placeholder="optional, e.g. marketSet shape"
                     value={f.state.value}
                     onChange={e => f.handleChange(e.target.value)}
-                    required
+                    aria-describedby={`matcher-name-hint-${source.topic}`}
                   />
+                  <div id={`matcher-name-hint-${source.topic}`} style={{ fontSize: 11, color: '#718096', marginTop: 3, maxWidth: 260 }}>
+                    Identifies the message shape this matcher handles. Also written as the entity row's message type; unnamed matchers keep the general row's label.
+                  </div>
                 </div>
               )}
             </matcherForm.Field>
@@ -291,8 +331,8 @@ function SourceCard({
 
       {confirmDeleteMatcher && (
         <ConfirmDialog
-          message={`Delete matcher "${confirmDeleteMatcher}" from ${source.topic}?`}
-          onConfirm={() => { deleteMatcherMutation.mutate(confirmDeleteMatcher); setConfirmDeleteMatcher(null) }}
+          message={`Delete matcher ${matcherLabel(confirmDeleteMatcher)} from ${source.topic}?`}
+          onConfirm={() => { if (confirmDeleteMatcher.id != null) deleteMatcherMutation.mutate(confirmDeleteMatcher.id); setConfirmDeleteMatcher(null) }}
           onCancel={() => setConfirmDeleteMatcher(null)}
         />
       )}
