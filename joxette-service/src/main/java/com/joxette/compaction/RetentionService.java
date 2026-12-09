@@ -408,12 +408,18 @@ public class RetentionService {
      * general rows: it ran for the topic ({@code topicsRetained}: configured, not entity_only, not skipped for a lock or
      * an error) with retention no longer than {@code entityDays}. Everything else (longer or no topic retention, an
      * unconfigured or entity_only topic that still has a general table, a topic skipped this run) is scrubbed.
+     *
+     * <p>Only topics with a stamp ({@link com.joxette.index.IndexedTopics}) can have general rows carrying metadata; an
+     * unstamped one is neither locked nor scanned. Read before the transaction: a topic stamped after this read has
+     * rows carrying metadata only from then on, newer than the cutoff of the rows this run deletes.
      */
     private List<String> topicsToScrub(String type, int entityDays, OffsetDateTime cutoff,
                                        Map<String, Integer> topicRetention, Set<String> topicsRetained)
             throws SQLException {
         List<String> topics = new ArrayList<>();
         synchronized (lake) {
+            Set<String> stamped = com.joxette.index.IndexedTopics.stampedTopics(lake);
+            if (stamped.isEmpty()) return topics;
             try (PreparedStatement ps = lake.prepareStatement("SELECT DISTINCT topic FROM lake.main.entity_" + type
                     + " WHERE recorded_at < ? ORDER BY topic")) {
                 ps.setObject(1, cutoff);
@@ -421,6 +427,7 @@ public class RetentionService {
                     while (rs.next()) {
                         String topic = rs.getString(1);
                         Integer topicDays = topicRetention.get(topic);
+                        if (!stamped.contains(topic)) continue;
                         if (topicsRetained.contains(topic) && topicDays != null && topicDays <= entityDays) continue;
                         if (generalTableExists(topic)) topics.add(topic);
                     }
@@ -551,7 +558,9 @@ public class RetentionService {
                 // running: it completes on the drain; keep compaction off its tables until then
                 releaseLater[0] = true;
                 List<String> locks = List.copyOf(held);
-                task.result().whenComplete((r, t) -> locks.forEach(compactionLocks::releaseExclusive));
+                // the release takes the shared connection's monitor: on its own VT, not on the drain
+                task.result().whenCompleteAsync((r, t) -> locks.forEach(compactionLocks::releaseExclusive),
+                        command -> Thread.ofVirtual().name("joxette-lock-release").start(command));
             }
             lastConflict.addSuppressed(ie);
             throw lastConflict;

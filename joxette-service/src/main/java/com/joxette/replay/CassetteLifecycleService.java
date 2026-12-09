@@ -311,18 +311,31 @@ public class CassetteLifecycleService {
      * Removes all occurrences of an entity from its type cassette and from the
      * known-entities registry (right-to-erasure / GDPR deletion).
      *
-     * <p>Spec 8.3 (metadata index): the general rows of the deleted entity rows carry the erased id in
-     * {@code metadata.entities}, and the timeline answers indexed rows from there. So, in ONE DuckLake transaction, every
-     * general row at a {@code (topic, kafka_partition, kafka_offset)} of the entity's rows gets {@code metadata = NULL}
-     * (see {@link #scrubGeneralMetadata}) and the entity rows are deleted: either the id is gone from both or nothing
-     * changed and the request fails. Scrubbed rows fall back to decoding, whose probes no longer find the id; the other
-     * ids and fields in their metadata are lost to the index, not to the data.
+     * <p>Every statement on the entity table is pruned to the id's bucket ({@code bucket = computeBucket(type, id,
+     * configured count or 256)}), as replay reads it: the bucket the router wrote the rows under, which the
+     * bucket-count guard keeps stable while the type has entities. Without it every Parquet file of the table is read.
      *
-     * <p>The lake work runs on the write channel's drain VT ({@link DuckLakeWriteChannel#submitMaintenance}), between
+     * <p>Spec 8.3 (metadata index): the general rows of the deleted entity rows can carry the erased id in
+     * {@code metadata.entities}, and the timeline answers indexed rows from there. Only topics with a stamp
+     * ({@link com.joxette.index.IndexedTopics}) can: a stamp is registered before any row carries it.
+     * <ol>
+     *   <li>First, on the scrub service's own {@code duplicate()} ({@link EntityIndexScrubService#eraseUnlessIndexed}):
+     *       if no topic of the id's rows is stamped and has a general table (always, while the index has never been
+     *       enabled), the entity rows are deleted there, with its commit-conflict retry. The drain isn't used and no
+     *       general table is locked.</li>
+     *   <li>Otherwise, in ONE DuckLake transaction, every general row of those stamped topics at a
+     *       {@code (topic, kafka_partition, kafka_offset)} of the entity's rows gets {@code metadata = NULL} (see
+     *       {@link #scrubGeneralMetadata}) and the entity rows are deleted: either the id is gone from both or nothing
+     *       changed and the request fails. Scrubbed rows fall back to decoding, whose probes no longer find the id; the
+     *       other ids and fields in their metadata are lost to the index, not to the data.</li>
+     * </ol>
+     * The second step runs on the write channel's drain VT ({@link DuckLakeWriteChannel#submitMaintenance}), between
      * two batch writes and on the drain's own connection: no append of this process can commit meanwhile, so neither
-     * side loses a commit race, and the shared connection's monitor is never held across it. Other processes sharing
-     * the catalog (and this process's compaction / retention connections) can still conflict, so a "Transaction
-     * conflict" is retried ({@link #ERASE_COMMIT_ATTEMPTS}, then 409, nothing changed).
+     * side loses a commit race, and the shared connection's monitor is never held across it. It blocks every recorder
+     * while it runs. Other processes sharing the catalog (and this process's compaction / retention connections) can
+     * still conflict, so a "Transaction conflict" is retried ({@link #ERASE_COMMIT_ATTEMPTS}, then 409, nothing
+     * changed). When the first step kept losing commit races (back-to-back appends), the erasure also takes the drain,
+     * finding the tables to scrub there.
      *
      * <p>Each queued piece is awaited for {@link #ERASE_TIMEOUT} (30 s). If it hasn't started by then it is withdrawn and the
      * request fails with 503 (nothing changed). If it is running, it runs to completion and its compaction locks are
@@ -348,16 +361,27 @@ public class CassetteLifecycleService {
         List<String> held = new ArrayList<>(List.of(entityTarget));
         boolean[] releaseLater = {false};
         try {
-            Set<String> tables = Set.copyOf(onDrain("GDPR delete: topics of an entity_" + entityType + " id",
-                    conn -> existingGeneralTables(conn, entityTopics(conn, entityType, entityId)), held, releaseLater));
-            for (String table : tables) {
-                String target = CompactionLockManager.targetForLakeTable(table).orElseThrow();
-                if (!compactionLocks.tryAcquireExclusive(target)) {
-                    throw com.joxette.api.error.ConflictException.compactionInProgress(target);
+            Integer bucket = bucketOf(entityType, entityId);
+            EntityIndexScrubService.Erasure first = indexScrub.eraseUnlessIndexed(entityType, entityId, bucket);
+            long rows;
+            if (first.done()) {
+                rows = first.deleted();
+                log.info("GDPR delete: type='{}' — {} entity row(s) deleted (no stamped topic to scrub)", entityType, rows);
+            } else {
+                Set<String> tables = first.conflicted()
+                        ? Set.copyOf(onDrain("GDPR delete: general tables of an entity_" + entityType + " id",
+                                conn -> EntityIndexScrubService.generalTablesToScrub(conn, entityType, entityId, bucket),
+                                held, releaseLater))
+                        : Set.copyOf(first.tablesToScrub());
+                for (String table : tables) {
+                    String target = CompactionLockManager.targetForLakeTable(table).orElseThrow();
+                    if (!compactionLocks.tryAcquireExclusive(target)) {
+                        throw com.joxette.api.error.ConflictException.compactionInProgress(target);
+                    }
+                    held.add(target);
                 }
-                held.add(target);
+                rows = eraseFromLake(entityType, entityId, bucket, tables, held, releaseLater);
             }
-            long rows = eraseFromLake(entityType, entityId, tables, held, releaseLater);
             synchronized (duckDB) {
                 // known_entities is plain DuckDB (main schema), not DuckLake
                 try (PreparedStatement ps = duckDB.prepareStatement(
@@ -374,18 +398,39 @@ public class CassetteLifecycleService {
         }
     }
 
+    /**
+     * The bucket the router writes {@code entityId}'s rows to: {@code computeBucket} over the type's configured bucket
+     * count, 256 when the type has no config (as {@link MessageRouter} and replay do); {@code null} (no pruning) when
+     * the count can't be read.
+     */
+    private Integer bucketOf(String entityType, String entityId) {
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement(
+                    "SELECT bucket_count FROM entity_type_configs WHERE entity_type = ?")) {
+                ps.setString(1, entityType);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return MessageRouter.computeBucket(entityType, entityId, rs.next() ? rs.getInt(1) : 256);
+                }
+            } catch (SQLException e) {
+                log.warn("GDPR delete: bucket count of entity type '{}' unavailable ({}); erasing without bucket pruning",
+                        entityType, e.getMessage());
+                return null;
+            }
+        }
+    }
+
     /** The scrub and the entity delete in one lake transaction on the drain VT, retried on a commit conflict. */
-    private long eraseFromLake(String entityType, String entityId, Set<String> lockedTables, List<String> held,
-                               boolean[] releaseLater) throws SQLException {
+    private long eraseFromLake(String entityType, String entityId, Integer bucket, Set<String> lockedTables,
+                               List<String> held, boolean[] releaseLater) throws SQLException {
         for (int attempt = 1; ; attempt++) {
             try {
                 long[] counts = onDrain("GDPR delete of an entity_" + entityType + " id", conn -> {
                     long[] c = new long[2];
                     new DuckDbSession(conn).inTransaction("GDPR delete of an entity_" + entityType + " id", tx -> {
-                        c[0] = scrubGeneralMetadata(tx, entityType, entityId, lockedTables);
-                        try (PreparedStatement ps = tx.prepareStatement(
-                                "DELETE FROM lake.main.entity_" + entityType + " WHERE entity_id = ?")) {
-                            ps.setString(1, entityId);
+                        c[0] = scrubGeneralMetadata(tx, entityType, entityId, bucket, lockedTables);
+                        try (PreparedStatement ps = tx.prepareStatement("DELETE FROM lake.main.entity_" + entityType
+                                + " WHERE entity_id = ?" + EntityIndexScrubService.bucketPredicate(bucket))) {
+                            EntityIndexScrubService.bind(ps, entityId, bucket);
                             c[1] = ps.executeUpdate();
                         }
                     });
@@ -413,6 +458,10 @@ public class CassetteLifecycleService {
             }
         }
     }
+
+    /** Runs compaction-lock releases off the thread that completes a drain task (the drain VT must not wait on them). */
+    private static final java.util.concurrent.Executor LOCK_RELEASE =
+            command -> Thread.ofVirtual().name("joxette-lock-release").start(command);
 
     /**
      * Runs {@code work} on the write channel's drain VT and waits up to {@link #ERASE_TIMEOUT}. On timeout a task that
@@ -447,10 +496,11 @@ public class CassetteLifecycleService {
                         + "channel is busy); nothing was changed, retry later").formatted(description,
                         eraseTimeout.toSeconds()));
             }
-            // Running: it completes on its own; keep compaction off its tables until then.
+            // Running: it completes on its own; keep compaction off its tables until then. The release takes the
+            // shared connection's monitor, so it runs on its own VT, not on the drain that completes the task.
             releaseLater[0] = true;
             List<String> locks = List.copyOf(held);
-            task.result().whenComplete((r, t) -> locks.forEach(compactionLocks::releaseExclusive));
+            task.result().whenCompleteAsync((r, t) -> locks.forEach(compactionLocks::releaseExclusive), LOCK_RELEASE);
             throw new com.joxette.api.error.UpstreamUnavailableException(("%s is still running after %d s; it will "
                     + "complete, repeat the request to confirm").formatted(description, eraseTimeout.toSeconds()));
         } catch (ExecutionException e) {
@@ -460,29 +510,6 @@ public class CassetteLifecycleService {
             if (cause instanceof Error err) throw err;
             throw new SQLException(description + " failed", cause);
         }
-    }
-
-    /** Topics the entity's rows came from (the entity type must be validated). */
-    private static List<String> entityTopics(Connection conn, String entityType, String entityId) throws SQLException {
-        List<String> topics = new ArrayList<>();
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT DISTINCT topic FROM lake.main.entity_" + entityType + " WHERE entity_id = ? ORDER BY topic")) {
-            ps.setString(1, entityId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) topics.add(rs.getString(1));
-            }
-        }
-        return topics;
-    }
-
-    /** {@code general_<normalized topic>} for each topic whose general table exists (entity_only topics have none). */
-    private static List<String> existingGeneralTables(Connection conn, List<String> topics) throws SQLException {
-        List<String> tables = new ArrayList<>();
-        for (String topic : topics) {
-            String table = "general_" + normalizeTopicName(topic);
-            if (!tables.contains(table) && lakeTableExists(conn, table)) tables.add(table);
-        }
-        return tables;
     }
 
     private static boolean lakeTableExists(Connection conn, String table) throws SQLException {
@@ -497,23 +524,27 @@ public class CassetteLifecycleService {
 
     /**
      * Sets {@code metadata = NULL} on every general row at a {@code (topic, kafka_partition, kafka_offset)} of the
-     * entity's rows, all copies of a redelivered message included. Each topic's update is bounded by that topic's entity
-     * rows' {@code kafka_timestamp} range (a message's general and entity rows share it), so DuckLake skips files outside
-     * it, and touches only rows that still have metadata. Topics without a general table are skipped; a general table
-     * outside {@code lockedTables} (it appeared after the locks were taken) is refused with a 409, so nothing is ever
-     * rewritten without compaction's lock. The table name is the normalized topic ({@code [a-z0-9_]}); the id, topic and
-     * bounds are bound. Runs inside the caller's transaction, before the entity rows are deleted.
+     * entity's rows, all copies of a redelivered message included, for the entity's topics that have a stamp (read after
+     * the lake, see {@link com.joxette.index.IndexedTopics}; an unstamped topic has no row carrying metadata). Each
+     * topic's update is bounded by that topic's entity rows' {@code kafka_timestamp} range (a message's general and
+     * entity rows share it), so DuckLake skips files outside it, and touches only rows that still have metadata; the
+     * entity-table reads are pruned to {@code bucket} (null: unpruned). Topics without a general table are skipped; a
+     * general table outside {@code lockedTables} (it appeared, or its topic was stamped, after the locks were taken) is
+     * refused with a 409, so nothing is ever rewritten without compaction's lock. The table name is the normalized topic
+     * ({@code [a-z0-9_]}); the id, bucket, topic and bounds are bound. Runs inside the caller's transaction, before the
+     * entity rows are deleted.
      *
      * @return general rows scrubbed
      */
-    static long scrubGeneralMetadata(Connection conn, String entityType, String entityId, Set<String> lockedTables)
-            throws SQLException {
+    static long scrubGeneralMetadata(Connection conn, String entityType, String entityId, Integer bucket,
+                                     Set<String> lockedTables) throws SQLException {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
         String entityTable = "lake.main.entity_" + entityType;
+        String bucketPredicate = EntityIndexScrubService.bucketPredicate(bucket);
         List<Object[]> ranges = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement("SELECT topic, min(kafka_timestamp), max(kafka_timestamp) FROM "
-                + entityTable + " WHERE entity_id = ? GROUP BY topic ORDER BY topic")) {
-            ps.setString(1, entityId);
+                + entityTable + " WHERE entity_id = ?" + bucketPredicate + " GROUP BY topic ORDER BY topic")) {
+            EntityIndexScrubService.bind(ps, entityId, bucket);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     ranges.add(new Object[]{rs.getString(1), rs.getObject(2, OffsetDateTime.class),
@@ -521,9 +552,11 @@ public class CassetteLifecycleService {
                 }
             }
         }
+        Set<String> stamped = com.joxette.index.IndexedTopics.stampedTopics(conn);
         long scrubbed = 0;
         for (Object[] range : ranges) {
             String topic = (String) range[0];
+            if (!stamped.contains(topic)) continue;
             String table = "general_" + normalizeTopicName(topic);
             if (!lockedTables.contains(table)) {
                 if (!lakeTableExists(conn, table)) continue;
@@ -532,13 +565,13 @@ public class CassetteLifecycleService {
             }
             try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main." + table + " g SET metadata = NULL"
                     + " FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM " + entityTable
-                    + " WHERE entity_id = ? AND topic = ?) x"
+                    + " WHERE entity_id = ?" + bucketPredicate + " AND topic = ?) x"
                     + " WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"
                     + " AND g.kafka_timestamp BETWEEN ? AND ? AND g.metadata IS NOT NULL")) {
-                ps.setString(1, entityId);
-                ps.setString(2, topic);
-                ps.setObject(3, range[1]);
-                ps.setObject(4, range[2]);
+                int i = EntityIndexScrubService.bind(ps, entityId, bucket);
+                ps.setString(i, topic);
+                ps.setObject(i + 1, range[1]);
+                ps.setObject(i + 2, range[2]);
                 scrubbed += ps.executeUpdate();
             }
         }

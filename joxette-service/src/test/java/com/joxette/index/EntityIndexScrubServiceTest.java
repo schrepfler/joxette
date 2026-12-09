@@ -62,6 +62,7 @@ class EntityIndexScrubServiceTest {
             DuckDBTestSupport.variantMetadata(conn, "lake.main.general_" + topic.replace('.', '_'));
         }
         DuckDBTestSupport.createEntityTable(conn, "order");
+        for (String topic : List.of("shop.orders", "shop.refunds")) stamp(topic);
         locks = new CompactionLockManager(conn, new JoxetteProperties(), DuckDBTestSupport.newInstanceRegistry(conn));
         service = new EntityIndexScrubService(conn, locks);
         message(conn, "shop.orders", 1, "o-1", 1);
@@ -72,6 +73,42 @@ class EntityIndexScrubServiceTest {
     @AfterEach
     void tearDown() throws Exception {
         conn.close();
+    }
+
+    /** A {@code metadata_index_stamps} row for {@code topic}: the index has written (or is about to write) there. */
+    void stamp(String topic) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
+                + " first_used_at) VALUES (?, ?, '{}', now())")) {
+            ps.setString(1, "s-" + topic);
+            ps.setString(2, topic);
+            ps.executeUpdate();
+        }
+    }
+
+    /**
+     * A topic with no stamp was never written by the index, so no general row of it can name the type: truncate and
+     * type delete (also the repeat that covers every general table) neither lock nor scan its table. Here the rows do
+     * carry metadata (written by hand) to show they are left alone, and a merge holding the table doesn't cause a 409.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"truncate", "type delete", "repeated type delete"})
+    void aTopicWithoutAStamp_isNeitherLockedNorScrubbed(String operation) throws Exception {
+        try (Statement st = conn.createStatement()) {
+            st.execute("DELETE FROM metadata_index_stamps");
+        }
+        String orders = CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(orders)).as("a merge holds the general table").isTrue();
+        try {
+            switch (operation) {
+                case "truncate" -> assertThat(service.truncateEntityCassette("order", List.of("shop.orders"))).isEqualTo(2);
+                case "type delete" -> service.scrubThenDrop("order", List.of("shop.orders"), false, this::dropOrder);
+                default -> service.scrubThenDrop("order", List.of(), true, this::dropOrder);
+            }
+        } finally {
+            locks.releaseExclusive(orders);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders WHERE metadata.entities.order IS NOT NULL"))
+                .as("left alone").isEqualTo(2);
     }
 
     /** A general row (indexed under S1, naming {@code orderId} when given) and its entity row. */

@@ -79,12 +79,22 @@ class RetentionScrubTest {
                 null);
         config("INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, '" + topicMode + "', ?)", TOPIC,
                 topicDays);
+        stamp(TOPIC);   // the index has written to the topic (a stamp is registered before rows carry it)
         JoxetteProperties props = new JoxetteProperties();
         retentionConn = ((DuckDBConnection) conn).duplicate();
         lakeSql = SqlRecordingConnection.wrap(retentionConn);
         locks = new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn));
         service = new RetentionService(conn, lakeSql.connection(), new ConfigRepository(conn, props), props,
                 new JoxetteMetrics(new SimpleMeterRegistry()), locks, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    void stamp(String topic) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
+                + " first_used_at) VALUES (?, ?, '{}', now())")) {
+            ps.setString(1, "s-" + topic);
+            ps.setString(2, topic);
+            ps.executeUpdate();
+        }
     }
 
     void config(String sql, String name, Integer days) throws SQLException {
@@ -214,6 +224,30 @@ class RetentionScrubTest {
         assertThat(generalMetadata()).containsEntry(1L, null).containsEntry(2L, null);
         assertThat(generalMetadata().get(4L)).contains("o-1");
         assertThat(scrubStatements()).hasSize(1);
+    }
+
+    /**
+     * A topic with no stamp was never written by the index: retention neither scans nor locks its general table (a
+     * merge holding it doesn't make the type wait for the next run), and its rows are left alone.
+     */
+    @Test
+    void aTopicWithoutAStamp_isNeitherScrubbedNorLocked() throws Exception {
+        open(2000, 7, 30);
+        fixture();
+        try (Statement st = conn.createStatement()) {
+            st.execute("DELETE FROM metadata_index_stamps");
+        }
+        Map<Long, String> before = generalMetadata();
+        String target = CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            runRetention();
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).as("deleted without waiting").isEqualTo(2);
+        assertThat(scrubStatements()).isEmpty();
+        assertThat(generalMetadata()).isEqualTo(before);
     }
 
     @Test

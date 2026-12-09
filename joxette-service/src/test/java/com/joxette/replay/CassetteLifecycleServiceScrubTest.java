@@ -79,7 +79,9 @@ class CassetteLifecycleServiceScrubTest {
             st.execute(SchemaManager.generalCassetteDdl("lake", "general_shop_orders_v1", "VARIANT"));
             st.execute(SchemaManager.entityCassetteDdl("lake", "entity_order", "VARIANT"));
             st.execute(SchemaManager.entityCassetteDdl("lake", "entity_payment", "VARIANT"));
+            st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('order', 16), ('payment', 16)");
         }
+        stamp(ORDERS);   // the index has written to the topic (a stamp is registered before rows carry it)
         JoxetteProperties props = new JoxetteProperties();
         props.getCatalog().setPath(dir.resolve("joxette.ducklake").toString());
         recording = SqlRecordingConnection.wrap(conn);
@@ -96,6 +98,23 @@ class CassetteLifecycleServiceScrubTest {
     void tearDown() throws SQLException {
         if (writeChannel != null) writeChannel.stop();
         if (conn != null) conn.close();
+    }
+
+    /** A {@code metadata_index_stamps} row for {@code topic}: the index has written (or is about to write) there. */
+    void stamp(String topic) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
+                + " first_used_at) VALUES (?, ?, '{}', now())")) {
+            ps.setString(1, "s-" + topic);
+            ps.setString(2, topic);
+            ps.executeUpdate();
+        }
+    }
+
+    void unstamp(String topic) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM metadata_index_stamps WHERE topic = ?")) {
+            ps.setString(1, topic);
+            ps.executeUpdate();
+        }
     }
 
     /** A general row of {@link #ORDERS} with metadata {@code entities} (null for an unindexed row), plus its entity rows. */
@@ -294,6 +313,37 @@ class CassetteLifecycleServiceScrubTest {
         assertThat(generalMetadata()).isEqualTo(once);
     }
 
+    /**
+     * No topic of the entity's rows has a stamp (the index never wrote there, as with the default config): nothing can
+     * name the id, so the erasure scrubs nothing, takes no general table's lock, and deletes on its own connection
+     * rather than the drain (a busy drain and a merge holding the general table don't hold it up).
+     */
+    @Test
+    void withoutAStamp_theErasureDeletesOffTheDrain_scrubsNothing_andLocksNoGeneralTable() throws Exception {
+        open(2000);
+        fixture();
+        unstamp(ORDERS);
+        Map<Long, String> before = generalMetadata();
+        String general = CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow();
+        CountDownLatch release = new CountDownLatch(1);
+        assertThat(locks.tryAcquireExclusive(general)).as("a merge holds the general table").isTrue();
+        try {
+            writeChannel.submitMaintenance("test: hold the drain", c -> awaitQuietly(release));
+            service.setEraseTimeout(Duration.ofMillis(300));
+
+            assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+        } finally {
+            release.countDown();
+            locks.releaseExclusive(general);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-2'")).isEqualTo(2);
+        assertThat(generalMetadata()).as("nothing scrubbed").isEqualTo(before);
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        assertThat(locks.tryAcquireExclusive(entityTarget)).as("released").isTrue();
+        locks.releaseExclusive(entityTarget);
+    }
+
     @Test
     void everyValueIsBound_andTheTableNameComesFromTheNormalizedTopic() throws Exception {
         open(2000);
@@ -303,11 +353,14 @@ class CassetteLifecycleServiceScrubTest {
         SqlRecordingConnection direct = SqlRecordingConnection.wrap(conn);
 
         long scrubbed = CassetteLifecycleService.scrubGeneralMetadata(direct.connection(), "order", evil,
-                Set.of("general_shop_orders_v1"));
+                MessageRouter.computeBucket("order", evil, 16), Set.of("general_shop_orders_v1"));
 
         assertThat(scrubbed).isOne();
         assertThat(direct.sql()).isNotEmpty().allSatisfy(sql -> assertThat(sql).doesNotContain(evil)
                 .doesNotContain(ORDERS));
+        assertThat(direct.sql()).as("every entity-table read is pruned to the id's bucket")
+                .filteredOn(sql -> sql.contains("lake.main.entity_order")).isNotEmpty()
+                .allSatisfy(sql -> assertThat(sql).contains("bucket = ?"));
         assertThat(direct.sql()).anySatisfy(sql -> assertThat(sql).startsWith(
                 "UPDATE lake.main.general_shop_orders_v1 g SET metadata = NULL"));
         assertThat(generalMetadata()).containsEntry(1L, null).doesNotContainEntry(2L, null);
@@ -332,7 +385,8 @@ class CassetteLifecycleServiceScrubTest {
         open(2000);
         fixture();
 
-        assertThatThrownBy(() -> CassetteLifecycleService.scrubGeneralMetadata(conn, "order", "o-1", Set.of()))
+        assertThatThrownBy(() -> CassetteLifecycleService.scrubGeneralMetadata(conn, "order", "o-1",
+                MessageRouter.computeBucket("order", "o-1", 16), Set.of()))
                 .isInstanceOf(ConflictException.class).hasMessageContaining(ORDERS);
         assertThat(generalMetadata().get(1L)).contains("o-1");
     }
@@ -409,7 +463,10 @@ class CassetteLifecycleServiceScrubTest {
         }
         await().atMost(Duration.ofSeconds(10)).until(() -> locks.tryAcquireExclusive(entityTarget));
         locks.releaseExclusive(entityTarget);
-        assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).as("the work completed")
+                .isZero();
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).as("the repeat confirms it, deleting known_entities")
+                .isOne();
     }
 
     @Test
@@ -422,6 +479,7 @@ class CassetteLifecycleServiceScrubTest {
                     + " kafka_timestamp TIMESTAMPTZ)");
         }
         entityRow("order", "o-1", "shop.broken", 8, T0);
+        stamp("shop.broken");
 
         assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(SQLException.class);
 
@@ -623,7 +681,8 @@ class CassetteLifecycleServiceScrubTest {
                     + " || '\"},\"stamp\":\"s1\"}', '" + SCHEMA + "')::VARIANT" : "NULL") + ", [] FROM range(" + rows + ") r(i)");
             st.execute("INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, topic, kafka_offset,"
                     + " kafka_partition, kafka_timestamp, kafka_value, headers) SELECT " + at + ", 'o-' || (i % 50000),"
-                    + " (i % 50000) % 16, '" + ORDERS + "', i, 0, " + at + ", repeat('x', 200)::BLOB, [] FROM range("
+                    + " CASE WHEN i % 50000 = 7 THEN " + MessageRouter.computeBucket("order", "o-7", 16)
+                    + " ELSE (i % 50000) % 16 END, '" + ORDERS + "', i, 0, " + at + ", repeat('x', 200)::BLOB, [] FROM range("
                     + rows + ") r(i)");
         }
         DuckDBTestSupport.flushInlinedData(conn);

@@ -40,13 +40,17 @@ import java.util.Set;
  *       type recreated under the same name doesn't inherit stale ids).</li>
  * </ul>
  * Only rows still naming the type are touched (a repeat finds nothing), and only general tables whose {@code metadata}
- * is VARIANT (others are never read through the index). Compaction's locks are taken for the entity type and, up
+ * is VARIANT (others are never read through the index) of topics with a stamp ({@link IndexedTopics}): a topic the
+ * index never wrote to is neither locked nor scanned, so with the index never enabled these paths only delete. Compaction's locks are taken for the entity type and, up
  * front, for the general tables of the type's entity-row topics and mapped topics (409 when a merge holds one); a
  * table the transaction finds beyond those (a topic newly routed to the type) is locked before it is rewritten, or the
  * request fails with 409. The work runs on its own {@code duplicate()} of the shared connection ({@code http_timeout}
  * 30 s), never holding the shared monitor across the rewrite; a commit conflict with a concurrent append is retried
  * ({@link #ATTEMPTS}), then 409 with nothing changed. It doesn't use the write channel's drain: these rewrites can be
  * large and would stall the recorders.
+ *
+ * <p>It also runs the GDPR erasure's first step ({@link #eraseUnlessIndexed}): when no stamped topic needs a scrub, the
+ * erasure is a bucket-pruned DELETE on this service's own connection, never on the drain.
  */
 @Service
 public class EntityIndexScrubService {
@@ -136,6 +140,7 @@ public class EntityIndexScrubService {
                 upFront = new LinkedHashSet<>(tablesOf(lake, entityTopics(lake, type).keySet()));
                 upFront.addAll(tablesOf(lake, mappedTopics));
                 if (everyGeneralTable) upFront.addAll(allGeneralTables(lake));
+                upFront.retainAll(IndexedTopics.stampedGeneralTables(lake));   // the transaction re-checks
             }
             for (String table : upFront) lock(table, held);
             Runnable hook = beforeTransactionHook;
@@ -143,10 +148,11 @@ public class EntityIndexScrubService {
             long[] counts = inTransaction(lake, type, tx -> {
                 long[] c = new long[2];
                 Map<String, OffsetDateTime[]> topics = entityTopics(tx, type);   // this transaction's snapshot
+                Set<String> stamped = IndexedTopics.stampedGeneralTables(tx);   // read after the lake: see IndexedTopics
                 if (truncate) {
                     for (Map.Entry<String, OffsetDateTime[]> t : topics.entrySet()) {
                         String table = generalTable(t.getKey());
-                        if (!variantMetadata(tx, table)) continue;
+                        if (!stamped.contains(table) || !variantMetadata(tx, table)) continue;
                         lock(table, held);
                         c[0] += scrubPositions(tx, type, t.getKey(), table, t.getValue());
                     }
@@ -158,6 +164,7 @@ public class EntityIndexScrubService {
                     topicSet.addAll(mappedTopics);
                     Set<String> tables = new LinkedHashSet<>(tablesOf(tx, topicSet));
                     if (everyGeneralTable) tables.addAll(allGeneralTables(tx));
+                    tables.retainAll(stamped);
                     for (String table : tables) {
                         lock(table, held);
                         c[0] += scrubAll(tx, type, table);
@@ -249,24 +256,35 @@ public class EntityIndexScrubService {
     }
 
     @FunctionalInterface
-    private interface TxWork {
-        long[] run(Connection tx) throws SQLException;
+    private interface TxWork<T> {
+        T run(Connection tx) throws SQLException;
     }
 
-    private static long[] inTransaction(Connection lake, String type, TxWork work) throws SQLException {
+    private static long[] inTransaction(Connection lake, String type, TxWork<long[]> work) throws SQLException {
+        return inTransaction(lake, "index scrub of entity type " + type, work, () -> {
+            throw new ConflictException(("The change to entity type '%s' kept conflicting with concurrent writes "
+                    + "after %d attempts; nothing was changed, retry later").formatted(type, ATTEMPTS));
+        });
+    }
+
+    /** What to do once every attempt lost its commit race: return a value or throw. */
+    @FunctionalInterface
+    private interface Exhausted<T> {
+        T get() throws SQLException;
+    }
+
+    /** {@code work} in one transaction, retried ({@link #ATTEMPTS}) while its commit conflicts. */
+    private static <T> T inTransaction(Connection lake, String description, TxWork<T> work, Exhausted<T> exhausted)
+            throws SQLException {
         DuckDbSession session = new DuckDbSession(lake);
-        String description = "index scrub of entity type " + type;
         for (int attempt = 1; ; attempt++) {
             try {
-                long[][] out = new long[1][];
-                session.inTransaction(description, tx -> out[0] = work.run(tx));
-                return out[0];
+                List<T> out = new ArrayList<>(1);
+                session.inTransaction(description, tx -> out.add(work.run(tx)));
+                return out.getFirst();
             } catch (SQLException e) {
                 if (!DuckDbErrors.isCommitConflict(e)) throw e;
-                if (attempt >= ATTEMPTS) {
-                    throw new ConflictException(("The change to entity type '%s' kept conflicting with concurrent writes "
-                            + "after %d attempts; nothing was changed, retry later").formatted(type, attempt));
-                }
+                if (attempt >= ATTEMPTS) return exhausted.get();
                 long delay = RETRY_BASE_DELAY_MS << (attempt - 1);
                 log.info("{} conflicted with a concurrent write (attempt {}/{}), retrying in {} ms", description, attempt,
                         ATTEMPTS, delay);
@@ -278,6 +296,85 @@ public class EntityIndexScrubService {
                 }
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // GDPR erasure, first step
+    // -------------------------------------------------------------------------
+
+    /**
+     * What {@link #eraseUnlessIndexed} did: the entity rows deleted ({@link #done()}), or nothing, because general
+     * tables need a scrub ({@code tablesToScrub}) or every attempt lost its commit race ({@code conflicted}).
+     */
+    public record Erasure(long deleted, List<String> tablesToScrub, boolean conflicted) {
+        public boolean done() {
+            return !conflicted && tablesToScrub.isEmpty();
+        }
+    }
+
+    /**
+     * The GDPR erasure when no general row can name the id: in one transaction on this service's own
+     * {@code duplicate()}, finds the topics of the id's entity rows; unless one of them is stamped
+     * ({@link IndexedTopics}) and has a general table, deletes the id's rows. Otherwise changes nothing and returns the
+     * general tables the erasure must scrub (on the write channel's drain). Every entity-table statement is pruned to
+     * {@code bucket} (the id's bucket; {@code null}: unpruned). A commit conflict is retried ({@link #ATTEMPTS}); after
+     * that nothing changed and the result is {@code conflicted}. The caller holds compaction's lock for the type.
+     */
+    public Erasure eraseUnlessIndexed(String type, String entityId, Integer bucket) throws SQLException {
+        SchemaManager.validateEntityType(type);
+        String description = "GDPR delete of an entity_" + type + " id";
+        try (Connection lake = duckDB.unwrap(DuckDBConnection.class).duplicate()) {
+            try (Statement st = lake.createStatement()) {
+                st.execute("SET http_timeout = " + HTTP_TIMEOUT_SECONDS);
+            }
+            synchronized (lake) {
+                return inTransaction(lake, description, tx -> {
+                    List<String> tables = generalTablesToScrub(tx, type, entityId, bucket);
+                    if (!tables.isEmpty()) return new Erasure(0, tables, false);
+                    try (PreparedStatement ps = tx.prepareStatement("DELETE FROM lake.main.entity_" + type
+                            + " WHERE entity_id = ?" + bucketPredicate(bucket))) {
+                        bind(ps, entityId, bucket);
+                        return new Erasure(ps.executeUpdate(), List.of(), false);
+                    }
+                }, () -> new Erasure(0, List.of(), true));
+            }
+        }
+    }
+
+    /**
+     * The existing general tables of the stamped topics of the id's entity rows (stamps read after the lake: see
+     * {@link IndexedTopics}). The type must be validated.
+     */
+    public static List<String> generalTablesToScrub(Connection conn, String type, String entityId, Integer bucket)
+            throws SQLException {
+        List<String> topics = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT DISTINCT topic FROM lake.main.entity_" + type
+                + " WHERE entity_id = ?" + bucketPredicate(bucket) + " ORDER BY topic")) {
+            bind(ps, entityId, bucket);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) topics.add(rs.getString(1));
+            }
+        }
+        Set<String> stamped = IndexedTopics.stampedTopics(conn);
+        List<String> tables = new ArrayList<>();
+        for (String topic : topics) {
+            String table = generalTable(topic);
+            if (stamped.contains(topic) && !tables.contains(table) && lakeTableExists(conn, table)) tables.add(table);
+        }
+        return tables;
+    }
+
+    /** {@code " AND bucket = ?"}, or nothing when the bucket is unknown. */
+    public static String bucketPredicate(Integer bucket) {
+        return bucket == null ? "" : " AND bucket = ?";
+    }
+
+    /** Binds the id at 1, then the bucket at 2 when there is one; returns the next parameter index. */
+    public static int bind(PreparedStatement ps, String entityId, Integer bucket) throws SQLException {
+        ps.setString(1, entityId);
+        if (bucket == null) return 2;
+        ps.setInt(2, bucket);
+        return 3;
     }
 
     private static String generalTable(String topic) {
