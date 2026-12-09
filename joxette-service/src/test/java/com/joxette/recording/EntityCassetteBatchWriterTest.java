@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
@@ -176,6 +177,35 @@ class EntityCassetteBatchWriterTest {
              ResultSet rs = st.executeQuery("SELECT headers FROM " + TABLE)) {
             assertThat(rs.next()).isTrue();
             assertThat(rs.getObject("headers")).as("empty headers must be [] not NULL").isNotNull();
+        }
+    }
+
+    /**
+     * The key is bound as its UTF-8 bytes (it used to be bound with setString: a VARCHAR -> BLOB cast that decodes
+     * {@code \xHH} escapes and fails the whole batch on a non-ASCII key or a dangling backslash). Routing by key reads
+     * the message's key, not the stored bytes, so the entity id is the key, as before.
+     */
+    @ParameterizedTest(name = "[{index}] {0}")
+    @MethodSource("com.joxette.recording.CassetteBatchWriterTest#awkwardKeys")
+    void writeBatch_awkwardKey_writesEveryRowStoresTheKeyByteExactAndRoutesByTheKey(String key) throws Exception {
+        com.joxette.replay.EntityIdExtractor extractor = new com.joxette.replay.EntityIdExtractor();
+        List<WriteBatch.EntityWriteItem> items = new java.util.ArrayList<>();
+        String[] keys = {"before", key, "after"};
+        for (int offset = 0; offset < keys.length; offset++) {
+            KafkaMessage msg = message("orders.events", 0, offset, 0L, keys[offset], null, List.of());
+            String entityId = extractor.extract(msg, com.joxette.management.IdSource.KEY, null).orElse("ORD-" + offset);
+            items.add(item(new EntityRoute(ENTITY_TYPE, entityId, 0, null, "orders.events"), msg));
+        }
+
+        writer.writeBatch(items);
+
+        assertThat(DuckDBTestSupport.countRows(duckDB, TABLE)).isEqualTo(3);
+        try (Statement st = duckDB.createStatement();
+             ResultSet rs = st.executeQuery("SELECT entity_id, kafka_key FROM " + TABLE + " WHERE kafka_offset = 1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(readBlob(rs, "kafka_key"))
+                    .isEqualTo(key == null ? null : key.getBytes(StandardCharsets.UTF_8));
+            assertThat(rs.getString("entity_id")).isEqualTo(key == null || key.isBlank() ? "ORD-1" : key);
         }
     }
 

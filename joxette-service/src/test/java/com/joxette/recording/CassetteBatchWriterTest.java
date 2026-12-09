@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
@@ -18,6 +19,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -186,6 +188,34 @@ class CassetteBatchWriterTest {
         assertThat(queryHeaders()).containsExactly(
                 new Object[]{"x-value", awkward},
                 new Object[]{awkward, "key-test"});
+    }
+
+    /**
+     * The key is bound as its UTF-8 bytes. It used to be bound with setString, a VARCHAR -> BLOB cast that
+     * decodes {@code \xHH} escapes: a backslash key was mangled, and a non-ASCII key or a dangling backslash
+     * failed the whole batch (every other record in it included).
+     */
+    @ParameterizedTest(name = "[{index}] {0}")
+    @MethodSource("awkwardKeys")
+    void writeBatch_awkwardKey_writesEveryRowAndStoresTheKeyByteExact(String key) throws Exception {
+        List<ConsumerRecord<String, byte[]>> batch = List.of(
+                record(0, 0L, 0L, "before", null, new RecordHeaders()),
+                record(0, 1L, 0L, key, null, new RecordHeaders()),
+                record(0, 2L, 0L, "after", null, new RecordHeaders()));
+
+        writer.writeBatch(batch, java.util.Arrays.asList(null, null, null));
+
+        assertThat(DuckDBTestSupport.countRows(duckDB, TABLE)).isEqualTo(3);
+        try (Statement st = duckDB.createStatement();
+             ResultSet rs = st.executeQuery("SELECT kafka_key FROM " + TABLE + " WHERE kafka_offset = 1")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(readBlob(rs, "kafka_key"))
+                    .isEqualTo(key == null ? null : key.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    static Stream<String> awkwardKeys() {
+        return Stream.of("a\\b", "a\\x41b", "trail\\", "\u00e9", "\ud83d\ude00", "", null, "a\u0000b", "k-1");
     }
 
     @Test

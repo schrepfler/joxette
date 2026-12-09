@@ -301,3 +301,26 @@ timeline's `matcher:<type>` dimension groups and filters by it, and `GET /v1/tim
   the stamp registry); a deleted matcher shows as `#<position>`, its position in the stamp the recorder writes today or,
   if it isn't there, the most recently registered stamp listing it.
 
+
+## Fixes after release C
+
+### Kafka keys are stored byte-exact
+
+The writers used to bind `kafka_key` with `setString` into the BLOB column, a VARCHAR → BLOB cast that decodes `\xHH`
+escapes. A key holding `\xHH` was stored mangled (`a\x41b` as `aAb`), and any other backslash (`a\b`, a trailing `\`)
+or any non-ASCII character (`é`, emoji) failed the whole write batch, every other record in it included. The writers
+now bind the key's UTF-8 bytes (NULL stays NULL), so every key is stored and `decode(kafka_key)` returns it exactly.
+
+- **Reads.** Replay (`/cassettes/topics/…`, `/cassettes/entities/…`, replay-to-topic, exports) returns the key's text
+  (`COALESCE(TRY(decode(kafka_key)), CAST(kafka_key AS VARCHAR))`, `KafkaKeyText`) instead of DuckDB's escaped BLOB
+  text, which showed a backslash as `\x5C` and non-ASCII bytes as `\xHH`. A transform filter on `$.key` is pushed down
+  against the same text (a non-ASCII filter value used to fail the query). The timeline's `KEY_TEXT` is unchanged.
+- **Index.** Key-source indexed fields are no longer skipped (`coerced`) for a key with a backslash: they are written
+  and read through the index. A key with an unpaired surrogate (never produced by Kafka's string deserializer) has no
+  UTF-8 form and is still skipped.
+- **Old rows.** No stamp or algorithm change is needed. Keys without a backslash that were stored (ASCII; any non-ASCII
+  key failed its batch) have the same bytes before and after the fix. Keys stored mangled through a `\xHH` escape keep
+  their mangled bytes, and their metadata lists the key field in `skipped`, so reads fall back to decoding them, as
+  before. For such a row whose stored bytes are not UTF-8 (`\xFF` stored as the byte 0xFF), replay still returns the
+  escaped text it always did; one whose stored bytes are UTF-8 (`a\x5Cb` stored as `a\b`) now replays as the decoded
+  text.

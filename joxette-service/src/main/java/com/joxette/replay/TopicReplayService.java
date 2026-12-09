@@ -86,7 +86,8 @@ public class TopicReplayService implements CassetteSource {
     private static final Field<Long>           F_OFFSET       = DSL.field(DSL.name("kafka_offset"),     Long.class);
     private static final Field<OffsetDateTime> F_TIMESTAMP    = DSL.field(DSL.name("kafka_timestamp"),  OffsetDateTime.class);
     private static final Field<OffsetDateTime> F_RECORDED_AT  = DSL.field(DSL.name("recorded_at"),      OffsetDateTime.class);
-    private static final Field<String>         F_KEY          = DSL.field(DSL.name("kafka_key"),        String.class);
+    /** The key's text, not DuckDB's escaped BLOB text: see {@link KafkaKeyText}. */
+    private static final Field<String>         F_KEY          = KafkaKeyText.SELECTED;
     private static final Field<byte[]>         F_VALUE        = DSL.field(DSL.name("kafka_value"),      byte[].class);
     private static final Field<Object>         F_HEADERS      = DSL.field(DSL.name("headers"),          Object.class);
     private static final Field<String>         F_MESSAGE_TYPE = DSL.field(DSL.name("message_type"),     String.class);

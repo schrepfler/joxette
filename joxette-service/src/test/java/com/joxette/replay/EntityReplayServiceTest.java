@@ -81,6 +81,19 @@ class EntityReplayServiceTest {
                 .isEqualTo(b("{\"order_id\":\"ORD-1\"}"));
     }
 
+    /** Keys are stored as their UTF-8 bytes; replay returns the key text, not DuckDB's escaped BLOB text. */
+    @ParameterizedTest(name = "[{index}] {0}")
+    @org.junit.jupiter.params.provider.MethodSource("com.joxette.recording.CassetteBatchWriterTest#awkwardKeys")
+    void queryEntityEvents_awkwardKey_returnsTheKeyText(String key) throws Exception {
+        Instant ts = Instant.parse("2024-05-01T10:00:00Z");
+        DuckDBTestSupport.insertEntityRow(duckDB, ENTITY_TYPE, "ORD-1", bucketOf("ORD-1"), "testEvent",
+                "orders.events", 0, 0L, ts, Instant.now(), key, b("{}"));
+
+        PagedResponse<EntityRecord> page = service.queryEntityEvents(ENTITY_TYPE, "ORD-1", null, null, 50, null);
+
+        assertThat(page.data()).singleElement().extracting(EntityRecord::key).isEqualTo(key);
+    }
+
     @Test
     void queryEntityEvents_emptyResult_whenEntityNotFound() throws Exception {
         PagedResponse<EntityRecord> page =

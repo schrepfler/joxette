@@ -114,6 +114,26 @@ class TopicReplayServiceTransformTest {
         assertThat(page.data()).extracting(CassetteRecord::partition).doesNotContain(1);
     }
 
+    /**
+     * A filter on {@code $.key} is pushed down against the key's text: comparing the BLOB column to a string literal
+     * would cast the literal to BLOB (decoding {@code \xHH} escapes, failing on non-ASCII text).
+     */
+    @org.junit.jupiter.params.ParameterizedTest(name = "[{index}] {0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"\u00e9", "a\\b", "a\\x41b", "trail\\", "k-1"})
+    void filterDrop_onKey_sqlPushdownComparesTheKeyText(String key) throws Exception {
+        Instant ts = Instant.parse("2024-01-01T10:00:00Z");
+        DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, 0, 0L, ts, Instant.now(), key, null);
+        DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, 0, 1L, ts, Instant.now(), "aAb", null);
+
+        var pipeline = new TransformPipeline(
+                List.of(new FilterDropStep(new Predicate.Leaf("$.key", EQ, key))), null);
+
+        PagedResponse<CassetteRecord> page =
+                service.query(TOPIC, null, null, null, null, null, 50, null, pipeline, "rid");
+
+        assertThat(page.data()).extracting(CassetteRecord::offset).containsExactly(1L);
+    }
+
     // =========================================================================
     // redact step
     // =========================================================================

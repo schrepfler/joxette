@@ -46,12 +46,25 @@ public final class FieldExtractor {
     }
 
     /**
-     * The writer binds the key with {@code setString} into the BLOB column, a VARCHAR → BLOB cast that decodes
-     * {@code \xHH} escapes, so {@code KEY_TEXT} of a key with a backslash may differ from the key: kept, but skipped.
+     * The writer stores the key's UTF-8 bytes ({@code CassetteBatchWriter.keyBytes}), which {@code KEY_TEXT} decodes
+     * back to the key, backslashes and non-ASCII text included. Only a key with an unpaired surrogate has no UTF-8
+     * form (its bytes hold {@code ?} instead): kept, but skipped. Keys deserialized from Kafka never have one.
      */
     private static FieldValue keyText(String key, IndexedFieldType type) {
         FieldValue v = fromText(key, type);
-        return key != null && key.indexOf('\\') >= 0 && !v.skipped() ? FieldValue.issue(v.value(), FieldIssue.COERCED) : v;
+        return key != null && !v.skipped() && hasUnpairedSurrogate(key) ? FieldValue.issue(v.value(), FieldIssue.COERCED) : v;
+    }
+
+    private static boolean hasUnpairedSurrogate(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String firstHeader(List<KafkaMessage.Header> headers, String key) {

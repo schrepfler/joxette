@@ -81,6 +81,18 @@ class TopicReplayServiceTest {
         assertThat(Base64.getUrlDecoder().decode(first.value())).isEqualTo(b("v0"));
     }
 
+    /** Keys are stored as their UTF-8 bytes; replay returns the key text, not DuckDB's escaped BLOB text. */
+    @ParameterizedTest(name = "[{index}] {0}")
+    @org.junit.jupiter.params.provider.MethodSource("com.joxette.recording.CassetteBatchWriterTest#awkwardKeys")
+    void query_awkwardKey_returnsTheKeyText(String key) throws Exception {
+        Instant ts = Instant.parse("2024-01-01T10:00:00Z");
+        DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, 0, 0L, ts, Instant.now(), key, b("v0"));
+
+        PagedResponse<CassetteRecord> page = service.query(TOPIC, null, null, null, null, null, 50, null);
+
+        assertThat(page.data()).singleElement().extracting(CassetteRecord::key).isEqualTo(key);
+    }
+
     @Test
     void query_filtersOnlyMatchingTopic() throws Exception {
         Instant ts = Instant.parse("2024-01-01T10:00:00Z");

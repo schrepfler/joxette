@@ -9,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -130,8 +129,12 @@ class FieldExtractorTest {
                 Arguments.of(IdSource.HEADER, "x-long", STRING, List.of(header("x-long", "y".repeat(1025).getBytes(StandardCharsets.UTF_8))),
                         null, null, TOO_LONG),
                 Arguments.of(IdSource.KEY, null, STRING, List.of(), "k-1", "k-1", null),
-                // the writer's VARCHAR -> BLOB cast decodes backslash escapes: stored key text may differ
-                Arguments.of(IdSource.KEY, null, STRING, List.of(), "a\\x41b", "a\\x41b", COERCED),
+                // the writer stores the key's UTF-8 bytes, so a backslash key reads back as it is
+                Arguments.of(IdSource.KEY, null, STRING, List.of(), "a\\x41b", "a\\x41b", null),
+                Arguments.of(IdSource.KEY, null, STRING, List.of(), "trail\\", "trail\\", null),
+                Arguments.of(IdSource.KEY, null, STRING, List.of(), "\u00e9", "\u00e9", null),
+                // a lone surrogate has no UTF-8 form: the stored bytes hold '?', so the key text is not faithful
+                Arguments.of(IdSource.KEY, null, STRING, List.of(), "a\ud800b", "a\ud800b", COERCED),
                 Arguments.of(IdSource.KEY, null, DOUBLE, List.of(), "2.5", 2.5, COERCED),
                 Arguments.of(IdSource.KEY, null, STRING, List.of(), null, null, null));
     }
@@ -228,34 +231,35 @@ class FieldExtractorTest {
     }
 
     /**
-     * Keys the writer can store: it binds the key with setString into the BLOB column, a VARCHAR -> BLOB cast that
-     * decodes {@code \xHH} escapes and rejects non-ASCII text and dangling backslashes (the batch fails).
+     * Every key the writer stores: it binds the key's UTF-8 bytes into the BLOB column (until the fix it bound the
+     * key with setString, a VARCHAR -> BLOB cast that decoded {@code \xHH} escapes and failed the batch on non-ASCII
+     * text or a dangling backslash, so backslash keys were skipped). No key is skipped any more, and every one reads
+     * back through the plan's schema exactly as the read path's {@code KEY_TEXT} decodes the stored key.
      */
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"k-1", "a b", "a\u0000b", "a\\x41b"})
-    void keySource_nonSkippedValues_readBackAsKeyText(String key) throws SQLException {
+    @ParameterizedTest(name = "[{index}] {0}")
+    @MethodSource("com.joxette.recording.CassetteBatchWriterTest#awkwardKeys")
+    void keySource_everyKey_isIndexedAndReadsBackAsKeyText(String key) throws SQLException {
         IndexedFieldConfig field = new IndexedFieldConfig("f", IdSource.KEY, null, STRING);
         FieldValue fv = FieldExtractor.extract(field, new KafkaMessage("t", 0, 0, 0, key, null, List.of()), new ParsedValue(null));
 
-        // Bound the way CassetteBatchWriter binds the key: setString into a BLOB column of an INSERT.
+        assertThat(fv.skipped()).as("skipped").isFalse();
+        // Bound the way CassetteBatchWriter binds the key: its UTF-8 bytes into a BLOB column of an INSERT.
         try (var st = conn.createStatement()) {
             st.execute("CREATE OR REPLACE TEMP TABLE key_parity (k BLOB, m VARIANT)");
         }
         try (PreparedStatement ins = conn.prepareStatement("INSERT INTO key_parity VALUES (?, from_json(?, '"
                 + plan(field).schema() + "')::VARIANT)")) {
-            ins.setString(1, key);
+            ins.setBytes(1, key == null ? null : key.getBytes(StandardCharsets.UTF_8));
             ins.setString(2, storedJson(field, fv));
             ins.executeUpdate();
         }
         try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT CAST(m.fields.f AS VARCHAR), COALESCE(TRY(decode(k)), base64(k)) FROM key_parity")) {
+                "SELECT CAST(m.fields.f AS VARCHAR), " + com.joxette.timeline.StreamSql.KEY_TEXT.replace("kafka_key", "k")
+                        + " FROM key_parity")) {
             try (ResultSet rs = ps.executeQuery()) {
                 assertThat(rs.next()).isTrue();
-                if (!fv.skipped()) {
-                    assertThat(rs.getString(1)).as("stored text").isEqualTo(rs.getString(2));
-                } else {
-                    assertThat(rs.getString(1)).as("a skipped key really differs").isNotEqualTo(rs.getString(2));
-                }
+                assertThat(rs.getString(1)).as("stored text").isEqualTo(rs.getString(2));
+                assertThat(rs.getString(2)).as("KEY_TEXT").isEqualTo(key);
             }
         }
     }

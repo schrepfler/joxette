@@ -130,9 +130,9 @@ class TopicLifecycleActorRestartLeakTest {
      */
     @Test
     void restartAfterSinkFailure_survivesRepeatedRealFailuresEndToEnd() throws Exception {
-        // kafka_key is declared INTEGER here (schema mismatch vs. the VARCHAR key
+        // kafka_key is declared INTEGER here (schema mismatch vs. the BLOB key
         // TopicRecorder actually binds) so every write throws DuckDB's
-        // "Conversion Error: Could not convert string '...' to INT32" — a message
+        // "Conversion Error: Unimplemented type for cast (BLOB -> INTEGER)" — a message
         // with no recognized non-transient prefix, so DuckDbErrors.isTransient()
         // classifies it as transient (see docs/write-resilience.md, "denylist-first
         // strategy"). With writeRetryMaxAttempts=1, the very first failed write

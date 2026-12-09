@@ -168,7 +168,7 @@ public class CassetteBatchWriter implements AutoCloseable {
                 ps.setLong(idx++, record.offset());
                 ps.setInt(idx++, record.partition());
                 ps.setTimestamp(idx++, new Timestamp(record.timestamp()));
-                ps.setString(idx++, record.key());
+                ps.setBytes(idx++, keyBytes(record.key()));
                 ps.setBytes(idx++, record.value());
                 if (metadata != null) {
                     IndexedMetadata bound = bindMetadata(ps, idx++, metadata.get(i));
@@ -231,6 +231,15 @@ public class CassetteBatchWriter implements AutoCloseable {
     // -----------------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------------
+
+    /**
+     * The key as stored in the {@code kafka_key} BLOB column: its UTF-8 bytes, NULL for a NULL key. Binding the key
+     * with {@code setString} instead is a VARCHAR -> BLOB cast that decodes {@code \xHH} escapes, so a key with a
+     * backslash was mangled and a non-ASCII key or a dangling backslash failed the whole batch.
+     */
+    static byte[] keyBytes(String key) {
+        return key == null ? null : key.getBytes(StandardCharsets.UTF_8);
+    }
 
     /**
      * Replaces characters that are not valid in a DuckDB identifier with

@@ -164,7 +164,7 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
                 ps.setLong(idx++, msg.offset());
                 ps.setInt(idx++, msg.partition());
                 ps.setTimestamp(idx++, new Timestamp(msg.timestampMs()));
-                ps.setString(idx++, msg.key());
+                ps.setBytes(idx++, CassetteBatchWriter.keyBytes(msg.key()));
                 ps.setBytes(idx++, msg.value());
                 if (bindMetadata) {
                     IndexedMetadata bound = CassetteBatchWriter.bindMetadata(ps, idx++, rwm.metadata(), log,

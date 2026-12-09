@@ -1,5 +1,6 @@
 package com.joxette.replay.transform.steps;
 
+import com.joxette.replay.KafkaKeyText;
 import com.joxette.replay.transform.Predicate;
 import com.joxette.replay.transform.TransformStep;
 import org.jooq.Condition;
@@ -54,6 +55,8 @@ public final class SqlPushdownAnalyzer {
             "$.key",         "kafka_key",
             "$.recorded_at", "recorded_at"
     );
+
+    private static final String KEY_COLUMN = "kafka_key";
 
     /** String-typed column names (support CONTAINS and MATCHES pushdown). */
     private static final Set<String> STRING_COLUMNS = Set.of("topic", "kafka_key");
@@ -164,7 +167,7 @@ public final class SqlPushdownAnalyzer {
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Condition toPushdownCondition(FilterDropStep fds) {
         String             col      = COLUMN_MAP.get(fds.field());
-        Field              rawField = DSL.field(DSL.name(col));
+        Field              rawField = column(col);
         Object             coerced  = coerce(fds.field(), fds.value());
         Predicate.Operator op       = fds.operator(); // non-null: canPushDown guarantees this
 
@@ -177,11 +180,11 @@ public final class SqlPushdownAnalyzer {
             case LT  -> rawField.greaterOrEqual(DSL.inline(coerced));
             case LTE -> rawField.greaterThan(DSL.inline(coerced));
             case CONTAINS -> {
-                Field<String> sf = DSL.field(DSL.name(col), String.class);
+                Field<String> sf = stringColumn(col);
                 yield sf.notContains(DSL.inline(String.valueOf(fds.value())));
             }
             case MATCHES -> {
-                Field<String> sf = DSL.field(DSL.name(col), String.class);
+                Field<String> sf = stringColumn(col);
                 yield DSL.not(DSL.condition(
                         "regexp_matches({0}, {1})",
                         sf,
@@ -215,7 +218,7 @@ public final class SqlPushdownAnalyzer {
         return switch (predicate) {
             case Predicate.Leaf leaf -> {
                 String col      = COLUMN_MAP.get(leaf.field());
-                Field  rawField = DSL.field(DSL.name(col));
+                Field  rawField = column(col);
                 Object coerced  = coerce(leaf.field(), leaf.value());
                 yield switch (leaf.operator()) {
                     case EQ          -> rawField.equal(DSL.inline(coerced));
@@ -225,11 +228,11 @@ public final class SqlPushdownAnalyzer {
                     case LT          -> rawField.lessThan(DSL.inline(coerced));
                     case LTE         -> rawField.lessOrEqual(DSL.inline(coerced));
                     case CONTAINS -> {
-                        Field<String> sf = DSL.field(DSL.name(col), String.class);
+                        Field<String> sf = stringColumn(col);
                         yield sf.contains(DSL.inline(String.valueOf(leaf.value())));
                     }
                     case MATCHES -> {
-                        Field<String> sf = DSL.field(DSL.name(col), String.class);
+                        Field<String> sf = stringColumn(col);
                         yield DSL.condition("regexp_matches({0}, {1})",
                                 sf, DSL.inline(String.valueOf(leaf.value())));
                     }
@@ -253,6 +256,19 @@ public final class SqlPushdownAnalyzer {
             }
             case Predicate.Not not -> buildPositiveCondition(not.predicate()).not();
         };
+    }
+
+    /**
+     * The column a predicate compares. {@code kafka_key} is a BLOB: it is compared as the key's text (the text replay
+     * returns), never as the BLOB itself, which would cast the string literal to BLOB, decoding {@code \xHH} escapes
+     * and failing on non-ASCII text.
+     */
+    private static Field<?> column(String col) {
+        return KEY_COLUMN.equals(col) ? KafkaKeyText.field() : DSL.field(DSL.name(col));
+    }
+
+    private static Field<String> stringColumn(String col) {
+        return KEY_COLUMN.equals(col) ? KafkaKeyText.field() : DSL.field(DSL.name(col), String.class);
     }
 
     // -------------------------------------------------------------------------
