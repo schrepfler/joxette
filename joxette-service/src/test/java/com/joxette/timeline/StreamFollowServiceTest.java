@@ -4,14 +4,22 @@ import com.joxette.api.error.ConflictException;
 import com.joxette.api.sse.SseEventWriter;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.config.events.TopicConfigChanged;
+import com.joxette.index.IndexedMetadata;
+import com.joxette.index.StampRegistry;
+import com.joxette.index.TopicIndexPlan;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
+import com.joxette.management.EntitySourceConfig.MatcherConfig;
+import com.joxette.management.IdSource;
 import com.joxette.recording.CassetteRecordingBus;
+import com.joxette.recording.IndexRowCountsTestSupport;
 import com.joxette.recording.WriteBatch;
 import com.joxette.recording.WriteResult;
 import com.joxette.replay.CassetteRecord;
 import com.joxette.replay.EntityRecord;
 import com.joxette.replay.EntityRoute;
 import com.joxette.replay.KafkaMessage;
+import com.joxette.replay.MessageRouter;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,8 +29,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -234,7 +244,7 @@ class StreamFollowServiceTest {
             assertThat(bus.activeSubscriptionCount()).isEqualTo(1);
             KafkaMessage m = new KafkaMessage("orders.events", 0, 42L, 1_700_000_000_000L, "k",
                     "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8), List.of());
-            bus.publish(new WriteBatch("orders.events", java.util.Set.of(), List.of(), List.of(), List.of(),
+            bus.publish(new WriteBatch("orders.events", Set.of(), List.of(), List.of(), List.of(),
                     List.of(new WriteBatch.EntityWriteItem(List.of(new EntityRoute("order", "o-1", 0, null, "orders.events")), m)),
                     java.util.concurrent.CompletableFuture.completedFuture(new WriteResult("orders.events", 1, 0))));
             await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> assertThat(emitter.data)
@@ -349,19 +359,17 @@ class StreamFollowServiceTest {
     @ParameterizedTest(name = "read-enabled={0}")
     @CsvSource({"true, f-meta, 2", "false, f-router, 0"})
     void aSessionAttributesFromTheBusMetadata_whenReadsAreOn(boolean readEnabled, String expected, int expectedLoads) {
-        com.joxette.index.TopicIndexPlan plan = com.joxette.index.TopicIndexPlan.build("feed",
-                List.of(new com.joxette.index.TopicIndexPlan.EntityRule("fixture", List.of(new com.joxette.management.EntitySourceConfig
-                        .MatcherConfig(null, com.joxette.management.IdSource.VALUE, "$.id")))), List.of());
+        TopicIndexPlan plan = TopicIndexPlan.build("feed",
+                List.of(new TopicIndexPlan.EntityRule("fixture", List.of(new MatcherConfig(null, IdSource.VALUE, "$.id")))), List.of());
         AtomicInteger loads = new AtomicInteger();
-        com.joxette.index.StampRegistry registry = new com.joxette.index.StampRegistry(() -> {
+        StampRegistry registry = new StampRegistry(() -> {
             loads.incrementAndGet();
-            return new com.joxette.index.StampRegistry.Snapshot(
-                    Map.of(plan.stamp(), com.joxette.index.TopicIndexPlan.parseCanonical(plan.canonicalConfig())),
-                    Map.of("feed", List.of(plan.stamp())), Map.of(), java.util.Set.of("general_feed"));
+            return new StampRegistry.Snapshot(Map.of(plan.stamp(), TopicIndexPlan.parseCanonical(plan.canonicalConfig())),
+                    Map.of("feed", List.of(plan.stamp())), Map.of(), Set.of("general_feed"));
         });
-        com.joxette.replay.MessageRouter router = mock(com.joxette.replay.MessageRouter.class);
+        MessageRouter router = mock(MessageRouter.class);
         when(router.resolveEntityRoutes(any())).thenReturn(List.of(new EntityRoute("fixture", "f-router", 0, null, "feed")));
-        IndexReadResolver resolver = new IndexReadResolver(registry, () -> readEnabled, t -> java.util.Set.of("fixture"));
+        IndexReadResolver resolver = new IndexReadResolver(registry, () -> readEnabled, t -> Set.of("fixture"));
         when(catalog.resolve(any())).thenReturn(ResolvedSource.ofTopics(List.of("feed"), Map.of()));
         when(catalog.laneStates(any())).thenReturn(Map.of("feed", LaneStatus.State.RECORDING));
         CassetteRecordingBus bus = new CassetteRecordingBus(props);
@@ -371,13 +379,11 @@ class StreamFollowServiceTest {
         try {
             for (long offset = 1; offset <= 2; offset++) {
                 if (offset == 2) registry.invalidate();   // a router reload mid-session
-                com.joxette.index.IndexedMetadata md = com.joxette.index.IndexedMetadata.of(plan, Map.of("fixture", "f-meta"), Map.of(),
-                        Map.of());
-                org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> r = new org.apache.kafka.clients.consumer.ConsumerRecord<>(
-                        "feed", 0, offset, "k", "{}".getBytes());
-                WriteBatch wb = WriteBatch.of("feed", List.of(r), List.of(r), java.util.Arrays.asList((String) null), List.of(),
+                IndexedMetadata md = IndexedMetadata.of(plan, Map.of("fixture", "f-meta"), Map.of(), Map.of());
+                ConsumerRecord<String, byte[]> r = new ConsumerRecord<>("feed", 0, offset, "k", "{}".getBytes());
+                WriteBatch wb = WriteBatch.of("feed", List.of(r), List.of(r), Arrays.asList((String) null), List.of(),
                         List.of(md), plan);
-                bus.publish(wb, com.joxette.recording.IndexRowCountsTestSupport.generalStored(0));
+                bus.publish(wb, IndexRowCountsTestSupport.generalStored(0));
                 long n = offset;
                 await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> assertThat(emitter.data)
                         .anySatisfy(d -> assertThat(d).contains("\"offset\":" + n).contains("\"id\":\"" + expected + "\"")));

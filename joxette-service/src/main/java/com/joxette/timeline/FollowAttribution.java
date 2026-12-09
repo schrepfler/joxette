@@ -20,7 +20,9 @@ import java.util.function.LongSupplier;
  * </ul>
  * The per-record check is two volatile reads and a clock read. The registry is loaded at most once per invalidation or
  * TTL (by {@link StampRegistry#current()}, on the timeline's duplicate connections), never per record and never on the
- * bus's publish worker. A record stamped by a config the set doesn't trust (yet) falls back to the router, as today. With
+ * bus's publish worker. The first feed to map a record after an invalidate (or TTL expiry) may therefore load the
+ * registry inline on its own virtual thread, delaying that feed's events by the load's duration (bounded by the
+ * timeline query timeout). A record stamped by a config the set doesn't trust (yet) falls back to the router, as today. With
  * reads off the set is {@link IndexReadResolver.Attribution#NONE} and the registry is never loaded.
  */
 final class FollowAttribution {

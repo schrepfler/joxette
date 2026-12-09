@@ -119,4 +119,26 @@ class FollowAttributionTest {
 
         assertThat(a.current()).isEqualTo(IndexReadResolver.Attribution.NONE);
     }
+
+    /**
+     * Entity and entity type sources read the entity table's metadata: the set is the routed topics' trusted stamps when
+     * that table's metadata is VARIANT, NONE when it is JSON (as history).
+     */
+    @ParameterizedTest(name = "{0}, variant={1}")
+    @CsvSource({"entity, true", "entity, false", "entityType, true", "entityType, false"})
+    void entitySources_areGatedOnTheirEntityTable(String kind, boolean variant) {
+        StampRegistry registry = new StampRegistry(() -> {
+            loads.incrementAndGet();
+            return new StampRegistry.Snapshot(Map.of(V1.stamp(), TopicIndexPlan.parseCanonical(V1.canonicalConfig())),
+                    Map.of("feed", List.of(V1.stamp())), Map.of(),
+                    variant ? Set.of("general_feed", "entity_fixture") : Set.of("general_feed"));
+        });
+        ResolvedSource src = kind.equals("entity")
+                ? ResolvedSource.ofEntity("fixture", "f-1", 16, List.of("feed"), Map.of())
+                : ResolvedSource.ofEntityType("fixture", List.of("feed"), Map.of());
+        FollowAttribution a = new FollowAttribution(new IndexReadResolver(registry, () -> true, t -> today.get()), src);
+
+        assertThat(a.current().byStamp()).isEqualTo(variant ? Map.of(V1.stamp(), Set.of("fixture")) : Map.of());
+        assertThat(loads).hasValue(1);
+    }
 }

@@ -685,12 +685,43 @@ registry refreshes every 30 s and after each local router reload (`MessageRouter
 
 ### 8.6 Live parity (follow)
 
-The recording bus records (`CassetteRecord`, `EntityRecord`) carry the message's `IndexedMetadata` and stamp.
-`EventValues` uses them under the same rules as history: a substituted dimension reads the indexed value when the
-record's stamp is in `<S>` and the field isn't skipped, else it decodes as today. Entity dimensions and dim chips on
-topic sources read `metadata.entities` when present, else today's `resolveEntityRoutes`. Because the bus record and the
-stored row hold the same metadata, live and history agree, including on edge cases such as a non-scalar value under a
-`string` field (skipped, so both decode).
+As built (C7). The recording bus records (`CassetteRecord`, `EntityRecord`) carry the message's metadata JSON
+(`indexMetadata`) only for rows stored with non-NULL metadata (B3), so a record never claims an index its stored row
+lacks.
+
+- **Which stamps are trusted.** Each follow session uses an attribution set from `IndexReadResolver.attribution(src)`:
+  the as-built trust rule of 8.3. A stamp is trusted only when the entity types it routes equal those the live router
+  routes for its topic today (`MessageRouter.routedEntityTypes`). As in history, the set is empty unless every table the
+  live records come from has a VARIANT `metadata` column: the general tables for a topics source (with or without entity
+  lanes), the entity table for `entity=` / `entityType=`. Reads are active only while `joxette.index.enabled` and
+  `joxette.index.read-enabled` are both on. When reads are off, the set is empty, the metadata isn't parsed, the registry
+  is never loaded and events are identical to before.
+- **json/header/key dimensions** (lanes, colour, filters, dim chips) keep decoding the record. A non-skipped indexed
+  value equals the decoded text by construction, so the result is identical to history's arm I, and the session needs
+  no field values.
+- **Topic sources without entity lanes.** A record whose stamp is trusted takes its attribution (first type in type
+  order), entity filters and entity dim chips from `metadata.entities`, restricted to the stamp's types. Otherwise
+  (untrusted stamp, no metadata, unreadable metadata) the router (`resolveEntityRoutes`) decides, as before.
+- **Entity sources and entity lanes.** Lane ids, and entity filters on other types, come from trusted metadata, else
+  from the router. History reads both from entity tables, which hold ingest-time ids too. Dim chips on an entity type
+  other than the rows' own are always judged by the router, as history judges them (`missesRoutedDim`).
+- **Refresh rule.** The set is resolved when the session opens, on the request thread. A feed re-resolves it on its own
+  virtual thread, while mapping a record, in two cases:
+  - the stamp registry's generation moved: a local router reload invalidates the registry, and every load moves it;
+  - the registry TTL (30 s) has passed since the last resolve.
+
+  The check costs two volatile reads and one clock read. A re-resolve may load the registry through
+  `StampRegistry.current()` (timeline duplicate connections) inline on that feed's thread. That happens at most once per
+  invalidation or TTL, never per record, and never on the bus publish worker.
+- **Staleness windows.** Two changes can take up to about one TTL before a session follows them: switching
+  `read-enabled` at runtime, and a stamp another node has just registered. Until then those records fall back to the
+  router, which is safe.
+- **Accepted divergences.**
+  - A live record on entity lanes whose stamp isn't (yet) trusted gets its lane id from the router, while history reads
+    the entity table. This only happens in a reload race, because a live record normally carries the current router's
+    stamp.
+  - Partial writes: a record whose general or entity row was stored without metadata is followed by the router, while
+    history reads whatever was stored.
 
 ### 8.7 Field suggestions endpoint (existing reader of `metadata`)
 
