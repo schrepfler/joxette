@@ -60,6 +60,8 @@ class IndexPreviewServiceTest {
 
     Connection conn;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
     IndexPreviewService service;
     MessageRouter router;
     ConfigRepository config;
@@ -77,7 +79,8 @@ class IndexPreviewServiceTest {
         config.upsertSource("fixture", "feed", "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.fixtureId")));
         index.replaceFields("feed", List.of(new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING)));
         router = new MessageRouter(config, new EntityIdExtractor(), new JoxetteMetrics(new SimpleMeterRegistry()), index, props);
-        executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 2);
+        executorBase = ((DuckDBConnection) conn).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(5), 2);
         service = new IndexPreviewService(config, index, router, new EntityIdExtractor(), executor, props);
         DuckDBTestSupport.createGeneralCassetteTable(conn, "feed");
         DuckDBTestSupport.insertCassetteRow(conn, "feed", 0, 1, T0, T0, "k1",
@@ -89,6 +92,7 @@ class IndexPreviewServiceTest {
     @AfterEach
     void tearDown() throws Exception {
         executor.close();
+        executorBase.close();
         conn.close();
     }
 

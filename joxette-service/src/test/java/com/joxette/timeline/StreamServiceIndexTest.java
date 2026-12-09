@@ -54,12 +54,15 @@ class StreamServiceIndexTest {
 
     Connection shared;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
     AtomicInteger loads = new AtomicInteger();
 
     @BeforeEach
     void setUp() throws Exception {
         shared = DuckDBTestSupport.newConnection();
-        executor = new StreamQueryExecutor(((DuckDBConnection) shared).duplicate(), Duration.ofSeconds(5), 4);
+        executorBase = ((DuckDBConnection) shared).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(5), 4);
         DuckDBTestSupport.createGeneralCassetteTable(shared, "feed");
         DuckDBTestSupport.variantMetadata(shared, "lake.main.general_feed");
         DuckDBTestSupport.createEntityTable(shared, "fixture");
@@ -75,6 +78,7 @@ class StreamServiceIndexTest {
     @AfterEach
     void tearDown() throws Exception {
         executor.close();
+        executorBase.close();
         shared.close();
     }
 

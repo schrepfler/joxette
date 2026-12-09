@@ -31,7 +31,8 @@ class StampRegistryLoaderTest {
             DuckDBTestSupport.createGeneralCassetteTable(conn, "plain");
             DuckDBTestSupport.variantMetadata(conn, "lake.main.general_feed");
 
-            try (StreamQueryExecutor executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 1)) {
+            try (Connection base = ((DuckDBConnection) conn).duplicate();
+                 StreamQueryExecutor executor = new StreamQueryExecutor(base, Duration.ofSeconds(5), 1)) {
                 StampRegistry.Snapshot s = new StampRegistryLoader(executor).load();
 
                 assertThat(s.stampsByTopic().get("feed")).containsExactly(v1.stamp());
@@ -57,7 +58,8 @@ class StampRegistryLoaderTest {
                         + " TIMESTAMPTZ '2026-12-03 00:00:00+00')");
             }
 
-            try (StreamQueryExecutor executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 1)) {
+            try (Connection base = ((DuckDBConnection) conn).duplicate();
+                 StreamQueryExecutor executor = new StreamQueryExecutor(base, Duration.ofSeconds(5), 1)) {
                 StampRegistry.Snapshot s = new StampRegistryLoader(executor).load();
 
                 assertThat(s.stampsByTopic().get("feed")).containsExactly(v2.stamp(), v1.stamp());

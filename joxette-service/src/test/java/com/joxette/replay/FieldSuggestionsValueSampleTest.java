@@ -38,6 +38,8 @@ class FieldSuggestionsValueSampleTest {
     Connection conn;
     FieldSuggestionsService service;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -50,13 +52,15 @@ class FieldSuggestionsValueSampleTest {
         insertGeneral(4, "[1,2]".getBytes(StandardCharsets.UTF_8), null);
         DuckDBTestSupport.insertEntityRow(conn, "order", "1", 0, "Created", "orders", 0, 1, T0, T0, "k",
                 ORDER.getBytes(StandardCharsets.UTF_8));
-        executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 2);
+        executorBase = ((DuckDBConnection) conn).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(5), 2);
         service = new FieldSuggestionsService(DSL.using(conn, SQLDialect.DUCKDB), conn, executor);
     }
 
     @AfterEach
     void tearDown() throws Exception {
         executor.close();
+        executorBase.close();
         conn.close();
     }
 

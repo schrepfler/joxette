@@ -82,6 +82,8 @@ class StreamServiceIndexParityTest {
     @TempDir Path dir;
     Connection conn;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
 
     record Msg(long offset, int partition, String key, String value, String region) {}
 
@@ -140,12 +142,14 @@ class StreamServiceIndexParityTest {
             st.execute("UPDATE lake.main.general_feed SET metadata = NULL WHERE kafka_offset = 11");
             st.execute("DELETE FROM lake.main.entity_order WHERE kafka_offset = 11");
         }
-        executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(20), 4);
+        executorBase = ((DuckDBConnection) conn).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(20), 4);
     }
 
     @AfterEach
     void tearDown() throws Exception {
         if (executor != null) executor.close();
+        if (executorBase != null) executorBase.close();
         conn.close();
     }
 

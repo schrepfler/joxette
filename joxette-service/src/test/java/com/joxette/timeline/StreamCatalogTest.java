@@ -22,12 +22,15 @@ class StreamCatalogTest {
     static final Instant T0 = Instant.parse("2026-12-06T10:00:00Z");
     Connection shared;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
     StreamCatalog catalog;
 
     @BeforeEach
     void setUp() throws Exception {
         shared = DuckDBTestSupport.newConnection();
-        executor = new StreamQueryExecutor(((DuckDBConnection) shared).duplicate(), Duration.ofSeconds(5), 8);
+        executorBase = ((DuckDBConnection) shared).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(5), 8);
         catalog = new StreamCatalog(executor, new StreamSql());
         try (var st = shared.createStatement()) {
             st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES "
@@ -40,6 +43,7 @@ class StreamCatalogTest {
     @AfterEach
     void tearDown() throws Exception {
         executor.close();
+        executorBase.close();
         shared.close();
     }
 

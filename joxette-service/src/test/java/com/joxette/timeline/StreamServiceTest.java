@@ -38,13 +38,16 @@ class StreamServiceTest {
 
     Connection shared;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
     MessageRouter router;
     StreamService service;
 
     @BeforeEach
     void setUp() throws Exception {
         shared = DuckDBTestSupport.newConnection();
-        executor = new StreamQueryExecutor(((DuckDBConnection) shared).duplicate(), Duration.ofSeconds(5), 8);
+        executorBase = ((DuckDBConnection) shared).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(5), 8);
         router = mock(MessageRouter.class);
         when(router.resolveEntityRoutes(any())).thenReturn(List.of());
         StreamSql sql = new StreamSql();
@@ -62,6 +65,7 @@ class StreamServiceTest {
     @AfterEach
     void tearDown() throws Exception {
         executor.close();
+        executorBase.close();
         shared.close();
     }
 

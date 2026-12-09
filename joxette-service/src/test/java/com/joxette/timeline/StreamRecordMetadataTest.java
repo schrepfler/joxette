@@ -26,12 +26,15 @@ class StreamRecordMetadataTest {
 
     Connection shared;
     StreamQueryExecutor executor;
+    /** The executor's own duplicate(): StreamQueryExecutor.close() leaves it open, and it keeps the database (and its native threads) alive. */
+    java.sql.Connection executorBase;
     StreamService service;
 
     @BeforeEach
     void setUp() throws Exception {
         shared = DuckDBTestSupport.newConnection();
-        executor = new StreamQueryExecutor(((DuckDBConnection) shared).duplicate(), Duration.ofSeconds(5), 2);
+        executorBase = ((DuckDBConnection) shared).duplicate();
+        executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(5), 2);
         StreamSql sql = new StreamSql();
         service = new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(mock(MessageRouter.class)));
         DuckDBTestSupport.createGeneralCassetteTable(shared, "feed");
@@ -45,6 +48,7 @@ class StreamRecordMetadataTest {
     @AfterEach
     void tearDown() throws Exception {
         executor.close();
+        executorBase.close();
         shared.close();
     }
 
