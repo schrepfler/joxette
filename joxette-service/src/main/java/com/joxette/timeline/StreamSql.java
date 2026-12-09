@@ -189,7 +189,8 @@ public final class StreamSql {
      */
     public SqlQuery record(ResolvedSource src, String topic, int partition, long offset, Instant from, Instant to) {
         Sql s = new Sql();
-        s.text("SELECT kafka_value, headers FROM (");
+        s.metadataColumn = true;
+        s.text("SELECT kafka_value, headers, CAST(metadata AS JSON) AS metadata_json FROM (");
         source(s, src, from, to);
         s.text(") WHERE topic = ").param("CAST(? AS VARCHAR)", topic)
          .text(" AND kafka_partition = ").param("CAST(? AS INTEGER)", partition)
@@ -283,14 +284,14 @@ public final class StreamSql {
         if (src.entityType() != null) {
             // every entity of the type, from every topic (entity_only topics included)
             s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                    + " headers, message_type, entity_id FROM " + src.entityType().table() + " WHERE TRUE");
+                    + " headers, message_type, entity_id" + s.metadataColumn() + " FROM " + src.entityType().table() + " WHERE TRUE");
             window(s, from, to);
             return;
         }
         if (src.entityLanes() != null) {
             List<String> topics = src.laneTopics();
             s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                    + " headers, message_type, entity_id FROM " + src.entityLanes().table() + " WHERE topic IN (");
+                    + " headers, message_type, entity_id" + s.metadataColumn() + " FROM " + src.entityLanes().table() + " WHERE topic IN (");
             for (int i = 0; i < topics.size(); i++) {
                 if (i > 0) s.text(", ");
                 s.param("CAST(? AS VARCHAR)", topics.get(i));
@@ -302,7 +303,7 @@ public final class StreamSql {
         if (src.isEntity()) {
             ResolvedSource.EntityTable e = src.entity();
             s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                    + " headers, message_type, entity_id FROM " + e.table() + " WHERE bucket = ")
+                    + " headers, message_type, entity_id" + s.metadataColumn() + " FROM " + e.table() + " WHERE bucket = ")
              .param("CAST(? AS INTEGER)", e.bucket())
              .text(" AND entity_id = ").param("CAST(? AS VARCHAR)", e.id());
             window(s, from, to);
@@ -313,7 +314,8 @@ public final class StreamSql {
             if (i > 0) s.text(" UNION ALL ");
             s.text("SELECT ").param("CAST(? AS VARCHAR)", topics.get(i).topic())
              .text(" AS topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                     + " headers, message_type, CAST(NULL AS VARCHAR) AS entity_id FROM " + topics.get(i).table() + " WHERE TRUE");
+                     + " headers, message_type, CAST(NULL AS VARCHAR) AS entity_id" + s.metadataColumn()
+                     + " FROM " + topics.get(i).table() + " WHERE TRUE");
             window(s, from, to);
         }
     }
@@ -535,6 +537,13 @@ public final class StreamSql {
     private static final class Sql {
         private final StringBuilder sb = new StringBuilder();
         private final List<Object> params = new ArrayList<>();
+
+        /** Project the raw {@code metadata} column from every source select (record lookups read it). */
+        boolean metadataColumn;
+
+        String metadataColumn() {
+            return metadataColumn ? ", metadata" : "";
+        }
 
         Sql text(String text) {
             sb.append(text);

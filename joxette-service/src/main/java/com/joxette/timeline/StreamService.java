@@ -21,6 +21,7 @@ import java.util.TreeMap;
 
 /** Density and events for the stream timeline. */
 public class StreamService {
+    private static final tools.jackson.databind.json.JsonMapper JSON = tools.jackson.databind.json.JsonMapper.builder().build();
 
     private final StreamCatalog catalog;
     private final StreamQueryExecutor executor;
@@ -291,8 +292,11 @@ public class StreamService {
         StreamRecord found = lookups.query(sql.record(src, topic, partition, offset, at.minus(RECORD_MARGIN), at.plus(RECORD_MARGIN)), rs -> {
             if (!rs.next()) return null;
             byte[] value = rs.getBytes("kafka_value");
+            String metadata = rs.getString("metadata_json");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> parsed = metadata == null ? null : (Map<String, Object>) JSON.readValue(metadata, Map.class);
             return new StreamRecord(value == null ? null : Base64.getUrlEncoder().withoutPadding().encodeToString(value),
-                    TopicReplayService.mapHeaders(rs.getObject("headers")));
+                    TopicReplayService.mapHeaders(rs.getObject("headers")), parsed);
         });
         if (found == null) {
             throw new ResourceNotFoundException("No record " + topic + "/" + partition + "/" + offset + " near " + at);

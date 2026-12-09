@@ -162,7 +162,8 @@ public class StreamTimelineController {
 
     @Operation(summary = "One event's full value and headers",
             description = "Looks the record up by (topic, partition, offset) within a second of its Kafka timestamp `at`, "
-                    + "on the timeline's own connections. 404 when it is not there.")
+                    + "on the timeline's own connections. 404 when it is not there. "
+                    + "`metadata` is the stored metadata index (entities, matched, fields, stamp, skipped) or null.")
     @GetMapping("/record")
     public StreamRecord record(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
