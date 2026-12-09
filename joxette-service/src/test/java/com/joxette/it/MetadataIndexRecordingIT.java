@@ -143,6 +143,7 @@ class MetadataIndexRecordingIT {
                 + " AND topic = ? ORDER BY ordinal", TOPIC)) matcherIds.add(((Number) r.get(0)).longValue());
         assertThat(matcherIds).hasSize(2);
 
+        assertThat(inlinedRows("general_mi_poly")).as("rows are still inlined before the flush").isEqualTo(4L);
         assertRows(matcherIds);   // inlined in the catalog
 
         synchronized (duckDB) {
@@ -150,6 +151,8 @@ class MetadataIndexRecordingIT {
                 st.execute("CALL ducklake_flush_inlined_data('lake')");
             }
         }
+        assertThat(inlinedRows("general_mi_poly")).as("nothing left inlined after the flush").isZero();
+        assertThat(inlinedRows("entity_mi_fixture")).isZero();
         assertRows(matcherIds);   // and read back from Parquet
         assertParquetStats();
 
@@ -205,6 +208,12 @@ class MetadataIndexRecordingIT {
                     + " AS " + f[1] + ")) AND NOT (kafka_offset = 2 AND '" + f[0] + "' = 'sportId')").get(0).get(0))
                     .as("decode parity of %s", f[0]).isEqualTo(0L);
         }
+        // parity between two NULLs passes, so also require the stored values to be there
+        int[] nonNull = {4, 3, 3, 3, 3};
+        for (int i = 0; i < typed.length; i++) {
+            assertThat(query("SELECT count(*) FROM lake.main.general_mi_poly WHERE metadata.fields.\"" + typed[i][0]
+                    + "\" IS NOT NULL").get(0).get(0)).as("stored non-NULL %s", typed[i][0]).isEqualTo((long) nonNull[i]);
+        }
         // typed values, including the coerced one
         List<Object> r0 = query("SELECT CAST(metadata.fields.\"sportId\" AS BIGINT), CAST(metadata.fields.\"price\" AS DOUBLE),"
                 + " CAST(metadata.fields.\"inPlay\" AS BOOLEAN), CAST(metadata.fields.\"kickoff\" AS TIMESTAMP)"
@@ -233,6 +242,12 @@ class MetadataIndexRecordingIT {
             assertThat(got).as(table).containsAllEntriesOf(expected)
                     .containsEntry("\"entities\".\"mi_fixture\"", "varchar")
                     .containsEntry("\"matched\".\"mi_fixture\"", "int64");
+        }
+    }
+
+    private long inlinedRows(String table) {
+        synchronized (duckDB) {
+            return com.joxette.compaction.CassetteCatalogStats.inlinedRowCounts(duckDB).getOrDefault(table, 0L);
         }
     }
 
