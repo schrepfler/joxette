@@ -635,7 +635,14 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
   Deleting general rows (topic retention, topic truncate) scrubs nothing. See `docs/metadata-index.md`.
 - **Event attribution** (`entity {type, id}` on topic-source events): from the row's `metadata.entities` when the
   stamp includes the type; otherwise `EntityAttributor` as today. The events query selects `metadata` (small) next
-  to the raw columns it already reads for attribution.
+  to the raw columns it already reads for attribution. *As built (C5): the events statement selects
+  `ix_stamp`/`ix_entities` from every row (from both arms, or from one scan when nothing else is substituted). A row
+  answers from metadata only when its stamp is known and routes exactly the entity types its topic's newest stamp (today's config)
+  routes; it then takes the first type with an id in type order (the router's order) and judges entity dim chips of
+  other types from the same map. Any other row (NULL/scrubbed metadata, unknown stamp, a stamp from before a type was
+  mapped or after one was unmapped) is judged whole by `EntityAttributor`. Same config, same answer, except the
+  accepted per-copy divergence above; a stamp with the same types but different matchers answers with the ingest-time
+  ids.*
 
 **Deferred (v1 keeps today's probes on entity sources).** On entity sources (`entity=`, `entityType=`), dimensions of
 the row's own type keep using `entity_id`; another type's entity dimension would use `metadata.entities.<other>` in
@@ -646,7 +653,7 @@ arm I and today's probe in arm F.
 | Endpoint | Change |
 |---|---|
 | `/timeline/density` | Arms for lanes, colour, hide/only filters (8.2, 8.3). `unattributed` per 8.3. |
-| `/timeline/events` | Arms for filters and `find` (`json:`, `key:`, `entity:`; `text:` stays a decode). Dim chips are judged in the outer select over the page's rows with a per-row `CASE WHEN <arm I condition> THEN <indexed> ELSE <decode> END` (page-limited, so pushdown doesn't matter). Attribution per 8.3. |
+| `/timeline/events` | Arms for filters and `find` (`json:`, `key:`, `entity:`; `text:` stays a decode). Dim chips always decode (v1, accepted deviation from the per-row `CASE WHEN <arm I condition> THEN <indexed> ELSE <decode> END` first planned here: identical results, and the chips are judged in the outer select over the page's rows only, so the index would save little). Entity dim chips of another type than the rows' table follow attribution (8.3). Attribution per 8.3. |
 | `/timeline/values` | Arms for `dim` and filters; the top-values aggregation reads typed shredded columns in arm I. |
 | `/timeline/fields` | Sampling is unchanged (it must discover paths that aren't indexed). Each path gains `indexed: {name, type}` when all source topics have a field for it and the newest stamp is compatible. |
 | `/timeline/header-keys` | Unchanged scan; each key gains `indexed: {name}` likewise. |
@@ -661,6 +668,15 @@ arm I and today's probe in arm F.
 `StreamService` resolves, once per request, the dimensions it will substitute and their `<S>` from the cached stamp
 registry and the current config. Requests are unaffected when `joxette.index.enabled=false` or the table's `metadata`
 column isn't VARIANT (section 9): `<S>` is empty and the SQL is today's.
+
+*As built (C5, `IndexReadResolver`):* reads are behind `joxette.index.read-enabled` (default false); off, the registry is
+never loaded and every statement is today's. On, nothing is read from the index unless every table the source reads is
+in the registry's VARIANT tables. One members map per request: S is narrowed greedily, one candidate (field or entity
+type) at a time, to stamps holding every substituted member under the same name (renamed fields fall back, v1); a
+candidate that would empty S is left to decode. An index read gets stamps (arms) only when it substitutes a member or
+an entity type; attribution alone needs no arms. Entity sources (`entity=`, `entityType=`) and entity lanes substitute
+json/header/key dimensions from their entity table's `metadata`; their entity dimensions keep today's probes. The
+registry refreshes every 30 s and after each local router reload (`MessageRouter.addReloadListener`).
 
 ### 8.6 Live parity (follow)
 

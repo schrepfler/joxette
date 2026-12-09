@@ -211,12 +211,15 @@ public final class StreamSql {
                            List<EntityTypeBuckets> findEntityTypes, boolean withRaw, IndexRead index) {
         Sql s = new Sql(index);
         s.armFilters = q.serverFilters();
+        // the row's stamp and entities, for attribution (spec 8.3): from both arms, or from the one scan without arms
+        s.attribution = selectsAttribution(src, s.index);
+        String meta = s.attribution ? ", ix_stamp, ix_entities" : "";
         boolean dims = !q.dims().isEmpty();
         boolean jsonDims = q.dims().stream().anyMatch(d -> d.key().kind() == StreamDimension.Kind.JSON);
         if (dims) {
             // judged only on the page's rows: an outer select over the limited rows (its params come first in the text)
             // the page's columns, without the ones only the chips read (headers, value_text) unless the caller reads them
-            s.text("SELECT " + EVENT_COLUMNS + (withRaw ? ", kafka_value, headers" : "") + ", ");
+            s.text("SELECT " + EVENT_COLUMNS + (withRaw ? ", kafka_value, headers" : "") + meta + ", ");
             dimmed(s, src, q.dims());
             s.text(" AS dimmed FROM (");
         }
@@ -240,7 +243,7 @@ public final class StreamSql {
         }
         source(s, src, from, q.to());
         s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
-                + " kafka_value, headers, message_type, entity_id, ");
+                + " kafka_value, headers, message_type, entity_id" + meta + ", ");
         value(s, q.lanesBy());
         s.text(" AS lane, ");
         colour(s, q.colourBy());
@@ -255,7 +258,7 @@ public final class StreamSql {
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview"
                 + (withRaw ? ", kafka_value, headers" : dims ? ", headers" : "")
-                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + " FROM keyed");
+                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + meta + " FROM keyed");
         // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
         // A cursor without one (an older cursor) resumes after the whole message, as before.
         boolean byEntity = rowPerEntity(src);
@@ -381,6 +384,10 @@ public final class StreamSql {
     }
 
     // ------------------------------------------------------------------ pieces
+
+    /** The row's stamp and entities (event attribution, spec 8.3); NULL for a row without metadata. */
+    private static final String ATTRIBUTION_COLUMNS =
+            ", CAST(metadata.stamp AS VARCHAR) AS ix_stamp, CAST(metadata.entities AS JSON) AS ix_entities";
 
     private static final String ROW_COLUMNS =
             "kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value, headers, message_type";
@@ -591,7 +598,9 @@ public final class StreamSql {
      * columns of an active read that asks for them, then the raw {@code metadata} column when requested.
      */
     private static void extras(Sql s, Boolean armI) {
-        if (armI != null) {
+        if (armI == null && s.attribution) {
+            s.text(ATTRIBUTION_COLUMNS);
+        } else if (armI != null) {
             int k = 0;
             for (Map.Entry<StreamDimension, String> m : s.index.members().entrySet()) {
                 s.text(", ");
@@ -599,9 +608,7 @@ public final class StreamSql {
                 else decode(s, m.getKey());
                 s.text(" AS ix_" + k++);
             }
-            if (s.index.withMetadata()) {
-                s.text(", CAST(metadata.stamp AS VARCHAR) AS ix_stamp, CAST(metadata.entities AS JSON) AS ix_entities");
-            }
+            if (s.index.withMetadata()) s.text(ATTRIBUTION_COLUMNS);
         }
         s.text(s.metadataColumn());
     }
@@ -889,6 +896,14 @@ public final class StreamSql {
         }
     }
 
+    /**
+     * Whether {@link #events} selects {@code ix_stamp} and {@code ix_entities}: an index read that asks for them, on a
+     * topics source without entity lanes (the only events attributed by the router).
+     */
+    static boolean selectsAttribution(ResolvedSource src, IndexRead index) {
+        return index != null && index.withMetadata() && src.source() instanceof StreamSource.Topics && src.entityLanes() == null;
+    }
+
     /** Whether the source yields one row per (message, entity): entity lanes or an entity type source. */
     static boolean rowPerEntity(ResolvedSource src) {
         return src.entityLanes() != null || src.entityType() != null;
@@ -910,6 +925,12 @@ public final class StreamSql {
         final IndexRead index;
         /** The statement's hide/only filters: arm I pushes the substituted only-filters into its scan. */
         List<StreamFilter> armFilters = List.of();
+
+        /**
+         * Events with {@link IndexRead#withMetadata()}: every source select projects {@code ix_stamp} and
+         * {@code ix_entities}, with or without arms.
+         */
+        boolean attribution;
 
         /** Project the raw {@code metadata} column from every source select (record lookups read it). */
         boolean metadataColumn;

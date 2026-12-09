@@ -1,0 +1,203 @@
+package com.joxette.timeline;
+
+import com.joxette.index.IndexCompatibility;
+import com.joxette.index.IndexedFieldConfig;
+import com.joxette.index.StampRegistry;
+import com.joxette.management.IdSource;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.BooleanSupplier;
+
+/**
+ * Turns a request into its {@link IndexRead} (spec 7.4, 8.1, 8.3, 8.5): once per request, from the cached
+ * {@link StampRegistry}. With {@code joxette.index.read-enabled} off it returns {@link IndexRead#NONE} without touching
+ * the registry, so every statement is today's.
+ *
+ * <ul>
+ *   <li>Nothing is read from the index unless every table the source reads has a VARIANT {@code metadata} column
+ *       (bare-name match against the snapshot's {@code variantTables}); JSON-typed columns never are.</li>
+ *   <li>json/header/key dimensions (lanes, colour, hide/only filter keys, the values dimension, {@code find=json:} and
+ *       {@code find=key:}) substitute when a source topic has a substitutable current field for them. Dim chips always
+ *       decode (judged on the page's rows only, so the index would save little).</li>
+ *   <li>On topics sources without entity lanes, entity filter types and {@code find=entity:}'s routed types (all or
+ *       none) read {@code metadata.entities}.</li>
+ *   <li>One members map per request: S is narrowed greedily, candidate by candidate, to the stamps that have every
+ *       substituted member under the same name (renames aren't followed, v1); a candidate that would empty S is left to
+ *       decode.</li>
+ *   <li>Entity lanes never come from the general tables (deferred, spec 8.3): {@code lanesFromGeneral} is always false.</li>
+ *   <li>An index read is active (has stamps) only when it substitutes something; event attribution alone
+ *       ({@code withMetadata}) needs no arms.</li>
+ * </ul>
+ */
+public final class IndexReadResolver {
+
+    private final StampRegistry registry;
+    private final BooleanSupplier enabled;
+
+    public IndexReadResolver(StampRegistry registry, BooleanSupplier enabled) {
+        this.registry = registry;
+        this.enabled = enabled;
+    }
+
+    /** A resolver that never reads the index. */
+    public static IndexReadResolver disabled() {
+        return new IndexReadResolver(null, () -> false);
+    }
+
+    private boolean on() {
+        return registry != null && enabled.getAsBoolean();
+    }
+
+    public IndexRead density(ResolvedSource src, StreamQuery q) {
+        if (!on()) return IndexRead.NONE;
+        return resolve(src, dims(q.lanesBy(), q.colourBy(), q.serverFilters()), q.entityFilterTypes(), List.of(), false);
+    }
+
+    public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) {
+        if (!on()) return IndexRead.NONE;
+        List<String> types = filters.stream().filter(f -> f.mode() != StreamFilter.Mode.DIM)
+                .map(StreamFilter::key).filter(k -> k.kind() == StreamDimension.Kind.ENTITY)
+                .map(StreamDimension::arg).distinct().toList();
+        return resolve(src, dims(dim, null, filters), types, List.of(), false);
+    }
+
+    /** @param routed the entity types routed from the source topics (attribution and {@code find=entity:}) */
+    public IndexRead events(ResolvedSource src, StreamQuery q, StreamFind find, List<StreamSql.EntityTypeBuckets> routed) {
+        if (!on()) return IndexRead.NONE;
+        List<StreamDimension> dims = dims(q.lanesBy(), q.colourBy(), q.serverFilters());
+        List<String> findTypes = List.of();
+        if (find != null) {
+            switch (find.kind()) {
+                case JSON -> dims.add(new StreamDimension(StreamDimension.Kind.JSON, find.path()));
+                case KEY -> dims.add(new StreamDimension(StreamDimension.Kind.KEY, null));
+                case ENTITY -> findTypes = routed.stream().map(StreamSql.EntityTypeBuckets::type).toList();
+                case TEXT -> { }
+            }
+        }
+        boolean withMetadata = src.source() instanceof StreamSource.Topics && src.entityLanes() == null && !routed.isEmpty();
+        return resolve(src, dims, q.entityFilterTypes(), findTypes, withMetadata);
+    }
+
+    /** The entity types a stamp's rows carry; null when the stamp is unknown (or of another algo) or reads are off. */
+    public Set<String> stampEntityTypes(String stamp) {
+        if (!on() || stamp == null) return null;
+        return IndexCompatibility.stampEntityTypes(registry.current(), stamp);
+    }
+
+    /**
+     * The entity types of {@code stamp} when the row's metadata may stand in for the router (spec 8.3): the stamp is known
+     * and routes exactly the types {@code topic}'s newest stamp (today's config) routes. Null otherwise (fall back).
+     */
+    public Set<String> attributionTypes(String topic, String stamp) {
+        if (!on() || stamp == null) return null;
+        StampRegistry.Snapshot snap = registry.current();
+        Set<String> types = IndexCompatibility.stampEntityTypes(snap, stamp);
+        if (types == null) return null;
+        String newest = IndexCompatibility.newestStamp(snap, topic);
+        Set<String> today = newest == null ? null : IndexCompatibility.stampEntityTypes(snap, newest);
+        return types.equals(today) ? types : null;
+    }
+
+    private static List<StreamDimension> dims(StreamDimension first, StreamDimension second, List<StreamFilter> filters) {
+        List<StreamDimension> dims = new ArrayList<>();
+        dims.add(first);
+        if (second != null) dims.add(second);
+        for (StreamFilter f : filters) if (f.mode() != StreamFilter.Mode.DIM) dims.add(f.key());
+        return dims;
+    }
+
+    private static String bare(String qualifiedTable) {
+        return qualifiedTable.substring(qualifiedTable.lastIndexOf('.') + 1);
+    }
+
+    /** The tables whose {@code metadata} the source's statements read. */
+    private static List<String> tables(ResolvedSource src) {
+        if (src.entityType() != null) return List.of(bare(src.entityType().table()));
+        if (src.isEntity()) return List.of(bare(src.entity().table()));
+        if (src.entityLanes() != null) return List.of(bare(src.entityLanes().table()));
+        return src.topics().stream().map(t -> bare(t.table())).toList();
+    }
+
+    private IndexRead resolve(ResolvedSource src, List<StreamDimension> dims, List<String> filterTypes, List<String> findTypes,
+                              boolean withMetadata) {
+        StampRegistry.Snapshot snap = registry.current();
+        if (!snap.variantTables().containsAll(tables(src))) return IndexRead.NONE;
+        List<String> topics = src.laneTopics();
+        boolean topicSource = src.source() instanceof StreamSource.Topics && src.entityLanes() == null;
+
+        Set<String> s = null;
+        Map<StreamDimension, String> members = new LinkedHashMap<>();
+        for (StreamDimension d : new LinkedHashSet<>(dims)) {
+            IdSource source = switch (d.kind()) {
+                case JSON -> IdSource.VALUE;
+                case HEADER -> IdSource.HEADER;
+                case KEY -> IdSource.KEY;
+                default -> null;
+            };
+            if (source == null) continue;
+            IndexedFieldConfig field = null;
+            for (String t : topics) {
+                Optional<IndexedFieldConfig> f = IndexCompatibility.currentField(snap, t, source, d.arg());
+                if (f.isPresent()) {
+                    field = f.get();
+                    break;
+                }
+            }
+            if (field == null) continue;
+            Set<String> stamps = new LinkedHashSet<>();
+            for (String t : topics) stamps.addAll(IndexCompatibility.fieldStamps(snap, t, field));
+            Set<String> next = intersect(s, stamps);
+            if (next.isEmpty()) continue;   // left to decode
+            s = next;
+            members.put(d, IndexRead.fieldMember(field.name()));
+        }
+
+        List<String> types = new ArrayList<>();
+        if (topicSource) {
+            for (String type : new LinkedHashSet<>(filterTypes)) {
+                if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) continue;
+                Set<String> next = intersect(s, entityStamps(snap, topics, type));
+                if (next.isEmpty()) continue;
+                s = next;
+                types.add(type);
+            }
+            List<String> missing = findTypes.stream().filter(t -> !types.contains(t)).distinct().toList();
+            if (!missing.isEmpty() && missing.stream().allMatch(t -> StreamLimits.ENTITY_TYPE.matcher(t).matches())) {
+                Set<String> next = s;
+                for (String type : missing) {
+                    next = intersect(next, entityStamps(snap, topics, type));
+                    if (next.isEmpty()) break;
+                }
+                if (!next.isEmpty()) {
+                    s = next;
+                    types.addAll(missing);
+                }
+            }
+        }
+
+        boolean meta = withMetadata && topicSource;
+        if (s == null || s.isEmpty() || (members.isEmpty() && types.isEmpty())) {
+            return meta ? new IndexRead(List.of(), Map.of(), List.of(), false, true) : IndexRead.NONE;
+        }
+        return new IndexRead(new ArrayList<>(new TreeSet<>(s)), members, types, false, meta);
+    }
+
+    private static Set<String> entityStamps(StampRegistry.Snapshot snap, List<String> topics, String type) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String t : topics) out.addAll(IndexCompatibility.entityStamps(snap, t, type));
+        return out;
+    }
+
+    private static Set<String> intersect(Set<String> current, Set<String> candidate) {
+        Set<String> out = new LinkedHashSet<>(candidate);
+        if (current != null) out.retainAll(current);
+        return out;
+    }
+}

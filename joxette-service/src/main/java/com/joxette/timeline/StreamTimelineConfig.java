@@ -1,6 +1,7 @@
 package com.joxette.timeline;
 
 import com.joxette.config.JoxetteProperties;
+import com.joxette.index.StampRegistry;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import com.joxette.recording.CassetteRecordingBus;
 import com.joxette.replay.MessageRouter;
@@ -40,11 +41,29 @@ public class StreamTimelineConfig {
         return new EntityAttributor(router);
     }
 
+    /**
+     * Readers' cache of the stamp registry (spec 7.3), loaded on the timeline's duplicate connections. Refreshed on its
+     * TTL and after every local router reload.
+     */
+    @Bean
+    public StampRegistry stampRegistry(@Qualifier("streamQueryExecutor") StreamQueryExecutor executor, MessageRouter router) {
+        StampRegistry registry = new StampRegistry(new StampRegistryLoader(executor));
+        router.addReloadListener(registry::invalidate);
+        return registry;
+    }
+
+    /** Each request's metadata index read, behind {@code joxette.index.read-enabled} (read per request). */
+    @Bean
+    public IndexReadResolver indexReadResolver(StampRegistry stampRegistry, JoxetteProperties properties) {
+        return new IndexReadResolver(stampRegistry, () -> properties.getIndex().isReadEnabled());
+    }
+
     @Bean
     public StreamService streamService(StreamCatalog catalog, @Qualifier("streamQueryExecutor") StreamQueryExecutor executor,
                                        StreamSql sql, EntityAttributor attributor,
-                                       @Qualifier("streamLookupExecutor") StreamQueryExecutor lookups) {
-        return new StreamService(catalog, executor, sql, attributor, lookups);
+                                       @Qualifier("streamLookupExecutor") StreamQueryExecutor lookups,
+                                       IndexReadResolver indexReads) {
+        return new StreamService(catalog, executor, sql, attributor, lookups, indexReads);
     }
 
     @Bean

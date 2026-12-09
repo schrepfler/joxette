@@ -29,6 +29,7 @@ public class StreamService {
     private final EntityAttributor attributor;
     private final StreamQueryExecutor lookups;
     private final StreamCatalog lookupCatalog;
+    private final IndexReadResolver indexReads;
 
     public StreamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql, EntityAttributor attributor) {
         this(catalog, executor, sql, attributor, executor);
@@ -37,6 +38,13 @@ public class StreamService {
     /** @param lookups the pool for {@link #record} (its config read too), kept apart from density and events queries */
     public StreamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql, EntityAttributor attributor,
                          StreamQueryExecutor lookups) {
+        this(catalog, executor, sql, attributor, lookups, IndexReadResolver.disabled());
+    }
+
+    /** @param indexReads resolves each request's metadata index read ({@link IndexReadResolver#disabled()}: never) */
+    public StreamService(StreamCatalog catalog, StreamQueryExecutor executor, StreamSql sql, EntityAttributor attributor,
+                         StreamQueryExecutor lookups, IndexReadResolver indexReads) {
+        this.indexReads = indexReads;
         this.catalog = catalog;
         this.executor = executor;
         this.sql = sql;
@@ -82,7 +90,8 @@ public class StreamService {
         StreamDimension lanes = dim.kind() == StreamDimension.Kind.ENTITY ? dim : StreamDimension.TOPIC;
         StreamQuery q = new StreamQuery(source, lanes, null, filters, List.of(), from, to);
         ResolvedSource src = catalog.resolve(q);
-        List<ValueCount> out = executor.query(sql.values(src, dim, q.serverFilters(), prefix, limit, from, to), rs -> {
+        IndexRead ix = indexReads.values(src, dim, q.serverFilters());
+        List<ValueCount> out = executor.query(sql.values(src, dim, q.serverFilters(), prefix, limit, from, to, ix), rs -> {
             List<ValueCount> list = new ArrayList<>();
             while (rs.next()) list.add(new ValueCount(rs.getString("v"), rs.getLong("n")));
             return list;
@@ -152,7 +161,8 @@ public class StreamService {
                     + StreamLimits.MAX_BUCKETS + " (use a larger step or a shorter window)");
         }
         ResolvedSource src = catalog.resolve(q);
-        List<Row> rows = executor.query(sql.density(src, q, stepSeconds, from, to), rs -> {
+        IndexRead ix = indexReads.density(src, q);
+        List<Row> rows = executor.query(sql.density(src, q, stepSeconds, from, to, ix), rs -> {
             List<Row> out = new ArrayList<>();
             while (rs.next()) {
                 out.add(new Row(rs.getString("lane"), rs.getString("colour"), rs.getLong("t"), rs.getLong("n"),
@@ -192,7 +202,7 @@ public class StreamService {
         OtherLane otherLane = otherValues == 0 ? null : new OtherLane(
                 other.values().stream().mapToLong(b -> b.count).sum(), otherValues, toBuckets(other));
         Long unattributed = src.entityLanes() == null ? null
-                : executor.query(sql.unattributed(src, from, to), rs -> rs.next() ? rs.getLong("n") : 0L);
+                : executor.query(sql.unattributed(src, from, to, ix), rs -> rs.next() ? rs.getLong("n") : 0L);
         return new DensityResponse(from, to, stepSeconds, q.lanesBy().wire(),
                 q.colourBy() == null ? null : q.colourBy().wire(), result, otherLane, unattributed);
     }
@@ -228,11 +238,13 @@ public class StreamService {
         // dim chips on an entity type other than the rows' own table are judged from the routing rules, like attribution
         List<StreamFilter> routedDims = q.dims().stream().filter(d -> !StreamSql.sqlDims(src, List.of(d)).contains(d)).toList();
         List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY ? routed : List.of();
+        IndexRead ix = indexReads.events(src, q, find, routed);
         record Fetched(StreamEvent event, long timestampMicros) {}
+        // rows without a known stamp still need the raw columns for the attributor
         boolean withRaw = attribute || !routedDims.isEmpty();
-        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, withRaw), rs -> {
+        List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, withRaw, ix), rs -> {
             List<Fetched> out = new ArrayList<>();
-            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute, q, routedDims), rs.getLong("ts_us")));
+            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute, q, routedDims, ix), rs.getLong("ts_us")));
             return out;
         });
         boolean hasMore = rows.size() > limit;
@@ -304,17 +316,22 @@ public class StreamService {
         return found;
     }
 
-    private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute, StreamQuery q, List<StreamFilter> routedDims)
-            throws SQLException {
+    private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute, StreamQuery q, List<StreamFilter> routedDims,
+                                IndexRead ix) throws SQLException {
         String topic = rs.getString("topic");
         int partition = rs.getInt("kafka_partition");
         long offset = rs.getLong("kafka_offset");
         Instant timestamp = fromMicros(rs.getLong("ts_us"));
         String key = rs.getString("key_text");
+        // the row's ingest-time routes when its stamp is known (spec 8.3); null: ask the router, as today
+        Map<String, String> indexed = StreamSql.selectsAttribution(src, ix) ? indexedRoutes(rs, topic) : null;
         Boolean dimmed = null;
         if (!q.dims().isEmpty()) {
             dimmed = rs.getBoolean("dimmed");   // NULL (no chip judged in SQL) reads as false
-            if (!dimmed && !routedDims.isEmpty()) dimmed = missesRoutedDim(rs, topic, partition, offset, timestamp, key, routedDims);
+            if (!dimmed && !routedDims.isEmpty()) {
+                dimmed = indexed != null ? missesRoutedDim(indexed, routedDims)
+                        : missesRoutedDim(rs, topic, partition, offset, timestamp, key, routedDims);
+            }
         }
         StreamEntityRef entity;
         if (src.isEntity()) {
@@ -325,6 +342,9 @@ public class StreamService {
             entity = new StreamEntityRef(src.entityLanes().type(), rs.getString("entity_id"));
         } else if (!attribute) {
             entity = null;
+        } else if (indexed != null) {
+            // the first type with an id in type order: the router's order (TopicIndexPlan sorts entity rules by type)
+            entity = indexed.entrySet().stream().findFirst().map(e -> new StreamEntityRef(e.getKey(), e.getValue())).orElse(null);
         } else {
             List<CassetteRecord.Header> headers;
             try {
@@ -336,6 +356,32 @@ public class StreamService {
         }
         return new StreamEvent(topic, partition, offset, timestamp, fromMicros(rs.getLong("ra_us")), key,
                 rs.getString("message_type"), rs.getString("lane"), rs.getString("colour"), entity, rs.getString("preview"), dimmed);
+    }
+
+    /**
+     * The row's ingest-time routes by type (sorted), from {@code metadata.entities}; null, so the router decides as today,
+     * when the row has no metadata or its stamp is unknown (scrubbed, pre-index, another node's newer stamp), or when its
+     * stamp doesn't route exactly the entity types its topic's newest stamp routes (spec 8.3: metadata answers a type
+     * only when the stamp includes it; a row from before a type was mapped, or after one was unmapped, is judged whole by
+     * the router so the first type and every dim chip agree with it).
+     */
+    private Map<String, String> indexedRoutes(ResultSet rs, String topic) throws SQLException {
+        Set<String> types = indexReads.attributionTypes(topic, rs.getString("ix_stamp"));
+        if (types == null) return null;
+        Map<String, String> ids = MetadataJson.entities(rs.getString("ix_entities"));
+        Map<String, String> out = new TreeMap<>();
+        for (String type : types) {
+            String id = ids.get(type);
+            if (id != null) out.put(type, id);
+        }
+        return out;
+    }
+
+    private static boolean missesRoutedDim(Map<String, String> byType, List<StreamFilter> routedDims) {
+        for (StreamFilter d : routedDims) {
+            if (!byType.getOrDefault(d.key().arg(), StreamLimits.NONE).equals(d.value())) return true;
+        }
+        return false;
     }
 
     /**

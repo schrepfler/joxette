@@ -43,9 +43,13 @@ public record IndexRead(List<String> stamps, Map<StreamDimension, String> member
         }
     }
 
-    /** Arm I exists: at least one compatible stamp. */
+    /**
+     * Arm I exists: at least one compatible stamp, and something to read from the index (a member, an entity type or
+     * lanes). Stamps with nothing to substitute would only split the scan in two for identical results.
+     * {@code withMetadata} alone needs no arms: the events statement then projects the attribution columns from one scan.
+     */
     public boolean active() {
-        return !stamps.isEmpty();
+        return !stamps.isEmpty() && (!members.isEmpty() || !entityTypes.isEmpty() || lanesFromGeneral);
     }
 
     /** {@code metadata.fields."<name>"}: chained dot access (a dotted string in variant_extract matches nothing). */

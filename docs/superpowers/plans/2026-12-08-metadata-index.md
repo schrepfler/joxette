@@ -8799,6 +8799,19 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 ### Task C5: Resolve each request's index read; wire StreamService; attribution from metadata
 
+> **As built (2026-12-09), differences from the code below:**
+> - `IndexRead.active()` also needs something to substitute (a member, an entity type or lanes); the resolver gives
+>   stamps only then. Attribution alone (`withMetadata`, no stamps) is projected from one scan: `StreamSql.events`
+>   selects `ix_stamp`/`ix_entities` without arms (`StreamSql.selectsAttribution`: topics sources without entity lanes
+>   only). The C2/C3 "no compatible stamp" golden fixtures now use `withMetadata=false`; a new arms test covers
+>   attribution alone.
+> - Attribution reads metadata only when the row's stamp routes exactly the entity types of its topic's
+>   newest stamp (today's config); otherwise the
+>   router judges the whole row (first type and routed dim chips), so a stamp from before a type was mapped agrees with
+>   `EntityAttributor`.
+> - Dim chips always decode (accepted deviation from spec 8.4; identical results).
+> - Parity end to end on DuckLake (inlining 0, production writers, `StampRegistryLoader`): `StreamServiceIndexParityTest`.
+
 > **Amended by the C4 deferral:** C5 must NOT set `lanesFromGeneral`. `IndexReadResolver` always passes `false`, and
 > the production `StreamSql` would ignore it anyway. Entity lanes and colour on topic sources keep today's
 > entity-table read, and `unattributed` keeps today's statement. Drop or invert the resolver test below that expects

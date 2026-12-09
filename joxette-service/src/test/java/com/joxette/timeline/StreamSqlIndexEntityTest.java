@@ -247,7 +247,7 @@ class StreamSqlIndexEntityTest {
     }
 
     static Stream<Arguments> withoutAnActiveRead() {
-        IndexRead noStamps = new IndexRead(List.of(), Map.of(), List.of("order", "payment", "customer"), false, true);
+        IndexRead noStamps = new IndexRead(List.of(), Map.of(), List.of("order", "payment", "customer"), false, false);
         return Stream.of(Arguments.of("old overloads", null), Arguments.of("IndexRead.NONE", IndexRead.NONE),
                 Arguments.of("entity types but no compatible stamp", noStamps));
     }

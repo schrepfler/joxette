@@ -355,7 +355,7 @@ class StreamSqlIndexArmsTest {
     }
 
     static Stream<Arguments> withoutAnIndexRead() {
-        IndexRead noStamps = new IndexRead(List.of(), ALL_MEMBERS, List.of(), false, true);
+        IndexRead noStamps = new IndexRead(List.of(), ALL_MEMBERS, List.of(), false, false);
         return Stream.of(Arguments.of("old overloads", null), Arguments.of("IndexRead.NONE", IndexRead.NONE),
                 Arguments.of("members but no compatible stamp", noStamps));
     }
@@ -370,6 +370,43 @@ class StreamSqlIndexArmsTest {
             assertThat(digest(e.getValue())).as("%s: %s %s", e.getKey(), e.getValue().sql(), e.getValue().params())
                     .isEqualTo(GOLDEN.get(e.getKey()));
         }
+    }
+
+    /**
+     * Attribution alone (C5): no arms, one scan per table; today's statement plus the row's stamp and entities, which the
+     * statement reads off every row (NULL without metadata), with the rows and order of today's.
+     */
+    @Test
+    void attributionAlone_isTodaysStatementPlusTheStampAndEntities_inOneScan() throws Exception {
+        mixedFixture();
+        IndexRead attribution = new IndexRead(List.of(), Map.of(), List.of(), false, true);
+        StreamQuery query = q("partition", null, new String[]{"hide:json:$.status:OPEN"}, new String[]{"key:k1"});
+        SqlQuery today = sql.events(feedAndAux(), query, null, 100, null, List.of(), true);
+        SqlQuery withIx = sql.events(feedAndAux(), query, null, 100, null, List.of(), true, attribution);
+
+        assertThat(withIx.sql().replace(", CAST(metadata.stamp AS VARCHAR) AS ix_stamp, CAST(metadata.entities AS JSON) AS ix_entities", "")
+                .replace(", ix_stamp, ix_entities", "")).isEqualTo(today.sql());
+        assertThat(withIx.params()).isEqualTo(today.params());
+        assertThat(withIx.sql()).contains("ix_stamp").doesNotContain("NOT COALESCE(");
+        List<Map<String, Object>> plain = run(today);
+        List<Map<String, Object>> rows = run(withIx);
+        assertThat(rows).hasSameSizeAs(plain).isNotEmpty();
+        for (int i = 0; i < rows.size(); i++) {
+            Map<String, Object> r = new LinkedHashMap<>(rows.get(i));
+            Object stamp = r.remove("ix_stamp");
+            r.remove("ix_entities");
+            assertThat(r).isEqualTo(plain.get(i));
+            long offset = ((Number) r.get("kafka_offset")).longValue();
+            if (r.get("topic").equals("feed") && (offset == 3 || offset == 9 || offset == 11)) assertThat(stamp).isNull();
+        }
+        assertThat(rows).extracting(r -> r.get("ix_stamp")).contains(S1);
+        // entity lanes and entity sources never select them
+        ResolvedSource lanes = feedAndAux().withEntityLanes(new ResolvedSource.EntityLanes("order", "lake.main.entity_order"));
+        assertThat(sql.events(lanes, query, null, 100, null, List.of(), true, attribution).sql()).doesNotContain("ix_stamp");
+    }
+
+    ResolvedSource feedAndAux() {
+        return ResolvedSource.ofTopics(List.of("feed", "aux"), Map.of("feed", false, "aux", false));
     }
 
     // ------------------------------------------------------------------ arms

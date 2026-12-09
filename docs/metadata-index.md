@@ -231,3 +231,13 @@ read decodes it).
   60-180 ms.
 - **Not covered**: an indexed general row whose entity row was never stored (a quarantined partial write) keeps naming
   the id, because the scrub finds rows through the entity table.
+
+## Release C: reading the index
+
+Set `joxette.index.read-enabled=true` (default false, read per request). Off, the timeline never loads the stamp
+registry and every statement is today's. On, density, events and values read indexed members instead of decoding the
+value, header or key, and entity filters and `find=entity:` on topics sources read `metadata.entities`, for rows whose
+stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers don't change. Nothing is read from a
+table whose `metadata` column isn't VARIANT. Dim chips always decode. Topic-source events take their entity from the
+row's metadata when its stamp routes exactly the types of its topic's newest stamp, otherwise from the router as before. The registry
+is refreshed every 30 s and after each router reload on this node.
