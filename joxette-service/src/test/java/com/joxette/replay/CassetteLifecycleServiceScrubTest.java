@@ -184,6 +184,136 @@ class CassetteLifecycleServiceScrubTest {
         assertThat(before.get(4L)).contains("o-2", "p-1");
     }
 
+    // ------------------------------------------------------------------ the other entity tables (task C4 prerequisite)
+
+    /**
+     * As the recorder writes them: every entity row of {@link #ORDERS} carries its message's general row's metadata
+     * (spec 5.6). Copies of one message share it.
+     */
+    void mirrorMetadataToEntityRows() throws SQLException {
+        for (String type : List.of("order", "payment")) {
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main.entity_" + type + " e SET metadata ="
+                    + " g.metadata FROM lake.main.general_shop_orders_v1 g WHERE e.topic = ?"
+                    + " AND e.kafka_partition = g.kafka_partition AND e.kafka_offset = g.kafka_offset")) {
+                ps.setString(1, ORDERS);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    /** offset → metadata as text of {@code type}'s rows of {@code topic}. */
+    Map<Long, String> entityMetadata(String type, String topic) throws SQLException {
+        Map<Long, String> out = new LinkedHashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT kafka_offset, CAST(metadata AS VARCHAR) FROM"
+                + " lake.main.entity_" + type + " WHERE topic = ? ORDER BY kafka_offset")) {
+            ps.setString(1, topic);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.put(rs.getLong(1), rs.getString(2));
+            }
+        }
+        return out;
+    }
+
+    /** The fixture with mirrored metadata, plus a payment row of another topic at offset 3 (same partition). */
+    void fixtureWithEntityMetadata() throws SQLException {
+        fixture();
+        mirrorMetadataToEntityRows();
+        entityRow("payment", "p-1", AUDIT, 3, T0.plus(Duration.ofDays(3)));
+        try (Statement st = conn.createStatement()) {
+            st.execute("UPDATE lake.main.entity_payment SET metadata = from_json('{\"entities\":{\"payment\":\"p-1\"},"
+                    + "\"stamp\":\"s1\"}', '" + SCHEMA + "')::VARIANT WHERE topic = '" + AUDIT + "'");
+        }
+    }
+
+    /**
+     * Spec 8.3 (C4): entity lanes read a message's general row in arm I and its entity rows in arm F by their own
+     * stamps, so a message routed to two types must lose its metadata in both tables when one type's id is erased.
+     */
+    @ParameterizedTest(name = "inlining row limit {0}")
+    @ValueSource(ints = {0, 2000})
+    void gdprDelete_alsoClearsTheErasedMessagesRowsInTheOtherEntityTables(int inliningRowLimit) throws Exception {
+        open(inliningRowLimit);
+        fixtureWithEntityMetadata();
+        Map<Long, String> payments = entityMetadata("payment", ORDERS);
+        Map<Long, String> orders = entityMetadata("order", ORDERS);
+        assertThat(payments.get(3L)).contains("o-1", "p-1");
+
+        service.deleteEntityFromCassette("order", "o-1");
+
+        assertThat(entityMetadata("payment", ORDERS)).as("offset 3 named o-1; offset 4 did not")
+                .containsEntry(3L, null).containsEntry(4L, payments.get(4L));
+        assertThat(entityMetadata("payment", AUDIT).get(3L)).as("another topic's offset 3 is another message")
+                .contains("p-1");
+        assertThat(entityMetadata("order", ORDERS)).as("o-2's rows keep theirs")
+                .containsEntry(2L, orders.get(2L)).containsEntry(4L, orders.get(4L));
+        assertThat(count("SELECT count(*) FROM lake.main.entity_payment")).as("nothing is deleted there").isEqualTo(3);
+        String paymentTarget = CompactionLockManager.targetForEntityType("payment");
+        assertThat(locks.tryAcquireExclusive(paymentTarget)).as("its lock was released").isTrue();
+        locks.releaseExclusive(paymentTarget);
+    }
+
+    @Test
+    void isRefusedWhileCompactionHoldsAnotherEntityTableItWouldScrub() throws Exception {
+        open(2000);
+        fixtureWithEntityMetadata();
+        Map<Long, String> payments = entityMetadata("payment", ORDERS);
+        String target = CompactionLockManager.targetForEntityType("payment");
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(ConflictException.class)
+                    .hasMessageContaining(target);
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
+        assertThat(entityMetadata("payment", ORDERS)).isEqualTo(payments);
+        assertThat(generalMetadata().get(3L)).contains("o-1");
+        for (String held : List.of(CompactionLockManager.targetForEntityType("order"),
+                CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow())) {
+            assertThat(locks.tryAcquireExclusive(held)).as("%s released", held).isTrue();
+            locks.releaseExclusive(held);
+        }
+
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+        assertThat(entityMetadata("payment", ORDERS)).containsEntry(3L, null);
+    }
+
+    /** Only the types holding a copy of an erased message are locked: compaction elsewhere doesn't block the delete. */
+    @Test
+    void anEntityTypeWithoutCopiesOfTheErasedMessages_isNeitherLockedNorTouched() throws Exception {
+        open(2000);
+        fixtureWithEntityMetadata();
+        try (Statement st = conn.createStatement()) {
+            st.execute(SchemaManager.entityCassetteDdl("lake", "entity_customer", "VARIANT"));
+        }
+        entityRow("customer", "c-1", ORDERS, 2, T0.plus(Duration.ofDays(2)));   // o-2's message, not o-1's
+        String customer = CompactionLockManager.targetForEntityType("customer");
+        assertThat(locks.tryAcquireExclusive(customer)).isTrue();
+        try {
+            assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+        } finally {
+            locks.releaseExclusive(customer);
+        }
+        assertThat(entityMetadata("payment", ORDERS)).containsEntry(3L, null);
+    }
+
+    /** Inside the transaction an entity table with copies that the delete holds no lock for is refused, unchanged. */
+    @Test
+    void theEntityScrubRefusesAnEntityTableItHoldsNoLockFor() throws Exception {
+        open(2000);
+        fixtureWithEntityMetadata();
+        Map<Long, String> payments = entityMetadata("payment", ORDERS);
+
+        assertThatThrownBy(() -> com.joxette.index.EntityRowsScrub.scrub(conn, "order",
+                com.joxette.index.EntityRowsScrub.Selection.entityId("o-1"), Set.of()))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("payment");
+        assertThat(entityMetadata("payment", ORDERS)).isEqualTo(payments);
+        assertThat(com.joxette.index.EntityRowsScrub.typesToScrub(conn, "order",
+                com.joxette.index.EntityRowsScrub.Selection.entityId("o-1"))).containsExactly("payment");
+        assertThat(com.joxette.index.EntityRowsScrub.typesToScrub(conn, "order",
+                com.joxette.index.EntityRowsScrub.Selection.entityId("o-9"))).isEmpty();
+    }
+
     @Test
     void aSecondDelete_scrubsNothing() throws Exception {
         open(2000);

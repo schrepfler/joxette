@@ -4,6 +4,7 @@ import com.joxette.config.JoxetteProperties;
 import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
 import com.joxette.db.SchemaManager;
+import com.joxette.index.EntityRowsScrub;
 import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.recording.DuckLakeWriteChannel;
 import io.micrometer.core.instrument.Counter;
@@ -55,6 +56,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *   <li>{@code lake.main.general_<topic>} of a routing topic whose retention is longer — {@code metadata} set to NULL
  *       on the rows at the deleted entity rows' positions, in the same transaction as the entity delete, so the
  *       metadata index stops naming ids the entity table no longer has (spec 8.3)</li>
+ *   <li>{@code lake.main.entity_<other type>} rows of the same messages — {@code metadata} set to NULL in that
+ *       transaction too, so a message's general and entity rows keep carrying the same metadata
+ *       ({@link EntityRowsScrub})</li>
  * </ul>
  *
  * <p>"now" is the injected {@link Clock}; every cutoff is a bound parameter.
@@ -358,19 +362,26 @@ public class RetentionService {
                         type);
                 continue;
             }
-            List<String> heldGeneral = new ArrayList<>();
+            List<String> held = new ArrayList<>(List.of(target));
+            boolean[] releaseLater = {false};
             try {
                 OffsetDateTime cutoff = cutoff(now, days);
                 List<String> scrubTopics = topicsToScrub(type, days, cutoff, topicRetention, topicsRetained);
-                String busy = acquireGeneralTargets(scrubTopics, heldGeneral);
+                List<String> scrubTypes;
+                synchronized (lake) {
+                    scrubTypes = EntityRowsScrub.typesToScrub(lake, type, EntityRowsScrub.Selection.recordedBefore(cutoff));
+                }
+                String busy = acquireGeneralTargets(scrubTopics, held);
+                if (busy == null) busy = acquireEntityTargets(scrubTypes, held);
                 if (busy != null) {
-                    // Deleting the entity rows without scrubbing their general rows would leave the index matching ids
-                    // the entity table no longer has; wait for the next run instead.
+                    // Deleting the entity rows without scrubbing their messages' other rows would leave the index
+                    // matching ids the entity table no longer has; wait for the next run instead.
                     log.info("Retention: skipping entity type '{}' — compaction is in progress on {} (will retry next run)",
                             type, busy);
                     continue;
                 }
-                long cassDeleted = scrubAndDeleteEntityRows(type, cutoff, scrubTopics);
+                long cassDeleted = scrubAndDeleteEntityRows(type, cutoff, scrubTopics, Set.copyOf(scrubTypes), held,
+                        releaseLater);
                 long keDeleted   = deleteFromKnownEntities(type, cutoff);
                 if (cassDeleted > 0 || keDeleted > 0) {
                     log.debug("Retention: deleted {} entity rows, {} known_entities rows for type '{}' (retention={} days)",
@@ -389,8 +400,8 @@ public class RetentionService {
                 DuckDbSession.rollbackQuietly(lake, "retention: entity type " + type);
                 DuckDbSession.rollbackQuietly(duckDB, "retention: known_entities for " + type);
             } finally {
-                heldGeneral.forEach(compactionLocks::releaseExclusive);
-                compactionLocks.releaseExclusive(target);
+                // a drain task still running after an interrupted wait releases them when it ends
+                if (!releaseLater[0]) held.forEach(compactionLocks::releaseExclusive);
             }
         }
         return new long[]{entityRows, knownEntitiesRows};
@@ -452,6 +463,17 @@ public class RetentionService {
         return null;
     }
 
+    /** Takes compaction's lock for each entity type into {@code held}; returns the busy target, or null. */
+    private String acquireEntityTargets(List<String> types, List<String> held) throws SQLException {
+        for (String type : types) {
+            String target = CompactionLockManager.targetForEntityType(type);
+            if (held.contains(target)) continue;
+            if (!compactionLocks.tryAcquireExclusive(target)) return target;
+            held.add(target);
+        }
+        return null;
+    }
+
     static final int DELETE_COMMIT_ATTEMPTS = 5;
     private static final long DELETE_RETRY_BASE_DELAY_MS = 200;
 
@@ -459,25 +481,30 @@ public class RetentionService {
      * In one lake transaction: {@code metadata = NULL} on the general rows of {@code scrubTopics} at the positions of the
      * entity rows older than {@code cutoff}, then the delete of those entity rows; retried when the commit conflicts with
      * a concurrent append. Each scrub is bounded by the expiring rows' {@code kafka_timestamp} range for that topic and
-     * touches only rows that still have metadata, so once the entity rows are gone a repeat run updates nothing.
+     * touches only rows that still have metadata, so once the entity rows are gone a repeat run updates nothing. The
+     * same messages' rows in {@code scrubTypes}' entity tables get {@code metadata = NULL} too ({@link EntityRowsScrub}).
      *
+     * @param held         the compaction locks taken for this type; released by the caller unless {@code releaseLater}
+     *                     is set, when a drain task that is still running releases them as it ends
      * @return entity rows deleted
      */
-    private long scrubAndDeleteEntityRows(String type, OffsetDateTime cutoff, List<String> scrubTopics)
+    private long scrubAndDeleteEntityRows(String type, OffsetDateTime cutoff, List<String> scrubTopics,
+                                          Set<String> scrubTypes, List<String> held, boolean[] releaseLater)
             throws SQLException {
         DuckDbSession session = new DuckDbSession(lake);
         long started = System.nanoTime();
         for (int attempt = 1; ; attempt++) {
             try {
-                long[] counts = new long[2];
+                long[] counts = new long[3];
                 session.inTransaction("retention: entity type " + type,
-                        conn -> scrubAndDelete(conn, type, cutoff, scrubTopics, counts));
+                        conn -> scrubAndDelete(conn, type, cutoff, scrubTopics, scrubTypes, counts));
                 return logged(type, scrubTopics, counts);
             } catch (SQLException e) {
                 if (!DuckDbErrors.isCommitConflict(e)) throw e;
                 if (attempt >= DELETE_COMMIT_ATTEMPTS) {
                     if (writeChannel == null) throw e;
-                    return onTheDrain(type, cutoff, scrubTopics, Duration.ofNanos(System.nanoTime() - started), e);
+                    return onTheDrain(type, cutoff, scrubTopics, scrubTypes, Duration.ofNanos(System.nanoTime() - started),
+                            e, held, releaseLater);
                 }
                 long delay = DELETE_RETRY_BASE_DELAY_MS << (attempt - 1);
                 log.info("Retention: entity type '{}' conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
@@ -492,6 +519,13 @@ public class RetentionService {
         }
     }
 
+    /** Test seam: runs first inside the drain fallback task, once it has started on the drain. */
+    private volatile Runnable drainTaskHook;
+
+    void setDrainTaskHook(Runnable hook) {
+        this.drainTaskHook = hook;
+    }
+
     /** How long the fallback waits for its turn on the drain before skipping the type for this run. */
     static final Duration DRAIN_START_TIMEOUT = Duration.ofSeconds(60);
 
@@ -500,18 +534,22 @@ public class RetentionService {
      * back). Run it once more on the write channel's drain VT, between two batches, where no in-process append can
      * interleave. Bounded: one try per type per run; not started within {@link #DRAIN_START_TIMEOUT}, or the queue
      * full, or a conflict there (another process) → the type is skipped this run, nothing changed. A started task is
-     * awaited to its end so the compaction locks outlive it.
+     * awaited to its end so the compaction locks outlive it; if that wait is interrupted (shutdown), the locks in
+     * {@code held} are released when the task ends instead ({@code releaseLater}).
      */
-    private long onTheDrain(String type, OffsetDateTime cutoff, List<String> scrubTopics, Duration stalled,
-                            SQLException lastConflict) throws SQLException {
+    private long onTheDrain(String type, OffsetDateTime cutoff, List<String> scrubTopics, Set<String> scrubTypes,
+                            Duration stalled, SQLException lastConflict, List<String> held, boolean[] releaseLater)
+            throws SQLException {
         log.info("Retention: entity type '{}' lost {} commit races over {} ms to concurrent writes; running its scrub + "
                 + "delete once on the write channel's drain thread", type, DELETE_COMMIT_ATTEMPTS, stalled.toMillis());
-        long[] counts = new long[2];
+        long[] counts = new long[3];
         DuckLakeWriteChannel.MaintenanceTask<long[]> task;
         try {
             task = writeChannel.submitMaintenance("retention: entity type " + type, conn -> {
+                Runnable hook = drainTaskHook;
+                if (hook != null) hook.run();
                 new DuckDbSession(conn).inTransaction("retention on the drain: entity type " + type,
-                        tx -> scrubAndDelete(tx, type, cutoff, scrubTopics, counts));
+                        tx -> scrubAndDelete(tx, type, cutoff, scrubTopics, scrubTypes, counts));
                 return counts;
             });
         } catch (InterruptedException ie) {
@@ -533,6 +571,13 @@ public class RetentionService {
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            if (!task.cancelIfNotStarted()) {
+                // running: it completes on the drain; keep compaction off its tables until then
+                releaseLater[0] = true;
+                List<String> locks = List.copyOf(held);
+                task.result().whenComplete((r, t) -> locks.forEach(compactionLocks::releaseExclusive));
+            }
+            lastConflict.addSuppressed(ie);
             throw lastConflict;
         } catch (ExecutionException ee) {
             if (ee.getCause() instanceof SQLException se) throw se;
@@ -542,19 +587,23 @@ public class RetentionService {
     }
 
     private long logged(String type, List<String> scrubTopics, long[] counts) {
-        if (counts[0] > 0) {
-            log.info("Retention: cleared index metadata on {} general row(s) of entity type '{}' rows past its "
-                    + "retention (topics {})", counts[0], type, scrubTopics);
+        if (counts[0] > 0 || counts[2] > 0) {
+            log.info("Retention: cleared index metadata on {} general row(s) (topics {}) and {} row(s) of other entity "
+                    + "types for entity type '{}' rows past its retention", counts[0], scrubTopics, counts[2], type);
         }
         return counts[1];
     }
 
-    /** The scrub of every topic, then the entity delete, inside the caller's transaction; fills {scrubbed, deleted}. */
+    /**
+     * The scrub of every topic and of the other entity types' rows, then the entity delete, inside the caller's
+     * transaction; fills {general rows scrubbed, deleted, other entity rows scrubbed}.
+     */
     private static void scrubAndDelete(Connection conn, String type, OffsetDateTime cutoff, List<String> scrubTopics,
-                                       long[] counts) throws SQLException {
+                                       Set<String> scrubTypes, long[] counts) throws SQLException {
         String entityTable = "lake.main.entity_" + type;
         counts[0] = 0;
         for (String topic : scrubTopics) counts[0] += scrubTopic(conn, entityTable, topic, cutoff);
+        counts[2] = EntityRowsScrub.scrub(conn, type, EntityRowsScrub.Selection.recordedBefore(cutoff), scrubTypes);
         try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + entityTable + " WHERE recorded_at < ?")) {
             ps.setObject(1, cutoff);
             counts[1] = ps.executeUpdate();

@@ -188,6 +188,16 @@ read decodes it).
   the queue full → skipped this run, nothing changed. If
   compaction holds a general table that needs scrubbing, the entity type is skipped this run (logged) rather than
   deleted unscrubbed. A repeat run issues no UPDATE: the entity rows are gone and scrubbed rows have no metadata.
+- **The other entity tables**: a message routed to several types has one entity row per type, each carrying the
+  message's metadata. Entity lanes of a type on a topics source read the general row in arm I and the entity rows
+  whose own stamp is incompatible in arm F, so the two must stay alike: both the GDPR delete and entity retention also
+  set `metadata = NULL` on every other entity table's rows at the removed rows' `(topic, partition, offset)` (all
+  copies, bounded by the removed rows' `kafka_timestamp` range, only rows with metadata), in the same transaction
+  (`EntityRowsScrub`). Those tables' compaction locks are taken first, only for types that hold such a row (GDPR: 409
+  while a merge holds one; retention: the type is skipped this run); an entity table holding such a row without a lock
+  is never rewritten (409 / skipped). Retention scrubs them even when the topic's own retention already removed the
+  general rows. If retention's wait for a running drain fallback is interrupted (shutdown), its compaction locks are
+  released when the task ends, not before.
 - **Concurrent writes**: DuckLake fails a commit that deletes from (or updates) a table another transaction appended to
   meanwhile, and an append that races such a commit ("Transaction conflict"). Retention's scrub + delete (and a GDPR
   erasure racing another process or retention) retry their transaction 5 times with backoff (GDPR 100 ms, retention

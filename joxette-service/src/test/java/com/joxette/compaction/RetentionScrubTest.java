@@ -4,6 +4,8 @@ import com.joxette.config.JoxetteProperties;
 import com.joxette.db.SchemaManager;
 import com.joxette.management.ConfigRepository;
 import com.joxette.metrics.JoxetteMetrics;
+import com.joxette.recording.CassetteRecordingBus;
+import com.joxette.recording.DuckLakeWriteChannel;
 import com.joxette.support.DuckDBTestSupport;
 import com.joxette.support.SqlRecordingConnection;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -16,6 +18,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -30,8 +34,11 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Spec 8.3, task C3b on a real DuckLake catalog: when an entity type's retention is shorter than a routing topic's, the
@@ -228,6 +235,165 @@ class RetentionScrubTest {
 
         assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(2);
         assertThat(generalMetadata()).containsEntry(1L, null);
+    }
+
+    // ------------------------------------------------------------------ the other entity tables (task C4 prerequisite)
+
+    /** As the recorder writes them: every entity row carries its message's general row's metadata (spec 5.6). */
+    void mirrorMetadataToEntityRows() throws SQLException {
+        for (String type : List.of("order", "payment")) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("UPDATE lake.main.entity_" + type + " e SET metadata = g.metadata FROM lake.main.general_shop_orders g"
+                        + " WHERE e.kafka_partition = g.kafka_partition AND e.kafka_offset = g.kafka_offset");
+            }
+        }
+    }
+
+    Map<Long, String> paymentMetadata() throws SQLException {
+        Map<Long, String> out = new LinkedHashMap<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT kafka_offset, CAST(metadata AS VARCHAR) FROM lake.main.entity_payment"
+                     + " ORDER BY kafka_offset")) {
+            while (rs.next()) out.put(rs.getLong(1), rs.getString(2));
+        }
+        return out;
+    }
+
+    /**
+     * Spec 8.3 (C4): a message routed to order and payment keeps no index metadata on its payment row once its order row
+     * expires, whether or not the topic's own retention also removed the general row (7 days = the entity's).
+     */
+    @ParameterizedTest(name = "inlining row limit {0}, topic retention {1}")
+    @CsvSource(nullValues = "null", value = {"0, 30", "2000, 30", "2000, 7", "2000, null"})
+    void entityRetention_alsoClearsTheExpiredMessagesRowsInTheOtherEntityTables(int inliningRowLimit, Integer topicDays)
+            throws Exception {
+        open(inliningRowLimit, 7, topicDays);
+        fixture();
+        mirrorMetadataToEntityRows();
+        Map<Long, String> before = paymentMetadata();
+        assertThat(before.get(2L)).contains("o-2", "p-1");
+
+        runRetention();
+
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(2);
+        assertThat(paymentMetadata()).as("offset 2's order row expired; offset 3 had none")
+                .containsEntry(2L, null).containsEntry(3L, before.get(3L));
+        assertThat(lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_payment"))).hasSize(1);
+
+        runRetention();
+
+        assertThat(lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_payment")))
+                .as("nothing left to scrub").hasSize(1);
+    }
+
+    @Test
+    void entityTypeIsSkipped_whileCompactionHoldsAnotherEntityTableItWouldScrub() throws Exception {
+        open(2000, 7, 30);
+        fixture();
+        mirrorMetadataToEntityRows();
+        Map<Long, String> before = paymentMetadata();
+        String target = CompactionLockManager.targetForEntityType("payment");
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            runRetention();
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(5);
+        assertThat(paymentMetadata()).isEqualTo(before);
+        assertThat(generalMetadata().get(1L)).contains("o-1");
+
+        runRetention();
+
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(2);
+        assertThat(paymentMetadata()).containsEntry(2L, null);
+    }
+
+    /**
+     * Shutdown interrupts retention while its drain fallback task is running: the task completes on the drain, and the
+     * compaction locks it was started under stay held until it does (as GDPR erasure's do), not released by the
+     * interrupted retention thread.
+     */
+    @Test
+    void anInterruptedWaitForARunningDrainFallback_keepsTheLocksUntilTheTaskEnds() throws Exception {
+        open(2000, 7, 30);
+        fixture();
+        JoxetteProperties props = new JoxetteProperties();
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        channel.start();
+        try {
+            // retention's own transaction always loses its commit race, so the type goes to the drain
+            Connection conflicting = conflictingOnEntityDelete(lakeSql.connection());
+            service = new RetentionService(conn, conflicting, new ConfigRepository(conn, props), props,
+                    new JoxetteMetrics(new SimpleMeterRegistry()), locks, Clock.fixed(NOW, ZoneOffset.UTC), channel);
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            service.setDrainTaskHook(() -> {
+                started.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            Thread retention = Thread.ofPlatform().start(() -> service.executeRun(beginRunQuietly()));
+            try {
+                assertThat(started.await(30, TimeUnit.SECONDS)).as("the fallback started on the drain").isTrue();
+                retention.interrupt();
+                retention.join(Duration.ofSeconds(30));
+                assertThat(retention.isAlive()).as("the retention thread gave up waiting").isFalse();
+                for (String held : List.of(CompactionLockManager.targetForEntityType("order"),
+                        CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow())) {
+                    assertThat(locks.tryAcquireExclusive(held)).as("%s still held while the task runs", held).isFalse();
+                }
+            } finally {
+                release.countDown();
+            }
+            for (String held : List.of(CompactionLockManager.targetForEntityType("order"),
+                    CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow())) {
+                await().atMost(Duration.ofSeconds(30)).until(() -> locks.tryAcquireExclusive(held));
+                locks.releaseExclusive(held);
+            }
+            assertThat(count("SELECT count(*) FROM lake.main.entity_order")).as("the drain task completed").isEqualTo(2);
+        } finally {
+            channel.stop();
+        }
+    }
+
+    long beginRunQuietly() {
+        try {
+            return service.beginRun(TriggerSource.MANUAL).id();
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@code target}, whose entity-row DELETE always fails as a lost commit race. */
+    static Connection conflictingOnEntityDelete(Connection target) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("prepareStatement") && args != null && args[0] instanceof String sql
+                            && sql.startsWith("DELETE FROM lake.main.entity_")) {
+                        PreparedStatement real = (PreparedStatement) method.invoke(target, args);
+                        return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
+                                new Class<?>[]{PreparedStatement.class}, (p, m, a) -> {
+                                    if (m.getName().equals("executeUpdate")) {
+                                        throw new SQLException("TransactionContext Error: Failed to commit: Transaction conflict (test)");
+                                    }
+                                    try {
+                                        return m.invoke(real, a);
+                                    } catch (InvocationTargetException e) {
+                                        throw e.getCause();
+                                    }
+                                });
+                    }
+                    try {
+                        return method.invoke(target, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
     }
 
     /**
