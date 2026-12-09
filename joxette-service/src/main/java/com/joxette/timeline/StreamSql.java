@@ -70,6 +70,7 @@ public final class StreamSql {
         Sql s = new Sql(index);
         s.armFilters = q.serverFilters();
         s.entityFilters(src, alignedFrom, alignedTo);
+        s.generalLanes = generalLanes(s, src, q.serverFilters(), q.lanesBy(), q.colourBy());
         s.text("WITH src AS (");
         source(s, src, alignedFrom, alignedTo);
         s.text("), keyed AS (SELECT ");
@@ -116,6 +117,49 @@ public final class StreamSql {
         window(s, from, to);   // unqualified kafka_timestamp binds to x here: prunes the entity table's files
         s.text(")");
         return s.build();
+    }
+
+    /**
+     * {@link #unattributed(ResolvedSource, Instant, Instant)} with the index (spec 8.3): when entity lanes read the general
+     * tables ({@link IndexRead#lanesFromGeneral()}), arm I rows count when their metadata has no id of the lane type, and
+     * every other row is probed as today. Without that it is today's statement.
+     */
+    public SqlQuery unattributed(ResolvedSource src, Instant from, Instant to, IndexRead index) {
+        if (index == null || !index.active() || !index.lanesFromGeneral()) return unattributed(src, from, to);
+        String member = IndexRead.entityMember(src.entityLanes().type());
+        Sql s = new Sql(index);
+        s.text("WITH src AS (");
+        List<ResolvedSource.TopicTable> topics = src.topics();
+        for (int i = 0; i < topics.size(); i++) {
+            if (i > 0) s.text(" UNION ALL ");
+            s.text("SELECT ").param("CAST(? AS VARCHAR)", topics.get(i).topic())
+             .text(" AS topic, kafka_partition, kafka_offset, COALESCE(");
+            armCondition(s);
+            s.text(", FALSE) AS ix_arm, " + member + " IS NULL AS ix_unrouted FROM " + topics.get(i).table() + " WHERE TRUE");
+            window(s, from, to);
+        }
+        s.text(") SELECT (SELECT count(*) FROM src WHERE ix_arm AND ix_unrouted) + (SELECT count(*) FROM src WHERE NOT ix_arm"
+                + " AND NOT EXISTS (SELECT 1 FROM " + src.entityLanes().table() + " x WHERE x.topic = src.topic"
+                + " AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset");
+        entityWindow(s, from, to);
+        s.text(")) AS n");
+        return s.build();
+    }
+
+    /**
+     * Whether this density or values statement reads entity lanes from the general tables in arm I (spec 8.3): an active
+     * read that asks for it, on entity lanes, unless the statement reads {@code messageType} (lanes, colour, dimension
+     * or a filter): an entity row's {@code message_type} is the matcher's label, which {@code metadata} doesn't carry.
+     */
+    private static boolean generalLanes(Sql s, ResolvedSource src, List<StreamFilter> filters, StreamDimension a,
+                                        StreamDimension b) {
+        if (!s.index.active() || !s.index.lanesFromGeneral() || src.entityLanes() == null) return false;
+        if (isMessageType(a) || isMessageType(b)) return false;
+        return filters.stream().noneMatch(f -> isMessageType(f.key()));
+    }
+
+    private static boolean isMessageType(StreamDimension d) {
+        return d != null && d.kind() == StreamDimension.Kind.MESSAGE_TYPE;
     }
 
     // ------------------------------------------------------------------ events
@@ -261,6 +305,7 @@ public final class StreamSql {
         Sql s = new Sql(index);
         s.armFilters = filters;
         s.entityFilters(src, from, to);
+        s.generalLanes = generalLanes(s, src, filters, dim, null);
         s.text("WITH src AS (");
         source(s, src, from, to);
         s.text("), keyed AS (SELECT ");
@@ -330,6 +375,10 @@ public final class StreamSql {
             return;
         }
         if (src.entityLanes() != null) {
+            if (s.generalLanes) {
+                lanesFromGeneral(s, src, from, to);
+                return;
+            }
             List<String> topics = src.laneTopics();
             select(s, h -> h.text("SELECT topic, " + ROW_COLUMNS + ", entity_id"), src.entityLanes().table(), w -> {
                 w.text("topic IN (");
@@ -357,6 +406,43 @@ public final class StreamSql {
                             .text(" AS topic, " + ROW_COLUMNS + ", CAST(NULL AS VARCHAR) AS entity_id"),
                     topics.get(i).table(), w -> w.text("TRUE"), from, to, topic);
         }
+    }
+
+    /**
+     * Entity lanes with {@link Sql#generalLanes} (spec 8.3): arm I reads each source topic's general table, with
+     * {@code entity_id} the row's {@code metadata.entities.<type>} (rows without one leave the view, as rows without an
+     * entity row do today); arm F reads the entity table as today, restricted to rows whose own stamp is not compatible.
+     * A message's general and entity rows carry the same metadata (spec 5.6; erasure and retention scrub both), so each
+     * message lands in exactly one arm. Both arms project the columns {@link #select} does; their table is aliased
+     * {@code g}.
+     */
+    private static void lanesFromGeneral(Sql s, ResolvedSource src, Instant from, Instant to) {
+        String member = IndexRead.entityMember(src.entityLanes().type());
+        for (ResolvedSource.TopicTable t : src.topics()) {
+            s.text("SELECT ").param("CAST(? AS VARCHAR)", t.topic())
+             .text(" AS topic, " + ROW_COLUMNS + ", CAST(" + member + " AS VARCHAR) AS entity_id");
+            extras(s, Boolean.TRUE);
+            s.text(" FROM " + t.table() + " g WHERE TRUE");
+            window(s, from, to);
+            s.text(" AND ");
+            armCondition(s);
+            s.text(" AND " + member + " IS NOT NULL");
+            pushdown(s);
+            s.text(" UNION ALL ");
+        }
+        List<String> topics = src.laneTopics();
+        s.text("SELECT topic, " + ROW_COLUMNS + ", entity_id");
+        extras(s, Boolean.FALSE);
+        s.text(" FROM " + src.entityLanes().table() + " g WHERE topic IN (");
+        for (int i = 0; i < topics.size(); i++) {
+            if (i > 0) s.text(", ");
+            s.param("CAST(? AS VARCHAR)", topics.get(i));
+        }
+        s.text(")");
+        window(s, from, to);
+        s.text(" AND NOT COALESCE(");
+        armCondition(s);
+        s.text(", FALSE)");
     }
 
     /**
@@ -803,6 +889,9 @@ public final class StreamSql {
 
         /** Project the raw {@code metadata} column from every source select (record lookups read it). */
         boolean metadataColumn;
+
+        /** Entity lanes read the general tables in arm I ({@link #lanesFromGeneral}): density and values only. */
+        boolean generalLanes;
 
         /** A topics source without entity lanes: the only kind whose entity filters and find may move into the arms. */
         boolean topicSource;
