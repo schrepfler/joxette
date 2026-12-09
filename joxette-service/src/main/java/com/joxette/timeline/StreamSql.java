@@ -69,6 +69,7 @@ public final class StreamSql {
                             IndexRead index) {
         Sql s = new Sql(index);
         s.armFilters = q.serverFilters();
+        s.entityFilters(src, alignedFrom, alignedTo);
         s.text("WITH src AS (");
         source(s, src, alignedFrom, alignedTo);
         s.text("), keyed AS (SELECT ");
@@ -158,6 +159,16 @@ public final class StreamSql {
             Instant cursorTs = Instant.ofEpochSecond(Math.floorDiv(after.timestampMicros(), 1_000_000L),
                     Math.floorMod(after.timestampMicros(), 1_000_000L) * 1_000L);
             if (from == null || cursorTs.isAfter(from)) from = cursorTs;
+        }
+        s.entityFilters(src, from, q.to());
+        if (find != null && find.kind() == StreamFind.Kind.ENTITY && s.topicSource) {
+            List<EntityTypeBuckets> types = findEntityTypes.stream().filter(t -> ENTITY_TYPE.matcher(t.type()).matches()).toList();
+            if (!types.isEmpty() && types.stream().allMatch(t -> s.entityInArms(t.type()))) {
+                s.armFind = find;
+                s.armFindTypes = types;
+                s.findFrom = q.from();
+                s.findTo = q.to();
+            }
         }
         source(s, src, from, q.to());
         s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
@@ -249,6 +260,7 @@ public final class StreamSql {
                            Instant from, Instant to, IndexRead index) {
         Sql s = new Sql(index);
         s.armFilters = filters;
+        s.entityFilters(src, from, to);
         s.text("WITH src AS (");
         source(s, src, from, to);
         s.text("), keyed AS (SELECT ");
@@ -343,7 +355,7 @@ public final class StreamSql {
             String topic = topics.get(i).topic();
             select(s, h -> h.text("SELECT ").param("CAST(? AS VARCHAR)", topic)
                             .text(" AS topic, " + ROW_COLUMNS + ", CAST(NULL AS VARCHAR) AS entity_id"),
-                    topics.get(i).table(), w -> w.text("TRUE"), from, to);
+                    topics.get(i).table(), w -> w.text("TRUE"), from, to, topic);
         }
     }
 
@@ -353,6 +365,15 @@ public final class StreamSql {
      * read as today). Both arms project the same columns, so the outer statement reads {@code ix_k} either way.
      */
     private static void select(Sql s, Piece head, String table, Piece where, Instant from, Instant to) {
+        select(s, head, table, where, from, to, null);
+    }
+
+    /**
+     * {@link #select(Sql, Piece, String, Piece, Instant, Instant)}; {@code topic} is a general table's literal topic (null
+     * for entity tables): the arms then also apply the entity filters and find=entity on index-read types
+     * ({@link #entityArm}). Active arms alias their table {@code g}, which arm F's probes correlate to.
+     */
+    private static void select(Sql s, Piece head, String table, Piece where, Instant from, Instant to, String topic) {
         if (!s.index.active()) {
             head.write(s);
             extras(s, null);
@@ -363,22 +384,92 @@ public final class StreamSql {
         }
         head.write(s);
         extras(s, Boolean.TRUE);
-        s.text(" FROM " + table + " WHERE ");
+        s.text(" FROM " + table + " g WHERE ");
         where.write(s);
         window(s, from, to);
         s.text(" AND ");
         armCondition(s);
         pushdown(s);
+        entityArm(s, true, topic);
         s.text(" UNION ALL ");
         head.write(s);
         extras(s, Boolean.FALSE);
-        s.text(" FROM " + table + " WHERE ");
+        s.text(" FROM " + table + " g WHERE ");
         where.write(s);
         window(s, from, to);
         // a NULL condition (NULL metadata, NULL stamp) is not arm I, so it is arm F: every row lands in exactly one arm
         s.text(" AND NOT COALESCE(");
         armCondition(s);
         s.text(", FALSE)");
+        entityArm(s, false, topic);
+    }
+
+    /**
+     * Entity hide/only filters and find=entity on index-read types, inside one arm of a general table ({@code topic} is
+     * its literal topic; entity tables pass null and get nothing here). Arm I reads {@code metadata.entities}; arm F keeps
+     * today's probes, correlated to the arm's table alias {@code g} and its literal topic (general tables have no topic
+     * column). Arm I answers from the general row's metadata, arm F from the entity table: they differ only when entity
+     * rows were removed and the general rows were not (a GDPR entity delete, a shorter entity retention).
+     */
+    private static void entityArm(Sql s, boolean armI, String topic) {
+        if (topic == null || !s.topicSource || s.index.entityTypes().isEmpty()) return;
+        for (StreamFilter f : s.armFilters) {
+            if (f.mode() != StreamFilter.Mode.HIDE || f.key().kind() != StreamDimension.Kind.ENTITY
+                    || !s.entityInArms(f.key().arg())) continue;
+            String type = f.key().arg();
+            checkEntityType(type);
+            s.text(" AND ");
+            if (armI) {
+                s.text("CAST(" + IndexRead.entityMember(type) + " AS VARCHAR) IS DISTINCT FROM ")
+                 .param("CAST(? AS VARCHAR)", f.value());
+            } else {
+                entityExists(s, s.filterBuckets, type, f.value(), s.filterFrom, s.filterTo, true, "g", topic);
+            }
+        }
+        for (Map.Entry<StreamDimension, List<String>> only : StreamFilter.onlyByKey(s.armFilters).entrySet()) {
+            StreamDimension key = only.getKey();
+            if (key.kind() != StreamDimension.Kind.ENTITY || !s.entityInArms(key.arg())) continue;
+            String type = key.arg();
+            checkEntityType(type);
+            s.text(" AND (");
+            for (int i = 0; i < only.getValue().size(); i++) {
+                if (i > 0) s.text(" OR ");
+                String id = only.getValue().get(i);
+                if (armI && StreamLimits.NONE.equals(id)) {
+                    s.text(IndexRead.entityMember(type) + " IS NULL");
+                } else if (armI) {
+                    s.text("CAST(" + IndexRead.entityMember(type) + " AS VARCHAR) = ").param("CAST(? AS VARCHAR)", id);
+                } else if (StreamLimits.NONE.equals(id)) {
+                    entityAbsent(s, type, s.filterFrom, s.filterTo, "g", topic);
+                } else {
+                    entityExists(s, s.filterBuckets, type, id, s.filterFrom, s.filterTo, false, "g", topic);
+                }
+            }
+            s.text(")");
+        }
+        if (s.armFind != null) {
+            String id = s.armFind.value();
+            s.text(" AND (");
+            if (armI) {
+                for (int i = 0; i < s.armFindTypes.size(); i++) {
+                    if (i > 0) s.text(" OR ");
+                    s.text("CAST(" + IndexRead.entityMember(s.armFindTypes.get(i).type()) + " AS VARCHAR) = ")
+                     .param("CAST(? AS VARCHAR)", id);
+                }
+            } else {
+                s.text("(").param("CAST(? AS VARCHAR)", topic).text(", kafka_partition, kafka_offset) IN (");
+                for (int i = 0; i < s.armFindTypes.size(); i++) {
+                    if (i > 0) s.text(" UNION ALL ");
+                    EntityTypeBuckets t = s.armFindTypes.get(i);
+                    s.text("SELECT topic, kafka_partition, kafka_offset FROM lake.main.entity_" + t.type() + " WHERE bucket = ")
+                     .param("CAST(? AS INTEGER)", MessageRouter.computeBucket(t.type(), id, t.buckets()))
+                     .text(" AND entity_id = ").param("CAST(? AS VARCHAR)", id);
+                    window(s, s.findFrom, s.findTo);   // unqualified kafka_timestamp binds to the entity table here
+                }
+                s.text(")");
+            }
+            s.text(")");
+        }
     }
 
     /**
@@ -516,6 +607,7 @@ public final class StreamSql {
         s.text(" WHERE TRUE");
         for (StreamFilter f : filters) {
             if (f.mode() != StreamFilter.Mode.HIDE) continue;
+            if (f.key().kind() == StreamDimension.Kind.ENTITY && s.entityInArms(f.key().arg())) continue;   // in the arms
             s.text(" AND ");
             if (f.key().kind() == StreamDimension.Kind.ENTITY) {
                 entityHide(s, src, f.key().arg(), f.value(), from, to);
@@ -526,6 +618,7 @@ public final class StreamSql {
         }
         for (Map.Entry<StreamDimension, List<String>> only : StreamFilter.onlyByKey(filters).entrySet()) {
             StreamDimension key = only.getKey();
+            if (key.kind() == StreamDimension.Kind.ENTITY && s.entityInArms(key.arg())) continue;          // in the arms
             List<String> values = only.getValue();
             s.text(" AND (");
             for (int i = 0; i < values.size(); i++) {
@@ -562,16 +655,42 @@ public final class StreamSql {
 
     /** {@code [NOT] EXISTS} against {@code type}'s table for entity {@code id}, pruned by the id's bucket. */
     private static void entityExists(Sql s, ResolvedSource src, String type, String id, Instant from, Instant to, boolean negate) {
-        Integer buckets = src.filterBuckets().get(type);
+        entityExists(s, src.filterBuckets(), type, id, from, to, negate, "src", null);
+    }
+
+    /**
+     * {@code [NOT] EXISTS} for entity {@code id} of {@code type}, pruned by bucket; correlated to {@code corr}'s partition
+     * and offset, and to {@code corr.topic} or, when {@code topic} is given (inside an arm), that bound literal.
+     */
+    private static void entityExists(Sql s, Map<String, Integer> filterBuckets, String type, String id, Instant from,
+                                     Instant to, boolean negate, String corr, String topic) {
+        Integer buckets = filterBuckets.get(type);
         if (buckets == null) {
             throw new IllegalStateException("no bucket count resolved for filter entity type '" + type + "'");
         }
         s.text((negate ? "NOT EXISTS" : "EXISTS") + " (SELECT 1 FROM lake.main.entity_" + type + " x WHERE x.bucket = ")
          .param("CAST(? AS INTEGER)", MessageRouter.computeBucket(type, id, buckets))
          .text(" AND x.entity_id = ").param("CAST(? AS VARCHAR)", id)
-         .text(" AND x.topic = src.topic AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset");
+         .text(" AND x.topic = ");
+        correlatedTopic(s, corr, topic);
+        s.text(" AND x.kafka_partition = " + corr + ".kafka_partition AND x.kafka_offset = " + corr + ".kafka_offset");
         entityWindow(s, from, to);
         s.text(")");
+    }
+
+    /** Rows with no row of {@code type} (no id, so no bucket): today's {@code (none)} probe, correlated like {@link #entityExists}. */
+    private static void entityAbsent(Sql s, String type, Instant from, Instant to, String corr, String topic) {
+        s.text("NOT EXISTS (SELECT 1 FROM lake.main.entity_" + type + " x WHERE x.topic = ");
+        correlatedTopic(s, corr, topic);
+        s.text(" AND x.kafka_partition = " + corr + ".kafka_partition AND x.kafka_offset = " + corr + ".kafka_offset");
+        entityWindow(s, from, to);
+        s.text(")");
+    }
+
+    /** {@code <corr>.topic} over the CTE; the arm's bound literal topic inside an arm (general tables have no topic column). */
+    private static void correlatedTopic(Sql s, String corr, String topic) {
+        if (topic == null) s.text(corr + ".topic");
+        else s.param("CAST(? AS VARCHAR)", topic);
     }
 
     /**
@@ -601,10 +720,7 @@ public final class StreamSql {
                 s.text("FALSE");
                 return;
             }
-            s.text("NOT EXISTS (SELECT 1 FROM lake.main.entity_" + type + " x WHERE x.topic = src.topic"
-                    + " AND x.kafka_partition = src.kafka_partition AND x.kafka_offset = src.kafka_offset");
-            entityWindow(s, from, to);
-            s.text(")");
+            entityAbsent(s, type, from, to, "src", null);
             return;
         }
         if (same) {
@@ -632,6 +748,10 @@ public final class StreamSql {
                 }
             }
             case ENTITY -> {
+                if (s.armFind != null) {   // applied in the arms
+                    s.text("TRUE");
+                    return;
+                }
                 if (src.isEntity() || src.entityType() != null) {
                     s.text("entity_id = ").param("CAST(? AS VARCHAR)", find.value());
                     return;
@@ -679,6 +799,31 @@ public final class StreamSql {
 
         /** Project the raw {@code metadata} column from every source select (record lookups read it). */
         boolean metadataColumn;
+
+        /** A topics source without entity lanes: the only kind whose entity filters and find may move into the arms. */
+        boolean topicSource;
+        /** The probes' bounds and bucket counts (where() passes the same from/to). */
+        Map<String, Integer> filterBuckets = Map.of();
+        Instant filterFrom;
+        Instant filterTo;
+        /** find=entity in the arms (every routed type is index-read), its types and its window. */
+        StreamFind armFind;
+        List<EntityTypeBuckets> armFindTypes = List.of();
+        Instant findFrom;
+        Instant findTo;
+
+        /** Records the source kind, the probes' bucket counts and their window, for {@link #entityArm}. */
+        void entityFilters(ResolvedSource src, Instant from, Instant to) {
+            topicSource = !src.isEntity() && src.entityType() == null && src.entityLanes() == null;
+            filterBuckets = src.filterBuckets();
+            filterFrom = from;
+            filterTo = to;
+        }
+
+        /** Entity filters on {@code type} are applied inside the arms (topics sources only). */
+        boolean entityInArms(String type) {
+            return topicSource && index.active() && index.entityTypes().contains(type);
+        }
 
         Sql() {
             this(IndexRead.NONE);
