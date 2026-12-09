@@ -248,8 +248,8 @@ public class CassetteRecordingBus {
     /**
      * As {@link #publish(WriteBatch)}, carrying each record's metadata index only for the rows {@code stored} says
      * were stored with non-NULL metadata, so the live stream never claims a row is indexed when the stored row is not
-     * (a JSON/VARCHAR metadata column, a bind or cast that fell back to NULL, the index off). {@code null} carries the
-     * batch's metadata as given. The metadata is the batch's own string instance: the bus retains it no longer than
+     * (a JSON/VARCHAR metadata column, a bind or cast that fell back to NULL, the index off). {@code null} carries no
+     * metadata, like empty counts. The metadata is the batch's own string instance: the bus retains it no longer than
      * the record sits in a subscriber queue.
      */
     public void publish(WriteBatch batch, IndexRowCounts stored) {
@@ -268,7 +268,7 @@ public class CassetteRecordingBus {
                     ConsumerRecord<String, byte[]> r = generalRecords.get(i);
                     String messageType = (messageTypes != null && i < messageTypes.size())
                             ? messageTypes.get(i) : null;
-                    IndexedMetadata md = stored == null || stored.isGeneralStored(i) ? batch.generalMetadataAt(i) : null;
+                    IndexedMetadata md = stored != null && stored.isGeneralStored(i) ? batch.generalMetadataAt(i) : null;
                     CassetteRecord cr = toCassetteRecord(batch.topic(), r, messageType, recordedAt,
                             md == null ? null : md.json());
                     for (TopicSubscription sub : subs) {
@@ -286,7 +286,7 @@ public class CassetteRecordingBus {
                 boolean anySubs = subs != null && !subs.isEmpty();
                 boolean anyWide = wide != null && !wide.isEmpty();
                 if (!anySubs && !anyWide) continue;
-                IndexedMetadata md = stored == null || stored.isEntityStored(route) ? item.metadata() : null;
+                IndexedMetadata md = stored != null && stored.isEntityStored(route) ? item.metadata() : null;
                 EntityRecord er = toEntityRecord(route, item.message(), recordedAt, md == null ? null : md.json());
                 if (anySubs) for (EntitySubscription sub : subs) deliver(sub, er);
                 if (anyWide) for (EntitySubscription sub : wide) deliver(sub, er);

@@ -151,7 +151,7 @@ performance guard (`-Djoxette.perf=true -Dtest=MetadataIndexWriteCostTest`).
 ### Write cost on the real path
 
 Measured on the drain thread, 100k rows: 0 index members about 6.6 s, 3 members about 5.3 s, 10 members about 5.4 s.
-Indexed writes are not slower than unindexed ones.
+No measurable write overhead at 100k rows (single run on the drain thread).
 
 The recording bus carries a row's metadata only when that row was stored with non-NULL metadata, so the live stream never
 claims an index the stored row lacks; `CassetteRecordingBus.publish(batch)` without counts carries none.
