@@ -1,5 +1,6 @@
 package com.joxette.replay;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -64,8 +65,17 @@ public record CassetteRecord(
 
         @Schema(description = "Message type label matched by a topic_message_type_matchers rule. " +
                                "Null if no matcher matched.", example = "OrderCreated")
-        String messageType
+        String messageType,
+
+        /** The message's metadata index JSON on the live recording bus only; never serialized. */
+        @JsonIgnore @Schema(hidden = true)
+        String indexMetadata
 ) {
+
+    public CassetteRecord(String topic, int partition, long offset, Instant timestamp, Instant recordedAt, String key,
+                          String value, List<Header> headers, String messageType) {
+        this(topic, partition, offset, timestamp, recordedAt, key, value, headers, messageType, null);
+    }
 
     @Schema(description = "A single Kafka message header key/value pair. " +
                            "The value is the stored text: UTF-8, or standard base64 when the original bytes were not UTF-8.")

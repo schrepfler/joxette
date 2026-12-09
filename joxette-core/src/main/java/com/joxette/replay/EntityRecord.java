@@ -59,5 +59,14 @@ public record EntityRecord(
         String value,
 
         @Schema(description = "Kafka message headers. Null if the message had no headers.")
-        List<CassetteRecord.Header> headers
-) {}
+        List<CassetteRecord.Header> headers,
+
+        /** The message's metadata index JSON on the live recording bus only; never serialized. */
+        @com.fasterxml.jackson.annotation.JsonIgnore @Schema(hidden = true)
+        String indexMetadata
+) {
+    public EntityRecord(String entityId, String messageType, String topic, int partition, long offset, Instant timestamp,
+                        Instant recordedAt, String key, String value, List<CassetteRecord.Header> headers) {
+        this(entityId, messageType, topic, partition, offset, timestamp, recordedAt, key, value, headers, null);
+    }
+}

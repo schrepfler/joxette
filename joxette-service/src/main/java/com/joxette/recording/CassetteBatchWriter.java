@@ -171,7 +171,9 @@ public class CassetteBatchWriter implements AutoCloseable {
                 ps.setString(idx++, record.key());
                 ps.setBytes(idx++, record.value());
                 if (metadata != null) {
-                    written.stored(bindMetadata(ps, idx++, metadata.get(i)), 1);
+                    IndexedMetadata bound = bindMetadata(ps, idx++, metadata.get(i));
+                    written.stored(bound, 1);
+                    if (bound != null) written.generalRowStored(i);
                 } else {
                     written.none(1);
                 }

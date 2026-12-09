@@ -158,7 +158,7 @@ class DuckLakeWriteChannelBusDecouplingTest {
         }
 
         @Override
-        public void publish(WriteBatch batch) {
+        public void publish(WriteBatch batch, IndexRowCounts stored) {
             publishStarted.countDown();
             try {
                 if (!releaseLatch.await(10, TimeUnit.SECONDS)) {
@@ -168,7 +168,7 @@ class DuckLakeWriteChannelBusDecouplingTest {
                 Thread.currentThread().interrupt();
                 return;
             }
-            super.publish(batch);
+            super.publish(batch, stored);
         }
     }
 
@@ -185,9 +185,9 @@ class DuckLakeWriteChannelBusDecouplingTest {
         }
 
         @Override
-        public void publish(WriteBatch batch) {
+        public void publish(WriteBatch batch, IndexRowCounts stored) {
             publishedOffsets.add(batch.generalRecords().get(0).offset());
-            super.publish(batch);
+            super.publish(batch, stored);
         }
 
         List<Long> publishedOffsets() {

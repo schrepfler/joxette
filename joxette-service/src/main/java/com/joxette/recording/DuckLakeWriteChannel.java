@@ -381,10 +381,12 @@ public class DuckLakeWriteChannel {
                 // re-run splitAndProcessByPartition and re-execute already-successful sub-writes,
                 // and would pollute nonTransientFailureCounts either way.
                 if (bus != null) {
+                    // Index off: nothing was stored, so nothing is carried (indexRows is empty then)
+                    final IndexRowCounts busIndexRows = indexRows;
                     try {
                         busPublishExecutor.execute(() -> {
                             try {
-                                bus.publish(batch);
+                                bus.publish(batch, busIndexRows);
                             } catch (RuntimeException be) {
                                 log.warn("Recording bus publish failed for topic '{}': {}",
                                         batch.topic(), be.getMessage(), be);

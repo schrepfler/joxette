@@ -44,6 +44,7 @@ class DuckLakeWriteChannelIndexRowsTest {
 
     Connection duckDB;
     DuckLakeWriteChannel channel;
+    CassetteRecordingBus bus;
     SimpleMeterRegistry registry;
 
     void start(boolean indexEnabled, int quarantineAfter, String metadataType) throws Exception {
@@ -66,7 +67,8 @@ class DuckLakeWriteChannelIndexRowsTest {
         props.getIndex().setEnabled(indexEnabled);
         props.getThreading().setQuarantineAfterAttempts(quarantineAfter);
         registry = new SimpleMeterRegistry();
-        channel = new DuckLakeWriteChannel(duckDB, props, new CassetteRecordingBus(props), new JoxetteMetrics(registry));
+        bus = new CassetteRecordingBus(props);
+        channel = new DuckLakeWriteChannel(duckDB, props, bus, new JoxetteMetrics(registry));
         channel.start();
     }
 
@@ -172,16 +174,58 @@ class DuckLakeWriteChannelIndexRowsTest {
         start(true, 3, "VARIANT");
         IndexedMetadata broken = new IndexedMetadata(PLAN.stamp(), Map.of(), Map.of(), Map.of(), Map.of(), "{not json");
         List<ConsumerRecord<String, byte[]>> records = List.of(rec(0, 0, "a"), rec(0, 1, "b"));
-        WriteBatch batch = WriteBatch.of(TOPIC, records, records, nulls(2), List.of(),
+        KafkaMessage m = new KafkaMessage(TOPIC, 0, 1, 0, "b", records.get(1).value(), List.of());
+        List<WriteBatch.EntityWriteItem> items = List.of(new WriteBatch.EntityWriteItem(
+                List.of(new EntityRoute("thing", "t1", 0, null, TOPIC)), m, broken));
+        WriteBatch batch = WriteBatch.of(TOPIC, records, records, nulls(2), items,
                 List.of(indexed(0), broken), PLAN);
 
         WriteResult result = channel.submit(batch);
 
         assertThat(result.quarantined()).isFalse();
-        assertThat(result.recordsWritten()).isEqualTo(2);
-        assertThat(rows("none")).isEqualTo(2);
+        assertThat(result.recordsWritten()).isEqualTo(3);
+        assertThat(rows("none")).isEqualTo(3);
         assertThat(rows("indexed")).isZero();
         assertThat(nonNullMetadata("general_" + TABLE)).isZero();
+        assertThat(nonNullMetadata("entity_thing")).isZero();
+    }
+
+    /** The live stream never claims a row is indexed when the stored row is not: bus metadata == stored metadata. */
+    @ParameterizedTest(name = "metadata column {0}: {1} general / {1} entity rows carry metadata on the bus")
+    @CsvSource({"VARIANT, 2", "JSON, 0", "VARCHAR, 0"})
+    void busCarriesMetadata_onlyForRowsStoredNonNull(String metadataType, int carried) throws Exception {
+        start(true, 3, metadataType);
+        var topicSub = bus.subscribeTopic(TOPIC);
+        var typeSub = bus.subscribeEntityType("thing", 1);
+
+        channel.submit(mixedOutcomes(true));
+
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(topicSub.queue()).hasSize(3);
+            assertThat(typeSub.queue()).hasSize(3);
+        });
+        assertThat(topicSub.queue().stream().filter(r -> r.indexMetadata() != null).count()).isEqualTo(carried);
+        assertThat(typeSub.queue().stream().filter(r -> r.indexMetadata() != null).count()).isEqualTo(carried);
+        assertThat(nonNullMetadata("general_" + TABLE)).isEqualTo(carried);
+    }
+
+    @Test
+    void busCarriesNoMetadata_whenTheStatementFellBackToNull() throws Exception {
+        start(true, 3, "VARIANT");
+        var topicSub = bus.subscribeTopic(TOPIC);
+        var typeSub = bus.subscribeEntityType("thing", 1);
+        IndexedMetadata broken = new IndexedMetadata(PLAN.stamp(), Map.of(), Map.of(), Map.of(), Map.of(), "{not json");
+        List<ConsumerRecord<String, byte[]>> records = List.of(rec(0, 0, "a"));
+        KafkaMessage m = new KafkaMessage(TOPIC, 0, 0, 0, "a", records.get(0).value(), List.of());
+        channel.submit(WriteBatch.of(TOPIC, records, records, nulls(1), List.of(new WriteBatch.EntityWriteItem(
+                List.of(new EntityRoute("thing", "t0", 0, null, TOPIC)), m, broken)), List.of(broken), PLAN));
+
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(topicSub.queue()).hasSize(1);
+            assertThat(typeSub.queue()).hasSize(1);
+        });
+        assertThat(topicSub.queue().peek().indexMetadata()).isNull();
+        assertThat(typeSub.queue().peek().indexMetadata()).isNull();
     }
 
     /** Split by partition: the healthy partition's rows are counted, the quarantined partition's are not. */
