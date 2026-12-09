@@ -968,6 +968,8 @@ End-to-end (Testcontainers Kafka + the service):
     - *GDPR erasure leaves the erased id in other entity tables' metadata*: entity rows of other types for the same
       message keep `metadata.entities.<erased type> = <id>` (the C4 entity-row scrubs were reverted). No read uses them
       today; entity-source cross-type filters (deferred) must scrub these on erasure or ignore the erased type's ids.
-    - *Erasure relies on the bucket invariant*: its entity-table statements are pruned to `computeBucket(type, id,
-      configured count)`, like replay. Rows written under another bucket count (possible only if the count changed
-      while the type had rows but no `known_entities` row) would be missed by both.
+    - *Erasure is not bucket-pruned*: a GDPR delete must remove every row of the id, including rows written under an
+      earlier bucket count, so its entity-table statements (the delete and the positions to scrub) filter on
+      `entity_id` only and don't rely on the bucket invariant replay uses (`CassetteLifecycleServiceScrubTest`
+      `rowsWrittenUnderAnEarlierBucketCount_areErasedAndScrubbed`). The cost: they read every file of the entity table.
+      A pruned first pass would need an unpruned check for the remainder in the same transaction, so it isn't done.

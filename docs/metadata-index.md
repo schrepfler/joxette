@@ -172,9 +172,9 @@ stamps. Every path below skips such topics: their general tables are neither loc
 enabled (the default), these paths only delete entity rows. The stamps are read in the scrubbing transaction after its
 first lake read, so a batch the snapshot sees has its stamp visible too.
 
-- **GDPR delete** (`DELETE /v1/cassettes/entities/{type}/{id}`): every entity-table statement is pruned to the id's
-  bucket (`computeBucket` over the configured bucket count, 256 without config, as the router writes and replay reads;
-  the bucket-count guard keeps it stable while the type has entities). First, on the scrub service's own `duplicate()`
+- **GDPR delete** (`DELETE /v1/cassettes/entities/{type}/{id}`): no entity-table statement is pruned to the id's
+  bucket, so rows written under an earlier bucket count are erased too (a legal obligation; it reads every file of the
+  entity table). First, on the scrub service's own `duplicate()`
   with its commit-conflict retry: if no topic of the id's rows is stamped and has a general table, the entity rows are
   deleted there; the drain isn't used and no general table is locked. Otherwise (or when that transaction kept losing
   commit races) the lake work runs on the write channel's drain

@@ -344,6 +344,39 @@ class CassetteLifecycleServiceScrubTest {
         locks.releaseExclusive(entityTarget);
     }
 
+    /**
+     * GDPR erasure must not rely on the bucket invariant: rows written under an earlier bucket count (here 4, today 16)
+     * are erased too, with or without a stamp (scrub on the drain, or the off-drain delete), and their general rows'
+     * index is cleared when the topic is stamped.
+     */
+    @ParameterizedTest(name = "stamped {0}")
+    @ValueSource(booleans = {true, false})
+    void rowsWrittenUnderAnEarlierBucketCount_areErasedAndScrubbed(boolean stamped) throws Exception {
+        open(2000);
+        fixture();
+        if (!stamped) unstamp(ORDERS);
+        int oldBucket = MessageRouter.computeBucket("order", "o-1", 4);
+        assertThat(oldBucket).as("a bucket today's count doesn't give").isNotEqualTo(MessageRouter.computeBucket("order",
+                "o-1", 16));
+        Instant ts = T0.plus(Duration.ofDays(9));
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_shop_orders_v1"
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers)"
+                + " VALUES (?, 9, 0, ?, NULL, NULL, from_json(?, '" + SCHEMA + "')::VARIANT, [])")) {
+            ps.setTimestamp(1, Timestamp.from(ts));
+            ps.setTimestamp(2, Timestamp.from(ts));
+            ps.setString(3, "{\"entities\":{\"order\":\"o-1\"},\"stamp\":\"s1\"}");
+            ps.executeUpdate();
+        }
+        DuckDBTestSupport.insertEntityRow(conn, "order", "o-1", oldBucket, null, ORDERS, 0, 9, ts, ts, null, null);
+
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).as("6 entity rows + 1 known_entities row")
+                .isEqualTo(7);
+
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isZero();
+        if (stamped) assertThat(generalMetadata()).containsEntry(9L, null);
+        else assertThat(generalMetadata().get(9L)).as("unstamped: never scrubbed").contains("o-1");
+    }
+
     @Test
     void everyValueIsBound_andTheTableNameComesFromTheNormalizedTopic() throws Exception {
         open(2000);
@@ -353,14 +386,11 @@ class CassetteLifecycleServiceScrubTest {
         SqlRecordingConnection direct = SqlRecordingConnection.wrap(conn);
 
         long scrubbed = CassetteLifecycleService.scrubGeneralMetadata(direct.connection(), "order", evil,
-                MessageRouter.computeBucket("order", evil, 16), Set.of("general_shop_orders_v1"));
+                Set.of("general_shop_orders_v1"));
 
         assertThat(scrubbed).isOne();
         assertThat(direct.sql()).isNotEmpty().allSatisfy(sql -> assertThat(sql).doesNotContain(evil)
                 .doesNotContain(ORDERS));
-        assertThat(direct.sql()).as("every entity-table read is pruned to the id's bucket")
-                .filteredOn(sql -> sql.contains("lake.main.entity_order")).isNotEmpty()
-                .allSatisfy(sql -> assertThat(sql).contains("bucket = ?"));
         assertThat(direct.sql()).anySatisfy(sql -> assertThat(sql).startsWith(
                 "UPDATE lake.main.general_shop_orders_v1 g SET metadata = NULL"));
         assertThat(generalMetadata()).containsEntry(1L, null).doesNotContainEntry(2L, null);
@@ -385,8 +415,7 @@ class CassetteLifecycleServiceScrubTest {
         open(2000);
         fixture();
 
-        assertThatThrownBy(() -> CassetteLifecycleService.scrubGeneralMetadata(conn, "order", "o-1",
-                MessageRouter.computeBucket("order", "o-1", 16), Set.of()))
+        assertThatThrownBy(() -> CassetteLifecycleService.scrubGeneralMetadata(conn, "order", "o-1", Set.of()))
                 .isInstanceOf(ConflictException.class).hasMessageContaining(ORDERS);
         assertThat(generalMetadata().get(1L)).contains("o-1");
     }

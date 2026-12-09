@@ -50,7 +50,7 @@ import java.util.Set;
  * large and would stall the recorders.
  *
  * <p>It also runs the GDPR erasure's first step ({@link #eraseUnlessIndexed}): when no stamped topic needs a scrub, the
- * erasure is a bucket-pruned DELETE on this service's own connection, never on the drain.
+ * erasure is a DELETE on this service's own connection, never on the drain.
  */
 @Service
 public class EntityIndexScrubService {
@@ -316,11 +316,11 @@ public class EntityIndexScrubService {
      * The GDPR erasure when no general row can name the id: in one transaction on this service's own
      * {@code duplicate()}, finds the topics of the id's entity rows; unless one of them is stamped
      * ({@link IndexedTopics}) and has a general table, deletes the id's rows. Otherwise changes nothing and returns the
-     * general tables the erasure must scrub (on the write channel's drain). Every entity-table statement is pruned to
-     * {@code bucket} (the id's bucket; {@code null}: unpruned). A commit conflict is retried ({@link #ATTEMPTS}); after
+     * general tables the erasure must scrub (on the write channel's drain). No statement is pruned to the id's bucket
+     * (an erasure must also remove rows written under an earlier bucket count). A commit conflict is retried ({@link #ATTEMPTS}); after
      * that nothing changed and the result is {@code conflicted}. The caller holds compaction's lock for the type.
      */
-    public Erasure eraseUnlessIndexed(String type, String entityId, Integer bucket) throws SQLException {
+    public Erasure eraseUnlessIndexed(String type, String entityId) throws SQLException {
         SchemaManager.validateEntityType(type);
         String description = "GDPR delete of an entity_" + type + " id";
         try (Connection lake = duckDB.unwrap(DuckDBConnection.class).duplicate()) {
@@ -329,11 +329,11 @@ public class EntityIndexScrubService {
             }
             synchronized (lake) {
                 return inTransaction(lake, description, tx -> {
-                    List<String> tables = generalTablesToScrub(tx, type, entityId, bucket);
+                    List<String> tables = generalTablesToScrub(tx, type, entityId);
                     if (!tables.isEmpty()) return new Erasure(0, tables, false);
-                    try (PreparedStatement ps = tx.prepareStatement("DELETE FROM lake.main.entity_" + type
-                            + " WHERE entity_id = ?" + bucketPredicate(bucket))) {
-                        bind(ps, entityId, bucket);
+                    try (PreparedStatement ps = tx.prepareStatement(
+                            "DELETE FROM lake.main.entity_" + type + " WHERE entity_id = ?")) {
+                        ps.setString(1, entityId);
                         return new Erasure(ps.executeUpdate(), List.of(), false);
                     }
                 }, () -> new Erasure(0, List.of(), true));
@@ -345,12 +345,12 @@ public class EntityIndexScrubService {
      * The existing general tables of the stamped topics of the id's entity rows (stamps read after the lake: see
      * {@link IndexedTopics}). The type must be validated.
      */
-    public static List<String> generalTablesToScrub(Connection conn, String type, String entityId, Integer bucket)
+    public static List<String> generalTablesToScrub(Connection conn, String type, String entityId)
             throws SQLException {
         List<String> topics = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement("SELECT DISTINCT topic FROM lake.main.entity_" + type
-                + " WHERE entity_id = ?" + bucketPredicate(bucket) + " ORDER BY topic")) {
-            bind(ps, entityId, bucket);
+                + " WHERE entity_id = ? ORDER BY topic")) {
+            ps.setString(1, entityId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) topics.add(rs.getString(1));
             }
@@ -362,19 +362,6 @@ public class EntityIndexScrubService {
             if (stamped.contains(topic) && !tables.contains(table) && lakeTableExists(conn, table)) tables.add(table);
         }
         return tables;
-    }
-
-    /** {@code " AND bucket = ?"}, or nothing when the bucket is unknown. */
-    public static String bucketPredicate(Integer bucket) {
-        return bucket == null ? "" : " AND bucket = ?";
-    }
-
-    /** Binds the id at 1, then the bucket at 2 when there is one; returns the next parameter index. */
-    public static int bind(PreparedStatement ps, String entityId, Integer bucket) throws SQLException {
-        ps.setString(1, entityId);
-        if (bucket == null) return 2;
-        ps.setInt(2, bucket);
-        return 3;
     }
 
     private static String generalTable(String topic) {
