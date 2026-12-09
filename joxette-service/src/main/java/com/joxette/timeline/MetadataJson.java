@@ -7,10 +7,16 @@ import tools.jackson.databind.json.JsonMapper;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** Reads the parts of a stored or bus metadata document the timeline needs: stamp and entity ids. */
+/** Reads the parts of a stored or bus metadata document the timeline needs: stamp, entity ids and matcher ids. */
 public final class MetadataJson {
 
-    public record Parsed(String stamp, Map<String, String> entities) {}
+    /** {@code matched}: entity type → the winning matcher's id as text, as {@code CAST(… AS VARCHAR)} reads it. */
+    public record Parsed(String stamp, Map<String, String> entities, Map<String, String> matched) {
+        /** Without matcher ids. */
+        public Parsed(String stamp, Map<String, String> entities) {
+            this(stamp, entities, Map.of());
+        }
+    }
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -26,14 +32,15 @@ public final class MetadataJson {
         }
     }
 
-    /** {stamp, entities} of a whole metadata document; null for null or bad text. */
+    /** {stamp, entities, matched} of a whole metadata document; null for null or bad text. */
     public static Parsed parse(String metadataJson) {
         if (metadataJson == null) return null;
         try {
             JsonNode root = JSON.readTree(metadataJson);
             if (root == null || !root.isObject()) return null;
             JsonNode stamp = root.get("stamp");
-            return new Parsed(stamp == null || !stamp.isString() ? null : stamp.stringValue(), ids(root.get("entities")));
+            return new Parsed(stamp == null || !stamp.isString() ? null : stamp.stringValue(), ids(root.get("entities")),
+                    ids(root.get("matched")));
         } catch (JacksonException e) {
             return null;
         }

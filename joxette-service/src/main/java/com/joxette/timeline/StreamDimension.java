@@ -5,12 +5,15 @@ import com.joxette.api.error.ValidationException;
 /** One lane / colour dimension, or one filter key. {@code arg} is the header key or JSON path. */
 public record StreamDimension(Kind kind, String arg) {
 
-    public enum Kind { TOPIC, PARTITION, MESSAGE_TYPE, KEY, HEADER, JSON, ENTITY }
+    public enum Kind { TOPIC, PARTITION, MESSAGE_TYPE, KEY, HEADER, JSON, ENTITY, MATCHER }
 
     public static final StreamDimension TOPIC = new StreamDimension(Kind.TOPIC, null);
     public static final StreamDimension PARTITION = new StreamDimension(Kind.PARTITION, null);
 
-    /** {@code lanesBy} / {@code colourBy}: topic, partition, messageType, header:&lt;k&gt;, json:&lt;path&gt;, entity:&lt;type&gt;. */
+    /**
+     * {@code lanesBy} / {@code colourBy}: topic, partition, messageType, header:&lt;k&gt;, json:&lt;path&gt;, entity:&lt;type&gt;,
+     * matcher:&lt;type&gt; (spec 8.8: the id of the matcher that produced the row's &lt;type&gt; id, from the metadata index).
+     */
     public static StreamDimension lane(String raw, String field) {
         StreamDimension d = parse(raw, field);
         if (d.kind() == Kind.KEY) {
@@ -55,8 +58,16 @@ public record StreamDimension(Kind kind, String arg) {
             }
             return new StreamDimension(Kind.ENTITY, type);
         }
-        throw ValidationException.field(field,
-                "must be topic, partition, messageType, header:<key>, json:<path> or entity:<type> (got '" + raw + "')");
+        if (raw.startsWith("matcher:")) {
+            String type = raw.substring("matcher:".length());
+            if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) {
+                throw ValidationException.field(field, "matcher entity type must match " + StreamLimits.ENTITY_TYPE.pattern()
+                        + " (got '" + type + "')");
+            }
+            return new StreamDimension(Kind.MATCHER, type);
+        }
+        throw ValidationException.field(field, "must be topic, partition, messageType, header:<key>, json:<path>, "
+                + "entity:<type> or matcher:<type> (got '" + raw + "')");
     }
 
     /** The wire form, the inverse of parsing. */
@@ -69,6 +80,7 @@ public record StreamDimension(Kind kind, String arg) {
             case HEADER -> "header:" + arg;
             case JSON -> "json:" + arg;
             case ENTITY -> "entity:" + arg;
+            case MATCHER -> "matcher:" + arg;
         };
     }
 }

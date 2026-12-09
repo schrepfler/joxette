@@ -419,6 +419,125 @@ class MetadataIndexReadExactnessTest {
         }
     }
 
+    // ------------------------------------------------------------------ matcher:<type> (spec 8.8)
+
+    /** A stored row's offset, entity id (entity tables) and matcher:&lt;type&gt; value computed from its stored metadata. */
+    record StoredRow(long offset, String entityId, String matcher) {}
+
+    /**
+     * S_T as the lake was written: the stamps whose config routes the type (phase 2's stamp routes fixture only, phase 3's
+     * fixture and market). Independent of the resolver.
+     */
+    static List<String> routingStamps(Lake lake, String type) {
+        if (type.equals("fixture")) return lake.stamps;
+        return lake.stamps.size() >= 2 ? List.of(lake.stamps.get(1)) : List.of();
+    }
+
+    /** The reference: every row of {@code table} with the value spec 8.8 defines, read from what is stored. */
+    static List<StoredRow> stored(Lake lake, String table, String type) throws Exception {
+        List<String> st = routingStamps(lake, type);
+        List<StoredRow> out = new ArrayList<>();
+        String entityId = table.startsWith("entity_") ? "entity_id" : "CAST(NULL AS VARCHAR)";
+        try (Statement s = lake.conn.createStatement(); ResultSet rs = s.executeQuery("SELECT kafka_offset, " + entityId
+                + " AS entity_id, CAST(metadata AS JSON) AS md FROM lake.main." + table)) {
+            while (rs.next()) {
+                MetadataJson.Parsed p = MetadataJson.parse(rs.getString("md"));
+                String v = p != null && p.stamp() != null && st.contains(p.stamp()) ? p.matched().get(type) : null;
+                out.add(new StoredRow(rs.getLong("kafka_offset"), rs.getString("entity_id"), v == null ? StreamLimits.NONE : v));
+            }
+        }
+        return out;
+    }
+
+    static Map<String, Long> counts(Stream<String> values) {
+        Map<String, Long> out = new java.util.TreeMap<>();
+        values.forEach(v -> out.merge(v, 1L, Long::sum));
+        return out;
+    }
+
+    static Map<String, Long> laneTotals(DensityResponse d) {
+        assertThat(d.other()).isNull();
+        Map<String, Long> out = new java.util.TreeMap<>();
+        for (DensityLane l : d.lanes()) out.merge(l.lane(), l.total(), Long::sum);
+        return out;
+    }
+
+    static long total(DensityResponse d) {
+        return laneTotals(d).values().stream().mapToLong(Long::longValue).sum();
+    }
+
+    static Stream<Arguments> matcherTypes() {
+        return cross(Stream.of(Arguments.of("fixture"), Arguments.of("market")));
+    }
+
+    /** Lanes and values read the winning matcher ids exactly as stored; with reads off every event is (none). */
+    @ParameterizedTest(name = "{0} matcher:{1}")
+    @MethodSource("matcherTypes")
+    void matcherLanesAndValues_equalTheStoredRows_andAreNoneWithReadsOff(Lake lake, String type) throws Exception {
+        List<StoredRow> rows = stored(lake, "general_feed_v1", type);
+        Map<String, Long> expected = counts(rows.stream().map(StoredRow::matcher));
+        StreamQuery lanes = q("matcher:" + type, null);
+        StreamDimension dim = StreamDimension.lane("matcher:" + type, "dim");
+        StreamSource topics = new StreamSource.Topics(List.of(TOPIC));
+
+        assertThat(laneTotals(lake.indexed.density(lanes, 60))).isEqualTo(expected);
+        assertThat(counts(lake.indexed.values(topics, dim, List.of(), null, 50, T0, T1).values().stream()
+                .flatMap(v -> java.util.Collections.nCopies((int) v.count(), v.value()).stream()))).isEqualTo(expected);
+        assertThat(laneTotals(lake.decoded.density(lanes, 60))).as("reads off").isEqualTo(Map.of(StreamLimits.NONE, (long) rows.size()));
+
+        // not vacuous: both fixture matchers won somewhere, and phase 1's unindexed rows are (none)
+        if (type.equals("fixture")) {
+            List<Long> ids = lake.config.listSources("fixture").stream().filter(c -> c.topic().equals(TOPIC)).findFirst()
+                    .orElseThrow().matchers().stream().map(m -> m.id().longValue()).toList();
+            assertThat(expected).containsKeys(String.valueOf(ids.get(0)), String.valueOf(ids.get(1)));
+        }
+        assertThat(rows.stream().filter(r -> r.offset() < 100)).allMatch(r -> r.matcher().equals(StreamLimits.NONE));
+    }
+
+    /** only/hide filters and dim chips on matcher ids, against the stored rows; an id nobody has keeps nothing. */
+    @ParameterizedTest(name = "{0} matcher:{1}")
+    @MethodSource("matcherTypes")
+    void matcherFiltersAndDimChips_equalTheStoredRows(Lake lake, String type) throws Exception {
+        List<StoredRow> rows = stored(lake, "general_feed_v1", type);
+        List<String> values = new ArrayList<>(new java.util.TreeSet<>(rows.stream().map(StoredRow::matcher).toList()));
+        values.add("424242");
+        for (String v : values) {
+            long n = rows.stream().filter(r -> r.matcher().equals(v)).count();
+            assertThat(total(lake.indexed.density(q("partition", null, "only:matcher:" + type + ":" + v), 60))).as("only %s", v)
+                    .isEqualTo(n);
+            assertThat(total(lake.indexed.density(q("partition", null, "hide:matcher:" + type + ":" + v), 60))).as("hide %s", v)
+                    .isEqualTo(rows.size() - n);
+        }
+        String chip = values.getFirst();
+        StreamQuery query = StreamQuery.of(TOPIC, null, null, "matcher:" + type, null, null, null,
+                new String[]{"matcher:" + type + ":" + chip}, T0, T1);
+        Map<Long, String> expected = new java.util.TreeMap<>();
+        for (StoredRow r : rows) expected.put(r.offset(), r.matcher() + (r.matcher().equals(chip) ? "" : " dimmed"));
+        Map<Long, String> actual = new java.util.TreeMap<>();
+        for (StreamEvent e : StreamServiceIndexParityTest.allPages(lake.indexed, query, null)) {
+            actual.put(e.offset(), e.lane() + (Boolean.TRUE.equals(e.dimmed()) ? " dimmed" : ""));
+        }
+        assertThat(actual).isEqualTo(expected);
+    }
+
+    static Stream<Arguments> lakes() {
+        return cross(Stream.of(Arguments.of()));
+    }
+
+    /** Entity lanes read the entity table, whose rows carry the message's metadata (spec 5.6): coloured by matcher. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("lakes")
+    void entityLanesColouredByMatcher_equalTheEntityRows(Lake lake) throws Exception {
+        Map<String, Long> expected = counts(stored(lake, "entity_fixture", "fixture").stream()
+                .map(r -> r.entityId() + " " + r.matcher()));
+        Map<String, Long> actual = new java.util.TreeMap<>();
+        for (DensityLane l : lake.indexed.density(q("entity:fixture", "matcher:fixture"), 60).lanes()) {
+            for (DensityBucket b : l.buckets()) b.byColour().forEach((c, n) -> actual.merge(l.lane() + " " + c, n, Long::sum));
+        }
+        assertThat(actual).isEqualTo(expected);
+        assertThat(expected.keySet()).as("not vacuous").anyMatch(k -> !k.endsWith(StreamLimits.NONE));
+    }
+
     /** The equalities above are not vacuous: the reads go through arm I, and the rows sit where the lake says. */
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"parquet@2", "parquet@3", "parquet@4", "mixed@4"})

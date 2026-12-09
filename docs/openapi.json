@@ -3098,7 +3098,7 @@
       "get" : {
         "tags" : [ "Stream Timeline" ],
         "summary" : "Most common values of one dimension",
-        "description" : "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type>. Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.",
+        "description" : "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type> | matcher:<type>. matcher:<type> (topics only): the id of the matcher that produced the event's <type> id, from the metadata index; (none) for every event unless joxette.index.enabled and joxette.index.read-enabled are both on. Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.",
         "operationId" : "values",
         "parameters" : [ {
           "name" : "topics",
@@ -3305,6 +3305,43 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/StreamRange"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/timeline/matchers" : {
+      "get" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Names for a matcher:<type> dimension",
+        "description" : "The matcher ids the source topics' metadata-index stamps record for entity type `type`, with each matcher's current name and its position in the newest stamp that lists it (the stamp the recorder writes today first, then the most recently registered ones). `label` is what to show for the dimension's value: the name, or #<position> (1-based) when the matcher is unnamed or deleted. Empty unless joxette.index.enabled and joxette.index.read-enabled are both on (the dimension is then (none) for every event).",
+        "operationId" : "matchers",
+        "parameters" : [ {
+          "name" : "topics",
+          "in" : "query",
+          "description" : "Comma-separated recorded topics (1-20)",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "type",
+          "in" : "query",
+          "description" : "The entity type of the matcher:<type> dimension",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/MatchersResponse"
                 }
               }
             }
@@ -3688,7 +3725,7 @@
         }, {
           "name" : "lanesBy",
           "in" : "query",
-          "description" : "topic | partition | messageType | header:<key> | json:<path> | entity:<type>",
+          "description" : "topic | partition | messageType | header:<key> | json:<path> | entity:<type> | matcher:<type>. matcher:<type> (topics only): the id of the matcher that produced the event's <type> id, from the metadata index; (none) for every event unless joxette.index.enabled and joxette.index.read-enabled are both on",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3696,7 +3733,7 @@
         }, {
           "name" : "colourBy",
           "in" : "query",
-          "description" : "Same dimensions as lanesBy, entity:<type> included; optional",
+          "description" : "Same dimensions as lanesBy, entity:<type> and matcher:<type> included; optional",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -9952,6 +9989,48 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "Latest kafka_timestamp, or null when the source has no rows"
+          }
+        }
+      },
+      "MatchersResponse" : {
+        "type" : "object",
+        "description" : "Names for the values of a matcher:<type> dimension",
+        "properties" : {
+          "type" : {
+            "type" : "string",
+            "description" : "The entity type"
+          },
+          "matchers" : {
+            "type" : "array",
+            "description" : "Every matcher id the source topics' metadata-index stamps record for the type, the recorder's current stamp first, then newest stamp first; empty when index reads are off",
+            "items" : {
+              "$ref" : "#/components/schemas/TimelineMatcherLabel"
+            }
+          }
+        }
+      },
+      "TimelineMatcherLabel" : {
+        "type" : "object",
+        "description" : "One value of a matcher:<type> dimension and how to show it",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "The matcher's stable id: the dimension's value"
+          },
+          "name" : {
+            "type" : "string",
+            "description" : "The matcher's current name (its label); null when unnamed or deleted"
+          },
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "0-based position in the newest config stamp that lists it (the stamp the recorder writes today first, else the most recently registered one)"
+          },
+          "label" : {
+            "type" : "string",
+            "description" : "What to show: the name, or #<ordinal + 1> without one",
+            "example" : "marketSet shape"
           }
         }
       },

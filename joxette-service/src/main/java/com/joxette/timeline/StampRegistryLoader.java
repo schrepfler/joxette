@@ -70,6 +70,13 @@ public final class StampRegistryLoader implements StampRegistry.Loader {
             while (rs.next()) variant.add(rs.getString(1));
             return null;
         });
-        return new StampRegistry.Snapshot(byStamp, byTopic, fields, variant);
+        // labels aren't hashed (spec 7.1): /timeline/matchers names ids by today's matcher table
+        Map<Long, String> names = new HashMap<>();
+        executor.query(new SqlQuery("SELECT id, message_type FROM entity_source_matchers WHERE message_type IS NOT NULL",
+                List.of()), rs -> {
+            while (rs.next()) names.put(rs.getLong("id"), rs.getString("message_type"));
+            return null;
+        });
+        return new StampRegistry.Snapshot(byStamp, byTopic, fields, variant, names);
     }
 }

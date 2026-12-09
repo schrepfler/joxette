@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * A filter chip, {@code <mode>:<key>:<value>}. {@link Mode#HIDE} drops matching events and {@link Mode#ONLY} keeps only
@@ -14,9 +15,13 @@ import java.util.Map;
  * one ({@code StreamEvent.dimmed}). Only filters on one key are OR-ed, keys are AND-ed, and hide filters apply on top.
  *
  * <p>The value must not be empty: an empty value cannot be told apart from the {@code (none)} lane,
- * so to match NULL dimension values use the value {@code (none)}. A {@code partition} value must be an int.
+ * so to match NULL dimension values use the value {@code (none)}. A {@code partition} value must be an int; a
+ * {@code matcher:<type>} value a matcher id (decimal digits) or {@code (none)}.
  */
 public record StreamFilter(Mode mode, StreamDimension key, String value) {
+
+    /** A matcher filter's value: an {@code entity_source_matchers} id. */
+    private static final Pattern MATCHER_ID = Pattern.compile("[0-9]{1,19}");
 
     public enum Mode { DIM, HIDE, ONLY }
 
@@ -41,7 +46,7 @@ public record StreamFilter(Mode mode, StreamDimension key, String value) {
 
     private static StreamFilter parseKeyValue(Mode mode, String rest, String raw, String field, String shape) {
         int keyEnd;
-        if (rest.startsWith("header:") || rest.startsWith("json:") || rest.startsWith("entity:")) {
+        if (rest.startsWith("header:") || rest.startsWith("json:") || rest.startsWith("entity:") || rest.startsWith("matcher:")) {
             int prefix = rest.indexOf(':') + 1;
             keyEnd = rest.indexOf(':', prefix);
         } else {
@@ -62,6 +67,10 @@ public record StreamFilter(Mode mode, StreamDimension key, String value) {
             } catch (NumberFormatException e) {
                 throw ValidationException.field(field, "partition value must be an integer (got '" + value + "')");
             }
+        }
+        if (key.kind() == StreamDimension.Kind.MATCHER && !StreamLimits.NONE.equals(value) && !MATCHER_ID.matcher(value).matches()) {
+            throw ValidationException.field(field, "matcher value must be a matcher id or " + StreamLimits.NONE
+                    + " (got '" + value + "')");
         }
         return new StreamFilter(mode, key, value);
     }

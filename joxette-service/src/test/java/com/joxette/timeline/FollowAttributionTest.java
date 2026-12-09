@@ -141,4 +141,25 @@ class FollowAttributionTest {
         assertThat(a.current().byStamp()).isEqualTo(variant ? Map.of(V1.stamp(), Set.of("fixture")) : Map.of());
         assertThat(loads).hasValue(1);
     }
+
+    /** Spec 8.8: the matcher S_T is resolved with the attribution set, once, and refreshed by the same rule. */
+    @Test
+    void theMatcherStamps_areResolvedPerSession_andRefreshedWithTheSet() {
+        StampRegistry registry = registry();
+        IndexReadResolver resolver = new IndexReadResolver(registry, () -> true, t -> t.equals("feed") ? today.get() : null);
+        FollowAttribution a = new FollowAttribution(resolver, FEED, List.of("market", "fixture"), Duration.ofSeconds(30),
+                nanos::get);
+
+        for (int i = 0; i < 100; i++) {
+            assertThat(a.matchers()).isEqualTo(Map.of("fixture", Set.of(V1.stamp()), "market", Set.of()));
+        }
+        assertThat(loads).hasValue(1);
+
+        registered.set(List.of(V2, V1));
+        registry.invalidate();
+
+        assertThat(a.matchers()).isEqualTo(Map.of("fixture", Set.of(V1.stamp(), V2.stamp()), "market", Set.of(V2.stamp())));
+        assertThat(loads).hasValue(2);
+        assertThat(follow(registry, true).matchers()).as("no matcher dimension: nothing resolved").isEmpty();
+    }
 }

@@ -214,6 +214,8 @@ public final class StreamSql {
         // the row's stamp and entities, for attribution (spec 8.3): from both arms, or from the one scan without arms
         s.attribution = selectsAttribution(src, s.index);
         String meta = s.attribution ? ", ix_stamp, ix_entities" : "";
+        // the matcher columns (spec 8.8), carried to the page: the dim chips' outer select judges them there
+        String mx = s.matcherColumns();
         boolean dims = !q.dims().isEmpty();
         boolean jsonDims = q.dims().stream().anyMatch(d -> d.key().kind() == StreamDimension.Kind.JSON);
         if (dims) {
@@ -243,7 +245,7 @@ public final class StreamSql {
         }
         source(s, src, from, q.to());
         s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
-                + " kafka_value, headers, message_type, entity_id" + meta + ", ");
+                + " kafka_value, headers, message_type, entity_id" + meta + mx + ", ");
         value(s, q.lanesBy());
         s.text(" AS lane, ");
         colour(s, q.colourBy());
@@ -258,7 +260,7 @@ public final class StreamSql {
                 + KEY_TEXT + " AS key_text, message_type, lane, colour, entity_id, left(COALESCE(" + VALUE_TEXT
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview"
                 + (withRaw ? ", kafka_value, headers" : dims ? ", headers" : "")
-                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + meta + " FROM keyed");
+                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + meta + mx + " FROM keyed");
         // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
         // A cursor without one (an older cursor) resumes after the whole message, as before.
         boolean byEntity = rowPerEntity(src);
@@ -497,6 +499,7 @@ public final class StreamSql {
             s.text(" FROM " + table + " WHERE ");
             where.write(s);
             window(s, from, to);
+            matcherPushdown(s);
             return;
         }
         head.write(s);
@@ -507,6 +510,7 @@ public final class StreamSql {
         s.text(" AND ");
         armCondition(s);
         pushdown(s);
+        matcherPushdown(s);
         entityArm(s, true, topic);
         s.text(" UNION ALL ");
         head.write(s);
@@ -518,6 +522,7 @@ public final class StreamSql {
         s.text(" AND NOT COALESCE(");
         armCondition(s);
         s.text(", FALSE)");
+        matcherPushdown(s);
         entityArm(s, false, topic);
     }
 
@@ -595,7 +600,8 @@ public final class StreamSql {
 
     /**
      * {@code ix_k} columns (arm I: the member; arm F: the decode expression; none outside arms), the attribution
-     * columns of an active read that asks for them, then the raw {@code metadata} column when requested.
+     * columns of an active read that asks for them, the matcher columns ({@code mx_<type>}, the same in every select,
+     * arms or not), then the raw {@code metadata} column when requested.
      */
     private static void extras(Sql s, Boolean armI) {
         if (armI == null && s.attribution) {
@@ -610,7 +616,49 @@ public final class StreamSql {
             }
             if (s.index.withMetadata()) s.text(ATTRIBUTION_COLUMNS);
         }
+        for (Map.Entry<String, List<String>> m : s.index.matchers().entrySet()) {
+            s.text(", ");
+            matcherValue(s, m.getKey(), m.getValue());
+            s.text(" AS " + IndexRead.matcherColumn(m.getKey()));
+        }
         s.text(s.metadataColumn());
+    }
+
+    /**
+     * Spec 8.8: the winning matcher's id as text for rows whose stamp is in S_T, else NULL ({@code (none)}): rows without
+     * metadata, under a stamp that doesn't route the type, or with no winner. A NULL literal, reading no metadata, when
+     * the dimension can't be served (no stamp routes the type, or a table without VARIANT metadata). No decode fallback:
+     * which matcher won for an unindexed row is recorded nowhere.
+     */
+    private static void matcherValue(Sql s, String type, List<String> stamps) {
+        if (stamps.isEmpty()) {
+            s.text("CAST(NULL AS VARCHAR)");
+            return;
+        }
+        s.text("CASE WHEN CAST(metadata.stamp AS VARCHAR) IN (");
+        for (int i = 0; i < stamps.size(); i++) {
+            if (i > 0) s.text(", ");
+            s.param("CAST(? AS VARCHAR)", stamps.get(i));
+        }
+        s.text(") THEN CAST(" + IndexRead.matcherMember(type) + " AS VARCHAR) END");
+    }
+
+    /**
+     * Only-filters on a served matcher dimension with concrete ids: {@code (TRY_CAST(metadata.matched."<type>" AS BIGINT)
+     * = CAST(? AS BIGINT) OR …)} in every base select, so BIGINT statistics can skip row groups (as {@link #typedLong}
+     * for long fields). A necessary condition of the outer filter, so it changes no answer: a row the outer test keeps
+     * has its stamp in S_T and that very id in the member. Left out for a key holding {@code (none)}, and for ids that
+     * aren't a BIGINT's canonical text (they match nothing anyway).
+     */
+    private static void matcherPushdown(Sql s) {
+        if (s.index.matchers().isEmpty()) return;
+        for (Map.Entry<StreamDimension, List<String>> only : StreamFilter.onlyByKey(s.armFilters).entrySet()) {
+            StreamDimension key = only.getKey();
+            if (key.kind() != StreamDimension.Kind.MATCHER || only.getValue().contains(StreamLimits.NONE)) continue;
+            List<String> stamps = s.index.matchers().get(key.arg());
+            if (stamps == null || stamps.isEmpty()) continue;
+            typedLong(s, IndexRead.matcherMember(key.arg()), only.getValue());
+        }
     }
 
     /** {@code (stamp IN (S) AND nothing skipped)}: arm I's condition; arm F is {@code NOT COALESCE(…, FALSE)}. */
@@ -709,6 +757,7 @@ public final class StreamSql {
             case HEADER -> s.text("headers_get(headers, ").param("CAST(? AS VARCHAR)", d.arg()).text(")");
             case JSON -> s.text("TRY(json_extract_string(" + valueText + ", ").param("CAST(? AS VARCHAR)", d.arg()).text("))");
             case ENTITY -> s.text("entity_id");
+            case MATCHER -> s.text(s.matcherColumn(d.arg()));
         }
         s.text(" AS VARCHAR), '" + StreamLimits.NONE + "')");
     }
@@ -1015,6 +1064,18 @@ public final class StreamSql {
 
         String metadataColumn() {
             return metadataColumn ? ", metadata" : "";
+        }
+
+        /** {@code mx_<type>} when this request projects the type's matcher column, else a NULL literal ((none)). */
+        String matcherColumn(String type) {
+            return index.matchers().containsKey(type) ? IndexRead.matcherColumn(type) : "CAST(NULL AS VARCHAR)";
+        }
+
+        /** {@code , mx_<a>, mx_<b>…}: the matcher columns, carried through the events statement's selects. */
+        String matcherColumns() {
+            StringBuilder out = new StringBuilder();
+            for (String type : index.matchers().keySet()) out.append(", ").append(IndexRead.matcherColumn(type));
+            return out.toString();
         }
 
         Sql text(String text) {

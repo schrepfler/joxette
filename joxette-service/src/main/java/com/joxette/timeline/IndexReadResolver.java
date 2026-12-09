@@ -39,6 +39,10 @@ import java.util.function.Function;
  *       ({@code withMetadata}) needs no arms.</li>
  *   <li>Event attribution ({@link #attribution}) trusts a row's {@code metadata.entities} only when its stamp routes
  *       exactly the entity types the live router routes for the topic today; resolved once per request.</li>
+ *   <li>A {@code matcher:<type>} dimension (spec 8.8) reads {@code metadata.matched.<type>} from rows whose stamp is in
+ *       S_T, the stamps of the source topics whose config routes the type at all (spec 7.4; not attribution's
+ *       "exactly today's types" rule: the matcher id is an ingest-time fact, valid under any stamp that routed the
+ *       type). Independent of S and of the arms.</li>
  * </ul>
  */
 public final class IndexReadResolver {
@@ -170,7 +174,8 @@ public final class IndexReadResolver {
 
     public IndexRead density(ResolvedSource src, StreamQuery q) {
         if (!on()) return IndexRead.NONE;
-        return resolve(src, dims(q.lanesBy(), q.colourBy(), q.serverFilters()), q.entityFilterTypes(), List.of(), false);
+        List<StreamDimension> dims = dims(q.lanesBy(), q.colourBy(), q.serverFilters());
+        return withMatchers(resolve(src, dims, q.entityFilterTypes(), List.of(), false), src, matcherTypes(dims));
     }
 
     public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) {
@@ -178,7 +183,8 @@ public final class IndexReadResolver {
         List<String> types = filters.stream().filter(f -> f.mode() != StreamFilter.Mode.DIM)
                 .map(StreamFilter::key).filter(k -> k.kind() == StreamDimension.Kind.ENTITY)
                 .map(StreamDimension::arg).distinct().toList();
-        return resolve(src, dims(dim, null, filters), types, List.of(), false);
+        List<StreamDimension> dims = dims(dim, null, filters);
+        return withMatchers(resolve(src, dims, types, List.of(), false), src, matcherTypes(dims));
     }
 
     /** @param routed the entity types routed from the source topics (attribution and {@code find=entity:}) */
@@ -195,7 +201,58 @@ public final class IndexReadResolver {
             }
         }
         boolean withMetadata = src.source() instanceof StreamSource.Topics && src.entityLanes() == null && !routed.isEmpty();
-        return resolve(src, dims, q.entityFilterTypes(), findTypes, withMetadata);
+        // dim chips included: the page's outer select judges them on the matcher columns
+        return withMatchers(resolve(src, dims, q.entityFilterTypes(), findTypes, withMetadata), src, q.matcherTypes());
+    }
+
+    /**
+     * Spec 8.8: names for a {@code matcher:<type>} dimension's ids over {@code topics}, from one registry snapshot; the
+     * live router's stamp per topic orders them first ({@link IndexCompatibility#matcherNames}). Empty when reads are off.
+     */
+    public List<IndexCompatibility.MatcherName> matcherNames(List<String> topics, String type) {
+        if (!on()) return List.of();
+        return IndexCompatibility.matcherNames(registry.current(), topics, type, todaysStamp);
+    }
+
+    /**
+     * A follow session's S_T per matcher type (spec 8.6, 8.8), by the rule {@link #density} and friends apply: type → the
+     * stamps whose {@code metadata.matched.<type>} live records may answer from; an empty set when the dimension can't be
+     * served (a table without VARIANT metadata). Empty map when reads are off or there are no types (the registry is
+     * then not loaded). Resolved once per session and refreshed with its attribution set ({@link FollowAttribution}).
+     */
+    public Map<String, Set<String>> matcherStamps(ResolvedSource src, List<String> types) {
+        if (types.isEmpty() || !on()) return Map.of();
+        Map<String, Set<String>> out = new LinkedHashMap<>();
+        matcherSets(registry.current(), src, types).forEach((type, stamps) -> out.put(type, Set.copyOf(stamps)));
+        return out;
+    }
+
+    private static List<String> matcherTypes(List<StreamDimension> dims) {
+        return dims.stream().filter(d -> d.kind() == StreamDimension.Kind.MATCHER).map(StreamDimension::arg).distinct().toList();
+    }
+
+    /**
+     * Each matcher type of the request gets S_T (sorted, bound in that order). Only topics sources: entity sources reject
+     * the dimension at validation. Reads off: no columns at all (NULL as well).
+     */
+    private IndexRead withMatchers(IndexRead read, ResolvedSource src, List<String> types) {
+        if (types.isEmpty() || !on() || !(src.source() instanceof StreamSource.Topics)) return read;
+        return read.withMatchers(matcherSets(registry.current(), src, types));
+    }
+
+    /**
+     * Type → S_T over the source's lane topics, or an empty list for every type unless every table the statements read
+     * (the entity table for entity lanes) and every general table (what the bus carries to follow) has VARIANT metadata.
+     */
+    private static Map<String, List<String>> matcherSets(StampRegistry.Snapshot snap, ResolvedSource src, List<String> types) {
+        boolean variant = snap.variantTables().containsAll(tables(src))
+                && src.topics().stream().allMatch(t -> snap.variantTables().contains(bare(t.table())));
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (String type : types) {
+            out.put(type, variant && StreamLimits.ENTITY_TYPE.matcher(type).matches()
+                    ? new ArrayList<>(new TreeSet<>(entityStamps(snap, src.laneTopics(), type))) : List.of());
+        }
+        return out;
     }
 
     /** The request's attribution context for {@code topics} (one registry snapshot); {@link Attribution#NONE} when off. */

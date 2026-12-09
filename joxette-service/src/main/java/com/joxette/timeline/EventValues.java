@@ -27,17 +27,25 @@ public final class EventValues {
      * {@code headers} holds (key, value) pairs exactly as stored in the {@code headers} column, so the
      * values are raw text, NOT the base64url form of {@code CassetteRecord.Header}. Duplicate keys
      * are allowed; the first wins, like {@code headers_get}. {@code entities} maps an entity type to
-     * the first routed id of that type.
+     * the first routed id of that type. {@code matched} maps an entity type to the id (as text) of the matcher that won
+     * for it, from bus metadata whose stamp is in the session's S_T for the type (spec 8.8); empty otherwise, so matcher
+     * dimensions read {@code (none)}, as history's NULL column.
      */
     public record Fields(String topic, int partition, String messageType, String key, byte[] value,
-                         List<Map.Entry<String, String>> headers, Map<String, String> entities) {
+                         List<Map.Entry<String, String>> headers, Map<String, String> entities, Map<String, String> matched) {
         public Fields {
             entities = entities == null ? Map.of() : Map.copyOf(entities);
+            matched = matched == null ? Map.of() : Map.copyOf(matched);
+        }
+
+        public Fields(String topic, int partition, String messageType, String key, byte[] value,
+                      List<Map.Entry<String, String>> headers, Map<String, String> entities) {
+            this(topic, partition, messageType, key, value, headers, entities, Map.of());
         }
 
         public Fields(String topic, int partition, String messageType, String key, byte[] value,
                       List<Map.Entry<String, String>> headers) {
-            this(topic, partition, messageType, key, value, headers, Map.of());
+            this(topic, partition, messageType, key, value, headers, Map.of(), Map.of());
         }
     }
 
@@ -53,6 +61,7 @@ public final class EventValues {
             case HEADER -> header(f.headers(), d.arg());
             case JSON -> jsonExtractString(f.value(), d.arg());
             case ENTITY -> f.entities().get(d.arg());
+            case MATCHER -> f.matched().get(d.arg());
         };
         return v == null ? StreamLimits.NONE : v;
     }

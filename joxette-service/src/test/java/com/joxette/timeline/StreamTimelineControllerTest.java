@@ -61,6 +61,21 @@ class StreamTimelineControllerTest {
     }
 
     @Test
+    void matchersReturnsTheLabelsWithExplicitNulls_andNeedsTopicsAndType() throws Exception {
+        when(service.matchers(new StreamSource.Topics(List.of("feed")), "order")).thenReturn(new MatchersResponse("order",
+                List.of(new MatcherLabel(6, null, 0, "#1"), new MatcherLabel(5, "orderCreated", 1, "orderCreated"))));
+
+        mvc.perform(get("/timeline/matchers").param("topics", "feed").param("type", "order"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.type").value("order"))
+           .andExpect(jsonPath("$.matchers[0].id").value(6))
+           .andExpect(jsonPath("$.matchers[0].name").value(org.hamcrest.Matchers.nullValue()))
+           .andExpect(jsonPath("$.matchers[0].label").value("#1"))
+           .andExpect(jsonPath("$.matchers[1].ordinal").value(1));
+        mvc.perform(get("/timeline/matchers").param("type", "order")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     void recordReturnsValueAndHeadersAnd404WhenMissing() throws Exception {
         when(service.record(any(), eq("orders"), eq(1), eq(7L), eq(T0)))
                 .thenReturn(new StreamRecord("e30", List.of(new com.joxette.replay.CassetteRecord.Header("h", "v"))));

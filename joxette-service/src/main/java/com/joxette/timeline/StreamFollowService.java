@@ -66,7 +66,7 @@ public class StreamFollowService {
             int max = properties.getReplay().getFollow().getMaxSubscriptions();
             if (bus.activeSubscriptionCount() + needed > max) throw ConflictException.followCapacityReached(max);
             // resolved here, on the request's thread; refreshed by the feeds (see FollowAttribution's refresh rule)
-            FollowAttribution attribution = new FollowAttribution(indexReads, src);
+            FollowAttribution attribution = new FollowAttribution(indexReads, src, q.matcherTypes());
 
             if (src.entityType() != null) {
                 // one type-wide subscription: every entity of the type, from every topic (buffer sized per routed topic)
@@ -81,7 +81,8 @@ public class StreamFollowService {
             } else {
                 for (ResolvedSource.TopicTable t : src.topics()) {
                     FollowSubscription<CassetteRecord, ?> follow = FollowSubscription.forTopic(bus.subscribeTopic(t.topic()));
-                    feeds.add(new StreamFollowSession.Feed<>(follow, r -> toEvent(r, q, attributor, attribution.current())));
+                    feeds.add(new StreamFollowSession.Feed<>(follow,
+                            r -> toEvent(r, q, attributor, attribution.current(), attribution.matchers())));
                 }
             }
             List<String> laneTopics = src.laneTopics();
@@ -125,11 +126,17 @@ public class StreamFollowService {
 
     private static EventValues.Fields fields(String topic, int partition, String messageType, String key, byte[] value,
                                              List<CassetteRecord.Header> headers, Map<String, String> entities) {
+        return fields(topic, partition, messageType, key, value, headers, entities, Map.of());
+    }
+
+    private static EventValues.Fields fields(String topic, int partition, String messageType, String key, byte[] value,
+                                             List<CassetteRecord.Header> headers, Map<String, String> entities,
+                                             Map<String, String> matched) {
         // header values stay the raw stored text, exactly as the SQL path sees them
         List<Map.Entry<String, String>> raw = headers == null ? List.of() : headers.stream()
                 .<Map.Entry<String, String>>map(h -> new AbstractMap.SimpleImmutableEntry<>(h.key(), h.value()))
                 .toList();
-        return new EventValues.Fields(topic, partition, messageType, key, value, raw, entities);
+        return new EventValues.Fields(topic, partition, messageType, key, value, raw, entities, matched);
     }
 
     private static byte[] decode(String base64Url) {
@@ -151,7 +158,18 @@ public class StreamFollowService {
      */
     public static StreamEvent toEvent(CassetteRecord r, StreamQuery q, EntityAttributor attributor,
                                       IndexReadResolver.Attribution attribution) {
+        return toEvent(r, q, attributor, attribution, Map.of());
+    }
+
+    /**
+     * As above, with the session's S_T per matcher type ({@link IndexReadResolver#matcherStamps}, resolved once per
+     * session): matcher dimensions (lanes, colour, filters, dim chips) read {@code matched.<type>} from the record's bus
+     * metadata when its stamp is in the type's S_T, else {@code (none)}, exactly as history's {@code mx_<type>} column.
+     */
+    public static StreamEvent toEvent(CassetteRecord r, StreamQuery q, EntityAttributor attributor,
+                                      IndexReadResolver.Attribution attribution, Map<String, Set<String>> matcherStamps) {
         byte[] value = decode(r.value());
+        Map<String, String> matched = q.matcherTypes().isEmpty() ? Map.of() : indexedMatchers(r.indexMetadata(), matcherStamps);
         String laneType = q.entityDimensionType();
         List<String> dimTypes = dimEntityTypes(q);
         boolean entityValues = laneType != null || !q.entityFilterTypes().isEmpty() || !dimTypes.isEmpty();
@@ -166,7 +184,7 @@ public class StreamFollowService {
             byType = m;
         }
         if (laneType != null && !byType.containsKey(laneType)) return null;   // history has no row for it either
-        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), byType);
+        EventValues.Fields f = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), byType, matched);
         if (!EventValues.passes(q.serverFilters(), f)) return null;
         StreamEntityRef entity;
         if (laneType != null) {
@@ -189,7 +207,7 @@ public class StreamFollowService {
                     r.headers())) {
                 m.putIfAbsent(ref.type(), ref.id());
             }
-            dimFields = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), m);
+            dimFields = fields(r.topic(), r.partition(), r.messageType(), r.key(), value, r.headers(), m, matched);
         }
         boolean routed = routes != null;
         return new StreamEvent(r.topic(), r.partition(), r.offset(), r.timestamp(), r.recordedAt(), f.key(), r.messageType(),
@@ -213,6 +231,23 @@ public class StreamFollowService {
             String id = parsed.entities().get(type);
             if (id != null) out.put(type, id);
         }
+        return out;
+    }
+
+    /**
+     * The record's winning matcher ids by type, for the types whose S_T holds its stamp (history's {@code mx_<type>}
+     * test); empty when it has no metadata, unreadable metadata or no stamp, or the session has no S_T (reads off, no
+     * matcher dimension, a table without VARIANT metadata): matcher dimensions then read (none), as history does.
+     */
+    static Map<String, String> indexedMatchers(String metadataJson, Map<String, Set<String>> matcherStamps) {
+        if (metadataJson == null || matcherStamps.isEmpty()) return Map.of();
+        MetadataJson.Parsed parsed = MetadataJson.parse(metadataJson);
+        if (parsed == null || parsed.stamp() == null) return Map.of();
+        Map<String, String> out = new TreeMap<>();
+        matcherStamps.forEach((type, stamps) -> {
+            String id = stamps.contains(parsed.stamp()) ? parsed.matched().get(type) : null;
+            if (id != null) out.put(type, id);
+        });
         return out;
     }
 

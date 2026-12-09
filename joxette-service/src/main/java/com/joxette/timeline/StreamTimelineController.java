@@ -53,8 +53,9 @@ public class StreamTimelineController {
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
-            @Parameter(description = "topic | partition | messageType | header:<key> | json:<path> | entity:<type>") @RequestParam(required = false) String lanesBy,
-            @Parameter(description = "Same dimensions as lanesBy, entity:<type> included; optional") @RequestParam(required = false) String colourBy,
+            @Parameter(description = "topic | partition | messageType | header:<key> | json:<path> | entity:<type> | matcher:<type>. "
+                    + "matcher:<type> (topics only): the id of the matcher that produced the event's <type> id, from the metadata index; (none) for every event unless joxette.index.enabled and joxette.index.read-enabled are both on") @RequestParam(required = false) String lanesBy,
+            @Parameter(description = "Same dimensions as lanesBy, entity:<type> and matcher:<type> included; optional") @RequestParam(required = false) String colourBy,
             @RequestParam Instant from,
             @RequestParam Instant to,
             @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
@@ -109,7 +110,8 @@ public class StreamTimelineController {
     }
 
     @Operation(summary = "Most common values of one dimension",
-            description = "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type>. "
+            description = "dim = topic | partition | messageType | key | header:<k> | json:<path> | entity:<type> | matcher:<type>. "
+                    + "matcher:<type> (topics only): the id of the matcher that produced the event's <type> id, from the metadata index; (none) for every event unless joxette.index.enabled and joxette.index.read-enabled are both on. "
                     + "Top `limit` values (default 50, max 200) by count in [from, to); `prefix` is a case-sensitive prefix.")
     @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); "
                     + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
@@ -147,6 +149,20 @@ public class StreamTimelineController {
             @Parameter(description = "Keys to return (1-50)")
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit) {
         return service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit);
+    }
+
+    @Operation(summary = "Names for a matcher:<type> dimension",
+            description = "The matcher ids the source topics' metadata-index stamps record for entity type `type`, with each "
+                    + "matcher's current name and its position in the newest stamp that lists it (the stamp the recorder "
+                    + "writes today first, then the most recently registered ones). `label` is what to show for the "
+                    + "dimension's value: the name, or #<position> (1-based) when the matcher is unnamed or deleted. "
+                    + "Empty unless joxette.index.enabled and joxette.index.read-enabled are both on (the dimension is then "
+                    + "(none) for every event).")
+    @GetMapping("/matchers")
+    public MatchersResponse matchers(
+            @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam String topics,
+            @Parameter(description = "The entity type of the matcher:<type> dimension") @RequestParam String type) {
+        return service.matchers(StreamSource.parse(topics, null, null), type);
     }
 
     @Operation(summary = "The recorded time span of a source",

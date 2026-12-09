@@ -29,16 +29,28 @@ public final class StampRegistry {
      * @param stampsByTopic topic → its stamps, newest first
      * @param currentFields topic → today's indexed fields
      * @param variantTables cassette table names (no schema) whose metadata column is VARIANT
+     * @param matcherNames  matcher id → its current name (label), from {@code entity_source_matchers}: labels aren't hashed
+     *                      (spec 7.1), so they come from the config table, refreshed with the registry (a matcher write
+     *                      reloads the router, whose reload listener invalidates the registry). Unnamed and deleted
+     *                      matchers are absent.
      */
     public record Snapshot(Map<String, TopicIndexPlan.CanonicalConfig> byStamp, Map<String, List<String>> stampsByTopic,
-                           Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables) {
-        public static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of(), Map.of(), Set.of());
+                           Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables,
+                           Map<Long, String> matcherNames) {
+        public static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of(), Map.of(), Set.of(), Map.of());
 
         public Snapshot {
             byStamp = Map.copyOf(byStamp);
             stampsByTopic = Map.copyOf(stampsByTopic);
             currentFields = Map.copyOf(currentFields);
             variantTables = Set.copyOf(variantTables);
+            matcherNames = Map.copyOf(matcherNames);
+        }
+
+        /** Without matcher names. */
+        public Snapshot(Map<String, TopicIndexPlan.CanonicalConfig> byStamp, Map<String, List<String>> stampsByTopic,
+                        Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables) {
+            this(byStamp, stampsByTopic, currentFields, variantTables, Map.of());
         }
     }
 

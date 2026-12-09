@@ -91,6 +91,7 @@ public class StreamService {
         if (prefix != null && prefix.length() > StreamLimits.MAX_VALUE_CHARS) {
             throw ValidationException.field("prefix", "longer than " + StreamLimits.MAX_VALUE_CHARS + " characters");
         }
+        if (!(source instanceof StreamSource.Topics)) StreamQuery.requireTopics(dim, "dim");
         // An entity dimension reads its entity table (the catalog checks the routing); any other dimension reads the source.
         StreamDimension lanes = dim.kind() == StreamDimension.Kind.ENTITY ? dim : StreamDimension.TOPIC;
         StreamQuery q = new StreamQuery(source, lanes, null, filters, List.of(), from, to);
@@ -102,6 +103,25 @@ public class StreamService {
             return list;
         });
         return new ValuesResponse(out);
+    }
+
+    // ------------------------------------------------------------------ matcher names
+
+    /**
+     * Spec 8.8: id → name / position for a {@code matcher:<type>} dimension over a topics source: every id the source
+     * topics' stamps record for the type. Empty when index reads are off ({@code joxette.index.enabled} and
+     * {@code read-enabled} both needed), matching the dimension, which is then {@code (none)} for every row.
+     */
+    public MatchersResponse matchers(StreamSource source, String type) {
+        if (type == null || !StreamLimits.ENTITY_TYPE.matcher(type).matches()) {
+            throw ValidationException.field("type", "entity type must match " + StreamLimits.ENTITY_TYPE.pattern());
+        }
+        if (!(source instanceof StreamSource.Topics)) {
+            throw ValidationException.field("topics", "matcher:<type> needs a topics source (topics=...)");
+        }
+        ResolvedSource src = catalog.resolve(new StreamQuery(source, StreamDimension.TOPIC, null, List.of(), List.of(), null, null));
+        List<MatcherLabel> out = indexReads.matcherNames(src.laneTopics(), type).stream().map(MatcherLabel::of).toList();
+        return new MatchersResponse(type, out);
     }
 
     // ------------------------------------------------------------------ header keys

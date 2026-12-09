@@ -19,6 +19,33 @@ public record StreamQuery(StreamSource source, StreamDimension lanesBy, StreamDi
         filters = List.copyOf(filters);
         pinned = List.copyOf(pinned);
         dims = dims == null ? List.of() : List.copyOf(dims);
+        if (source != null && !(source instanceof StreamSource.Topics)) {
+            requireTopics(lanesBy, "lanesBy");
+            requireTopics(colourBy, "colourBy");
+            for (StreamFilter f : filters) requireTopics(f.key(), "filter");
+            for (StreamFilter f : dims) requireTopics(f.key(), "dim");
+        }
+    }
+
+    /** Spec 8.8: {@code matcher:<type>} reads the general tables' metadata index, so it needs a topics source. */
+    static void requireTopics(StreamDimension d, String field) {
+        if (d != null && d.kind() == StreamDimension.Kind.MATCHER) {
+            throw ValidationException.field(field, "matcher:<type> needs a topics source (topics=...)");
+        }
+    }
+
+    /**
+     * Entity types of the matcher:&lt;type&gt; lanes, colour, hide/only filters and dim chips, distinct, in order
+     * ({@code filter=dim:…} is ignored by the server, so it needs no column).
+     */
+    public List<String> matcherTypes() {
+        List<StreamDimension> all = new ArrayList<>();
+        all.add(lanesBy);
+        all.add(colourBy);
+        for (StreamFilter f : serverFilters()) all.add(f.key());
+        for (StreamFilter f : dims) all.add(f.key());
+        return all.stream().filter(d -> d != null && d.kind() == StreamDimension.Kind.MATCHER)
+                .map(StreamDimension::arg).distinct().toList();
     }
 
     /** A query without dim chips. */

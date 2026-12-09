@@ -32,12 +32,13 @@ not from DuckDB.
 | `GET /v1/timeline/values` | Top values of `dim` (any lane dimension, `key`, `entity:<type>`; here `dim` names the dimension, on `/events` and `/follow` it is a dim chip) in the window: `{values: [{value, count}]}`, by count then value, `(none)` for NULL. `prefix` (case-sensitive, bound), `limit` default 50, max 200; hide and only filters apply. |
 | `GET /v1/timeline/header-keys` | Header keys in the window, for the Lanes and Colour box: `{keys: [{key, present, distinct, sampleValues}], sampled}`. Without `q` the newest 2000 rows of the window are read (the `/fields` sample and order); with `q` (at most 128 characters, else 400; a case-insensitive substring of the key, `\`, `%` and `_` matched literally, bound) every row of the window is scanned. Top `limit` (default 20, 1 to 50) keys by the rows carrying them, then key. `present` is the share of the rows read carrying the key (a key repeated in one row counts once), `distinct` its distinct values over every occurrence, capped at 1000, and `sampleValues` up to 5 distinct values (sorted) of at most 128 characters; `sampled` is the number of rows read. Same source params and checks as the other reads (400/404, `entity_only` topics only via their entity type). Runs on the density/events pool. |
 | `GET /v1/timeline/range` | The source's recorded span, `{from, to}`: its first and last Kafka timestamps (ISO instants), both `null` when it has no rows. Same source params (`topics=`, `entity=` or `entityType=`) and checks as the other reads (400/404, `entity_only` topics only via their entity type); unbounded in time, an entity source still prunes by its bucket. Runs on the density/events pool. Fit uses it. |
+| `GET /v1/timeline/matchers` | Names for a `matcher:<type>` dimension's ids: `topics=` (a topics source) and `type=<entity type>`, `{type, matchers: [{id, name, ordinal, label}]}` (see Matcher dimension). Empty unless index reads are on. |
 | `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=`, `entity=` or `entityType=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:
 
 - `topics=a,b` (1 to 20 recorded topics, none `entity_only`) **or** `entity=<type>:<id>` (split at the first `:`, id 1 to 512 chars) **or** `entityType=<type>` (see Entity type source). Exactly one.
-- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type>` (see Entity dimensions). Default `lanesBy` is `partition` for a single topic, `entity:<type>` for an entity type source, else `topic`.
+- `lanesBy` / `colourBy` = `topic | partition | messageType | header:<key> | json:<path> | entity:<type> | matcher:<type>` (see Entity dimensions and Matcher dimension). Default `lanesBy` is `partition` for a single topic, `entity:<type>` for an entity type source, else `topic`.
 - `filter`, repeatable (at most 20): `<dim|hide|only>:<key>:<value>`. Key is a lane dimension, `key`, or `entity:<type>` (value is the entity id).
   `hide` drops matching events and `only` keeps only matching events, both on the server (`/density`, `/events`, `/values`,
   `/follow`); several `only` filters on one key are OR-ed, keys are AND-ed, and hide filters apply on top. `filter=dim:…` is
@@ -173,6 +174,31 @@ inlined rows). GDPR delete, entity retention, entity truncate and entity-type de
 so those rows fall back to arm F. Known divergences, accepted: copies of one message (same topic, partition, offset)
 routed to different ids answer per copy in arm I; a partial write (general row committed, entity row quarantined) keeps
 an indexed id no entity table has. `read-enabled=false` switches reads back without stopping writes.
+
+### Matcher dimension
+
+`matcher:<type>` (lanes, colour, `hide`/`only` filter keys and `dim` chips; topics sources only, a `400` with `entity=` or
+`entityType=`, `/values` included) shows which entity matcher produced each event's `<type>` id. Its values are matcher
+ids (stable across renames and reorders); `only`/`hide`/`dim` take an id (digits) or `(none)`. It is answered only from
+the index: `metadata.matched.<type>` for rows whose stamp is in S_T, the stamps of the source topics whose config routes
+the type at all (spec 7.4; not attribution's "exactly today's types" rule, because the id is an ingest-time fact valid
+under any stamp that routed the type). Rows recorded without the index, under a stamp that doesn't route the type, or
+with no matching matcher are `(none)`; there is no decode fallback. With entity lanes the entity table's rows are read,
+which carry the same metadata.
+
+**It needs both `joxette.index.enabled` and `joxette.index.read-enabled`** (the latter defaults to false in this
+release). With reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
+column, no error), so a saved view keeps working. An `only` filter on an id also carries
+`TRY_CAST(metadata.matched."<type>" AS BIGINT) = ?` in every base select, so BIGINT statistics can skip row groups.
+
+`GET /v1/timeline/matchers?topics=…&type=<type>` returns `{id, name, ordinal, label}` for every id the source topics'
+stamps record for the type: `name` is the matcher's current label (from today's matcher table; null when unnamed or
+deleted), `ordinal` its position in the newest stamp listing it, `label` the name or `#<ordinal + 1>`. "Newest" is the
+stamp the recorder writes for the topic today first (the registry's own order is by first registration, which is stale
+after a config revert), then, for ids no longer in today's config, the most recently registered stamp listing them.
+
+Live `/follow` reads the same ids from the bus record's metadata, from an S_T resolved once per session and refreshed
+with its attribution set (registry generation or TTL), never per record.
 
 ## Known limits
 

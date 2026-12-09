@@ -282,3 +282,22 @@ hints are computed once per request from one registry snapshot.
     `external_file_cache_remote_max_block_size=262144`) and turn reads on by default.
 - **Switches.** `read-enabled=true` turns reads on (exact, see the cost above); `false` (default) leaves writes running; `enabled=false` stops writing (stored
   metadata is harmless) and also stops reads.
+
+### Which matcher matched
+
+Every indexed row also records, per entity type, the id of the matcher whose id won (`metadata.matched.<type>`, a
+`BIGINT`), and the stamp pins each matcher's id. Matcher labels are optional names for the message shape a matcher
+handles; the API field is still `messageType` and entity rows still get the label in `message_type`. The stream
+timeline's `matcher:<type>` dimension groups and filters by it, and `GET /v1/timeline/matchers` names the ids (see
+`docs/stream-timeline.md#matcher-dimension`).
+
+- **Only with reads on.** The dimension needs `joxette.index.enabled` and `joxette.index.read-enabled` (default false);
+  otherwise every event reads `(none)` and `/timeline/matchers` is empty. There is no decode fallback: which matcher won
+  for an unindexed row is recorded nowhere.
+- **Which rows answer.** A row answers when its stamp routes the type (S_T, spec 7.4), whatever its matchers were then:
+  the id was written by the same evaluation that wrote the entity id. This is a stamp-level test, unlike event
+  attribution, which trusts only stamps routing exactly today's types.
+- **Names.** Labels aren't hashed into the stamp, so names come from today's `entity_source_matchers` (refreshed with
+  the stamp registry); a deleted matcher shows as `#<position>`, its position in the stamp the recorder writes today or,
+  if it isn't there, the most recently registered stamp listing it.
+
