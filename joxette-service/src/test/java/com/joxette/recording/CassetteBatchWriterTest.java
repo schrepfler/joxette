@@ -215,7 +215,8 @@ class CassetteBatchWriterTest {
     }
 
     static Stream<String> awkwardKeys() {
-        return Stream.of("a\\b", "a\\x41b", "trail\\", "\u00e9", "\ud83d\ude00", "", null, "a\u0000b", "k-1");
+        return Stream.of("a\\b", "a\\x41b", "trail\\", "\u00e9", "\ud83d\ude00", "", null, "a\u0000b", "k-1",
+                "{\"id\":1}", "a'b", "tab\tx");
     }
 
     @Test

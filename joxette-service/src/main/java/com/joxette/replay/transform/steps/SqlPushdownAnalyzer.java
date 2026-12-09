@@ -167,18 +167,18 @@ public final class SqlPushdownAnalyzer {
     @SuppressWarnings({"rawtypes", "unchecked"})
     private static Condition toPushdownCondition(FilterDropStep fds) {
         String             col      = COLUMN_MAP.get(fds.field());
-        Field              rawField = column(col);
-        Object             coerced  = coerce(fds.field(), fds.value());
+        Field              rawField = DSL.field(DSL.name(col));
+        Field              operand  = operand(col, coerce(fds.field(), fds.value()));
         Predicate.Operator op       = fds.operator(); // non-null: canPushDown guarantees this
 
         // filter_drop drops when predicate matches → SQL WHERE negates the predicate
         return switch (op) {
-            case EQ  -> rawField.notEqual(DSL.inline(coerced));
-            case NEQ -> rawField.equal(DSL.inline(coerced));
-            case GT  -> rawField.lessOrEqual(DSL.inline(coerced));
-            case GTE -> rawField.lessThan(DSL.inline(coerced));
-            case LT  -> rawField.greaterOrEqual(DSL.inline(coerced));
-            case LTE -> rawField.greaterThan(DSL.inline(coerced));
+            case EQ  -> rawField.notEqual(operand);
+            case NEQ -> rawField.equal(operand);
+            case GT  -> rawField.lessOrEqual(operand);
+            case GTE -> rawField.lessThan(operand);
+            case LT  -> rawField.greaterOrEqual(operand);
+            case LTE -> rawField.greaterThan(operand);
             case CONTAINS -> {
                 Field<String> sf = stringColumn(col);
                 yield sf.notContains(DSL.inline(String.valueOf(fds.value())));
@@ -218,15 +218,15 @@ public final class SqlPushdownAnalyzer {
         return switch (predicate) {
             case Predicate.Leaf leaf -> {
                 String col      = COLUMN_MAP.get(leaf.field());
-                Field  rawField = column(col);
-                Object coerced  = coerce(leaf.field(), leaf.value());
+                Field  rawField = DSL.field(DSL.name(col));
+                Field  operand  = operand(col, coerce(leaf.field(), leaf.value()));
                 yield switch (leaf.operator()) {
-                    case EQ          -> rawField.equal(DSL.inline(coerced));
-                    case NEQ         -> rawField.notEqual(DSL.inline(coerced));
-                    case GT          -> rawField.greaterThan(DSL.inline(coerced));
-                    case GTE         -> rawField.greaterOrEqual(DSL.inline(coerced));
-                    case LT          -> rawField.lessThan(DSL.inline(coerced));
-                    case LTE         -> rawField.lessOrEqual(DSL.inline(coerced));
+                    case EQ          -> rawField.equal(operand);
+                    case NEQ         -> rawField.notEqual(operand);
+                    case GT          -> rawField.greaterThan(operand);
+                    case GTE         -> rawField.greaterOrEqual(operand);
+                    case LT          -> rawField.lessThan(operand);
+                    case LTE         -> rawField.lessOrEqual(operand);
                     case CONTAINS -> {
                         Field<String> sf = stringColumn(col);
                         yield sf.contains(DSL.inline(String.valueOf(leaf.value())));
@@ -259,14 +259,23 @@ public final class SqlPushdownAnalyzer {
     }
 
     /**
-     * The column a predicate compares. {@code kafka_key} is a BLOB: it is compared as the key's text (the text replay
-     * returns), never as the BLOB itself, which would cast the string literal to BLOB, decoding {@code \xHH} escapes
-     * and failing on non-ASCII text.
+     * The right-hand side of a comparison. {@code kafka_key} is a BLOB holding the key's UTF-8 bytes: it is compared,
+     * raw, to {@code encode(<literal>)}, which DuckDB folds to a BLOB constant, so the column's min/max stats still
+     * prune row groups. A bare string literal would be cast to BLOB, decoding {@code \xHH} escapes and failing on
+     * non-ASCII text. Bytewise BLOB order is UTF-8 code-point order. Only rows written before keys were stored as UTF-8
+     * bytes and holding non-UTF-8 bytes compare differently from their replayed text (see {@link KafkaKeyText}).
      */
-    private static Field<?> column(String col) {
-        return KEY_COLUMN.equals(col) ? KafkaKeyText.field() : DSL.field(DSL.name(col));
+    private static Field<?> operand(String col, Object coerced) {
+        if (KEY_COLUMN.equals(col) && coerced != null) {
+            return DSL.field("encode({0})", byte[].class, DSL.inline(coerced.toString()));
+        }
+        return DSL.inline(coerced);
     }
 
+    /**
+     * The column {@code CONTAINS} and {@code MATCHES} read as text: for {@code kafka_key} the key's text
+     * ({@link KafkaKeyText}, the text replay returns), never the BLOB's escaped text.
+     */
     private static Field<String> stringColumn(String col) {
         return KEY_COLUMN.equals(col) ? KafkaKeyText.field() : DSL.field(DSL.name(col), String.class);
     }

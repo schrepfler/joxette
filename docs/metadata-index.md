@@ -312,20 +312,32 @@ The writers used to bind `kafka_key` with `setString` into the BLOB column, a VA
 escapes. A key holding `\xHH` was stored mangled (`a\x41b` as `aAb`), and any other backslash (`a\b`, a trailing `\`)
 or any non-ASCII character (`é`, emoji) failed the whole write batch, every other record in it included. The writers
 now bind the key's UTF-8 bytes (NULL stays NULL), so every key is stored and `decode(kafka_key)` returns it exactly.
+"Exactly" means the key as Joxette received it: the consumer deserializes keys with Kafka's `StringDeserializer`, so a
+binary (non-UTF-8) key already became replacement characters at consume time, before and after this fix.
 
-- **Reads.** Replay (`/cassettes/topics/…`, `/cassettes/entities/…`, replay-to-topic, exports) returns the key's text
-  (`COALESCE(TRY(decode(kafka_key)), CAST(kafka_key AS VARCHAR))`, `KafkaKeyText`) instead of DuckDB's escaped BLOB
-  text, which showed a backslash as `\x5C` and non-ASCII bytes as `\xHH`. A transform filter on `$.key` is pushed down
-  against the same text (a non-ASCII filter value used to fail the query). The timeline's `KEY_TEXT` is unchanged.
+- **Reads (compatibility note: replay output changes after the upgrade).** Replay read the BLOB with `getString`,
+  i.e. DuckDB's escaped BLOB text, which escapes `"` (`\x22`), `'` (`\x27`), control characters (tab `\x09`), the
+  backslash (`\x5C`) and every non-ASCII byte. So every JSON key replayed as `{\x22id\x22:1}`, in the REST replay
+  responses (`/cassettes/topics/…`, `/cassettes/entities/…`, SSE/NDJSON), exports and replay-to-topic. Replay-to-topic
+  therefore **sent the escaped text as the key**, and with the `DEFAULT` partition strategy the escaped key could hash to
+  a different partition than the original. Replay now returns, and replay-to-topic sends, the original key text
+  (`COALESCE(TRY(decode(kafka_key)), CAST(kafka_key AS VARCHAR))`, `KafkaKeyText`), for rows recorded before the upgrade
+  too: every topic whose keys hold such characters (any JSON-keyed topic) replays differently, now correctly. The
+  timeline's `KEY_TEXT` is unchanged.
+- **Filter pushdown on `$.key`.** `EQ`/`NEQ`/`GT`/`GTE`/`LT`/`LTE` compare the raw `kafka_key` with `encode('<value>')`
+  (a BLOB constant, so the column's min/max stats still prune row groups; bytewise order is UTF-8 code-point order);
+  `CONTAINS`/`MATCHES` read the key text; `IS_NULL`/`IS_NOT_NULL` the raw column. A non-ASCII value used to fail the
+  query. These match comparing the replayed key text, except for old rows whose stored bytes are not UTF-8 (below).
 - **Index.** Key-source indexed fields are no longer skipped (`coerced`) for a key with a backslash: they are written
   and read through the index. A key with an unpaired surrogate (never produced by Kafka's string deserializer) has no
   UTF-8 form and is still skipped.
 - **Old rows.** No stamp or algorithm change is needed. Keys without a backslash that were stored (ASCII; any non-ASCII
   key failed its batch) have the same bytes before and after the fix. Keys stored mangled through a `\xHH` escape keep
   their mangled bytes, and their metadata lists the key field in `skipped`, so reads fall back to decoding them, as
-  before. For such a row whose stored bytes are not UTF-8 (`\xFF` stored as the byte 0xFF), replay still returns the
-  escaped text it always did; one whose stored bytes are UTF-8 (`a\x5Cb` stored as `a\b`) now replays as the decoded
-  text.
+  before. Such a row whose stored bytes are UTF-8 (`a\x5Cb` stored as `a\b`) now replays as the decoded text. One whose
+  stored bytes are not UTF-8 (`\xFF` stored as the byte 0xFF) replays as DuckDB's escaped text (`\xFF`, which is the
+  original key), while the timeline (`KEY_TEXT`) shows it as base64 (`/w==`); a pushed-down key comparison sees its raw
+  byte, not that text.
 
 ### Header entity ids use the stored header text (behaviour change)
 
@@ -339,6 +351,9 @@ header text (timeline, replay) and the preview use `decodeHeaderValue`: UTF-8 if
   follow one entity across the upgrade, query both ids.
 - **Unchanged:** valid UTF-8 values (ASCII, multibyte), the empty value (`""`), and a null value, which is still a failed
   extraction (`joxette.recording.entity_extraction_failures`) so the next matcher runs.
+- Base64 ids may contain `/` and `+`. `GET /cassettes/entities/{type}/{id}` with an encoded `/` (`%2F`) in the id may be
+  rejected by Tomcat; value-field ids could already contain `/`. Use the entity listing/search or the timeline for such
+  ids.
 - No stamp or algorithm change: header fields already used `decodeHeaderValue`, so no indexed field value changes, and
   an indexed row's `metadata.entities.<type>` was written by the same evaluation as its entity row (old rows: old id in
   both places, new rows: new id in both), which is all entity reads rely on (spec 7.4).
