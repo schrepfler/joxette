@@ -89,7 +89,12 @@ Object store fails
   task and the shared connection's monitor is never involved. The caller awaits
   the task's future with a bound; `cancelIfNotStarted()` withdraws a task that
   hasn't started, a started one runs to completion. Tasks still queued when the
-  channel stops fail with `IllegalStateException`.
+  channel stops fail with `IllegalStateException`. Queueing never blocks for
+  long: with the 16-slot queue still full after 1 s it fails fast with
+  `RejectedExecutionException` (GDPR → 503, retention → the type is skipped this
+  run), so no caller waits on its locks behind a backlog. The maintenance
+  connection has `http_timeout = 30` s, so a wedged object-storage call can't hold
+  the drain indefinitely.
 
 ### `TopicRecorder`
 

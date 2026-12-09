@@ -64,7 +64,8 @@ class RetentionServiceRewriteTest {
                 DuckDBTestSupport.newInstanceRegistry(duckDB));
         retentionConn = ((DuckDBConnection) duckDB).duplicate();
         shared = SqlRecordingConnection.wrap(duckDB);
-        service = new RetentionService(shared.connection(), retentionConn, configRepo, props, TEST_METRICS, lockManager);
+        service = new RetentionService(shared.connection(), retentionConn, configRepo, props, TEST_METRICS, lockManager,
+                java.time.Clock.systemUTC());
     }
 
     @AfterEach

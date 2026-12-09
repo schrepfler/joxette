@@ -182,7 +182,10 @@ read decodes it).
   retention's own connection. It scrubs every topic of those rows whose general table exists, except one whose topic
   retention ran in this run with retention no longer than the entity type's (it already deleted those general rows):
   longer or no topic retention, an unconfigured topic, an `entity_only` topic with a leftover general table and a topic
-  whose retention was skipped this run (lock held, error) are all scrubbed. One "now" per run feeds every cutoff. If
+  whose retention was skipped this run (lock held, error) are all scrubbed. One "now" per run feeds every cutoff. When
+  its transaction loses 5 commit races in a row (a topic appended to back to back), it runs once more on the write
+  channel's drain thread, between batches, and completes there (INFO log with the stall); not started within 60 s or
+  the queue full → skipped this run, nothing changed. If
   compaction holds a general table that needs scrubbing, the entity type is skipped this run (logged) rather than
   deleted unscrubbed. A repeat run issues no UPDATE: the entity rows are gone and scrubbed rows have no metadata.
 - **Concurrent writes**: DuckLake fails a commit that deletes from (or updates) a table another transaction appended to

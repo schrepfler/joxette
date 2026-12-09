@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -129,6 +130,13 @@ public class DuckLakeWriteChannel {
      * does not change.
      */
     static final int COMMIT_CONFLICT_RETRIES = 5;
+    /** How long {@link #submitMaintenance} waits for a free slot before failing fast. */
+    static final Duration MAINTENANCE_ENQUEUE_TIMEOUT = Duration.ofSeconds(1);
+    /**
+     * {@code http_timeout} (seconds) of the maintenance connection: maintenance callers wait about 30 s, so a wedged
+     * object-storage call must give up in that range rather than hold the drain (and every recorder) indefinitely.
+     */
+    static final int MAINTENANCE_HTTP_TIMEOUT_SECONDS = 30;
 
     public DuckLakeWriteChannel(Connection duckDbConnection,
                                  JoxetteProperties properties,
@@ -160,13 +168,24 @@ public class DuckLakeWriteChannel {
         this.observationRegistry = observationRegistry;
     }
 
+    /**
+     * Starts the drain VT. Called once by Spring ({@code @PostConstruct}); public so tests outside the package can
+     * start a channel they build. A second call throws.
+     */
     @PostConstruct
-    public void start() throws SQLException {
+    public synchronized void start() throws SQLException {
+        if (drainThread != null) {
+            throw new IllegalStateException("DuckLakeWriteChannel already started");
+        }
         channel = Channel.newBufferedChannel(capacity);
         joxetteMetrics.registerWriteChannelDepthGauge(() -> inFlight.size());
         joxetteMetrics.registerSinkStateGauge(() -> sinkStateOrdinal(sinkState.get()));
         WriterSet writers = new WriterSet(duckDbConnection);
         maintenanceConnection = duckDbConnection.unwrap(org.duckdb.DuckDBConnection.class).duplicate();
+        try (java.sql.Statement set = maintenanceConnection.createStatement()) {
+            // SET is per connection (as for the stream timeline's and reconciliation's duplicates)
+            set.execute("SET http_timeout = " + MAINTENANCE_HTTP_TIMEOUT_SECONDS);
+        }
         drainThread = Thread.ofVirtual()
                 .name("joxette-write-drain")
                 .start(() -> drain(writers));
@@ -353,15 +372,24 @@ public class DuckLakeWriteChannel {
      * <p>Wait on {@link MaintenanceTask#result()} with a bound; on timeout, {@link MaintenanceTask#cancelIfNotStarted()}
      * withdraws a task that hasn't started; a started one runs to completion.
      *
+     * <p>Never blocks for long: when the maintenance queue has no free slot within {@link #MAINTENANCE_ENQUEUE_TIMEOUT}
+     * the call fails fast with {@link java.util.concurrent.RejectedExecutionException}, so callers don't sit on their
+     * locks behind a backlog.
+     *
      * @throws IllegalStateException when the channel is stopped
+     * @throws java.util.concurrent.RejectedExecutionException when the queue stays full
      */
     public <T> MaintenanceTask<T> submitMaintenance(String description, DuckDbSession.SqlQuery<T> work)
             throws InterruptedException {
         MaintenanceTask<T> task = new MaintenanceTask<>(description, work);
-        try {
-            maintenanceChannel.send(task);
-        } catch (ChannelClosedException e) {
-            throw new IllegalStateException("Write channel is stopped; cannot run '" + description + "'", e);
+        Object sent = Select.selectOrClosedWithin(MAINTENANCE_ENQUEUE_TIMEOUT, Boolean.FALSE,
+                maintenanceChannel.sendClause(task, () -> Boolean.TRUE));
+        if (sent instanceof ChannelClosed) {
+            throw new IllegalStateException("Write channel is stopped; cannot run '" + description + "'");
+        }
+        if (!Boolean.TRUE.equals(sent)) {
+            throw new java.util.concurrent.RejectedExecutionException("Write-channel maintenance queue is full; '"
+                    + description + "' was not queued");
         }
         return task;
     }

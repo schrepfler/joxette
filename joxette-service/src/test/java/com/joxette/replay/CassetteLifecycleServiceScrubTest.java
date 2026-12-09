@@ -32,12 +32,15 @@ import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -308,6 +311,57 @@ class CassetteLifecycleServiceScrubTest {
         locks.releaseExclusive(entityTarget);
         assertThat(service.deleteEntityFromCassette("order", "o-1")).as("and the delete goes through afterwards")
                 .isEqualTo(6);
+    }
+
+    /**
+     * The drain is busy and the maintenance queue full: queueing fails fast (no long block), the erasure answers 503
+     * at once without changing anything and leaves no compaction lock behind.
+     */
+    @Test
+    void aFullMaintenanceQueue_failsFast_andTheErasureAnswers503WithoutHoldingLocks() throws Exception {
+        open(2000);
+        fixture();
+        CountDownLatch release = new CountDownLatch(1);
+        List<DuckLakeWriteChannel.MaintenanceTask<Boolean>> queued = new ArrayList<>();
+        try {
+            CountDownLatch started = new CountDownLatch(1);
+            writeChannel.submitMaintenance("test: hold the drain", c -> {
+                started.countDown();
+                return awaitQuietly(release);
+            });
+            assertThat(started.await(10, TimeUnit.SECONDS)).as("the drain picked it up").isTrue();
+            while (true) {   // fill every free slot
+                try {
+                    queued.add(writeChannel.submitMaintenance("test: filler", c -> true));
+                } catch (RejectedExecutionException full) {
+                    break;
+                }
+            }
+            assertThat(queued).isNotEmpty();
+            long start = System.nanoTime();
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
+                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("queue is full");
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+            for (String target : List.of(CompactionLockManager.targetForEntityType("order"),
+                    CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow())) {
+                assertThat(locks.tryAcquireExclusive(target)).as("%s released", target).isTrue();
+                locks.releaseExclusive(target);
+            }
+        } finally {
+            release.countDown();
+        }
+        for (DuckLakeWriteChannel.MaintenanceTask<Boolean> task : queued) assertThat(task.result().get(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+    }
+
+    static boolean awaitQuietly(CountDownLatch latch) {
+        try {
+            return latch.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**

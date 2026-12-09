@@ -236,9 +236,9 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
     /**
      * Spec 8.3 erasures go through the channel's drain VT (no in-process append interleaves) and a retention run
      * scrubs on its own connection, both while recorders write: the sink never leaves HEALTHY, no recorder row is lost,
-     * every erasure completes and leaves its id unfindable in the index. Retention's transaction runs on another
-     * connection, so recorder appends can keep it losing commit races: with a batch every 100 ms it gets through, under
-     * back-to-back batches it may skip the type for the run. Either way the index never names a deleted payment.
+     * every erasure completes and leaves its id unfindable in the index. Retention's transaction runs on its own
+     * connection, so back-to-back appends can keep it losing commit races; it then runs once on the drain thread and
+     * completes. A run may still skip the type while an erasure holds the general table's lock; the next run does it.
      */
     @ParameterizedTest(name = "recorder period {0} ms")
     @ValueSource(longs = {0, 100})
@@ -252,15 +252,19 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
         retentionConn = ((DuckDBConnection) conn).duplicate();
         RetentionService retention = new RetentionService(conn, retentionConn, new ConfigRepository(conn, props), props,
                 new JoxetteMetrics(new SimpleMeterRegistry()), locks, Clock.fixed(Instant.parse("2026-12-09T00:00:00Z"),
-                ZoneOffset.UTC));
+                ZoneOffset.UTC), channel);
 
+        ListAppender<ILoggingEvent> retentionLog = new ListAppender<>();
+        retentionLog.start();
+        Logger retentionLogger = (Logger) LoggerFactory.getLogger(RetentionService.class);
+        retentionLogger.addAppender(retentionLog);
         int erased = 20;
         AtomicReference<RetentionRun> lastRun = new AtomicReference<>();
         try (Recorder recorder = new Recorder(periodMs)) {
             await().atMost(Duration.ofSeconds(10)).until(() -> recorder.batches.get() >= 2);
             // retention runs until it got past every payment row (a run skips the type while an erasure holds the
             // general table's compaction lock, or when its commit keeps conflicting), at most `runs` times
-            int runs = periodMs > 0 ? 20 : 3;
+            int runs = 20;
             Thread retentionThread = Thread.ofVirtual().start(() -> {
                 for (int r = 0; r < runs; r++) {
                     try {
@@ -288,9 +292,12 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
         }
         RetentionRun retentionRun = lastRun.get();
         assertThat(retentionRun.status()).isEqualTo(RunStatus.COMPLETED);
-        long payments = count("SELECT count(*) FROM lake.main.entity_payment");
-        assertThat(payments).as("all-or-nothing per run").isIn(0L, 2000L);
-        if (periodMs > 0) assertThat(payments).as("payment rows past 7 days").isZero();
+        retentionLogger.detachAppender(retentionLog);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_payment")).as("payment rows past 7 days").isZero();
+        if (periodMs == 0) {
+            assertThat(retentionLog.list).as("back to back, retention's own commits starve; the drain runs it")
+                    .anyMatch(e -> e.getFormattedMessage().contains("once on the write channel's drain thread"));
+        }
         assertThat(count("SELECT count(*) FROM " + GENERAL + " g WHERE metadata IS NOT NULL AND kafka_offset < 2000"
                 + " AND NOT EXISTS (SELECT 1 FROM lake.main.entity_payment x WHERE x.kafka_offset = g.kafka_offset)"))
                 .as("no general row still names a deleted payment").isZero();

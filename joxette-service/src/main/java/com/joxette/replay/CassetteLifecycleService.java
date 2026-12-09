@@ -422,6 +422,10 @@ public class CassetteLifecycleService {
         } catch (IllegalStateException e) {
             throw com.joxette.api.error.UpstreamUnavailableException.database(description + ": write channel stopped", e);
         }
+        catch (java.util.concurrent.RejectedExecutionException e) {
+            throw new com.joxette.api.error.UpstreamUnavailableException(description
+                    + ": the write channel's maintenance queue is full; nothing was changed, retry later", e);
+        }
         try {
             return task.result().get(eraseTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException | TimeoutException e) {
