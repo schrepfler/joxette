@@ -44,6 +44,7 @@ class CassetteLifecycleServiceCompactionExclusionTest {
     private RecordingCoordinator recordingCoordinator;
     private CompactionLockManager lockManager;
     private CassetteLifecycleService service;
+    private com.joxette.recording.DuckLakeWriteChannel writeChannel;
 
     @BeforeEach
     void setUp() throws SQLException {
@@ -60,12 +61,17 @@ class CassetteLifecycleServiceCompactionExclusionTest {
         when(recordingCoordinator.activeTopics()).thenReturn(Set.of(TOPIC));
         lockManager = new CompactionLockManager(duckDB, properties, DuckDBTestSupport.newInstanceRegistry(duckDB));
 
+        writeChannel = new com.joxette.recording.DuckLakeWriteChannel(duckDB, properties,
+                new com.joxette.recording.CassetteRecordingBus(properties),
+                new com.joxette.metrics.JoxetteMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+        writeChannel.start();
         service = new CassetteLifecycleService(duckDB, properties, new ConfigRepository(duckDB, properties),
-                Optional.empty(), recordingCoordinator, new ObjectMapper(), lockManager);
+                Optional.empty(), recordingCoordinator, new ObjectMapper(), lockManager, writeChannel);
     }
 
     @AfterEach
     void tearDown() throws SQLException {
+        writeChannel.stop();
         duckDB.close();
     }
 

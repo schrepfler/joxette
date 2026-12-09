@@ -1,14 +1,19 @@
 package com.joxette.replay;
 
 import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.compaction.CompactionLockManager;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
 import com.joxette.db.SchemaManager;
 import com.joxette.management.ConfigRepository;
+import com.joxette.metrics.JoxetteMetrics;
+import com.joxette.recording.CassetteRecordingBus;
+import com.joxette.recording.DuckLakeWriteChannel;
 import com.joxette.support.DuckDBTestSupport;
 import com.joxette.support.SqlRecordingConnection;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +35,8 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -57,6 +64,8 @@ class CassetteLifecycleServiceScrubTest {
     Connection conn;
     SqlRecordingConnection recording;
     CompactionLockManager locks;
+    DuckLakeWriteChannel writeChannel;
+    SimpleMeterRegistry meters;
     CassetteLifecycleService service;
 
     void open(int inliningRowLimit) throws SQLException {
@@ -72,12 +81,16 @@ class CassetteLifecycleServiceScrubTest {
         props.getCatalog().setPath(dir.resolve("joxette.ducklake").toString());
         recording = SqlRecordingConnection.wrap(conn);
         locks = new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn));
+        meters = new SimpleMeterRegistry();
+        writeChannel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props), new JoxetteMetrics(meters));
+        writeChannel.start();
         service = new CassetteLifecycleService(recording.connection(), props, new ConfigRepository(conn, props),
-                Optional.empty(), null, new ObjectMapper(), locks);
+                Optional.empty(), null, new ObjectMapper(), locks, writeChannel);
     }
 
     @AfterEach
     void tearDown() throws SQLException {
+        if (writeChannel != null) writeChannel.stop();
         if (conn != null) conn.close();
     }
 
@@ -185,14 +198,77 @@ class CassetteLifecycleServiceScrubTest {
         String evil = "x') OR 1=1 --";
         message(1, "{\"order\":\"" + evil + "\"}", "order", evil);
         message(2, "{\"order\":\"o-2\"}", "order", "o-2");
+        SqlRecordingConnection direct = SqlRecordingConnection.wrap(conn);
 
-        service.deleteEntityFromCassette("order", evil);
+        long scrubbed = CassetteLifecycleService.scrubGeneralMetadata(direct.connection(), "order", evil,
+                Set.of("general_shop_orders_v1"));
 
-        assertThat(recording.sql()).isNotEmpty().allSatisfy(sql -> assertThat(sql).doesNotContain(evil)
+        assertThat(scrubbed).isOne();
+        assertThat(direct.sql()).isNotEmpty().allSatisfy(sql -> assertThat(sql).doesNotContain(evil)
                 .doesNotContain(ORDERS));
-        assertThat(recording.sql()).anySatisfy(sql -> assertThat(sql).startsWith(
+        assertThat(direct.sql()).anySatisfy(sql -> assertThat(sql).startsWith(
                 "UPDATE lake.main.general_shop_orders_v1 g SET metadata = NULL"));
         assertThat(generalMetadata()).containsEntry(1L, null).doesNotContainEntry(2L, null);
+        assertThat(service.deleteEntityFromCassette("order", evil)).isOne();
+    }
+
+    /** The lake work runs on the write channel's drain connection; only known_entities uses the shared one. */
+    @Test
+    void theLakeWorkLeavesTheSharedConnection_onlyKnownEntitiesUsesIt() throws Exception {
+        open(2000);
+        fixture();
+
+        service.deleteEntityFromCassette("order", "o-1");
+
+        assertThat(recording.sql()).isNotEmpty().allSatisfy(sql -> assertThat(sql).doesNotContain("lake.main"));
+        assertThat(recording.sql()).anySatisfy(sql -> assertThat(sql).startsWith("DELETE FROM known_entities"));
+    }
+
+    /** A general table the delete holds no compaction lock for is never scrubbed: the transaction is refused. */
+    @Test
+    void theScrubRefusesAGeneralTableItHoldsNoLockFor() throws Exception {
+        open(2000);
+        fixture();
+
+        assertThatThrownBy(() -> CassetteLifecycleService.scrubGeneralMetadata(conn, "order", "o-1", Set.of()))
+                .isInstanceOf(ConflictException.class).hasMessageContaining(ORDERS);
+        assertThat(generalMetadata().get(1L)).contains("o-1");
+    }
+
+    /**
+     * The drain VT is busy (a maintenance task that waits), so the erasure can't start within the timeout: it is
+     * withdrawn, the request fails with 503, nothing changed, and every lock is released.
+     */
+    @Test
+    void anErasureThatCannotStartInTime_isWithdrawn_with503_andChangesNothing() throws Exception {
+        open(2000);
+        fixture();
+        CountDownLatch release = new CountDownLatch(1);
+        DuckLakeWriteChannel.MaintenanceTask<Boolean> blocker =
+                writeChannel.submitMaintenance("test: hold the drain", c -> {
+                    try {
+                        return release.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                });
+        service.setEraseTimeout(Duration.ofMillis(300));
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
+                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("did not start");
+        } finally {
+            release.countDown();
+        }
+        assertThat(blocker.result().get(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
+        assertThat(generalMetadata().get(1L)).contains("o-1");
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        assertThat(locks.tryAcquireExclusive(entityTarget)).as("locks released").isTrue();
+        locks.releaseExclusive(entityTarget);
+
+        service.setEraseTimeout(Duration.ofSeconds(30));
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
     }
 
     @Test

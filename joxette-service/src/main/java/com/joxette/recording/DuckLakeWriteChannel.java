@@ -2,10 +2,13 @@ package com.joxette.recording;
 
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.DuckDbErrors;
+import com.joxette.db.DuckDbSession;
 import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.telemetry.PipelineObservations;
 import com.softwaremill.jox.Channel;
+import com.softwaremill.jox.ChannelClosed;
 import com.softwaremill.jox.ChannelClosedException;
+import com.softwaremill.jox.Select;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
@@ -27,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -75,6 +79,14 @@ public class DuckLakeWriteChannel {
     private volatile Consumer<Throwable> failureCallback;
 
     private Channel<WriteBatch> channel;
+    /**
+     * Lake maintenance that must not interleave with this process's appends (a GDPR erasure's scrub + delete): the
+     * drain VT takes these ahead of the next batch and runs them on {@link #maintenanceConnection}. Never marked done
+     * while the drain runs (a done clause ends a Jox select), only after the loop exits, when leftovers are failed.
+     */
+    private final Channel<MaintenanceTask<?>> maintenanceChannel = Channel.newBufferedChannel(16);
+    /** The drain VT's own duplicate() for maintenance tasks; its monitor is never the shared connection's. */
+    private Connection maintenanceConnection;
     private Thread drainThread;
     /**
      * Dispatches {@link CassetteRecordingBus#publish} off the drain VT so a slow
@@ -108,6 +120,15 @@ public class DuckLakeWriteChannel {
      * touched by the single drain VT — no synchronization needed.
      */
     private final Map<String, Integer> nonTransientFailureCounts = new HashMap<>();
+    /** topic → {@code joxette.write.commit_conflicts}. */
+    private final Map<String, Counter> commitConflictCounters = new ConcurrentHashMap<>();
+
+    /**
+     * Prompt retries of a batch that lost a DuckLake commit race (another transaction deleted from or updated the table
+     * it appends to), before the failure takes the normal transient path. A conflict is not an outage: the sink state
+     * does not change.
+     */
+    static final int COMMIT_CONFLICT_RETRIES = 5;
 
     public DuckLakeWriteChannel(Connection duckDbConnection,
                                  JoxetteProperties properties,
@@ -140,11 +161,12 @@ public class DuckLakeWriteChannel {
     }
 
     @PostConstruct
-    void start() throws SQLException {
+    public void start() throws SQLException {
         channel = Channel.newBufferedChannel(capacity);
         joxetteMetrics.registerWriteChannelDepthGauge(() -> inFlight.size());
         joxetteMetrics.registerSinkStateGauge(() -> sinkStateOrdinal(sinkState.get()));
         WriterSet writers = new WriterSet(duckDbConnection);
+        maintenanceConnection = duckDbConnection.unwrap(org.duckdb.DuckDBConnection.class).duplicate();
         drainThread = Thread.ofVirtual()
                 .name("joxette-write-drain")
                 .start(() -> drain(writers));
@@ -273,21 +295,114 @@ public class DuckLakeWriteChannel {
             while (true) {
                 Object received;
                 try {
-                    received = channel.receiveOrClosed();
+                    // Maintenance first: it waits at most for the batch being written, never behind the queue.
+                    received = Select.selectOrClosed(maintenanceChannel.receiveClause(), channel.receiveClause());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     log.info("Write drain thread interrupted; exiting");
                     break;
                 }
-                if (received instanceof com.softwaremill.jox.ChannelClosed) {
+                if (received instanceof ChannelClosed) {
                     log.debug("Write channel closed; drain loop exiting");
                     break;
                 }
-                processBatch((WriteBatch) received, writers);
+                if (received instanceof MaintenanceTask<?> task) {
+                    task.runOn(maintenanceConnection);
+                } else {
+                    processBatch((WriteBatch) received, writers);
+                }
             }
         } finally {
+            failPendingMaintenance();
             writers.closeAll();
+            try {
+                if (maintenanceConnection != null) maintenanceConnection.close();
+            } catch (SQLException e) {
+                log.warn("Error closing the maintenance connection: {}", e.getMessage());
+            }
             log.info("Write drain loop finished");
+        }
+    }
+
+    private void failPendingMaintenance() {
+        maintenanceChannel.done();
+        while (true) {
+            Object leftover;
+            try {
+                leftover = maintenanceChannel.receiveOrClosed();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (!(leftover instanceof MaintenanceTask<?> task)) return;
+            task.fail(new IllegalStateException("Write channel stopped before '" + task.description + "' ran"));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Maintenance tasks
+    // -----------------------------------------------------------------------
+
+    /**
+     * Queues {@code work} to run on the drain VT between two batch writes, on the drain's own duplicate() connection,
+     * so no append of this process can commit while it runs (it cannot lose a DuckLake commit race to the recorders,
+     * nor make them lose one). The work must manage its own transaction and leave the connection in autocommit; it
+     * blocks every recorder while it runs, so it must be short. Other processes sharing the catalog, and this process's
+     * compaction and retention connections, can still conflict with it: callers keep their conflict retry.
+     *
+     * <p>Wait on {@link MaintenanceTask#result()} with a bound; on timeout, {@link MaintenanceTask#cancelIfNotStarted()}
+     * withdraws a task that hasn't started; a started one runs to completion.
+     *
+     * @throws IllegalStateException when the channel is stopped
+     */
+    public <T> MaintenanceTask<T> submitMaintenance(String description, DuckDbSession.SqlQuery<T> work)
+            throws InterruptedException {
+        MaintenanceTask<T> task = new MaintenanceTask<>(description, work);
+        try {
+            maintenanceChannel.send(task);
+        } catch (ChannelClosedException e) {
+            throw new IllegalStateException("Write channel is stopped; cannot run '" + description + "'", e);
+        }
+        return task;
+    }
+
+    /** One queued maintenance unit: the work, its result, and whether it started. */
+    public static final class MaintenanceTask<T> {
+        private static final int NEW = 0, RUNNING = 1, CANCELLED = 2;
+        private final String description;
+        private final DuckDbSession.SqlQuery<T> work;
+        private final CompletableFuture<T> result = new CompletableFuture<>();
+        private final AtomicInteger state = new AtomicInteger(NEW);
+
+        MaintenanceTask(String description, DuckDbSession.SqlQuery<T> work) {
+            this.description = description;
+            this.work = work;
+        }
+
+        public CompletableFuture<T> result() {
+            return result;
+        }
+
+        /** True when the task was withdrawn before it started (it will never run); false once it is running or done. */
+        public boolean cancelIfNotStarted() {
+            if (!state.compareAndSet(NEW, CANCELLED)) return false;
+            result.cancel(false);
+            return true;
+        }
+
+        void runOn(Connection connection) {
+            if (!state.compareAndSet(NEW, RUNNING)) return;   // withdrawn by its caller
+            try {
+                result.complete(work.run(connection));
+            } catch (Throwable t) {
+                DuckDbSession.rollbackQuietly(connection, "maintenance: " + description);
+                result.completeExceptionally(t);
+                if (t instanceof Error err) throw err;
+            }
+        }
+
+        void fail(Throwable t) {
+            if (state.compareAndSet(NEW, CANCELLED)) result.completeExceptionally(t);
         }
     }
 
@@ -341,6 +456,11 @@ public class DuckLakeWriteChannel {
     private void processBatchUntraced(WriteBatch batch, WriterSet writers) {
         long delayMs = writeRetryInitialMs;
         int attempt = 0;
+        int conflicts = 0;
+        // The general INSERT commits on its own (autocommit) before the entity INSERTs: once it succeeded, a retry
+        // after an entity-side failure must not write the general rows again. Entity rows of one type that committed
+        // before another type's INSERT failed are written again on retry; dedup on read removes those duplicates.
+        IndexRowCounts generalRows = null;
         while (true) {
             try {
                 int written = 0;
@@ -351,9 +471,12 @@ public class DuckLakeWriteChannel {
                 String schema = indexing ? batch.metadataSchema() : null;
 
                 if (!batch.generalRecords().isEmpty()) {
-                    CassetteBatchWriter gw = writers.generalWriterFor(batch.topic());
-                    indexRows.addAll(gw.writeBatch(batch.generalRecords(), batch.generalMessageTypes(),
-                            indexing ? batch.generalMetadata() : null, schema));
+                    if (generalRows == null) {
+                        CassetteBatchWriter gw = writers.generalWriterFor(batch.topic());
+                        generalRows = gw.writeBatch(batch.generalRecords(), batch.generalMessageTypes(),
+                                indexing ? batch.generalMetadata() : null, schema);
+                    }
+                    indexRows.addAll(generalRows);
                     written += batch.generalRecords().size();
                 }
 
@@ -400,6 +523,24 @@ public class DuckLakeWriteChannel {
                 return;
 
             } catch (Exception e) {
+                if (DuckDbErrors.isCommitConflict(e) && conflicts < COMMIT_CONFLICT_RETRIES) {
+                    // Lost a commit race to a transaction that deleted from / updated this table (retention, a GDPR
+                    // scrub from another process, compaction). Not an outage: retry promptly, sink state unchanged.
+                    conflicts++;
+                    commitConflictCounters.computeIfAbsent(batch.topic(), joxetteMetrics::writeCommitConflicts)
+                            .increment();
+                    long jitterMs = ThreadLocalRandom.current().nextLong(5, 20L * conflicts + 6);
+                    log.debug("Write for topic '{}' lost a commit race (conflict {}/{}), retrying in {} ms: {}",
+                            batch.topic(), conflicts, COMMIT_CONFLICT_RETRIES, jitterMs, rootMessage(e));
+                    try {
+                        Thread.sleep(jitterMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        batch.result().completeExceptionally(ie);
+                        return;
+                    }
+                    continue;
+                }
                 if (!DuckDbErrors.isTransient(e)) {
                     if (batch.partitions().size() > 1) {
                         splitAndProcessByPartition(batch, writers, e);

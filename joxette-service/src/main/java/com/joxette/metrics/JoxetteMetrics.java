@@ -279,6 +279,18 @@ public class JoxetteMetrics {
     }
 
     /**
+     * Counter incremented each time {@link com.joxette.recording.DuckLakeWriteChannel} loses a DuckLake commit race
+     * ("Transaction conflict", e.g. a GDPR scrub or retention delete committed on the same table first) and retries
+     * the batch at once. Conflicts don't degrade the sink; only the topic is tagged.
+     */
+    public Counter writeCommitConflicts(String topic) {
+        return Counter.builder("joxette.write.commit_conflicts")
+                .description("Batch writes that lost a DuckLake commit race and were retried without degrading the sink")
+                .tag("topic", topic)
+                .register(registry);
+    }
+
+    /**
      * Counter incremented alongside {@link #batchesQuarantined(String)}, by the
      * number of records actually dropped, not just batches. A single quarantined
      * batch can carry up to {@code batchSize * 4} records (see

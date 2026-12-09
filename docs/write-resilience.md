@@ -65,6 +65,31 @@ Object store fails
   `DEGRADED` or `FAILED` — producers are never blocked.
 - `resetSinkState()` resets `FAILED`/`DEGRADED` → `HEALTHY`; called by
   `TopicLifecycleActor.starting()` on each actor restart.
+- **Commit conflicts are not outages.** DuckLake fails a commit that loses a race
+  with another transaction on the same table ("Transaction conflict - attempting
+  to insert into table … but another transaction has deleted inlined data from
+  it", e.g. a retention delete/scrub, a GDPR erasure from another process, or
+  compaction). `DuckDbErrors.isCommitConflict` is checked before the transient
+  path: the batch is retried at once after a short jittered delay (5–25 ms,
+  growing per conflict, at most `COMMIT_CONFLICT_RETRIES` = 5 times), the sink
+  state does not change and nothing is logged above DEBUG; each conflict
+  increments `joxette.write.commit_conflicts{topic}`. Only a sixth conflict in a
+  row for one batch takes the normal transient path (→ `DEGRADED`).
+- **No duplicate general rows on a retry.** A batch writes its general rows
+  (one autocommit INSERT) and then its entity rows (one autocommit INSERT per
+  entity type). Once the general INSERT has succeeded, a retry of that batch
+  (conflict or transient) writes only the entity rows. Entity rows of one type
+  that committed before another type's INSERT failed are written again; reads
+  deduplicate on `(topic, partition, offset)`, so those duplicates are harmless.
+- **Maintenance tasks.** `submitMaintenance(description, work)` queues lake work
+  that must not interleave with this process's appends (GDPR erasure's scrub +
+  delete, see `docs/metadata-index.md`). The drain VT takes a queued task ahead
+  of the next batch (a Jox `select` with the maintenance channel first) and runs
+  it on its own `duplicate()` connection, so the recorders wait for at most one
+  task and the shared connection's monitor is never involved. The caller awaits
+  the task's future with a bound; `cancelIfNotStarted()` withdraws a task that
+  hasn't started, a started one runs to completion. Tasks still queued when the
+  channel stops fail with `IllegalStateException`.
 
 ### `TopicRecorder`
 

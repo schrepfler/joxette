@@ -54,6 +54,10 @@ class RetentionScrubTest {
     RetentionService service;
 
     void open(int inliningRowLimit, Integer orderDays, Integer topicDays) throws SQLException {
+        open(inliningRowLimit, orderDays, topicDays, "both");
+    }
+
+    void open(int inliningRowLimit, Integer orderDays, Integer topicDays, String topicMode) throws SQLException {
         conn = DuckDBTestSupport.newDuckLakeConnection(dir);
         DuckDBTestSupport.initSchema(conn);
         try (Statement st = conn.createStatement()) {
@@ -66,7 +70,8 @@ class RetentionScrubTest {
                 orderDays);
         config("INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES (?, 16, ?)", "payment",
                 null);
-        config("INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, 'both', ?)", TOPIC, topicDays);
+        config("INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, '" + topicMode + "', ?)", TOPIC,
+                topicDays);
         JoxetteProperties props = new JoxetteProperties();
         retentionConn = ((DuckDBConnection) conn).duplicate();
         lakeSql = SqlRecordingConnection.wrap(retentionConn);
@@ -184,6 +189,24 @@ class RetentionScrubTest {
         assertThat(scrubStatements()).isEmpty();
         Map<Long, String> after = generalMetadata();
         after.forEach((offset, metadata) -> assertThat(metadata).as("offset %d", offset).isEqualTo(before.get(offset)));
+    }
+
+    /**
+     * Topic retention never runs on an entity_only topic, so a general table left from an earlier mode keeps its rows
+     * whatever the topic's retention says: they are scrubbed even when the retentions are equal.
+     */
+    @Test
+    void anEntityOnlyTopicsLeftoverGeneralTable_isScrubbed_evenWithEqualRetention() throws Exception {
+        open(2000, 7, 7, "entity_only");
+        fixture();
+
+        runRetention();
+
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).as("topic retention skipped it")
+                .isEqualTo(6);
+        assertThat(generalMetadata()).containsEntry(1L, null).containsEntry(2L, null);
+        assertThat(generalMetadata().get(4L)).contains("o-1");
+        assertThat(scrubStatements()).hasSize(1);
     }
 
     @Test

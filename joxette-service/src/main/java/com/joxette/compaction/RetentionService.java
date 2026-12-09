@@ -25,6 +25,8 @@ import org.springframework.stereotype.Service;
 import java.sql.*;
 import java.time.*;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -183,8 +185,11 @@ public class RetentionService {
             observation = MaintenanceObservation.start(
                     "joxette.retention", observationRegistry, runId, triggerOf(runId));
             try (Observation.Scope ignored = observation.openScope()) {
-                generalRows = enforceTopicRetention();
-                long[] entityCounts = enforceEntityRetention();
+                // One "now" per run: every cutoff of the run derives from it.
+                Instant now = clock.instant();
+                Set<String> topicsRetained = new HashSet<>();
+                generalRows = enforceTopicRetention(now, topicsRetained);
+                long[] entityCounts = enforceEntityRetention(now, topicsRetained);
                 entityRows        = entityCounts[0];
                 knownEntitiesRows = entityCounts[1];
                 checkpoint();
@@ -266,7 +271,8 @@ public class RetentionService {
     // Retention enforcement
     // =========================================================================
 
-    private long enforceTopicRetention() throws SQLException {
+    /** @param retained receives each topic whose general-table delete ran this run (not skipped, not failed) */
+    private long enforceTopicRetention(Instant now, Set<String> retained) throws SQLException {
         List<TopicConfig> topics = configRepo.listTopics();
         long total = 0;
         for (TopicConfig tc : topics) {
@@ -281,7 +287,9 @@ public class RetentionService {
                 continue;
             }
             try {
-                long deleted = deleteFromGeneralCassette(tc.topic(), tc.retentionDays());
+                long deleted = deleteFromGeneralCassette(tc.topic(), cutoff(now, tc.retentionDays()));
+                if (deleted < 0) continue;
+                retained.add(tc.topic());
                 if (deleted > 0) {
                     log.debug("Retention: deleted {} rows from general cassette for topic '{}' (retention={} days)",
                             deleted, tc.topic(), tc.retentionDays());
@@ -298,22 +306,24 @@ public class RetentionService {
         return total;
     }
 
-    private long deleteFromGeneralCassette(String topic, int retentionDays) throws SQLException {
+    /** @return rows deleted, or -1 when the delete failed (e.g. the table doesn't exist) */
+    private long deleteFromGeneralCassette(String topic, OffsetDateTime cutoff) throws SQLException {
         String tableName = "lake.main.general_" + SchemaManager.normalize(topic);
         synchronized (lake) {
             try (PreparedStatement ps = lake.prepareStatement("DELETE FROM " + tableName + " WHERE recorded_at < ?")) {
-                ps.setObject(1, cutoff(retentionDays));
+                ps.setObject(1, cutoff);
                 return ps.executeUpdate();
             } catch (SQLException e) {
                 // Table may not exist if it was never created (e.g. entity_only reconfigured later)
                 log.warn("Retention skipped for general cassette '{}': {}", tableName, e.getMessage());
-                return 0;
+                DuckDbSession.rollbackQuietly(lake, "retention: general cassette " + tableName);
+                return -1;
             }
         }
     }
 
     /** @return {@code [entityRowsDeleted, knownEntitiesDeleted]} */
-    private long[] enforceEntityRetention() throws SQLException {
+    private long[] enforceEntityRetention(Instant now, Set<String> topicsRetained) throws SQLException {
         List<EntityTypeConfig> entities = configRepo.listEntityTypes();
         Map<String, Integer> topicRetention = new LinkedHashMap<>();
         for (TopicConfig tc : configRepo.listTopics()) topicRetention.put(tc.topic(), tc.retentionDays());
@@ -332,8 +342,8 @@ public class RetentionService {
             }
             List<String> heldGeneral = new ArrayList<>();
             try {
-                OffsetDateTime cutoff = cutoff(days);
-                List<String> scrubTopics = topicsToScrub(type, days, cutoff, topicRetention);
+                OffsetDateTime cutoff = cutoff(now, days);
+                List<String> scrubTopics = topicsToScrub(type, days, cutoff, topicRetention, topicsRetained);
                 String busy = acquireGeneralTargets(scrubTopics, heldGeneral);
                 if (busy != null) {
                     // Deleting the entity rows without scrubbing their general rows would leave the index matching ids
@@ -368,20 +378,21 @@ public class RetentionService {
         return new long[]{entityRows, knownEntitiesRows};
     }
 
-    /** {@code now - days}, from {@link #clock}; bound into the scrub and every delete of one run alike. */
-    private OffsetDateTime cutoff(int retentionDays) {
-        return OffsetDateTime.ofInstant(clock.instant().minus(Duration.ofDays(retentionDays)), ZoneOffset.UTC);
+    /** {@code now - days}; {@code now} is read once per run from {@link #clock}. */
+    private static OffsetDateTime cutoff(Instant now, int retentionDays) {
+        return OffsetDateTime.ofInstant(now.minus(Duration.ofDays(retentionDays)), ZoneOffset.UTC);
     }
 
     /**
      * Spec 8.3 (metadata index): topics whose general rows outlive the entity rows this run deletes, i.e. the topics of
-     * the expiring entity rows whose own retention is longer than {@code entityDays} (or unset, or the topic is no longer
-     * configured) and whose general table exists. Their general rows carry the expiring ids in {@code metadata.entities}
-     * and must be scrubbed. Equal or shorter topic retention needs nothing: topic retention, which runs first, already
-     * deleted those general rows.
+     * the expiring entity rows whose general table exists, unless this run's topic retention already deleted those
+     * general rows: it ran for the topic ({@code topicsRetained}: configured, not entity_only, not skipped for a lock or
+     * an error) with retention no longer than {@code entityDays}. Everything else (longer or no topic retention, an
+     * unconfigured or entity_only topic that still has a general table, a topic skipped this run) is scrubbed.
      */
     private List<String> topicsToScrub(String type, int entityDays, OffsetDateTime cutoff,
-                                       Map<String, Integer> topicRetention) throws SQLException {
+                                       Map<String, Integer> topicRetention, Set<String> topicsRetained)
+            throws SQLException {
         List<String> topics = new ArrayList<>();
         synchronized (lake) {
             try (PreparedStatement ps = lake.prepareStatement("SELECT DISTINCT topic FROM lake.main.entity_" + type
@@ -391,7 +402,7 @@ public class RetentionService {
                     while (rs.next()) {
                         String topic = rs.getString(1);
                         Integer topicDays = topicRetention.get(topic);
-                        if (topicDays != null && topicDays <= entityDays) continue;
+                        if (topicsRetained.contains(topic) && topicDays != null && topicDays <= entityDays) continue;
                         if (generalTableExists(topic)) topics.add(topic);
                     }
                 }

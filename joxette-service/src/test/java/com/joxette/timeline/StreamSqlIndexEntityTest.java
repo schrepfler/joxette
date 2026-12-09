@@ -6,6 +6,8 @@ import com.joxette.compaction.TriggerSource;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.management.ConfigRepository;
 import com.joxette.metrics.JoxetteMetrics;
+import com.joxette.recording.CassetteRecordingBus;
+import com.joxette.recording.DuckLakeWriteChannel;
 import com.joxette.replay.CassetteLifecycleService;
 import com.joxette.replay.MessageRouter;
 import com.joxette.support.DuckDBTestSupport;
@@ -62,6 +64,7 @@ class StreamSqlIndexEntityTest {
 
     Connection conn;
     Connection retentionConn;
+    DuckLakeWriteChannel writeChannel;
     final StreamSql sql = new StreamSql();
     final ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of("orders.events", false))
             .withFilterBuckets(Map.of("order", 256));
@@ -80,6 +83,7 @@ class StreamSqlIndexEntityTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        if (writeChannel != null) writeChannel.stop();
         if (retentionConn != null) retentionConn.close();
         conn.close();
     }
@@ -507,10 +511,14 @@ class StreamSqlIndexEntityTest {
 
     // ------------------------------------------------------------------ erasure and retention keep the arms in agreement
 
-    CassetteLifecycleService lifecycle() {
+    CassetteLifecycleService lifecycle() throws Exception {
         JoxetteProperties props = new JoxetteProperties();
+        writeChannel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        writeChannel.start();
         return new CassetteLifecycleService(conn, props, new ConfigRepository(conn, props), Optional.empty(), null,
-                new ObjectMapper(), new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn)));
+                new ObjectMapper(), new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn)),
+                writeChannel);
     }
 
     /** Density (both steps), values over every dimension and every events page agree with and without {@code read}. */
