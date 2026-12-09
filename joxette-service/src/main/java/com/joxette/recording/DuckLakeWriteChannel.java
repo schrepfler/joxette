@@ -6,6 +6,7 @@ import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.telemetry.PipelineObservations;
 import com.softwaremill.jox.Channel;
 import com.softwaremill.jox.ChannelClosedException;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import jakarta.annotation.PostConstruct;
@@ -121,7 +122,13 @@ public class DuckLakeWriteChannel {
         this.quarantineAfterAttempts = properties.getThreading().getQuarantineAfterAttempts();
         this.bus = bus;
         this.joxetteMetrics = joxetteMetrics;
+        this.index = properties.getIndex();
     }
+
+    /** {@code joxette.index.*} settings: rows are counted only while the index is enabled. */
+    private final JoxetteProperties.Index index;
+    /** topic + outcome → {@code joxette.index.rows} counter. */
+    private final Map<String, Counter> indexRowCounters = new ConcurrentHashMap<>();
 
     private final JoxetteMetrics joxetteMetrics;
 
@@ -337,19 +344,23 @@ public class DuckLakeWriteChannel {
         while (true) {
             try {
                 int written = 0;
+                // Counted only once this attempt has written everything (a retried or split attempt starts over)
+                IndexRowCounts indexRows = new IndexRowCounts();
 
                 if (!batch.generalRecords().isEmpty()) {
                     CassetteBatchWriter gw = writers.generalWriterFor(batch.topic());
-                    gw.writeBatch(batch.generalRecords(), batch.generalMessageTypes());
+                    indexRows.addAll(gw.writeBatch(batch.generalRecords(), batch.generalMessageTypes(),
+                            batch.generalMetadata(), batch.metadataSchema()));
                     written += batch.generalRecords().size();
                 }
 
                 if (!batch.entityItems().isEmpty()) {
-                    writers.entityWriter().writeBatch(batch.entityItems());
+                    indexRows.addAll(writers.entityWriter().writeBatch(batch.entityItems(), batch.metadataSchema()));
                     for (WriteBatch.EntityWriteItem item : batch.entityItems()) {
                         written += item.routes().size();
                     }
                 }
+                if (index.isEnabled()) countIndexRows(batch.topic(), indexRows);
 
                 if (attempt > 0) {
                     log.info("Write succeeded for topic '{}' after {} retries — sink recovering to HEALTHY",
@@ -484,6 +495,20 @@ public class DuckLakeWriteChannel {
             batch.result().completeExceptionally(firstSubFailure);
         } else {
             batch.result().complete(new WriteResult(batch.topic(), totalWritten, totalSourceWritten, anyQuarantined));
+        }
+    }
+
+    /**
+     * {@code joxette.index.rows}: the rows of one successfully written (sub-)batch by what was stored. Quarantined
+     * batches write nothing and are never counted; counters are looked up once per (topic, outcome).
+     */
+    private void countIndexRows(String topic, IndexRowCounts rows) {
+        for (int i = 0; i < IndexRowCounts.OUTCOMES.length; i++) {
+            long n = rows.count(i);
+            if (n == 0) continue;
+            String outcome = IndexRowCounts.OUTCOMES[i];
+            indexRowCounters.computeIfAbsent(topic + '\u0000' + outcome, k -> joxetteMetrics.indexRows(topic, outcome))
+                    .increment(n);
         }
     }
 

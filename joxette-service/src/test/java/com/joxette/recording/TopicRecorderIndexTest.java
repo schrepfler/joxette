@@ -79,6 +79,9 @@ class TopicRecorderIndexTest {
         if (!enabled) {
             assertThat(wb.generalMetadataAt(0)).isNull();
             assertThat(wb.entityItems().getFirst().metadata()).isNull();
+            assertThat(registry.find("joxette.index.build").meters()).isEmpty();
+            assertThat(registry.find("joxette.index.field.issues").meters()).isEmpty();
+            assertThat(registry.find("joxette.index.rows").meters()).isEmpty();
             return;
         }
         assertThat(wb.generalMetadataAt(0).json()).contains("\"fixture\":\"f1\"").contains("\"status\":\"LIVE\"");

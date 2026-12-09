@@ -1,6 +1,8 @@
 package com.joxette.recording;
 
+import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
+import com.joxette.index.IndexedMetadata;
 import com.joxette.replay.EntityRoute;
 import com.joxette.replay.KafkaMessage;
 import org.duckdb.DuckDBConnection;
@@ -43,6 +45,9 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(EntityCassetteBatchWriter.class);
 
     private final Connection conn;
+    /** entity type → its table's metadata column type. Drain VT only. */
+    private final Map<String, MetadataColumn> metadataColumns = new HashMap<>();
+    private final Map<String, Long> fallbackWarnings = MetadataColumn.newWarnMap();
 
     public EntityCassetteBatchWriter(Connection sharedDuckDbConnection) throws SQLException {
         DuckDBConnection duckConn = sharedDuckDbConnection.unwrap(DuckDBConnection.class);
@@ -62,7 +67,19 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
      * This reduces N×T INSERTs (N messages × T entity types) to T INSERTs per batch.
      */
     public void writeBatch(List<WriteBatch.EntityWriteItem> items) throws SQLException {
-        if (items.isEmpty()) return;
+        writeBatch(items, null);
+    }
+
+    /**
+     * As {@link #writeBatch(List)}; with a {@code schema} each row's metadata is its message's index (spec 5.6),
+     * bound per the entity table's column type with the same NULL fallbacks as
+     * {@link CassetteBatchWriter#writeBatch(List, List, List, String)} (per entity-type statement).
+     *
+     * @return the rows stored (one per route), by metadata outcome
+     */
+    public IndexRowCounts writeBatch(List<WriteBatch.EntityWriteItem> items, String schema) throws SQLException {
+        IndexRowCounts counts = new IndexRowCounts();
+        if (items.isEmpty()) return counts;
 
         Timestamp recordedAt = Timestamp.from(Instant.now());
 
@@ -72,17 +89,40 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
         for (WriteBatch.EntityWriteItem item : items) {
             for (EntityRoute route : item.routes()) {
                 byType.computeIfAbsent(route.entityType(), k -> new ArrayList<>())
-                      .add(new RouteWithMessage(route, item.message()));
+                      .add(new RouteWithMessage(route, item.message(), item.metadata()));
             }
         }
 
         for (Map.Entry<String, List<RouteWithMessage>> entry : byType.entrySet()) {
-            writeTypeRows(entry.getKey(), entry.getValue(), recordedAt);
+            counts.addAll(writeTypeRows(entry.getKey(), entry.getValue(), recordedAt, schema));
+        }
+        return counts;
+    }
+
+    private IndexRowCounts writeTypeRows(String entityType, List<RouteWithMessage> rows, Timestamp recordedAt,
+                                         String schema) throws SQLException {
+        String slot = schema != null ? MetadataColumn.slotSql(metadataColumn(entityType), schema) : "NULL";
+        if (slot.equals("NULL")) return insert(entityType, rows, recordedAt, slot, false);
+        try {
+            return insert(entityType, rows, recordedAt, slot, true);
+        } catch (SQLException e) {
+            if (DuckDbErrors.isStorageFailure(e)) throw e;
+            IndexRowCounts fallback;
+            try {
+                fallback = insert(entityType, rows, recordedAt, "NULL", false);
+            } catch (SQLException retry) {
+                retry.addSuppressed(e);
+                throw retry;
+            }
+            MetadataColumn.warnRateLimited(log, fallbackWarnings, "entity_" + entityType,
+                    "Metadata index could not be written to lake.main.entity_{} ({} row(s) stored with NULL metadata): {}",
+                    entityType, rows.size(), e.getMessage());
+            return fallback;
         }
     }
 
-    private void writeTypeRows(String entityType, List<RouteWithMessage> rows,
-                                Timestamp recordedAt) throws SQLException {
+    private IndexRowCounts insert(String entityType, List<RouteWithMessage> rows, Timestamp recordedAt, String slot,
+                                  boolean bindMetadata) throws SQLException {
         String tbl = "lake.main.entity_" + entityType;
 
         // Build multi-row INSERT — headers inlined per row since they vary per message
@@ -90,16 +130,29 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
                 "INSERT INTO " + tbl +
                 " (recorded_at, entity_id, bucket, message_type, topic," +
                 "  kafka_offset, kafka_partition, kafka_timestamp," +
-                "  kafka_key, kafka_value, metadata, headers) VALUES ");
+                "  kafka_key, kafka_value, metadata, headers) ");
+        if (bindMetadata) {
+            // As in CassetteBatchWriter: the metadata expression appears once, over the VALUES rows' bound text
+            sql.append("SELECT recorded_at, entity_id, bucket, message_type, topic, kafka_offset, kafka_partition,"
+                    + " kafka_timestamp, kafka_key, kafka_value, ").append(slot).append(", headers FROM (VALUES ");
+        } else {
+            sql.append("VALUES ");
+        }
 
         boolean first = true;
         for (RouteWithMessage rwm : rows) {
             if (!first) sql.append(',');
             first = false;
             String headersLiteral = CassetteBatchWriter.headersToStructLiteral(rwm.message().headers());
-            sql.append("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ").append(headersLiteral).append(')');
+            sql.append("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ").append(bindMetadata ? "?" : "NULL").append(", ")
+               .append(headersLiteral).append(')');
+        }
+        if (bindMetadata) {
+            sql.append(") AS v(recorded_at, entity_id, bucket, message_type, topic, kafka_offset, kafka_partition,"
+                    + " kafka_timestamp, kafka_key, kafka_value, md, headers)");
         }
 
+        IndexRowCounts counts = new IndexRowCounts();
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int idx = 1;
             for (RouteWithMessage rwm : rows) {
@@ -114,6 +167,12 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
                 ps.setTimestamp(idx++, new Timestamp(msg.timestampMs()));
                 ps.setString(idx++, msg.key());
                 ps.setBytes(idx++, msg.value());
+                if (bindMetadata) {
+                    counts.stored(CassetteBatchWriter.bindMetadata(ps, idx++, rwm.metadata(), log, fallbackWarnings,
+                            "entity_" + entityType), 1);
+                } else {
+                    counts.none(1);
+                }
             }
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -124,6 +183,16 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
             throw e;
         }
         log.debug("Wrote {} entity row(s) to entity_{}", rows.size(), entityType);
+        return counts;
+    }
+
+    /** The entity table's metadata column type, looked up once per type (null while the table is not visible). */
+    private MetadataColumn metadataColumn(String entityType) throws SQLException {
+        MetadataColumn known = metadataColumns.get(entityType);
+        if (known != null) return known;
+        MetadataColumn found = MetadataColumn.of(conn, "entity_" + entityType);
+        if (found != null) metadataColumns.put(entityType, found);
+        return found;
     }
 
     // -------------------------------------------------------------------------
@@ -140,20 +209,20 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
         if (routes.isEmpty()) return;
         Timestamp recordedAt = Timestamp.from(Instant.now());
         List<RouteWithMessage> rows = new ArrayList<>(routes.size());
-        for (EntityRoute r : routes) rows.add(new RouteWithMessage(r, message));
+        for (EntityRoute r : routes) rows.add(new RouteWithMessage(r, message, null));
         // Group by entity type (usually just one type per message)
         Map<String, List<RouteWithMessage>> byType = new LinkedHashMap<>();
         for (RouteWithMessage rwm : rows) {
             byType.computeIfAbsent(rwm.route().entityType(), k -> new ArrayList<>()).add(rwm);
         }
         for (Map.Entry<String, List<RouteWithMessage>> entry : byType.entrySet()) {
-            writeTypeRows(entry.getKey(), entry.getValue(), recordedAt);
+            writeTypeRows(entry.getKey(), entry.getValue(), recordedAt, null);
         }
     }
 
     // -------------------------------------------------------------------------
 
-    private record RouteWithMessage(EntityRoute route, KafkaMessage message) {}
+    private record RouteWithMessage(EntityRoute route, KafkaMessage message, IndexedMetadata metadata) {}
 
     @Override
     public void close() throws SQLException {

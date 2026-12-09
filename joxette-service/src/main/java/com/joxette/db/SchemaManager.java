@@ -702,7 +702,7 @@ public class SchemaManager {
      * (DuckLake 1.1), so the table never exists without it. Inline {@code SORTED BY}
      * takes no {@code ASC}: ascending is the default and the keyword is a parser error.
      */
-    static String generalCassetteDdl(String catalog, String tableName, String flexType) {
+    public static String generalCassetteDdl(String catalog, String tableName, String flexType) {
         return String.format("""
             CREATE TABLE IF NOT EXISTS %s.main.%s (
                 recorded_at     TIMESTAMPTZ NOT NULL,
@@ -739,7 +739,7 @@ public class SchemaManager {
      * them — there is no window, and no swallowed ALTER failure, that leaves a table
      * writing unpartitioned files.
      */
-    static String entityCassetteDdl(String catalog, String tableName, String flexType) {
+    public static String entityCassetteDdl(String catalog, String tableName, String flexType) {
         return String.format("""
             CREATE TABLE IF NOT EXISTS %s.main.%s (
                 recorded_at     TIMESTAMPTZ NOT NULL,

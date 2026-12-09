@@ -94,6 +94,21 @@ public final class DuckDbErrors {
         return idx < 0 ? "" : msg.substring(idx + "message: ".length());
     }
 
+    /**
+     * {@code true} when {@code t} (or a cause) is recognisably a storage/network failure (IO/HTTP/connection errors,
+     * an aborted transaction): unlike {@link #isTransient}, an unrecognised error is NOT one. Used where a failure is
+     * either retried with a degraded statement (unrecognised) or left to the write retry loop (storage).
+     */
+    public static boolean isStorageFailure(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof SQLException && cur.getMessage() != null) {
+                String inner = appenderInnerMessage(cur.getMessage());
+                if (isDefinitelyTransient(inner != null ? inner : cur.getMessage())) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isDefinitelyNonTransient(String msg) {
         return msg.startsWith("Catalog Error")
             || msg.startsWith("Binder Error")

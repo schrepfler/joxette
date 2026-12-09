@@ -1,6 +1,8 @@
 package com.joxette.recording;
 
+import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
+import com.joxette.index.IndexedMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
 import org.duckdb.DuckDBConnection;
@@ -12,8 +14,10 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Writes batches of Kafka records to the DuckLake general cassette table for a
@@ -38,6 +42,9 @@ public class CassetteBatchWriter implements AutoCloseable {
     private final String topic;
     private final String qualifiedTable;
     private final Connection conn;
+    /** The table's metadata column type; null until the table is visible. Drain VT only. */
+    private MetadataColumn metadataColumn;
+    private final Map<String, Long> fallbackWarnings = MetadataColumn.newWarnMap();
 
     public CassetteBatchWriter(String topic, Connection sharedDuckDbConnection) throws SQLException {
         this.topic = topic;
@@ -54,8 +61,8 @@ public class CassetteBatchWriter implements AutoCloseable {
 
     /**
      * Bulk-inserts {@code batch} into the general cassette table in a single JDBC
-     * batch execution.  Callers should commit Kafka offsets only after this
-     * method returns without throwing.
+     * batch execution, with NULL metadata.  Callers should commit Kafka offsets only
+     * after this method returns without throwing.
      *
      * @param batch        the Kafka consumer records to write
      * @param messageTypes parallel list of {@code message_type} labels (same size as
@@ -64,49 +71,97 @@ public class CassetteBatchWriter implements AutoCloseable {
      */
     public void writeBatch(List<ConsumerRecord<String, byte[]>> batch,
                            List<String> messageTypes) throws SQLException {
-        if (batch.isEmpty()) return;
+        writeBatch(batch, messageTypes, null, null);
+    }
 
-        // headers column is STRUCT(key VARCHAR, value BLOB)[] — pass a DuckDB struct-array
-        // literal via a VALUES sub-expression so the driver doesn't attempt a VARCHAR cast.
-        // We build one row of parameters per record (8 bound params) and append the headers
-        // struct-array literal inline using DuckDB's list/struct syntax.
+    /**
+     * As {@link #writeBatch(List, List)}, plus the metadata index: with a {@code schema} (the batch's
+     * {@link com.joxette.index.TopicIndexPlan} schema) each row's metadata is bound per the table's column type (see
+     * {@link MetadataColumn}): {@code from_json(?, '<schema>')::VARIANT}, or {@code ?::JSON} for a JSON column, NULL
+     * for a row without metadata. Without a schema the statement is exactly the unindexed one ({@code NULL} literal).
+     *
+     * <p>Metadata never fails the batch: a row whose bind fails is stored with NULL metadata, and when the statement
+     * fails for anything but a storage failure it is retried once with NULL metadata for every row (a metadata cast
+     * error); if that also fails, its error is thrown (the original one suppressed). Rows stored NULL count as
+     * {@code none} and are WARNed about at most once per 10 minutes.
+     *
+     * @return the rows stored, by metadata outcome
+     */
+    public IndexRowCounts writeBatch(List<ConsumerRecord<String, byte[]>> batch, List<String> messageTypes,
+                                     List<IndexedMetadata> metadata, String schema) throws SQLException {
+        IndexRowCounts counts = new IndexRowCounts();
+        if (batch.isEmpty()) return counts;
+        String slot = schema != null && metadata != null ? MetadataColumn.slotSql(metadataColumn(), schema) : "NULL";
+        if (slot.equals("NULL")) {
+            insert(batch, messageTypes, null, slot, counts);
+            return counts;
+        }
+        try {
+            insert(batch, messageTypes, metadata, slot, counts);
+            return counts;
+        } catch (SQLException e) {
+            if (DuckDbErrors.isStorageFailure(e)) throw e;
+            IndexRowCounts fallback = new IndexRowCounts();
+            try {
+                insert(batch, messageTypes, null, "NULL", fallback);
+            } catch (SQLException retry) {
+                retry.addSuppressed(e);
+                throw retry;
+            }
+            MetadataColumn.warnRateLimited(log, fallbackWarnings, qualifiedTable,
+                    "Metadata index could not be written to {} ({} row(s) stored with NULL metadata): {}",
+                    qualifiedTable, batch.size(), e.getMessage());
+            return fallback;
+        }
+    }
+
+    /** One multi-row INSERT; {@code metadata} null = the {@code slot} is the NULL literal. */
+    private void insert(List<ConsumerRecord<String, byte[]>> batch, List<String> messageTypes,
+                        List<IndexedMetadata> metadata, String slot, IndexRowCounts counts) throws SQLException {
+        // headers column is STRUCT(key VARCHAR, value VARCHAR)[] — pass a DuckDB struct-array
+        // literal inline using DuckDB's list/struct syntax so the driver doesn't attempt a
+        // VARCHAR cast. One row of parameters per record: 7 bound params (+1 for metadata).
         StringBuilder sql = new StringBuilder(
                 "INSERT INTO " + qualifiedTable +
                 " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp," +
-                "  kafka_key, kafka_value, metadata, headers, message_type) VALUES ");
-
-        Timestamp now = Timestamp.from(Instant.now());
-        boolean first = true;
-        List<Object[]> params = new java.util.ArrayList<>(batch.size());
-        for (int i = 0; i < batch.size(); i++) {
-            ConsumerRecord<String, byte[]> record = batch.get(i);
-            if (!first) sql.append(',');
-            first = false;
-            // 7 bound params; headers and metadata are inlined as literals
-            sql.append("(?, ?, ?, ?, ?, ?, NULL, ")
-               .append(headersToStructLiteral(record))
-               .append(", ?)");
-            params.add(new Object[]{
-                now,
-                record.offset(),
-                record.partition(),
-                new Timestamp(record.timestamp()),
-                record.key(),
-                record.value(),
-                messageTypes.get(i)
-            });
+                "  kafka_key, kafka_value, metadata, headers, message_type) ");
+        if (metadata != null) {
+            // The metadata expression (with its schema literal) appears once, over the VALUES rows' bound text
+            sql.append("SELECT recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, ")
+               .append(slot).append(", headers, message_type FROM (VALUES ");
+        } else {
+            sql.append("VALUES ");
         }
 
+        Timestamp now = Timestamp.from(Instant.now());
+        for (int i = 0; i < batch.size(); i++) {
+            if (i > 0) sql.append(',');
+            sql.append("(?, ?, ?, ?, ?, ?, ").append(metadata != null ? "?" : "NULL").append(", ")
+               .append(headersToStructLiteral(batch.get(i)))
+               .append(", ?)");
+        }
+        if (metadata != null) {
+            sql.append(") AS v(recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value,"
+                    + " md, headers, message_type)");
+        }
+
+        IndexRowCounts written = new IndexRowCounts();
         try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int idx = 1;
-            for (Object[] row : params) {
-                ps.setTimestamp(idx++, (Timestamp) row[0]);
-                ps.setLong(idx++, (Long) row[1]);
-                ps.setInt(idx++, (Integer) row[2]);
-                ps.setTimestamp(idx++, (Timestamp) row[3]);
-                ps.setString(idx++, (String) row[4]);
-                ps.setBytes(idx++, (byte[]) row[5]);
-                ps.setString(idx++, (String) row[6]);
+            for (int i = 0; i < batch.size(); i++) {
+                ConsumerRecord<String, byte[]> record = batch.get(i);
+                ps.setTimestamp(idx++, now);
+                ps.setLong(idx++, record.offset());
+                ps.setInt(idx++, record.partition());
+                ps.setTimestamp(idx++, new Timestamp(record.timestamp()));
+                ps.setString(idx++, record.key());
+                ps.setBytes(idx++, record.value());
+                if (metadata != null) {
+                    written.stored(bindMetadata(ps, idx++, metadata.get(i)), 1);
+                } else {
+                    written.none(1);
+                }
+                ps.setString(idx++, messageTypes.get(i));
             }
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -117,8 +172,50 @@ public class CassetteBatchWriter implements AutoCloseable {
             DuckDbSession.rollbackQuietly(conn, "general cassette write for topic '" + topic + "'");
             throw e;
         }
-
+        counts.addAll(written);
         log.debug("Wrote batch of {} records to {}", batch.size(), qualifiedTable);
+    }
+
+    /** Binds one row's metadata; a bind that fails stores NULL. Returns what is stored (null = NULL). */
+    private IndexedMetadata bindMetadata(PreparedStatement ps, int idx, IndexedMetadata md) throws SQLException {
+        return bindMetadata(ps, idx, md, log, fallbackWarnings, qualifiedTable);
+    }
+
+    static IndexedMetadata bindMetadata(PreparedStatement ps, int idx, IndexedMetadata md, Logger log,
+                                        Map<String, Long> warnings, String table) throws SQLException {
+        if (md == null || md.json() == null) {
+            ps.setNull(idx, Types.VARCHAR);
+            return null;
+        }
+        try {
+            ps.setString(idx, md.json());
+            return md;
+        } catch (SQLException | RuntimeException e) {
+            ps.setNull(idx, Types.VARCHAR);
+            MetadataColumn.warnRateLimited(log, warnings, table,
+                    "Metadata index of one row could not be bound for {} (stored NULL): {}", table, e.getMessage());
+            return null;
+        }
+    }
+
+    /** The table's metadata column type (looked up once; a table not visible yet is looked up again next time). */
+    private MetadataColumn metadataColumn() throws SQLException {
+        if (metadataColumn == null) {
+            MetadataColumn found = MetadataColumn.of(conn, "general_" + normalizeTopicName(topic));
+            if (found == null) return null;
+            metadataColumn = found;
+            if (found == MetadataColumn.OTHER) {
+                log.info("{} has a metadata column that is neither VARIANT nor JSON; the metadata index is not written to it",
+                        qualifiedTable);
+            }
+        }
+        return metadataColumn;
+    }
+
+    /** {@code lake.main.<table>.metadata} is VARIANT; null when the table is not visible. */
+    static Boolean metadataColumnIsVariant(Connection conn, String table) throws SQLException {
+        MetadataColumn column = MetadataColumn.of(conn, table);
+        return column == null ? null : column == MetadataColumn.VARIANT;
     }
 
     // -----------------------------------------------------------------------

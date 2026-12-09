@@ -134,6 +134,18 @@ public class JoxetteMetrics {
     // recorder, or by the Kafka client's own internal metrics registry.)
     private final List<Object> retainedGaugeState = new CopyOnWriteArrayList<>();
 
+    /** Service-wide helpers that must exist once per metrics instance (see {@link #shared}). */
+    private final Map<Class<?>, Object> shared = new ConcurrentHashMap<>();
+
+    /**
+     * The one {@code type} instance for this metrics instance (one per service), created by {@code factory} on first
+     * use. For helpers whose state (rate limits, cached meters) must be shared by every caller, e.g. the per-partition
+     * recorders of all topics.
+     */
+    public <T> T shared(Class<T> type, Supplier<T> factory) {
+        return type.cast(shared.computeIfAbsent(type, k -> factory.get()));
+    }
+
     public JoxetteMetrics(MeterRegistry registry) {
         this.registry = registry;
         Gauge.builder("joxette.jvm.heap.max.bytes", Runtime.getRuntime(), Runtime::maxMemory)

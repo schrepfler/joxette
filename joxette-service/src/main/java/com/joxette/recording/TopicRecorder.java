@@ -139,7 +139,7 @@ public class TopicRecorder {
     /** Kept for lambda capture in {@link #run()} — passed to bindKafkaConsumerMetrics. */
     private final JoxetteMetrics joxetteMetrics;
     private final ObservationRegistry observations;
-    /** joxette.index.field.issues + the rate-limited invalid/non_scalar WARN. */
+    /** joxette.index.field.issues + the rate-limited invalid/non_scalar WARN (one per service, shared by all recorders). */
     private final FieldIssueReporter fieldIssues;
 
     /** Full constructor used internally. */
@@ -159,7 +159,7 @@ public class TopicRecorder {
         this.writeChannel      = writeChannel;
         this.joxetteMetrics    = joxetteMetrics;
         this.observations      = joxetteMetrics.observationRegistry();
-        this.fieldIssues       = new FieldIssueReporter(joxetteMetrics);
+        this.fieldIssues       = FieldIssueReporter.shared(joxetteMetrics);
         // Metrics tagged by topic + optional partition so the UI can aggregate by topic
         // or drill down per partition.
         this.meters = joxetteMetrics.recordingMetrics(topic, assignedPartition);
@@ -547,7 +547,6 @@ public class TopicRecorder {
         messagesWritten.addAndGet(result.sourceRecordsWritten());
         meters.messagesWritten().increment(result.sourceRecordsWritten());
         lastBatchAt = Instant.now();
-        if (router.indexEnabled() && !result.quarantined()) countIndexRows(wb);   // a quarantined batch wrote no rows
 
         // Collect entity routes across all entity items for known_entities upsert
         List<EntityRoute> allRoutes = new ArrayList<>();
@@ -562,21 +561,6 @@ public class TopicRecorder {
                 // Non-fatal: entity registry is best-effort; don't abort the batch
             }
         }
-    }
-
-    /** joxette.index.rows: every row written (general + one per entity route) by its metadata outcome. */
-    private void countIndexRows(WriteBatch wb) {
-        long[] outcomes = new long[3];   // indexed, partial, none
-        for (int i = 0; i < wb.generalRecords().size(); i++) outcomes[outcome(wb.generalMetadataAt(i))]++;
-        for (WriteBatch.EntityWriteItem item : wb.entityItems()) outcomes[outcome(item.metadata())] += item.routes().size();
-        String[] names = {"indexed", "partial", "none"};
-        for (int i = 0; i < 3; i++) {
-            if (outcomes[i] > 0) joxetteMetrics.indexRows(topic, names[i]).increment(outcomes[i]);
-        }
-    }
-
-    private static int outcome(IndexedMetadata metadata) {
-        return metadata == null ? 2 : metadata.partial() ? 1 : 0;
     }
 
     // -----------------------------------------------------------------------

@@ -1,6 +1,7 @@
 package com.joxette.index;
 
 import com.joxette.metrics.JoxetteMetrics;
+import io.micrometer.core.instrument.Counter;
 import com.joxette.replay.KafkaMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,7 +12,11 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
-/** Spec 10: counts every skipped field value and WARNs on the first invalid/non_scalar per (topic, field) per 10 minutes. */
+/**
+ * Spec 10: counts every skipped field value and WARNs on the first invalid/non_scalar per (topic, field) per 10 minutes.
+ * Recorders use the one {@link #shared} instance per service, so the WARN limit holds across a topic's per-partition
+ * recorders; counters are looked up once per (topic, field, reason).
+ */
 public final class FieldIssueReporter {
 
     private static final Logger log = LoggerFactory.getLogger(FieldIssueReporter.class);
@@ -21,6 +26,12 @@ public final class FieldIssueReporter {
     private final LongSupplier clock;
     private final ConcurrentMap<String, Long> lastWarn = new ConcurrentHashMap<>();
     private final AtomicLong warnings = new AtomicLong();
+    private final ConcurrentMap<String, Counter> counters = new ConcurrentHashMap<>();
+
+    /** The service-wide reporter of {@code metrics}. */
+    public static FieldIssueReporter shared(JoxetteMetrics metrics) {
+        return metrics.shared(FieldIssueReporter.class, () -> new FieldIssueReporter(metrics));
+    }
 
     public FieldIssueReporter(JoxetteMetrics metrics) {
         this(metrics, System::nanoTime);
@@ -34,9 +45,14 @@ public final class FieldIssueReporter {
     public void report(KafkaMessage message, IndexedMetadata metadata) {
         if (metadata == null || metadata.issues().isEmpty()) return;
         metadata.issues().forEach((field, issue) -> {
-            metrics.indexFieldIssues(message.topic(), field, issue.tag()).increment();
+            counter(message.topic(), field, issue.tag()).increment();
             if (issue == FieldIssue.INVALID || issue == FieldIssue.NON_SCALAR) warn(message, field, issue);
         });
+    }
+
+    private Counter counter(String topic, String field, String reason) {
+        return counters.computeIfAbsent(topic + '\u0000' + field + '\u0000' + reason,
+                k -> metrics.indexFieldIssues(topic, field, reason));
     }
 
     private void warn(KafkaMessage message, String field, FieldIssue issue) {
