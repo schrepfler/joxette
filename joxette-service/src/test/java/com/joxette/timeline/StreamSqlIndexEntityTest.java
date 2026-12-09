@@ -360,6 +360,15 @@ class StreamSqlIndexEntityTest {
         }
         DuckDBTestSupport.createEntityTable(conn, "payment");
         DuckDBTestSupport.createEntityTable(conn, "customer");
+        // the index wrote to these topics: their stamps are registered, so the maintenance paths scrub them
+        for (String t : List.of("shop.orders", "shop.payments", "orders.events")) {
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
+                    + " first_used_at) VALUES (?, ?, '{}', now())")) {
+                ps.setString(1, "s-" + t);
+                ps.setString(2, t);
+                ps.executeUpdate();
+            }
+        }
         // arm I under M1: order and customer (customer is not index-read)
         put("orders", 0, 1, 5, 5, "k1", "{\"status\":\"LIVE\"}",
                 md(M1, "{'status':'LIVE','typeId':'Order','keyText':'k1'}", "{'order':'o-1','customer':'c-1'}"),
