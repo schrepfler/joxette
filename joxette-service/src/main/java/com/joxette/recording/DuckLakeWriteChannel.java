@@ -376,14 +376,25 @@ public class DuckLakeWriteChannel {
      * the call fails fast with {@link java.util.concurrent.RejectedExecutionException}, so callers don't sit on their
      * locks behind a backlog.
      *
+     * <p>Interrupted while queueing, the call can't tell whether the drain already took the task. A task that hasn't
+     * started is withdrawn and the {@link InterruptedException} thrown: it never runs. One that has started is returned
+     * with the thread's interrupt flag set, so the caller's wait on its result fails at once and takes the caller's
+     * "still running" path (keeping its locks until the task ends) rather than believing nothing ran.
+     *
      * @throws IllegalStateException when the channel is stopped
      * @throws java.util.concurrent.RejectedExecutionException when the queue stays full
+     * @throws InterruptedException when interrupted before the task started (it is withdrawn)
      */
     public <T> MaintenanceTask<T> submitMaintenance(String description, DuckDbSession.SqlQuery<T> work)
             throws InterruptedException {
         MaintenanceTask<T> task = new MaintenanceTask<>(description, work);
-        Object sent = Select.selectOrClosedWithin(MAINTENANCE_ENQUEUE_TIMEOUT, Boolean.FALSE,
-                maintenanceChannel.sendClause(task, () -> Boolean.TRUE));
+        Object sent;
+        try {
+            sent = Select.selectOrClosedWithin(MAINTENANCE_ENQUEUE_TIMEOUT, Boolean.FALSE,
+                    maintenanceChannel.sendClause(task, () -> Boolean.TRUE));
+        } catch (InterruptedException e) {
+            return afterInterruptedSubmit(task, e);
+        }
         if (sent instanceof ChannelClosed) {
             throw new IllegalStateException("Write channel is stopped; cannot run '" + description + "'");
         }
@@ -391,6 +402,17 @@ public class DuckLakeWriteChannel {
             throw new java.util.concurrent.RejectedExecutionException("Write-channel maintenance queue is full; '"
                     + description + "' was not queued");
         }
+        return task;
+    }
+
+    /**
+     * {@link #submitMaintenance} interrupted: withdraw the task and rethrow when it hasn't started; otherwise restore
+     * the interrupt flag and hand the running task back.
+     */
+    static <T> MaintenanceTask<T> afterInterruptedSubmit(MaintenanceTask<T> task, InterruptedException e)
+            throws InterruptedException {
+        if (task.cancelIfNotStarted()) throw e;
+        Thread.currentThread().interrupt();
         return task;
     }
 

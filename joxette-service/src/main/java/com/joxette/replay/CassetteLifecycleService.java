@@ -299,6 +299,13 @@ public class CassetteLifecycleService {
         this.eraseTimeout = timeout;
     }
 
+    /** Test seam: runs first inside each piece of erasure work, once it has started on the drain. */
+    private volatile Runnable drainWorkHook;
+
+    void setDrainWorkHook(Runnable hook) {
+        this.drainWorkHook = hook;
+    }
+
     /**
      * Removes all occurrences of an entity from its type cassette and from the
      * known-entities registry (right-to-erasure / GDPR deletion).
@@ -415,7 +422,11 @@ public class CassetteLifecycleService {
                           boolean[] releaseLater) throws SQLException {
         DuckLakeWriteChannel.MaintenanceTask<T> task;
         try {
-            task = writeChannel.submitMaintenance(description, work);
+            task = writeChannel.submitMaintenance(description, conn -> {
+                Runnable hook = drainWorkHook;
+                if (hook != null) hook.run();
+                return work.run(conn);
+            });
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw com.joxette.api.error.UpstreamUnavailableException.database(description + " interrupted", e);

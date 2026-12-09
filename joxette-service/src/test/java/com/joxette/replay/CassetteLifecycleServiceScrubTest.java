@@ -274,6 +274,45 @@ class CassetteLifecycleServiceScrubTest {
         assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
     }
 
+    /**
+     * The request thread is interrupted while a piece of its lake work runs on the drain: the request fails with 503
+     * ("still running") and the compaction locks stay held until that work ends, then are released.
+     */
+    @Test
+    void anInterruptedWaitForRunningErasureWork_keepsTheLocksUntilItEnds() throws Exception {
+        open(2000);
+        fixture();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        service.setDrainWorkHook(() -> {
+            started.countDown();
+            awaitQuietly(release);
+        });
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread request = Thread.ofPlatform().start(() -> {
+            try {
+                service.deleteEntityFromCassette("order", "o-1");
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        try {
+            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            request.interrupt();
+            request.join(Duration.ofSeconds(10));
+            assertThat(request.isAlive()).isFalse();
+            assertThat(failure.get()).isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("still running");
+            assertThat(locks.tryAcquireExclusive(entityTarget)).as("held while the work runs").isFalse();
+        } finally {
+            service.setDrainWorkHook(null);
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> locks.tryAcquireExclusive(entityTarget));
+        locks.releaseExclusive(entityTarget);
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+    }
+
     @Test
     void aFailingScrub_rollsTheEntityDeleteBack() throws Exception {
         open(2000);
