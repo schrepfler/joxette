@@ -30,6 +30,7 @@ class FieldSuggestionsServiceConcurrencyTest {
 
     private Connection conn;
     private FieldSuggestionsService service;
+    private com.joxette.timeline.StreamQueryExecutor executor;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -40,11 +41,13 @@ class FieldSuggestionsServiceConcurrencyTest {
                     Instant.now(), Instant.now(), "key-" + i,
                     ("{\"order_id\":\"" + i + "\"}").getBytes(), "OrderCreated");
         }
-        service = new FieldSuggestionsService(DSL.using(conn, SQLDialect.DUCKDB), conn);
+        executor = new com.joxette.timeline.StreamQueryExecutor(((org.duckdb.DuckDBConnection) conn).duplicate(), java.time.Duration.ofSeconds(5), 4);
+        service = new FieldSuggestionsService(DSL.using(conn, SQLDialect.DUCKDB), conn, executor);
     }
 
     @AfterEach
     void tearDown() throws Exception {
+        if (executor != null) executor.close();
         if (conn != null && !conn.isClosed()) conn.close();
     }
 

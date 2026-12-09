@@ -4891,7 +4891,7 @@
         }, {
           "name" : "limit",
           "in" : "query",
-          "description" : "Max messages to sample",
+          "description" : "Max messages to sample, 1 to 5000 (400 otherwise)",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -5887,7 +5887,7 @@
         }, {
           "name" : "limit",
           "in" : "query",
-          "description" : "Max messages to sample",
+          "description" : "Max messages to sample, 1 to 5000 (400 otherwise)",
           "required" : false,
           "schema" : {
             "type" : "integer",

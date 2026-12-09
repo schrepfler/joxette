@@ -1,7 +1,17 @@
 package com.joxette.replay;
 
 import com.joxette.db.SchemaManager;
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.api.error.ValidationException;
+import com.joxette.index.TopicIndexPlan;
+import com.joxette.timeline.JsonFieldSampler;
+import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamLimits;
+import com.joxette.timeline.StreamQueryExecutor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import org.jooq.DSLContext;
 import org.jooq.Record;
 import org.jooq.Result;
@@ -21,10 +31,9 @@ import java.util.stream.Collectors;
  * holds the metadata index.
  *
  * <h2>Field path extraction</h2>
- * Uses a depth-limited recursive CTE to walk nested JSON objects, producing
- * paths like {@code $.value.address.city} in addition to top-level keys.
- * Falls back to the single-level {@code json_keys()} query if the recursive
- * CTE is not supported by the installed DuckDB version.
+ * The newest N values are read on a per-query {@code duplicate()} through {@link StreamQueryExecutor}
+ * (timeout, never the shared connection; a timeout is a 503) and walked in Java, producing paths like
+ * {@code $.value.address.city}. Only keys valid as index field names are suggested.
  *
  * <h2>Message type extraction</h2>
  * Queries {@code DISTINCT message_type} to return the event-type vocabulary
@@ -33,6 +42,7 @@ import java.util.stream.Collectors;
 @Service
 public class FieldSuggestionsService {
 
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
     private static final Logger log = LoggerFactory.getLogger(FieldSuggestionsService.class);
 
     private static final List<String> ENVELOPE_FIELDS = List.of(
@@ -48,9 +58,14 @@ public class FieldSuggestionsService {
     private final DSLContext dsl;
     private final Connection duckDB;
 
-    public FieldSuggestionsService(DSLContext dsl, Connection duckDB) {
+    private final StreamQueryExecutor executor;
+
+    @Autowired
+    public FieldSuggestionsService(DSLContext dsl, Connection duckDB,
+                                   @Qualifier("streamQueryExecutor") StreamQueryExecutor executor) {
         this.dsl = dsl;
         this.duckDB = duckDB;
+        this.executor = executor;
     }
 
     // -------------------------------------------------------------------------
@@ -58,11 +73,11 @@ public class FieldSuggestionsService {
     // -------------------------------------------------------------------------
 
     public List<String> forTopic(String topic, int limit) {
-        return extractFields("lake.main.general_" + TopicReplayService.normalizeTopicName(topic), limit);
+        return extractFields("lake.main.general_" + TopicReplayService.normalizeTopicName(topic), checkLimit(limit));
     }
 
     public List<String> forEntityType(String entityType, int limit) {
-        return extractFields("lake.main.entity_" + SchemaManager.normalize(entityType), limit);
+        return extractFields("lake.main.entity_" + SchemaManager.normalize(entityType), checkLimit(limit));
     }
 
     // -------------------------------------------------------------------------
@@ -83,93 +98,82 @@ public class FieldSuggestionsService {
     // Internal helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * The newest {@code limit} values as text (NULL when not UTF-8 or over the size cap). The inner query takes the
+     * top N rows by position, so the decode only touches those rows.
+     */
+    private static SqlQuery sample(String qualifiedTable, int limit) {
+        return new SqlQuery("SELECT " + VALUE_SAMPLE + " AS v FROM (SELECT kafka_value FROM " + qualifiedTable
+                + " WHERE kafka_value IS NOT NULL ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset"
+                + " LIMIT CAST(? AS INTEGER))", List.of(limit));
+    }
+
+    /**
+     * Walks the sampled JSON objects in Java up to {@value MAX_DEPTH} levels, giving paths like
+     * {@code $.value.address.city}. Keys that are not valid index field names are skipped (with their subtree), and the
+     * total is capped at {@link JsonFieldSampler#MAX_PATHS}.
+     */
     private List<String> extractFields(String qualifiedTable, int limit) {
-        // Try recursive (deep) extraction first; fall back to single-level on any error.
-        List<String> valueFields = extractFieldsDeep(qualifiedTable, limit);
-        if (valueFields.isEmpty()) {
-            valueFields = extractFieldsShallow(qualifiedTable, limit);
+        var paths = new TreeSet<String>();
+        List<String> values;
+        try {
+            values = executor.query(sample(qualifiedTable, limit), rs -> {
+                var out = new ArrayList<String>();
+                while (rs.next()) {
+                    String v = rs.getString(1);
+                    if (v != null) out.add(v);
+                }
+                return out;
+            });
+        } catch (UpstreamUnavailableException e) {
+            if (isMissingTable(e)) {
+                values = List.of();
+            } else {
+                throw e;
+            }
         }
-        var result = new ArrayList<>(new TreeSet<>(valueFields));
+        for (String v : values) {
+            if (paths.size() >= JsonFieldSampler.MAX_PATHS) break;
+            try {
+                JsonNode root = MAPPER.readTree(v);
+                if (root != null && root.isObject()) walk(root, "$.value", 1, paths);
+            } catch (RuntimeException e) {
+                // not JSON: contributes nothing
+            }
+        }
+        var result = new ArrayList<>(paths);
         result.addAll(ENVELOPE_FIELDS);
         return result.stream().sorted().collect(Collectors.toList());
     }
 
-    /** The newest {@code limit} values (newest first), kept when they are JSON objects. */
-    private static String sample(String qualifiedTable, int limit) {
-        return String.format("""
-                WITH RECURSIVE sample AS (
-                  SELECT %s AS v
-                  FROM %s
-                  WHERE kafka_value IS NOT NULL
-                  ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset
-                  LIMIT %d
-                ),
-                flat AS (
-                  SELECT v FROM sample
-                  WHERE v IS NOT NULL AND COALESCE(TRY(json_type(v)), '') = 'OBJECT'
-                )""", VALUE_SAMPLE, qualifiedTable, limit);
+    private static void walk(JsonNode obj, String prefix, int depth, TreeSet<String> out) {
+        for (var entry : obj.properties()) {
+            if (out.size() >= JsonFieldSampler.MAX_PATHS) return;
+            String key = entry.getKey();
+            if (!TopicIndexPlan.FIELD_NAME.matcher(key).matches()) continue;
+            JsonNode child = entry.getValue();
+            String path = prefix + "." + key;
+            if (child.isObject()) {
+                if (depth < MAX_DEPTH) walk(child, path, depth + 1, out);
+            } else {
+                out.add(path);
+            }
+        }
     }
 
-    /**
-     * Recursive CTE: walks nested JSON objects up to {@value MAX_DEPTH} levels.
-     * Returns paths like {@code $.value.address.city}.
-     */
-    private List<String> extractFieldsDeep(String qualifiedTable, int limit) {
-        var valueFields = new TreeSet<String>();
-        try {
-            String sql = sample(qualifiedTable, limit) + String.format("""
-                    ,
-                    paths(path, val, depth) AS (
-                      SELECT k AS path, json_extract(v, '$.' || k) AS val, 1 AS depth
-                      FROM flat, UNNEST(json_keys(v)) AS t(k)
-                      UNION ALL
-                      SELECT paths.path || '.' || sub.k, json_extract(paths.val::VARCHAR, '$.' || sub.k), paths.depth + 1
-                      FROM paths, UNNEST(json_keys(paths.val::VARCHAR)) AS sub(k)
-                      WHERE json_type(paths.val::VARCHAR) = 'OBJECT' AND paths.depth < %d
-                    )
-                    SELECT DISTINCT '$.value.' || path AS field_key
-                    FROM paths
-                    WHERE json_type(val::VARCHAR) <> 'OBJECT'
-                    ORDER BY field_key
-                    """, MAX_DEPTH);
-            Result<Record> rows;
-            synchronized (duckDB) {
-                rows = dsl.fetch(sql);
-            }
-            for (var row : rows) {
-                String key = row.get("field_key", String.class);
-                if (key != null && !key.isBlank()) {
-                    valueFields.add(key);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("Deep field extraction skipped for {}: {}", qualifiedTable, e.getMessage());
+    private static boolean isMissingTable(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String m = t.getMessage();
+            if (m != null && m.contains("does not exist")) return true;
         }
-        return new ArrayList<>(valueFields);
+        return false;
     }
 
-    /** Fallback: single-level {@code json_keys()} extraction. */
-    private List<String> extractFieldsShallow(String qualifiedTable, int limit) {
-        var valueFields = new TreeSet<String>();
-        try {
-            String sql = sample(qualifiedTable, limit) + """
-
-                    SELECT DISTINCT UNNEST(json_keys(v)) AS field_key FROM flat ORDER BY field_key
-                    """;
-            Result<Record> rows;
-            synchronized (duckDB) {
-                rows = dsl.fetch(sql);
-            }
-            for (var row : rows) {
-                String key = row.get("field_key", String.class);
-                if (key != null && !key.isBlank()) {
-                    valueFields.add("$.value." + key);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("Shallow field extraction skipped for {}: {}", qualifiedTable, e.getMessage());
+    private static int checkLimit(int limit) {
+        if (limit < 1 || limit > StreamLimits.MAX_FIELDS_SAMPLE) {
+            throw ValidationException.field("limit", "must be between 1 and " + StreamLimits.MAX_FIELDS_SAMPLE);
         }
-        return new ArrayList<>(valueFields);
+        return limit;
     }
 
     private List<String> extractMessageTypes(String qualifiedTable, int limit) {

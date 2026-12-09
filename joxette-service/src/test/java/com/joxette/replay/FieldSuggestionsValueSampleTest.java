@@ -3,7 +3,16 @@ package com.joxette.replay;
 import com.joxette.support.DuckDBTestSupport;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.api.error.ValidationException;
+import com.joxette.timeline.StreamQueryExecutor;
+import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +25,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class FieldSuggestionsValueSampleTest {
 
@@ -24,6 +34,7 @@ class FieldSuggestionsValueSampleTest {
 
     Connection conn;
     FieldSuggestionsService service;
+    StreamQueryExecutor executor;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -36,11 +47,13 @@ class FieldSuggestionsValueSampleTest {
         insertGeneral(4, "[1,2]".getBytes(StandardCharsets.UTF_8), null);
         DuckDBTestSupport.insertEntityRow(conn, "order", "1", 0, "Created", "orders", 0, 1, T0, T0, "k",
                 ORDER.getBytes(StandardCharsets.UTF_8));
-        service = new FieldSuggestionsService(DSL.using(conn, SQLDialect.DUCKDB), conn);
+        executor = new StreamQueryExecutor(((DuckDBConnection) conn).duplicate(), Duration.ofSeconds(5), 2);
+        service = new FieldSuggestionsService(DSL.using(conn, SQLDialect.DUCKDB), conn, executor);
     }
 
     @AfterEach
     void tearDown() throws Exception {
+        executor.close();
         conn.close();
     }
 
@@ -64,5 +77,66 @@ class FieldSuggestionsValueSampleTest {
 
         assertThat(fields).contains("$.value.order_id", "$.value.customer.id", "$.value.customer.tier", "$.key")
                 .doesNotContain("$.value.stamp", "$.value.entities.order", "$.value.entities");
+    }
+
+    @ParameterizedTest(name = "limit {0}")
+    @ValueSource(ints = {0, -1, 5001})
+    void rejectsLimitOutsideRange(int limit) {
+        assertThatThrownBy(() -> service.forTopic("orders", limit)).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> service.forEntityType("order", limit)).isInstanceOf(ValidationException.class);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"{\"a.b\":1,\"ok\":2}", "{\"has space\":1,\"ok\":2}", "{\"q\\\"uote\":1,\"ok\":2}",
+            "{\"Upper\":1,\"ok\":2}", "{\"n\":{\"x.y\":1,\"ok\":2}}"})
+    void skipsKeysThatCannotBeIndexed(String json) throws Exception {
+        DuckDBTestSupport.createGeneralCassetteTable(conn, "keys");
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_keys VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
+            ps.setTimestamp(1, Timestamp.from(T0));
+            ps.setTimestamp(2, Timestamp.from(T0));
+            ps.setBytes(3, json.getBytes(StandardCharsets.UTF_8));
+            ps.executeUpdate();
+        }
+        List<String> fields = service.forTopic("keys", 50);
+
+        assertThat(fields).anyMatch(f -> f.startsWith("$.value.") && f.endsWith("ok"));
+        assertThat(fields).noneMatch(f -> f.contains("a.b") || f.contains("space") || f.contains("uote")
+                || f.contains("Upper") || f.contains("x.y"));
+    }
+
+    @Test
+    void samplingDoesNotNeedTheSharedMonitor() throws Exception {
+        var held = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        Thread holder = Thread.ofPlatform().start(() -> {
+            synchronized (conn) {
+                held.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        try {
+            held.await();
+            var fields = CompletableFuture.supplyAsync(() -> service.forTopic("orders", 50)).get(5, TimeUnit.SECONDS);
+            assertThat(fields).contains("$.value.order_id");
+        } finally {
+            release.countDown();
+            holder.join();
+        }
+    }
+
+    @Test
+    void executorFailureSurfacesAsUnavailable_notAnEmptyList() {
+        executor.close();
+
+        assertThatThrownBy(() -> service.forTopic("orders", 50)).isInstanceOf(UpstreamUnavailableException.class);
+    }
+
+    @Test
+    void unknownTopicYieldsEnvelopeOnly() {
+        assertThat(service.forTopic("nope", 50)).contains("$.key").noneMatch(f -> f.startsWith("$.value."));
     }
 }

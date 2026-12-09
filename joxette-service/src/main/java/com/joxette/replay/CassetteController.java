@@ -1439,7 +1439,7 @@ public class CassetteController {
     public Map<String, List<String>> getTopicFields(
             @Parameter(description = "Topic name", required = true)
             @PathVariable String topic,
-            @Parameter(description = "Max messages to sample")
+            @Parameter(description = "Max messages to sample, 1 to 5000 (400 otherwise)")
             @RequestParam(defaultValue = "500") int limit) {
         return Map.of("fields", fieldSuggestionsService.forTopic(topic, limit));
     }
@@ -1483,7 +1483,7 @@ public class CassetteController {
     public Map<String, List<String>> getEntityFields(
             @Parameter(description = "Entity type name", required = true)
             @PathVariable String entityType,
-            @Parameter(description = "Max messages to sample")
+            @Parameter(description = "Max messages to sample, 1 to 5000 (400 otherwise)")
             @RequestParam(defaultValue = "500") int limit) {
         return Map.of("fields", fieldSuggestionsService.forEntityType(entityType, limit));
     }
