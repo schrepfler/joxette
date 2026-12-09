@@ -23,7 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Spec 13 performance guard: run with -Djoxette.perf=true; prints write time and size per member count. */
+/** Spec 13 performance guard: run with -Djoxette.perf=true; prints write time (on a shallow stack) and size per member count. */
 @EnabledIfSystemProperty(named = "joxette.perf", matches = "true")
 class MetadataIndexWriteCostTest {
 
@@ -52,9 +52,11 @@ class MetadataIndexWriteCostTest {
                         for (int i = 0; i < members; i++) values.put("f" + i, offset + i);
                         metadata.add(members == 0 ? null : IndexedMetadata.of(plan, Map.of(), values, Map.of()));
                     }
-                    long start = System.nanoTime();
-                    writer.writeBatch(records, types, members == 0 ? null : metadata, members == 0 ? null : plan.schema());
-                    nanos += System.nanoTime() - start;
+                    nanos += onFreshThread(() -> {
+                        long start = System.nanoTime();
+                        writer.writeBatch(records, types, members == 0 ? null : metadata, members == 0 ? null : plan.schema());
+                        return System.nanoTime() - start;
+                    });
                 }
             }
             try (Statement st = conn.createStatement();
@@ -64,5 +66,24 @@ class MetadataIndexWriteCostTest {
                         members, nanos / 1_000_000, rs.getLong(1));
             }
         }
+    }
+
+    /**
+     * Runs {@code timed} on a new virtual thread, like the write channel's drain VT: the indexed statement's prepare cost
+     * grows with the caller's stack depth (see MetadataColumn), so timing it under JUnit's deep stack overstates it ~2x.
+     */
+    static long onFreshThread(java.util.concurrent.Callable<Long> timed) throws Exception {
+        long[] out = new long[1];
+        Exception[] failure = new Exception[1];
+        Thread t = Thread.ofVirtual().start(() -> {
+            try {
+                out[0] = timed.call();
+            } catch (Exception e) {
+                failure[0] = e;
+            }
+        });
+        t.join();
+        if (failure[0] != null) throw failure[0];
+        return out[0];
     }
 }

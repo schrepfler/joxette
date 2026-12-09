@@ -346,21 +346,24 @@ public class DuckLakeWriteChannel {
                 int written = 0;
                 // Counted only once this attempt has written everything (a retried or split attempt starts over)
                 IndexRowCounts indexRows = new IndexRowCounts();
+                // Index off ⇒ no schema ⇒ the writers' unindexed statement (NULL metadata), whatever the batch carries
+                boolean indexing = index.isEnabled();
+                String schema = indexing ? batch.metadataSchema() : null;
 
                 if (!batch.generalRecords().isEmpty()) {
                     CassetteBatchWriter gw = writers.generalWriterFor(batch.topic());
                     indexRows.addAll(gw.writeBatch(batch.generalRecords(), batch.generalMessageTypes(),
-                            batch.generalMetadata(), batch.metadataSchema()));
+                            indexing ? batch.generalMetadata() : null, schema));
                     written += batch.generalRecords().size();
                 }
 
                 if (!batch.entityItems().isEmpty()) {
-                    indexRows.addAll(writers.entityWriter().writeBatch(batch.entityItems(), batch.metadataSchema()));
+                    indexRows.addAll(writers.entityWriter().writeBatch(batch.entityItems(), schema));
                     for (WriteBatch.EntityWriteItem item : batch.entityItems()) {
                         written += item.routes().size();
                     }
                 }
-                if (index.isEnabled()) countIndexRows(batch.topic(), indexRows);
+                if (indexing) countIndexRows(batch.topic(), indexRows);
 
                 if (attempt > 0) {
                     log.info("Write succeeded for topic '{}' after {} retries — sink recovering to HEALTHY",

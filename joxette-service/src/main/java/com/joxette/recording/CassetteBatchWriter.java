@@ -1,6 +1,5 @@
 package com.joxette.recording;
 
-import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
 import com.joxette.index.IndexedMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -45,8 +44,21 @@ public class CassetteBatchWriter implements AutoCloseable {
     /** The table's metadata column type; null until the table is visible. Drain VT only. */
     private MetadataColumn metadataColumn;
     private final Map<String, Long> fallbackWarnings = MetadataColumn.newWarnMap();
+    /** Runs each INSERT; a test seam for injecting failures. */
+    private final Execution execution;
+
+    /** Executes one prepared INSERT. */
+    @FunctionalInterface
+    interface Execution {
+        void execute(PreparedStatement ps) throws SQLException;
+    }
 
     public CassetteBatchWriter(String topic, Connection sharedDuckDbConnection) throws SQLException {
+        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate);
+    }
+
+    CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution) throws SQLException {
+        this.execution = execution;
         this.topic = topic;
         this.qualifiedTable = "lake.main.general_" + normalizeTopicName(topic);
         // Duplicate the connection — each writer runs on its own virtual thread.
@@ -77,12 +89,14 @@ public class CassetteBatchWriter implements AutoCloseable {
     /**
      * As {@link #writeBatch(List, List)}, plus the metadata index: with a {@code schema} (the batch's
      * {@link com.joxette.index.TopicIndexPlan} schema) each row's metadata is bound per the table's column type (see
-     * {@link MetadataColumn}): {@code from_json(?, '<schema>')::VARIANT}, or {@code ?::JSON} for a JSON column, NULL
-     * for a row without metadata. Without a schema the statement is exactly the unindexed one ({@code NULL} literal).
+     * {@link MetadataColumn}): {@code from_json(md, '<schema>')::VARIANT} into a VARIANT column (any other column type
+     * keeps NULL), NULL for a row without metadata. Without a schema the statement is exactly the unindexed one ({@code NULL} literal).
      *
-     * <p>Metadata never fails the batch: a row whose bind fails is stored with NULL metadata, and when the statement
-     * fails for anything but a storage failure it is retried once with NULL metadata for every row (a metadata cast
-     * error); if that also fails, its error is thrown (the original one suppressed). Rows stored NULL count as
+     * <p>A metadata error never fails the batch: a row whose bind fails is stored with NULL metadata, and when the
+     * statement fails with an error metadata can cause ({@link MetadataColumn#retryWithNullMetadata}: non-transient, not
+     * a catalog/constraint error) it is retried once with NULL metadata for every row; if that also fails, its error is
+     * thrown (the original one suppressed). Transient/unknown errors propagate unchanged, so the channel's retry loop
+     * writes the metadata on its next attempt. Rows stored NULL count as
      * {@code none} and are WARNed about at most once per 10 minutes.
      *
      * @return the rows stored, by metadata outcome
@@ -100,7 +114,7 @@ public class CassetteBatchWriter implements AutoCloseable {
             insert(batch, messageTypes, metadata, slot, counts);
             return counts;
         } catch (SQLException e) {
-            if (DuckDbErrors.isStorageFailure(e)) throw e;
+            if (!MetadataColumn.retryWithNullMetadata(e)) throw e;
             IndexRowCounts fallback = new IndexRowCounts();
             try {
                 insert(batch, messageTypes, null, "NULL", fallback);
@@ -163,7 +177,7 @@ public class CassetteBatchWriter implements AutoCloseable {
                 }
                 ps.setString(idx++, messageTypes.get(i));
             }
-            ps.executeUpdate();
+            execution.execute(ps);
         } catch (SQLException e) {
             // This writer's connection is long-lived and reused for every later batch of
             // this topic, so a failure that leaves a transaction open on it would wedge
@@ -205,17 +219,11 @@ public class CassetteBatchWriter implements AutoCloseable {
             if (found == null) return null;
             metadataColumn = found;
             if (found == MetadataColumn.OTHER) {
-                log.info("{} has a metadata column that is neither VARIANT nor JSON; the metadata index is not written to it",
+                log.info("{} has a non-VARIANT metadata column; the metadata index is not written to it (rows count as none)",
                         qualifiedTable);
             }
         }
         return metadataColumn;
-    }
-
-    /** {@code lake.main.<table>.metadata} is VARIANT; null when the table is not visible. */
-    static Boolean metadataColumnIsVariant(Connection conn, String table) throws SQLException {
-        MetadataColumn column = MetadataColumn.of(conn, table);
-        return column == null ? null : column == MetadataColumn.VARIANT;
     }
 
     // -----------------------------------------------------------------------

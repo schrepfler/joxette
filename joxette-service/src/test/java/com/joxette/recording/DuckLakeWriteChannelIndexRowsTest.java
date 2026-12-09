@@ -124,7 +124,7 @@ class DuckLakeWriteChannelIndexRowsTest {
     @ParameterizedTest(name = "metadata {0}: {1} indexed, {2} partial, {3} none, {4} stored per table")
     @CsvSource({
             "VARIANT, 2, 2, 2, 2",
-            "JSON,    2, 2, 2, 2",
+            "JSON,    0, 0, 6, 0",   // spec 9: only a VARIANT column gets the index
             "VARCHAR, 0, 0, 6, 0"})
     void rowsAreCountedByWhatWasStored(String metadataType, double indexed, double partial, double none, long stored)
             throws Exception {
@@ -159,20 +159,17 @@ class DuckLakeWriteChannelIndexRowsTest {
         WriteResult result = channel.submit(mixedOutcomes(planAttached));
 
         assertThat(result.recordsWritten()).isEqualTo(6);
-        if (!planAttached) {
-            assertThat(nonNullMetadata("general_" + TABLE)).isZero();
-            assertThat(nonNullMetadata("entity_thing")).isZero();
-        }
+        assertThat(nonNullMetadata("general_" + TABLE)).isZero();
+        assertThat(nonNullMetadata("entity_thing")).isZero();
         assertThat(registry.find("joxette.index.rows").meters()).isEmpty();
         assertThat(registry.find("joxette.index.build").meters()).isEmpty();
         assertThat(registry.find("joxette.index.field.issues").meters()).isEmpty();
     }
 
     /** A cast error on one row's metadata must not fail the batch: its statement's rows are stored with NULL. */
-    @ParameterizedTest(name = "metadata {0}")
-    @ValueSource(strings = {"VARIANT", "JSON"})   // Invalid Input Error / Conversion Error (classified transient)
-    void metadataThatCannotBeCast_isStoredNull_andCountedNone(String metadataType) throws Exception {
-        start(true, 3, metadataType);
+    @Test
+    void metadataThatCannotBeCast_isStoredNull_andCountedNone() throws Exception {
+        start(true, 3, "VARIANT");
         IndexedMetadata broken = new IndexedMetadata(PLAN.stamp(), Map.of(), Map.of(), Map.of(), Map.of(), "{not json");
         List<ConsumerRecord<String, byte[]>> records = List.of(rec(0, 0, "a"), rec(0, 1, "b"));
         WriteBatch batch = WriteBatch.of(TOPIC, records, records, nulls(2), List.of(),

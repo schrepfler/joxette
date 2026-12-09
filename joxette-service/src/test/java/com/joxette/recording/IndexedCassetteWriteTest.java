@@ -136,25 +136,19 @@ class IndexedCassetteWriteTest {
     }
 
     @Test
-    void stats_surviveMergingFiles() throws Exception {
+    void stats_surviveMergingFiles_andAJsonTableKeepsNullMetadata() throws Exception {
         write("feed", "general_feed", 0);
         write("feed", "general_feed", 10);
         try (Statement st = conn.createStatement()) {
             st.execute("CALL ducklake_merge_adjacent_files('lake', 'general_feed')");
         }
         assertThat(stats("general_feed", "\"fields\".\"sportId\"")).containsExactly("int64", "5", "30");
-    }
 
-    /** A table created as JSON by an earlier probe fallback stores the same JSON text, bound as {@code ?::JSON}. */
-    @Test
-    void aJsonTable_storesTheMetadataJsonText() throws Exception {
         write("legacy", "general_legacy", 0);
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT json_extract_string(metadata, '$.entities.fixture'),"
-                     + " json_extract(metadata, '$.fields.sportId')::BIGINT FROM lake.main.general_legacy ORDER BY kafka_offset")) {
-            List<String> rows = new ArrayList<>();
-            while (rs.next()) rows.add(rs.getString(1) + ":" + rs.getLong(2));
-            assertThat(rows).containsExactly("f1:10", "f2:5", "f3:30");
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM lake.main.general_legacy WHERE metadata IS NOT NULL")) {
+            rs.next();
+            assertThat(rs.getLong(1)).isZero();
         }
     }
 

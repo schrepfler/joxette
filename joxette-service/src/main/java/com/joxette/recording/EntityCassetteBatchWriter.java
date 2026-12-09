@@ -1,6 +1,5 @@
 package com.joxette.recording;
 
-import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
 import com.joxette.index.IndexedMetadata;
 import com.joxette.replay.EntityRoute;
@@ -106,7 +105,7 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
         try {
             return insert(entityType, rows, recordedAt, slot, true);
         } catch (SQLException e) {
-            if (DuckDbErrors.isStorageFailure(e)) throw e;
+            if (!MetadataColumn.retryWithNullMetadata(e)) throw e;
             IndexRowCounts fallback;
             try {
                 fallback = insert(entityType, rows, recordedAt, "NULL", false);
