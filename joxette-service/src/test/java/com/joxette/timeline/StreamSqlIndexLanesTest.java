@@ -29,7 +29,7 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Spec 8.3 (task C4): with {@code entity:T} lanes or colour on a topics source, density and values read the general
+ * DEFERRED (not active in production: {@link StreamSql#withDeferredLanesFromGeneral()} only). Spec 8.3 (task C4): with {@code entity:T} lanes or colour on a topics source, density and values read the general
  * tables in arm I ({@code entity_id = CAST(metadata.entities.T AS VARCHAR)}, rows without one leave the view) and
  * {@code entity_T} in arm F, restricted to rows whose own stamp is not compatible; {@code unattributed} counts arm I rows
  * without an id plus today's {@code NOT EXISTS} over the rest. Events, and statements reading {@code messageType}, keep
@@ -45,7 +45,8 @@ class StreamSqlIndexLanesTest {
     static final IndexRead LANES = new IndexRead(List.of(S1), Map.of(), List.of(), true, false);
 
     Connection conn;
-    final StreamSql sql = new StreamSql();
+    /** Lanes from the general tables are deferred: only this test instance acts on {@code lanesFromGeneral}. */
+    final StreamSql sql = StreamSql.withDeferredLanesFromGeneral();
     final ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of("orders.events", false))
             .withEntityLanes(new ResolvedSource.EntityLanes("order", "lake.main.entity_order"));
 
@@ -209,7 +210,10 @@ class StreamSqlIndexLanesTest {
 
     /** The golden statements, built with {@code index} (null: the overloads without one); unattributed reads it too. */
     static Map<String, SqlQuery> goldenStatements(IndexRead index) {
-        StreamSql sql = new StreamSql();
+        return goldenStatements(StreamSql.withDeferredLanesFromGeneral(), index);
+    }
+
+    static Map<String, SqlQuery> goldenStatements(StreamSql sql, IndexRead index) {
         ResolvedSource lanes = ResolvedSource.ofTopics(List.of("orders.events", "payments.events"), Map.of())
                 .withFilterBuckets(Map.of("payment", 16, "customer", 64, "order", 256))
                 .withEntityLanes(new ResolvedSource.EntityLanes("order", "lake.main.entity_order"));
@@ -271,6 +275,20 @@ class StreamSqlIndexLanesTest {
             assertThat(StreamSqlIndexArmsTest.digest(e.getValue())).as("%s: %s %s", e.getKey(), e.getValue().sql(),
                     e.getValue().params()).isEqualTo(golden.get(e.getKey()));
         }
+    }
+
+    /**
+     * Deferred: the production instance ignores {@code lanesFromGeneral}, so every statement (unattributed included) is
+     * what it is for the same read without it.
+     */
+    @Test
+    void theProductionInstanceIgnoresLanesFromGeneral() throws Exception {
+        Map<String, SqlQuery> statements = goldenStatements(new StreamSql(), activeRead(true));
+
+        for (Map.Entry<String, SqlQuery> e : statements.entrySet()) {
+            assertThat(StreamSqlIndexArmsTest.digest(e.getValue())).as(e.getKey()).isEqualTo(ACTIVE.get(e.getKey()));
+        }
+        assertThat(new StreamSql().unattributed(src, T0, T1, LANES).sql()).isEqualTo(sql.unattributed(src, T0, T1).sql());
     }
 
     /** Events and every statement reading messageType ignore {@code lanesFromGeneral}: an entity row's message_type is the matcher's label. */

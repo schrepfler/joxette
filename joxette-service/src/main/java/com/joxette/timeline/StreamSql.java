@@ -25,6 +25,27 @@ public final class StreamSql {
     private static final String EVENT_COLUMNS = "topic, kafka_partition, kafka_offset, ts_us, ra_us, key_text, message_type, lane, colour, entity_id, preview";
     private static final Pattern ENTITY_TYPE = Pattern.compile("[a-z][a-z0-9_]*");
 
+    /**
+     * Entity lanes from the general tables (spec 8.3, task C4) are DEFERRED: their arm split needs a message's general
+     * and entity rows to always carry the same stamp, which the writer and several delete paths don't guarantee. The
+     * code is kept for a future design, but only an instance made by {@link #withDeferredLanesFromGeneral()} (tests)
+     * acts on {@link IndexRead#lanesFromGeneral()}; the production instance ignores it.
+     */
+    private final boolean lanesFromGeneralEnabled;
+
+    public StreamSql() {
+        this(false);
+    }
+
+    private StreamSql(boolean lanesFromGeneralEnabled) {
+        this.lanesFromGeneralEnabled = lanesFromGeneralEnabled;
+    }
+
+    /** Tests only: an instance that acts on the deferred {@link IndexRead#lanesFromGeneral()}. */
+    static StreamSql withDeferredLanesFromGeneral() {
+        return new StreamSql(true);
+    }
+
     // ------------------------------------------------------------------ config tables
 
     public SqlQuery topicConfigs(List<String> topics) {
@@ -70,7 +91,7 @@ public final class StreamSql {
         Sql s = new Sql(index);
         s.armFilters = q.serverFilters();
         s.entityFilters(src, alignedFrom, alignedTo);
-        s.generalLanes = generalLanes(s, src, q.serverFilters(), q.lanesBy(), q.colourBy());
+        s.generalLanes = lanesFromGeneralEnabled && generalLanes(s, src, q.serverFilters(), q.lanesBy(), q.colourBy());
         s.text("WITH src AS (");
         source(s, src, alignedFrom, alignedTo);
         s.text("), keyed AS (SELECT ");
@@ -122,10 +143,13 @@ public final class StreamSql {
     /**
      * {@link #unattributed(ResolvedSource, Instant, Instant)} with the index (spec 8.3): when entity lanes read the general
      * tables ({@link IndexRead#lanesFromGeneral()}), arm I rows count when their metadata has no id of the lane type, and
-     * every other row is probed as today. Without that it is today's statement.
+     * every other row is probed as today. Without that it is today's statement. DEFERRED with lanes from the general
+     * tables: the production instance always gives today's statement.
      */
     public SqlQuery unattributed(ResolvedSource src, Instant from, Instant to, IndexRead index) {
-        if (index == null || !index.active() || !index.lanesFromGeneral()) return unattributed(src, from, to);
+        if (!lanesFromGeneralEnabled || index == null || !index.active() || !index.lanesFromGeneral()) {
+            return unattributed(src, from, to);
+        }
         String member = IndexRead.entityMember(src.entityLanes().type());
         Sql s = new Sql(index);
         s.text("WITH src AS (");
@@ -305,7 +329,7 @@ public final class StreamSql {
         Sql s = new Sql(index);
         s.armFilters = filters;
         s.entityFilters(src, from, to);
-        s.generalLanes = generalLanes(s, src, filters, dim, null);
+        s.generalLanes = lanesFromGeneralEnabled && generalLanes(s, src, filters, dim, null);
         s.text("WITH src AS (");
         source(s, src, from, to);
         s.text("), keyed AS (SELECT ");
