@@ -241,7 +241,8 @@ public class CassetteRecordingBus {
      * subsequent records in this batch and future batches.
      */
     public void publish(WriteBatch batch) {
-        publish(batch, null);
+        // carries NO metadata: only a caller that knows which rows were stored non-NULL may claim an index
+        publish(batch, new IndexRowCounts());
     }
 
     /**

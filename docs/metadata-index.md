@@ -134,3 +134,24 @@ A `POST` whose `messageType` no matcher has inserts as the new API does, with no
 
 An older binary ignores the `ordinal` column but fails on duplicate `message_type`s per (type, topic): before
 downgrading past release A, make labels unique (or delete the duplicates).
+
+## Release B: writing the index
+
+Set `joxette.index.enabled=true`. Every general and entity row of a topic with entity rules or indexed fields gets
+`metadata = {entities, matched, fields, stamp, skipped?}` built with `from_json(?, '<schema>')::VARIANT`; topics with
+neither keep NULL. Tables created as `JSON` (a failed probe) keep NULL. Readers ignore the column until release C.
+
+**Release note: B1 (the recorder attaches metadata) and B2 (the writers bind it) ship together.** Do not enable
+`joxette.index.enabled` on a build that has B1 without B2.
+
+Verify on a real catalog: rows in `ducklake_file_variant_stats` for `"entities"."<type>"`, `"matched"."<type>"` and every
+field, `joxette.index.rows{outcome}`, `joxette.index.field.issues{field,reason}`, `joxette.index.build`, and the
+performance guard (`-Djoxette.perf=true -Dtest=MetadataIndexWriteCostTest`).
+
+### Write cost on the real path
+
+Measured on the drain thread, 100k rows: 0 index members about 6.6 s, 3 members about 5.3 s, 10 members about 5.4 s.
+Indexed writes are not slower than unindexed ones.
+
+The recording bus carries a row's metadata only when that row was stored with non-NULL metadata, so the live stream never
+claims an index the stored row lacks; `CassetteRecordingBus.publish(batch)` without counts carries none.

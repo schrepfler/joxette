@@ -37,7 +37,10 @@ class CassetteRecordingBusIndexTest {
         var topicSub = bus.subscribeTopic("feed");
         var entitySub = bus.subscribeEntity("fixture", "f1");
 
-        bus.publish(wb);
+        IndexRowCounts stored = new IndexRowCounts();
+        stored.generalRowStored(0);
+        stored.entityRowStored(wb.entityItems().get(0).routes().get(0));
+        bus.publish(wb, stored);
 
         CassetteRecord cr = topicSub.queue().poll();
         EntityRecord er = entitySub.queue().poll();
@@ -45,5 +48,19 @@ class CassetteRecordingBusIndexTest {
         assertThat(er.indexMetadata()).isEqualTo(md.json());
         String json = JsonMapper.builder().build().writeValueAsString(cr);
         assertThat(json).doesNotContain("indexMetadata").doesNotContain("\"stamp\"").doesNotContain("LIVE");
+    }
+
+    @Test
+    void publishWithoutStoredCounts_carriesNoMetadata() {
+        TopicIndexPlan plan = TopicIndexPlan.build("feed", List.of(), List.of(new IndexedFieldConfig("status", IdSource.VALUE, "$.s", IndexedFieldType.STRING)));
+        IndexedMetadata md = IndexedMetadata.of(plan, Map.of(), Map.of("status", "LIVE"), Map.of());
+        ConsumerRecord<String, byte[]> r = new ConsumerRecord<>("feed", 0, 1, "k", "{}".getBytes());
+        WriteBatch wb = WriteBatch.of("feed", List.of(r), List.of(r), java.util.Arrays.asList((String) null), List.of(), List.of(md), plan);
+        CassetteRecordingBus bus = new CassetteRecordingBus(new JoxetteProperties());
+        var topicSub = bus.subscribeTopic("feed");
+
+        bus.publish(wb);
+
+        assertThat(topicSub.queue().poll().indexMetadata()).isNull();
     }
 }
