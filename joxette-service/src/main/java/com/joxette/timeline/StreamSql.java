@@ -408,8 +408,12 @@ public final class StreamSql {
      * Entity hide/only filters and find=entity on index-read types, inside one arm of a general table ({@code topic} is
      * its literal topic; entity tables pass null and get nothing here). Arm I reads {@code metadata.entities}; arm F keeps
      * today's probes, correlated to the arm's table alias {@code g} and its literal topic (general tables have no topic
-     * column). Arm I answers from the general row's metadata, arm F from the entity table: they differ only when entity
-     * rows were removed and the general rows were not (a GDPR entity delete, a shorter entity retention).
+     * column). Arm I answers per copy, from that copy's own {@code metadata.entities}; arm F answers per message, from
+     * every copy's entity rows. They differ when the entity rows and the general row's metadata disagree: entity rows
+     * removed while the general rows stay (a GDPR entity delete, a shorter entity retention: task C3b scrubs the
+     * metadata there), copies of one message routed to different ids (a matcher changed between delivery and
+     * redelivery, or offsets reset and re-recorded: accepted), or a partial write (general row committed, entity row
+     * quarantined) that leaves an indexed id with no entity row.
      */
     private static void entityArm(Sql s, boolean armI, String topic) {
         if (topic == null || !s.topicSource || s.index.entityTypes().isEmpty()) return;
@@ -457,7 +461,7 @@ public final class StreamSql {
                      .param("CAST(? AS VARCHAR)", id);
                 }
             } else {
-                s.text("(").param("CAST(? AS VARCHAR)", topic).text(", kafka_partition, kafka_offset) IN (");
+                s.text("(").param("CAST(? AS VARCHAR)", topic).text(", g.kafka_partition, g.kafka_offset) IN (");
                 for (int i = 0; i < s.armFindTypes.size(); i++) {
                     if (i > 0) s.text(" UNION ALL ");
                     EntityTypeBuckets t = s.armFindTypes.get(i);

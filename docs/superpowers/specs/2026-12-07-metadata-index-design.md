@@ -605,12 +605,23 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
   The expensive bucket-less `NOT EXISTS` disappears for indexed rows.
 - **`find=entity:<id>`:** arm I `(metadata.entities.T1 = ? OR metadata.entities.T2 = ? …)` over the routed types; arm F
   today's `IN (SELECT … FROM entity_<T> WHERE bucket = …)`.
+- **Per-copy semantics on indexed rows.** Arm I answers each copy of a message from that copy's own
+  `metadata.entities`; today's probes (arm F) answer per message, from every copy's entity rows. The two agree while a
+  message's copies were routed alike and its entity rows exist. Accepted divergences: copies of one message
+  (same topic, partition, offset) routed to different ids (a matcher changed between delivery and redelivery, or offsets
+  reset and re-recorded) match only their own id in arm I but every copy's id in arm F; a partial write (general row
+  committed, entity row quarantined) leaves an indexed id with no entity row, which arm I still matches.
+- **Erasure and retention keep index and decode in agreement:** GDPR entity delete and entity-retention deletes set
+  `metadata = NULL` on the affected general rows (the routed topics' rows of the deleted entity rows), so those rows
+  fall to arm F and its probes, which no longer find the removed entity rows. Follow-up task C3b; until then an indexed
+  general row still matches an erased id.
 - **Event attribution** (`entity {type, id}` on topic-source events): from the row's `metadata.entities` when the
   stamp includes the type; otherwise `EntityAttributor` as today. The events query selects `metadata` (small) next
   to the raw columns it already reads for attribution.
 
-On entity sources (`entity=`, `entityType=`), dimensions of the row's own type keep using `entity_id`; another type's
-entity dimension uses `metadata.entities.<other>` in arm I and today's probe in arm F.
+**Deferred (v1 keeps today's probes on entity sources).** On entity sources (`entity=`, `entityType=`), dimensions of
+the row's own type keep using `entity_id`; another type's entity dimension would use `metadata.entities.<other>` in
+arm I and today's probe in arm F.
 
 ### 8.4 Per endpoint
 

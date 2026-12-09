@@ -8532,6 +8532,36 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 ```
 
+### Task C3b: Erasure and entity retention scrub the general rows' metadata (follow-up)
+
+**Goal:** spec 8.3, "erasure and retention keep index and decode in agreement". A GDPR entity delete and an entity-retention
+delete set `metadata = NULL` on the affected general rows, so arm I (which answers from `metadata.entities`) and arm F
+(which probes the entity tables) agree again once entity rows are gone.
+
+**Files:**
+- Modify: `joxette-service/src/main/java/com/joxette/replay/CassetteLifecycleService.java` (`deleteEntityFromCassette`:
+  before deleting, collect `(topic, kafka_partition, kafka_offset)` of the entity's rows; per routed topic,
+  `UPDATE lake.main.general_<topic> SET metadata = NULL WHERE (kafka_partition, kafka_offset) IN (…)`, bounded by the
+  entity rows' `kafka_timestamp` range, in the same compaction-excluded section)
+- Modify: `joxette-service/src/main/java/com/joxette/compaction/RetentionService.java` (when an entity type's retention
+  cutoff is later than a routed topic's, scrub the general rows of the entity rows it deletes in the same way; nothing
+  to do when the topic's retention is the shorter one)
+- Test: `joxette-service/src/test/java/com/joxette/timeline/StreamSqlIndexEntityTest.java`; create
+  `joxette-service/src/test/java/com/joxette/replay/CassetteLifecycleServiceScrubTest.java` and
+  `joxette-service/src/test/java/com/joxette/compaction/RetentionScrubTest.java` (neither service has a plain test
+  class today)
+
+**Acceptance tests:**
+- `afterAGdprEntityDelete_indexedRowsStillMatchTheDeletedId_decodedRowsDoNot` flips to agreement (rename it): after the
+  delete plus scrub, `only:entity:order:o-1`, `find=entity:o-1` and `hide:entity:order:o-1` give the same density,
+  events and values with the index as without it (no rows for only/find; nothing hidden for hide).
+- GDPR delete leaves general rows of other entities' messages (and the other ids' metadata on unrelated rows) untouched;
+  every value is bound, the topic table name comes from a validated topic.
+- Entity retention shorter than the topic's: rows past the entity cutoff lose their metadata and the parity matrix of
+  `StreamSqlIndexEntityTest` holds afterwards; equal or longer entity retention scrubs nothing.
+- The redelivery divergence (`redeliveryRoutedToAnotherId_armIAnswersPerCopy_theProbePerMessage`) is accepted and stays
+  as it is.
+
 ### Task C4: Entity lanes from the general tables; `unattributed` from the index
 
 **Files:**
@@ -11094,7 +11124,7 @@ UI wiring of `matcher:<type>` in the stream toolbar (suggestions, URL state, chi
 | 7.4 Compatibility per dimension (fields by definition + algo; entity types and `matcher:<type>` by presence) | C1, C9 (S_T for matchers) |
 | 8.1 Which dimensions substitute (string/long/boolean json; string header/key; entity) | C1 (`substitutable`), C5 |
 | 8.2 Arms, S as intersection, `skipped IS NULL`, same column list, pushdown (verified + explicit IN) | C2, C8 |
-| 8.3 Entity lanes, `unattributed`, filters, `find=entity`, attribution | C3, C4, C5 |
+| 8.3 Entity lanes, `unattributed`, filters, `find=entity`, attribution (topic sources); erasure/retention scrub; entity sources' other-type dimensions deferred (v1 keeps today's probes) | C3, C3b, C4, C5 |
 | 8.4 Per endpoint (density, events, values, fields/header-keys hints, record, follow) | C2–C7, A16 |
 | 8.5 Resolve once per request; off when disabled or not VARIANT | C5 |
 | 8.6 Live parity (bus metadata) | B3, C7, C9 (matcher ids) |

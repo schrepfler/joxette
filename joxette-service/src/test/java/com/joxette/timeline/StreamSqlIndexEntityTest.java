@@ -153,7 +153,7 @@ class StreamSqlIndexEntityTest {
                 .containsExactly(6L);
         SqlQuery text = sql.events(src, query, null, 10, find, ROUTED, false, READ);
         assertThat(text.sql()).contains("(CAST(metadata.entities.order AS VARCHAR) = CAST(? AS VARCHAR))")
-                .contains("(CAST(? AS VARCHAR), kafka_partition, kafka_offset) IN (SELECT topic, kafka_partition, kafka_offset"
+                .contains("(CAST(? AS VARCHAR), g.kafka_partition, g.kafka_offset) IN (SELECT topic, kafka_partition, kafka_offset"
                         + " FROM lake.main.entity_order WHERE bucket = CAST(? AS INTEGER)");
     }
 
@@ -513,7 +513,8 @@ class StreamSqlIndexEntityTest {
      * ({@code CassetteLifecycleService.deleteEntityFromCassette}: {@code DELETE FROM lake.main.entity_<T> WHERE entity_id = ?}
      * plus {@code known_entities}) removes the entity rows but neither the general rows nor their metadata, so afterwards
      * indexed rows still match {@code only:entity:T:<deleted id>} and decoded rows do not. The same happens when an entity
-     * type's retention is shorter than its topics'. Recorded, not fixed: pending a decision.
+     * type's retention is shorter than its topics'. Task C3b scrubs the metadata in both cases; this test then flips to
+     * agreement.
      */
     @Test
     void afterAGdprEntityDelete_indexedRowsStillMatchTheDeletedId_decodedRowsDoNot() throws Exception {
@@ -543,6 +544,42 @@ class StreamSqlIndexEntityTest {
                 .containsExactly(StreamSql.micros(T0.plusSeconds(5).plusMillis(1)));
         assertThat(events(sql.events(shop, hide, null, 100, null, List.of(), false)))
                 .contains("shop.orders/1", "shop.payments/1", "shop.orders/9", "shop.orders/4", "shop.orders/7");
+    }
+
+    /**
+     * Accepted divergence: copies of one message routed to different ids (a matcher changed between delivery and
+     * redelivery, or offsets reset and re-recorded). Arm I answers per copy from that copy's {@code metadata.entities};
+     * today's probe answers per message from every copy's entity rows, so each copy matches both ids.
+     */
+    @Test
+    void redeliveryRoutedToAnotherId_armIAnswersPerCopy_theProbePerMessage() throws Exception {
+        mixedFixture();
+        // offset 20 twice: the older copy (M1) routed to o-5, the newer one (M2, after a matcher change) to o-1
+        put("orders", 0, 20, 60, 1, "k20", "{\"status\":\"LIVE\"}",
+                md(M1, "{'status':'LIVE','keyText':'k20'}", "{'order':'o-5'}"), e("order", "o-5"));
+        put("orders", 0, 20, 60, 9, "k20", "{\"status\":\"LIVE\"}",
+                md(M2, "{'status':'LIVE','keyText':'k20'}", "{'order':'o-1'}"), e("order", "o-1"));
+        StreamQuery onlyO5 = shopQuery(new Request("", "topic", null, "only:entity:order:o-5"));
+        StreamQuery hideO1 = shopQuery(new Request("", "topic", null, "hide:entity:order:o-1"));
+
+        // only o-5: the index counts the one copy routed to it, today both copies
+        assertThat(densityTotal(sql.density(shop, onlyO5, 3600, T0, T1, ENTITIES_AND_MEMBERS))).isEqualTo(1);
+        assertThat(densityTotal(sql.density(shop, onlyO5, 3600, T0, T1))).isEqualTo(2);
+        // events show offset 20 either way, but from different copies: the older one (index), the newest one (today)
+        assertThat(run(sql.events(shop, onlyO5, null, 100, null, List.of(), false, ENTITIES_AND_MEMBERS)))
+                .extracting(r -> r.get("topic") + "/" + r.get("kafka_offset") + "@" + r.get("ra_us"))
+                .containsExactly("shop.orders/20@" + StreamSql.micros(T0.plusSeconds(60).plusMillis(1)));
+        assertThat(run(sql.events(shop, onlyO5, null, 100, null, List.of(), false)))
+                .extracting(r -> r.get("topic") + "/" + r.get("kafka_offset") + "@" + r.get("ra_us"))
+                .containsExactly("shop.orders/20@" + StreamSql.micros(T0.plusSeconds(60).plusMillis(9)));
+        // hide o-1: the index keeps the copy routed to o-5, today hides the message
+        assertThat(events(sql.events(shop, hideO1, null, 100, null, List.of(), false, ENTITIES_AND_MEMBERS)))
+                .contains("shop.orders/20");
+        assertThat(events(sql.events(shop, hideO1, null, 100, null, List.of(), false))).doesNotContain("shop.orders/20");
+    }
+
+    long densityTotal(SqlQuery q) throws Exception {
+        return run(q).stream().mapToLong(r -> ((Number) r.get("n")).longValue()).sum();
     }
 
     // ------------------------------------------------------------------ text, binding, validation
