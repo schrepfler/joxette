@@ -333,6 +333,30 @@ public class JoxetteMetrics {
                 .register(registry);
     }
 
+    /** Non-faithful indexed field values (spec 10): reason = coerced|invalid|non_scalar|too_long|duplicate_key. */
+    public Counter indexFieldIssues(String topic, String field, String reason) {
+        return Counter.builder("joxette.index.field.issues")
+                .description("Indexed field values that are not faithful copies of the source (listed in metadata.skipped)")
+                .tag("topic", topic).tag("field", field).tag("reason", reason)
+                .register(registry);
+    }
+
+    /** Cassette rows written while the index is enabled: outcome = indexed|partial|none. */
+    public Counter indexRows(String topic, String outcome) {
+        return Counter.builder("joxette.index.rows")
+                .description("Cassette rows written, by metadata index outcome")
+                .tag("topic", topic).tag("outcome", outcome)
+                .register(registry);
+    }
+
+    /** Time to build metadata for one batch, inside joxette.route. */
+    public Timer indexBuild(String topic) {
+        return Timer.builder("joxette.index.build")
+                .description("Time spent building the metadata index for one batch")
+                .tag("topic", topic)
+                .register(registry);
+    }
+
     // =========================================================================
     // Kafka client metric bridging
     // =========================================================================

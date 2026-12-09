@@ -1,5 +1,8 @@
 package com.joxette.recording;
 
+import com.joxette.index.FieldIssueReporter;
+import com.joxette.index.IndexedMetadata;
+import com.joxette.index.TopicIndexPlan;
 import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.telemetry.PipelineObservations;
 import io.micrometer.observation.Observation;
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -135,6 +139,8 @@ public class TopicRecorder {
     /** Kept for lambda capture in {@link #run()} — passed to bindKafkaConsumerMetrics. */
     private final JoxetteMetrics joxetteMetrics;
     private final ObservationRegistry observations;
+    /** joxette.index.field.issues + the rate-limited invalid/non_scalar WARN. */
+    private final FieldIssueReporter fieldIssues;
 
     /** Full constructor used internally. */
     private TopicRecorder(
@@ -153,6 +159,7 @@ public class TopicRecorder {
         this.writeChannel      = writeChannel;
         this.joxetteMetrics    = joxetteMetrics;
         this.observations      = joxetteMetrics.observationRegistry();
+        this.fieldIssues       = new FieldIssueReporter(joxetteMetrics);
         // Metrics tagged by topic + optional partition so the UI can aggregate by topic
         // or drill down per partition.
         this.meters = joxetteMetrics.recordingMetrics(topic, assignedPartition);
@@ -387,6 +394,10 @@ public class TopicRecorder {
                 wb = buildWriteBatch(records);
                 route.highCardinalityKeyValue("general.records", Integer.toString(wb.generalRecords().size()));
                 route.highCardinalityKeyValue("entity.items", Integer.toString(wb.entityItems().size()));
+                if (wb.indexPlan() != null) {
+                    route.highCardinalityKeyValue("index.stamp", wb.indexPlan().stamp());
+                    route.highCardinalityKeyValue("index.members", Integer.toString(wb.indexPlan().members()));
+                }
             } catch (RuntimeException e) {
                 route.error(e);
                 throw e;
@@ -427,25 +438,35 @@ public class TopicRecorder {
         log.info("Ingested {} record(s) for topic '{}' — oldest record lag {}ms ({}s behind)",
                 batch.size(), topic, lagMs, lagMs / 1_000);
 
+        // One routing snapshot for the whole batch (spec 5.1): one plan, one stamp, one from_json schema.
+        MessageRouter.RoutingSnapshot routing = router.snapshot();
+        TopicIndexPlan plan = routing.plan(topic);
+        boolean indexing = router.indexEnabled() && !plan.isEmpty();
+
         List<ConsumerRecord<String, byte[]>> generalRecords = new ArrayList<>();
         List<String> generalMessageTypes = new ArrayList<>();
+        List<IndexedMetadata> generalMetadata = indexing ? new ArrayList<>() : null;
         List<WriteBatch.EntityWriteItem> entityItems = new ArrayList<>();
 
-        // one routing snapshot per batch (spec 5.1): a reload never splits a batch across two configs
-        MessageRouter.RoutingSnapshot routing = router.snapshot();
         for (ConsumerRecord<String, byte[]> record : batch) {
             KafkaMessage msg = toKafkaMessage(record);
             RouteDecision decision = routing.route(msg);
+            IndexedMetadata metadata = decision.metadata();
+            if (indexing) fieldIssues.report(msg, metadata);
 
             GeneralRoute gr = decision.generalRoute();
             if (gr != null) {
                 generalRecords.add(record);
                 generalMessageTypes.add(gr.messageType());
+                if (indexing) generalMetadata.add(metadata);
             }
 
             if (!decision.entityRoutes().isEmpty()) {
-                entityItems.add(new WriteBatch.EntityWriteItem(decision.entityRoutes(), msg));
+                entityItems.add(new WriteBatch.EntityWriteItem(decision.entityRoutes(), msg, metadata));
             }
+        }
+        if (indexing) {
+            joxetteMetrics.indexBuild(topic).record(routing.metadataNanos(), TimeUnit.NANOSECONDS);
         }
 
         messagesConsumed.addAndGet(batch.size());
@@ -453,7 +474,8 @@ public class TopicRecorder {
         meters.batchSize().record(batch.size());
         lastIngestNanos = System.nanoTime();
 
-        return WriteBatch.of(topic, batch, generalRecords, generalMessageTypes, entityItems);
+        return WriteBatch.of(topic, batch, generalRecords, generalMessageTypes, entityItems, generalMetadata,
+                indexing ? plan : null);
     }
 
     /**
@@ -525,6 +547,7 @@ public class TopicRecorder {
         messagesWritten.addAndGet(result.sourceRecordsWritten());
         meters.messagesWritten().increment(result.sourceRecordsWritten());
         lastBatchAt = Instant.now();
+        if (router.indexEnabled() && !result.quarantined()) countIndexRows(wb);   // a quarantined batch wrote no rows
 
         // Collect entity routes across all entity items for known_entities upsert
         List<EntityRoute> allRoutes = new ArrayList<>();
@@ -539,6 +562,21 @@ public class TopicRecorder {
                 // Non-fatal: entity registry is best-effort; don't abort the batch
             }
         }
+    }
+
+    /** joxette.index.rows: every row written (general + one per entity route) by its metadata outcome. */
+    private void countIndexRows(WriteBatch wb) {
+        long[] outcomes = new long[3];   // indexed, partial, none
+        for (int i = 0; i < wb.generalRecords().size(); i++) outcomes[outcome(wb.generalMetadataAt(i))]++;
+        for (WriteBatch.EntityWriteItem item : wb.entityItems()) outcomes[outcome(item.metadata())] += item.routes().size();
+        String[] names = {"indexed", "partial", "none"};
+        for (int i = 0; i < 3; i++) {
+            if (outcomes[i] > 0) joxetteMetrics.indexRows(topic, names[i]).increment(outcomes[i]);
+        }
+    }
+
+    private static int outcome(IndexedMetadata metadata) {
+        return metadata == null ? 2 : metadata.partial() ? 1 : 0;
     }
 
     // -----------------------------------------------------------------------
