@@ -271,4 +271,31 @@ class MessageRouterIndexTest {
         assertThat(feed.fields()).containsExactly(STATUS);
         assertThat(s.plan("nope").isEmpty()).isTrue();
     }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"fieldsOnlyPlan", "emptyPlan", "failedPlan", "unknownTopic"})
+    void currentStamp_isThePlanStampOnlyForABuiltRegisteredNonEmptyPlan(String scenario) {
+        String topic = "feed";
+        switch (scenario) {
+            case "fieldsOnlyPlan" -> {
+                config = new MessageRouterTest.StubConfigRepository();
+                config.addTopic("feed", TopicMode.GENERAL);
+            }
+            case "emptyPlan" -> {
+                config = new MessageRouterTest.StubConfigRepository();
+                config.addTopic("feed", TopicMode.GENERAL);
+                index.fields.put("feed", List.of());
+            }
+            case "failedPlan" -> index.collideOn.add("feed");
+            default -> topic = "nope";
+        }
+        MessageRouter router = router();
+
+        String expected = switch (scenario) {
+            case "fieldsOnlyPlan" -> TopicIndexPlan.build("feed", List.of(), List.of(STATUS)).stamp();
+            default -> null;
+        };
+        assertThat(router.currentStamp(topic)).isEqualTo(expected);
+        if (expected != null) assertThat(router.currentStamp(topic)).isEqualTo(router.snapshot().plan(topic).stamp());
+    }
 }

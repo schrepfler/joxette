@@ -116,34 +116,55 @@ public final class IndexReadResolver {
     }
 
     /**
-     * Spec 8.4: the indexed field that stores {@code d} on every source topic, or null. A topic qualifies when today's
-     * config has a field with that source and expression (any type) and the stamp the live router writes for it today is
-     * registered and contains exactly that field; the newest registered stamp is not trusted (it can be stale after a
-     * revert or a failed plan). Every topic must agree on the same field. Null when reads are off (no registry load), when
-     * a source table has no VARIANT {@code metadata}, or for a dimension that is neither json nor header. One snapshot per
-     * call; callers take it once per request, not per row.
+     * Spec 8.4: the {@code indexed} hints of one request, from one registry snapshot. The returned function maps a
+     * dimension (json path or header key) to the indexed field that stores it on every source topic, or null. A topic
+     * qualifies when today's config has a field with that source and expression (any type; a substitutable one wins when
+     * several match) and the stamp the live router writes for it today ({@code todaysStamp}) is registered and contains
+     * exactly that field; the newest registered stamp is not trusted (it can be stale after a revert or a failed plan).
+     * Every topic must agree on the same field. {@link IndexHint#substitutes()} says whether reads stand the field in
+     * for the dimension (spec 8.1 types).
+     *
+     * <p>With reads off the function is constant null and the registry is not loaded. Also null when a source table has
+     * no VARIANT {@code metadata}, or for a dimension that is neither json nor header. The snapshot, the VARIANT gate and
+     * each lane topic's live stamp are taken once, here, so the function does no registry or router work per path. A
+     * topics source in {@code entity_only} mode may get an advisory hint (its general table isn't written). A resolver
+     * built with the 2/3-argument constructor or the 3-argument {@code fromProperties} has no live stamps and never
+     * produces hints.
      */
-    public IndexHint hint(ResolvedSource src, StreamDimension d) {
-        if (!on()) return null;
-        IdSource source = switch (d.kind()) {
-            case JSON -> IdSource.VALUE;
-            case HEADER -> IdSource.HEADER;
-            default -> null;
-        };
+    public Function<StreamDimension, IndexHint> hints(ResolvedSource src) {
+        if (!on()) return d -> null;
         List<String> topics = src.laneTopics();
-        if (source == null || topics.isEmpty()) return null;
+        if (topics.isEmpty()) return d -> null;
         StampRegistry.Snapshot snap = registry.current();
-        if (!snap.variantTables().containsAll(tables(src))) return null;
-        IndexedFieldConfig first = null;
-        for (String t : topics) {
-            IndexedFieldConfig field = snap.currentFields().getOrDefault(t, List.of()).stream()
-                    .filter(f -> f.source() == source && d.arg().equals(f.expression())).findFirst().orElse(null);
-            if (field == null || (first != null && !first.equals(field))) return null;
-            String today = todaysStamp.apply(t);
-            if (today == null || !IndexCompatibility.fieldStamps(snap, t, field).contains(today)) return null;
-            first = field;
-        }
-        return new IndexHint(first.name(), source == IdSource.HEADER ? null : first.type().wire());
+        if (!snap.variantTables().containsAll(tables(src))) return d -> null;
+        Map<String, String> today = new LinkedHashMap<>();
+        for (String t : topics) today.put(t, todaysStamp.apply(t));
+        return d -> {
+            IdSource source = switch (d.kind()) {
+                case JSON -> IdSource.VALUE;
+                case HEADER -> IdSource.HEADER;
+                default -> null;
+            };
+            if (source == null) return null;
+            IndexedFieldConfig first = null;
+            for (String t : topics) {
+                List<IndexedFieldConfig> matching = snap.currentFields().getOrDefault(t, List.of()).stream()
+                        .filter(f -> f.source() == source && d.arg().equals(f.expression())).toList();
+                IndexedFieldConfig field = matching.stream().filter(IndexCompatibility::substitutable).findFirst()
+                        .orElse(matching.isEmpty() ? null : matching.getFirst());
+                if (field == null || (first != null && !first.equals(field))) return null;
+                String stamp = today.get(t);
+                if (stamp == null || !IndexCompatibility.fieldStamps(snap, t, field).contains(stamp)) return null;
+                first = field;
+            }
+            return new IndexHint(first.name(), source == IdSource.HEADER ? null : first.type().wire(),
+                    IndexCompatibility.substitutable(first));
+        };
+    }
+
+    /** One-shot form of {@link #hints}; a request with many dimensions uses {@link #hints} once. */
+    public IndexHint hint(ResolvedSource src, StreamDimension d) {
+        return hints(src).apply(d);
     }
 
     public IndexRead density(ResolvedSource src, StreamQuery q) {

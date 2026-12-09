@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.function.Function;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -73,8 +74,9 @@ public class StreamService {
         });
         List<String> types = src.entityType() != null ? List.of(src.entityType().type())
                 : src.isEntity() ? List.of() : catalog.entityTypesForTopics(src.laneTopics());
+        Function<StreamDimension, IndexHint> hints = indexReads.hints(src);   // one registry snapshot per request
         List<FieldPath> paths = sampler.result().stream()
-                .map(p -> p.withIndexed(indexReads.hint(src, new StreamDimension(StreamDimension.Kind.JSON, p.path()))))
+                .map(p -> p.withIndexed(hints.apply(new StreamDimension(StreamDimension.Kind.JSON, p.path()))))
                 .toList();
         return new FieldsResponse(paths, types, messageTypes[0], sampled);
     }
@@ -131,9 +133,10 @@ public class StreamService {
             }
             return new HeaderKeysResponse(keys, sampled);
         });
-        // the hints come after the query, off the pool thread's statement; one registry snapshot per request
+        // hints are attached on the caller's thread after the query (never in the row mapper), from one snapshot per request
+        Function<StreamDimension, IndexHint> hints = indexReads.hints(src);
         return new HeaderKeysResponse(r.keys().stream()
-                .map(k -> k.withIndexed(indexReads.hint(src, new StreamDimension(StreamDimension.Kind.HEADER, k.key()))))
+                .map(k -> k.withIndexed(hints.apply(new StreamDimension(StreamDimension.Kind.HEADER, k.key()))))
                 .toList(), r.sampled());
     }
 

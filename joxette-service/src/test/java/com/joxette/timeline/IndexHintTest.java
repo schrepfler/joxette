@@ -116,16 +116,60 @@ class IndexHintTest {
         FieldPath p = new FieldPath("$.x", 1.0, 1, List.of());
         HeaderKey k = new HeaderKey("h", 1.0, 1, List.of());
         if (hint) {
-            p = p.withIndexed(new IndexHint("x", "string"));
-            k = k.withIndexed(new IndexHint("h", null));
+            p = p.withIndexed(new IndexHint("x", "string", true));
+            k = k.withIndexed(new IndexHint("h", null, true));
         }
         String path = MAPPER.writeValueAsString(p);
         String key = MAPPER.writeValueAsString(k);
         assertThat(path.contains("\"indexed\"")).isEqualTo(hint);
         assertThat(key.contains("\"indexed\"")).isEqualTo(hint);
         if (hint) {
-            assertThat(path).contains("\"indexed\":{\"name\":\"x\",\"type\":\"string\"}");
-            assertThat(key).contains("\"indexed\":{\"name\":\"h\"}");
+            assertThat(path).contains("\"indexed\":{\"name\":\"x\",\"type\":\"string\",\"substitutes\":true}");
+            assertThat(key).contains("\"indexed\":{\"name\":\"h\",\"substitutes\":true}");
         }
+    }
+
+    @ParameterizedTest(name = "{0}: substitutes={1}")
+    @CsvSource({"$.price, false", "$.status, true"})
+    void hint_saysWhetherReadsSubstituteTheField(String path, boolean substitutes) {
+        IndexReadResolver r = resolver(true, () -> true, newest(true));
+        assertThat(r.hint(src("b"), new StreamDimension(StreamDimension.Kind.JSON, path)).substitutes()).isEqualTo(substitutes);
+    }
+
+    @org.junit.jupiter.api.Test
+    void hint_prefersASubstitutableFieldOverANonSubstitutableOneOfTheSamePath() {
+        IndexedFieldConfig asDouble = new IndexedFieldConfig("statusD", IdSource.VALUE, "$.status", IndexedFieldType.DOUBLE);
+        TopicIndexPlan plan = TopicIndexPlan.build("a", List.of(), List.of(asDouble, STATUS));
+        StampRegistry.Snapshot s = new StampRegistry.Snapshot(Map.of(plan.stamp(), TopicIndexPlan.parseCanonical(plan.canonicalConfig())),
+                Map.of("a", List.of(plan.stamp())), Map.of("a", plan.fields()), Set.of("general_a"));
+        IndexReadResolver r = new IndexReadResolver(new StampRegistry(() -> s), () -> true, t -> null, t -> plan.stamp());
+
+        assertThat(r.hint(src("a"), new StreamDimension(StreamDimension.Kind.JSON, "$.status")))
+                .isEqualTo(new IndexHint("status", "string", true));
+    }
+
+    @org.junit.jupiter.api.Test
+    void hints_takeOneSnapshotAndOneStampPerTopic_howeverManyDimensionsAreAsked() {
+        AtomicInteger loads = new AtomicInteger();
+        AtomicInteger stamps = new AtomicInteger();
+        StampRegistry.Snapshot s = snapshot(false);
+        IndexReadResolver r = new IndexReadResolver(new StampRegistry(() -> { loads.incrementAndGet(); return s; }), () -> true,
+                t -> null, t -> { stamps.incrementAndGet(); return newest(false).apply(t); });
+
+        Function<StreamDimension, IndexHint> hints = r.hints(src("a,b"));
+        for (int i = 0; i < 20; i++) hints.apply(new StreamDimension(StreamDimension.Kind.JSON, "$.price"));
+
+        assertThat(loads.get()).isEqualTo(1);
+        assertThat(stamps.get()).isEqualTo(2);
+    }
+
+    @org.junit.jupiter.api.Test
+    void hints_withReadsOff_isConstantNullWithoutLoading() {
+        AtomicInteger loads = new AtomicInteger();
+        StampRegistry.Snapshot s = snapshot(false);
+        IndexReadResolver r = new IndexReadResolver(new StampRegistry(() -> { loads.incrementAndGet(); return s; }), () -> false,
+                t -> null, newest(false));
+        assertThat(r.hints(src("a")).apply(new StreamDimension(StreamDimension.Kind.JSON, "$.price"))).isNull();
+        assertThat(loads.get()).isZero();
     }
 }

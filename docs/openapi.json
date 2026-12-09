@@ -9983,9 +9983,14 @@
             "example" : "status"
           },
           "type" : {
-            "type" : [ "string", "null" ],
+            "type" : "string",
             "description" : "Declared type; absent for header keys",
             "example" : "string"
+          },
+          "substitutes" : {
+            "type" : "boolean",
+            "description" : "Whether reads substitute this field for the path or key (spec 8.1 types: string/long/boolean values, string headers). Promise faster reads only when true.",
+            "example" : true
           }
         }
       },

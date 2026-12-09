@@ -378,4 +378,28 @@ class StreamServiceIndexTest {
         verify(spied, atLeastOnce()).query(captor.capture(), any(StreamQueryExecutor.RowMapper.class));
         return captor.getAllValues().stream().map(qq -> qq.sql() + " " + qq.params()).toList();
     }
+
+    /** Hints on /fields: attached when reads are on (one registry load), absent from the response when off. */
+    @ParameterizedTest(name = "read-enabled={0}")
+    @ValueSource(booleans = {true, false})
+    void fields_attachIndexedHints_onlyWhenReadsAreOn(boolean readEnabled) throws Exception {
+        row(1, "{\"id\":\"f1\",\"status\":\"LIVE\",\"other\":1}", true);
+        MessageRouter router = realRouter();
+        StampRegistry registry = new StampRegistry(() -> {
+            loads.incrementAndGet();
+            return new StampRegistry.Snapshot(Map.of(PLAN.stamp(), TopicIndexPlan.parseCanonical(PLAN.canonicalConfig())),
+                    Map.of("feed", List.of(PLAN.stamp())), Map.of("feed", PLAN.fields()), Set.of("general_feed"));
+        });
+        StreamSql sql = new StreamSql();
+        StreamService svc = new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router),
+                executor, new IndexReadResolver(registry, () -> readEnabled, TODAY, t -> PLAN.stamp()));
+
+        FieldsResponse r = svc.fields(q("partition", null, null), 100);
+
+        assertThat(r.paths()).extracting(FieldPath::path).contains("$.status", "$.other");
+        assertThat(r.paths().stream().filter(f -> f.path().equals("$.status")).findFirst().orElseThrow().indexed())
+                .isEqualTo(readEnabled ? new IndexHint("status", "string", true) : null);
+        assertThat(r.paths().stream().filter(f -> f.path().equals("$.other")).findFirst().orElseThrow().indexed()).isNull();
+        assertThat(loads.get()).isEqualTo(readEnabled ? 1 : 0);
+    }
 }

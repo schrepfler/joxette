@@ -243,3 +243,14 @@ table whose `metadata` column isn't VARIANT. Dim chips always decode. Topic-sour
 row's metadata when its stamp routes exactly the entity types this node's router routes for the topic today,
 otherwise from the router as before. The registry
 is refreshed every 30 s and after each router reload on this node.
+
+### `indexed` hints on `/timeline/fields` and `/timeline/header-keys`
+
+With reads on, each detected path or header key may carry `indexed: {name, type?, substitutes}`: the indexed field that
+stores it on every source topic, where the stamp each topic writes today (the live router's, not merely the newest
+registered one) is registered and contains that field. `type` is absent for header keys. The hint appears for any
+declared field type, but reads only stand a field in for the path when `substitutes` is true (string, long or boolean
+values; string headers and keys): a UI should promise faster reads only then. A multi-topic source gets a hint only when
+every topic indexes the path with the same field. `entity_only` topic sources may get an advisory hint (their general
+table isn't written). With reads off, or when no field qualifies, `indexed` is absent and the response is unchanged. The
+hints are computed once per request from one registry snapshot.
