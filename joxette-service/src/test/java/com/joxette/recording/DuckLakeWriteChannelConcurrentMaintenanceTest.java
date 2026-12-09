@@ -48,7 +48,6 @@ import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -98,7 +97,10 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
                     + " kafka_partition, kafka_timestamp, headers) SELECT " + at + ", 'p-' || i, 0, '" + TOPIC
                     + "', i, 0, " + at + ", [] FROM range(2000) r(i)");
             st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES"
-                    + " ('payment', 16, 7)");
+                    + " ('payment', 16, 7), ('order', 1, NULL)");   // one bucket: the fixture's orders are in bucket 0
+            // the index wrote to the topic (stamp s1), so erasures and retention scrub its general rows
+            st.execute("INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at) VALUES ('s1', '" + TOPIC
+                    + "', '{}', now())");
         }
         meters = new SimpleMeterRegistry();
         JoxetteProperties props = new JoxetteProperties();
@@ -188,45 +190,45 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
     }
 
     /**
-     * Another connection (as retention, compaction or another process would) deletes from and updates the recorder's
-     * tables in a loop. The recorder loses commit races; each is retried at once and counted, the sink stays HEALTHY.
+     * Smoke test on a real catalog: another connection (as retention, compaction or another process would) deletes from
+     * and updates the recorder's tables every 7 ms. The recorder loses commit races; each is retried at once and counted,
+     * the sink stays HEALTHY. (The retry budget itself is proven deterministically by
+     * {@link DuckLakeWriteChannelDrainResilienceTest}; a zero-gap adversary loop could, under CPU starvation, win more
+     * races in a row than any budget allows, which no production adversary does.)
      */
     @Test
     void aWriteThatLosesACommitRace_isRetriedAtOnce_withoutDegradingTheSink() throws Exception {
         open();
         Connection other = ((DuckDBConnection) conn).duplicate();
-        AtomicBoolean stop = new AtomicBoolean();
         AtomicLong maintenanceRuns = new AtomicLong();
-        Thread maintenance = Thread.ofVirtual().start(() -> {
-            long i = 0;
-            while (!stop.get()) {
+        AtomicLong next = new AtomicLong();
+        ScheduledExecutorService adversary = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
+        adversary.scheduleWithFixedDelay(() -> {
+            long i = next.getAndIncrement();
+            try (Statement st = other.createStatement()) {
+                st.execute("BEGIN TRANSACTION");
+                st.execute("UPDATE " + GENERAL + " SET metadata = NULL WHERE kafka_offset = " + (i % 2000)
+                        + " AND metadata IS NOT NULL");
+                st.execute("DELETE FROM lake.main.entity_payment WHERE kafka_offset = " + (i % 2000));
+                st.execute("COMMIT");
+                maintenanceRuns.incrementAndGet();
+            } catch (SQLException e) {
                 try (Statement st = other.createStatement()) {
-                    st.execute("BEGIN TRANSACTION");
-                    st.execute("UPDATE " + GENERAL + " SET metadata = NULL WHERE kafka_offset = " + (i % 2000)
-                            + " AND metadata IS NOT NULL");
-                    st.execute("DELETE FROM lake.main.entity_payment WHERE kafka_offset = " + (i % 2000));
-                    st.execute("COMMIT");
-                    maintenanceRuns.incrementAndGet();
-                } catch (SQLException e) {
-                    try (Statement st = other.createStatement()) {
-                        st.execute("ROLLBACK");
-                    } catch (SQLException ignored) {
-                        // nothing open
-                    }
+                    st.execute("ROLLBACK");
+                } catch (SQLException ignored) {
+                    // nothing open
                 }
-                i++;
             }
-        });
+        }, 0, 7, TimeUnit.MILLISECONDS);
         try (Recorder recorder = new Recorder(10)) {
-            // a batch every 10 ms leaves the maintenance loop gaps to commit in, some inside a recorder's INSERT
             await().atMost(Duration.ofSeconds(60)).until(() -> conflicts() >= 2 || recorder.failure.get() != null
                     || channel.getSinkState() != DuckLakeWriteChannel.SinkState.HEALTHY);
             recorder.close();
-            stop.set(true);
-            maintenance.join(Duration.ofSeconds(30));
+            adversary.shutdown();
+            assertThat(adversary.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
             assertSinkStayedHealthyAndLostNothing(recorder);
         } finally {
-            stop.set(true);
+            adversary.shutdownNow();
             other.close();
         }
         assertThat(maintenanceRuns.get()).isPositive();

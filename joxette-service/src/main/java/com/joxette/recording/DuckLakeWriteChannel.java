@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Collection;
@@ -126,10 +127,30 @@ public class DuckLakeWriteChannel {
 
     /**
      * Prompt retries of a batch that lost a DuckLake commit race (another transaction deleted from or updated the table
-     * it appends to), before the failure takes the normal transient path. A conflict is not an outage: the sink state
-     * does not change.
+     * it appends to), before the failure takes the normal transient path: up to this many lost races per batch, within
+     * {@link #COMMIT_CONFLICT_BUDGET}, with jittered sleeps of at most {@link #COMMIT_CONFLICT_MAX_SLEEP_MS}. A conflict
+     * means another transaction made progress, never an outage: the sink state does not change while retrying.
      */
-    static final int COMMIT_CONFLICT_RETRIES = 5;
+    static final int COMMIT_CONFLICT_MAX_ATTEMPTS = 20;
+    static final Duration COMMIT_CONFLICT_BUDGET = Duration.ofSeconds(5);
+    static final long COMMIT_CONFLICT_MAX_SLEEP_MS = 200;
+    private volatile int commitConflictMaxAttempts = COMMIT_CONFLICT_MAX_ATTEMPTS;
+    private volatile Duration commitConflictBudget = COMMIT_CONFLICT_BUDGET;
+    /** Why the sink is DEGRADED, for {@link SinkDegradedException}'s message. */
+    private volatile String degradedReason = "object store unreachable";
+    /** Runs each general INSERT; a test seam for injecting failures (set before {@link #start()}). */
+    private CassetteBatchWriter.Execution generalWriteExecution = PreparedStatement::executeUpdate;
+
+    void setGeneralWriteExecution(CassetteBatchWriter.Execution execution) {
+        this.generalWriteExecution = execution;
+    }
+
+    /** Test seam: the commit-conflict retry budget. */
+    void setCommitConflictBudget(int maxAttempts, Duration budget) {
+        this.commitConflictMaxAttempts = maxAttempts;
+        this.commitConflictBudget = budget;
+    }
+
     /** How long {@link #submitMaintenance} waits for a free slot before failing fast. */
     static final Duration MAINTENANCE_ENQUEUE_TIMEOUT = Duration.ofSeconds(1);
     /**
@@ -180,7 +201,7 @@ public class DuckLakeWriteChannel {
         channel = Channel.newBufferedChannel(capacity);
         joxetteMetrics.registerWriteChannelDepthGauge(() -> inFlight.size());
         joxetteMetrics.registerSinkStateGauge(() -> sinkStateOrdinal(sinkState.get()));
-        WriterSet writers = new WriterSet(duckDbConnection);
+        WriterSet writers = new WriterSet(duckDbConnection, generalWriteExecution);
         maintenanceConnection = duckDbConnection.unwrap(org.duckdb.DuckDBConnection.class).duplicate();
         try (java.sql.Statement set = maintenanceConnection.createStatement()) {
             // SET is per connection (as for the stream timeline's and reconciliation's duplicates)
@@ -262,7 +283,7 @@ public class DuckLakeWriteChannel {
     public WriteResult submit(WriteBatch batch) throws InterruptedException {
         SinkState state = sinkState.get();
         if (state == SinkState.DEGRADED) {
-            throw new SinkDegradedException("Sink is DEGRADED (object store unreachable) for topic " + batch.topic());
+            throw new SinkDegradedException("Sink is DEGRADED (" + degradedReason + ") for topic " + batch.topic());
         }
         if (state == SinkState.FAILED) {
             throw new SinkDegradedException("Sink is FAILED (max retries exhausted) for topic " + batch.topic());
@@ -326,7 +347,7 @@ public class DuckLakeWriteChannel {
                     break;
                 }
                 if (received instanceof MaintenanceTask<?> task) {
-                    task.runOn(maintenanceConnection);
+                    runMaintenance(task);
                 } else {
                     processBatch((WriteBatch) received, writers);
                 }
@@ -340,6 +361,23 @@ public class DuckLakeWriteChannel {
                 log.warn("Error closing the maintenance connection: {}", e.getMessage());
             }
             log.info("Write drain loop finished");
+        }
+    }
+
+    /**
+     * Runs one maintenance task. Whatever it throws completes its own future (exceptionally) and the drain goes on to
+     * the next batch: a task's {@link Error} (an assertion, a {@link StackOverflowError}, a linkage error) must not stop
+     * recording. Only a {@link VirtualMachineError} other than {@link StackOverflowError} (out of memory, an internal
+     * JVM error) is rethrown and ends the drain, since nothing can be trusted to work after it.
+     */
+    private void runMaintenance(MaintenanceTask<?> task) {
+        try {
+            task.runOn(maintenanceConnection);
+        } catch (VirtualMachineError fatal) {
+            if (!(fatal instanceof StackOverflowError)) throw fatal;
+            log.error("Maintenance task '{}' failed; the drain carries on", task.description, fatal);
+        } catch (Throwable t) {
+            log.error("Maintenance task '{}' failed; the drain carries on", task.description, t);
         }
     }
 
@@ -447,7 +485,7 @@ public class DuckLakeWriteChannel {
             } catch (Throwable t) {
                 DuckDbSession.rollbackQuietly(connection, "maintenance: " + description);
                 result.completeExceptionally(t);
-                if (t instanceof Error err) throw err;
+                if (t instanceof Error err) throw err;   // the drain decides (runMaintenance)
             }
         }
 
@@ -507,6 +545,7 @@ public class DuckLakeWriteChannel {
         long delayMs = writeRetryInitialMs;
         int attempt = 0;
         int conflicts = 0;
+        long firstConflictNanos = 0;
         // The general INSERT commits on its own (autocommit) before the entity INSERTs: once it succeeded, a retry
         // after an entity-side failure must not write the general rows again. Entity rows of one type that committed
         // before another type's INSERT failed are written again on retry; dedup on read removes those duplicates.
@@ -542,6 +581,7 @@ public class DuckLakeWriteChannel {
                     log.info("Write succeeded for topic '{}' after {} retries — sink recovering to HEALTHY",
                             batch.topic(), attempt);
                     sinkState.set(SinkState.HEALTHY);
+                    degradedReason = "object store unreachable";
                 }
                 batch.result().complete(new WriteResult(batch.topic(), written, batch.sourceRecords().size()));
                 // Dispatched in its OWN try/catch, deliberately outside the write-retry logic
@@ -573,15 +613,22 @@ public class DuckLakeWriteChannel {
                 return;
 
             } catch (Exception e) {
-                if (DuckDbErrors.isCommitConflict(e) && conflicts < COMMIT_CONFLICT_RETRIES) {
-                    // Lost a commit race to a transaction that deleted from / updated this table (retention, a GDPR
-                    // scrub from another process, compaction). Not an outage: retry promptly, sink state unchanged.
+                boolean conflict = DuckDbErrors.isCommitConflict(e);
+                if (conflict) {
                     conflicts++;
                     commitConflictCounters.computeIfAbsent(batch.topic(), joxetteMetrics::writeCommitConflicts)
                             .increment();
-                    long jitterMs = ThreadLocalRandom.current().nextLong(5, 20L * conflicts + 6);
+                    if (conflicts == 1) firstConflictNanos = System.nanoTime();
+                }
+                long conflictNanos = conflict ? System.nanoTime() - firstConflictNanos : 0;
+                if (conflict && conflicts <= commitConflictMaxAttempts
+                        && conflictNanos < commitConflictBudget.toNanos()) {
+                    // Lost a commit race to a transaction that deleted from / updated this table (retention, a GDPR
+                    // scrub from another process, compaction). Not an outage: retry promptly, sink state unchanged.
+                    long jitterMs = ThreadLocalRandom.current().nextLong(5,
+                            Math.min(COMMIT_CONFLICT_MAX_SLEEP_MS, 20L * conflicts) + 6);
                     log.debug("Write for topic '{}' lost a commit race (conflict {}/{}), retrying in {} ms: {}",
-                            batch.topic(), conflicts, COMMIT_CONFLICT_RETRIES, jitterMs, rootMessage(e));
+                            batch.topic(), conflicts, commitConflictMaxAttempts, jitterMs, rootMessage(e));
                     try {
                         Thread.sleep(jitterMs);
                     } catch (InterruptedException ie) {
@@ -619,9 +666,17 @@ public class DuckLakeWriteChannel {
                 attempt++;
                 // Transition to DEGRADED on first transient failure so consumers pause
                 if (attempt == 1) {
+                    if (conflict) {
+                        degradedReason = "commit conflicts persisted";
+                        log.warn("Sink DEGRADED for topic '{}': commit conflicts persisted ({} lost commit races over {} ms;"
+                                        + " another transaction keeps changing the table) — consumers will pause: {}",
+                                batch.topic(), conflicts, conflictNanos / 1_000_000, rootMessage(e));
+                    } else {
+                        degradedReason = "object store unreachable";
+                        log.warn("Sink DEGRADED for topic '{}': object store unreachable — consumers will pause",
+                                batch.topic());
+                    }
                     sinkState.set(SinkState.DEGRADED);
-                    log.warn("Sink DEGRADED for topic '{}': object store unreachable — consumers will pause",
-                            batch.topic());
                 }
 
                 // Escalate to FAILED after max attempts
@@ -637,8 +692,8 @@ public class DuckLakeWriteChannel {
                     return;
                 }
 
-                log.warn("Transient object-store failure for topic '{}' (attempt {}/{}), retrying in {} ms: {}",
-                        batch.topic(), attempt,
+                log.warn("{} for topic '{}' (attempt {}/{}), retrying in {} ms: {}",
+                        conflict ? "Commit conflict persisted" : "Transient object-store failure", batch.topic(), attempt,
                         writeRetryMaxAttempts < 0 ? "∞" : writeRetryMaxAttempts,
                         delayMs, rootMessage(e));
                 try {
@@ -750,17 +805,19 @@ public class DuckLakeWriteChannel {
         private static final Logger log = LoggerFactory.getLogger(WriterSet.class);
 
         private final Connection sharedConn;
+        private final CassetteBatchWriter.Execution generalExecution;
         private final Map<String, CassetteBatchWriter> generalWriters = new HashMap<>();
         private EntityCassetteBatchWriter entityWriter;
 
-        WriterSet(Connection sharedConn) {
+        WriterSet(Connection sharedConn, CassetteBatchWriter.Execution generalExecution) {
             this.sharedConn = sharedConn;
+            this.generalExecution = generalExecution;
         }
 
         CassetteBatchWriter generalWriterFor(String topic) throws SQLException {
             CassetteBatchWriter w = generalWriters.get(topic);
             if (w == null) {
-                w = new CassetteBatchWriter(topic, sharedConn);
+                w = new CassetteBatchWriter(topic, sharedConn, generalExecution);
                 generalWriters.put(topic, w);
             }
             return w;
