@@ -9973,6 +9973,22 @@
           }
         }
       },
+      "IndexHint" : {
+        "type" : "object",
+        "description" : "The indexed field that stores this path or header on every source topic",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "description" : "Indexed field name (metadata.fields.<name>)",
+            "example" : "status"
+          },
+          "type" : {
+            "type" : [ "string", "null" ],
+            "description" : "Declared type; absent for header keys",
+            "example" : "string"
+          }
+        }
+      },
       "TimelineHeaderKey" : {
         "type" : "object",
         "description" : "A header key seen in the rows read",
@@ -9997,6 +10013,10 @@
             "items" : {
               "type" : "string"
             }
+          },
+          "indexed" : {
+            "$ref" : "#/components/schemas/IndexHint",
+            "description" : "The indexed field for this key, when every source topic indexes it; absent otherwise"
           }
         }
       },
@@ -10039,6 +10059,10 @@
             "items" : {
               "type" : "string"
             }
+          },
+          "indexed" : {
+            "$ref" : "#/components/schemas/IndexHint",
+            "description" : "The indexed field for this path, when every source topic indexes it; absent otherwise"
           }
         }
       },

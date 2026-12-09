@@ -58,7 +58,7 @@ public class StreamTimelineConfig {
      */
     @Bean
     public IndexReadResolver indexReadResolver(StampRegistry stampRegistry, JoxetteProperties properties, MessageRouter router) {
-        return IndexReadResolver.fromProperties(stampRegistry, properties.getIndex(), router::routedEntityTypes);
+        return IndexReadResolver.fromProperties(stampRegistry, properties.getIndex(), router::routedEntityTypes, router::currentStamp);
     }
 
     @Bean

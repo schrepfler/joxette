@@ -367,6 +367,16 @@ public class MessageRouter {
     }
 
     /**
+     * The stamp {@code topic}'s rows are written with today (the live plan's), or null when the topic writes no index
+     * metadata: no plan was built and registered for it, or the plan is empty. Readers use it for the {@code indexed}
+     * hints (spec 8.4), since the newest registered stamp can be stale after a config revert or a failed plan.
+     */
+    public String currentStamp(String topic) {
+        TopicIndexPlan plan = this.tables.plans().get(topic);
+        return plan == null || plan.isEmpty() ? null : plan.stamp();
+    }
+
+    /**
      * The entity routes {@link #route} produces for {@code message}, without logging, counting failures or checking
      * conflicts. Read paths (the stream timeline) use it to attribute events with exactly the recorder's rules.
      */

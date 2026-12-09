@@ -63,6 +63,7 @@ public final class IndexReadResolver {
     private final StampRegistry registry;
     private final BooleanSupplier enabled;
     private final Function<String, Set<String>> todaysTypes;
+    private final Function<String, String> todaysStamp;
 
     /** Without the live router: event attribution never reads metadata. */
     public IndexReadResolver(StampRegistry registry, BooleanSupplier enabled) {
@@ -74,9 +75,19 @@ public final class IndexReadResolver {
      *                    null: unknown, attribution falls back to the router
      */
     public IndexReadResolver(StampRegistry registry, BooleanSupplier enabled, Function<String, Set<String>> todaysTypes) {
+        this(registry, enabled, todaysTypes, topic -> null);
+    }
+
+    /**
+     * @param todaysStamp topic → the stamp the live router writes for it today ({@code MessageRouter.currentStamp}); null:
+     *                    none, so {@link #hint} says nothing for the topic
+     */
+    public IndexReadResolver(StampRegistry registry, BooleanSupplier enabled, Function<String, Set<String>> todaysTypes,
+                             Function<String, String> todaysStamp) {
         this.registry = registry;
         this.enabled = enabled;
         this.todaysTypes = todaysTypes;
+        this.todaysStamp = todaysStamp;
     }
 
     /**
@@ -88,6 +99,13 @@ public final class IndexReadResolver {
         return new IndexReadResolver(registry, () -> index.isEnabled() && index.isReadEnabled(), todaysTypes);
     }
 
+    /** As above, with the live router's stamp per topic for the {@code indexed} hints. */
+    public static IndexReadResolver fromProperties(StampRegistry registry, JoxetteProperties.Index index,
+                                                   Function<String, Set<String>> todaysTypes,
+                                                   Function<String, String> todaysStamp) {
+        return new IndexReadResolver(registry, () -> index.isEnabled() && index.isReadEnabled(), todaysTypes, todaysStamp);
+    }
+
     /** A resolver that never reads the index. */
     public static IndexReadResolver disabled() {
         return new IndexReadResolver(null, () -> false);
@@ -95,6 +113,37 @@ public final class IndexReadResolver {
 
     private boolean on() {
         return registry != null && enabled.getAsBoolean();
+    }
+
+    /**
+     * Spec 8.4: the indexed field that stores {@code d} on every source topic, or null. A topic qualifies when today's
+     * config has a field with that source and expression (any type) and the stamp the live router writes for it today is
+     * registered and contains exactly that field; the newest registered stamp is not trusted (it can be stale after a
+     * revert or a failed plan). Every topic must agree on the same field. Null when reads are off (no registry load), when
+     * a source table has no VARIANT {@code metadata}, or for a dimension that is neither json nor header. One snapshot per
+     * call; callers take it once per request, not per row.
+     */
+    public IndexHint hint(ResolvedSource src, StreamDimension d) {
+        if (!on()) return null;
+        IdSource source = switch (d.kind()) {
+            case JSON -> IdSource.VALUE;
+            case HEADER -> IdSource.HEADER;
+            default -> null;
+        };
+        List<String> topics = src.laneTopics();
+        if (source == null || topics.isEmpty()) return null;
+        StampRegistry.Snapshot snap = registry.current();
+        if (!snap.variantTables().containsAll(tables(src))) return null;
+        IndexedFieldConfig first = null;
+        for (String t : topics) {
+            IndexedFieldConfig field = snap.currentFields().getOrDefault(t, List.of()).stream()
+                    .filter(f -> f.source() == source && d.arg().equals(f.expression())).findFirst().orElse(null);
+            if (field == null || (first != null && !first.equals(field))) return null;
+            String today = todaysStamp.apply(t);
+            if (today == null || !IndexCompatibility.fieldStamps(snap, t, field).contains(today)) return null;
+            first = field;
+        }
+        return new IndexHint(first.name(), source == IdSource.HEADER ? null : first.type().wire());
     }
 
     public IndexRead density(ResolvedSource src, StreamQuery q) {

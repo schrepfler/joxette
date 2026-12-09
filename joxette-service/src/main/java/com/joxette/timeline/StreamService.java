@@ -73,7 +73,10 @@ public class StreamService {
         });
         List<String> types = src.entityType() != null ? List.of(src.entityType().type())
                 : src.isEntity() ? List.of() : catalog.entityTypesForTopics(src.laneTopics());
-        return new FieldsResponse(sampler.result(), types, messageTypes[0], sampled);
+        List<FieldPath> paths = sampler.result().stream()
+                .map(p -> p.withIndexed(indexReads.hint(src, new StreamDimension(StreamDimension.Kind.JSON, p.path()))))
+                .toList();
+        return new FieldsResponse(paths, types, messageTypes[0], sampled);
     }
 
     // ------------------------------------------------------------------ values
@@ -115,7 +118,7 @@ public class StreamService {
             throw ValidationException.field("q", "longer than " + StreamLimits.MAX_HEADER_KEY_QUERY_CHARS + " characters");
         }
         ResolvedSource src = catalog.resolve(q);
-        return executor.query(sql.headerKeys(src, q.from(), q.to(), text, limit), rs -> {
+        HeaderKeysResponse r = executor.query(sql.headerKeys(src, q.from(), q.to(), text, limit), rs -> {
             long sampled = 0;   // with a search every row of the window is read: may pass an int
             List<HeaderKey> keys = new ArrayList<>();
             while (rs.next()) {
@@ -128,6 +131,10 @@ public class StreamService {
             }
             return new HeaderKeysResponse(keys, sampled);
         });
+        // the hints come after the query, off the pool thread's statement; one registry snapshot per request
+        return new HeaderKeysResponse(r.keys().stream()
+                .map(k -> k.withIndexed(indexReads.hint(src, new StreamDimension(StreamDimension.Kind.HEADER, k.key()))))
+                .toList(), r.sampled());
     }
 
     private static List<String> strings(java.sql.Array array) throws SQLException {
