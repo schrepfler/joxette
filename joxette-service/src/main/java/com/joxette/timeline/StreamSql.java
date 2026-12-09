@@ -61,7 +61,14 @@ public final class StreamSql {
     // ------------------------------------------------------------------ density
 
     public SqlQuery density(ResolvedSource src, StreamQuery q, long stepSeconds, Instant alignedFrom, Instant alignedTo) {
-        Sql s = new Sql();
+        return density(src, q, stepSeconds, alignedFrom, alignedTo, IndexRead.NONE);
+    }
+
+    /** {@link #density(ResolvedSource, StreamQuery, long, Instant, Instant)} reading the metadata index per {@code index}. */
+    public SqlQuery density(ResolvedSource src, StreamQuery q, long stepSeconds, Instant alignedFrom, Instant alignedTo,
+                            IndexRead index) {
+        Sql s = new Sql(index);
+        s.armFilters = q.serverFilters();
         s.text("WITH src AS (");
         source(s, src, alignedFrom, alignedTo);
         s.text("), keyed AS (SELECT ");
@@ -127,7 +134,14 @@ public final class StreamSql {
     /** @param withRaw whether to select {@code kafka_value} and {@code headers} (only entity attribution reads them) */
     public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
                            List<EntityTypeBuckets> findEntityTypes, boolean withRaw) {
-        Sql s = new Sql();
+        return events(src, q, after, limit, find, findEntityTypes, withRaw, IndexRead.NONE);
+    }
+
+    /** {@link #events(ResolvedSource, StreamQuery, StreamCursor, int, StreamFind, List, boolean)} reading the index per {@code index}. */
+    public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
+                           List<EntityTypeBuckets> findEntityTypes, boolean withRaw, IndexRead index) {
+        Sql s = new Sql(index);
+        s.armFilters = q.serverFilters();
         boolean dims = !q.dims().isEmpty();
         boolean jsonDims = q.dims().stream().anyMatch(d -> d.key().kind() == StreamDimension.Kind.JSON);
         if (dims) {
@@ -227,7 +241,14 @@ public final class StreamSql {
      */
     public SqlQuery values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters, String prefix, int limit,
                            Instant from, Instant to) {
-        Sql s = new Sql();
+        return values(src, dim, filters, prefix, limit, from, to, IndexRead.NONE);
+    }
+
+    /** {@link #values(ResolvedSource, StreamDimension, List, String, int, Instant, Instant)} reading the index per {@code index}. */
+    public SqlQuery values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters, String prefix, int limit,
+                           Instant from, Instant to, IndexRead index) {
+        Sql s = new Sql(index);
+        s.armFilters = filters;
         s.text("WITH src AS (");
         source(s, src, from, to);
         s.text("), keyed AS (SELECT ");
@@ -280,43 +301,142 @@ public final class StreamSql {
 
     // ------------------------------------------------------------------ pieces
 
+    private static final String ROW_COLUMNS =
+            "kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value, headers, message_type";
+
+    /** A piece of a select's text: its column head or its base condition. */
+    @FunctionalInterface
+    private interface Piece {
+        void write(Sql s);
+    }
+
     private static void source(Sql s, ResolvedSource src, Instant from, Instant to) {
         if (src.entityType() != null) {
             // every entity of the type, from every topic (entity_only topics included)
-            s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                    + " headers, message_type, entity_id" + s.metadataColumn() + " FROM " + src.entityType().table() + " WHERE TRUE");
-            window(s, from, to);
+            select(s, h -> h.text("SELECT topic, " + ROW_COLUMNS + ", entity_id"), src.entityType().table(),
+                    w -> w.text("TRUE"), from, to);
             return;
         }
         if (src.entityLanes() != null) {
             List<String> topics = src.laneTopics();
-            s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                    + " headers, message_type, entity_id" + s.metadataColumn() + " FROM " + src.entityLanes().table() + " WHERE topic IN (");
-            for (int i = 0; i < topics.size(); i++) {
-                if (i > 0) s.text(", ");
-                s.param("CAST(? AS VARCHAR)", topics.get(i));
-            }
-            s.text(")");
-            window(s, from, to);
+            select(s, h -> h.text("SELECT topic, " + ROW_COLUMNS + ", entity_id"), src.entityLanes().table(), w -> {
+                w.text("topic IN (");
+                for (int i = 0; i < topics.size(); i++) {
+                    if (i > 0) w.text(", ");
+                    w.param("CAST(? AS VARCHAR)", topics.get(i));
+                }
+                w.text(")");
+            }, from, to);
             return;
         }
         if (src.isEntity()) {
             ResolvedSource.EntityTable e = src.entity();
-            s.text("SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                    + " headers, message_type, entity_id" + s.metadataColumn() + " FROM " + e.table() + " WHERE bucket = ")
-             .param("CAST(? AS INTEGER)", e.bucket())
-             .text(" AND entity_id = ").param("CAST(? AS VARCHAR)", e.id());
-            window(s, from, to);
+            select(s, h -> h.text("SELECT topic, " + ROW_COLUMNS + ", entity_id"), e.table(),
+                    w -> w.text("bucket = ").param("CAST(? AS INTEGER)", e.bucket())
+                          .text(" AND entity_id = ").param("CAST(? AS VARCHAR)", e.id()),
+                    from, to);
             return;
         }
         List<ResolvedSource.TopicTable> topics = src.topics();
         for (int i = 0; i < topics.size(); i++) {
             if (i > 0) s.text(" UNION ALL ");
-            s.text("SELECT ").param("CAST(? AS VARCHAR)", topics.get(i).topic())
-             .text(" AS topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key, kafka_value,"
-                     + " headers, message_type, CAST(NULL AS VARCHAR) AS entity_id" + s.metadataColumn()
-                     + " FROM " + topics.get(i).table() + " WHERE TRUE");
+            String topic = topics.get(i).topic();
+            select(s, h -> h.text("SELECT ").param("CAST(? AS VARCHAR)", topic)
+                            .text(" AS topic, " + ROW_COLUMNS + ", CAST(NULL AS VARCHAR) AS entity_id"),
+                    topics.get(i).table(), w -> w.text("TRUE"), from, to);
+        }
+    }
+
+    /**
+     * One base select of the {@code src} CTE: today's text exactly without an active index read; otherwise arm I
+     * (compatible stamp, nothing skipped: substituted dimensions read their members) UNION ALL arm F (every other row,
+     * read as today). Both arms project the same columns, so the outer statement reads {@code ix_k} either way.
+     */
+    private static void select(Sql s, Piece head, String table, Piece where, Instant from, Instant to) {
+        if (!s.index.active()) {
+            head.write(s);
+            extras(s, null);
+            s.text(" FROM " + table + " WHERE ");
+            where.write(s);
             window(s, from, to);
+            return;
+        }
+        head.write(s);
+        extras(s, Boolean.TRUE);
+        s.text(" FROM " + table + " WHERE ");
+        where.write(s);
+        window(s, from, to);
+        s.text(" AND ");
+        armCondition(s);
+        pushdown(s);
+        s.text(" UNION ALL ");
+        head.write(s);
+        extras(s, Boolean.FALSE);
+        s.text(" FROM " + table + " WHERE ");
+        where.write(s);
+        window(s, from, to);
+        // a NULL condition (NULL metadata, NULL stamp) is not arm I, so it is arm F: every row lands in exactly one arm
+        s.text(" AND NOT COALESCE(");
+        armCondition(s);
+        s.text(", FALSE)");
+    }
+
+    /**
+     * {@code ix_k} columns (arm I: the member; arm F: the decode expression; none outside arms), the attribution
+     * columns of an active read that asks for them, then the raw {@code metadata} column when requested.
+     */
+    private static void extras(Sql s, Boolean armI) {
+        if (armI != null) {
+            int k = 0;
+            for (Map.Entry<StreamDimension, String> m : s.index.members().entrySet()) {
+                s.text(", ");
+                if (armI) s.text("CAST(" + m.getValue() + " AS VARCHAR)");
+                else decode(s, m.getKey());
+                s.text(" AS ix_" + k++);
+            }
+            if (s.index.withMetadata()) {
+                s.text(", CAST(metadata.stamp AS VARCHAR) AS ix_stamp, CAST(metadata.entities AS JSON) AS ix_entities");
+            }
+        }
+        s.text(s.metadataColumn());
+    }
+
+    /** {@code (stamp IN (S) AND nothing skipped)}: arm I's condition; arm F is {@code NOT COALESCE(…, FALSE)}. */
+    private static void armCondition(Sql s) {
+        List<String> stamps = s.index.stamps();
+        s.text("(CAST(metadata.stamp AS VARCHAR) IN (");
+        for (int i = 0; i < stamps.size(); i++) {
+            if (i > 0) s.text(", ");
+            s.param("CAST(? AS VARCHAR)", stamps.get(i));
+        }
+        s.text(") AND metadata.skipped IS NULL)");
+    }
+
+    /**
+     * Arm I only: only-filters on substituted dimensions with concrete values, as {@code CAST(<member> AS VARCHAR) IN (…)},
+     * so they reach the Parquet reader whatever the optimizer does. The outer filter still applies (it is the same
+     * test there); a {@code (none)} value matches NULL, so a key holding one is left to the outer filter.
+     */
+    private static void pushdown(Sql s) {
+        for (Map.Entry<StreamDimension, List<String>> only : StreamFilter.onlyByKey(s.armFilters).entrySet()) {
+            String member = s.index.members().get(only.getKey());
+            if (member == null || only.getValue().contains(StreamLimits.NONE)) continue;
+            s.text(" AND CAST(" + member + " AS VARCHAR) IN (");
+            for (int i = 0; i < only.getValue().size(); i++) {
+                if (i > 0) s.text(", ");
+                s.param("CAST(? AS VARCHAR)", only.getValue().get(i));
+            }
+            s.text(")");
+        }
+    }
+
+    /** Arm F's expression for a substituted dimension: exactly what {@link #value} reads without the index. */
+    private static void decode(Sql s, StreamDimension d) {
+        switch (d.kind()) {
+            case KEY -> s.text(KEY_TEXT);
+            case HEADER -> s.text("headers_get(headers, ").param("CAST(? AS VARCHAR)", d.arg()).text(")");
+            case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", d.arg()).text("))");
+            default -> throw new IllegalArgumentException("not an indexed dimension: " + d);
         }
     }
 
@@ -327,7 +447,12 @@ public final class StreamSql {
 
     /** {@code COALESCE(CAST(<expr> AS VARCHAR), '(none)')}. */
     private static void value(Sql s, StreamDimension d) {
-        value(s, d, VALUE_TEXT, KEY_TEXT);
+        String column = s.column(d);
+        if (column == null) {
+            value(s, d, VALUE_TEXT, KEY_TEXT);
+            return;
+        }
+        s.text("COALESCE(CAST(" + column + " AS VARCHAR), '" + StreamLimits.NONE + "')");
     }
 
     /** {@link #value(Sql, StreamDimension)} with the value and key text read from {@code valueText} and {@code keyText}. */
@@ -492,10 +617,20 @@ public final class StreamSql {
     private static void find(Sql s, ResolvedSource src, StreamFind find, List<EntityTypeBuckets> entityTypes,
                              Instant from, Instant to) {
         switch (find.kind()) {
-            case KEY -> s.text(KEY_TEXT + " = ").param("CAST(? AS VARCHAR)", find.value());
+            case KEY -> {
+                String column = s.column(new StreamDimension(StreamDimension.Kind.KEY, null));
+                s.text((column != null ? column : KEY_TEXT) + " = ").param("CAST(? AS VARCHAR)", find.value());
+            }
             case TEXT -> s.text("contains(COALESCE(" + VALUE_TEXT + ", ''), ").param("CAST(? AS VARCHAR)", find.value()).text(")");
-            case JSON -> s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", find.path())
-                          .text(")) = ").param("CAST(? AS VARCHAR)", find.value());
+            case JSON -> {
+                String column = s.column(new StreamDimension(StreamDimension.Kind.JSON, find.path()));
+                if (column != null) {
+                    s.text(column + " = ").param("CAST(? AS VARCHAR)", find.value());
+                } else {
+                    s.text("TRY(json_extract_string(" + VALUE_TEXT + ", ").param("CAST(? AS VARCHAR)", find.path())
+                     .text(")) = ").param("CAST(? AS VARCHAR)", find.value());
+                }
+            }
             case ENTITY -> {
                 if (src.isEntity() || src.entityType() != null) {
                     s.text("entity_id = ").param("CAST(? AS VARCHAR)", find.value());
@@ -537,9 +672,32 @@ public final class StreamSql {
     private static final class Sql {
         private final StringBuilder sb = new StringBuilder();
         private final List<Object> params = new ArrayList<>();
+        /** The request's index read; {@link IndexRead#NONE} (or one without stamps) keeps every statement as before. */
+        final IndexRead index;
+        /** The statement's hide/only filters: arm I pushes the substituted only-filters into its scan. */
+        List<StreamFilter> armFilters = List.of();
 
         /** Project the raw {@code metadata} column from every source select (record lookups read it). */
         boolean metadataColumn;
+
+        Sql() {
+            this(IndexRead.NONE);
+        }
+
+        Sql(IndexRead index) {
+            this.index = index == null ? IndexRead.NONE : index;
+        }
+
+        /** {@code ix_k} for a dimension the active index read substitutes, or null (read it as today). */
+        String column(StreamDimension d) {
+            if (!index.active()) return null;
+            int k = 0;
+            for (StreamDimension m : index.members().keySet()) {
+                if (m.equals(d)) return "ix_" + k;
+                k++;
+            }
+            return null;
+        }
 
         String metadataColumn() {
             return metadataColumn ? ", metadata" : "";
