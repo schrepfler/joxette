@@ -922,3 +922,12 @@ End-to-end (Testcontainers Kafka + the service):
 9. Should the API gain a `name` alias for `messageType` (4.6)? Only if cheap, in the UI/API task that redesigns the
    matcher editor; the stream timeline's UI wiring of `matcher:<type>` (suggestions, chips, showing `label`) belongs to
    that UI work too.
+10. **Arm F's cost (measured in C8, `MetadataIndexReadExactnessTest`).** Arm F's
+    `NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)` can't be pruned by statistics, and a scan filtering on
+    `metadata` reads the whole VARIANT column of each row group it doesn't skip, so the arms statement reads every row
+    group's metadata whatever arm I skips; with default Parquet prefetching it also reads the ranges around those reads,
+    projected columns included. On one 20-row-group file with a realistic payload, an `only` filter read 61–63 % of the
+    `hide` control's bytes (density, values; string, long and entity filters) and about 3× the all-decode statement;
+    only density with an entity filter met the section 13 gate (6 %). Arm I alone reads 1 of 20 row groups. How should
+    arm F be restructured (e.g. skip it when stats prove every row group is all-indexed, a per-file "fully indexed"
+    marker, or a stamp-sorted layout) so that the index never reads more than the all-decode read?

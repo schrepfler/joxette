@@ -59,6 +59,9 @@ class StreamSqlIndexArmsTest {
     static final Map<StreamDimension, String> ALL_MEMBERS = members();
     static final IndexRead READ = new IndexRead(List.of(S1), ALL_MEMBERS, List.of(), false, false);
     static final IndexRead FULL = new IndexRead(List.of(S1, S2), ALL_MEMBERS, List.of(), false, false);
+    /** {@link #FULL} with sportId declared {@code long}: its only-filters also get the typed equality. */
+    static final IndexRead TYPED = new IndexRead(List.of(S1, S2), ALL_MEMBERS, List.of(), false, false,
+            java.util.Set.of(IndexRead.fieldMember("sportId")));
     static final IndexRead STATUS_ONLY = new IndexRead(List.of(S1, S2), Map.of(STATUS, IndexRead.fieldMember("status")),
             List.of(), false, false);
     static final byte[] BINARY_KEY = {(byte) 0xff, (byte) 0xfe, 0x00, 0x41};
@@ -477,7 +480,8 @@ class StreamSqlIndexArmsTest {
     static Stream<Arguments> parity() {
         List<Arguments> out = new ArrayList<>();
         for (String source : List.of("topics", "entityType", "entity", "entityLanes")) {
-            for (Map.Entry<String, IndexRead> read : Map.of("all members", FULL, "status only", STATUS_ONLY).entrySet()) {
+            for (Map.Entry<String, IndexRead> read : Map.of("all members", FULL, "status only", STATUS_ONLY,
+                    "typed long", TYPED).entrySet()) {
                 for (Request r : requests()) out.add(Arguments.of(source, read.getKey(), read.getValue(), r));
             }
         }
@@ -557,6 +561,47 @@ class StreamSqlIndexArmsTest {
         assertThat(q.sql()).contains(" AND CAST(metadata.fields.\"status\" AS VARCHAR) IN (CAST(? AS VARCHAR), CAST(? AS VARCHAR))")
                 .contains("UNION ALL").contains("NOT COALESCE((CAST(metadata.stamp AS VARCHAR) IN (CAST(? AS VARCHAR))");
         assertThat(q.params()).contains(S1, "LIVE", "OPEN");
+    }
+
+    static Stream<Arguments> typedLong() {
+        return Stream.of(
+                Arguments.of(new String[]{"10"}, " AND (CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))", List.of(10L)),
+                Arguments.of(new String[]{"10", "-3", "0"}, " AND (CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT)"
+                        + " OR CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT)"
+                        + " OR CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))", List.of(10L, -3L, 0L)),
+                // non-canonical text never equals a BIGINT's text: left out of the typed test
+                Arguments.of(new String[]{"010", "20", "+5", "-0", "1e1"}, " AND (CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))",
+                        List.of(20L)),
+                Arguments.of(new String[]{"x", "05", "99999999999999999999"}, null, List.of()));
+    }
+
+    @ParameterizedTest
+    @MethodSource("typedLong")
+    void aLongMembersOnlyFilter_addsOneTypedEqualityPerCanonicalValue_andAnswersAlike(String[] values, String typed,
+                                                                                     List<Long> typedParams) throws Exception {
+        String[] filters = java.util.Arrays.stream(values).map(v -> "only:json:$.sportId:" + v).toArray(String[]::new);
+        StreamQuery query = q("json:$.status", filters);
+        SqlQuery withTyped = sql.density(feed, query, 60, T0, T1, TYPED);
+
+        assertThat(withTyped.sql()).contains(" AND CAST(metadata.fields.\"sportId\" AS VARCHAR) IN (");
+        if (typed == null) {
+            assertThat(withTyped.sql()).doesNotContain("AS BIGINT) = CAST(? AS BIGINT)");
+        } else {
+            assertThat(withTyped.sql()).contains(typed);
+            assertThat(withTyped.params()).containsSubsequence(typedParams.toArray());
+        }
+        assertThat(sql.density(feed, query, 60, T0, T1, FULL).sql()).as("untyped reads add nothing")
+                .doesNotContain("AS BIGINT) = CAST(? AS BIGINT)");
+        mixedFixture();
+        assertThat(run(withTyped)).isEqualTo(run(sql.density(feed, query, 60, T0, T1)));
+        assertThat(run(sql.values(feed, STATUS, query.serverFilters(), null, 50, T0, T1, TYPED)))
+                .isEqualTo(run(sql.values(feed, STATUS, query.serverFilters(), null, 50, T0, T1)));
+    }
+
+    @Test
+    void longMembersMustBeMembers() {
+        assertThatThrownBy(() -> new IndexRead(List.of(S1), Map.of(), List.of(), false, false,
+                java.util.Set.of(IndexRead.fieldMember("sportId")))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

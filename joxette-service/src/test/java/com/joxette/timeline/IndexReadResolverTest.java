@@ -87,6 +87,15 @@ class IndexReadResolverTest {
     }
 
     @Test
+    void longFieldsAreMarked_forTheTypedPushdown_otherTypesAreNot() {
+        IndexRead r = resolver.density(TOPICS, q("json:$.status", "json:$.qty", "only:json:$.qty:3"));
+
+        assertThat(r.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.status"),
+                new StreamDimension(StreamDimension.Kind.JSON, "$.qty"));
+        assertThat(r.longMembers()).containsExactly(IndexRead.fieldMember("qty"));
+    }
+
+    @Test
     void aCandidateThatWouldEmptyS_isLeftToDecode() {
         // qty is only in NOW; payment is only routed by OLD: the payment filter stays a probe
         IndexRead r = resolver.density(TOPICS, q("json:$.qty", null, "only:entity:payment:p-1"));

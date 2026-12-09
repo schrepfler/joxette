@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -13,13 +14,20 @@ import java.util.regex.Pattern;
  * nothing are arm I. {@code members} maps each substituted json/header/key dimension to its VARIANT member path (in
  * column order: ix_0, ix_1, …). {@code entityTypes} are the entity types whose filters and find read
  * {@code metadata.entities} in arm I (topic sources). {@code lanesFromGeneral}: entity lanes read the general tables in
- * arm I. {@code withMetadata}: events also select the row's stamp and entities (attribution). Built from validated
- * names only; every stamp and value is bound.
+ * arm I. {@code withMetadata}: events also select the row's stamp and entities (attribution). {@code longMembers}: the
+ * members (values of {@code members}) whose field type is {@code long}; their only-filters also get a typed equality in
+ * arm I so BIGINT statistics can skip row groups. Built from validated names only; every stamp and value is bound.
  */
 public record IndexRead(List<String> stamps, Map<StreamDimension, String> members, List<String> entityTypes,
-                        boolean lanesFromGeneral, boolean withMetadata) {
+                        boolean lanesFromGeneral, boolean withMetadata, Set<String> longMembers) {
 
     public static final IndexRead NONE = new IndexRead(List.of(), Map.of(), List.of(), false, false);
+
+    /** Without long members. */
+    public IndexRead(List<String> stamps, Map<StreamDimension, String> members, List<String> entityTypes,
+                     boolean lanesFromGeneral, boolean withMetadata) {
+        this(stamps, members, entityTypes, lanesFromGeneral, withMetadata, Set.of());
+    }
 
     /** {@code metadata.fields."<name>"} for a name matching {@link TopicIndexPlan#FIELD_NAME}: nothing to escape. */
     private static final Pattern FIELD_MEMBER =
@@ -29,6 +37,10 @@ public record IndexRead(List<String> stamps, Map<StreamDimension, String> member
         stamps = List.copyOf(stamps);
         members = Collections.unmodifiableMap(new LinkedHashMap<>(members));
         entityTypes = List.copyOf(entityTypes);
+        longMembers = Set.copyOf(longMembers);
+        if (!members.values().containsAll(longMembers)) {
+            throw new IllegalArgumentException("long members must be members: " + longMembers);
+        }
         for (Map.Entry<StreamDimension, String> m : members.entrySet()) {
             StreamDimension.Kind kind = m.getKey().kind();
             if (kind != StreamDimension.Kind.JSON && kind != StreamDimension.Kind.HEADER && kind != StreamDimension.Kind.KEY) {

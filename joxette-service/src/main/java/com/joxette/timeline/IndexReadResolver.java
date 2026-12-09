@@ -3,6 +3,7 @@ package com.joxette.timeline;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.index.IndexCompatibility;
 import com.joxette.index.IndexedFieldConfig;
+import com.joxette.index.IndexedFieldType;
 import com.joxette.index.StampRegistry;
 import com.joxette.management.IdSource;
 
@@ -269,6 +270,7 @@ public final class IndexReadResolver {
 
         Set<String> s = null;
         Map<StreamDimension, String> members = new LinkedHashMap<>();
+        Set<String> longMembers = new LinkedHashSet<>();
         for (StreamDimension d : new LinkedHashSet<>(dims)) {
             IdSource source = switch (d.kind()) {
                 case JSON -> IdSource.VALUE;
@@ -292,6 +294,7 @@ public final class IndexReadResolver {
             if (next.isEmpty()) continue;   // left to decode
             s = next;
             members.put(d, IndexRead.fieldMember(field.name()));
+            if (field.type() == IndexedFieldType.LONG) longMembers.add(IndexRead.fieldMember(field.name()));
         }
 
         List<String> types = new ArrayList<>();
@@ -321,7 +324,7 @@ public final class IndexReadResolver {
         if (s == null || s.isEmpty() || (members.isEmpty() && types.isEmpty())) {
             return meta ? new IndexRead(List.of(), Map.of(), List.of(), false, true) : IndexRead.NONE;
         }
-        return new IndexRead(new ArrayList<>(new TreeSet<>(s)), members, types, false, meta);
+        return new IndexRead(new ArrayList<>(new TreeSet<>(s)), members, types, false, meta, longMembers);
     }
 
     private static Set<String> entityStamps(StampRegistry.Snapshot snap, List<String> topics, String type) {

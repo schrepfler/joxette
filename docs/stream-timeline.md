@@ -154,8 +154,8 @@ definition and a string/long/boolean type; entity types the stamp routes). Every
 two arms over the same table(s):
 
 - arm I: `CAST(metadata.stamp AS VARCHAR) IN (S) AND metadata.skipped IS NULL`. Substituted dimensions read
-  `metadata.fields."<name>"` / `metadata.entities.<type>`, and `only` filters on them reach the Parquet scan (row-group
-  skipping for string fields and entities);
+  `metadata.fields."<name>"` / `metadata.entities.<type>`, and `only` filters on them reach the Parquet scan, where arm
+  I skips row groups (string and long fields, entities; see Known limits for what arm F still reads);
 - arm F: every other row, read exactly as before (decode `kafka_value`, probe entity tables).
 
 Entity filters and `find=entity:` on topics sources move into the arms, so entity-table probes run only for arm F rows.
@@ -185,7 +185,12 @@ an indexed id no entity table has. `read-enabled=false` switches reads back with
   bucket to prune by (there is no id), bounded only by the window, for rows recorded without the metadata index: on a
   large entity type it is the most expensive chip. Indexed rows of a topics source answer it from
   `metadata.entities.<type> IS NULL`.
-- An `only` filter on an indexed `long` or `boolean` field compares text (`CAST(x AS VARCHAR) = ?`), so it doesn't skip
-  Parquet row groups the way a `string` field or an entity filter does.
+- An `only` filter on an indexed `boolean` field compares text only (`CAST(x AS VARCHAR) IN (?)`), so arm I can't skip
+  row groups by it; `string` and `long` fields (a typed `CAST(x AS BIGINT) = ?` per canonical value) and entities can.
+- The metadata index can read **more** than the all-decode read: arm F's `NOT COALESCE(stamp IN S …, FALSE)` can't be
+  pruned by statistics, so every row group's metadata is read whatever arm I skips, and with default Parquet prefetching
+  the projected columns around it too (in `MetadataIndexReadExactnessTest`: `only` reads 61–63 % of the `hide` control's
+  bytes and about 3× the all-decode statement's; density with an entity filter 6 %). Open until arm F is restructured
+  (spec section 14).
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
   wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

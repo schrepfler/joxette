@@ -628,6 +628,14 @@ public final class StreamSql {
      * Arm I only: only-filters on substituted dimensions with concrete values, as {@code CAST(<member> AS VARCHAR) IN (…)},
      * so they reach the Parquet reader whatever the optimizer does. The outer filter still applies (it is the same
      * test there); a {@code (none)} value matches NULL, so a key holding one is left to the outer filter.
+     *
+     * <p>A {@code long} member also gets {@code (CAST(<member> AS BIGINT) = CAST(? AS BIGINT) OR …)}, one equality per
+     * canonical value ({@code Long.toString(Long.parseLong(v)).equals(v)}): the text test above can't use BIGINT
+     * min/max statistics, the equalities can ({@code IN} doesn't prune). It changes no answer: a stored BIGINT's text is
+     * canonical, so a non-canonical value never matches the text test and is left out; with none canonical the typed
+     * test is omitted (the text test already matches nothing). The cast can't fail: S holds only stamps whose field has
+     * exactly this definition, type included, and arm I excludes skipped rows, so the member is a BIGINT or absent.
+     * (DuckDB 2.0.1: with a value outside every row group's range the pair prunes nothing; no worse than text alone.)
      */
     private static void pushdown(Sql s) {
         for (Map.Entry<StreamDimension, List<String>> only : StreamFilter.onlyByKey(s.armFilters).entrySet()) {
@@ -639,7 +647,27 @@ public final class StreamSql {
                 s.param("CAST(? AS VARCHAR)", only.getValue().get(i));
             }
             s.text(")");
+            if (s.index.longMembers().contains(member)) typedLong(s, member, only.getValue());
         }
+    }
+
+    private static void typedLong(Sql s, String member, List<String> values) {
+        List<Long> canonical = new ArrayList<>();
+        for (String v : values) {
+            try {
+                long n = Long.parseLong(v);
+                if (Long.toString(n).equals(v)) canonical.add(n);
+            } catch (NumberFormatException e) {
+                // not a BIGINT's text: can't match the text test either
+            }
+        }
+        if (canonical.isEmpty()) return;
+        s.text(" AND (");
+        for (int i = 0; i < canonical.size(); i++) {
+            if (i > 0) s.text(" OR ");
+            s.text("CAST(" + member + " AS BIGINT) = ").param("CAST(? AS BIGINT)", canonical.get(i));
+        }
+        s.text(")");
     }
 
     /** Arm F's expression for a substituted dimension: exactly what {@link #value} reads without the index. */

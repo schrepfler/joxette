@@ -266,10 +266,15 @@ hints are computed once per request from one registry snapshot.
 - **Accepted divergences** (spec 8.3): copies of one message (same topic, partition, offset) routed to different ids
   match only their own id in arm I; a partial write (general row committed, entity row quarantined) keeps an indexed id
   no entity table has.
-- **Pushdown.** An `only` filter on an indexed `string` field or an entity reaches the Parquet scan through the arms and
-  skips row groups (in the test, a value in 1 of 20 row groups reads about 12 % of the bytes the `hide` control reads,
-  beyond the statement's fixed cost). A `long` or `boolean` field is compared as text (`CAST(x AS VARCHAR) = ?`, which
-  keeps answers exact), so its filters don't skip row groups yet. Row groups skip only when values are clustered (time-
-  correlated, or grouped by compaction); general tables are sorted by `kafka_timestamp`.
+- **Pushdown: arm I skips, the statement doesn't (known limit).** An `only` filter on an indexed `string` field, a
+  `long` field or an entity reaches the Parquet scan in arm I and skips row groups: in the test, arm I alone reads the
+  metadata of 1 of 20 row groups. A `long` field's filter carries a typed equality next to the text test
+  (`CAST(m AS BIGINT) = ?` per canonical value) so BIGINT statistics can prune; `boolean` fields still compare text only.
+  But arm F (`NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)`) can't be pruned by statistics, so the whole statement
+  reads every row group's metadata and, with default Parquet prefetching, the projected columns around it. Raw bytes for
+  `only` vs the `hide` control: 61–63 % (density and values; string, long, entity filters), except density with an
+  entity filter (6 %). Against the all-decode statement the index read about 3× the bytes. So **the index can read
+  more than all-decode** until arm F is restructured (spec section 14, question 10). Row groups skip only when values
+  are clustered (time-correlated, or grouped by compaction); general tables are sorted by `kafka_timestamp`.
 - **Switches.** `read-enabled=false` turns reads off without stopping writes; `enabled=false` stops writing (stored
   metadata is harmless) and also stops reads.
