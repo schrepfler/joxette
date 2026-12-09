@@ -188,37 +188,6 @@ read decodes it).
   the queue full → skipped this run, nothing changed. If
   compaction holds a general table that needs scrubbing, the entity type is skipped this run (logged) rather than
   deleted unscrubbed. A repeat run issues no UPDATE: the entity rows are gone and scrubbed rows have no metadata.
-- **The other entity tables**: a message routed to several types has one entity row per type, each carrying the
-  message's metadata. Entity lanes of a type on a topics source read the general row in arm I and the entity rows
-  whose own stamp is incompatible in arm F, so the two must stay alike: both the GDPR delete and entity retention also
-  set `metadata = NULL` on every other entity table's rows at the removed rows' `(topic, partition, offset)` (all
-  copies, bounded by the removed rows' `kafka_timestamp` range, only rows with metadata), in the same transaction
-  (`EntityRowsScrub`). Those tables' compaction locks are taken first, only for types that hold such a row (GDPR: 409
-  while a merge holds one; retention: the type is skipped this run); an entity table holding such a row without a lock
-  is never rewritten (409 / skipped). Retention scrubs them even when the topic's own retention already removed the
-  general rows. If retention's wait for a running drain fallback is interrupted (shutdown), its compaction locks are
-  released when the task ends, not before.
-- **General rows deleted, entity rows kept** (topic retention, `POST /cassettes/topics/{topic}/truncate`): any delete
-  of general rows that leaves entity rows clears those entity rows' metadata, in the same transaction, before the
-  DELETE (`EntityRowsScrub.scrubForGeneralDelete`). Otherwise those messages would drop out of both arms of entity
-  lanes on the topics source: arm I has no general row, and arm F skips entity rows with a compatible stamp. With the
-  defaults (topics 90 days, entity types 365) that is every message between the two cutoffs.
-  - Truncate clears every entity row of the topic.
-  - Topic retention clears the topic's entity rows recorded before the cutoff. It also clears the rows recorded at or
-    after the cutoff whose own general copy is deleted. The recorder writes a batch's general rows before its entity
-    rows, so an entity row's copy is the latest general copy recorded no later than it. A message re-recorded after
-    the cutoff keeps its newer copies' metadata.
-  - Only rows with metadata are touched, so a repeat run issues no UPDATE.
-  - The entity types holding such rows are locked first: retention skips the topic this run if one is busy; truncate
-    answers 409. An unlocked table with such rows is refused.
-  - Topic retention uses retention's own connection, with conflict retry, then the drain fallback.
-  - Truncate now runs its lake work on the write channel's drain, like the GDPR delete: conflict retry, then 409; 503
-    if it hasn't started within 30 s. It no longer holds the shared connection's monitor.
-  - Cost (`-Djoxette.perf=true -Dtest='RetentionScrubTest#cost_topic*'`, local disk): one year of 1M messages, all
-    routed to an order, topic retention 90 days deleting ~753k general rows. The first run takes about 714 ms
-    (unindexed baseline 347 ms); the repeat run about 97 ms with no UPDATE.
-- **Not covered: entity rows deleted, general rows kept by an entity truncate.** `POST
-  /cassettes/entities/{type}/truncate` leaves general rows whose `metadata.entities` name the truncated type.
 - **Concurrent writes**: DuckLake fails a commit that deletes from (or updates) a table another transaction appended to
   meanwhile, and an append that races such a commit ("Transaction conflict"). Retention's scrub + delete (and a GDPR
   erasure racing another process or retention) retry their transaction 5 times with backoff (GDPR 100 ms, retention

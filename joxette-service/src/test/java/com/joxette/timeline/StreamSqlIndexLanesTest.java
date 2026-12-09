@@ -1,18 +1,7 @@
 package com.joxette.timeline;
 
-import com.joxette.compaction.CompactionLockManager;
-import com.joxette.compaction.RetentionService;
-import com.joxette.compaction.TriggerSource;
-import com.joxette.config.JoxetteProperties;
-import com.joxette.management.ConfigRepository;
-import com.joxette.metrics.JoxetteMetrics;
-import com.joxette.recording.CassetteRecordingBus;
-import com.joxette.recording.DuckLakeWriteChannel;
-import com.joxette.replay.CassetteLifecycleService;
 import com.joxette.replay.MessageRouter;
 import com.joxette.support.DuckDBTestSupport;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Array;
@@ -29,17 +17,13 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Timestamp;
-import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,8 +45,6 @@ class StreamSqlIndexLanesTest {
     static final IndexRead LANES = new IndexRead(List.of(S1), Map.of(), List.of(), true, false);
 
     Connection conn;
-    Connection retentionConn;
-    DuckLakeWriteChannel writeChannel;
     final StreamSql sql = new StreamSql();
     final ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of("orders.events", false))
             .withEntityLanes(new ResolvedSource.EntityLanes("order", "lake.main.entity_order"));
@@ -83,8 +65,6 @@ class StreamSqlIndexLanesTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        if (writeChannel != null) writeChannel.stop();
-        if (retentionConn != null) retentionConn.close();
         conn.close();
     }
 
@@ -575,141 +555,6 @@ class StreamSqlIndexLanesTest {
         List<Map<String, Object>> rows = run(sql.density(shopLanes("order"), query, 3600, T0, T1, lanes));
         assertThat(rows).isEqualTo(run(sql.density(shopLanes("order"), query, 3600, T0, T1)));
         assertThat(rows).extracting(r -> r.get("colour")).containsOnly("order-label");
-    }
-
-    // ------------------------------------------------------------------ erasure and retention keep the arms in agreement
-
-    CassetteLifecycleService lifecycle() throws Exception {
-        JoxetteProperties props = new JoxetteProperties();
-        writeChannel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
-                new JoxetteMetrics(new SimpleMeterRegistry()));
-        writeChannel.start();
-        return new CassetteLifecycleService(conn, props, new ConfigRepository(conn, props), Optional.empty(), null,
-                new ObjectMapper(), new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn)),
-                writeChannel);
-    }
-
-    /**
-     * A message routed to order and payment (orders 9, payments 1): erasing order o-1 clears the metadata of its general
-     * row and of its payment row (C4 prerequisite), so payment lanes/colour/unattributed still agree: the payment row
-     * moves to arm F with its general row out of arm I.
-     */
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("lanesReads")
-    void afterAGdprDeleteOfOneType_theOtherTypesLanesAgree(String readName, IndexRead read) throws Exception {
-        mixedFixture();
-        lifecycle().deleteEntityFromCassette("order", "o-1");
-
-        for (Request r : List.of(new Request("", "entity:payment", null), new Request("", "topic", "entity:payment"),
-                new Request("", "entity:payment", "json:$.status", "only:json:$.status:CLOSED"))) {
-            assertParity(read, shopQuery(r), "payment");
-        }
-        assertParity(read, shopQuery(new Request("", "entity:order", null)), "order");
-        StreamDimension payment = new StreamDimension(StreamDimension.Kind.ENTITY, "payment");
-        assertThat(run(sql.values(shopLanes("payment"), payment, List.of(), null, 100, T0, T1, read)))
-                .as("payments 1 and orders 9 still count").contains(Map.of("v", "p-1", "n", 2L), Map.of("v", "p-2", "n", 4L));
-    }
-
-    @ParameterizedTest(name = "{0} / {2}")
-    @MethodSource("parity")
-    void afterEntityRetentionShorterThanTheTopics_theLanesParityHolds(String readName, IndexRead read, Request r)
-            throws Exception {
-        mixedFixture();
-        configureRetention("order", 1, 30);
-        Instant cutoff = T0.plusSeconds(30);
-        retentionConn = ((DuckDBConnection) conn).duplicate();
-        RetentionService retention = new RetentionService(conn, retentionConn,
-                new ConfigRepository(conn, new JoxetteProperties()), new JoxetteProperties(),
-                new JoxetteMetrics(new SimpleMeterRegistry()),
-                new CompactionLockManager(conn, new JoxetteProperties(), DuckDBTestSupport.newInstanceRegistry(conn)),
-                Clock.fixed(cutoff.plus(Duration.ofDays(1)), ZoneOffset.UTC));
-        retention.executeRun(retention.beginRun(TriggerSource.MANUAL).id());
-
-        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE topic = 'shop.orders' AND kafka_offset = 2")).as("past the cutoff").isZero();
-        assertThat(count("SELECT count(*) FROM lake.main.entity_payment WHERE topic = 'shop.orders' AND kafka_offset = 2"
-                + " AND metadata IS NULL")).as("its payment row was scrubbed").isOne();
-        assertParity(read, shopQuery(r), r.type());
-    }
-
-    /**
-     * The defaults: topics keep 90 days, entity types 365. Run 90 days and 30 s after T0, so the topics' cutoff falls
-     * inside the fixture: older general rows are deleted, their entity rows stay (with their metadata cleared), and a
-     * window over both sides of the cutoff still gives today's results.
-     */
-    @ParameterizedTest(name = "{0} / {2}")
-    @MethodSource("parity")
-    void afterTopicRetentionWithTheDefaults_theLanesParityHolds_overAWindowOlderThanTheCutoff(String readName,
-                                                                                            IndexRead read, Request r)
-            throws Exception {
-        mixedFixture();
-        for (String type : List.of("order", "payment", "customer")) {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES (?, 256, 365)")) {
-                ps.setString(1, type);
-                ps.executeUpdate();
-            }
-        }
-        for (String topic : List.of("orders.events", "shop.orders", "shop.payments")) {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, 'both', 90)")) {
-                ps.setString(1, topic);
-                ps.executeUpdate();
-            }
-        }
-        Instant cutoff = T0.plusSeconds(30);
-        retentionConn = ((DuckDBConnection) conn).duplicate();
-        RetentionService retention = new RetentionService(conn, retentionConn,
-                new ConfigRepository(conn, new JoxetteProperties()), new JoxetteProperties(),
-                new JoxetteMetrics(new SimpleMeterRegistry()),
-                new CompactionLockManager(conn, new JoxetteProperties(), DuckDBTestSupport.newInstanceRegistry(conn)),
-                Clock.fixed(cutoff.plus(Duration.ofDays(90)), ZoneOffset.UTC));
-        retention.executeRun(retention.beginRun(TriggerSource.MANUAL).id());
-
-        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders WHERE recorded_at < TIMESTAMPTZ '" + cutoff
-                + "'")).as("old general rows deleted").isZero();
-        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE topic = 'shop.orders' AND kafka_offset = 1"))
-                .as("their entity rows stay").isEqualTo(2);
-        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE topic LIKE 'shop.%'"
-                + " AND recorded_at < TIMESTAMPTZ '" + cutoff + "' AND metadata IS NOT NULL")).isZero();
-        assertParity(read, shopQuery(r), r.type());
-    }
-
-    /** A topic truncate keeps the entity rows; their metadata is cleared, so entity lanes still give today's results. */
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("lanesReads")
-    void afterATopicTruncate_theLanesParityHolds(String readName, IndexRead read) throws Exception {
-        mixedFixture();
-        lifecycle().truncateTopicCassette("shop.orders");
-
-        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).isZero();
-        for (Request r : requests()) assertParity(read, shopQuery(r), r.type());
-        StreamDimension order = new StreamDimension(StreamDimension.Kind.ENTITY, "order");
-        assertThat(run(sql.values(shopLanes("order"), order, List.of(), null, 100, T0, T1, read)))
-                .as("the truncated topic's messages still count").contains(Map.of("v", "o-1", "n", 6L));
-    }
-
-    void configureRetention(String entityType, int entityDays, Integer topicDays) throws Exception {
-        try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES (?, 256, ?)")) {
-            ps.setString(1, entityType);
-            ps.setInt(2, entityDays);
-            ps.executeUpdate();
-        }
-        for (String topic : List.of("orders.events", "shop.orders", "shop.payments")) {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, 'both', ?)")) {
-                ps.setString(1, topic);
-                ps.setObject(2, topicDays);
-                ps.executeUpdate();
-            }
-        }
-    }
-
-    long count(String sql) throws Exception {
-        try (PreparedStatement ps = conn.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
-            rs.next();
-            return rs.getLong(1);
-        }
     }
 
     /**
