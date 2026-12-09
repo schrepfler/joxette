@@ -3,7 +3,6 @@ package com.joxette.replay;
 import com.joxette.db.SchemaManager;
 import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.api.error.ValidationException;
-import com.joxette.index.TopicIndexPlan;
 import com.joxette.timeline.JsonFieldSampler;
 import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamLimits;
@@ -33,7 +32,7 @@ import java.util.stream.Collectors;
  * <h2>Field path extraction</h2>
  * The newest N values are read on a per-query {@code duplicate()} through {@link StreamQueryExecutor}
  * (timeout, never the shared connection; a timeout is a 503) and walked in Java, producing paths like
- * {@code $.value.address.city}. Only keys valid as index field names are suggested.
+ * {@code $.value.address.city}. Only keys usable as a {@link StreamLimits#JSON_PATH} step are suggested (at most {@value MAX_DEPTH} steps, within the index limit).
  *
  * <h2>Message type extraction</h2>
  * Queries {@code DISTINCT message_type} to return the event-type vocabulary
@@ -110,7 +109,7 @@ public class FieldSuggestionsService {
 
     /**
      * Walks the sampled JSON objects in Java up to {@value MAX_DEPTH} levels, giving paths like
-     * {@code $.value.address.city}. Keys that are not valid index field names are skipped (with their subtree), and the
+     * {@code $.value.address.city}. Keys that are not a valid {@link StreamLimits#SEGMENT} are skipped (with their subtree), and the
      * total is capped at {@link JsonFieldSampler#MAX_PATHS}.
      */
     private List<String> extractFields(String qualifiedTable, int limit) {
@@ -150,7 +149,7 @@ public class FieldSuggestionsService {
         for (var entry : obj.properties()) {
             if (out.size() >= JsonFieldSampler.MAX_PATHS) return;
             String key = entry.getKey();
-            if (!TopicIndexPlan.FIELD_NAME.matcher(key).matches()) continue;
+            if (!StreamLimits.SEGMENT.matcher(key).matches()) continue;
             JsonNode child = entry.getValue();
             String path = prefix + "." + key;
             if (child.isObject()) {

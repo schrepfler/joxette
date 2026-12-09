@@ -24,7 +24,7 @@ public final class JsonFieldSampler {
     public static final int MAX_SAMPLE_CHARS = 128;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]{0,63}");
+    private static final Pattern NAME = StreamLimits.SEGMENT;
 
     private static final class Stats {
         int present;

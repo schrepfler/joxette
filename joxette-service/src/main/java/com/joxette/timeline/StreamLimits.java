@@ -46,8 +46,10 @@ public final class StreamLimits {
     public static final Pattern ENTITY_TYPE = Pattern.compile("[a-z][a-z0-9_]{0,63}");
     /** Header keys we accept in a dimension; no ':' so filter parsing is unambiguous. */
     public static final Pattern HEADER_KEY = Pattern.compile("[A-Za-z0-9._-]{1,128}");
+    /** One object key usable as a {@code .name} step in {@link #JSON_PATH}. */
+    public static final Pattern SEGMENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]{0,63}");
     /** A JSONPath subset: $ followed by .name and [index] steps only. */
-    public static final Pattern JSON_PATH = Pattern.compile("\\$(\\.[A-Za-z_][A-Za-z0-9_-]{0,63}|\\[[0-9]{1,4}\\]){1,16}");
+    public static final Pattern JSON_PATH = Pattern.compile("\\$(\\." + SEGMENT.pattern() + "|\\[[0-9]{1,4}\\]){1,16}");
 
     private StreamLimits() {}
 }

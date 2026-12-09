@@ -5,6 +5,9 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.api.error.ValidationException;
+import com.joxette.index.IndexValidation;
+import com.joxette.timeline.EventValues;
+import com.joxette.timeline.StreamLimits;
 import com.joxette.timeline.StreamQueryExecutor;
 import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
@@ -88,7 +91,7 @@ class FieldSuggestionsValueSampleTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"{\"a.b\":1,\"ok\":2}", "{\"has space\":1,\"ok\":2}", "{\"q\\\"uote\":1,\"ok\":2}",
-            "{\"Upper\":1,\"ok\":2}", "{\"n\":{\"x.y\":1,\"ok\":2}}"})
+            "{\"1st\":1,\"ok\":2}", "{\"n\":{\"x.y\":1,\"ok\":2}}"})
     void skipsKeysThatCannotBeIndexed(String json) throws Exception {
         DuckDBTestSupport.createGeneralCassetteTable(conn, "keys");
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_keys VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
@@ -101,7 +104,7 @@ class FieldSuggestionsValueSampleTest {
 
         assertThat(fields).anyMatch(f -> f.startsWith("$.value.") && f.endsWith("ok"));
         assertThat(fields).noneMatch(f -> f.contains("a.b") || f.contains("space") || f.contains("uote")
-                || f.contains("Upper") || f.contains("x.y"));
+                || f.contains("1st") || f.contains("x.y"));
     }
 
     @Test
@@ -138,5 +141,25 @@ class FieldSuggestionsValueSampleTest {
     @Test
     void unknownTopicYieldsEnvelopeOnly() {
         assertThat(service.forTopic("nope", 50)).contains("$.key").noneMatch(f -> f.startsWith("$.value."));
+    }
+
+    @Test
+    void suggestsKeysValidInIndexExpressions_withinPathLimits() throws Exception {
+        DuckDBTestSupport.createGeneralCassetteTable(conn, "mixed");
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_mixed VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
+            ps.setTimestamp(1, Timestamp.from(T0));
+            ps.setTimestamp(2, Timestamp.from(T0));
+            ps.setBytes(3, "{\"Header\":1,\"_id\":2,\"market-id\":3,\"a\":{\"b\":{\"c\":{\"d\":{\"e\":1}}}}}"
+                    .getBytes(StandardCharsets.UTF_8));
+            ps.executeUpdate();
+        }
+        List<String> fields = service.forTopic("mixed", 50);
+
+        assertThat(fields).contains("$.value.Header", "$.value._id", "$.value.market-id");
+        assertThat(fields).filteredOn(f -> f.startsWith("$.value.")).allSatisfy(f -> {
+            String path = "$" + f.substring("$.value".length());
+            assertThat(StreamLimits.JSON_PATH.matcher(path)).matches();
+            assertThat(EventValues.steps(path)).hasSizeLessThanOrEqualTo(IndexValidation.MAX_PATH_DEPTH);
+        });
     }
 }
