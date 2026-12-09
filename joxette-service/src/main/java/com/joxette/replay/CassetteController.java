@@ -1693,14 +1693,17 @@ public class CassetteController {
         operationId = "truncateTopicCassette",
         summary = "Truncate topic cassette",
         description = "Permanently deletes all recorded messages for the given Kafka topic from `lake.cassette`. " +
-                      "Returns the number of deleted rows. This operation cannot be undone."
+                      "Returns the number of deleted rows. This operation cannot be undone. The topic's entity " +
+                      "cassette rows stay; their metadata index is cleared in the same transaction."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Number of deleted rows",
             content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
                 schema = @Schema(type = "object"),
                 examples = @ExampleObject(name = "result", value = "{\"deleted\": 42000}"))),
-        @ApiResponse(responseCode = "409", description = "Compaction is currently in progress on this topic's cassette (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+        @ApiResponse(responseCode = "409", description = "Compaction is currently in progress on this topic's cassette or on an entity type it routes to, or the delete kept conflicting with concurrent writes (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+            content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
+        @ApiResponse(responseCode = "503", description = "The write channel is busy or stopped: the truncate did not start in time (nothing was deleted), or is still running (repeat to confirm).",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))

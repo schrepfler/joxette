@@ -276,14 +276,20 @@ class RetentionScrubTest {
         runRetention();
 
         assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(2);
-        assertThat(paymentMetadata()).as("offset 2's order row expired; offset 3 had none")
-                .containsEntry(2L, null).containsEntry(3L, before.get(3L));
-        assertThat(lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_payment"))).hasSize(1);
+        assertThat(paymentMetadata()).as("offset 2's order row expired").containsEntry(2L, null);
+        // offset 3 had no order row; its general row goes too when the topic keeps 7 days (its entity rows are cleared)
+        assertThat(paymentMetadata()).as("offset 3").containsEntry(3L,
+                topicDays != null && topicDays <= 7 ? null : before.get(3L));
+        // the entity path's statement (the topic path clears a 7-day topic's rows itself, with its own statements)
+        long entityPath = lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_payment")
+                && s.contains("FROM (SELECT DISTINCT")).count();
+        assertThat(entityPath).isEqualTo(topicDays != null && topicDays <= 7 ? 0 : 1);
+        long allUpdates = lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_")).count();
 
         runRetention();
 
-        assertThat(lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_payment")))
-                .as("nothing left to scrub").hasSize(1);
+        assertThat(lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_")).count())
+                .as("nothing left to scrub").isEqualTo(allUpdates);
     }
 
     @Test
@@ -361,20 +367,209 @@ class RetentionScrubTest {
         }
     }
 
-    long beginRunQuietly() {
-        try {
-            return service.beginRun(TriggerSource.MANUAL).id();
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
+    // ------------------------------------------------------------------ topic retention leaves entity rows behind
+
+    Map<Long, String> entityMetadata(String type) throws SQLException {
+        Map<Long, String> out = new LinkedHashMap<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT kafka_offset, CAST(metadata AS VARCHAR) FROM lake.main.entity_" + type
+                     + " ORDER BY kafka_offset, recorded_at")) {
+            while (rs.next()) out.merge(rs.getLong(1), String.valueOf(rs.getString(2)), (a, b) -> a + " | " + b);
+        }
+        return out;
+    }
+
+    List<String> entityScrubStatements() {
+        return lakeSql.sql().stream().filter(s -> s.startsWith("UPDATE lake.main.entity_")).toList();
+    }
+
+    /**
+     * Spec 8.3: topic retention deletes general rows while their entity rows stay (an entity type keeping its rows
+     * longer, or without retention); in the same transaction it clears those entity rows' metadata, so entity lanes
+     * still count them from the entity table. A repeat run issues no UPDATE.
+     */
+    @ParameterizedTest(name = "inlining row limit {0}, order retention {1}")
+    @CsvSource(nullValues = "null", value = {"0, null", "2000, null", "2000, 365"})
+    void topicRetention_clearsTheMetadataOfTheEntityRowsItLeaves(int inliningRowLimit, Integer orderDays)
+            throws Exception {
+        open(inliningRowLimit, orderDays, 7);
+        fixture();
+        mirrorMetadataToEntityRows();
+        Map<Long, String> orders = entityMetadata("order");
+        Map<Long, String> payments = entityMetadata("payment");
+
+        runRetention();
+
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).as("offsets 4 and 5 stay").isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).as("no entity row is deleted").isEqualTo(5);
+        assertThat(entityMetadata("order")).containsEntry(1L, "null").containsEntry(2L, "null").containsEntry(6L, "null")
+                .containsEntry(4L, orders.get(4L)).containsEntry(5L, orders.get(5L));
+        assertThat(entityMetadata("payment")).containsEntry(2L, "null").containsEntry(3L, "null");
+        assertThat(payments.get(3L)).contains("p-2");
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE metadata IS NOT NULL")).isEqualTo(2);
+        int updates = entityScrubStatements().size();
+        assertThat(updates).isPositive();
+
+        runRetention();
+
+        assertThat(entityScrubStatements()).as("a repeat run finds nothing to clear").hasSize(updates);
+    }
+
+    /**
+     * The recorder writes a batch's general rows, then its entity rows: an entity row can be recorded just after the
+     * cutoff while its general row, recorded just before it, is deleted; it is cleared too. A message re-recorded after
+     * the cutoff keeps its newer copy's metadata (only the old copy's entity row loses it).
+     */
+    @Test
+    void topicRetention_clearsEntityRowsRecordedJustAfterTheCutoff_andKeepsNewerCopies() throws Exception {
+        open(2000, null, 7);
+        Instant cutoff = NOW.minus(Duration.ofDays(7));
+        String md = "{\"entities\":{\"order\":\"o-8\"},\"stamp\":\"s1\"}";
+        // offset 8: general row 1 ms before the cutoff, its entity row 1 ms after
+        general(8, cutoff.minusMillis(1), cutoff.minusSeconds(1), md);
+        entity("order", "o-8", 8, cutoff.plusMillis(1), cutoff.minusSeconds(1), md);
+        // offset 9: recorded 10 days ago, re-recorded an hour ago (a redelivery): two copies of each row
+        Instant old = NOW.minus(Duration.ofDays(10));
+        Instant fresh = NOW.minus(Duration.ofHours(1));
+        general(9, old, old, md);
+        entity("order", "o-8", 9, old.plusMillis(2), old, md);
+        general(9, fresh, old, md);
+        entity("order", "o-8", 9, fresh.plusMillis(2), old, md);
+
+        runRetention();
+
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE kafka_offset = 8 AND metadata IS NULL")).isOne();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE kafka_offset = 9 AND metadata IS NULL"
+                + " AND recorded_at < TIMESTAMPTZ '" + cutoff + "'")).isOne();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE kafka_offset = 9 AND metadata IS NOT NULL"
+                + " AND recorded_at > TIMESTAMPTZ '" + cutoff + "'")).isOne();
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders WHERE kafka_offset = 9")).isOne();
+    }
+
+    void general(long offset, Instant recordedAt, Instant ts, String metadata) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_shop_orders"
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, metadata, headers)"
+                + " VALUES (?, ?, 0, ?, from_json(?, '" + SCHEMA + "')::VARIANT, [])")) {
+            ps.setTimestamp(1, Timestamp.from(recordedAt));
+            ps.setLong(2, offset);
+            ps.setTimestamp(3, Timestamp.from(ts));
+            ps.setString(4, metadata);
+            ps.executeUpdate();
         }
     }
 
-    /** {@code target}, whose entity-row DELETE always fails as a lost commit race. */
-    static Connection conflictingOnEntityDelete(Connection target) {
+    void entity(String type, String id, long offset, Instant recordedAt, Instant ts, String metadata) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.entity_" + type + " (recorded_at,"
+                + " entity_id, bucket, topic, kafka_offset, kafka_partition, kafka_timestamp, metadata, headers)"
+                + " VALUES (?, ?, 0, ?, ?, 0, ?, from_json(?, '" + SCHEMA + "')::VARIANT, [])")) {
+            ps.setTimestamp(1, Timestamp.from(recordedAt));
+            ps.setString(2, id);
+            ps.setString(3, TOPIC);
+            ps.setLong(4, offset);
+            ps.setTimestamp(5, Timestamp.from(ts));
+            ps.setString(6, metadata);
+            ps.executeUpdate();
+        }
+    }
+
+    @Test
+    void topicIsSkipped_whileCompactionHoldsAnEntityTableItWouldScrub() throws Exception {
+        open(2000, null, 7);
+        fixture();
+        mirrorMetadataToEntityRows();
+        Map<Long, String> payments = entityMetadata("payment");
+        String target = CompactionLockManager.targetForEntityType("payment");
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            runRetention();
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).as("nothing deleted").isEqualTo(6);
+        assertThat(entityMetadata("payment")).isEqualTo(payments);
+        String general = CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(general)).as("released").isTrue();
+        locks.releaseExclusive(general);
+
+        runRetention();
+
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).isEqualTo(2);
+        assertThat(entityMetadata("payment")).containsEntry(2L, "null");
+    }
+
+    /** Retention's own topic transaction always loses its commit race: the scrub + delete completes on the drain. */
+    @Test
+    void topicRetentionStarvedOfCommits_completesOnTheDrain() throws Exception {
+        open(2000, null, 7);
+        fixture();
+        mirrorMetadataToEntityRows();
+        JoxetteProperties props = new JoxetteProperties();
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        channel.start();
+        try {
+            service = new RetentionService(conn, conflictingOn(lakeSql.connection(), "DELETE FROM lake.main.general_"),
+                    new ConfigRepository(conn, props), props, new JoxetteMetrics(new SimpleMeterRegistry()), locks,
+                    Clock.fixed(NOW, ZoneOffset.UTC), channel);
+
+            runRetention();
+
+            assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).isEqualTo(2);
+            assertThat(entityMetadata("order")).containsEntry(1L, "null").containsEntry(2L, "null");
+        } finally {
+            channel.stop();
+        }
+    }
+
+    /**
+     * Cost guard, run with {@code -Djoxette.perf=true}: one year of a topic, 1M general rows and 1M entity rows (every
+     * message routed to an order) flushed to Parquet; topic retention 90 days, entity retention 365 (the defaults), so
+     * about 750k general rows go and their entity rows are cleared. Then a repeat run. Unindexed rows are the baseline.
+     */
+    @ParameterizedTest(name = "indexed {0}")
+    @ValueSource(booleans = {false, true})
+    @EnabledIfSystemProperty(named = "joxette.perf", matches = "true")
+    void cost_topicRetention_oneYearOfOneMillionMessages(boolean indexed) throws Exception {
+        open(2000, 365, 90);
+        int rows = 1_000_000;
+        String md = indexed ? "from_json('{\"entities\":{\"order\":\"o-' || (i % 50000) || '\"},\"stamp\":\"s1\"}', '"
+                + SCHEMA + "')::VARIANT" : "NULL";
+        try (Statement st = conn.createStatement()) {
+            long stepMicros = Duration.ofDays(364).toNanos() / 1000 / rows;
+            String at = "TIMESTAMPTZ '" + NOW + "' - to_microseconds(CAST(i AS BIGINT) * " + stepMicros + ")";
+            st.execute("INSERT INTO lake.main.general_shop_orders (recorded_at, kafka_offset, kafka_partition,"
+                    + " kafka_timestamp, kafka_value, metadata, headers) SELECT " + at + ", i, 0, " + at
+                    + ", repeat('x', 200)::BLOB, " + md + ", [] FROM range(" + rows + ") r(i)");
+            st.execute("INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, topic, kafka_offset,"
+                    + " kafka_partition, kafka_timestamp, kafka_value, metadata, headers) SELECT " + at
+                    + " + INTERVAL 2 MILLISECOND, 'o-' || (i % 50000), (i % 50000) % 16, '" + TOPIC + "', i, 0, " + at
+                    + ", repeat('x', 200)::BLOB, " + md + ", [] FROM range(" + rows + ") r(i)");
+        }
+        DuckDBTestSupport.flushInlinedData(conn);
+
+        long start = System.nanoTime();
+        runRetention();
+        long firstMs = (System.nanoTime() - start) / 1_000_000;
+        long cleared = count("SELECT count(*) FROM lake.main.entity_order WHERE metadata IS NULL");
+        start = System.nanoTime();
+        runRetention();
+        long repeatMs = (System.nanoTime() - start) / 1_000_000;
+
+        System.out.printf("topic retention scrub cost (indexed %s): %d messages, %d general rows deleted, %d entity rows"
+                        + " without metadata, first run %d ms, repeat run %d ms (%d entity UPDATEs)%n", indexed, rows,
+                rows - count("SELECT count(*) FROM lake.main.general_shop_orders"), cleared, firstMs, repeatMs,
+                entityScrubStatements().size());
+        if (indexed) {
+            assertThat(cleared).isEqualTo(rows - count("SELECT count(*) FROM lake.main.general_shop_orders"));
+        }
+    }
+
+    /** {@code target}, whose statements starting with {@code prefix} always fail as a lost commit race. */
+    static Connection conflictingOn(Connection target, String prefix) {
         return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
                 (proxy, method, args) -> {
                     if (method.getName().equals("prepareStatement") && args != null && args[0] instanceof String sql
-                            && sql.startsWith("DELETE FROM lake.main.entity_")) {
+                            && sql.startsWith(prefix)) {
                         PreparedStatement real = (PreparedStatement) method.invoke(target, args);
                         return Proxy.newProxyInstance(PreparedStatement.class.getClassLoader(),
                                 new Class<?>[]{PreparedStatement.class}, (p, m, a) -> {
@@ -394,6 +589,19 @@ class RetentionScrubTest {
                         throw e.getCause();
                     }
                 });
+    }
+
+    long beginRunQuietly() {
+        try {
+            return service.beginRun(TriggerSource.MANUAL).id();
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@code target}, whose entity-row DELETE always fails as a lost commit race. */
+    static Connection conflictingOnEntityDelete(Connection target) {
+        return conflictingOn(target, "DELETE FROM lake.main.entity_");
     }
 
     /**

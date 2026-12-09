@@ -32,7 +32,9 @@ import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,6 +47,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <ul>
  *   <li>{@code lake.main.general_<topic>} — rows deleted where
  *       {@code recorded_at < now() - retention_days}</li>
+ *   <li>{@code lake.main.entity_<type>} rows of that topic whose general rows go — {@code metadata} set to NULL in the
+ *       same transaction (spec 8.3, {@link EntityRowsScrub#scrubForGeneralDelete})</li>
  * </ul>
  *
  * <h2>Retention scope per entity type</h2>
@@ -308,8 +312,10 @@ public class RetentionService {
                         tc.topic());
                 continue;
             }
+            List<String> held = new ArrayList<>(List.of(target));
+            boolean[] releaseLater = {false};
             try {
-                long deleted = deleteFromGeneralCassette(tc.topic(), cutoff(now, tc.retentionDays()));
+                long deleted = deleteFromGeneralCassette(tc.topic(), cutoff(now, tc.retentionDays()), held, releaseLater);
                 if (deleted < 0) continue;
                 retained.add(tc.topic());
                 if (deleted > 0) {
@@ -322,25 +328,60 @@ public class RetentionService {
                 log.warn("Retention: skipping topic '{}' due to error: {}", tc.topic(), e.getMessage());
                 // Continue with remaining topics rather than aborting the entire run
             } finally {
-                compactionLocks.releaseExclusive(target);
+                // a drain task still running after an interrupted wait releases them when it ends
+                if (!releaseLater[0]) held.forEach(compactionLocks::releaseExclusive);
             }
         }
         return total;
     }
 
-    /** @return rows deleted, or -1 when the delete failed (e.g. the table doesn't exist) */
-    private long deleteFromGeneralCassette(String topic, OffsetDateTime cutoff) throws SQLException {
-        String tableName = "lake.main.general_" + SchemaManager.normalize(topic);
-        synchronized (lake) {
-            try (PreparedStatement ps = lake.prepareStatement("DELETE FROM " + tableName + " WHERE recorded_at < ?")) {
-                ps.setObject(1, cutoff);
-                return ps.executeUpdate();
-            } catch (SQLException e) {
-                // Table may not exist if it was never created (e.g. entity_only reconfigured later)
-                log.warn("Retention skipped for general cassette '{}': {}", tableName, e.getMessage());
-                DuckDbSession.rollbackQuietly(lake, "retention: general cassette " + tableName);
+    /**
+     * Deletes the topic's general rows recorded before {@code cutoff}. Spec 8.3: in the same transaction, the entity rows
+     * those general rows leave behind get {@code metadata = NULL} ({@link EntityRowsScrub#scrubForGeneralDelete}), so
+     * entity lanes still count those messages (arm F) instead of dropping them; the entity types holding such rows are
+     * locked first (one busy → the topic is skipped this run). Conflicts are retried, then run on the drain
+     * ({@link #lakeTransaction}).
+     *
+     * @param held receives the entity types' locks next to the general table's
+     * @return rows deleted, or -1 when the delete was skipped (no such table, a lock busy, an error)
+     */
+    private long deleteFromGeneralCassette(String topic, OffsetDateTime cutoff, List<String> held, boolean[] releaseLater) {
+        String generalTable = "general_" + SchemaManager.normalize(topic);
+        String tableName = "lake.main." + generalTable;
+        EntityRowsScrub.GeneralDelete delete = EntityRowsScrub.GeneralDelete.recordedBefore(cutoff);
+        try {
+            List<String> scrubTypes;
+            synchronized (lake) {
+                if (!generalTableExists(topic)) {
+                    // Table may not exist if it was never created (e.g. entity_only reconfigured later)
+                    log.warn("Retention skipped for general cassette '{}': no such table", tableName);
+                    return -1;
+                }
+                scrubTypes = EntityRowsScrub.typesForGeneralDelete(lake, topic, generalTable, delete);
+            }
+            String busy = acquireEntityTargets(scrubTypes, held);
+            if (busy != null) {
+                log.info("Retention: skipping topic '{}' — compaction is in progress on {} (will retry next run)",
+                        topic, busy);
                 return -1;
             }
+            Set<String> locked = Set.copyOf(scrubTypes);
+            long[] counts = lakeTransaction("topic '" + topic + "'", (tx, c) -> {
+                c[2] = EntityRowsScrub.scrubForGeneralDelete(tx, topic, generalTable, delete, locked);
+                try (PreparedStatement ps = tx.prepareStatement("DELETE FROM " + tableName + " WHERE recorded_at < ?")) {
+                    ps.setObject(1, cutoff);
+                    c[1] = ps.executeUpdate();
+                }
+            }, held, releaseLater);
+            if (counts[2] > 0) {
+                log.info("Retention: cleared index metadata on {} entity row(s) of topic '{}' whose general rows expired",
+                        counts[2], topic);
+            }
+            return counts[1];
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Retention skipped for general cassette '{}': {}", tableName, e.getMessage());
+            DuckDbSession.rollbackQuietly(lake, "retention: general cassette " + tableName);
+            return -1;
         }
     }
 
@@ -491,24 +532,44 @@ public class RetentionService {
     private long scrubAndDeleteEntityRows(String type, OffsetDateTime cutoff, List<String> scrubTopics,
                                           Set<String> scrubTypes, List<String> held, boolean[] releaseLater)
             throws SQLException {
+        long[] counts = lakeTransaction("entity type '" + type + "'",
+                (tx, c) -> scrubAndDelete(tx, type, cutoff, scrubTopics, scrubTypes, c), held, releaseLater);
+        return logged(type, scrubTopics, counts);
+    }
+
+    /** Lake work run inside one transaction; fills {@code counts} (three slots, meaning per caller). */
+    @FunctionalInterface
+    private interface LakeWork {
+        void run(Connection tx, long[] counts) throws SQLException;
+    }
+
+    /**
+     * {@code work} in one transaction on retention's own connection, retried when the commit conflicts with a concurrent
+     * append ({@link #DELETE_COMMIT_ATTEMPTS}, backoff from {@link #DELETE_RETRY_BASE_DELAY_MS}), then once on the
+     * write channel's drain ({@link #onTheDrain}) when there is one.
+     *
+     * @param what  names the work in logs ("entity type 'order'", "topic 'orders'")
+     * @param held  the compaction locks taken for it; released by the caller unless {@code releaseLater} is set, when a
+     *              drain task that is still running releases them as it ends
+     */
+    private long[] lakeTransaction(String what, LakeWork work, List<String> held, boolean[] releaseLater)
+            throws SQLException {
         DuckDbSession session = new DuckDbSession(lake);
         long started = System.nanoTime();
         for (int attempt = 1; ; attempt++) {
             try {
                 long[] counts = new long[3];
-                session.inTransaction("retention: entity type " + type,
-                        conn -> scrubAndDelete(conn, type, cutoff, scrubTopics, scrubTypes, counts));
-                return logged(type, scrubTopics, counts);
+                session.inTransaction("retention: " + what, conn -> work.run(conn, counts));
+                return counts;
             } catch (SQLException e) {
                 if (!DuckDbErrors.isCommitConflict(e)) throw e;
                 if (attempt >= DELETE_COMMIT_ATTEMPTS) {
                     if (writeChannel == null) throw e;
-                    return onTheDrain(type, cutoff, scrubTopics, scrubTypes, Duration.ofNanos(System.nanoTime() - started),
-                            e, held, releaseLater);
+                    return onTheDrain(what, work, Duration.ofNanos(System.nanoTime() - started), e, held, releaseLater);
                 }
                 long delay = DELETE_RETRY_BASE_DELAY_MS << (attempt - 1);
-                log.info("Retention: entity type '{}' conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
-                        type, attempt, DELETE_COMMIT_ATTEMPTS, delay);
+                log.info("Retention: {} conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
+                        what, attempt, DELETE_COMMIT_ATTEMPTS, delay);
                 try {
                     Thread.sleep(delay);
                 } catch (InterruptedException ie) {
@@ -526,34 +587,44 @@ public class RetentionService {
         this.drainTaskHook = hook;
     }
 
-    /** How long the fallback waits for its turn on the drain before skipping the type for this run. */
+    /** How long the fallback waits for its turn on the drain before skipping the work for this run. */
     static final Duration DRAIN_START_TIMEOUT = Duration.ofSeconds(60);
 
     /**
      * Retention's own transaction kept losing commit races to this process's recorders (a topic appended to back to
      * back). Run it once more on the write channel's drain VT, between two batches, where no in-process append can
-     * interleave. Bounded: one try per type per run; not started within {@link #DRAIN_START_TIMEOUT}, or the queue
-     * full, or a conflict there (another process) → the type is skipped this run, nothing changed. A started task is
-     * awaited to its end so the compaction locks outlive it; if that wait is interrupted (shutdown), the locks in
-     * {@code held} are released when the task ends instead ({@code releaseLater}).
+     * interleave. Bounded: one try per type or topic per run; not started within {@link #DRAIN_START_TIMEOUT}, or the
+     * queue full, or a conflict there (another process) → skipped this run, nothing changed. A started task is awaited
+     * to its end so the compaction locks outlive it; if that wait is interrupted (shutdown), the locks in {@code held}
+     * are released when the task ends instead ({@code releaseLater}).
      */
-    private long onTheDrain(String type, OffsetDateTime cutoff, List<String> scrubTopics, Set<String> scrubTypes,
-                            Duration stalled, SQLException lastConflict, List<String> held, boolean[] releaseLater)
-            throws SQLException {
-        log.info("Retention: entity type '{}' lost {} commit races over {} ms to concurrent writes; running its scrub + "
-                + "delete once on the write channel's drain thread", type, DELETE_COMMIT_ATTEMPTS, stalled.toMillis());
+    private long[] onTheDrain(String what, LakeWork work, Duration stalled, SQLException lastConflict, List<String> held,
+                              boolean[] releaseLater) throws SQLException {
+        log.info("Retention: {} lost {} commit races over {} ms to concurrent writes; running its scrub + delete once on "
+                + "the write channel's drain thread", what, DELETE_COMMIT_ATTEMPTS, stalled.toMillis());
         long[] counts = new long[3];
+        // 0 queued, 1 started, 2 given up: an interrupted submit can't tell whether the drain already took the task
+        AtomicInteger state = new AtomicInteger();
+        CompletableFuture<Void> ran = new CompletableFuture<>();
         DuckLakeWriteChannel.MaintenanceTask<long[]> task;
         try {
-            task = writeChannel.submitMaintenance("retention: entity type " + type, conn -> {
-                Runnable hook = drainTaskHook;
-                if (hook != null) hook.run();
-                new DuckDbSession(conn).inTransaction("retention on the drain: entity type " + type,
-                        tx -> scrubAndDelete(tx, type, cutoff, scrubTopics, scrubTypes, counts));
-                return counts;
+            task = writeChannel.submitMaintenance("retention: " + what, conn -> {
+                if (!state.compareAndSet(0, 1)) {
+                    throw new SQLException("retention gave up waiting for its drain task (" + what + "); not run");
+                }
+                try {
+                    Runnable hook = drainTaskHook;
+                    if (hook != null) hook.run();
+                    new DuckDbSession(conn).inTransaction("retention on the drain: " + what, tx -> work.run(tx, counts));
+                    return counts;
+                } finally {
+                    ran.complete(null);
+                }
             });
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            if (!state.compareAndSet(0, 2)) releaseWhenDone(ran, held, releaseLater);
+            lastConflict.addSuppressed(ie);
             throw lastConflict;
         } catch (RuntimeException re) {   // queue full / channel stopped
             lastConflict.addSuppressed(re);
@@ -571,19 +642,21 @@ public class RetentionService {
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-            if (!task.cancelIfNotStarted()) {
-                // running: it completes on the drain; keep compaction off its tables until then
-                releaseLater[0] = true;
-                List<String> locks = List.copyOf(held);
-                task.result().whenComplete((r, t) -> locks.forEach(compactionLocks::releaseExclusive));
-            }
+            if (!task.cancelIfNotStarted() && !state.compareAndSet(0, 2)) releaseWhenDone(ran, held, releaseLater);
             lastConflict.addSuppressed(ie);
             throw lastConflict;
         } catch (ExecutionException ee) {
             if (ee.getCause() instanceof SQLException se) throw se;
-            throw new SQLException("retention on the drain failed for entity type " + type, ee.getCause());
+            throw new SQLException("retention on the drain failed for " + what, ee.getCause());
         }
-        return logged(type, scrubTopics, counts);
+        return counts;
+    }
+
+    /** The drain task is running: it completes there; keep compaction off its tables until then. */
+    private void releaseWhenDone(CompletableFuture<Void> ran, List<String> held, boolean[] releaseLater) {
+        releaseLater[0] = true;
+        List<String> locks = List.copyOf(held);
+        ran.whenComplete((r, t) -> locks.forEach(compactionLocks::releaseExclusive));
     }
 
     private long logged(String type, List<String> scrubTopics, long[] counts) {

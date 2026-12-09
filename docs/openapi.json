@@ -1589,7 +1589,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Truncate topic cassette",
-        "description" : "Permanently deletes all recorded messages for the given Kafka topic from `lake.cassette`. Returns the number of deleted rows. This operation cannot be undone.",
+        "description" : "Permanently deletes all recorded messages for the given Kafka topic from `lake.cassette`. Returns the number of deleted rows. This operation cannot be undone. The topic's entity cassette rows stay; their metadata index is cleared in the same transaction.",
         "operationId" : "truncateTopicCassette",
         "parameters" : [ {
           "name" : "topic",
@@ -1621,7 +1621,17 @@
             }
           },
           "409" : {
-            "description" : "Compaction is currently in progress on this topic's cassette (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+            "description" : "Compaction is currently in progress on this topic's cassette or on an entity type it routes to, or the delete kept conflicting with concurrent writes (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "The write channel is busy or stopped: the truncate did not start in time (nothing was deleted), or is still running (repeat to confirm).",
             "content" : {
               "application/problem+json" : {
                 "schema" : {

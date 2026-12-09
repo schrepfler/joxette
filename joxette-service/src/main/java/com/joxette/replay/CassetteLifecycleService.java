@@ -245,22 +245,50 @@ public class CassetteLifecycleService {
      * Deletes all rows for {@code topic} from its general cassette table
      * ({@code lake.main.general_{topic}}).
      *
+     * <p>Spec 8.3: the topic's entity rows stay, so in the same lake transaction their {@code metadata} is cleared
+     * ({@link EntityRowsScrub#scrubForGeneralDelete}); entity lanes then still count those messages (arm F) instead of
+     * dropping them. Like the GDPR delete, the lake work runs on the write channel's drain VT ({@link #onDrain}): first
+     * the entity types holding such rows are found and their compaction locks taken (409 if a merge holds one), then
+     * the scrub and the DELETE commit together, retried on a commit conflict (then 409, nothing changed); not started
+     * within the timeout → 503, nothing changed.
+     *
      * @return number of rows deleted
      */
     public long truncateTopicCassette(String topic) throws SQLException {
         String tableName = "general_" + normalizeTopicName(topic);
         String qualifiedTable = "lake.main." + tableName;
         log.info("Truncating general cassette for topic '{}'", topic);
-        return excludingCompaction(CompactionLockManager.targetForLakeTable(tableName).orElseThrow(), conn -> {
-            synchronized (duckDB) {
-                try (Statement st = duckDB.createStatement()) {
-                    // DELETE FROM with no WHERE clause truncates the entire table.
-                    long deleted = st.executeUpdate("DELETE FROM " + qualifiedTable);
-                    log.info("Truncated general cassette for topic '{}': {} rows deleted", topic, deleted);
-                    return deleted;
+        String generalTarget = CompactionLockManager.targetForLakeTable(tableName).orElseThrow();
+        if (!compactionLocks.tryAcquireExclusive(generalTarget)) {
+            throw com.joxette.api.error.ConflictException.compactionInProgress(generalTarget);
+        }
+        List<String> held = new ArrayList<>(List.of(generalTarget));
+        boolean[] releaseLater = {false};
+        try {
+            EntityRowsScrub.GeneralDelete all = EntityRowsScrub.GeneralDelete.all();
+            List<String> types = onDrain("truncate of topic '" + topic + "': entity types to scrub",
+                    conn -> EntityRowsScrub.typesForGeneralDelete(conn, topic, tableName, all), held, releaseLater);
+            for (String type : types) {
+                String target = CompactionLockManager.targetForEntityType(type);
+                if (!compactionLocks.tryAcquireExclusive(target)) {
+                    throw com.joxette.api.error.ConflictException.compactionInProgress(target);
                 }
+                held.add(target);
             }
-        });
+            Set<String> locked = Set.copyOf(types);
+            long[] counts = transactionOnDrain("truncate of topic '" + topic + "'", (tx, c) -> {
+                c[2] = EntityRowsScrub.scrubForGeneralDelete(tx, topic, tableName, all, locked);
+                try (Statement st = tx.createStatement()) {
+                    // DELETE FROM with no WHERE clause truncates the entire table.
+                    c[1] = st.executeUpdate("DELETE FROM " + qualifiedTable);
+                }
+            }, held, releaseLater);
+            log.info("Truncated general cassette for topic '{}': {} rows deleted, index metadata cleared on {} entity "
+                    + "row(s)", topic, counts[1], counts[2]);
+            return counts[1];
+        } finally {
+            if (!releaseLater[0]) held.forEach(compactionLocks::releaseExclusive);
+        }
     }
 
     /**
@@ -388,35 +416,48 @@ public class CassetteLifecycleService {
     /** The scrubs and the entity delete in one lake transaction on the drain VT, retried on a commit conflict. */
     private long eraseFromLake(String entityType, String entityId, Set<String> lockedTables, Set<String> lockedTypes,
                                List<String> held, boolean[] releaseLater) throws SQLException {
+        long[] counts = transactionOnDrain("GDPR delete of an entity_" + entityType + " id", (tx, c) -> {
+            c[0] = scrubGeneralMetadata(tx, entityType, entityId, lockedTables);
+            c[2] = EntityRowsScrub.scrub(tx, entityType, EntityRowsScrub.Selection.entityId(entityId), lockedTypes);
+            try (PreparedStatement ps = tx.prepareStatement(
+                    "DELETE FROM lake.main.entity_" + entityType + " WHERE entity_id = ?")) {
+                ps.setString(1, entityId);
+                c[1] = ps.executeUpdate();
+            }
+        }, held, releaseLater);
+        log.info("GDPR delete: type='{}' — {} entity row(s) deleted, index metadata cleared on {} general row(s)"
+                + " and {} row(s) of other entity types", entityType, counts[1], counts[0], counts[2]);
+        return counts[1];
+    }
+
+    /** Lake work run inside one transaction; fills {@code counts} (three slots, meaning per caller). */
+    @FunctionalInterface
+    private interface LakeWork {
+        void run(Connection tx, long[] counts) throws SQLException;
+    }
+
+    /**
+     * {@code work} in one lake transaction on the write channel's drain VT ({@link #onDrain}), retried on a commit
+     * conflict ({@link #ERASE_COMMIT_ATTEMPTS}, then 409 with nothing changed).
+     */
+    private long[] transactionOnDrain(String description, LakeWork work, List<String> held, boolean[] releaseLater)
+            throws SQLException {
         for (int attempt = 1; ; attempt++) {
             try {
-                long[] counts = onDrain("GDPR delete of an entity_" + entityType + " id", conn -> {
+                return onDrain(description, conn -> {
                     long[] c = new long[3];
-                    new DuckDbSession(conn).inTransaction("GDPR delete of an entity_" + entityType + " id", tx -> {
-                        c[0] = scrubGeneralMetadata(tx, entityType, entityId, lockedTables);
-                        c[2] = EntityRowsScrub.scrub(tx, entityType, EntityRowsScrub.Selection.entityId(entityId),
-                                lockedTypes);
-                        try (PreparedStatement ps = tx.prepareStatement(
-                                "DELETE FROM lake.main.entity_" + entityType + " WHERE entity_id = ?")) {
-                            ps.setString(1, entityId);
-                            c[1] = ps.executeUpdate();
-                        }
-                    });
+                    new DuckDbSession(conn).inTransaction(description, tx -> work.run(tx, c));
                     return c;
                 }, held, releaseLater);
-                log.info("GDPR delete: type='{}' — {} entity row(s) deleted, index metadata cleared on {} general row(s)"
-                        + " and {} row(s) of other entity types", entityType, counts[1], counts[0], counts[2]);
-                return counts[1];
             } catch (SQLException e) {
                 if (!com.joxette.db.DuckDbErrors.isCommitConflict(e)) throw e;
                 if (attempt >= ERASE_COMMIT_ATTEMPTS) {
-                    throw new com.joxette.api.error.ConflictException(("GDPR delete of an entity of type '%s' kept "
-                            + "conflicting with concurrent writes after %d attempts; retry later").formatted(
-                            entityType, attempt));
+                    throw new com.joxette.api.error.ConflictException(("%s kept conflicting with concurrent writes "
+                            + "after %d attempts; retry later").formatted(description, attempt));
                 }
                 long delay = ERASE_RETRY_BASE_DELAY_MS << (attempt - 1);
-                log.info("GDPR delete: type='{}' conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
-                        entityType, attempt, ERASE_COMMIT_ATTEMPTS, delay);
+                log.info("{} conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
+                        description, attempt, ERASE_COMMIT_ATTEMPTS, delay);
                 try {
                     Thread.sleep(delay);
                 } catch (InterruptedException ie) {

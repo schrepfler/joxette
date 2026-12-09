@@ -631,6 +631,63 @@ class StreamSqlIndexLanesTest {
         assertParity(read, shopQuery(r), r.type());
     }
 
+    /**
+     * The defaults: topics keep 90 days, entity types 365. Run 90 days and 30 s after T0, so the topics' cutoff falls
+     * inside the fixture: older general rows are deleted, their entity rows stay (with their metadata cleared), and a
+     * window over both sides of the cutoff still gives today's results.
+     */
+    @ParameterizedTest(name = "{0} / {2}")
+    @MethodSource("parity")
+    void afterTopicRetentionWithTheDefaults_theLanesParityHolds_overAWindowOlderThanTheCutoff(String readName,
+                                                                                            IndexRead read, Request r)
+            throws Exception {
+        mixedFixture();
+        for (String type : List.of("order", "payment", "customer")) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES (?, 256, 365)")) {
+                ps.setString(1, type);
+                ps.executeUpdate();
+            }
+        }
+        for (String topic : List.of("orders.events", "shop.orders", "shop.payments")) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, 'both', 90)")) {
+                ps.setString(1, topic);
+                ps.executeUpdate();
+            }
+        }
+        Instant cutoff = T0.plusSeconds(30);
+        retentionConn = ((DuckDBConnection) conn).duplicate();
+        RetentionService retention = new RetentionService(conn, retentionConn,
+                new ConfigRepository(conn, new JoxetteProperties()), new JoxetteProperties(),
+                new JoxetteMetrics(new SimpleMeterRegistry()),
+                new CompactionLockManager(conn, new JoxetteProperties(), DuckDBTestSupport.newInstanceRegistry(conn)),
+                Clock.fixed(cutoff.plus(Duration.ofDays(90)), ZoneOffset.UTC));
+        retention.executeRun(retention.beginRun(TriggerSource.MANUAL).id());
+
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders WHERE recorded_at < TIMESTAMPTZ '" + cutoff
+                + "'")).as("old general rows deleted").isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE topic = 'shop.orders' AND kafka_offset = 1"))
+                .as("their entity rows stay").isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE topic LIKE 'shop.%'"
+                + " AND recorded_at < TIMESTAMPTZ '" + cutoff + "' AND metadata IS NOT NULL")).isZero();
+        assertParity(read, shopQuery(r), r.type());
+    }
+
+    /** A topic truncate keeps the entity rows; their metadata is cleared, so entity lanes still give today's results. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("lanesReads")
+    void afterATopicTruncate_theLanesParityHolds(String readName, IndexRead read) throws Exception {
+        mixedFixture();
+        lifecycle().truncateTopicCassette("shop.orders");
+
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders")).isZero();
+        for (Request r : requests()) assertParity(read, shopQuery(r), r.type());
+        StreamDimension order = new StreamDimension(StreamDimension.Kind.ENTITY, "order");
+        assertThat(run(sql.values(shopLanes("order"), order, List.of(), null, 100, T0, T1, read)))
+                .as("the truncated topic's messages still count").contains(Map.of("v", "o-1", "n", 6L));
+    }
+
     void configureRetention(String entityType, int entityDays, Integer topicDays) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES (?, 256, ?)")) {

@@ -314,6 +314,79 @@ class CassetteLifecycleServiceScrubTest {
                 com.joxette.index.EntityRowsScrub.Selection.entityId("o-9"))).isEmpty();
     }
 
+    // ------------------------------------------------------------------ truncate leaves the entity rows behind
+
+    /**
+     * Spec 8.3: a topic truncate deletes every general row and keeps the entity rows; in the same transaction (on the
+     * drain) it clears their metadata, every entity type of that topic and nothing of another topic. A repeat clears
+     * nothing more.
+     */
+    @ParameterizedTest(name = "inlining row limit {0}")
+    @ValueSource(ints = {0, 2000})
+    void truncate_clearsTheMetadataOfTheTopicsEntityRows(int inliningRowLimit) throws Exception {
+        open(inliningRowLimit);
+        fixtureWithEntityMetadata();
+        Map<Long, String> audit = entityMetadata("payment", AUDIT);
+
+        assertThat(service.truncateTopicCassette(ORDERS)).isEqualTo(7);
+
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1")).isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE topic = ? AND metadata IS NOT NULL", ORDERS))
+                .isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_payment WHERE topic = ? AND metadata IS NOT NULL", ORDERS))
+                .isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).as("entity rows stay").isEqualTo(7);
+        assertThat(entityMetadata("payment", AUDIT)).isEqualTo(audit);
+        assertThat(recording.sql()).as("the lake work is not on the shared connection")
+                .allSatisfy(sql -> assertThat(sql).doesNotContain("lake.main"));
+
+        assertThat(service.truncateTopicCassette(ORDERS)).isZero();
+        assertThat(entityMetadata("payment", AUDIT)).isEqualTo(audit);
+        for (String target : List.of(CompactionLockManager.targetForEntityType("order"),
+                CompactionLockManager.targetForEntityType("payment"),
+                CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow())) {
+            assertThat(locks.tryAcquireExclusive(target)).as("%s released", target).isTrue();
+            locks.releaseExclusive(target);
+        }
+    }
+
+    @Test
+    void truncate_isRefusedWhileCompactionHoldsAnEntityTableItWouldScrub() throws Exception {
+        open(2000);
+        fixtureWithEntityMetadata();
+        Map<Long, String> payments = entityMetadata("payment", ORDERS);
+        String target = CompactionLockManager.targetForEntityType("payment");
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.truncateTopicCassette(ORDERS)).isInstanceOf(ConflictException.class)
+                    .hasMessageContaining(target);
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1")).isEqualTo(7);
+        assertThat(entityMetadata("payment", ORDERS)).isEqualTo(payments);
+        String general = CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(general)).as("released").isTrue();
+        locks.releaseExclusive(general);
+    }
+
+    /** Inside the transaction an entity table with rows to clear that the truncate holds no lock for is refused. */
+    @Test
+    void theGeneralDeleteScrubRefusesAnEntityTableItHoldsNoLockFor() throws Exception {
+        open(2000);
+        fixtureWithEntityMetadata();
+        Map<Long, String> payments = entityMetadata("payment", ORDERS);
+        assertThat(com.joxette.index.EntityRowsScrub.typesForGeneralDelete(conn, ORDERS, "general_shop_orders_v1",
+                com.joxette.index.EntityRowsScrub.GeneralDelete.all())).containsExactly("order", "payment");
+        assertThat(com.joxette.index.EntityRowsScrub.typesForGeneralDelete(conn, "shop.none", "general_shop_none",
+                com.joxette.index.EntityRowsScrub.GeneralDelete.all())).isEmpty();
+
+        assertThatThrownBy(() -> com.joxette.index.EntityRowsScrub.scrubForGeneralDelete(conn, ORDERS,
+                "general_shop_orders_v1", com.joxette.index.EntityRowsScrub.GeneralDelete.all(), Set.of("order")))
+                .isInstanceOf(ConflictException.class).hasMessageContaining("entity_payment");
+        assertThat(entityMetadata("payment", ORDERS)).isEqualTo(payments);
+    }
+
     @Test
     void aSecondDelete_scrubsNothing() throws Exception {
         open(2000);

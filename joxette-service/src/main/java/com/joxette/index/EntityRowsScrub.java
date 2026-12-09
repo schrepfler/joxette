@@ -108,6 +108,143 @@ public final class EntityRowsScrub {
         return cleared;
     }
 
+    // ------------------------------------------------------------------ general rows deleted, entity rows kept
+
+    /**
+     * A delete of a topic's general rows that leaves its entity rows (topic retention, topic truncate). Spec 8.3: any
+     * such delete clears the metadata of the entity rows it leaves without their general row, so those messages fall to
+     * arm F of every entity type's lanes instead of out of both arms.
+     */
+    public static final class GeneralDelete {
+        private final OffsetDateTime cutoff;   // null: every row (truncate)
+
+        private GeneralDelete(OffsetDateTime cutoff) {
+            this.cutoff = cutoff;
+        }
+
+        /** {@code DELETE FROM general_<topic>} (truncate). */
+        public static GeneralDelete all() {
+            return new GeneralDelete(null);
+        }
+
+        /** {@code DELETE FROM general_<topic> WHERE recorded_at < cutoff} (topic retention). */
+        public static GeneralDelete recordedBefore(OffsetDateTime cutoff) {
+            return new GeneralDelete(cutoff);
+        }
+    }
+
+    /**
+     * The entity types with a row of {@code topic} that {@link #scrubForGeneralDelete} would clear: whose compaction locks
+     * the caller takes first. {@code generalTable} is the topic's {@code general_<normalized>} table name.
+     */
+    public static List<String> typesForGeneralDelete(Connection conn, String topic, String generalTable,
+                                                     GeneralDelete delete) throws SQLException {
+        checkGeneralTable(generalTable);
+        OffsetDateTime[] range = delete.cutoff == null ? null : generalRange(conn, generalTable, delete.cutoff);
+        List<String> types = new ArrayList<>();
+        for (String type : otherEntityTypes(conn, null)) {
+            if (affectsAny(conn, type, topic, generalTable, delete, range)) types.add(type);
+        }
+        return types;
+    }
+
+    /**
+     * Inside the caller's transaction, before the general DELETE: {@code metadata = NULL} on the entity rows of
+     * {@code topic} whose general row the delete removes. A truncate clears every entity row of the topic. A retention
+     * cutoff clears the rows recorded before it, and the rows recorded at or after it whose own general copy (the
+     * latest one recorded no later than the entity row, as the recorder writes a batch's general rows first) is
+     * removed: those written just after the cutoff for a message recorded just before it. A message re-recorded after
+     * the cutoff keeps the metadata of its newer copies. Only rows that still have metadata are touched, so a repeat
+     * finds nothing. A type outside {@code lockedTypes} holding such a row is refused with a 409.
+     *
+     * @return entity rows cleared
+     */
+    public static long scrubForGeneralDelete(Connection conn, String topic, String generalTable, GeneralDelete delete,
+                                             Set<String> lockedTypes) throws SQLException {
+        checkGeneralTable(generalTable);
+        OffsetDateTime[] range = delete.cutoff == null ? null : generalRange(conn, generalTable, delete.cutoff);
+        long cleared = 0;
+        for (String type : otherEntityTypes(conn, null)) {
+            if (!lockedTypes.contains(type)) {
+                if (!affectsAny(conn, type, topic, generalTable, delete, range)) continue;
+                throw new ConflictException(("entity table '%s' holds rows of topic '%s' whose general rows are being "
+                        + "deleted but wasn't locked; retry").formatted("entity_" + type, topic));
+            }
+            for (int part = 0; part < parts(delete, range); part++) {
+                try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main.entity_" + type
+                        + " u SET metadata = NULL WHERE " + condition(generalTable, delete, part))) {
+                    bind(ps, topic, delete, range, part);
+                    cleared += ps.executeUpdate();
+                }
+            }
+        }
+        return cleared;
+    }
+
+    private static boolean affectsAny(Connection conn, String type, String topic, String generalTable,
+                                      GeneralDelete delete, OffsetDateTime[] range) throws SQLException {
+        for (int part = 0; part < parts(delete, range); part++) {
+            try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM lake.main.entity_" + type + " u WHERE "
+                    + condition(generalTable, delete, part) + " LIMIT 1")) {
+                bind(ps, topic, delete, range, part);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Truncate: one part. Retention: rows recorded before the cutoff, then (when general rows go) the boundary rows. */
+    private static int parts(GeneralDelete delete, OffsetDateTime[] range) {
+        if (delete.cutoff == null) return 1;
+        return range == null ? 1 : 2;
+    }
+
+    private static String condition(String generalTable, GeneralDelete delete, int part) {
+        if (delete.cutoff == null) return "u.topic = ? AND u.metadata IS NOT NULL";
+        if (part == 0) return "u.topic = ? AND u.recorded_at < ? AND u.metadata IS NOT NULL";
+        String g = "lake.main." + generalTable;
+        return "u.topic = ? AND u.recorded_at >= ? AND u.metadata IS NOT NULL AND u.kafka_timestamp BETWEEN ? AND ?"
+                + " AND EXISTS (SELECT 1 FROM " + g + " g WHERE g.kafka_partition = u.kafka_partition"
+                + " AND g.kafka_offset = u.kafka_offset AND g.kafka_timestamp = u.kafka_timestamp AND g.recorded_at < ?)"
+                + " AND NOT EXISTS (SELECT 1 FROM " + g + " g WHERE g.kafka_partition = u.kafka_partition"
+                + " AND g.kafka_offset = u.kafka_offset AND g.kafka_timestamp = u.kafka_timestamp"
+                + " AND g.recorded_at >= ? AND g.recorded_at <= u.recorded_at)";
+    }
+
+    private static void bind(PreparedStatement ps, String topic, GeneralDelete delete, OffsetDateTime[] range, int part)
+            throws SQLException {
+        ps.setString(1, topic);
+        if (delete.cutoff == null) return;
+        ps.setObject(2, delete.cutoff);
+        if (part == 0) return;
+        ps.setObject(3, range[0]);
+        ps.setObject(4, range[1]);
+        ps.setObject(5, delete.cutoff);
+        ps.setObject(6, delete.cutoff);
+    }
+
+    /** The {@code kafka_timestamp} range of the general rows recorded before {@code cutoff}, or null when there are none. */
+    private static OffsetDateTime[] generalRange(Connection conn, String generalTable, OffsetDateTime cutoff)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT min(kafka_timestamp), max(kafka_timestamp) FROM lake.main."
+                + generalTable + " WHERE recorded_at < ?")) {
+            ps.setObject(1, cutoff);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                OffsetDateTime from = rs.getObject(1, OffsetDateTime.class);
+                return from == null ? null : new OffsetDateTime[]{from, rs.getObject(2, OffsetDateTime.class)};
+            }
+        }
+    }
+
+    private static void checkGeneralTable(String generalTable) {
+        if (generalTable == null || !generalTable.matches("general_[a-z0-9_]+")) {
+            throw new IllegalArgumentException("not a general table: " + generalTable);
+        }
+    }
+
     private static boolean hasIndexedCopies(Connection conn, String type, String other, Selection selection,
                                             OffsetDateTime[] range) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM lake.main.entity_" + other + " u JOIN ("
@@ -136,7 +273,7 @@ public final class EntityRowsScrub {
         }
     }
 
-    /** {@code entity_*} tables of {@code lake.main} other than {@code type}'s, by validated type name. */
+    /** {@code entity_*} tables of {@code lake.main} other than {@code type}'s (null: all), by validated type name. */
     static List<String> otherEntityTypes(Connection conn, String type) throws SQLException {
         List<String> types = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement("SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake'"

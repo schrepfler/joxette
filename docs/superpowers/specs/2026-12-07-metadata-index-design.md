@@ -616,7 +616,9 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
   fall to arm F and its probes, which no longer find the removed entity rows. Done in task C3b: the scrub and the entity
   delete commit in one DuckLake transaction (`known_entities` right after it); see `docs/metadata-index.md`. The same
   messages' rows in the other entity tables are scrubbed in that transaction too (C4 prerequisite), so a message's
-  general and entity rows keep carrying the same metadata and still land in one arm of another type's lanes.
+  general and entity rows keep carrying the same metadata and still land in one arm of another type's lanes. More
+  generally, any delete of general rows that leaves entity rows (topic retention, topic truncate) clears those
+  entity rows' metadata in the same transaction, so their messages fall to arm F instead of out of both arms.
 - **Event attribution** (`entity {type, id}` on topic-source events): from the row's `metadata.entities` when the
   stamp includes the type; otherwise `EntityAttributor` as today. The events query selects `metadata` (small) next
   to the raw columns it already reads for attribution.
