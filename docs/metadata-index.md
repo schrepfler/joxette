@@ -188,6 +188,25 @@ read decodes it).
   the queue full → skipped this run, nothing changed. If
   compaction holds a general table that needs scrubbing, the entity type is skipped this run (logged) rather than
   deleted unscrubbed. A repeat run issues no UPDATE: the entity rows are gone and scrubbed rows have no metadata.
+- **Entity truncate** (`POST /cassettes/entities/{type}/truncate`):
+  - the general rows naming the type are scrubbed in the transaction that deletes the entity rows;
+  - per topic of those rows, bounded by their `kafka_timestamp` range and newest `recorded_at` (a message recorded
+    after the delete's snapshot keeps its index);
+  - only general tables with VARIANT metadata, only rows still naming the type, so a repeat is a no-op.
+- **Entity-type delete** (`DELETE /entities/{type}`):
+  - every general row naming the type is scrubbed before the DROP, with no time bound, in the topics of its entity
+    rows and of its mappings;
+  - the locks stay held through the config delete and the DROP, so a type recreated under the same name can't match
+    the old ids through the index.
+- Both of these run on their own `duplicate()` of the shared connection, not the drain, because they can be large.
+  They take compaction's lock for the entity type and every general table they rewrite (409 when busy) and retry
+  commit conflicts, then answer 409 with nothing changed (`EntityIndexScrubService`).
+- **Only these four paths scrub, and only general rows:** GDPR delete, entity retention, entity truncate,
+  entity-type delete. Deleting general rows (topic retention, topic truncate) leaves the entity rows' metadata as it
+  is. Entity lanes don't read the index (deferred; see below), so this is harmless.
+- **Deferred: entity lanes / `unattributed` from the general tables** (spec 8.3, C4). They need general and entity
+  rows to always carry the same stamp, which isn't guaranteed. The code is kept switched off; the production
+  `StreamSql` ignores `IndexRead.lanesFromGeneral`. Future design: a per-topic "general retained since" watermark.
 - **Concurrent writes**: DuckLake fails a commit that deletes from (or updates) a table another transaction appended to
   meanwhile, and an append that races such a commit ("Transaction conflict"). Retention's scrub + delete (and a GDPR
   erasure racing another process or retention) retry their transaction 5 times with backoff (GDPR 100 ms, retention

@@ -593,12 +593,18 @@ SELECT ..., <decode expressions> FROM t
 Today an `entity:<type>` lane or colour on a topics source reads `lake.main.entity_<type>` instead of the general
 tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. With the index:
 
-- **Lanes / colour `entity:<T>`:** arm I reads the **general** tables with `lane = metadata.entities.T`, dropping rows
+- **Lanes / colour `entity:<T>` — DEFERRED.** *Requires general/entity stamp consistency, which v1 doesn't guarantee
+  (entity_only history, a per-statement NULL-metadata fallback on one side only, entity truncate, entity-type delete,
+  retry-duplicated entity rows). Future design: a per-topic "general retained since" watermark instead of rewrites.
+  v1 keeps today's entity-table read for entity lanes and colour; the C4 code stays switched off
+  (`StreamSql.withDeferredLanesFromGeneral()`, tests only) and the resolver never sets `lanesFromGeneral`.* The
+  deferred design: arm I reads the **general** tables with `lane = metadata.entities.T`, dropping rows
   where it is `NULL` (as today, such events leave the view). Arm F reads `entity_<T>` as today, restricted to rows
   whose own `metadata.stamp` is not in `<S>`. Because general and entity rows of one message carry the same metadata
   (5.6), every message lands in exactly one arm. Rows written before the feature have `NULL` metadata in both tables and
   land in arm F. At most one id per (message, type) means one lane row per message in both arms.
-- **`unattributed` (density):** arm I rows with `metadata.entities.T IS NULL`, plus today's `NOT EXISTS` count over the
+- **`unattributed` (density) — DEFERRED with lanes from the general tables (same reason; v1 keeps today's
+  `NOT EXISTS` count).** The deferred design: arm I rows with `metadata.entities.T IS NULL`, plus today's `NOT EXISTS` count over the
   general rows not in arm I.
 - **Filters:** `only:entity:T:<id>` → arm I `CAST(metadata.entities.T AS VARCHAR) = ?`; `hide` → `IS DISTINCT FROM ?`;
   `only:entity:T:(none)` → `metadata.entities.T IS NULL`. Arm F keeps today's bucket-pruned `EXISTS` / `NOT EXISTS`.
@@ -611,10 +617,21 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
   (same topic, partition, offset) routed to different ids (a matcher changed between delivery and redelivery, or offsets
   reset and re-recorded) match only their own id in arm I but every copy's id in arm F; a partial write (general row
   committed, entity row quarantined) leaves an indexed id with no entity row, which arm I still matches.
-- **Erasure and retention keep index and decode in agreement:** GDPR entity delete and entity-retention deletes set
-  `metadata = NULL` on the affected general rows (the routed topics' rows of the deleted entity rows), so those rows
-  fall to arm F and its probes, which no longer find the removed entity rows. Done in task C3b: the scrub and the entity
-  delete commit in one DuckLake transaction (`known_entities` right after it); see `docs/metadata-index.md`.
+- **Removing entity rows keeps index and decode in agreement.** Every path that removes entity rows while general
+  rows stay sets `metadata = NULL` on the general rows whose index names them (general rows only; entity rows are
+  never rewritten), so those rows fall to arm F and its probes, which no longer find the removed entity rows. Exactly
+  these paths scrub:
+  - **GDPR entity delete** (C3b): the general rows at the deleted entity rows' positions, in the transaction of the
+    entity delete (on the write channel's drain).
+  - **Entity retention** (C3b): the general rows at the expiring entity rows' positions, in the transaction of the
+    entity delete.
+  - **Entity truncate** (C4 rework): the general rows naming the type, per topic of the entity rows, bounded by their
+    `kafka_timestamp` range and newest `recorded_at`, in the transaction of the entity delete.
+  - **Entity-type delete** (C4 rework): every general row naming the type (topics of its entity rows and mappings),
+    with no time bound, before the DROP.
+
+  The entity truncate and the entity-type delete run on their own connection with commit-conflict retry, then 409.
+  Deleting general rows (topic retention, topic truncate) scrubs nothing. See `docs/metadata-index.md`.
 - **Event attribution** (`entity {type, id}` on topic-source events): from the row's `metadata.entities` when the
   stamp includes the type; otherwise `EntityAttributor` as today. The events query selects `metadata` (small) next
   to the raw columns it already reads for attribution.

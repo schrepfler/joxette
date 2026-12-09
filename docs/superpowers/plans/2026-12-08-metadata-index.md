@@ -8564,6 +8564,17 @@ delete set `metadata = NULL` on the affected general rows, so arm I (which answe
 
 ### Task C4: Entity lanes from the general tables; `unattributed` from the index
 
+> **DEFERRED (user decision, 2026-12-09, after the C4 review).** The arm split needs a message's general and entity
+> rows to always carry the same stamp, which the writer and several delete paths don't guarantee: entity_only
+> history, a per-statement NULL-metadata fallback on one side only, entity truncate, entity-type delete and
+> retry-duplicated entity rows. The code below was implemented (81b76d9) and is kept switched off. Only
+> `StreamSql.withDeferredLanesFromGeneral()` (package-private, tests) acts on `IndexRead.lanesFromGeneral`; the
+> production bean ignores it, and the `unattributed(…, IndexRead)` overload likewise. Future design: a per-topic
+> "general retained since" watermark instead of metadata rewrites.
+>
+> The C4 rework (73cb5e3..) instead adds the reverse scrubs that C3's entity filters need: entity truncate and
+> entity-type delete clear the general rows naming the type. It also fixes `submitMaintenance`'s interrupted submit.
+
 **Files:**
 - Modify: `joxette-service/src/main/java/com/joxette/timeline/StreamSql.java`
 - Test: `joxette-service/src/test/java/com/joxette/timeline/StreamSqlIndexLanesTest.java`
@@ -8787,6 +8798,12 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 ```
 
 ### Task C5: Resolve each request's index read; wire StreamService; attribution from metadata
+
+> **Amended by the C4 deferral:** C5 must NOT set `lanesFromGeneral`. `IndexReadResolver` always passes `false`, and
+> the production `StreamSql` would ignore it anyway. Entity lanes and colour on topic sources keep today's
+> entity-table read, and `unattributed` keeps today's statement. Drop or invert the resolver test below that expects
+> `lanesFromGeneral()` to be true (`entityLanes_comeFromTheGeneralTables_unlessMessageTypeIsRead`: expect `false`
+> for every colour), and the `lanesFromGeneral()).isTrue()` assertion in the later end-to-end test.
 
 **Files:**
 - Create: `joxette-service/src/main/java/com/joxette/timeline/IndexReadResolver.java`

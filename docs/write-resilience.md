@@ -94,7 +94,11 @@ Object store fails
   `RejectedExecutionException` (GDPR → 503, retention → the type is skipped this
   run), so no caller waits on its locks behind a backlog. The maintenance
   connection has `http_timeout = 30` s, so a wedged object-storage call can't hold
-  the drain indefinitely.
+  the drain indefinitely. An interrupted `submitMaintenance` can't tell whether
+  the drain already took the task. A task that hasn't started is withdrawn and the
+  `InterruptedException` rethrown. A started one is returned with the interrupt
+  flag set, so the caller's wait fails at once and takes its "still running" path:
+  its compaction locks are released when the task ends.
 
 ### `TopicRecorder`
 
