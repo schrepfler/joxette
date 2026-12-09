@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS lake.main.general_{sanitized_topic} (
     kafka_key         BLOB,
     kafka_value       BLOB,
     kafka_value_str   VARCHAR,
-    metadata          VARIANT,  -- confirmed working: duckdb_jdbc 1.5.3.0 + ducklake; see SchemaManager.probeVariant()
+    metadata          VARIANT,  -- metadata index {entities, matched, fields, stamp, skipped}; NULL unless joxette.index.enabled (docs/metadata-index.md)
     headers           STRUCT(key VARCHAR, value VARCHAR)[],
     message_type      VARCHAR
 );
@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS lake.main.entity_{sanitized_type} (
     kafka_key         BLOB,
     kafka_value       BLOB,
     kafka_value_str   VARCHAR,
-    metadata          VARIANT,  -- confirmed working: duckdb_jdbc 1.5.3.0 + ducklake; see SchemaManager.probeVariant()
+    metadata          VARIANT,  -- metadata index {entities, matched, fields, stamp, skipped}; NULL unless joxette.index.enabled (docs/metadata-index.md)
     headers           STRUCT(key VARCHAR, value VARCHAR)[]
 );
 ```
@@ -821,6 +821,9 @@ joxette/
 
 ### Unified Read Path
 DuckLake transparently reads from both inlined data (in catalog DB) and Parquet files (on object storage) in a single query. No application-level UNION needed. Replay queries "just work" across all storage tiers.
+
+### Metadata Index
+`metadata VARIANT` holds `{entities, matched, fields, stamp, skipped}` built at ingest (`com.joxette.index`): the router takes one snapshot per batch, parses each value once, runs entity matchers in `ordinal` order (first id wins, its matcher's stable id goes to `matched`), extracts typed indexed fields per topic (`/v1/topics/{topic}/index`), and writers bind `from_json(?, '<schema>')::VARIANT` (never `'{…}'::VARIANT`). Stamps are content hashes of a topic's index config, registered in `metadata_index_stamps` before any row carries them. Timeline reads split each source into arm I (stamp compatible, nothing skipped: read the members) and arm F (everything else, decoded as before), so results never depend on the index (`MetadataIndexReadExactnessTest`). Entity lanes/`unattributed` still read entity tables (lanes-from-general deferred). Attribution trusts a row's `metadata.entities` only when its stamp's entity types equal `MessageRouter.routedEntityTypes(topic)` (history and follow). GDPR delete, entity retention, entity truncate and entity-type delete NULL the general rows' metadata. Accepted divergences: per-copy answers for duplicates routed to different ids; partial writes (entity row quarantined). Switches: `joxette.index.enabled` (write; reads need it too), `joxette.index.read-enabled` (read, default true). Docs: `docs/metadata-index.md`.
 
 ### Deduplication
 At-least-once from Kafka means possible duplicates. Deduplicate on read, not write. `(topic, partition, offset)` is the unique key. Use `QUALIFY` or `DISTINCT ON` in replay queries.

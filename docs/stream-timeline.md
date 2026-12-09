@@ -145,13 +145,47 @@ curl -s "localhost:8080/v1/timeline/density?topics=feed.betgenius.fixture.v1&lan
 curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lanesBy=partition"
 ```
 
+## Metadata index
+
+With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default true) both on,
+read per request, and indexed rows present (see `docs/metadata-index.md`), each request resolves S: the config stamps
+whose rows the index can answer for every substituted dimension (json/header/key dimensions whose field has today's
+definition and a string/long/boolean type; entity types the stamp routes). Every source select of the `src` CTE becomes
+two arms over the same table(s):
+
+- arm I: `CAST(metadata.stamp AS VARCHAR) IN (S) AND metadata.skipped IS NULL`. Substituted dimensions read
+  `metadata.fields."<name>"` / `metadata.entities.<type>`, and `only` filters on them reach the Parquet scan (row-group
+  skipping for string fields and entities);
+- arm F: every other row, read exactly as before (decode `kafka_value`, probe entity tables).
+
+Entity filters and `find=entity:` on topics sources move into the arms, so entity-table probes run only for arm F rows.
+`entity:<type>` lanes and colour, and `unattributed`, keep today's entity-table statements (reading them from the general
+tables is deferred: general and entity rows don't always carry the same stamp). Topic-source events take their entity
+from the row's `metadata.entities` when its stamp routes exactly the entity types the live router routes for the topic,
+otherwise from the router; live `/follow` applies the same rule to the bus record's metadata. `/fields` paths and
+`/header-keys` keys carry `indexed: {name, type, substitutes}` when every source topic indexes them in the stamp it writes
+today. Dim chips always decode.
+
+Results equal the all-decode read (`MetadataIndexReadExactnessTest`: a corpus of awkward values written through the
+recorder's path in phases — index off, on, a field redefined, then a GDPR erase and an entity truncate — on Parquet and
+inlined rows). GDPR delete, entity retention, entity truncate and entity-type delete clear the general rows' `metadata`
+so those rows fall back to arm F. Known divergences, accepted: copies of one message (same topic, partition, offset)
+routed to different ids answer per copy in arm I; a partial write (general row committed, entity row quarantined) keeps
+an indexed id no entity table has. `read-enabled=false` switches reads back without stopping writes.
+
 ## Known limits
 
 - Exponent doubles in JSON lanes can render differently live (`1.0E21`) than in history (`1e21`).
-- Entity attribution uses today's routing config, even for older records.
+- Entity attribution uses today's routing config for rows recorded without the metadata index (before it was enabled,
+  on an older node, or scrubbed by an erasure). An indexed row uses the entities it was recorded with only when its
+  stamp routes exactly the entity types today's router routes for the topic; otherwise today's config applies too.
 - A deleted topic's follow feed stays open until the client disconnects (so a topic re-created under the same name is followed without reconnecting).
 - Density counts are not de-duplicated; events are.
 - `only:entity:<type>:(none)` against another table (a topics source, or another entity type) is a `NOT EXISTS` with no
-  bucket to prune by (there is no id), bounded only by the window: on a large entity type it is the most expensive chip.
+  bucket to prune by (there is no id), bounded only by the window, for rows recorded without the metadata index: on a
+  large entity type it is the most expensive chip. Indexed rows of a topics source answer it from
+  `metadata.entities.<type> IS NULL`.
+- An `only` filter on an indexed `long` or `boolean` field compares text (`CAST(x AS VARCHAR) = ?`), so it doesn't skip
+  Parquet row groups the way a `string` field or an entity filter does.
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
   wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

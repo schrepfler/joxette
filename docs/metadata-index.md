@@ -254,3 +254,22 @@ values; string headers and keys): a UI should promise faster reads only then. A 
 every topic indexes the path with the same field. `entity_only` topic sources may get an advisory hint (their general
 table isn't written). With reads off, or when no field qualifies, `indexed` is absent and the response is unchanged. The
 hints are computed once per request from one registry snapshot.
+
+### What reads guarantee
+
+- **Same answers.** Rows without a compatible stamp (recorded before the index, by an older node, under an older field
+  definition, with a skipped field, or scrubbed by an erasure) are read exactly as before, row by row, so density,
+  values and events equal the all-decode read. `MetadataIndexReadExactnessTest` checks this on a real DuckLake (Parquet
+  and inlined rows) for a corpus written through the recorder's path in four phases: index off, index on, an indexed
+  field redefined with a second entity type routed, then a GDPR erase and an entity truncate.
+- **Deferred:** `entity:<type>` lanes and colour, and `unattributed`, still read the entity tables (see above).
+- **Accepted divergences** (spec 8.3): copies of one message (same topic, partition, offset) routed to different ids
+  match only their own id in arm I; a partial write (general row committed, entity row quarantined) keeps an indexed id
+  no entity table has.
+- **Pushdown.** An `only` filter on an indexed `string` field or an entity reaches the Parquet scan through the arms and
+  skips row groups (in the test, a value in 1 of 20 row groups reads about 12 % of the bytes the `hide` control reads,
+  beyond the statement's fixed cost). A `long` or `boolean` field is compared as text (`CAST(x AS VARCHAR) = ?`, which
+  keeps answers exact), so its filters don't skip row groups yet. Row groups skip only when values are clustered (time-
+  correlated, or grouped by compaction); general tables are sorted by `kafka_timestamp`.
+- **Switches.** `read-enabled=false` turns reads off without stopping writes; `enabled=false` stops writing (stored
+  metadata is harmless) and also stops reads.
