@@ -70,15 +70,22 @@ Object store fails
   to insert into table … but another transaction has deleted inlined data from
   it", e.g. a retention delete/scrub, a GDPR erasure from another process, or
   compaction). `DuckDbErrors.isCommitConflict` is checked before the transient
-  path: the batch is retried at once after a short jittered delay (5–25 ms,
-  growing per conflict, at most `COMMIT_CONFLICT_RETRIES` = 5 times), the sink
-  state does not change and nothing is logged above DEBUG; each conflict
-  increments `joxette.write.commit_conflicts{topic}`. Only a sixth conflict in a
-  row for one batch takes the normal transient path (→ `DEGRADED`).
-- **No duplicate general rows on a retry.** A batch writes its general rows
-  (one autocommit INSERT) and then its entity rows (one autocommit INSERT per
-  entity type). Once the general INSERT has succeeded, a retry of that batch
-  (conflict or transient) writes only the entity rows. Entity rows of one type
+  path: the batch is retried at once after a short jittered delay (5 ms up to
+  20 ms × the conflict count, capped at 200 ms), the sink state does not change
+  and nothing is logged above DEBUG; each conflict increments
+  `joxette.write.commit_conflicts{topic}`. The budget is per batch: at most
+  `COMMIT_CONFLICT_MAX_ATTEMPTS` = 20 lost races within
+  `COMMIT_CONFLICT_BUDGET` = 5 s of the first. A conflict past the budget takes
+  the normal transient path (→ `DEGRADED`), logged as "commit conflicts
+  persisted" (with the count and elapsed time), not as an object-store outage;
+  `SinkDegradedException` names the same reason.
+- **No duplicate general rows on a conflict or transient retry.** A batch
+  writes its general rows (one autocommit INSERT) and then its entity rows (one
+  autocommit INSERT per entity type). Once the general INSERT has succeeded, a
+  conflict or transient retry of that batch writes only the entity rows. A
+  non-transient failure of a multi-partition batch splits it by partition, and
+  each sub-batch writes its general rows again (already-committed ones
+  included); reads deduplicate on `(topic, partition, offset)`. Entity rows of one type
   that committed before another type's INSERT failed are written again; reads
   deduplicate on `(topic, partition, offset)`, so those duplicates are harmless.
 - **Maintenance tasks.** `submitMaintenance(description, work)` queues lake work
@@ -98,7 +105,13 @@ Object store fails
   the drain already took the task. A task that hasn't started is withdrawn and the
   `InterruptedException` rethrown. A started one is returned with the interrupt
   flag set, so the caller's wait fails at once and takes its "still running" path:
-  its compaction locks are released when the task ends.
+  its compaction locks are released when the task ends, on a virtual thread of
+  their own (the release takes the shared connection's monitor; the drain never
+  waits on it). Whatever a task throws completes its own future exceptionally and
+  the drain carries on; only a `VirtualMachineError` other than
+  `StackOverflowError` (out of memory, internal JVM error) ends the drain loop.
+  A GDPR erasure uses the drain only when a stamped topic needs its index
+  scrubbed (`docs/metadata-index.md`); otherwise it deletes on its own connection.
 
 ### `TopicRecorder`
 

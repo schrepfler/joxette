@@ -258,4 +258,9 @@ The `DuckDBConfig` connection opens `./data/joxette.db` for the local config-tab
 
 The key invariant: **DuckLake's catalog schema is backend-agnostic.** The tables DuckLake creates (snapshots, file manifests, inlined data, column statistics) are identical SQL DDL regardless of whether the backend is an embedded DuckDB file, a Quack server, or PostgreSQL. Joxette's application code never speaks directly to the catalog tables — it issues DuckLake SQL (`CREATE TABLE`, `INSERT`, `SELECT`) through DuckDB's JDBC driver, and DuckDB's DuckLake extension handles catalog persistence transparently.
 
+**VARIANT is probed on the embedded backend only.** `SchemaManager.probeVariant()` (startup safety net for the
+`metadata` VARIANT column) round-trips through a throwaway DuckLake catalog in a temporary embedded DuckDB file, never the
+real catalog. So on a Quack or PostgreSQL catalog, backend-specific VARIANT behaviour (inlined-data storage, stats) is not
+probed: verify VARIANT round-trips (including inlined rows) on the target backend before moving to stages 2 or 3.
+
 The `CatalogBackend` enum (detected from the URI prefix) and the `DuckLakeManager.getBackend()` accessor are the sole points that know which backend is active. `CatalogHealthIndicator` exposes this at runtime via `/actuator/health`.

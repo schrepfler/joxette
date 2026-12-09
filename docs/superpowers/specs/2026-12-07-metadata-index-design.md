@@ -62,7 +62,7 @@ One VARIANT object per row:
 | Key | Type | Present when | Meaning |
 |---|---|---|---|
 | `entities` | object, `VARCHAR` per member | the topic has at least one entity type mapped and applied by the router | entity type → id, exactly the id the router wrote to `entity_<type>` for this message. A type with no id for this message is `NULL` (section 5.4). At most one id per (message, type). |
-| `matched` | object, `BIGINT` per member | whenever `entities` is | entity type → the `entity_source_matchers.id` of the matcher whose id won for this message (section 5.4): the matcher's stable numeric id, never its ordinal or label. `NULL` exactly when the type's `entities` member is `NULL`. |
+| `matched` | object, `BIGINT` per member | whenever `entities` is | entity type → the `entity_source_matchers.id` of the matcher whose id won for this message (section 5.4): the matcher's stable numeric id, never its ordinal or label. `NULL` when the type's `entities` member is `NULL`; the converse is enforced only one way: an id without a matcher id is allowed (a preview candidate, 5.4), so ingest must always supply matcher ids for routed entities. |
 | `fields` | object, member type = declared type | the topic has at least one indexed field | field name → typed value. `NULL` when the source has no value. |
 | `stamp` | `VARCHAR`, 16 lower-case hex characters | always, when `metadata` is not `NULL` | the config stamp (section 7) of the rules that built this row |
 | `skipped` | `VARCHAR[]` | only when non-empty | names of indexed fields whose stored value is not a faithful copy of the source (coerced, nulled, non-scalar, too long). Readers never substitute a skipped field (section 8.1). |
@@ -288,6 +288,9 @@ Conflict check: after the winner, later matchers for the same (type, topic) are 
 | `off` | never | none | nothing |
 
 `all` is the default because the parse-once change removes the expensive part for paths the shared tree can answer.
+"No re-parse" holds for the common case only: a simple path whose value on the shared tree is `null`, a float or an
+object/array, and a value that is invalid JSON or has duplicate keys, fall back to Jayway on the raw value (a re-parse
+per such matcher) so the decision stays identical to today's extractor.
 A later matcher the tree can't answer (Jayway deep scans like `$..id` are linear in document size, and they re-parse
 the value) runs in `all` mode only on the `sampled` cadence: the same `offset % conflict-sample-every == 0` rule and the
 same `n`. Finding the winner is unchanged: deciding matchers always run, whatever their expression. `sampled` applies
@@ -829,7 +832,8 @@ All meters follow the cardinality rules: no entity ids, offsets, keys, stamps or
    parse-once and the single snapshot per batch; metadata stays `NULL`. The conflict check runs anyway (it needs no
    storage), so operators see conflicts before enabling the index; in the default `all` mode expensive later matchers
    (deep scans, filters, functions) are checked only on the sampled cadence (5.4), so its cost stays one lookup per
-   cheap later matcher. Stamps are registered on reload even while the index is off.
+   cheap later matcher (except the re-parse fallbacks listed in 5.4: null/float/object results, invalid or
+   duplicate-key values). Stamps are registered on reload even while the index is off.
 2. **Release B (write).** With `joxette.index.enabled=true` writers fill `metadata`. Readers still ignore it. Verify
    on a real catalog: stats rows in `ducklake_file_variant_stats`, size and write-time overhead, `joxette.index.*`
    meters.
@@ -953,3 +957,17 @@ End-to-end (Testcontainers Kafka + the service):
       small files), large row groups 42–50 %.
     - *Not yet measured:* wall-clock query time (bytes and request counts only). Plan task C10 measures it on real data
       and adds the flat column and connection settings only if it pays.
+11. **Known items left for later (final review, 2026-12-09).**
+    - *Retention waits without a bound on a started drain task* (`RetentionService`, drain fallback): once the task has
+      started, `task.result().get()` has no bound, so a drain wedged in native I/O keeps retention (and its compaction
+      locks) waiting; the maintenance connection's 30 s `http_timeout` bounds each request but not a multi-request
+      statement. Fix: wait with a long bound (e.g. 10 min), then take the `releaseLater` path.
+    - *Snapshot export is not a consistent cut* (`exportLakeTables` COPYs each lake table in its own autocommit): an
+      export racing an erasure can capture a general table before its scrub and the entity table after the delete.
+      Fix: export every table `AT (VERSION => <one snapshot id>)`.
+    - *GDPR erasure leaves the erased id in other entity tables' metadata*: entity rows of other types for the same
+      message keep `metadata.entities.<erased type> = <id>` (the C4 entity-row scrubs were reverted). No read uses them
+      today; entity-source cross-type filters (deferred) must scrub these on erasure or ignore the erased type's ids.
+    - *Erasure relies on the bucket invariant*: its entity-table statements are pruned to `computeBucket(type, id,
+      configured count)`, like replay. Rows written under another bucket count (possible only if the count changed
+      while the type had rows but no `known_entities` row) would be missed by both.

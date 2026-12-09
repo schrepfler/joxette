@@ -188,7 +188,9 @@ which carry the same metadata.
 
 **It needs both `joxette.index.enabled` and `joxette.index.read-enabled`** (the latter defaults to false in this
 release). With reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
-column, no error), so a saved view keeps working. An `only` filter on an id also carries
+column, no error), so a saved view keeps working. The check is strict: every general table of the source topics must
+have VARIANT `metadata` too, even with entity lanes, which read only the entity table (live `/follow` carries general
+rows). An `only` filter on an id also carries
 `TRY_CAST(metadata.matched."<type>" AS BIGINT) = ?` in every base select, so BIGINT statistics can skip row groups.
 
 `GET /v1/timeline/matchers?topics=…&type=<type>` returns `{id, name, ordinal, label}` for every id the source topics'

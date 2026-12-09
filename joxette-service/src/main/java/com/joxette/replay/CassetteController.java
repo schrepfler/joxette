@@ -1750,14 +1750,20 @@ public class CassetteController {
     /**
      * Permanently deletes all data for the given entity (right to erasure).
      * Removes rows from {@code lake.entity_{entityType}} and
-     * {@code lake.known_entities}.
+     * {@code known_entities}, and clears the metadata index on the general rows
+     * of the erased messages (see {@link CassetteLifecycleService#deleteEntityFromCassette}).
      */
     @Operation(
         operationId = "deleteEntity",
         summary = "Delete entity data (right to erasure)",
         description = "Permanently deletes all data for the given entity from `lake.entity_{entityType}` and " +
-                      "`lake.known_entities`. Intended to satisfy GDPR right-to-erasure requests. " +
-                      "Returns the total number of deleted rows across both tables."
+                      "`known_entities`. Intended to satisfy GDPR right-to-erasure requests. When the metadata " +
+                      "index has written to a topic of the entity's rows, the general rows of those messages get " +
+                      "their index metadata cleared in the same transaction as the delete (the general rows " +
+                      "themselves are kept), so the erased id can't be found through the index either; that step " +
+                      "runs on the write channel's drain and pauses recording while it runs. " +
+                      "Idempotent: repeat it after a 409 or 503. " +
+                      "Returns the total number of deleted rows across both tables (cleared general rows are not counted)."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Number of deleted rows",
@@ -1766,7 +1772,15 @@ public class CassetteController {
                 examples = @ExampleObject(name = "result", value = "{\"deleted\": 17}"))),
         @ApiResponse(responseCode = "400", description = "Invalid entity type name",
             content = @Content(schema = @Schema(type = "string"))),
-        @ApiResponse(responseCode = "409", description = "Compaction is currently in progress on this entity type's cassette (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+        @ApiResponse(responseCode = "409", description = "Nothing was deleted; retry shortly (ERR_CONFLICT). Compaction " +
+                "holds the entity type's cassette or a general table whose index must be cleared; a general table " +
+                "appeared while the delete was starting; or the delete kept conflicting with concurrent writes " +
+                "(commit conflicts after 5 attempts).",
+            content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
+        @ApiResponse(responseCode = "503", description = "The write channel couldn't run the erasure (ERR_UPSTREAM_UNAVAILABLE): " +
+                "its maintenance queue is full, the work didn't start within 30 s, or the channel is stopped — " +
+                "nothing was changed; or the work is still running after 30 s — it will complete (compaction locks " +
+                "are released when it ends) and repeating the request confirms it and deletes the `known_entities` row.",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))

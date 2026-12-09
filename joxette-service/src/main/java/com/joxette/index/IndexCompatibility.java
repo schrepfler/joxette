@@ -110,7 +110,11 @@ public final class IndexCompatibility {
         }
     }
 
-    /** The newest registered stamp of {@code topic}, or null when it has none. */
+    /**
+     * The most recently <em>first-registered</em> stamp of {@code topic}, or null when it has none. Not necessarily the
+     * stamp the recorder writes today: after a config revert (v1 → v2 → v1) it returns v2, whose rows may be few. Callers
+     * must intersect it with a compatibility set, or prefer {@code MessageRouter.currentStamp} for "today's stamp".
+     */
     public static String newestStamp(StampRegistry.Snapshot s, String topic) {
         List<String> stamps = s.stampsByTopic().getOrDefault(topic, List.of());
         return stamps.isEmpty() ? null : stamps.getFirst();

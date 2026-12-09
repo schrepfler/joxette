@@ -89,7 +89,7 @@ public class IndexConfigRepository {
         for (var topic : properties.getBootstrap().getTopics()) {
             if (topic.getIndexedFields() == null || topic.getIndexedFields().isEmpty()) continue;
             try {
-                // fields present, or a stamp (the topic's index config has been live): the API owns it now
+                // fields present, or a stamp that carried fields (the topic's index config has been live): the API owns it now
                 if (!listFields(topic.getTopic()).isEmpty() || hasFieldStamp(topic.getTopic())) continue;
                 List<IndexedFieldConfig> fields = topic.getIndexedFields().stream()
                         .map(e -> new IndexedFieldConfig(e.getName(), IdSource.fromValue(e.getSource()),

@@ -206,6 +206,10 @@ public class EntityController {
                     + "is gone.")
     @io.swagger.v3.oas.annotations.responses.ApiResponses({
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "204", description = "Deleted"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+            description = "Invalid entity type name (must match `[a-z][a-z0-9_]*`) (ERR_VALIDATION)",
+            content = @io.swagger.v3.oas.annotations.media.Content(mediaType = "application/problem+json",
+                schema = @Schema(type = "object"))),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
             description = "No such entity type (neither its config nor its table exists) (ERR_NOT_FOUND)",
             content = @io.swagger.v3.oas.annotations.media.Content(mediaType = "application/problem+json",

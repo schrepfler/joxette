@@ -566,6 +566,16 @@
           "204" : {
             "description" : "Deleted"
           },
+          "400" : {
+            "description" : "Invalid entity type name (must match `[a-z][a-z0-9_]*`) (ERR_VALIDATION)",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
           "404" : {
             "description" : "No such entity type (neither its config nor its table exists) (ERR_NOT_FOUND)",
             "content" : {
@@ -5399,7 +5409,7 @@
       "delete" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Delete entity data (right to erasure)",
-        "description" : "Permanently deletes all data for the given entity from `lake.entity_{entityType}` and `lake.known_entities`. Intended to satisfy GDPR right-to-erasure requests. Returns the total number of deleted rows across both tables.",
+        "description" : "Permanently deletes all data for the given entity from `lake.entity_{entityType}` and `known_entities`. Intended to satisfy GDPR right-to-erasure requests. When the metadata index has written to a topic of the entity's rows, the general rows of those messages get their index metadata cleared in the same transaction as the delete (the general rows themselves are kept), so the erased id can't be found through the index either; that step runs on the write channel's drain and pauses recording while it runs. Idempotent: repeat it after a 409 or 503. Returns the total number of deleted rows across both tables (cleared general rows are not counted).",
         "operationId" : "deleteEntity",
         "parameters" : [ {
           "name" : "entityType",
@@ -5450,7 +5460,17 @@
             }
           },
           "409" : {
-            "description" : "Compaction is currently in progress on this entity type's cassette (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+            "description" : "Nothing was deleted; retry shortly (ERR_CONFLICT). Compaction holds the entity type's cassette or a general table whose index must be cleared; a general table appeared while the delete was starting; or the delete kept conflicting with concurrent writes (commit conflicts after 5 attempts).",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "The write channel couldn't run the erasure (ERR_UPSTREAM_UNAVAILABLE): its maintenance queue is full, the work didn't start within 30 s, or the channel is stopped — nothing was changed; or the work is still running after 30 s — it will complete (compaction locks are released when it ends) and repeating the request confirms it and deletes the `known_entities` row.",
             "content" : {
               "application/problem+json" : {
                 "schema" : {
