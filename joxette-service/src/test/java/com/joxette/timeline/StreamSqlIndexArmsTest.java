@@ -565,12 +565,12 @@ class StreamSqlIndexArmsTest {
 
     static Stream<Arguments> typedLong() {
         return Stream.of(
-                Arguments.of(new String[]{"10"}, " AND (CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))", List.of(10L)),
-                Arguments.of(new String[]{"10", "-3", "0"}, " AND (CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT)"
-                        + " OR CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT)"
-                        + " OR CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))", List.of(10L, -3L, 0L)),
+                Arguments.of(new String[]{"10"}, " AND (TRY_CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))", List.of(10L)),
+                Arguments.of(new String[]{"10", "-3", "0"}, " AND (TRY_CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT)"
+                        + " OR TRY_CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT)"
+                        + " OR TRY_CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))", List.of(10L, -3L, 0L)),
                 // non-canonical text never equals a BIGINT's text: left out of the typed test
-                Arguments.of(new String[]{"010", "20", "+5", "-0", "1e1"}, " AND (CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))",
+                Arguments.of(new String[]{"010", "20", "+5", "-0", "1e1"}, " AND (TRY_CAST(metadata.fields.\"sportId\" AS BIGINT) = CAST(? AS BIGINT))",
                         List.of(20L)),
                 Arguments.of(new String[]{"x", "05", "99999999999999999999"}, null, List.of()));
     }

@@ -629,12 +629,15 @@ public final class StreamSql {
      * so they reach the Parquet reader whatever the optimizer does. The outer filter still applies (it is the same
      * test there); a {@code (none)} value matches NULL, so a key holding one is left to the outer filter.
      *
-     * <p>A {@code long} member also gets {@code (CAST(<member> AS BIGINT) = CAST(? AS BIGINT) OR …)}, one equality per
+     * <p>A {@code long} member also gets {@code (TRY_CAST(<member> AS BIGINT) = CAST(? AS BIGINT) OR …)}, one equality per
      * canonical value ({@code Long.toString(Long.parseLong(v)).equals(v)}): the text test above can't use BIGINT
      * min/max statistics, the equalities can ({@code IN} doesn't prune). It changes no answer: a stored BIGINT's text is
      * canonical, so a non-canonical value never matches the text test and is left out; with none canonical the typed
-     * test is omitted (the text test already matches nothing). The cast can't fail: S holds only stamps whose field has
-     * exactly this definition, type included, and arm I excludes skipped rows, so the member is a BIGINT or absent.
+     * test is omitted (the text test already matches nothing). S holds only stamps whose field has exactly this
+     * definition, type included, and arm I excludes skipped rows, so the member is a BIGINT or absent in the rows that
+     * survive the stamp test; but SQL doesn't fix the evaluation order, and an entity table can mix types for one name
+     * (known gaps), so the cast is a {@code TRY_CAST}: a non-BIGINT member yields NULL instead of a Conversion Error. It
+     * prunes the same (verified through JDBC with bound parameters).
      * (DuckDB 2.0.1: with a value outside every row group's range the pair prunes nothing; no worse than text alone.)
      */
     private static void pushdown(Sql s) {
@@ -665,7 +668,7 @@ public final class StreamSql {
         s.text(" AND (");
         for (int i = 0; i < canonical.size(); i++) {
             if (i > 0) s.text(" OR ");
-            s.text("CAST(" + member + " AS BIGINT) = ").param("CAST(? AS BIGINT)", canonical.get(i));
+            s.text("TRY_CAST(" + member + " AS BIGINT) = ").param("CAST(? AS BIGINT)", canonical.get(i));
         }
         s.text(")");
     }

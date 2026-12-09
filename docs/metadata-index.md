@@ -268,7 +268,7 @@ hints are computed once per request from one registry snapshot.
   no entity table has.
 - **Why reads are off by default.** Answers are exact, but the read cost is not yet a win (spec section 14, q10):
   - Arm I skips row groups for an `only` filter on an indexed `string` or `long` field or an entity (in the test, arm I
-    alone reads 1 of 20 row groups; a `long` filter carries `CAST(m AS BIGINT) = ?` per canonical value next to the text
+    alone reads 1 of 20 row groups; a `long` filter carries `TRY_CAST(m AS BIGINT) = ?` per canonical value next to the text
     test so BIGINT stats can prune; `boolean` compares text only).
   - Arm F (`NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)`) can't be pruned: no VARIANT predicate prunes NULL or
     not-indexed rows, and DuckLake doesn't use `ducklake_file_variant_stats` to skip files, so every row group's
