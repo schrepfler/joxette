@@ -200,7 +200,34 @@ public final class IndexReadResolver {
     /** The request's attribution context for {@code topics} (one registry snapshot); {@link Attribution#NONE} when off. */
     public Attribution attribution(List<String> topics) {
         if (!on()) return Attribution.NONE;
+        return attribution(registry.current(), topics);
+    }
+
+    /**
+     * A follow session's attribution context (spec 8.6), by the rule {@link #attribution(List)} applies, for the source's
+     * lane topics. As in history, nothing is read from metadata unless every table the live records come from has a
+     * VARIANT {@code metadata} column: the general tables for a topics source (with or without entity lanes, the bus
+     * carries general rows), the entity table for an entity or entity type source. {@link Attribution#NONE} when off,
+     * without touching the registry.
+     */
+    public Attribution attribution(ResolvedSource src) {
+        if (!on()) return Attribution.NONE;
         StampRegistry.Snapshot snap = registry.current();
+        List<String> tables = src.source() instanceof StreamSource.Topics
+                ? src.topics().stream().map(t -> bare(t.table())).toList() : tables(src);
+        if (!snap.variantTables().containsAll(tables)) return Attribution.NONE;
+        return attribution(snap, src.laneTopics());
+    }
+
+    /**
+     * The registry's generation ({@link StampRegistry#generation()}; 0 without a registry): a long-lived reader re-resolves
+     * its {@link Attribution} when it moves. Never loads.
+     */
+    public long generation() {
+        return registry == null ? 0 : registry.generation();
+    }
+
+    private Attribution attribution(StampRegistry.Snapshot snap, List<String> topics) {
         Map<String, Set<String>> out = new LinkedHashMap<>();
         for (String topic : topics) {
             Set<String> today = todaysTypes.apply(topic);

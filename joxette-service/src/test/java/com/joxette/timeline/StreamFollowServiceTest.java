@@ -339,4 +339,52 @@ class StreamFollowServiceTest {
                 Instant.parse("2026-12-06T10:00:01Z"), "k", null, List.of());
         assertThat(StreamFollowService.toEvent(r, "order", q, attributor).dimmed()).isEqualTo(dimmed);
     }
+
+    // ------------------------------------------------------------------ metadata index (C7)
+
+    /**
+     * A session attributes a live topic record from its bus metadata when the stamp is trusted (reads on), from the router
+     * when reads are off; a router reload mid-session (registry invalidated) is picked up on the next record.
+     */
+    @ParameterizedTest(name = "read-enabled={0}")
+    @CsvSource({"true, f-meta, 2", "false, f-router, 0"})
+    void aSessionAttributesFromTheBusMetadata_whenReadsAreOn(boolean readEnabled, String expected, int expectedLoads) {
+        com.joxette.index.TopicIndexPlan plan = com.joxette.index.TopicIndexPlan.build("feed",
+                List.of(new com.joxette.index.TopicIndexPlan.EntityRule("fixture", List.of(new com.joxette.management.EntitySourceConfig
+                        .MatcherConfig(null, com.joxette.management.IdSource.VALUE, "$.id")))), List.of());
+        AtomicInteger loads = new AtomicInteger();
+        com.joxette.index.StampRegistry registry = new com.joxette.index.StampRegistry(() -> {
+            loads.incrementAndGet();
+            return new com.joxette.index.StampRegistry.Snapshot(
+                    Map.of(plan.stamp(), com.joxette.index.TopicIndexPlan.parseCanonical(plan.canonicalConfig())),
+                    Map.of("feed", List.of(plan.stamp())), Map.of(), java.util.Set.of("general_feed"));
+        });
+        com.joxette.replay.MessageRouter router = mock(com.joxette.replay.MessageRouter.class);
+        when(router.resolveEntityRoutes(any())).thenReturn(List.of(new EntityRoute("fixture", "f-router", 0, null, "feed")));
+        IndexReadResolver resolver = new IndexReadResolver(registry, () -> readEnabled, t -> java.util.Set.of("fixture"));
+        when(catalog.resolve(any())).thenReturn(ResolvedSource.ofTopics(List.of("feed"), Map.of()));
+        when(catalog.laneStates(any())).thenReturn(Map.of("feed", LaneStatus.State.RECORDING));
+        CassetteRecordingBus bus = new CassetteRecordingBus(props);
+        CapturingEmitter emitter = new CapturingEmitter();
+        StreamFollowSession session = new StreamFollowService(catalog, bus, hub, new EntityAttributor(router), props,
+                new ObjectMapper(), tasks, resolver).open(StreamQuery.forFollow("feed", null, null, "partition", null, null), writer(emitter));
+        try {
+            for (long offset = 1; offset <= 2; offset++) {
+                if (offset == 2) registry.invalidate();   // a router reload mid-session
+                com.joxette.index.IndexedMetadata md = com.joxette.index.IndexedMetadata.of(plan, Map.of("fixture", "f-meta"), Map.of(),
+                        Map.of());
+                org.apache.kafka.clients.consumer.ConsumerRecord<String, byte[]> r = new org.apache.kafka.clients.consumer.ConsumerRecord<>(
+                        "feed", 0, offset, "k", "{}".getBytes());
+                WriteBatch wb = WriteBatch.of("feed", List.of(r), List.of(r), java.util.Arrays.asList((String) null), List.of(),
+                        List.of(md), plan);
+                bus.publish(wb, com.joxette.recording.IndexRowCountsTestSupport.generalStored(0));
+                long n = offset;
+                await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() -> assertThat(emitter.data)
+                        .anySatisfy(d -> assertThat(d).contains("\"offset\":" + n).contains("\"id\":\"" + expected + "\"")));
+            }
+            assertThat(loads).hasValue(expectedLoads);   // at open, then once after the invalidate; none per record
+        } finally {
+            session.close();
+        }
+    }
 }

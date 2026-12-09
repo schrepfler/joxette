@@ -72,7 +72,8 @@ public class StreamTimelineConfig {
     @Bean
     public StreamFollowService streamFollowService(StreamCatalog catalog, CassetteRecordingBus bus, LaneStatusHub hub,
                                                    EntityAttributor attributor, JoxetteProperties properties,
-                                                   ObjectMapper json, BackgroundTaskRegistry tasks) {
-        return new StreamFollowService(catalog, bus, hub, attributor, properties, json, tasks);
+                                                   ObjectMapper json, BackgroundTaskRegistry tasks,
+                                                   IndexReadResolver indexReads) {
+        return new StreamFollowService(catalog, bus, hub, attributor, properties, json, tasks, indexReads);
     }
 }

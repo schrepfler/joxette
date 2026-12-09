@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
@@ -53,6 +54,7 @@ public final class StampRegistry {
     private volatile long loadedAt;
     private volatile boolean stale = true;
     private final ReentrantLock refreshing = new ReentrantLock();
+    private final AtomicLong generation = new AtomicLong();
 
     public StampRegistry(Loader loader) {
         this(loader, DEFAULT_TTL, System::nanoTime);
@@ -72,6 +74,16 @@ public final class StampRegistry {
     /** The next {@link #current()} reloads (called after a local router reload). */
     public void invalidate() {
         stale = true;
+        generation.incrementAndGet();
+    }
+
+    /**
+     * Moves on every {@link #invalidate()} and every successful load (a failed load keeps the snapshot and the
+     * generation). A cheap volatile read that never loads: long-lived readers (follow sessions) compare it to decide when
+     * to re-resolve what they derived from {@link #current()}.
+     */
+    public long generation() {
+        return generation.get();
     }
 
     private boolean due() {
@@ -90,6 +102,7 @@ public final class StampRegistry {
             stale = false;
             try {
                 snapshot = loader.load();
+                generation.incrementAndGet();
             } catch (RuntimeException e) {
                 log.warn("Metadata index stamp registry load failed ({}); keeping the previous snapshot", e.getMessage());
             }
