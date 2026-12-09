@@ -186,6 +186,56 @@ class EntityIndexScrubServiceTest {
         assertParity();
     }
 
+    /**
+     * Entity-type delete, repeated after a 409 once its config (and mappings) are gone, with an entity table emptied by a
+     * truncate while a general row still names the type (a quarantined write): scrubbing only the entity rows' topics
+     * would miss it; the repeat scrubs every VARIANT general table, locking each one.
+     */
+    @Test
+    void aRepeatedTypeDelete_withAnEmptyEntityTable_scrubsEveryGeneralTable() throws Exception {
+        // the first delete: config removed, then 409 (compaction held a general table); nothing scrubbed or dropped
+        String orders = CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(orders)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.scrubThenDrop("order", List.of("shop.orders"), false, () -> dropOrder()))
+                    .isInstanceOf(ConflictException.class);
+        } finally {
+            locks.releaseExclusive(orders);
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute("DELETE FROM lake.main.entity_order");   // truncated meanwhile
+        }
+        DuckDBTestSupport.insertIndexedRow(conn, "shop.refunds", 0, 7, T0.plusSeconds(7), "k7", "{}", null, null,
+                "{\"entities\":{\"order\":\"o-7\"},\"stamp\":\"" + S1 + "\"}", SCHEMA);   // no entity row
+
+        // a repeat limited to the entity rows' topics (none) would leave every row naming the type
+        String refunds = CompactionLockManager.targetForLakeTable("general_shop_refunds").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(refunds)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.scrubThenDrop("order", List.of(), true, () -> dropOrder()))
+                    .as("every table is locked: a busy one is refused").isInstanceOf(ConflictException.class)
+                    .hasMessageContaining(refunds);
+        } finally {
+            locks.releaseExclusive(refunds);
+        }
+
+        service.scrubThenDrop("order", List.of(), true, () -> dropOrder());
+
+        for (String table : List.of("general_shop_orders", "general_shop_refunds")) {
+            assertThat(count("SELECT count(*) FROM lake.main." + table + " WHERE metadata.entities.order IS NOT NULL"))
+                    .as(table).isZero();
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders WHERE metadata IS NOT NULL"))
+                .as("offset 3 names no order").isOne();
+        assertThat(count("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'entity_order'")).isZero();
+    }
+
+    void dropOrder() throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("DROP TABLE lake.main.entity_order");
+        }
+    }
+
     /** A repeat truncate deletes and scrubs nothing; the up-front tables include mapped topics with no entity rows. */
     @ParameterizedTest
     @ValueSource(strings = {"shop.orders", "shop.refunds"})

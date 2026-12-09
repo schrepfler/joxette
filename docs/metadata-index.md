@@ -203,7 +203,9 @@ read decodes it).
   3. Every general row naming the type is scrubbed (no time bound, topics of its entity rows and of its mappings).
   4. The table is dropped while the scrub's locks are still held.
   - It returns 404 only when neither the config nor the table exists, so a delete that failed with 409 can be
-    repeated.
+    repeated. A repeat whose config is already gone scrubs every general table with VARIANT metadata, each one
+    locked: its mappings are gone, and its entity table may be empty while quarantined or in-flight writes still name
+    the type.
   - Remaining window: batches routed before the reload but still in the write channel, and catalog-mode peers that
     reload on their own schedule, can write general rows naming the type after the scrub. Those rows name an id no
     entity table has, like a quarantined partial write. Repeating the delete clears them while the table exists.

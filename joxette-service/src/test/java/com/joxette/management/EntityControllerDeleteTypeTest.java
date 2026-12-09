@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -50,9 +51,9 @@ class EntityControllerDeleteTypeTest {
                 mock(KnownEntitiesRepository.class), mock(Connection.class), scrub, router);
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler()).build();
         doAnswer(inv -> {
-            inv.<EntityIndexScrubService.SqlAction>getArgument(2).run();
+            inv.<EntityIndexScrubService.SqlAction>getArgument(3).run();
             return null;
-        }).when(scrub).scrubThenDrop(eq("order"), anyCollection(), any());
+        }).when(scrub).scrubThenDrop(eq("order"), anyCollection(), anyBoolean(), any());
     }
 
     EntitySourceConfig source(String topic) {
@@ -74,7 +75,7 @@ class EntityControllerDeleteTypeTest {
         order.verify(config).deleteEntityType("order");
         order.verify(eventBus).publishEntityConfig(any());
         order.verify(router).reload();
-        order.verify(scrub).scrubThenDrop(eq("order"), eq(List.of("shop.orders", "shop.refunds")), any());
+        order.verify(scrub).scrubThenDrop(eq("order"), eq(List.of("shop.orders", "shop.refunds")), eq(false), any());
         order.verify(schemaManager).dropEntityTable("order");
     }
 
@@ -86,6 +87,7 @@ class EntityControllerDeleteTypeTest {
         mvc.perform(delete("/entities/order")).andExpect(status().isNoContent());
 
         verify(config, never()).deleteEntityType("order");
+        verify(scrub).scrubThenDrop(eq("order"), eq(List.of()), eq(true), any());
         verify(schemaManager).dropEntityTable("order");
     }
 
@@ -95,7 +97,7 @@ class EntityControllerDeleteTypeTest {
         when(scrub.entityTableExists("order")).thenReturn(false);
 
         mvc.perform(delete("/entities/order")).andExpect(status().isNotFound());
-        verify(scrub, never()).scrubThenDrop(any(), anyCollection(), any());
+        verify(scrub, never()).scrubThenDrop(any(), anyCollection(), anyBoolean(), any());
     }
 
     @Test
@@ -103,7 +105,7 @@ class EntityControllerDeleteTypeTest {
         when(config.findEntityType("order")).thenReturn(Optional.of(new EntityTypeConfig("order", 256, null)));
         when(config.listSources("order")).thenReturn(List.of());
         doThrow(ConflictException.compactionInProgress("entity:order")).when(scrub)
-                .scrubThenDrop(eq("order"), anyCollection(), any());
+                .scrubThenDrop(eq("order"), anyCollection(), anyBoolean(), any());
 
         mvc.perform(delete("/entities/order")).andExpect(status().isConflict());
         verify(schemaManager, never()).dropEntityTable("order");

@@ -86,7 +86,7 @@ public class EntityIndexScrubService {
      */
     public long truncateEntityCassette(String type, Collection<String> mappedTopics) throws SQLException {
         SchemaManager.validateEntityType(type);
-        long[] counts = run(type, mappedTopics, true, null);
+        long[] counts = run(type, mappedTopics, true, false, null);
         log.info("Truncated entity cassette for type '{}': {} rows deleted, index metadata cleared on {} general row(s)",
                 type, counts[1], counts[0]);
         return counts[1];
@@ -97,8 +97,19 @@ public class EntityIndexScrubService {
      * {@code drop} (the table's DROP) while the locks are still held.
      */
     public void scrubThenDrop(String type, Collection<String> mappedTopics, SqlAction drop) throws SQLException {
+        scrubThenDrop(type, mappedTopics, false, drop);
+    }
+
+    /**
+     * {@link #scrubThenDrop(String, Collection, SqlAction)}; with {@code everyGeneralTable} the scrub covers every
+     * general table with VARIANT metadata, not only the topics of the entity rows and mappings. For a repeat after the
+     * config is gone: its mappings are lost, and the entity table may be empty (truncated) while general rows still
+     * name the type (quarantined writes, in-flight batches).
+     */
+    public void scrubThenDrop(String type, Collection<String> mappedTopics, boolean everyGeneralTable, SqlAction drop)
+            throws SQLException {
         SchemaManager.validateEntityType(type);
-        long[] counts = run(type, mappedTopics, false, drop);
+        long[] counts = run(type, mappedTopics, false, everyGeneralTable, drop);
         log.info("Entity type '{}' deleted: index metadata cleared on {} general row(s) naming it", type, counts[0]);
     }
 
@@ -110,7 +121,8 @@ public class EntityIndexScrubService {
         }
     }
 
-    private long[] run(String type, Collection<String> mappedTopics, boolean truncate, SqlAction after)
+    private long[] run(String type, Collection<String> mappedTopics, boolean truncate, boolean everyGeneralTable,
+                       SqlAction after)
             throws SQLException {
         String entityTarget = CompactionLockManager.targetForEntityType(type);
         if (!compactionLocks.tryAcquireExclusive(entityTarget)) throw ConflictException.compactionInProgress(entityTarget);
@@ -123,6 +135,7 @@ public class EntityIndexScrubService {
             synchronized (lake) {
                 upFront = new LinkedHashSet<>(tablesOf(lake, entityTopics(lake, type).keySet()));
                 upFront.addAll(tablesOf(lake, mappedTopics));
+                if (everyGeneralTable) upFront.addAll(allGeneralTables(lake));
             }
             for (String table : upFront) lock(table, held);
             Runnable hook = beforeTransactionHook;
@@ -143,7 +156,9 @@ public class EntityIndexScrubService {
                 } else {
                     Set<String> topicSet = new LinkedHashSet<>(topics.keySet());
                     topicSet.addAll(mappedTopics);
-                    for (String table : tablesOf(tx, topicSet)) {
+                    Set<String> tables = new LinkedHashSet<>(tablesOf(tx, topicSet));
+                    if (everyGeneralTable) tables.addAll(allGeneralTables(tx));
+                    for (String table : tables) {
                         lock(table, held);
                         c[0] += scrubAll(tx, type, table);
                     }
@@ -178,6 +193,22 @@ public class EntityIndexScrubService {
             }
         }
         return topics;
+    }
+
+    /** Every {@code lake.main.general_*} table with VARIANT metadata. */
+    private static List<String> allGeneralTables(Connection conn) throws SQLException {
+        List<String> tables = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT t.table_name FROM duckdb_tables() t JOIN duckdb_columns() c"
+                + " ON c.database_name = t.database_name AND c.schema_name = t.schema_name AND c.table_name = t.table_name"
+                + " WHERE t.database_name = 'lake' AND t.schema_name = 'main' AND starts_with(t.table_name, 'general_')"
+                + " AND c.column_name = 'metadata' AND upper(c.data_type) = 'VARIANT' ORDER BY t.table_name");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String table = rs.getString(1);
+                if (table.matches("general_[a-z0-9_]+")) tables.add(table);
+            }
+        }
+        return tables;
     }
 
     /** The existing VARIANT-metadata general tables of {@code topics}, deduplicated. */

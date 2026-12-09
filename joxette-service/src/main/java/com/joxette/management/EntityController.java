@@ -196,7 +196,8 @@ public class EntityController {
      * the config does) or a recreate-then-delete clears them.
      *
      * <p>Idempotent: 404 only when neither the config nor the table exists, so a delete that failed with 409 after its
-     * config was removed can be repeated.
+     * config was removed can be repeated; that repeat scrubs every general table with VARIANT metadata (the mappings
+     * are gone, and the entity table may be empty while quarantined or in-flight writes still name the type).
      */
     @DeleteMapping("/{type}")
     @Operation(summary = "Delete an entity type",
@@ -230,7 +231,9 @@ public class EntityController {
         }
         router.reload();
         // dropEntityTable() wraps its DROP TABLE DDL in synchronized(conn) against the shared duckDB connection
-        indexScrub.scrubThenDrop(type, mappedTopics, () -> schemaManager.dropEntityTable(type));
+        // a repeat after the config is gone (an earlier 409) has lost the mappings, and its entity table may be empty
+        // while general rows still name the type: scrub every general table then
+        indexScrub.scrubThenDrop(type, mappedTopics, !configured, () -> schemaManager.dropEntityTable(type));
         return ResponseEntity.noContent().build();
     }
 
