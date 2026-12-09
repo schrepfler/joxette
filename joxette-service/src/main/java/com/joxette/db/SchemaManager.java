@@ -83,7 +83,12 @@ public class SchemaManager {
             )
             """;
 
-    /** Spec 6.1: per-topic indexed fields and the stamp registry (plain DuckDB, never deleted with a topic). */
+    /**
+     * Spec 6.1: per-topic indexed fields and the stamp registry (plain DuckDB, never deleted with a topic). A stamp is
+     * registered on every router reload; {@code written_from} is set (once) when a reload runs with
+     * {@code joxette.index.enabled}, i.e. rows may carry the stamp from then on. NULL: the index never wrote it (the
+     * scrubs skip such topics, see {@code IndexedTopics}). The ALTER migrates release-A catalogs.
+     */
     public static final List<String> INDEX_CONFIG_DDL = List.of("""
             CREATE TABLE IF NOT EXISTS topic_indexed_fields (
                 topic       VARCHAR NOT NULL,
@@ -101,8 +106,10 @@ public class SchemaManager {
                 stamp         VARCHAR PRIMARY KEY,
                 topic         VARCHAR NOT NULL,
                 config        JSON    NOT NULL,
-                first_used_at TIMESTAMPTZ NOT NULL
-            )""");
+                first_used_at TIMESTAMPTZ NOT NULL,
+                written_from  TIMESTAMPTZ
+            )""", """
+            ALTER TABLE metadata_index_stamps ADD COLUMN IF NOT EXISTS written_from TIMESTAMPTZ""");
 
     private final DuckLakeManager duckLakeManager;
     private final JoxetteProperties properties;

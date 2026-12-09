@@ -49,11 +49,11 @@ class StampRegistryLoaderTest {
             TopicIndexPlan v1 = TopicIndexPlan.build("feed", List.of(), List.of(status));
             TopicIndexPlan v2 = TopicIndexPlan.build("feed", List.of(), List.of());
             try (java.sql.Statement st = conn.createStatement()) {
-                st.execute("INSERT INTO metadata_index_stamps VALUES ('" + v1.stamp() + "', 'feed', '"
+                st.execute("INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at) VALUES ('" + v1.stamp() + "', 'feed', '"
                         + v1.canonicalConfig() + "', TIMESTAMPTZ '2026-12-01 00:00:00+00')");
-                st.execute("INSERT INTO metadata_index_stamps VALUES ('" + v2.stamp() + "', 'feed', '"
+                st.execute("INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at) VALUES ('" + v2.stamp() + "', 'feed', '"
                         + v2.canonicalConfig() + "', TIMESTAMPTZ '2026-12-02 00:00:00+00')");
-                st.execute("INSERT INTO metadata_index_stamps VALUES ('00000000000000cc', 'feed',"
+                st.execute("INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at) VALUES ('00000000000000cc', 'feed',"
                         + " '{\"algo\":1,\"topic\":\"feed\",\"fields\":[{\"name\":\"x\",\"source\":\"value\",\"type\":\"weird\"}]}',"
                         + " TIMESTAMPTZ '2026-12-03 00:00:00+00')");
             }

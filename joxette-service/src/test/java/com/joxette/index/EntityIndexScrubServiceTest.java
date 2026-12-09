@@ -16,6 +16,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
@@ -78,7 +79,7 @@ class EntityIndexScrubServiceTest {
     /** A {@code metadata_index_stamps} row for {@code topic}: the index has written (or is about to write) there. */
     void stamp(String topic) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
-                + " first_used_at) VALUES (?, ?, '{}', now())")) {
+                + " first_used_at, written_from) VALUES (?, ?, '{}', now(), now())")) {
             ps.setString(1, "s-" + topic);
             ps.setString(2, topic);
             ps.executeUpdate();
@@ -90,11 +91,13 @@ class EntityIndexScrubServiceTest {
      * type delete (also the repeat that covers every general table) neither lock nor scan its table. Here the rows do
      * carry metadata (written by hand) to show they are left alone, and a merge holding the table doesn't cause a 409.
      */
-    @ParameterizedTest(name = "{0}")
-    @ValueSource(strings = {"truncate", "type delete", "repeated type delete"})
-    void aTopicWithoutAStamp_isNeitherLockedNorScrubbed(String operation) throws Exception {
+    @ParameterizedTest(name = "{0}, stamp registered with the index off: {1}")
+    @CsvSource({"truncate, false", "type delete, false", "repeated type delete, false",
+            "truncate, true", "type delete, true", "repeated type delete, true"})
+    void aTopicWithoutAWrittenStamp_isNeitherLockedNorScrubbed(String operation, boolean registeredOnly) throws Exception {
         try (Statement st = conn.createStatement()) {
-            st.execute("DELETE FROM metadata_index_stamps");
+            st.execute(registeredOnly ? "UPDATE metadata_index_stamps SET written_from = NULL"
+                    : "DELETE FROM metadata_index_stamps");
         }
         String orders = CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow();
         assertThat(locks.tryAcquireExclusive(orders)).as("a merge holds the general table").isTrue();

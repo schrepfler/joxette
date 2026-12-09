@@ -138,7 +138,8 @@ CREATE TABLE IF NOT EXISTS metadata_index_stamps (
     stamp         VARCHAR PRIMARY KEY,
     topic         VARCHAR NOT NULL,
     config        JSON    NOT NULL,
-    first_used_at TIMESTAMPTZ NOT NULL
+    first_used_at TIMESTAMPTZ NOT NULL,
+    written_from  TIMESTAMPTZ          -- set once a reload runs with joxette.index.enabled; NULL: never written
 );
 
 -- Known-entities registry: plain DuckDB so ON CONFLICT is enforced.

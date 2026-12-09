@@ -363,7 +363,7 @@ class StreamSqlIndexEntityTest {
         // the index wrote to these topics: their stamps are registered, so the maintenance paths scrub them
         for (String t : List.of("shop.orders", "shop.payments", "orders.events")) {
             try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
-                    + " first_used_at) VALUES (?, ?, '{}', now())")) {
+                    + " first_used_at, written_from) VALUES (?, ?, '{}', now(), now())")) {
                 ps.setString(1, "s-" + t);
                 ps.setString(2, t);
                 ps.executeUpdate();

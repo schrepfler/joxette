@@ -40,16 +40,17 @@ import java.util.Set;
  *       type recreated under the same name doesn't inherit stale ids).</li>
  * </ul>
  * Only rows still naming the type are touched (a repeat finds nothing), and only general tables whose {@code metadata}
- * is VARIANT (others are never read through the index) of topics with a stamp ({@link IndexedTopics}): a topic the
- * index never wrote to is neither locked nor scanned, so with the index never enabled these paths only delete. Compaction's locks are taken for the entity type and, up
- * front, for the general tables of the type's entity-row topics and mapped topics (409 when a merge holds one); a
+ * is VARIANT (others are never read through the index) of topics with a written stamp ({@link IndexedTopics}): a
+ * topic the index never wrote to is neither locked nor scanned (stamps registered by reloads with
+ * {@code joxette.index.enabled=false} don't count), so while the index has never been enabled these paths only delete.
+ * Compaction's locks are taken for the entity type and, up front, for the general tables of the type's entity-row topics and mapped topics (409 when a merge holds one); a
  * table the transaction finds beyond those (a topic newly routed to the type) is locked before it is rewritten, or the
  * request fails with 409. The work runs on its own {@code duplicate()} of the shared connection ({@code http_timeout}
  * 30 s), never holding the shared monitor across the rewrite; a commit conflict with a concurrent append is retried
  * ({@link #ATTEMPTS}), then 409 with nothing changed. It doesn't use the write channel's drain: these rewrites can be
  * large and would stall the recorders.
  *
- * <p>It also runs the GDPR erasure's first step ({@link #eraseUnlessIndexed}): when no stamped topic needs a scrub, the
+ * <p>It also runs the GDPR erasure's first step ({@link #eraseUnlessIndexed}): when no topic with a written stamp needs a scrub, the
  * erasure is a DELETE on this service's own connection, never on the drain.
  */
 @Service
@@ -342,7 +343,7 @@ public class EntityIndexScrubService {
     }
 
     /**
-     * The existing general tables of the stamped topics of the id's entity rows (stamps read after the lake: see
+     * The existing general tables of the id's entity-row topics that have a written stamp (stamps read after the lake: see
      * {@link IndexedTopics}). The type must be validated.
      */
     public static List<String> generalTablesToScrub(Connection conn, String type, String entityId)

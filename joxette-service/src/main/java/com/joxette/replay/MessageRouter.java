@@ -95,6 +95,8 @@ public class MessageRouter {
      * registry, so a confirmed one needs no INSERT + SELECT on the next reload. Guarded by {@code this} (reload()).
      */
     private final Map<String, String> confirmedStamps = new HashMap<>();
+    /** Stamps marked written ({@code IndexConfigRepository#markStampWritten}) in this process. Guarded by {@code this}. */
+    private final java.util.Set<String> markedStamps = new java.util.HashSet<>();
 
     /** Snapshot of routing state, replaced atomically on reload(). */
     private volatile RoutingTables tables;
@@ -196,10 +198,15 @@ public class MessageRouter {
                 log.warn("MessageRouter: topic '{}' has {} metadata members (entity types + fields), over joxette.index.max-members={} "
                         + "(not logged again for this topic for 10 minutes)", topic, plan.members(), index.getMaxMembers());
             }
-            if (indexRepo != null && !plan.isEmpty() && !plan.canonicalConfig().equals(confirmedStamps.get(plan.stamp()))) {
+            // registered whatever the switch says; marked written only while the index is enabled (the scrubs key on it)
+            boolean writing = index.isEnabled();
+            if (indexRepo != null && !plan.isEmpty() && (!plan.canonicalConfig().equals(confirmedStamps.get(plan.stamp()))
+                    || writing && !markedStamps.contains(plan.stamp()))) {
                 try {
                     indexRepo.registerStamp(plan.stamp(), plan.topic(), plan.canonicalConfig());
+                    if (writing) indexRepo.markStampWritten(plan.stamp());
                     confirmedStamps.put(plan.stamp(), plan.canonicalConfig());
+                    if (writing) markedStamps.add(plan.stamp());
                 } catch (SQLException | RuntimeException e) {
                     planFailure(topic, "stamp", e.getMessage());
                     routing.put(topic, plan);

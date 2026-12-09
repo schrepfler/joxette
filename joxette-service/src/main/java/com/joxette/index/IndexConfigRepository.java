@@ -206,6 +206,21 @@ public class IndexConfigRepository {
         }
     }
 
+    /**
+     * Marks a registered stamp as written by the index ({@code written_from = now()} unless already set): called by a
+     * router reload while {@code joxette.index.enabled}, before any batch carries the stamp. Only marked stamps make a
+     * topic one the scrubs consider ({@link IndexedTopics}).
+     */
+    public void markStampWritten(String stamp) throws SQLException {
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement(
+                    "UPDATE metadata_index_stamps SET written_from = now() WHERE stamp = ? AND written_from IS NULL")) {
+                ps.setString(1, stamp);
+                ps.executeUpdate();
+            }
+        }
+    }
+
     /** The topic's stamps, newest first. */
     public List<StampRow> listStamps(String topic) throws SQLException {
         return stamps("SELECT stamp, topic, first_used_at, CAST(config AS VARCHAR) AS config FROM metadata_index_stamps"

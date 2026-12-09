@@ -100,10 +100,10 @@ class CassetteLifecycleServiceScrubTest {
         if (conn != null) conn.close();
     }
 
-    /** A {@code metadata_index_stamps} row for {@code topic}: the index has written (or is about to write) there. */
+    /** A written {@code metadata_index_stamps} row for {@code topic}: the index has written (or is about to write) there. */
     void stamp(String topic) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
-                + " first_used_at) VALUES (?, ?, '{}', now())")) {
+                + " first_used_at, written_from) VALUES (?, ?, '{}', now(), now())")) {
             ps.setString(1, "s-" + topic);
             ps.setString(2, topic);
             ps.executeUpdate();
@@ -111,7 +111,14 @@ class CassetteLifecycleServiceScrubTest {
     }
 
     void unstamp(String topic) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM metadata_index_stamps WHERE topic = ?")) {
+        unstamp(topic, false);
+    }
+
+    /** No stamp, or ({@code registeredOnly}) a stamp a reload registered with the index off: never written. */
+    void unstamp(String topic, boolean registeredOnly) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(registeredOnly
+                ? "UPDATE metadata_index_stamps SET written_from = NULL WHERE topic = ?"
+                : "DELETE FROM metadata_index_stamps WHERE topic = ?")) {
             ps.setString(1, topic);
             ps.executeUpdate();
         }
@@ -314,15 +321,18 @@ class CassetteLifecycleServiceScrubTest {
     }
 
     /**
-     * No topic of the entity's rows has a stamp (the index never wrote there, as with the default config): nothing can
-     * name the id, so the erasure scrubs nothing, takes no general table's lock, and deletes on its own connection
-     * rather than the drain (a busy drain and a merge holding the general table don't hold it up).
+     * No topic of the entity's rows has a written stamp: none at all, or only one a router reload registered while the
+     * index was off (the default config). Nothing can name the id, so the erasure scrubs nothing, takes no general
+     * table's lock, and deletes on its own connection rather than the drain (a busy drain and a merge holding the
+     * general table don't hold it up).
      */
-    @Test
-    void withoutAStamp_theErasureDeletesOffTheDrain_scrubsNothing_andLocksNoGeneralTable() throws Exception {
+    @ParameterizedTest(name = "stamp registered with the index off: {0}")
+    @ValueSource(booleans = {false, true})
+    void withoutAWrittenStamp_theErasureDeletesOffTheDrain_scrubsNothing_andLocksNoGeneralTable(boolean registeredOnly)
+            throws Exception {
         open(2000);
         fixture();
-        unstamp(ORDERS);
+        unstamp(ORDERS, registeredOnly);
         Map<Long, String> before = generalMetadata();
         String general = CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow();
         CountDownLatch release = new CountDownLatch(1);
@@ -710,8 +720,7 @@ class CassetteLifecycleServiceScrubTest {
                     + " || '\"},\"stamp\":\"s1\"}', '" + SCHEMA + "')::VARIANT" : "NULL") + ", [] FROM range(" + rows + ") r(i)");
             st.execute("INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, topic, kafka_offset,"
                     + " kafka_partition, kafka_timestamp, kafka_value, headers) SELECT " + at + ", 'o-' || (i % 50000),"
-                    + " CASE WHEN i % 50000 = 7 THEN " + MessageRouter.computeBucket("order", "o-7", 16)
-                    + " ELSE (i % 50000) % 16 END, '" + ORDERS + "', i, 0, " + at + ", repeat('x', 200)::BLOB, [] FROM range("
+                    + " (i % 50000) % 16, '" + ORDERS + "', i, 0, " + at + ", repeat('x', 200)::BLOB, [] FROM range("
                     + rows + ") r(i)");
         }
         DuckDBTestSupport.flushInlinedData(conn);

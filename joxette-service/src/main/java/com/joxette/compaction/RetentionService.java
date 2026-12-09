@@ -409,9 +409,9 @@ public class RetentionService {
      * an error) with retention no longer than {@code entityDays}. Everything else (longer or no topic retention, an
      * unconfigured or entity_only topic that still has a general table, a topic skipped this run) is scrubbed.
      *
-     * <p>Only topics with a stamp ({@link com.joxette.index.IndexedTopics}) can have general rows carrying metadata; an
-     * unstamped one is neither locked nor scanned. Read before the transaction: a topic stamped after this read has
-     * rows carrying metadata only from then on, newer than the cutoff of the rows this run deletes.
+     * <p>Only topics with a written stamp ({@link com.joxette.index.IndexedTopics}) can have general rows carrying
+     * metadata; any other topic is neither locked nor scanned. Read before the transaction: a stamp marked written after
+     * this read is carried only by rows written from then on, newer than the cutoff of the rows this run deletes.
      */
     private List<String> topicsToScrub(String type, int entityDays, OffsetDateTime cutoff,
                                        Map<String, Integer> topicRetention, Set<String> topicsRetained)

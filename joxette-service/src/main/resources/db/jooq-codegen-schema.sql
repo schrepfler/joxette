@@ -89,7 +89,8 @@ CREATE TABLE metadata_index_stamps (
     stamp         VARCHAR PRIMARY KEY,
     topic         VARCHAR NOT NULL,
     config        VARCHAR NOT NULL,
-    first_used_at TIMESTAMP WITH TIME ZONE NOT NULL
+    first_used_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    written_from  TIMESTAMP WITH TIME ZONE
 );
 
 -- Known-entities registry: PRIMARY KEY enforces deduplication.

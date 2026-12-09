@@ -110,7 +110,7 @@ Object store fails
   waits on it). Whatever a task throws completes its own future exceptionally and
   the drain carries on; only a `VirtualMachineError` other than
   `StackOverflowError` (out of memory, internal JVM error) ends the drain loop.
-  A GDPR erasure uses the drain only when a stamped topic needs its index
+  A GDPR erasure uses the drain only when a topic with a written stamp needs its index
   scrubbed (`docs/metadata-index.md`); otherwise it deletes on its own connection.
 
 ### `TopicRecorder`

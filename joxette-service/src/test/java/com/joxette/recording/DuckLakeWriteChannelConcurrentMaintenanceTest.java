@@ -97,10 +97,10 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
                     + " kafka_partition, kafka_timestamp, headers) SELECT " + at + ", 'p-' || i, 0, '" + TOPIC
                     + "', i, 0, " + at + ", [] FROM range(2000) r(i)");
             st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES"
-                    + " ('payment', 16, 7), ('order', 1, NULL)");   // one bucket: the fixture's orders are in bucket 0
+                    + " ('payment', 16, 7)");
             // the index wrote to the topic (stamp s1), so erasures and retention scrub its general rows
-            st.execute("INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at) VALUES ('s1', '" + TOPIC
-                    + "', '{}', now())");
+            st.execute("INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at, written_from) VALUES"
+                    + " ('s1', '" + TOPIC + "', '{}', now(), now())");
         }
         meters = new SimpleMeterRegistry();
         JoxetteProperties props = new JoxetteProperties();

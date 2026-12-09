@@ -315,14 +315,15 @@ public class CassetteLifecycleService {
      * including rows written under an earlier bucket count, so it doesn't rely on the bucket invariant replay uses.
      *
      * <p>Spec 8.3 (metadata index): the general rows of the deleted entity rows can carry the erased id in
-     * {@code metadata.entities}, and the timeline answers indexed rows from there. Only topics with a stamp
-     * ({@link com.joxette.index.IndexedTopics}) can: a stamp is registered before any row carries it.
+     * {@code metadata.entities}, and the timeline answers indexed rows from there. Only topics with a written stamp
+     * ({@link com.joxette.index.IndexedTopics}) can: a reload with {@code joxette.index.enabled} marks a stamp written
+     * before any row carries it; stamps registered while the index is off are never written.
      * <ol>
      *   <li>First, on the scrub service's own {@code duplicate()} ({@link EntityIndexScrubService#eraseUnlessIndexed}):
-     *       if no topic of the id's rows is stamped and has a general table (always, while the index has never been
-     *       enabled), the entity rows are deleted there, with its commit-conflict retry. The drain isn't used and no
+     *       if no topic of the id's rows has a written stamp and a general table (always, while the index has never
+     *       been enabled), the entity rows are deleted there, with its commit-conflict retry. The drain isn't used and no
      *       general table is locked.</li>
-     *   <li>Otherwise, in ONE DuckLake transaction, every general row of those stamped topics at a
+     *   <li>Otherwise, in ONE DuckLake transaction, every general row of those topics at a
      *       {@code (topic, kafka_partition, kafka_offset)} of the entity's rows gets {@code metadata = NULL} (see
      *       {@link #scrubGeneralMetadata}) and the entity rows are deleted: either the id is gone from both or nothing
      *       changed and the request fails. Scrubbed rows fall back to decoding, whose probes no longer find the id; the
@@ -364,7 +365,7 @@ public class CassetteLifecycleService {
             long rows;
             if (first.done()) {
                 rows = first.deleted();
-                log.info("GDPR delete: type='{}' — {} entity row(s) deleted (no stamped topic to scrub)", entityType, rows);
+                log.info("GDPR delete: type='{}' — {} entity row(s) deleted (no topic with a written stamp to scrub)", entityType, rows);
             } else {
                 Set<String> tables = first.conflicted()
                         ? Set.copyOf(onDrain("GDPR delete: general tables of an entity_" + entityType + " id",
@@ -502,7 +503,7 @@ public class CassetteLifecycleService {
     /**
      * Sets {@code metadata = NULL} on every general row at a {@code (topic, kafka_partition, kafka_offset)} of the
      * entity's rows, all copies of a redelivered message included, for the entity's topics that have a stamp (read after
-     * the lake, see {@link com.joxette.index.IndexedTopics}; an unstamped topic has no row carrying metadata). Each
+     * the lake, see {@link com.joxette.index.IndexedTopics}; a topic without a written stamp has no row carrying metadata). Each
      * topic's update is bounded by that topic's entity rows' {@code kafka_timestamp} range (a message's general and
      * entity rows share it), so DuckLake skips files outside it, and touches only rows that still have metadata. Topics without a general table are skipped; a
      * general table outside {@code lockedTables} (it appeared, or its topic was stamped, after the locks were taken) is

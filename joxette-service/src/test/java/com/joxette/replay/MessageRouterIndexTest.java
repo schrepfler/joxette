@@ -40,9 +40,15 @@ class MessageRouterIndexTest {
 
         @Override public Map<String, List<IndexedFieldConfig>> listAllFields() { return Map.copyOf(fields); }
 
+        final List<String> marked = new ArrayList<>();
+
         @Override public void registerStamp(String stamp, String topic, String config) throws SQLException {
             if (collideOn.contains(topic)) throw new SQLException("metadata index stamp collision: " + stamp);
             registered.add(topic + "@" + stamp);
+        }
+
+        @Override public void markStampWritten(String stamp) {
+            marked.add(stamp);
         }
     }
 
@@ -99,6 +105,44 @@ class MessageRouterIndexTest {
         assertThat(d.entityRoutes().getFirst().messageType()).isEqualTo("FixtureEvent");
         assertThat(d.entityRoutes().get(1).messageType()).isEqualTo("m");
         assertThat(d.generalRoute().messageType()).isEqualTo("FixtureEvent");
+    }
+
+    /**
+     * Stamps are registered on every reload, but marked written (so the scrubs consider the topic) only while the index
+     * is enabled: a reload with it off marks nothing; enabled later, the next reload marks the stamps already
+     * registered, once per process.
+     */
+    @Test
+    void stampsAreMarkedWrittenOnlyWhileTheIndexIsEnabled_alsoWhenEnabledLater() throws Exception {
+        MessageRouter router = router();
+        router.reload();
+        assertThat(index.registered).isNotEmpty();
+        assertThat(index.marked).as("index off").isEmpty();
+
+        props.getIndex().setEnabled(true);
+        router.reload();
+        List<String> stamps = index.registered.stream().map(r -> r.substring(r.indexOf('@') + 1)).distinct().toList();
+        assertThat(index.marked).containsExactlyInAnyOrderElementsOf(stamps);
+
+        router.reload();
+        assertThat(index.marked).as("once per process per stamp").hasSize(stamps.size());
+    }
+
+    /** The same on a real registry: {@link com.joxette.index.IndexedTopics} sees a topic only once the index wrote it. */
+    @Test
+    void aReloadWithTheIndexOff_leavesNoIndexedTopic_enablingItFillsThem() throws Exception {
+        try (java.sql.Connection c = com.joxette.support.DuckDBTestSupport.newConnection()) {
+            IndexConfigRepository real = new IndexConfigRepository(c, props);
+            MessageRouter router = new MessageRouter(config, new EntityIdExtractor(), new JoxetteMetrics(registry), real,
+                    props);
+            router.reload();
+            assertThat(real.listAllStamps()).isNotEmpty();
+            assertThat(com.joxette.index.IndexedTopics.stampedTopics(c)).isEmpty();
+
+            props.getIndex().setEnabled(true);
+            router.reload();
+            assertThat(com.joxette.index.IndexedTopics.stampedTopics(c)).containsExactlyInAnyOrder("feed", "other");
+        }
     }
 
     @ParameterizedTest(name = "index enabled={0}")

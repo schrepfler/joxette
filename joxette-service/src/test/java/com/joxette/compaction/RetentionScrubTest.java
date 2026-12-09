@@ -90,7 +90,7 @@ class RetentionScrubTest {
 
     void stamp(String topic) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO metadata_index_stamps (stamp, topic, config,"
-                + " first_used_at) VALUES (?, ?, '{}', now())")) {
+                + " first_used_at, written_from) VALUES (?, ?, '{}', now(), now())")) {
             ps.setString(1, "s-" + topic);
             ps.setString(2, topic);
             ps.executeUpdate();
@@ -230,12 +230,14 @@ class RetentionScrubTest {
      * A topic with no stamp was never written by the index: retention neither scans nor locks its general table (a
      * merge holding it doesn't make the type wait for the next run), and its rows are left alone.
      */
-    @Test
-    void aTopicWithoutAStamp_isNeitherScrubbedNorLocked() throws Exception {
+    @ParameterizedTest(name = "stamp registered with the index off: {0}")
+    @ValueSource(booleans = {false, true})
+    void aTopicWithoutAWrittenStamp_isNeitherScrubbedNorLocked(boolean registeredOnly) throws Exception {
         open(2000, 7, 30);
         fixture();
         try (Statement st = conn.createStatement()) {
-            st.execute("DELETE FROM metadata_index_stamps");
+            st.execute(registeredOnly ? "UPDATE metadata_index_stamps SET written_from = NULL"
+                    : "DELETE FROM metadata_index_stamps");
         }
         Map<Long, String> before = generalMetadata();
         String target = CompactionLockManager.targetForLakeTable("general_shop_orders").orElseThrow();

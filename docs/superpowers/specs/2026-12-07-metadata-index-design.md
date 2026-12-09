@@ -968,6 +968,9 @@ End-to-end (Testcontainers Kafka + the service):
     - *GDPR erasure leaves the erased id in other entity tables' metadata*: entity rows of other types for the same
       message keep `metadata.entities.<erased type> = <id>` (the C4 entity-row scrubs were reverted). No read uses them
       today; entity-source cross-type filters (deferred) must scrub these on erasure or ignore the erased type's ids.
+    - *Scrub gate*: maintenance scrubs consider only topics with a written stamp (`metadata_index_stamps.written_from`,
+      set once by a router reload while `joxette.index.enabled`; reloads register stamps whatever the switch says, so
+      presence alone would gate nothing). Readers still key on stamp presence.
     - *Erasure is not bucket-pruned*: a GDPR delete must remove every row of the id, including rows written under an
       earlier bucket count, so its entity-table statements (the delete and the positions to scrub) filter on
       `entity_id` only and don't rely on the bucket invariant replay uses (`CassetteLifecycleServiceScrubTest`

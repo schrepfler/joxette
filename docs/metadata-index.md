@@ -166,16 +166,20 @@ NULL`); those rows fall back to decoding, whose probes no longer find the remove
 erased id is not findable through the index. The data stays; the row loses its index for every type and field (a later
 read decodes it).
 
-**Only stamped topics are scrubbed.** A topic with no row in `metadata_index_stamps` has no general row carrying
-metadata: a stamp is registered before any row carries it, stamps are never deleted, and readers ignore unregistered
-stamps. Every path below skips such topics: their general tables are neither locked nor scanned. With the index never
-enabled (the default), these paths only delete entity rows. The stamps are read in the scrubbing transaction after its
+**Only topics with a written stamp are scrubbed.** Router reloads register a stamp for every topic with entity rules or
+indexed fields, whatever `joxette.index.enabled` says (release-A catalogs already hold them). A reload with the index
+enabled also sets the stamp's `written_from` (once, before any batch carries it; release-A rows migrate with NULL).
+A topic with no stamp whose `written_from` is set has no general row carrying metadata: marks and stamps are never
+removed, and readers ignore unregistered stamps. Every path below skips such topics: their general tables are neither
+locked nor scanned. With the index never enabled (the default), these paths only delete entity rows, and a GDPR
+delete never uses the drain. `joxette.index.enabled` is read at startup: enabling it takes a restart, whose first
+reload marks the stamps. The stamps are read in the scrubbing transaction after its
 first lake read, so a batch the snapshot sees has its stamp visible too.
 
 - **GDPR delete** (`DELETE /v1/cassettes/entities/{type}/{id}`): no entity-table statement is pruned to the id's
   bucket, so rows written under an earlier bucket count are erased too (a legal obligation; it reads every file of the
   entity table). First, on the scrub service's own `duplicate()`
-  with its commit-conflict retry: if no topic of the id's rows is stamped and has a general table, the entity rows are
+  with its commit-conflict retry: if no topic of the id's rows has a written stamp and a general table, the entity rows are
   deleted there; the drain isn't used and no general table is locked. Otherwise (or when that transaction kept losing
   commit races) the lake work runs on the write channel's drain
   thread, between two recorder batches and on the drain's own connection, so no append of this process can commit

@@ -57,6 +57,36 @@ class IndexConfigRepositoryTest {
         assertThat(repo.listStamps("other")).isEmpty();
     }
 
+    /**
+     * A stamp is registered whatever the index switch says; only marking it written (index enabled) makes its topic one
+     * the scrubs consider ({@link IndexedTopics}). The first mark wins: re-marking keeps the original time.
+     */
+    @Test
+    void markStampWritten_isWhatMakesATopicIndexed_andKeepsTheFirstTime() throws Exception {
+        repo.registerStamp("00000000000000a1", "feed", "{\"algo\":1,\"topic\":\"feed\"}");
+        repo.registerStamp("00000000000000b2", "other", "{\"algo\":1,\"topic\":\"other\"}");
+        assertThat(IndexedTopics.stampedTopics(conn)).as("registered, never written").isEmpty();
+
+        repo.markStampWritten("00000000000000a1");
+        Object first = writtenFrom("00000000000000a1");
+        repo.markStampWritten("00000000000000a1");
+
+        assertThat(IndexedTopics.stampedTopics(conn)).containsExactly("feed");
+        assertThat(first).isNotNull();
+        assertThat(writtenFrom("00000000000000a1")).isEqualTo(first);
+        assertThat(writtenFrom("00000000000000b2")).isNull();
+    }
+
+    Object writtenFrom(String stamp) throws SQLException {
+        try (var ps = conn.prepareStatement("SELECT written_from FROM metadata_index_stamps WHERE stamp = ?")) {
+            ps.setString(1, stamp);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getObject(1);
+            }
+        }
+    }
+
     @Test
     void registerStamp_withADifferentConfig_isACollision() throws Exception {
         repo.registerStamp("00000000000000a1", "feed", "{\"algo\":1,\"topic\":\"feed\"}");
