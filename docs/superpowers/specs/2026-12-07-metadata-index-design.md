@@ -637,10 +637,13 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
   stamp includes the type; otherwise `EntityAttributor` as today. The events query selects `metadata` (small) next
   to the raw columns it already reads for attribution. *As built (C5): the events statement selects
   `ix_stamp`/`ix_entities` from every row (from both arms, or from one scan when nothing else is substituted). A row
-  answers from metadata only when its stamp is known and routes exactly the entity types its topic's newest stamp (today's config)
-  routes; it then takes the first type with an id in type order (the router's order) and judges entity dim chips of
-  other types from the same map. Any other row (NULL/scrubbed metadata, unknown stamp, a stamp from before a type was
-  mapped or after one was unmapped) is judged whole by `EntityAttributor`. Same config, same answer, except the
+  answers from metadata only when its stamp is known and routes exactly the entity types the live router routes for
+  its topic today (`MessageRouter.routedEntityTypes`; not the registry's newest stamp, which is wrong after a config
+  revert, whose stamp keeps its old first use, or after a failed plan, whose rules have no registered stamp); it then
+  takes the first type with an id in type order (the router's order) and judges entity dim chips of other types from
+  the same map. Which stamps qualify is resolved once per request on the request's thread; the row mapper only looks
+  stamps up. Any other row (NULL/scrubbed metadata, unknown stamp, a stamp from before a type was mapped or after one
+  was unmapped) is judged whole by `EntityAttributor`. Same config, same answer, except the
   accepted per-copy divergence above; a stamp with the same types but different matchers answers with the ingest-time
   ids.*
 
@@ -669,8 +672,10 @@ arm I and today's probe in arm F.
 registry and the current config. Requests are unaffected when `joxette.index.enabled=false` or the table's `metadata`
 column isn't VARIANT (section 9): `<S>` is empty and the SQL is today's.
 
-*As built (C5, `IndexReadResolver`):* reads are behind `joxette.index.read-enabled` (default false); off, the registry is
-never loaded and every statement is today's. On, nothing is read from the index unless every table the source reads is
+*As built (C5, `IndexReadResolver`):* reads are active only while `joxette.index.enabled` (default false) and
+`joxette.index.read-enabled` (default true) are both on, read per request; otherwise the registry is never loaded and
+every statement is today's. With writes turned off, reads therefore stop using rows indexed earlier too (accepted:
+answers are the same, only slower). On, nothing is read from the index unless every table the source reads is
 in the registry's VARIANT tables. One members map per request: S is narrowed greedily, one candidate (field or entity
 type) at a time, to stamps holding every substituted member under the same name (renamed fields fall back, v1); a
 candidate that would empty S is left to decode. An index read gets stamps (arms) only when it substitutes a member or

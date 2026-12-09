@@ -140,7 +140,7 @@ class IndexReadResolverTest {
         assertThat(off.density(TOPICS, q("json:$.status", null))).isEqualTo(IndexRead.NONE);
         assertThat(off.values(TOPICS, new StreamDimension(StreamDimension.Kind.JSON, "$.status"), List.of())).isEqualTo(IndexRead.NONE);
         assertThat(off.events(TOPICS, q("json:$.status", null), StreamFind.parse("entity:o-1"), routed)).isEqualTo(IndexRead.NONE);
-        assertThat(off.stampEntityTypes(NOW.stamp())).isNull();
+        assertThat(off.attribution(List.of("feed"))).isEqualTo(IndexReadResolver.Attribution.NONE);
         assertThat(IndexReadResolver.disabled().density(TOPICS, q("json:$.status", null))).isEqualTo(IndexRead.NONE);
         assertThat(loads).hasValue(0);
     }
@@ -180,8 +180,6 @@ class IndexReadResolverTest {
         assertThat(r.entityTypes()).isEmpty();
         assertThat(r.active()).as("attribution alone needs no arms").isFalse();
         assertThat(r.withMetadata()).isTrue();
-        assertThat(resolver.stampEntityTypes(NOW.stamp())).containsExactly("order");
-        assertThat(resolver.stampEntityTypes("ffffffffffffffff")).isNull();
 
         IndexRead orderOnly = resolver.events(TOPICS, q("partition", null), StreamFind.parse("entity:o-1"),
                 List.of(new StreamSql.EntityTypeBuckets("order", 16)));
@@ -190,14 +188,40 @@ class IndexReadResolverTest {
     }
 
     @Test
-    void attributionTypes_onlyForAStampRoutingExactlyTheTypesOfItsTopicsNewestStamp() {
-        assertThat(resolver.attributionTypes("feed", NOW.stamp())).containsExactly("order");
-        assertThat(resolver.attributionTypes("feed", OLD.stamp())).as("routes payment, today order").isNull();
-        assertThat(resolver.attributionTypes("feed", "ffffffffffffffff")).isNull();
-        assertThat(resolver.attributionTypes("other", NOW.stamp())).as("a topic without stamps").isNull();
-        assertThat(resolver.attributionTypes("feed", null)).isNull();
-        assertThat(new IndexReadResolver(registry(Set.of("general_feed")), () -> false).attributionTypes("feed", NOW.stamp()))
-                .isNull();
+    void attribution_keepsTheStampsRoutingExactlyTheLiveRoutersTypes() {
+        // today's router routes order on feed: NOW qualifies, OLD (payment) doesn't; RENAMED routes nothing
+        IndexReadResolver live = new IndexReadResolver(registry(Set.of("general_feed")), () -> true,
+                topic -> topic.equals("feed") ? Set.of("order") : Set.of());
+        IndexReadResolver.Attribution a = live.attribution(List.of("feed", "other"));
+        assertThat(a.byStamp()).containsOnlyKeys(NOW.stamp());
+        assertThat(a.types(NOW.stamp())).containsExactly("order");
+        assertThat(a.types(OLD.stamp())).isNull();
+        assertThat(a.types("ffffffffffffffff")).isNull();
+        assertThat(a.types(null)).isNull();
+        // a reverted config: the router routes payment again, so OLD qualifies whatever the stamps' first use says
+        assertThat(new IndexReadResolver(registry(Set.of("general_feed")), () -> true, topic -> Set.of("payment"))
+                .attribution(List.of("feed")).byStamp()).containsOnlyKeys(OLD.stamp());
+        // no router: metadata never attributes
+        assertThat(resolver.attribution(List.of("feed")).byStamp()).isEmpty();
+        assertThat(new IndexReadResolver(registry(Set.of("general_feed")), () -> false, topic -> Set.of("order"))
+                .attribution(List.of("feed"))).isEqualTo(IndexReadResolver.Attribution.NONE);
+    }
+
+    @ParameterizedTest(name = "enabled={0}, read-enabled={1}: reads={2}")
+    @CsvSource({"true, true, true", "false, true, false", "true, false, false", "false, false, false"})
+    void fromProperties_readsOnlyWhenWritesAndReadsAreBothOn(boolean enabled, boolean readEnabled, boolean reads) {
+        com.joxette.config.JoxetteProperties.Index index = new com.joxette.config.JoxetteProperties.Index();
+        index.setEnabled(enabled);
+        index.setReadEnabled(readEnabled);
+        IndexReadResolver r = IndexReadResolver.fromProperties(registry(Set.of("general_feed")), index, t -> Set.of("order"));
+        assertThat(r.density(TOPICS, q("json:$.status", null)).active()).isEqualTo(reads);
+    }
+
+    @Test
+    void readEnabled_defaultsToTrue_butWritesDefaultOff() {
+        com.joxette.config.JoxetteProperties.Index index = new com.joxette.config.JoxetteProperties.Index();
+        assertThat(index.isReadEnabled()).isTrue();
+        assertThat(index.isEnabled()).isFalse();
     }
 
     @Test

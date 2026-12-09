@@ -355,6 +355,18 @@ public class MessageRouter {
     }
 
     /**
+     * The entity types {@code topic} routes in the current tables, the live config readers compare a row's stamp with
+     * (spec 8.3 attribution): empty when its mode doesn't write entities or it has no rules. Includes a topic whose
+     * index plan failed (it still routes, with rules whose stamp isn't registered).
+     */
+    public Set<String> routedEntityTypes(String topic) {
+        RoutingTables t = this.tables;
+        TopicIndexPlan rules = t.routing().get(topic);
+        if (!t.topicModes().getOrDefault(topic, TopicMode.GENERAL).writesEntities() || rules == null) return Set.of();
+        return Set.copyOf(rules.entityTypes());
+    }
+
+    /**
      * The entity routes {@link #route} produces for {@code message}, without logging, counting failures or checking
      * conflicts. Read paths (the stream timeline) use it to attribute events with exactly the recorder's rules.
      */

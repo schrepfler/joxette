@@ -116,7 +116,28 @@ class StreamServiceIndexTest {
         });
         StreamSql sql = new StreamSql();
         return new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router), executor,
-                new IndexReadResolver(registry, () -> readEnabled));
+                new IndexReadResolver(registry, () -> readEnabled, TODAY));
+    }
+
+    /** The live router's types today: PLAN on feed. */
+    static final java.util.function.Function<String, Set<String>> TODAY =
+            topic -> topic.equals("feed") ? Set.copyOf(PLAN.entityTypes()) : Set.of();
+
+    StreamService service(StampRegistry registry, MessageRouter router, java.util.function.Function<String, Set<String>> today) {
+        StreamSql sql = new StreamSql();
+        return new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router), executor,
+                new IndexReadResolver(registry, () -> true, today));
+    }
+
+    static StampRegistry registryOf(String topic, TopicIndexPlan... newestFirst) {
+        Map<String, TopicIndexPlan.CanonicalConfig> byStamp = new java.util.HashMap<>();
+        List<String> stamps = new ArrayList<>();
+        for (TopicIndexPlan p : newestFirst) {
+            byStamp.put(p.stamp(), TopicIndexPlan.parseCanonical(p.canonicalConfig()));
+            stamps.add(p.stamp());
+        }
+        return new StampRegistry(() -> new StampRegistry.Snapshot(byStamp, Map.of(topic, stamps), Map.of(),
+                Set.of("general_" + topic)));
     }
 
     static MessageRouter realRouter() {
@@ -159,13 +180,7 @@ class StreamServiceIndexTest {
         MessageRouter router = mock(MessageRouter.class);
         when(router.resolveEntityRoutes(any())).thenReturn(List.of(new EntityRoute("fixture", "f-router", 0, null, "feed"),
                 new EntityRoute("market", "m1", 0, null, "feed")));
-        StampRegistry registry = new StampRegistry(() -> new StampRegistry.Snapshot(
-                Map.of(PLAN.stamp(), TopicIndexPlan.parseCanonical(PLAN.canonicalConfig()),
-                       older.stamp(), TopicIndexPlan.parseCanonical(older.canonicalConfig())),
-                Map.of("feed", List.of(PLAN.stamp(), older.stamp())), Map.of("feed", PLAN.fields()), Set.of("general_feed")));
-        StreamSql sql = new StreamSql();
-        StreamService service = new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router),
-                executor, new IndexReadResolver(registry, () -> true));
+        StreamService service = service(registryOf("feed", PLAN, older), router, TODAY);
 
         StreamEventPage page = service.events(q("partition", null, new String[]{"entity:market:m1"}), 10, null, null);
 
@@ -195,9 +210,8 @@ class StreamServiceIndexTest {
                 Map.of(PLAN.stamp(), TopicIndexPlan.parseCanonical(PLAN.canonicalConfig()),
                        aux.stamp(), TopicIndexPlan.parseCanonical(aux.canonicalConfig())),
                 Map.of("feed", List.of(PLAN.stamp()), "aux", List.of(aux.stamp())), Map.of(), Set.of("general_feed", "general_aux")));
-        StreamSql sql = new StreamSql();
-        StreamService service = new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router),
-                executor, new IndexReadResolver(registry, () -> true));
+        StreamService service = service(registry, router,
+                topic -> topic.equals("aux") ? Set.of("market") : Set.copyOf(PLAN.entityTypes()));
 
         StreamEventPage page = service.events(StreamQuery.of("feed,aux", null, null, "topic", null, null, null, T0,
                 T0.plusSeconds(60)), 10, null, null);
@@ -243,9 +257,88 @@ class StreamServiceIndexTest {
         verify(router, org.mockito.Mockito.times(1)).resolveEntityRoutes(any());
     }
 
-    /** read-enabled false: the statements are exactly the ones of a service without a resolver, and nothing loads. */
+    /**
+     * The reviewer's revert: v1 {account, order} → v2 {order} → v1 again. The registry keeps v1's first use, so v2 looks
+     * newest; the live router (v1) decides which stamps may attribute, so a v2 row is judged by the router like reads off.
+     */
+    @ParameterizedTest(name = "read-enabled={0}")
+    @ValueSource(booleans = {true, false})
+    void aRevertedConfig_attributesLikeTheLiveRouter(boolean readEnabled) throws Exception {
+        TopicIndexPlan.EntityRule account = new TopicIndexPlan.EntityRule("account",
+                List.of(new MatcherConfig(null, IdSource.VALUE, "$.accountId")));
+        TopicIndexPlan.EntityRule order = new TopicIndexPlan.EntityRule("order",
+                List.of(new MatcherConfig(null, IdSource.VALUE, "$.orderId")));
+        TopicIndexPlan v1 = TopicIndexPlan.build("feed", List.of(account, order), List.of());
+        TopicIndexPlan v2 = TopicIndexPlan.build("feed", List.of(order), List.of());
+        String json = "{\"accountId\":\"a1\",\"orderId\":\"o1\"}";
+        KafkaMessage m = message(1, json);
+        String md = INDEXER.evaluate(m, new ParsedValue(m.value()), v2, JoxetteProperties.Index.ConflictCheck.OFF, 1, true, null)
+                .metadata().json();
+        DuckDBTestSupport.insertIndexedRow(shared, "feed", 0, 1, T0.plusSeconds(1), "k1", json, null, null, md, v2.schema());
+        MessageRouter router = mock(MessageRouter.class);
+        when(router.resolveEntityRoutes(any())).thenReturn(List.of(new EntityRoute("account", "a1", 0, null, "feed"),
+                new EntityRoute("order", "o1", 0, null, "feed")));
+        StreamSql sql = new StreamSql();
+        StreamService service = new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router),
+                executor, new IndexReadResolver(registryOf("feed", v2, v1), () -> readEnabled, t -> Set.of("account", "order")));
+
+        StreamEventPage page = service.events(q("partition", null, new String[]{"entity:account:a1"}), 10, null, null);
+
+        assertThat(page.events()).extracting(e -> e.entity().type() + ":" + e.entity().id()).containsExactly("account:a1");
+        assertThat(page.events()).extracting(StreamEvent::dimmed).containsExactly(false);
+    }
+
+    /**
+     * A failed plan: the router routes fixture and market with rules whose stamp was never registered, so the newest
+     * registered stamp is the older fixture-only one. Its rows are judged by the router.
+     */
     @Test
-    void readsOff_issueTodaysStatements_andNeverLoadTheRegistry() throws Exception {
+    void aFailedPlan_attributesLikeTheLiveRouter() throws Exception {
+        TopicIndexPlan older = TopicIndexPlan.build("feed", List.of(PLAN.entities().getFirst()), List.of());
+        String json = "{\"id\":\"f1\",\"marketId\":\"m1\"}";
+        KafkaMessage m = message(1, json);
+        String md = INDEXER.evaluate(m, new ParsedValue(m.value()), older, JoxetteProperties.Index.ConflictCheck.OFF, 1, true,
+                null).metadata().json();
+        DuckDBTestSupport.insertIndexedRow(shared, "feed", 0, 1, T0.plusSeconds(1), "k1", json, null, null, md, older.schema());
+
+        StreamEventPage page = service(registryOf("feed", older), realRouter(), TODAY)
+                .events(q("partition", null, new String[]{"entity:market:m1"}), 10, null, null);
+
+        assertThat(page.events()).extracting(e -> e.entity().type() + ":" + e.entity().id()).containsExactly("fixture:f1");
+        assertThat(page.events()).extracting(StreamEvent::dimmed).containsExactly(false);
+    }
+
+    /** Attribution is resolved once per request on the caller: an invalidate mid-request never loads on a query thread. */
+    @Test
+    void anInvalidateMidRequest_neverLoadsTheRegistryOnTheQueryThread() throws Exception {
+        row(1, "{\"id\":\"f1\"}", true);
+        row(2, "{\"id\":\"f2\"}", false);   // the router judges it, and invalidates the registry meanwhile
+        row(3, "{\"id\":\"f3\"}", true);
+        List<String> loadThreads = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StampRegistry registry = new StampRegistry(() -> {
+            loadThreads.add(Thread.currentThread().getName());
+            return new StampRegistry.Snapshot(Map.of(PLAN.stamp(), TopicIndexPlan.parseCanonical(PLAN.canonicalConfig())),
+                    Map.of("feed", List.of(PLAN.stamp())), Map.of(), Set.of("general_feed"));
+        });
+        MessageRouter router = mock(MessageRouter.class);
+        when(router.resolveEntityRoutes(any())).thenAnswer(inv -> {
+            registry.invalidate();
+            return routes(inv.getArgument(0));
+        });
+
+        StreamEventPage page = service(registry, router, TODAY).events(q("partition", null, null), 10, null, null);
+
+        assertThat(page.events()).extracting(e -> e.entity().id()).containsExactly("f1", "f2", "f3");
+        assertThat(loadThreads).hasSize(1).noneMatch(t -> t.startsWith("stream-query"));
+    }
+
+    /**
+     * Reads off (read-enabled false, or index writes off: spec 8.5): the statements are exactly the ones of a service
+     * without a resolver, and nothing loads.
+     */
+    @ParameterizedTest(name = "enabled={0}, read-enabled={1}")
+    @org.junit.jupiter.params.provider.CsvSource({"true, false", "false, true", "false, false"})
+    void readsOff_issueTodaysStatements_andNeverLoadTheRegistry(boolean enabled, boolean readEnabled) throws Exception {
         row(1, "{\"id\":\"f1\",\"marketId\":\"m1\",\"status\":\"LIVE\"}", true);
         row(2, "{\"status\":\"OPEN\"}", false);
         StreamSql sql = new StreamSql();
@@ -257,8 +350,11 @@ class StreamServiceIndexTest {
             loads.incrementAndGet();
             return StampRegistry.Snapshot.EMPTY;
         });
+        JoxetteProperties.Index index = new JoxetteProperties.Index();
+        index.setEnabled(enabled);
+        index.setReadEnabled(readEnabled);
         StreamService off = new StreamService(new StreamCatalog(offExec, sql), offExec, sql,
-                new EntityAttributor(realRouter()), offExec, new IndexReadResolver(registry, () -> false));
+                new EntityAttributor(realRouter()), offExec, IndexReadResolver.fromProperties(registry, index, TODAY));
 
         for (StreamService s : List.of(today, off)) {
             StreamQuery filtered = StreamQuery.of("feed", null, null, "json:$.status", "header:x", new String[]{

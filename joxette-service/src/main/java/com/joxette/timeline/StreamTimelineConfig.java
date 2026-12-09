@@ -52,10 +52,13 @@ public class StreamTimelineConfig {
         return registry;
     }
 
-    /** Each request's metadata index read, behind {@code joxette.index.read-enabled} (read per request). */
+    /**
+     * Each request's metadata index read, while {@code joxette.index.enabled} and {@code joxette.index.read-enabled} are
+     * both on (read per request); attribution compares stamps with the live router's types.
+     */
     @Bean
-    public IndexReadResolver indexReadResolver(StampRegistry stampRegistry, JoxetteProperties properties) {
-        return new IndexReadResolver(stampRegistry, () -> properties.getIndex().isReadEnabled());
+    public IndexReadResolver indexReadResolver(StampRegistry stampRegistry, JoxetteProperties properties, MessageRouter router) {
+        return IndexReadResolver.fromProperties(stampRegistry, properties.getIndex(), router::routedEntityTypes);
     }
 
     @Bean

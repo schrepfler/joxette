@@ -316,6 +316,24 @@ class MessageRouterTest {
                 .containsExactlyInAnyOrder("fixture", "session");
     }
 
+    /** What readers compare a row's stamp with (spec 8.3 attribution): the topic's types today, none when it writes none. */
+    @Test
+    void routedEntityTypes_areTheTopicsTypesToday_noneForAGeneralTopic() {
+        StubConfigRepository repo = new StubConfigRepository();
+        repo.addTopic("events", TopicMode.BOTH);
+        repo.addTopic("audit", TopicMode.GENERAL);
+        repo.addEntityType("fixture", 256);
+        repo.addEntityType("session", 64);
+        repo.addSource("fixture", "events", TopicMode.ENTITY_ONLY, List.of(matcher("fixture", IdSource.VALUE, "$.fixture.id")));
+        repo.addSource("session", "events", TopicMode.ENTITY_ONLY, List.of(matcher("session", IdSource.KEY, null)));
+        repo.addSource("fixture", "audit", TopicMode.ENTITY_ONLY, List.of(matcher("fixture", IdSource.VALUE, "$.id")));
+        MessageRouter router = routerFor(repo);
+
+        assertThat(router.routedEntityTypes("events")).containsExactlyInAnyOrder("fixture", "session");
+        assertThat(router.routedEntityTypes("audit")).isEmpty();
+        assertThat(router.routedEntityTypes("unknown")).isEmpty();
+    }
+
     // =========================================================================
     // Bucket computation
     // =========================================================================

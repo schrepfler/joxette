@@ -79,6 +79,26 @@ class StreamServiceIndexParityTest {
             List.of(STATUS, REGION, QTY, KEY_TEXT));
     static final MessageIndexer INDEXER = new MessageIndexer(new EntityIdExtractor());
 
+    /**
+     * A second topic with its own fields and a reverted config: R1 {account, order} → R2 {order} → R1 again. The
+     * registry keeps R1's first use (ON CONFLICT DO NOTHING), so R2 looks newest; the live router routes R1.
+     */
+    static final String ACCT = "acct";
+    static final TopicIndexPlan R1 = TopicIndexPlan.build(ACCT,
+            List.of(new TopicIndexPlan.EntityRule("account", List.of(new MatcherConfig(null, IdSource.VALUE, "$.accountId"))),
+                    new TopicIndexPlan.EntityRule("order", List.of(ORDER_ID))),
+            List.of(STATUS));
+    static final TopicIndexPlan R2 = TopicIndexPlan.build(ACCT, List.of(new TopicIndexPlan.EntityRule("order", List.of(ORDER_ID))),
+            List.of(STATUS));
+    /** The live router's config per topic. */
+    static final Map<String, TopicIndexPlan> TODAY = Map.of(TOPIC, V2, ACCT, R1);
+    static final List<Msg> ACCT_UNDER_R1 = List.of(
+            new Msg(0, 0, "a0", "{\"accountId\":\"a1\",\"orderId\":\"o1\",\"status\":\"LIVE\"}", null),
+            new Msg(1, 0, "a1", "{\"orderId\":\"o9\",\"status\":\"OPEN\"}", null));
+    static final List<Msg> ACCT_UNDER_R2 = List.of(
+            new Msg(2, 0, "a2", "{\"accountId\":\"a1\",\"orderId\":\"o2\",\"status\":\"LIVE\"}", null),
+            new Msg(3, 0, "a3", "{\"accountId\":\"a2\",\"status\":\"VOID\"}", null));
+
     @TempDir Path dir;
     Connection conn;
     StreamQueryExecutor executor;
@@ -114,33 +134,29 @@ class StreamServiceIndexParityTest {
             st.execute(SchemaManager.generalCassetteDdl("lake", "general_feed", "VARIANT"));
             st.execute(SchemaManager.entityCassetteDdl("lake", "entity_order", "VARIANT"));
             st.execute(SchemaManager.entityCassetteDdl("lake", "entity_payment", "VARIANT"));
-            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('feed', 'both', false)");
-            st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('order', 16), ('payment', 16)");
+            st.execute(SchemaManager.generalCassetteDdl("lake", "general_acct", "VARIANT"));
+            st.execute(SchemaManager.entityCassetteDdl("lake", "entity_account", "VARIANT"));
+            st.execute("INSERT INTO topic_configs (topic, mode, paused) VALUES ('feed', 'both', false), ('acct', 'both', false)");
+            st.execute("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('order', 16), ('payment', 16),"
+                    + " ('account', 16)");
             st.execute("INSERT INTO entity_source_mappings (entity_type, topic, mode) VALUES ('order', 'feed', 'both'),"
-                    + " ('payment', 'feed', 'both')");
+                    + " ('payment', 'feed', 'both'), ('account', 'acct', 'both'), ('order', 'acct', 'both')");
         }
         register(V1, T0.minusSeconds(3600));
         register(V2, T0.minusSeconds(60));
-        int ordinal = 0;
-        for (IndexedFieldConfig f : V2.fields()) {
-            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO topic_indexed_fields (topic, name, ordinal, source,"
-                    + " expression, type) VALUES (?, ?, ?, ?, ?, ?)")) {
-                ps.setString(1, TOPIC);
-                ps.setString(2, f.name());
-                ps.setInt(3, ordinal++);
-                ps.setString(4, f.source().name().toLowerCase());
-                ps.setString(5, f.expression());
-                ps.setString(6, f.type().name().toLowerCase());
-                ps.executeUpdate();
-            }
-        }
+        register(R1, T0.minusSeconds(3600));
+        register(R2, T0.minusSeconds(60));   // the revert to R1 keeps R1's first use: R2 looks newest
+        fields(V2);
+        fields(R1);
         write(BEFORE_FEATURE, V1, false);
         write(UNDER_V1, V1, true);
         write(UNDER_V2, V2, true);
+        write(ACCT_UNDER_R1, R1, true);
+        write(ACCT_UNDER_R2, R2, true);
         // an entity delete's scrub: the general row's metadata is NULL, its entity row is gone
         try (Statement st = conn.createStatement()) {
             st.execute("UPDATE lake.main.general_feed SET metadata = NULL WHERE kafka_offset = 11");
-            st.execute("DELETE FROM lake.main.entity_order WHERE kafka_offset = 11");
+            st.execute("DELETE FROM lake.main.entity_order WHERE topic = 'feed' AND kafka_offset = 11");
         }
         executorBase = ((DuckDBConnection) conn).duplicate();
         executor = new StreamQueryExecutor(executorBase, Duration.ofSeconds(20), 4);
@@ -153,21 +169,37 @@ class StreamServiceIndexParityTest {
         conn.close();
     }
 
+    void fields(TopicIndexPlan plan) throws Exception {
+        int ordinal = 0;
+        for (IndexedFieldConfig f : plan.fields()) {
+            try (PreparedStatement ps = conn.prepareStatement("INSERT INTO topic_indexed_fields (topic, name, ordinal, source,"
+                    + " expression, type) VALUES (?, ?, ?, ?, ?, ?)")) {
+                ps.setString(1, plan.topic());
+                ps.setString(2, f.name());
+                ps.setInt(3, ordinal++);
+                ps.setString(4, f.source().name().toLowerCase());
+                ps.setString(5, f.expression());
+                ps.setString(6, f.type().name().toLowerCase());
+                ps.executeUpdate();
+            }
+        }
+    }
+
     void register(TopicIndexPlan plan, Instant firstUsed) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement(
                 "INSERT INTO metadata_index_stamps (stamp, topic, config, first_used_at) VALUES (?, ?, ?, ?)")) {
             ps.setString(1, plan.stamp());
-            ps.setString(2, TOPIC);
+            ps.setString(2, plan.topic());
             ps.setString(3, plan.canonicalConfig());
             ps.setTimestamp(4, Timestamp.from(firstUsed));
             ps.executeUpdate();
         }
     }
 
-    static KafkaMessage message(Msg m) {
+    static KafkaMessage message(String topic, Msg m) {
         List<KafkaMessage.Header> headers = m.region() == null ? List.of()
                 : List.of(new KafkaMessage.Header("x-region", m.region().getBytes(StandardCharsets.UTF_8)));
-        return new KafkaMessage(TOPIC, m.partition(), m.offset(), T0.plusSeconds(m.offset() * 7).toEpochMilli(), m.key(),
+        return new KafkaMessage(topic, m.partition(), m.offset(), T0.plusSeconds(m.offset() * 7).toEpochMilli(), m.key(),
                 m.value().getBytes(StandardCharsets.UTF_8), headers);
     }
 
@@ -182,7 +214,7 @@ class StreamServiceIndexParityTest {
             MessageIndexer.Winner w = ev.winners().get(rule.entityType());
             if (w != null) {
                 out.add(new EntityRoute(rule.entityType(), w.id(), MessageRouter.computeBucket(rule.entityType(), w.id(), 16),
-                        null, TOPIC));
+                        null, plan.topic()));
             }
         }
         return out;
@@ -195,18 +227,18 @@ class StreamServiceIndexParityTest {
         List<WriteBatch.EntityWriteItem> items = new ArrayList<>();
         List<String> types = new ArrayList<>();
         for (Msg msg : msgs) {
-            KafkaMessage m = message(msg);
+            KafkaMessage m = message(plan.topic(), msg);
             MessageIndexer.Evaluation ev = evaluate(m, plan, indexed);
             RecordHeaders headers = new RecordHeaders();
             for (KafkaMessage.Header h : m.headers()) headers.add(h.key(), h.value());
-            records.add(new ConsumerRecord<>(TOPIC, m.partition(), m.offset(), m.timestampMs(), TimestampType.CREATE_TIME,
+            records.add(new ConsumerRecord<>(plan.topic(), m.partition(), m.offset(), m.timestampMs(), TimestampType.CREATE_TIME,
                     m.key().length(), m.value().length, m.key(), m.value(), headers, Optional.empty()));
             metadata.add(indexed ? ev.metadata() : null);
             types.add(null);
             List<EntityRoute> r = routes(m, plan, ev);
             if (!r.isEmpty()) items.add(new WriteBatch.EntityWriteItem(r, m, indexed ? ev.metadata() : null));
         }
-        try (CassetteBatchWriter general = new CassetteBatchWriter(TOPIC, conn);
+        try (CassetteBatchWriter general = new CassetteBatchWriter(plan.topic(), conn);
              EntityCassetteBatchWriter entity = new EntityCassetteBatchWriter(conn)) {
             if (indexed) {
                 general.writeBatch(records, types, metadata, plan.schema());
@@ -218,14 +250,21 @@ class StreamServiceIndexParityTest {
         }
     }
 
-    /** Today's router (V2) for the attributor. */
+    /** Today's router ({@link #TODAY}) for the attributor. */
     static MessageRouter router() {
         MessageRouter router = mock(MessageRouter.class);
         when(router.resolveEntityRoutes(any())).thenAnswer(inv -> {
             KafkaMessage m = inv.getArgument(0);
-            return routes(m, V2, evaluate(m, V2, false));
+            TopicIndexPlan plan = TODAY.get(m.topic());
+            return routes(m, plan, evaluate(m, plan, false));
         });
         return router;
+    }
+
+    /** The live router's types per topic, as {@code MessageRouter.routedEntityTypes} gives them. */
+    static java.util.Set<String> todaysTypes(String topic) {
+        TopicIndexPlan plan = TODAY.get(topic);
+        return plan == null ? java.util.Set.of() : java.util.Set.copyOf(plan.entityTypes());
     }
 
     StampRegistry registry() {
@@ -235,7 +274,7 @@ class StreamServiceIndexParityTest {
     StreamService service(boolean readEnabled) {
         StreamSql sql = new StreamSql();
         return new StreamService(new StreamCatalog(executor, sql), executor, sql, new EntityAttributor(router()), executor,
-                new IndexReadResolver(registry(), () -> readEnabled));
+                new IndexReadResolver(registry(), () -> readEnabled, StreamServiceIndexParityTest::todaysTypes));
     }
 
     static StreamQuery q(String topics, String entity, String lanes, String colour, String[] filters, String[] dims) {
@@ -262,7 +301,16 @@ class StreamServiceIndexParityTest {
                         f("entity:payment:p1", "json:$.status:LIVE", "header:x-region:eu"))),
                 Arguments.of("entity lanes, json colour", q(TOPIC, null, "entity:order", "json:$.status", f("hide:key:k5"), null)),
                 Arguments.of("entity source, json lanes", q(null, "order:o1", "json:$.status", "header:x-region", null, null)),
-                Arguments.of("attribution only", q(TOPIC, null, "partition", null, null, null)));
+                Arguments.of("attribution only", q(TOPIC, null, "partition", null, null, null)),
+                // two topics, different fields and stamps; acct's config was reverted
+                Arguments.of("two topics, json lanes", q("feed,acct", null, "json:$.status", "json:$.qty", null, null)),
+                Arguments.of("two topics, attribution, dims", q("feed,acct", null, "topic", null, null,
+                        f("entity:account:a1", "entity:order:o1"))),
+                Arguments.of("two topics, entity filters", q("feed,acct", null, "json:$.status", null,
+                        f("only:entity:order:o1", "only:entity:order:o2", "hide:json:$.status:VOID"), null)),
+                Arguments.of("two topics, account (none)", q("feed,acct", null, "partition", null,
+                        f("only:entity:account:(none)"), null)),
+                Arguments.of("reverted topic alone", q(ACCT, null, "partition", "json:$.status", null, f("entity:account:a1"))));
     }
 
     static final List<StreamFind> FINDS = Stream.of(null, "json:$.status:LIVE", "json:$.qty:7", "key:k3", "entity:o1",
@@ -305,10 +353,10 @@ class StreamServiceIndexParityTest {
     void theIndexIsReallyRead_fromParquet() throws Exception {
         assertThat(DuckDBTestSupport.dataFileCount(conn, "general_feed")).isPositive();
         StampRegistry.Snapshot snapshot = registry().current();
-        assertThat(snapshot.variantTables()).contains("general_feed", "entity_order", "entity_payment");
-        assertThat(snapshot.byStamp()).containsOnlyKeys(V1.stamp(), V2.stamp());
+        assertThat(snapshot.variantTables()).contains("general_feed", "general_acct", "entity_order", "entity_payment");
+        assertThat(snapshot.byStamp()).containsOnlyKeys(V1.stamp(), V2.stamp(), R1.stamp(), R2.stamp());
 
-        IndexReadResolver resolver = new IndexReadResolver(registry(), () -> true);
+        IndexReadResolver resolver = new IndexReadResolver(registry(), () -> true, StreamServiceIndexParityTest::todaysTypes);
         StreamCatalog catalog = new StreamCatalog(executor, new StreamSql());
         StreamQuery status = q(TOPIC, null, "json:$.status", null, f("only:entity:payment:p1"), null);
         IndexRead read = resolver.density(catalog.resolve(status), status);
@@ -325,6 +373,12 @@ class StreamServiceIndexParityTest {
         assertThat(events).filteredOn(e -> e.offset() == 11).singleElement()
                 .extracting(e -> e.entity().type() + ":" + e.entity().id()).isEqualTo("order:o5");
         assertThat(events).filteredOn(e -> e.offset() == 4).singleElement().extracting(StreamEvent::entity).isNull();
+
+        // the reverted topic: R1's rows may attribute from metadata, R2's (newest by first use) may not
+        assertThat(resolver.attribution(List.of(TOPIC, ACCT)).byStamp()).containsOnlyKeys(V2.stamp(), R1.stamp());
+        List<StreamEvent> acct = allPages(service(true), q(ACCT, null, "partition", null, null, null), null);
+        assertThat(acct).extracting(e -> e.entity() == null ? null : e.entity().type() + ":" + e.entity().id())
+                .containsExactly("account:a1", "order:o9", "account:a1", "account:a2");
     }
 
     @Test

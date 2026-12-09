@@ -239,12 +239,15 @@ public class StreamService {
         List<StreamFilter> routedDims = q.dims().stream().filter(d -> !StreamSql.sqlDims(src, List.of(d)).contains(d)).toList();
         List<StreamSql.EntityTypeBuckets> findTypes = find != null && find.kind() == StreamFind.Kind.ENTITY ? routed : List.of();
         IndexRead ix = indexReads.events(src, q, find, routed);
+        // resolved here, on the request's thread: the row mapper only looks stamps up
+        IndexReadResolver.Attribution attribution = StreamSql.selectsAttribution(src, ix)
+                ? indexReads.attribution(src.laneTopics()) : IndexReadResolver.Attribution.NONE;
         record Fetched(StreamEvent event, long timestampMicros) {}
         // rows without a known stamp still need the raw columns for the attributor
         boolean withRaw = attribute || !routedDims.isEmpty();
         List<Fetched> rows = executor.query(sql.events(src, q, after, limit + 1, find, findTypes, withRaw, ix), rs -> {
             List<Fetched> out = new ArrayList<>();
-            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute, q, routedDims, ix), rs.getLong("ts_us")));
+            while (rs.next()) out.add(new Fetched(toEvent(rs, src, attribute, q, routedDims, ix, attribution), rs.getLong("ts_us")));
             return out;
         });
         boolean hasMore = rows.size() > limit;
@@ -317,14 +320,14 @@ public class StreamService {
     }
 
     private StreamEvent toEvent(ResultSet rs, ResolvedSource src, boolean attribute, StreamQuery q, List<StreamFilter> routedDims,
-                                IndexRead ix) throws SQLException {
+                                IndexRead ix, IndexReadResolver.Attribution attribution) throws SQLException {
         String topic = rs.getString("topic");
         int partition = rs.getInt("kafka_partition");
         long offset = rs.getLong("kafka_offset");
         Instant timestamp = fromMicros(rs.getLong("ts_us"));
         String key = rs.getString("key_text");
         // the row's ingest-time routes when its stamp is known (spec 8.3); null: ask the router, as today
-        Map<String, String> indexed = StreamSql.selectsAttribution(src, ix) ? indexedRoutes(rs, topic) : null;
+        Map<String, String> indexed = StreamSql.selectsAttribution(src, ix) ? indexedRoutes(rs, attribution) : null;
         Boolean dimmed = null;
         if (!q.dims().isEmpty()) {
             dimmed = rs.getBoolean("dimmed");   // NULL (no chip judged in SQL) reads as false
@@ -361,12 +364,13 @@ public class StreamService {
     /**
      * The row's ingest-time routes by type (sorted), from {@code metadata.entities}; null, so the router decides as today,
      * when the row has no metadata or its stamp is unknown (scrubbed, pre-index, another node's newer stamp), or when its
-     * stamp doesn't route exactly the entity types its topic's newest stamp routes (spec 8.3: metadata answers a type
-     * only when the stamp includes it; a row from before a type was mapped, or after one was unmapped, is judged whole by
-     * the router so the first type and every dim chip agree with it).
+     * stamp doesn't route exactly the entity types the live router routes for its topic today (spec 8.3: metadata answers
+     * a type only when the stamp includes it; a row from before a type was mapped, or after one was unmapped or a config
+     * reverted, is judged whole by the router so the first type and every dim chip agree with it).
      */
-    private Map<String, String> indexedRoutes(ResultSet rs, String topic) throws SQLException {
-        Set<String> types = indexReads.attributionTypes(topic, rs.getString("ix_stamp"));
+    private static Map<String, String> indexedRoutes(ResultSet rs, IndexReadResolver.Attribution attribution)
+            throws SQLException {
+        Set<String> types = attribution.types(rs.getString("ix_stamp"));
         if (types == null) return null;
         Map<String, String> ids = MetadataJson.entities(rs.getString("ix_entities"));
         Map<String, String> out = new TreeMap<>();

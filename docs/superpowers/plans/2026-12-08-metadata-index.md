@@ -8805,10 +8805,14 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 >   selects `ix_stamp`/`ix_entities` without arms (`StreamSql.selectsAttribution`: topics sources without entity lanes
 >   only). The C2/C3 "no compatible stamp" golden fixtures now use `withMetadata=false`; a new arms test covers
 >   attribution alone.
-> - Attribution reads metadata only when the row's stamp routes exactly the entity types of its topic's
->   newest stamp (today's config); otherwise the
->   router judges the whole row (first type and routed dim chips), so a stamp from before a type was mapped agrees with
->   `EntityAttributor`.
+> - Attribution reads metadata only when the row's stamp routes exactly the entity types the live router routes for
+>   the topic today (`MessageRouter.routedEntityTypes`, injected into `IndexReadResolver`; review fix: not the
+>   registry's newest stamp, wrong after a revert or a failed plan); otherwise the router judges the whole row (first
+>   type and routed dim chips). Resolved once per request: `IndexReadResolver.attribution(topics)` →
+>   `Attribution` (stamp → types), the row mapper only looks stamps up. `stampEntityTypes` was removed; C7 (follow)
+>   should use `attribution(topics)` too. `MetadataJson.parse` stays for C7.
+> - Reads are active only while `joxette.index.enabled` and `joxette.index.read-enabled` (default **true**) are both on
+>   (`IndexReadResolver.fromProperties`, spec 8.5).
 > - Dim chips always decode (accepted deviation from spec 8.4; identical results).
 > - Parity end to end on DuckLake (inlining 0, production writers, `StampRegistryLoader`): `StreamServiceIndexParityTest`.
 

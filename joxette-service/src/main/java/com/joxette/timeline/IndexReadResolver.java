@@ -1,5 +1,6 @@
 package com.joxette.timeline;
 
+import com.joxette.config.JoxetteProperties;
 import com.joxette.index.IndexCompatibility;
 import com.joxette.index.IndexedFieldConfig;
 import com.joxette.index.StampRegistry;
@@ -14,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * Turns a request into its {@link IndexRead} (spec 7.4, 8.1, 8.3, 8.5): once per request, from the cached
@@ -34,16 +36,56 @@ import java.util.function.BooleanSupplier;
  *   <li>Entity lanes never come from the general tables (deferred, spec 8.3): {@code lanesFromGeneral} is always false.</li>
  *   <li>An index read is active (has stamps) only when it substitutes something; event attribution alone
  *       ({@code withMetadata}) needs no arms.</li>
+ *   <li>Event attribution ({@link #attribution}) trusts a row's {@code metadata.entities} only when its stamp routes
+ *       exactly the entity types the live router routes for the topic today; resolved once per request.</li>
  * </ul>
  */
 public final class IndexReadResolver {
 
+    /**
+     * Stamp → its entity types, for the stamps whose rows may stand in for the router in one request (spec 8.3): known,
+     * and routing exactly the types the live router routes for the stamp's topic. Built on the request's thread; the row
+     * mapper only looks stamps up.
+     */
+    public record Attribution(Map<String, Set<String>> byStamp) {
+        public static final Attribution NONE = new Attribution(Map.of());
+
+        public Attribution {
+            byStamp = Map.copyOf(byStamp);
+        }
+
+        /** The stamp's entity types, or null: the router decides. */
+        public Set<String> types(String stamp) {
+            return stamp == null ? null : byStamp.get(stamp);
+        }
+    }
+
     private final StampRegistry registry;
     private final BooleanSupplier enabled;
+    private final Function<String, Set<String>> todaysTypes;
 
+    /** Without the live router: event attribution never reads metadata. */
     public IndexReadResolver(StampRegistry registry, BooleanSupplier enabled) {
+        this(registry, enabled, topic -> null);
+    }
+
+    /**
+     * @param todaysTypes topic → the entity types the live router routes for it today ({@code MessageRouter.routedEntityTypes});
+     *                    null: unknown, attribution falls back to the router
+     */
+    public IndexReadResolver(StampRegistry registry, BooleanSupplier enabled, Function<String, Set<String>> todaysTypes) {
         this.registry = registry;
         this.enabled = enabled;
+        this.todaysTypes = todaysTypes;
+    }
+
+    /**
+     * Reads the index only while {@code joxette.index.enabled} and {@code joxette.index.read-enabled} are both on (spec
+     * 8.5: with writes off, requests are today's; older indexed rows are then decoded too). Read per request.
+     */
+    public static IndexReadResolver fromProperties(StampRegistry registry, JoxetteProperties.Index index,
+                                                   Function<String, Set<String>> todaysTypes) {
+        return new IndexReadResolver(registry, () -> index.isEnabled() && index.isReadEnabled(), todaysTypes);
     }
 
     /** A resolver that never reads the index. */
@@ -85,24 +127,20 @@ public final class IndexReadResolver {
         return resolve(src, dims, q.entityFilterTypes(), findTypes, withMetadata);
     }
 
-    /** The entity types a stamp's rows carry; null when the stamp is unknown (or of another algo) or reads are off. */
-    public Set<String> stampEntityTypes(String stamp) {
-        if (!on() || stamp == null) return null;
-        return IndexCompatibility.stampEntityTypes(registry.current(), stamp);
-    }
-
-    /**
-     * The entity types of {@code stamp} when the row's metadata may stand in for the router (spec 8.3): the stamp is known
-     * and routes exactly the types {@code topic}'s newest stamp (today's config) routes. Null otherwise (fall back).
-     */
-    public Set<String> attributionTypes(String topic, String stamp) {
-        if (!on() || stamp == null) return null;
+    /** The request's attribution context for {@code topics} (one registry snapshot); {@link Attribution#NONE} when off. */
+    public Attribution attribution(List<String> topics) {
+        if (!on()) return Attribution.NONE;
         StampRegistry.Snapshot snap = registry.current();
-        Set<String> types = IndexCompatibility.stampEntityTypes(snap, stamp);
-        if (types == null) return null;
-        String newest = IndexCompatibility.newestStamp(snap, topic);
-        Set<String> today = newest == null ? null : IndexCompatibility.stampEntityTypes(snap, newest);
-        return types.equals(today) ? types : null;
+        Map<String, Set<String>> out = new LinkedHashMap<>();
+        for (String topic : topics) {
+            Set<String> today = todaysTypes.apply(topic);
+            if (today == null) continue;
+            for (String stamp : snap.stampsByTopic().getOrDefault(topic, List.of())) {
+                Set<String> types = IndexCompatibility.stampEntityTypes(snap, stamp);
+                if (types != null && types.equals(today)) out.put(stamp, types);
+            }
+        }
+        return new Attribution(out);
     }
 
     private static List<StreamDimension> dims(StreamDimension first, StreamDimension second, List<StreamFilter> filters) {

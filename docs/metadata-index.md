@@ -234,10 +234,12 @@ read decodes it).
 
 ## Release C: reading the index
 
-Set `joxette.index.read-enabled=true` (default false, read per request). Off, the timeline never loads the stamp
-registry and every statement is today's. On, density, events and values read indexed members instead of decoding the
+Timeline reads use the index while `joxette.index.enabled` (default false) and `joxette.index.read-enabled` (default
+true) are both on, read per request. Otherwise the timeline never loads the stamp registry and every statement is
+today's; turning writes off therefore also stops reads from using rows indexed earlier (same answers, decoded). On, density, events and values read indexed members instead of decoding the
 value, header or key, and entity filters and `find=entity:` on topics sources read `metadata.entities`, for rows whose
 stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers don't change. Nothing is read from a
 table whose `metadata` column isn't VARIANT. Dim chips always decode. Topic-source events take their entity from the
-row's metadata when its stamp routes exactly the types of its topic's newest stamp, otherwise from the router as before. The registry
+row's metadata when its stamp routes exactly the entity types this node's router routes for the topic today,
+otherwise from the router as before. The registry
 is refreshed every 30 s and after each router reload on this node.
