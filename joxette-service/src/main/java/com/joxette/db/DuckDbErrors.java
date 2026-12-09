@@ -122,6 +122,21 @@ public final class DuckDbErrors {
             || isAbortedTransactionMessage(msg);
     }
 
+    /**
+     * Returns {@code true} when {@code t} (or any cause in its chain) is DuckLake's optimistic commit losing to another
+     * transaction that wrote the same table ("Transaction conflict - attempting to delete from table … but another
+     * transaction has inserted into it"). The losing transaction is rolled back; running it again usually succeeds.
+     */
+    public static boolean isCommitConflict(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof SQLException && cur.getMessage() != null
+                    && cur.getMessage().contains("Transaction conflict")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // -------------------------------------------------------------------------
     // Aborted-transaction detection
     // -------------------------------------------------------------------------

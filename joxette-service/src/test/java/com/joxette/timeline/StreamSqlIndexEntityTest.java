@@ -1,7 +1,16 @@
 package com.joxette.timeline;
 
+import com.joxette.compaction.CompactionLockManager;
+import com.joxette.compaction.RetentionService;
+import com.joxette.compaction.TriggerSource;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.management.ConfigRepository;
+import com.joxette.metrics.JoxetteMetrics;
+import com.joxette.replay.CassetteLifecycleService;
 import com.joxette.replay.MessageRouter;
 import com.joxette.support.DuckDBTestSupport;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -18,13 +28,17 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -47,6 +61,7 @@ class StreamSqlIndexEntityTest {
     static final List<StreamSql.EntityTypeBuckets> ROUTED = List.of(new StreamSql.EntityTypeBuckets("order", 256));
 
     Connection conn;
+    Connection retentionConn;
     final StreamSql sql = new StreamSql();
     final ResolvedSource src = ResolvedSource.ofTopics(List.of("orders.events"), Map.of("orders.events", false))
             .withFilterBuckets(Map.of("order", 256));
@@ -65,6 +80,7 @@ class StreamSqlIndexEntityTest {
 
     @AfterEach
     void tearDown() throws Exception {
+        if (retentionConn != null) retentionConn.close();
         conn.close();
     }
 
@@ -448,10 +464,9 @@ class StreamSqlIndexEntityTest {
 
     static Stream<Arguments> parity() {
         List<Arguments> out = new ArrayList<>();
-        for (Map.Entry<String, IndexRead> read : Map.of("order+payment, members", ENTITIES_AND_MEMBERS,
-                "order only", ORDER_ONLY).entrySet()) {
-            for (Request r : requests()) out.add(Arguments.of(read.getKey(), read.getValue(), r));
-        }
+        indexReads().forEach(read -> {
+            for (Request r : requests()) out.add(Arguments.of(read.get()[0], read.get()[1], r));
+        });
         return out.stream();
     }
 
@@ -464,23 +479,7 @@ class StreamSqlIndexEntityTest {
     @MethodSource("parity")
     void anActiveRead_returnsExactlyTodaysDensityEventsAndValues(String readName, IndexRead read, Request r) throws Exception {
         mixedFixture();
-        StreamQuery query = shopQuery(r);
-        StreamFind find = r.find() == null ? null : StreamFind.parse(r.find());
-
-        for (long step : new long[]{60, 3600}) {
-            assertThat(run(sql.density(shop, query, step, T0, T1, read))).as("density %ds", step)
-                    .isEqualTo(run(sql.density(shop, query, step, T0, T1)));
-        }
-        for (StreamDimension dim : List.of(query.lanesBy(), STATUS, TYPE, KEY, StreamDimension.TOPIC)) {
-            assertThat(run(sql.values(shop, dim, query.serverFilters(), null, 100, T0, T1, read))).as("values %s", dim)
-                    .isEqualTo(run(sql.values(shop, dim, query.serverFilters(), null, 100, T0, T1)));
-        }
-        for (boolean withRaw : new boolean[]{false, true}) {
-            List<List<Map<String, Object>>> expected =
-                    pages(c -> sql.events(shop, query, c, PAGE + 1, find, r.findTypes(), withRaw));
-            assertThat(pages(c -> sql.events(shop, query, c, PAGE + 1, find, r.findTypes(), withRaw, read)))
-                    .as("events pages, raw %s", withRaw).isEqualTo(expected);
-        }
+        assertParity(read, shopQuery(r), r.find() == null ? null : StreamFind.parse(r.find()), r.findTypes());
     }
 
     /** The parity matrix is not vacuous: the requests select rows from both arms, and a lying read would show. */
@@ -506,44 +505,116 @@ class StreamSqlIndexEntityTest {
         return eventKeys(run(q));
     }
 
-    // ------------------------------------------------------------------ known divergence: entity rows removed alone
+    // ------------------------------------------------------------------ erasure and retention keep the arms in agreement
+
+    CassetteLifecycleService lifecycle() {
+        JoxetteProperties props = new JoxetteProperties();
+        return new CassetteLifecycleService(conn, props, new ConfigRepository(conn, props), Optional.empty(), null,
+                new ObjectMapper(), new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn)));
+    }
+
+    /** Density (both steps), values over every dimension and every events page agree with and without {@code read}. */
+    void assertParity(IndexRead read, StreamQuery query, StreamFind find, List<StreamSql.EntityTypeBuckets> findTypes)
+            throws Exception {
+        for (long step : new long[]{60, 3600}) {
+            assertThat(run(sql.density(shop, query, step, T0, T1, read))).as("density %ds", step)
+                    .isEqualTo(run(sql.density(shop, query, step, T0, T1)));
+        }
+        for (StreamDimension dim : List.of(query.lanesBy(), STATUS, TYPE, KEY, StreamDimension.TOPIC)) {
+            assertThat(run(sql.values(shop, dim, query.serverFilters(), null, 100, T0, T1, read))).as("values %s", dim)
+                    .isEqualTo(run(sql.values(shop, dim, query.serverFilters(), null, 100, T0, T1)));
+        }
+        for (boolean withRaw : new boolean[]{false, true}) {
+            List<List<Map<String, Object>>> expected =
+                    pages(c -> sql.events(shop, query, c, PAGE + 1, find, findTypes, withRaw));
+            assertThat(pages(c -> sql.events(shop, query, c, PAGE + 1, find, findTypes, withRaw, read)))
+                    .as("events pages, raw %s", withRaw).isEqualTo(expected);
+        }
+    }
 
     /**
-     * Arm I answers from the general row's {@code metadata.entities}, arm F from the entity table. A GDPR entity delete
-     * ({@code CassetteLifecycleService.deleteEntityFromCassette}: {@code DELETE FROM lake.main.entity_<T> WHERE entity_id = ?}
-     * plus {@code known_entities}) removes the entity rows but neither the general rows nor their metadata, so afterwards
-     * indexed rows still match {@code only:entity:T:<deleted id>} and decoded rows do not. The same happens when an entity
-     * type's retention is shorter than its topics'. Task C3b scrubs the metadata in both cases; this test then flips to
-     * agreement.
+     * Spec 8.3, task C3b: a GDPR entity delete ({@code CassetteLifecycleService.deleteEntityFromCassette}) sets
+     * {@code metadata = NULL} on the general rows of the deleted entity rows, so those rows fall to arm F, whose probes no
+     * longer find the erased id. Index and decode then agree: no rows for {@code only} and {@code find}, nothing hidden by
+     * {@code hide}.
      */
-    @Test
-    void afterAGdprEntityDelete_indexedRowsStillMatchTheDeletedId_decodedRowsDoNot() throws Exception {
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("indexReads")
+    void afterAGdprEntityDelete_indexAndDecodeAgree(String readName, IndexRead read) throws Exception {
         mixedFixture();
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM lake.main.entity_order WHERE entity_id = ?")) {
-            ps.setString(1, "o-1");
-            ps.executeUpdate();
-        }
+        lifecycle().deleteEntityFromCassette("order", "o-1");
+
         StreamQuery only = shopQuery(new Request("", "topic", null, "only:entity:order:o-1"));
         StreamQuery hide = shopQuery(new Request("", "topic", null, "hide:entity:order:o-1"));
         StreamQuery plain = shopQuery(new Request("", "topic", null, new String[0]));
         StreamFind find = StreamFind.parse("entity:o-1");
 
-        // indexed rows (arm I) still carry o-1; the decoded ones (orders 4 and 7, the older copy of 1) lost theirs
-        assertThat(events(sql.events(shop, only, null, 100, null, List.of(), false, ENTITIES_AND_MEMBERS)))
-                .containsExactly("shop.orders/1", "shop.payments/1", "shop.orders/9");
-        assertThat(events(sql.events(shop, only, null, 100, null, List.of(), false))).isEmpty();
-        assertThat(events(sql.events(shop, plain, null, 100, find, FIND_TYPES, false, ENTITIES_AND_MEMBERS)))
-                .containsExactly("shop.orders/1", "shop.payments/1", "shop.orders/9");
-        assertThat(events(sql.events(shop, plain, null, 100, find, FIND_TYPES, false))).isEmpty();
-        // hide: indexed rows are still hidden, decoded ones are not. Offset 1 was delivered twice: its indexed copy is
-        // hidden, its older copy without metadata (arm F) no longer is, so the older copy surfaces in its place.
-        List<Map<String, Object>> hidden = run(sql.events(shop, hide, null, 100, null, List.of(), false, ENTITIES_AND_MEMBERS));
-        assertThat(eventKeys(hidden)).doesNotContain("shop.payments/1", "shop.orders/9").contains("shop.orders/4", "shop.orders/7");
-        assertThat(hidden).filteredOn(r -> "shop.orders".equals(r.get("topic")) && Long.valueOf(1).equals(r.get("kafka_offset")))
-                .extracting(r -> ((Number) r.get("ra_us")).longValue())
-                .containsExactly(StreamSql.micros(T0.plusSeconds(5).plusMillis(1)));
-        assertThat(events(sql.events(shop, hide, null, 100, null, List.of(), false)))
-                .contains("shop.orders/1", "shop.payments/1", "shop.orders/9", "shop.orders/4", "shop.orders/7");
+        assertParity(read, only, null, FIND_TYPES);
+        assertParity(read, hide, null, FIND_TYPES);
+        assertParity(read, plain, find, FIND_TYPES);
+        assertThat(events(sql.events(shop, only, null, 100, null, List.of(), false, read))).isEmpty();
+        assertThat(events(sql.events(shop, plain, null, 100, find, FIND_TYPES, false, read))).isEmpty();
+        assertThat(run(sql.events(shop, hide, null, 100, null, List.of(), false, read)))
+                .isEqualTo(run(sql.events(shop, plain, null, 100, null, List.of(), false, read)));
+    }
+
+    static Stream<Arguments> indexReads() {
+        return Stream.of(Arguments.of("order+payment, members", ENTITIES_AND_MEMBERS), Arguments.of("order only", ORDER_ONLY));
+    }
+
+    /**
+     * Spec 8.3, task C3b: an entity type whose retention is shorter than its topics' loses its old entity rows while the
+     * general rows stay; retention scrubs those general rows' metadata in the same transaction, and the parity matrix
+     * holds afterwards over the rows on both sides of the cutoff.
+     */
+    @ParameterizedTest(name = "{0} / {2}")
+    @MethodSource("parity")
+    void afterEntityRetentionShorterThanTheTopics_theParityMatrixHolds(String readName, IndexRead read, Request r)
+            throws Exception {
+        mixedFixture();
+        configureRetention("order", 1, 30);
+        Instant cutoff = T0.plusSeconds(30);
+        retentionConn = ((DuckDBConnection) conn).duplicate();
+        RetentionService retention = new RetentionService(conn, retentionConn,
+                new ConfigRepository(conn, new JoxetteProperties()), new JoxetteProperties(),
+                new JoxetteMetrics(new SimpleMeterRegistry()),
+                new CompactionLockManager(conn, new JoxetteProperties(), DuckDBTestSupport.newInstanceRegistry(conn)),
+                Clock.fixed(cutoff.plus(Duration.ofDays(1)), ZoneOffset.UTC));
+        retention.executeRun(retention.beginRun(TriggerSource.MANUAL).id());
+
+        // the cutoff falls inside the fixture: older order rows are gone, newer ones stay
+        assertThat(countWhere("lake.main.entity_order", "recorded_at < ?", cutoff)).isZero();
+        assertThat(countWhere("lake.main.entity_order", "recorded_at >= ?", cutoff)).isPositive();
+        assertThat(countWhere("lake.main.general_shop_orders", "metadata IS NOT NULL AND kafka_offset = 9", null)).isOne();
+        StreamQuery query = shopQuery(r);
+        assertParity(read, query, r.find() == null ? null : StreamFind.parse(r.find()), r.findTypes());
+    }
+
+    void configureRetention(String entityType, int entityDays, Integer topicDays) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO entity_type_configs (entity_type, bucket_count, retention_days) VALUES (?, 256, ?)")) {
+            ps.setString(1, entityType);
+            ps.setInt(2, entityDays);
+            ps.executeUpdate();
+        }
+        for (String topic : List.of("orders.events", "shop.orders", "shop.payments")) {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO topic_configs (topic, mode, retention_days) VALUES (?, 'both', ?)")) {
+                ps.setString(1, topic);
+                ps.setObject(2, topicDays);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    long countWhere(String table, String where, Instant at) throws Exception {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM " + table + " WHERE " + where)) {
+            if (at != null) ps.setTimestamp(1, Timestamp.from(at));
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     /**

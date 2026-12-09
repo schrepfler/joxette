@@ -1,6 +1,8 @@
 package com.joxette.db;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.SQLException;
 
@@ -165,5 +167,24 @@ class DuckDbErrorsTest {
                 "TransactionContext Error: Current transaction is aborted (please ROLLBACK)"))).isTrue();
         assertThat(DuckDbErrors.isTransient(appenderWrapped(
                 "TransactionContext Error: Current transaction is aborted (please ROLLBACK)"))).isTrue();
+    }
+
+    static final String COMMIT_CONFLICT = "TransactionContext Error: Failed to commit: Failed to commit DuckLake transaction.\n"
+            + "Transaction conflict - attempting to delete from table with index \"1\" - but another transaction has"
+            + " inserted into it";
+
+    @Test
+    void duckLakeCommitConflict_isACommitConflict_andTransientForTheWriter() {
+        assertThat(DuckDbErrors.isCommitConflict(plain(COMMIT_CONFLICT))).isTrue();
+        assertThat(DuckDbErrors.isCommitConflict(new RuntimeException(plain(COMMIT_CONFLICT)))).isTrue();
+        assertThat(DuckDbErrors.isTransient(plain(COMMIT_CONFLICT))).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"IO Error: Timeout was reached", "Catalog Error: no such table",
+            "TransactionContext Error: Current transaction is aborted (please ROLLBACK)"})
+    void otherErrors_areNotCommitConflicts(String message) {
+        assertThat(DuckDbErrors.isCommitConflict(plain(message))).isFalse();
+        assertThat(DuckDbErrors.isCommitConflict(null)).isFalse();
     }
 }

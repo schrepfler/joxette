@@ -613,8 +613,8 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
   committed, entity row quarantined) leaves an indexed id with no entity row, which arm I still matches.
 - **Erasure and retention keep index and decode in agreement:** GDPR entity delete and entity-retention deletes set
   `metadata = NULL` on the affected general rows (the routed topics' rows of the deleted entity rows), so those rows
-  fall to arm F and its probes, which no longer find the removed entity rows. Follow-up task C3b; until then an indexed
-  general row still matches an erased id.
+  fall to arm F and its probes, which no longer find the removed entity rows. Done in task C3b: the scrub and the entity
+  delete commit in one DuckLake transaction (`known_entities` right after it); see `docs/metadata-index.md`.
 - **Event attribution** (`entity {type, id}` on topic-source events): from the row's `metadata.entities` when the
   stamp includes the type; otherwise `EntityAttributor` as today. The events query selects `metadata` (small) next
   to the raw columns it already reads for attribution.

@@ -1,6 +1,7 @@
 package com.joxette.compaction;
 
 import com.joxette.config.JoxetteProperties;
+import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
 import com.joxette.db.SchemaManager;
 import com.joxette.metrics.JoxetteMetrics;
@@ -45,7 +46,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       {@code recorded_at < now() - retention_days}</li>
  *   <li>{@code known_entities} — rows deleted where
  *       {@code entity_type = ? AND last_seen < now() - retention_days}</li>
+ *   <li>{@code lake.main.general_<topic>} of a routing topic whose retention is longer — {@code metadata} set to NULL
+ *       on the rows at the deleted entity rows' positions, in the same transaction as the entity delete, so the
+ *       metadata index stops naming ids the entity table no longer has (spec 8.3)</li>
  * </ul>
+ *
+ * <p>"now" is the injected {@link Clock}; every cutoff is a bound parameter.
  *
  * <p>Every run is recorded in {@code retention_history}.  Topics or entity
  * types with {@code retention_days IS NULL} are silently skipped.
@@ -77,11 +83,21 @@ public class RetentionService {
     private final Timer retentionTimer;
     /** Keeps retention's deletes/rewrites apart from compaction, which runs on its own connection. */
     private final CompactionLockManager compactionLocks;
+    /** Source of "now" for entity retention cutoffs, bound into the scrub and the delete alike. */
+    private final Clock clock;
 
+    @Autowired
     public RetentionService(Connection duckDB,
                              @Qualifier("retentionDuckDbConnection") Connection lake,
                              ConfigRepository configRepo, JoxetteProperties props,
                              JoxetteMetrics joxetteMetrics, CompactionLockManager compactionLocks) {
+        this(duckDB, lake, configRepo, props, joxetteMetrics, compactionLocks, Clock.systemUTC());
+    }
+
+    /** As above, with the clock retention cutoffs are computed from (tests pin it). */
+    public RetentionService(Connection duckDB, Connection lake, ConfigRepository configRepo, JoxetteProperties props,
+                            JoxetteMetrics joxetteMetrics, CompactionLockManager compactionLocks, Clock clock) {
+        this.clock                     = clock;
         this.duckDB                    = duckDB;
         this.lake                      = lake;
         this.compactionLocks           = compactionLocks;
@@ -284,11 +300,10 @@ public class RetentionService {
 
     private long deleteFromGeneralCassette(String topic, int retentionDays) throws SQLException {
         String tableName = "lake.main.general_" + SchemaManager.normalize(topic);
-        String cutoff    = "CURRENT_TIMESTAMP - INTERVAL '" + retentionDays + " days'";
         synchronized (lake) {
-            try (Statement st = lake.createStatement()) {
-                return st.executeUpdate(
-                        "DELETE FROM " + tableName + " WHERE recorded_at < " + cutoff);
+            try (PreparedStatement ps = lake.prepareStatement("DELETE FROM " + tableName + " WHERE recorded_at < ?")) {
+                ps.setObject(1, cutoff(retentionDays));
+                return ps.executeUpdate();
             } catch (SQLException e) {
                 // Table may not exist if it was never created (e.g. entity_only reconfigured later)
                 log.warn("Retention skipped for general cassette '{}': {}", tableName, e.getMessage());
@@ -300,6 +315,8 @@ public class RetentionService {
     /** @return {@code [entityRowsDeleted, knownEntitiesDeleted]} */
     private long[] enforceEntityRetention() throws SQLException {
         List<EntityTypeConfig> entities = configRepo.listEntityTypes();
+        Map<String, Integer> topicRetention = new LinkedHashMap<>();
+        for (TopicConfig tc : configRepo.listTopics()) topicRetention.put(tc.topic(), tc.retentionDays());
         long entityRows = 0;
         long knownEntitiesRows = 0;
         for (EntityTypeConfig etc : entities) {
@@ -313,9 +330,20 @@ public class RetentionService {
                         type);
                 continue;
             }
+            List<String> heldGeneral = new ArrayList<>();
             try {
-                long cassDeleted = deleteFromEntityCassette(type, days);
-                long keDeleted   = deleteFromKnownEntities(type, days);
+                OffsetDateTime cutoff = cutoff(days);
+                List<String> scrubTopics = topicsToScrub(type, days, cutoff, topicRetention);
+                String busy = acquireGeneralTargets(scrubTopics, heldGeneral);
+                if (busy != null) {
+                    // Deleting the entity rows without scrubbing their general rows would leave the index matching ids
+                    // the entity table no longer has; wait for the next run instead.
+                    log.info("Retention: skipping entity type '{}' — compaction is in progress on {} (will retry next run)",
+                            type, busy);
+                    continue;
+                }
+                long cassDeleted = scrubAndDeleteEntityRows(type, cutoff, scrubTopics);
+                long keDeleted   = deleteFromKnownEntities(type, cutoff);
                 if (cassDeleted > 0 || keDeleted > 0) {
                     log.debug("Retention: deleted {} entity rows, {} known_entities rows for type '{}' (retention={} days)",
                             cassDeleted, keDeleted, type, days);
@@ -333,28 +361,147 @@ public class RetentionService {
                 DuckDbSession.rollbackQuietly(lake, "retention: entity type " + type);
                 DuckDbSession.rollbackQuietly(duckDB, "retention: known_entities for " + type);
             } finally {
+                heldGeneral.forEach(compactionLocks::releaseExclusive);
                 compactionLocks.releaseExclusive(target);
             }
         }
         return new long[]{entityRows, knownEntitiesRows};
     }
 
-    private long deleteFromEntityCassette(String type, int retentionDays) throws SQLException {
-        String cutoff = "CURRENT_TIMESTAMP - INTERVAL '" + retentionDays + " days'";
+    /** {@code now - days}, from {@link #clock}; bound into the scrub and every delete of one run alike. */
+    private OffsetDateTime cutoff(int retentionDays) {
+        return OffsetDateTime.ofInstant(clock.instant().minus(Duration.ofDays(retentionDays)), ZoneOffset.UTC);
+    }
+
+    /**
+     * Spec 8.3 (metadata index): topics whose general rows outlive the entity rows this run deletes, i.e. the topics of
+     * the expiring entity rows whose own retention is longer than {@code entityDays} (or unset, or the topic is no longer
+     * configured) and whose general table exists. Their general rows carry the expiring ids in {@code metadata.entities}
+     * and must be scrubbed. Equal or shorter topic retention needs nothing: topic retention, which runs first, already
+     * deleted those general rows.
+     */
+    private List<String> topicsToScrub(String type, int entityDays, OffsetDateTime cutoff,
+                                       Map<String, Integer> topicRetention) throws SQLException {
+        List<String> topics = new ArrayList<>();
         synchronized (lake) {
-            try (Statement st = lake.createStatement()) {
-                return st.executeUpdate(
-                        "DELETE FROM lake.main.entity_" + type + " WHERE recorded_at < " + cutoff);
+            try (PreparedStatement ps = lake.prepareStatement("SELECT DISTINCT topic FROM lake.main.entity_" + type
+                    + " WHERE recorded_at < ? ORDER BY topic")) {
+                ps.setObject(1, cutoff);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String topic = rs.getString(1);
+                        Integer topicDays = topicRetention.get(topic);
+                        if (topicDays != null && topicDays <= entityDays) continue;
+                        if (generalTableExists(topic)) topics.add(topic);
+                    }
+                }
+            }
+        }
+        return topics;
+    }
+
+    /** Must hold {@code synchronized(lake)}. */
+    private boolean generalTableExists(String topic) throws SQLException {
+        try (PreparedStatement ps = lake.prepareStatement("SELECT 1 FROM duckdb_tables()"
+                + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ?")) {
+            ps.setString(1, "general_" + SchemaManager.normalize(topic));
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
             }
         }
     }
 
-    private long deleteFromKnownEntities(String type, int retentionDays) throws SQLException {
-        String cutoff = "CURRENT_TIMESTAMP - INTERVAL '" + retentionDays + " days'";
+    /** Takes compaction's lock for each topic's general table into {@code held}; returns the busy target, or null. */
+    private String acquireGeneralTargets(List<String> topics, List<String> held) throws SQLException {
+        for (String topic : topics) {
+            String target = CompactionLockManager.targetForLakeTable("general_" + SchemaManager.normalize(topic))
+                    .orElseThrow();
+            if (held.contains(target)) continue;
+            if (!compactionLocks.tryAcquireExclusive(target)) return target;
+            held.add(target);
+        }
+        return null;
+    }
+
+    static final int DELETE_COMMIT_ATTEMPTS = 5;
+    private static final long DELETE_RETRY_BASE_DELAY_MS = 200;
+
+    /**
+     * In one lake transaction: {@code metadata = NULL} on the general rows of {@code scrubTopics} at the positions of the
+     * entity rows older than {@code cutoff}, then the delete of those entity rows; retried when the commit conflicts with
+     * a concurrent append. Each scrub is bounded by the expiring rows' {@code kafka_timestamp} range for that topic and
+     * touches only rows that still have metadata, so once the entity rows are gone a repeat run updates nothing.
+     *
+     * @return entity rows deleted
+     */
+    private long scrubAndDeleteEntityRows(String type, OffsetDateTime cutoff, List<String> scrubTopics)
+            throws SQLException {
+        String entityTable = "lake.main.entity_" + type;
+        DuckDbSession session = new DuckDbSession(lake);
+        for (int attempt = 1; ; attempt++) {
+            long[] counts = new long[2];
+            try {
+                session.inTransaction("retention: entity type " + type, conn -> {
+                    for (String topic : scrubTopics) counts[0] += scrubTopic(conn, entityTable, topic, cutoff);
+                    try (PreparedStatement ps = conn.prepareStatement("DELETE FROM " + entityTable + " WHERE recorded_at < ?")) {
+                        ps.setObject(1, cutoff);
+                        counts[1] = ps.executeUpdate();
+                    }
+                });
+                if (counts[0] > 0) {
+                    log.info("Retention: cleared index metadata on {} general row(s) of entity type '{}' rows past its "
+                            + "retention (topics {})", counts[0], type, scrubTopics);
+                }
+                return counts[1];
+            } catch (SQLException e) {
+                if (!DuckDbErrors.isCommitConflict(e) || attempt >= DELETE_COMMIT_ATTEMPTS) throw e;
+                long delay = DELETE_RETRY_BASE_DELAY_MS << (attempt - 1);
+                log.info("Retention: entity type '{}' conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
+                        type, attempt, DELETE_COMMIT_ATTEMPTS, delay);
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static long scrubTopic(Connection conn, String entityTable, String topic, OffsetDateTime cutoff)
+            throws SQLException {
+        OffsetDateTime from;
+        OffsetDateTime to;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT min(kafka_timestamp), max(kafka_timestamp) FROM "
+                + entityTable + " WHERE topic = ? AND recorded_at < ?")) {
+            ps.setString(1, topic);
+            ps.setObject(2, cutoff);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                from = rs.getObject(1, OffsetDateTime.class);
+                to = rs.getObject(2, OffsetDateTime.class);
+            }
+        }
+        if (from == null) return 0;
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main.general_" + SchemaManager.normalize(topic)
+                + " g SET metadata = NULL FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM " + entityTable
+                + " WHERE topic = ? AND recorded_at < ?) x"
+                + " WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"
+                + " AND g.kafka_timestamp BETWEEN ? AND ? AND g.metadata IS NOT NULL")) {
+            ps.setString(1, topic);
+            ps.setObject(2, cutoff);
+            ps.setObject(3, from);
+            ps.setObject(4, to);
+            return ps.executeUpdate();
+        }
+    }
+
+    private long deleteFromKnownEntities(String type, OffsetDateTime cutoff) throws SQLException {
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement(
-                    "DELETE FROM known_entities WHERE entity_type = ? AND last_seen < " + cutoff)) {
+                    "DELETE FROM known_entities WHERE entity_type = ? AND last_seen < ?")) {
                 ps.setString(1, type);
+                ps.setObject(2, cutoff);
                 return ps.executeUpdate();
             }
         }

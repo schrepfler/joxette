@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.*;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -278,36 +279,183 @@ public class CassetteLifecycleService {
     // GDPR entity deletion
     // -------------------------------------------------------------------------
 
+    /** Attempts of the lake transaction (scrub + delete) before a commit conflict with a writer is given up on. */
+    static final int ERASE_COMMIT_ATTEMPTS = 5;
+    private static final long ERASE_RETRY_BASE_DELAY_MS = 100;
+
     /**
      * Removes all occurrences of an entity from its type cassette and from the
      * known-entities registry (right-to-erasure / GDPR deletion).
      *
-     * @return total number of rows deleted across both tables
+     * <p>Spec 8.3 (metadata index): the general rows of the deleted entity rows carry the erased id in
+     * {@code metadata.entities}, and the timeline answers indexed rows from there. So, in ONE DuckLake transaction, every
+     * general row at a {@code (topic, kafka_partition, kafka_offset)} of the entity's rows gets {@code metadata = NULL}
+     * (see {@link #scrubGeneralMetadata}) and the entity rows are deleted: either the id is gone from both or nothing
+     * changed and the request fails. Scrubbed rows fall back to decoding, whose probes no longer find the id; the other
+     * ids and fields in their metadata are lost to the index, not to the data.
+     *
+     * <p>{@code known_entities} lives in the main database and DuckDB lets one transaction write to only one attached
+     * database, so it is deleted right after the lake commit (as before, in its own statement): if that fails the request
+     * fails and a retry finishes it.
+     *
+     * <p>Compaction's lock is taken for the entity type and for every general table the scrub rewrites (409 if a merge
+     * holds one). A concurrent recorder append to either table makes the commit fail ("Transaction conflict"); the
+     * transaction is then rolled back and retried ({@link #ERASE_COMMIT_ATTEMPTS}), and a 409 if it never commits.
+     * The writer's side of such a conflict is a transient failure its write channel retries.
+     *
+     * @return total number of rows deleted across both tables (scrubbed general rows are not counted)
      */
     public long deleteEntityFromCassette(String entityType, String entityId) throws SQLException {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
         log.info("GDPR delete: removing entity type='{}' id='{}' from cassette and known_entities",
                 entityType, entityId);
         long deleted = excludingCompaction(CompactionLockManager.targetForEntityType(entityType), conn -> {
-            long rows = 0;
-            synchronized (duckDB) {
-                try (PreparedStatement ps = duckDB.prepareStatement(
-                        "DELETE FROM lake.main.entity_" + entityType + " WHERE entity_id = ?")) {
-                    ps.setString(1, entityId);
-                    rows += ps.executeUpdate();
-                }
-                // known_entities is plain DuckDB (main schema), not DuckLake
-                try (PreparedStatement ps = duckDB.prepareStatement(
-                        "DELETE FROM known_entities WHERE entity_type = ? AND entity_id = ?")) {
-                    ps.setString(1, entityType);
-                    ps.setString(2, entityId);
-                    rows += ps.executeUpdate();
-                }
+            List<String> generalTargets = new ArrayList<>();
+            for (String table : existingGeneralTables(entityTopics(entityType, entityId))) {
+                generalTargets.add(CompactionLockManager.targetForLakeTable(table).orElseThrow());
             }
-            return rows;
+            List<String> held = new ArrayList<>();
+            try {
+                for (String target : generalTargets) {
+                    if (!compactionLocks.tryAcquireExclusive(target)) {
+                        throw com.joxette.api.error.ConflictException.compactionInProgress(target);
+                    }
+                    held.add(target);
+                }
+                long rows = eraseFromLake(entityType, entityId);
+                synchronized (duckDB) {
+                    // known_entities is plain DuckDB (main schema), not DuckLake
+                    try (PreparedStatement ps = duckDB.prepareStatement(
+                            "DELETE FROM known_entities WHERE entity_type = ? AND entity_id = ?")) {
+                        ps.setString(1, entityType);
+                        ps.setString(2, entityId);
+                        rows += ps.executeUpdate();
+                    }
+                }
+                return rows;
+            } finally {
+                held.forEach(compactionLocks::releaseExclusive);
+            }
         });
         log.info("GDPR delete complete: type='{}' id='{}' — {} total rows removed", entityType, entityId, deleted);
         return deleted;
+    }
+
+    /** The scrub and the entity delete in one lake transaction, retried on a commit conflict; returns entity rows deleted. */
+    private long eraseFromLake(String entityType, String entityId) throws SQLException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                long[] counts = new long[2];
+                session.inTransaction("GDPR delete of an entity_" + entityType + " id", conn -> {
+                    counts[0] = scrubGeneralMetadata(conn, entityType, entityId);
+                    try (PreparedStatement ps = conn.prepareStatement(
+                            "DELETE FROM lake.main.entity_" + entityType + " WHERE entity_id = ?")) {
+                        ps.setString(1, entityId);
+                        counts[1] = ps.executeUpdate();
+                    }
+                });
+                log.info("GDPR delete: type='{}' — {} entity row(s) deleted, index metadata cleared on {} general row(s)",
+                        entityType, counts[1], counts[0]);
+                return counts[1];
+            } catch (SQLException e) {
+                if (!com.joxette.db.DuckDbErrors.isCommitConflict(e)) throw e;
+                if (attempt >= ERASE_COMMIT_ATTEMPTS) {
+                    throw new com.joxette.api.error.ConflictException(("GDPR delete of an entity of type '%s' kept "
+                            + "conflicting with concurrent writes after %d attempts; retry later").formatted(
+                            entityType, attempt));
+                }
+                long delay = ERASE_RETRY_BASE_DELAY_MS << (attempt - 1);
+                log.info("GDPR delete: type='{}' conflicted with a concurrent write (attempt {}/{}), retrying in {} ms",
+                        entityType, attempt, ERASE_COMMIT_ATTEMPTS, delay);
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** Topics the entity's rows came from (read from the entity table, so the entity type must be validated). */
+    private List<String> entityTopics(String entityType, String entityId) throws SQLException {
+        List<String> topics = new ArrayList<>();
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement(
+                    "SELECT DISTINCT topic FROM lake.main.entity_" + entityType + " WHERE entity_id = ? ORDER BY topic")) {
+                ps.setString(1, entityId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) topics.add(rs.getString(1));
+                }
+            }
+        }
+        return topics;
+    }
+
+    /** {@code general_<normalized topic>} for each topic whose general table exists (entity_only topics have none). */
+    private List<String> existingGeneralTables(List<String> topics) throws SQLException {
+        List<String> tables = new ArrayList<>();
+        synchronized (duckDB) {
+            for (String topic : topics) {
+                String table = "general_" + normalizeTopicName(topic);
+                if (!tables.contains(table) && lakeTableExists(duckDB, table)) tables.add(table);
+            }
+        }
+        return tables;
+    }
+
+    private static boolean lakeTableExists(Connection conn, String table) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM duckdb_tables()"
+                + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ?")) {
+            ps.setString(1, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    /**
+     * Sets {@code metadata = NULL} on every general row at a {@code (topic, kafka_partition, kafka_offset)} of the
+     * entity's rows, all copies of a redelivered message included. Each topic's update is bounded by that topic's entity
+     * rows' {@code kafka_timestamp} range (a message's general and entity rows share it), so DuckLake skips files outside
+     * it, and touches only rows that still have metadata. Topics without a general table are skipped. The table name is
+     * the normalized topic ({@code [a-z0-9_]}); the id, topic and bounds are bound. Runs inside the caller's transaction,
+     * before the entity rows are deleted.
+     *
+     * @return general rows scrubbed
+     */
+    static long scrubGeneralMetadata(Connection conn, String entityType, String entityId) throws SQLException {
+        com.joxette.db.SchemaManager.validateEntityType(entityType);
+        String entityTable = "lake.main.entity_" + entityType;
+        List<Object[]> ranges = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT topic, min(kafka_timestamp), max(kafka_timestamp) FROM "
+                + entityTable + " WHERE entity_id = ? GROUP BY topic ORDER BY topic")) {
+            ps.setString(1, entityId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ranges.add(new Object[]{rs.getString(1), rs.getObject(2, OffsetDateTime.class),
+                            rs.getObject(3, OffsetDateTime.class)});
+                }
+            }
+        }
+        long scrubbed = 0;
+        for (Object[] range : ranges) {
+            String topic = (String) range[0];
+            String table = "general_" + normalizeTopicName(topic);
+            if (!lakeTableExists(conn, table)) continue;
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main." + table + " g SET metadata = NULL"
+                    + " FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM " + entityTable
+                    + " WHERE entity_id = ? AND topic = ?) x"
+                    + " WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"
+                    + " AND g.kafka_timestamp BETWEEN ? AND ? AND g.metadata IS NOT NULL")) {
+                ps.setString(1, entityId);
+                ps.setString(2, topic);
+                ps.setObject(3, range[1]);
+                ps.setObject(4, range[2]);
+                scrubbed += ps.executeUpdate();
+            }
+        }
+        return scrubbed;
     }
 
     /**

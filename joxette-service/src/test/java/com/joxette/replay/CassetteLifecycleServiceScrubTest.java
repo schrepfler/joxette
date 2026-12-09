@@ -1,0 +1,393 @@
+package com.joxette.replay;
+
+import com.joxette.api.error.ConflictException;
+import com.joxette.compaction.CompactionLockManager;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.db.DuckDbErrors;
+import com.joxette.db.DuckDbSession;
+import com.joxette.db.SchemaManager;
+import com.joxette.management.ConfigRepository;
+import com.joxette.support.DuckDBTestSupport;
+import com.joxette.support.SqlRecordingConnection;
+import org.duckdb.DuckDBConnection;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * Spec 8.3, task C3b on a real DuckLake catalog: a GDPR entity delete clears {@code metadata} on the general rows of the
+ * deleted entity rows, in the same lake transaction as the delete, and nothing else.
+ */
+class CassetteLifecycleServiceScrubTest {
+
+    static final String SCHEMA = "{\"entities\":{\"order\":\"VARCHAR\",\"payment\":\"VARCHAR\"},\"stamp\":\"VARCHAR\"}";
+    static final Instant T0 = Instant.parse("2026-11-01T10:00:00Z");
+    static final String ORDERS = "Shop.Orders-v1";          // general_shop_orders_v1
+    static final String AUDIT = "shop.audit";               // entity_only: no general table
+
+    @TempDir
+    Path dir;
+
+    Connection conn;
+    SqlRecordingConnection recording;
+    CompactionLockManager locks;
+    CassetteLifecycleService service;
+
+    void open(int inliningRowLimit) throws SQLException {
+        conn = DuckDBTestSupport.newDuckLakeConnection(dir);
+        DuckDBTestSupport.initSchema(conn);
+        try (Statement st = conn.createStatement()) {
+            st.execute("CALL lake.set_option('data_inlining_row_limit', " + inliningRowLimit + ")");
+            st.execute(SchemaManager.generalCassetteDdl("lake", "general_shop_orders_v1", "VARIANT"));
+            st.execute(SchemaManager.entityCassetteDdl("lake", "entity_order", "VARIANT"));
+            st.execute(SchemaManager.entityCassetteDdl("lake", "entity_payment", "VARIANT"));
+        }
+        JoxetteProperties props = new JoxetteProperties();
+        props.getCatalog().setPath(dir.resolve("joxette.ducklake").toString());
+        recording = SqlRecordingConnection.wrap(conn);
+        locks = new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn));
+        service = new CassetteLifecycleService(recording.connection(), props, new ConfigRepository(conn, props),
+                Optional.empty(), null, new ObjectMapper(), locks);
+    }
+
+    @AfterEach
+    void tearDown() throws SQLException {
+        if (conn != null) conn.close();
+    }
+
+    /** A general row of {@link #ORDERS} with metadata {@code entities} (null for an unindexed row), plus its entity rows. */
+    void message(long offset, String entitiesJson, String... typeIdPairs) throws SQLException {
+        Instant ts = T0.plus(Duration.ofDays(offset));   // a day apart: several partitions
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_shop_orders_v1"
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers)"
+                + " VALUES (?, ?, 0, ?, NULL, NULL, from_json(?, '" + SCHEMA + "')::VARIANT, [])")) {
+            ps.setTimestamp(1, Timestamp.from(ts));
+            ps.setLong(2, offset);
+            ps.setTimestamp(3, Timestamp.from(ts));
+            ps.setString(4, entitiesJson == null ? null : "{\"entities\":" + entitiesJson + ",\"stamp\":\"s1\"}");
+            ps.executeUpdate();
+        }
+        for (int i = 0; i < typeIdPairs.length; i += 2) entityRow(typeIdPairs[i], typeIdPairs[i + 1], ORDERS, offset, ts);
+    }
+
+    void entityRow(String type, String id, String topic, long offset, Instant ts) throws SQLException {
+        DuckDBTestSupport.insertEntityRow(conn, type, id, MessageRouter.computeBucket(type, id, 16), null, topic, 0, offset,
+                ts, ts, null, null);
+    }
+
+    void knownEntity(String type, String id) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO known_entities (entity_type, entity_id, first_seen,"
+                + " last_seen, message_count, source_topics) VALUES (?, ?, now(), now(), 1, ['t'])")) {
+            ps.setString(1, type);
+            ps.setString(2, id);
+            ps.executeUpdate();
+        }
+    }
+
+    /** offset → metadata as text (null when NULL), every general row. */
+    Map<Long, String> generalMetadata() throws SQLException {
+        Map<Long, String> out = new LinkedHashMap<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT kafka_offset, CAST(metadata AS VARCHAR) FROM"
+                     + " lake.main.general_shop_orders_v1 ORDER BY kafka_offset")) {
+            while (rs.next()) out.put(rs.getLong(1), rs.getString(2));
+        }
+        return out;
+    }
+
+    long count(String sql, String... params) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) ps.setString(i + 1, params[i]);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    void fixture() throws SQLException {
+        message(1, "{\"order\":\"o-1\"}", "order", "o-1");
+        message(2, "{\"order\":\"o-2\"}", "order", "o-2");
+        message(3, "{\"order\":\"o-1\",\"payment\":\"p-1\"}", "order", "o-1", "payment", "p-1");
+        message(4, "{\"order\":\"o-2\",\"payment\":\"p-1\"}", "order", "o-2", "payment", "p-1");
+        message(5, null, "order", "o-1");                          // written before the index: nothing to scrub
+        message(6, "{\"order\":\"o-1\"}", "order", "o-1");
+        message(6, "{\"order\":\"o-1\"}");                          // a redelivered copy of offset 6
+        entityRow("order", "o-1", AUDIT, 7, T0);                    // entity_only topic: no general row
+        knownEntity("order", "o-1");
+        knownEntity("order", "o-2");
+    }
+
+    @ParameterizedTest(name = "inlining row limit {0}")
+    @ValueSource(ints = {0, 2000})
+    void gdprDelete_clearsTheErasedIdsGeneralRows_andLeavesEveryOtherRowAlone(int inliningRowLimit) throws Exception {
+        open(inliningRowLimit);
+        fixture();
+        Map<Long, String> before = generalMetadata();
+
+        long deleted = service.deleteEntityFromCassette("order", "o-1");
+
+        assertThat(deleted).as("5 entity rows + 1 known_entities row").isEqualTo(6);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-2'")).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_payment")).isEqualTo(2);
+        assertThat(count("SELECT count(*) FROM known_entities WHERE entity_id = ?", "o-2")).isOne();
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1")).as("no general row is deleted")
+                .isEqualTo(7);
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1 WHERE metadata IS NOT NULL"
+                + " AND CAST(metadata.entities.order AS VARCHAR) = 'o-1'")).as("the erased id is not findable").isZero();
+        Map<Long, String> after = generalMetadata();
+        assertThat(after).containsEntry(1L, null).containsEntry(3L, null).containsEntry(5L, null).containsEntry(6L, null)
+                .containsEntry(2L, before.get(2L)).containsEntry(4L, before.get(4L));
+        assertThat(before.get(4L)).contains("o-2", "p-1");
+    }
+
+    @Test
+    void aSecondDelete_scrubsNothing() throws Exception {
+        open(2000);
+        fixture();
+        service.deleteEntityFromCassette("order", "o-1");
+        Map<Long, String> once = generalMetadata();
+
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).isZero();
+        assertThat(generalMetadata()).isEqualTo(once);
+    }
+
+    @Test
+    void everyValueIsBound_andTheTableNameComesFromTheNormalizedTopic() throws Exception {
+        open(2000);
+        String evil = "x') OR 1=1 --";
+        message(1, "{\"order\":\"" + evil + "\"}", "order", evil);
+        message(2, "{\"order\":\"o-2\"}", "order", "o-2");
+
+        service.deleteEntityFromCassette("order", evil);
+
+        assertThat(recording.sql()).isNotEmpty().allSatisfy(sql -> assertThat(sql).doesNotContain(evil)
+                .doesNotContain(ORDERS));
+        assertThat(recording.sql()).anySatisfy(sql -> assertThat(sql).startsWith(
+                "UPDATE lake.main.general_shop_orders_v1 g SET metadata = NULL"));
+        assertThat(generalMetadata()).containsEntry(1L, null).doesNotContainEntry(2L, null);
+    }
+
+    @Test
+    void aFailingScrub_rollsTheEntityDeleteBack() throws Exception {
+        open(2000);
+        fixture();
+        // a general table the scrub cannot update (no metadata column): the UPDATE fails inside the transaction
+        try (Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE lake.main.general_shop_broken (kafka_partition INTEGER, kafka_offset BIGINT,"
+                    + " kafka_timestamp TIMESTAMPTZ)");
+        }
+        entityRow("order", "o-1", "shop.broken", 8, T0);
+
+        assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(SQLException.class);
+
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(6);
+        assertThat(count("SELECT count(*) FROM known_entities WHERE entity_id = ?", "o-1")).isOne();
+        assertThat(generalMetadata().get(1L)).contains("o-1");
+        // the shared connection is left usable
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(8);
+    }
+
+    @Test
+    void isRefusedWhileCompactionHoldsAGeneralTableItWouldScrub() throws Exception {
+        open(2000);
+        fixture();
+        String target = CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(ConflictException.class);
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        assertThat(locks.tryAcquireExclusive(entityTarget)).as("the entity type's lock was released").isTrue();
+        locks.releaseExclusive(entityTarget);
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).as("and the delete goes through afterwards")
+                .isEqualTo(6);
+    }
+
+    /**
+     * A recorder appending a batch to the same general and entity tables every 250 ms (its own duplicate() connection,
+     * retrying transient failures as {@code DuckLakeWriteChannel} does) while the delete runs: no written row is lost,
+     * the writer never sees a non-transient failure, and the delete commits, retrying its own commit conflicts.
+     */
+    @ParameterizedTest(name = "inlining row limit {0}")
+    @ValueSource(ints = {0, 2000})
+    void aConcurrentRecorderWrite_losesNoRows_andTheDeleteStillCommits(int inliningRowLimit) throws Exception {
+        open(inliningRowLimit);
+        fixture();
+        try (Writer writer = new Writer(((DuckDBConnection) conn).duplicate(), 250)) {
+            await().atMost(Duration.ofSeconds(10)).until(() -> writer.batches.get() >= 2);
+            assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+            long afterDelete = writer.batches.get();
+            await().atMost(Duration.ofSeconds(10)).until(() -> writer.batches.get() >= afterDelete + 2);
+            writer.close();
+            assertWriterLostNothing(writer);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1 WHERE metadata IS NOT NULL"
+                + " AND CAST(metadata.entities.order AS VARCHAR) = 'o-1'")).isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isZero();
+    }
+
+    /**
+     * A writer committing back to back can keep every commit of the delete's transaction conflicting. The delete then
+     * gives up with a 409 and changes nothing (the id stays in both tables, to be erased by a retry), or it commits both
+     * the scrub and the delete; either way the writer loses nothing.
+     */
+    @Test
+    void underBackToBackWrites_theDeleteIsAllOrNothing() throws Exception {
+        open(2000);
+        fixture();
+        Map<Long, String> before = generalMetadata();
+        try (Writer writer = new Writer(((DuckDBConnection) conn).duplicate(), 0)) {
+            await().atMost(Duration.ofSeconds(10)).until(() -> writer.batches.get() >= 2);
+            boolean committed;
+            try {
+                service.deleteEntityFromCassette("order", "o-1");
+                committed = true;
+            } catch (ConflictException e) {
+                committed = false;
+            }
+            writer.close();
+            assertWriterLostNothing(writer);
+            long o1Rows = count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'");
+            if (committed) {
+                assertThat(o1Rows).isZero();
+                assertThat(generalMetadata()).containsEntry(1L, null).containsEntry(3L, null);
+            } else {
+                assertThat(o1Rows).isEqualTo(5);
+                assertThat(generalMetadata()).containsAllEntriesOf(before);
+            }
+        }
+    }
+
+    void assertWriterLostNothing(Writer writer) throws SQLException {
+        assertThat(writer.failure.get()).isNull();
+        long written = writer.batches.get() * 10;
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1 WHERE kafka_offset >= 100"))
+                .isEqualTo(written);
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-2' AND kafka_offset >= 100"))
+                .isEqualTo(written);
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1 WHERE kafka_offset >= 100"
+                + " AND CAST(metadata.entities.order AS VARCHAR) = 'o-2'")).as("the writer's metadata is untouched")
+                .isEqualTo(written);
+    }
+
+    /** Writes a batch every {@code delayMs} (0: back to back) on a scheduler thread until closed. */
+    static final class Writer implements AutoCloseable {
+        final AtomicLong batches = new AtomicLong();
+        final AtomicLong retries = new AtomicLong();
+        final AtomicReference<Throwable> failure = new AtomicReference<>();
+        private final Connection connection;
+        private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        private long offset = 100;
+
+        Writer(Connection connection, long delayMs) {
+            this.connection = connection;
+            scheduler.scheduleWithFixedDelay(this::writeOne, 0, Math.max(delayMs, 1), TimeUnit.MILLISECONDS);
+        }
+
+        private void writeOne() {
+            if (failure.get() != null) return;
+            try {
+                writeBatch(connection, offset);
+                batches.incrementAndGet();
+                offset += 10;
+            } catch (SQLException e) {
+                if (DuckDbErrors.isTransient(e)) retries.incrementAndGet();   // the same batch again next tick
+                else failure.set(e);
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            if (scheduler.isShutdown()) return;
+            scheduler.shutdown();
+            assertThat(scheduler.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
+            connection.close();
+        }
+    }
+
+    /**
+     * Cost guard, run with {@code -Djoxette.perf=true}: 1M general rows over 60 days flushed to Parquet, 50,000 orders
+     * of 20 messages each spread over the 60 days; erases one order. Unindexed rows are the baseline.
+     */
+    @ParameterizedTest(name = "indexed {0}")
+    @ValueSource(booleans = {false, true})
+    @EnabledIfSystemProperty(named = "joxette.perf", matches = "true")
+    void cost_eraseOneOrderFromOneMillionRows(boolean indexed) throws Exception {
+        open(2000);
+        int rows = 1_000_000;
+        long stepMicros = Duration.ofDays(60).toNanos() / 1000 / rows;
+        String at = "TIMESTAMPTZ '" + T0.plus(Duration.ofDays(60)) + "' - to_microseconds(CAST(i AS BIGINT) * " + stepMicros + ")";
+        try (Statement st = conn.createStatement()) {
+            st.execute("INSERT INTO lake.main.general_shop_orders_v1 (recorded_at, kafka_offset, kafka_partition,"
+                    + " kafka_timestamp, kafka_value, metadata, headers) SELECT " + at + ", i, 0, " + at
+                    + ", repeat('x', 200)::BLOB, " + (indexed ? "from_json('{\"entities\":{\"order\":\"o-' || (i % 50000)"
+                    + " || '\"},\"stamp\":\"s1\"}', '" + SCHEMA + "')::VARIANT" : "NULL") + ", [] FROM range(" + rows + ") r(i)");
+            st.execute("INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, topic, kafka_offset,"
+                    + " kafka_partition, kafka_timestamp, kafka_value, headers) SELECT " + at + ", 'o-' || (i % 50000),"
+                    + " (i % 50000) % 16, '" + ORDERS + "', i, 0, " + at + ", repeat('x', 200)::BLOB, [] FROM range("
+                    + rows + ") r(i)");
+        }
+        DuckDBTestSupport.flushInlinedData(conn);
+        String files = "SELECT count(*) FROM ducklake_list_files('lake', 'general_shop_orders_v1')";
+        long filesBefore = count(files);
+
+        long start = System.nanoTime();
+        long deleted = service.deleteEntityFromCassette("order", "o-7");
+        long ms = (System.nanoTime() - start) / 1_000_000;
+
+        System.out.printf("GDPR scrub cost (indexed %s): %d rows, %d entity rows deleted, %d ms, general files %d -> %d%n",
+                indexed, rows, deleted, ms, filesBefore, count(files));
+        assertThat(deleted).isEqualTo(20);
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1 WHERE metadata IS NOT NULL"
+                + " AND CAST(metadata.entities.order AS VARCHAR) = 'o-7'")).isZero();
+    }
+
+    /** Ten messages routed to o-2, general and entity rows in one transaction, so a failed attempt leaves nothing. */
+    static void writeBatch(Connection writer, long offset) throws SQLException {
+        try (Statement st = writer.createStatement()) {
+            st.execute("BEGIN TRANSACTION");
+            st.execute("INSERT INTO lake.main.general_shop_orders_v1 (recorded_at, kafka_offset, kafka_partition,"
+                    + " kafka_timestamp, metadata, headers) SELECT now(), i, 0, now(), from_json('{\"entities\":"
+                    + "{\"order\":\"o-2\"},\"stamp\":\"s1\"}', '" + SCHEMA + "')::VARIANT, [] FROM range(" + offset + ", "
+                    + (offset + 10) + ") r(i)");
+            st.execute("INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, topic, kafka_offset,"
+                    + " kafka_partition, kafka_timestamp, headers) SELECT now(), 'o-2', 0, '" + ORDERS + "', i, 0, now(), []"
+                    + " FROM range(" + offset + ", " + (offset + 10) + ") r(i)");
+            st.execute("COMMIT");
+        } catch (SQLException e) {
+            DuckDbSession.rollbackQuietly(writer, "test writer");
+            throw e;
+        }
+    }
+}

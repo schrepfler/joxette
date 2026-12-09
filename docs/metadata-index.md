@@ -155,3 +155,37 @@ No measurable write overhead at 100k rows (single run on the drain thread).
 
 The recording bus carries a row's metadata only when that row was stored with non-NULL metadata, so the live stream never
 claims an index the stored row lacks; `CassetteRecordingBus.publish(batch)` without counts carries none.
+
+### Erasure and entity retention clear the index on the topic rows
+
+A general row's `metadata.entities` names the entity ids its message was routed to, and the timeline answers indexed rows
+from it (spec 8.3). So removing entity rows also clears the metadata of the general rows they came from (`metadata =
+NULL`); those rows fall back to decoding, whose probes no longer find the removed ids. Index and decode then agree, and an
+erased id is not findable through the index. The data stays; the row loses its index for every type and field (a later
+read decodes it).
+
+- **GDPR delete** (`POST /cassettes/entities/{type}/{id}/delete`): in one DuckLake transaction, every general row at a
+  `(topic, partition, offset)` of the entity's rows is scrubbed (all copies of a redelivered message, bounded by the
+  entity rows' `kafka_timestamp` range, only rows with metadata), then the entity rows are deleted. Either both happen
+  or neither: a failed scrub fails the request with nothing changed. `known_entities` (main database) is deleted right
+  after the commit, because one DuckDB transaction can write only one attached database; if that fails, retry the
+  request. Topics without a general table (`entity_only`) are skipped. Compaction's lock is taken for the entity type
+  and every general table scrubbed (409 while a merge holds one).
+- **Entity retention shorter than a topic's**: when an entity type's `retention_days` is shorter than a routing topic's
+  (or the topic has none, or is no longer configured), the run scrubs that topic's general rows at the positions of the
+  entity rows it deletes (entity `recorded_at` older than the cutoff), in the same transaction as the delete. Equal or
+  longer entity retention scrubs nothing (topic retention removes those general rows first). If compaction holds a
+  general table that needs scrubbing, the entity type is skipped this run (logged) rather than deleted unscrubbed. A
+  repeat run issues no UPDATE: the entity rows are gone and scrubbed rows have no metadata.
+- **Concurrent writes**: DuckLake fails a commit that deletes from (or updates) a table another transaction appended to
+  meanwhile ("Transaction conflict"). Both operations retry their transaction 5 times with backoff (GDPR 100 ms, retention
+  200 ms, doubling); a GDPR delete that still conflicts returns 409 with nothing changed (retry later), a retention run
+  skips the type until the next run. A recorder that loses such a race retries its batch (a transient failure for the
+  write channel) and loses nothing. A topic written back to back without pauses can keep the delete conflicting.
+- **Cost** (`-Djoxette.perf=true -Dtest='RetentionScrubTest#cost*,CassetteLifecycleServiceScrubTest#cost*'`, local
+  disk, 1M general rows over 60 days with 200-byte values): retention scrubbing 500k rows took the run from about 220 ms
+  to 255 ms and rewrote those rows' data once (about 9.4 MB of 19 MB; an UPDATE writes whole rows, payload included, and
+  keeps the day partitions); the repeat run took about 20 ms with no UPDATE. Erasing one order (20 rows over 60 days) took
+  60-180 ms.
+- **Not covered**: an indexed general row whose entity row was never stored (a quarantined partial write) keeps naming
+  the id, because the scrub finds rows through the entity table.
