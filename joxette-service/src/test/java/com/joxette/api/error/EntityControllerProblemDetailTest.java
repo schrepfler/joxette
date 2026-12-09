@@ -57,7 +57,7 @@ class EntityControllerProblemDetailTest {
 
     @BeforeEach
     void setUp() {
-        EntityController controller = new EntityController(config, schemaManager, eventBus, knownEntities, duckDB);
+        EntityController controller = new EntityController(config, schemaManager, eventBus, knownEntities, duckDB, null);
         mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

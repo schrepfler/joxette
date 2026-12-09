@@ -4,6 +4,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import com.joxette.compaction.CompactionLockManager;
+import com.joxette.index.EntityIndexScrubService;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.DuckDbSession;
 import com.joxette.management.ConfigRepository;
@@ -78,6 +79,8 @@ public class CassetteLifecycleService {
     private final ObjectMapper objectMapper;
     /** Keeps whole-table rewrites apart from compaction, which runs on its own connection. */
     private final CompactionLockManager compactionLocks;
+    /** Entity truncate with the general rows' index scrub (spec 8.3). */
+    private final EntityIndexScrubService indexScrub;
     /** Runs GDPR erasure's lake work on its drain VT, between recorder writes. */
     private final DuckLakeWriteChannel writeChannel;
 
@@ -88,6 +91,7 @@ public class CassetteLifecycleService {
         this.duckDB               = duckDB;
         this.writeChannel         = writeChannel;
         this.compactionLocks      = compactionLocks;
+        this.indexScrub           = new EntityIndexScrubService(duckDB, compactionLocks);
         this.session              = new DuckDbSession(duckDB);
         this.configRepo           = configRepo;
         this.properties           = properties;
@@ -264,23 +268,16 @@ public class CassetteLifecycleService {
 
     /**
      * Deletes all rows from the entity cassette table
-     * ({@code lake.main.entity_{entityType}}).
+     * ({@code lake.main.entity_{entityType}}). Spec 8.3: the general rows naming the type get {@code metadata = NULL} in
+     * the same transaction ({@link EntityIndexScrubService#truncateEntityCassette}), on its own connection, under
+     * compaction's locks for the entity type and those general tables (409 when one is busy or the commit keeps
+     * conflicting).
      *
      * @return number of rows deleted
      */
     public long truncateEntityCassette(String entityType) throws SQLException {
-        com.joxette.db.SchemaManager.validateEntityType(entityType);
-        String qualifiedTable = "lake.main.entity_" + entityType;
         log.info("Truncating entity cassette for type '{}'", entityType);
-        return excludingCompaction(CompactionLockManager.targetForEntityType(entityType), conn -> {
-            synchronized (duckDB) {
-                try (Statement st = duckDB.createStatement()) {
-                    long deleted = st.executeUpdate("DELETE FROM " + qualifiedTable);
-                    log.info("Truncated entity cassette for type '{}': {} rows deleted", entityType, deleted);
-                    return deleted;
-                }
-            }
-        });
+        return indexScrub.truncateEntityCassette(entityType);
     }
 
     // -------------------------------------------------------------------------

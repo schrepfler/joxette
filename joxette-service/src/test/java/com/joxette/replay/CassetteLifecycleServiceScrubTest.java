@@ -184,6 +184,104 @@ class CassetteLifecycleServiceScrubTest {
         assertThat(before.get(4L)).contains("o-2", "p-1");
     }
 
+    // ------------------------------------------------------------------ entity truncate and entity-type delete
+
+    /**
+     * Spec 8.3: an entity truncate deletes every row of the type; in the same transaction, on its own connection, the
+     * general rows naming the type lose their metadata. Rows naming only other types are untouched, and a general row
+     * recorded after the newest entity row (a message the truncate's snapshot didn't see) keeps its index.
+     */
+    @ParameterizedTest(name = "inlining row limit {0}")
+    @ValueSource(ints = {0, 2000})
+    void entityTruncate_clearsTheGeneralRowsNamingTheType(int inliningRowLimit) throws Exception {
+        open(inliningRowLimit);
+        fixture();
+        message(8, "{\"payment\":\"p-9\"}", "payment", "p-9");
+        insertGeneral(10, T0.plus(Duration.ofHours(84)), T0.plus(Duration.ofDays(20)), "{\"order\":\"o-7\"}");
+        Map<Long, String> before = generalMetadata();
+
+        assertThat(service.truncateEntityCassette("order")).isEqualTo(7);
+
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isZero();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_payment")).isEqualTo(3);
+        Map<Long, String> after = generalMetadata();
+        for (long offset : new long[]{1, 2, 3, 4, 5, 6}) assertThat(after.get(offset)).as("offset %d", offset).isNull();
+        assertThat(after).containsEntry(8L, before.get(8L)).containsEntry(10L, before.get(10L));
+        assertThat(recording.sql()).as("not on the shared connection").allSatisfy(sql -> assertThat(sql)
+                .doesNotContain("lake.main"));
+
+        assertThat(service.truncateEntityCassette("order")).isZero();
+        assertThat(generalMetadata()).isEqualTo(after);
+        for (String target : List.of(CompactionLockManager.targetForEntityType("order"),
+                CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow())) {
+            assertThat(locks.tryAcquireExclusive(target)).as("%s released", target).isTrue();
+            locks.releaseExclusive(target);
+        }
+    }
+
+    @Test
+    void entityTruncate_isRefusedWhileCompactionHoldsAGeneralTableItWouldScrub() throws Exception {
+        open(2000);
+        fixture();
+        Map<Long, String> before = generalMetadata();
+        String target = CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow();
+        assertThat(locks.tryAcquireExclusive(target)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.truncateEntityCassette("order")).isInstanceOf(ConflictException.class)
+                    .hasMessageContaining(target);
+        } finally {
+            locks.releaseExclusive(target);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order")).isEqualTo(7);
+        assertThat(generalMetadata()).isEqualTo(before);
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        assertThat(locks.tryAcquireExclusive(entityTarget)).as("released").isTrue();
+        locks.releaseExclusive(entityTarget);
+    }
+
+    /**
+     * Entity-type delete: every general row naming the type, with no time bound, in the topics of its entity rows and
+     * of its mappings, loses its metadata before the DROP, which runs while the locks are held.
+     */
+    @Test
+    void entityTypeDelete_clearsEveryGeneralRowNamingTheType_thenDrops() throws Exception {
+        open(2000);
+        fixture();
+        message(8, "{\"payment\":\"p-9\"}", "payment", "p-9");
+        try (Statement st = conn.createStatement()) {
+            st.execute("DELETE FROM lake.main.entity_order WHERE topic = '" + ORDERS + "'");   // only the mapping names it
+        }
+        Map<Long, String> before = generalMetadata();
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        com.joxette.index.EntityIndexScrubService scrub = new com.joxette.index.EntityIndexScrubService(conn, locks);
+
+        scrub.scrubThenDrop("order", List.of(ORDERS), () -> {
+            assertThat(locks.tryAcquireExclusive(entityTarget)).as("held through the drop").isFalse();
+            try (Statement st = conn.createStatement()) {
+                st.execute("DROP TABLE lake.main.entity_order");
+            }
+        });
+
+        Map<Long, String> after = generalMetadata();
+        for (long offset : new long[]{1, 2, 3, 4, 6}) assertThat(after.get(offset)).as("offset %d", offset).isNull();
+        assertThat(after).containsEntry(8L, before.get(8L));
+        assertThat(count("SELECT count(*) FROM duckdb_tables() WHERE table_name = 'entity_order'")).isZero();
+        assertThat(locks.tryAcquireExclusive(entityTarget)).isTrue();
+        locks.releaseExclusive(entityTarget);
+    }
+
+    void insertGeneral(long offset, Instant ts, Instant recordedAt, String entitiesJson) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_shop_orders_v1"
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers)"
+                + " VALUES (?, ?, 0, ?, NULL, NULL, from_json(?, '" + SCHEMA + "')::VARIANT, [])")) {
+            ps.setTimestamp(1, Timestamp.from(recordedAt));
+            ps.setLong(2, offset);
+            ps.setTimestamp(3, Timestamp.from(ts));
+            ps.setString(4, "{\"entities\":" + entitiesJson + ",\"stamp\":\"s1\"}");
+            ps.executeUpdate();
+        }
+    }
+
     @Test
     void aSecondDelete_scrubsNothing() throws Exception {
         open(2000);

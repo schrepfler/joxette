@@ -566,6 +566,52 @@ class StreamSqlIndexEntityTest {
                 .isEqualTo(run(sql.events(shop, plain, null, 100, null, List.of(), false, read)));
     }
 
+    /**
+     * Spec 8.3: an entity truncate clears the metadata of the general rows naming the type in the same transaction, so
+     * the parity matrix (only/hide/find/(none) on the truncated type and the others) holds afterwards.
+     */
+    @ParameterizedTest(name = "{0} / {2}")
+    @MethodSource("parity")
+    void afterAnEntityTruncate_theParityMatrixHolds(String readName, IndexRead read, Request r) throws Exception {
+        mixedFixture();
+        assertThat(lifecycle().truncateEntityCassette("order")).isPositive();
+
+        assertThat(countWhere("lake.main.general_shop_orders", "metadata.entities.order IS NOT NULL", null)).isZero();
+        assertParity(read, shopQuery(r), r.find() == null ? null : StreamFind.parse(r.find()), r.findTypes());
+    }
+
+    /**
+     * Spec 8.3: deleting an entity type clears every general row naming it before the DROP. A type recreated under the
+     * same name (new table, new matcher, new ids) then can't match the old ids through the index.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("indexReads")
+    void afterAnEntityTypeDeleteAndRecreate_oldIdsMatchNothing_activeOrNot(String readName, IndexRead read)
+            throws Exception {
+        mixedFixture();
+        new com.joxette.index.EntityIndexScrubService(conn,
+                new CompactionLockManager(conn, new JoxetteProperties(), DuckDBTestSupport.newInstanceRegistry(conn)))
+                .scrubThenDrop("order", List.of("shop.orders", "shop.payments", "orders.events"), () -> {
+                    try (var st = conn.createStatement()) {
+                        st.execute("DROP TABLE lake.main.entity_order");
+                    }
+                });
+        DuckDBTestSupport.createEntityTable(conn, "order");
+        put("orders", 0, 30, 70, 5, "k30", "{\"status\":\"LIVE\"}",
+                md(M1, "{'status':'LIVE','keyText':'k30'}", "{'order':'o-new'}"), e("order", "o-new"));
+
+        for (String filter : List.of("only:entity:order:o-1", "hide:entity:order:o-1", "only:entity:order:(none)",
+                "only:entity:order:o-new", "only:entity:order:o-2")) {
+            assertParity(read, shopQuery(new Request("", "topic", null, filter)), null, FIND_TYPES);
+        }
+        for (String id : List.of("o-1", "o-new")) {
+            assertParity(read, shopQuery(new Request("", "topic", null, new String[0])), StreamFind.parse("entity:" + id),
+                    FIND_TYPES);
+        }
+        StreamQuery onlyOld = shopQuery(new Request("", "topic", null, "only:entity:order:o-1"));
+        assertThat(events(sql.events(shop, onlyOld, null, 100, null, List.of(), false, read))).isEmpty();
+    }
+
     static Stream<Arguments> indexReads() {
         return Stream.of(Arguments.of("order+payment, members", ENTITIES_AND_MEMBERS), Arguments.of("order only", ORDER_ONLY));
     }

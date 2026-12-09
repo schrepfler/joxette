@@ -2,6 +2,7 @@ package com.joxette.management;
 
 import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.index.EntityIndexScrubService;
 import com.joxette.api.error.ValidationException;
 import com.joxette.config.events.ConfigEventBus;
 import com.joxette.config.events.EntityConfigChanged;
@@ -61,6 +62,8 @@ public class EntityController {
     private final ConfigEventBus eventBus;
     private final KnownEntitiesRepository knownEntities;
     private final Connection duckDB;
+    /** Scrubs the general rows' index of a deleted type before its table is dropped (spec 8.3). */
+    private final EntityIndexScrubService indexScrub;
 
     public record CreateEntityRequest(@NotBlank String type, int buckets) {}
     public record UpdateEntityRequest(int buckets) {}
@@ -90,7 +93,8 @@ public class EntityController {
      */
     public EntityController(ConfigRepository config, SchemaManager schemaManager,
                             ConfigEventBus eventBus, KnownEntitiesRepository knownEntities,
-                            Connection duckDB) {
+                            Connection duckDB, EntityIndexScrubService indexScrub) {
+        this.indexScrub    = indexScrub;
         this.config        = config;
         this.schemaManager = schemaManager;
         this.eventBus      = eventBus;
@@ -172,16 +176,27 @@ public class EntityController {
         return config.setEntityRetentionDays(type, body.days());
     }
 
+    /**
+     * Deletes the type's config and drops its table. Spec 8.3: first, every general row whose index names the type
+     * gets {@code metadata = NULL} (no time bound; the topics of its entity rows and of its mappings), under
+     * compaction's locks, which stay held through the DROP ({@link EntityIndexScrubService#scrubThenDrop}); a type
+     * recreated under the same name then can't match stale ids through the index. 409 (nothing changed) when compaction
+     * holds a table or the scrub keeps conflicting.
+     */
     @DeleteMapping("/{type}")
     public ResponseEntity<Void> deleteEntityType(@PathVariable String type) throws SQLException {
-        boolean deleted = config.deleteEntityType(type);
-        if (!deleted) {
-            throw ResourceNotFoundException.entityType(type);
-        }
-        // dropEntityTable() likewise wraps its DROP TABLE DDL in synchronized(conn)
-        // against the same shared duckDB connection instance — see the comment on
-        // schemaManager.createEntityTable() above.
-        schemaManager.dropEntityTable(type);
+        config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
+        List<String> mappedTopics = config.listSources(type).stream().map(EntitySourceConfig::topic).toList();
+        indexScrub.scrubThenDrop(type, mappedTopics, () -> {
+            boolean deleted = config.deleteEntityType(type);
+            if (!deleted) {
+                throw ResourceNotFoundException.entityType(type);
+            }
+            // dropEntityTable() likewise wraps its DROP TABLE DDL in synchronized(conn)
+            // against the same shared duckDB connection instance — see the comment on
+            // schemaManager.createEntityTable() above.
+            schemaManager.dropEntityTable(type);
+        });
         publish(type, "deleted");
         return ResponseEntity.noContent().build();
     }

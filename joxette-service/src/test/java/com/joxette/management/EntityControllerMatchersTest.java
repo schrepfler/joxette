@@ -49,7 +49,7 @@ class EntityControllerMatchersTest {
                 new MatcherConfig("marketSet", IdSource.VALUE, "$.marketSet.fixtureId"),
                 new MatcherConfig("resultSet", IdSource.VALUE, "$.resultSet.fixtureId")));
         EntityController controller = new EntityController(repo, mock(SchemaManager.class), mock(ConfigEventBus.class),
-                mock(KnownEntitiesRepository.class), conn);
+                mock(KnownEntitiesRepository.class), conn, null);
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new GlobalExceptionHandler()).build();
 
         controllerLogger = (Logger) LoggerFactory.getLogger(EntityController.class);
