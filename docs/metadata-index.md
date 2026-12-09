@@ -235,7 +235,7 @@ read decodes it).
 ## Release C: reading the index
 
 Timeline reads use the index while `joxette.index.enabled` (default false) and `joxette.index.read-enabled` (default
-true) are both on, read per request. Otherwise the timeline never loads the stamp registry and every statement is
+**false** in this release) are both on, read per request. Otherwise the timeline never loads the stamp registry and every statement is
 today's; turning writes off therefore also stops reads from using rows indexed earlier (same answers, decoded). On, density, events and values read indexed members instead of decoding the
 value, header or key, and entity filters and `find=entity:` on topics sources read `metadata.entities`, for rows whose
 stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers don't change. Nothing is read from a
@@ -266,15 +266,19 @@ hints are computed once per request from one registry snapshot.
 - **Accepted divergences** (spec 8.3): copies of one message (same topic, partition, offset) routed to different ids
   match only their own id in arm I; a partial write (general row committed, entity row quarantined) keeps an indexed id
   no entity table has.
-- **Pushdown: arm I skips, the statement doesn't (known limit).** An `only` filter on an indexed `string` field, a
-  `long` field or an entity reaches the Parquet scan in arm I and skips row groups: in the test, arm I alone reads the
-  metadata of 1 of 20 row groups. A `long` field's filter carries a typed equality next to the text test
-  (`CAST(m AS BIGINT) = ?` per canonical value) so BIGINT statistics can prune; `boolean` fields still compare text only.
-  But arm F (`NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)`) can't be pruned by statistics, so the whole statement
-  reads every row group's metadata and, with default Parquet prefetching, the projected columns around it. Raw bytes for
-  `only` vs the `hide` control: 61–63 % (density and values; string, long, entity filters), except density with an
-  entity filter (6 %). Against the all-decode statement the index read about 3× the bytes. So **the index can read
-  more than all-decode** until arm F is restructured (spec section 14, question 10). Row groups skip only when values
-  are clustered (time-correlated, or grouped by compaction); general tables are sorted by `kafka_timestamp`.
-- **Switches.** `read-enabled=false` turns reads off without stopping writes; `enabled=false` stops writing (stored
+- **Why reads are off by default.** Answers are exact, but the read cost is not yet a win (spec section 14, q10):
+  - Arm I skips row groups for an `only` filter on an indexed `string` or `long` field or an entity (in the test, arm I
+    alone reads 1 of 20 row groups; a `long` filter carries `CAST(m AS BIGINT) = ?` per canonical value next to the text
+    test so BIGINT stats can prune; `boolean` compares text only).
+  - Arm F (`NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)`) can't be pruned: no VARIANT predicate prunes NULL or
+    not-indexed rows, and DuckLake doesn't use `ducklake_file_variant_stats` to skip files, so every row group's
+    metadata in the window is read, pre-feature files included.
+  - With Parquet prefetching on, any nested column (`metadata`, also `headers`) costs about 1 MB per column chunk per
+    row group, whatever its size.
+  - Net: today's arms read 107–287 % of the all-decode bytes locally (the test: `only` 61–63 % of the `hide` control,
+    about 3× all-decode; density with an entity filter 6 %) and 100 % on S3 with small files.
+  - Follow-up (plan task C10): measure wall-clock time on real data; if it pays, add a flat `ix_stamp` column (measured
+    21 % of all-decode for `only` filters locally, 4 % with prefetching off on the timeline connections; S3 needs
+    `external_file_cache_remote_max_block_size=262144`) and turn reads on by default.
+- **Switches.** `read-enabled=true` turns reads on (exact, see the cost above); `false` (default) leaves writes running; `enabled=false` stops writing (stored
   metadata is harmless) and also stops reads.

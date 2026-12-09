@@ -11114,8 +11114,8 @@
           },
           "readEnabled" : {
             "type" : "boolean",
-            "description" : "Stream timeline reads use the stored index",
-            "example" : true
+            "description" : "Stream timeline reads use the stored index (default false)",
+            "example" : false
           },
           "conflictCheck" : {
             "type" : "string",

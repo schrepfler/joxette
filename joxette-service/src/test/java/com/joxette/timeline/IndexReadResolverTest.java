@@ -227,9 +227,9 @@ class IndexReadResolverTest {
     }
 
     @Test
-    void readEnabled_defaultsToTrue_butWritesDefaultOff() {
+    void readsAndWrites_bothDefaultOff() {
         com.joxette.config.JoxetteProperties.Index index = new com.joxette.config.JoxetteProperties.Index();
-        assertThat(index.isReadEnabled()).isTrue();
+        assertThat(index.isReadEnabled()).isFalse();
         assertThat(index.isEnabled()).isFalse();
     }
 

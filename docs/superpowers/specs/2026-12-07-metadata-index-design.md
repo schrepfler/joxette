@@ -585,8 +585,10 @@ SELECT ..., <decode expressions> FROM t
   `CAST(metadata.fields."status" AS VARCHAR) = ?` reaches the Parquet reader and skips row groups. This pushdown is an
   assumption to verify with `EXPLAIN ANALYZE` in the tests (section 13); if it doesn't hold, the filters are written
   into each arm explicitly.
-- On a window recorded entirely before the feature, arm I reads only the `metadata.stamp` column (all `NULL`, stats
-  say so) and returns nothing.
+- On a window recorded entirely before the feature, arm I returns nothing, but it is **not free** (corrected after the
+  C8 investigation): files written before the `metadata` members existed are never pruned, not even for
+  `stamp IN (S)`, and DuckLake doesn't use `ducklake_file_variant_stats` to skip files, so every file in the window is
+  opened and its metadata read (see 14 q10).
 
 ### 8.3 Entity dimensions on topic sources
 
@@ -673,7 +675,7 @@ registry and the current config. Requests are unaffected when `joxette.index.ena
 column isn't VARIANT (section 9): `<S>` is empty and the SQL is today's.
 
 *As built (C5, `IndexReadResolver`):* reads are active only while `joxette.index.enabled` (default false) and
-`joxette.index.read-enabled` (default true) are both on, read per request; otherwise the registry is never loaded and
+`joxette.index.read-enabled` (default **false** in release C, see 12) are both on, read per request; otherwise the registry is never loaded and
 every statement is today's. With writes turned off, reads therefore stop using rows indexed earlier too (accepted:
 answers are the same, only slower). On, nothing is read from the index unless every table the source reads is
 in the registry's VARIANT tables. One members map per request: S is narrowed greedily, one candidate (field or entity
@@ -832,7 +834,11 @@ All meters follow the cardinality rules: no entity ids, offsets, keys, stamps or
    on a real catalog: stats rows in `ducklake_file_variant_stats`, size and write-time overhead, `joxette.index.*`
    meters.
 3. **Release C (read).** Timeline arms and follow parity, and the `matcher:<type>` dimension (8.8), behind
-   `joxette.index.read-enabled` (default true once B is verified), so reads can be switched off without stopping writes.
+   `joxette.index.read-enabled`, so reads can be switched off without stopping writes. **Ships with reads off by
+   default** (decided 2026-12-09): the arms are exact, but today's arm F can't be pruned and nested-column reads
+   over-read, so an index read can cost more bytes than decoding (14 q10). Reads are turned on by default only if the
+   follow-up (plan task C10: wall-clock cost on real data, a flat `ix_stamp` column and timeline connection settings)
+   shows a win.
 4. Mixed versions (rolling upgrade, catalog-mode cluster): older nodes write `NULL` metadata; readers send those rows
    to arm F. Nodes with different configs compute different stamps; both are registered, and readers handle both.
 
@@ -922,12 +928,28 @@ End-to-end (Testcontainers Kafka + the service):
 9. Should the API gain a `name` alias for `messageType` (4.6)? Only if cheap, in the UI/API task that redesigns the
    matcher editor; the stream timeline's UI wiring of `matcher:<type>` (suggestions, chips, showing `label`) belongs to
    that UI work too.
-10. **Arm F's cost (measured in C8, `MetadataIndexReadExactnessTest`).** Arm F's
-    `NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)` can't be pruned by statistics, and a scan filtering on
-    `metadata` reads the whole VARIANT column of each row group it doesn't skip, so the arms statement reads every row
-    group's metadata whatever arm I skips; with default Parquet prefetching it also reads the ranges around those reads,
-    projected columns included. On one 20-row-group file with a realistic payload, an `only` filter read 61–63 % of the
-    `hide` control's bytes (density, values; string, long and entity filters) and about 3× the all-decode statement;
-    only density with an entity filter met the section 13 gate (6 %). Arm I alone reads 1 of 20 row groups. How should
-    arm F be restructured (e.g. skip it when stats prove every row group is all-indexed, a per-file "fully indexed"
-    marker, or a stamp-sorted layout) so that the index never reads more than the all-decode read?
+10. **Read cost of the arms (C8 measurement and the arm F investigation, 2026-12-09; DuckDB 2.0.1 + DuckLake).**
+    Exactness holds; cost doesn't, which is why release C ships `read-enabled=false` (12).
+    - *Nested-column over-read:* with Parquet prefetching on, reading any nested column (the VARIANT `metadata`, and
+      `headers` LIST) costs about 1 MB per column chunk per row group (or up to EOF), whatever its real size:
+      `count(metadata)` read 62.5 MB of a 66 MB lake whose metadata chunks total about 1 MB (0.85 MB with
+      `disable_parquet_prefetching`). Arm I pays it too, and so do events through `headers`. Gap, request-sizing,
+      cache and thread settings don't change it (a DuckDB issue to file).
+    - *Arm F can't be pruned:* no VARIANT predicate prunes NULL or not-indexed rows (`metadata IS NULL`,
+      `metadata.stamp IS NULL`, `skipped IS NOT NULL`, `NOT COALESCE(…)`, `variant_typeof`, OR forms all read every row
+      group). Only a value comparison on a member present in the file prunes, per row group:
+      `CAST(metadata.stamp AS VARCHAR) NOT IN (S)` (not the un-CAST form). Files written before the members existed
+      are never pruned. DuckLake doesn't use `ducklake_file_variant_stats` to skip files (all files in the window are
+      opened for every VARIANT predicate), so 8.2's claim about pre-feature windows was wrong (corrected there).
+    - *Today's arms:* 107–287 % of the all-decode bytes locally (C8's test: `only` 61–63 % of the `hide` control, about
+      3× all-decode; density with an entity filter 6 %), and exactly 100 % on S3 with small files (the external file
+      cache fetches files up to about 2 MB whole). Splitting arm F by predicate is worse (190–550 %).
+    - *Flat `ix_stamp VARCHAR` column (option measured):* written at ingest (= stamp when metadata is non-NULL and
+      nothing skipped, else NULL; every scrub sets it NULL too), arms `ix_stamp IN (S)` / `ix_stamp NOT IN (S) OR
+      ix_stamp IS NULL`. Pruned by Parquet stats and DuckLake file stats (`ix_stamp IS NULL` over a stamped window opens
+      0 files); identical results in all 144 measured groups. Locally 21 % of all-decode for an `only` filter (4 % with
+      `disable_parquet_prefetching` on the timeline connections); on S3 it needs
+      `external_file_cache_remote_max_block_size=262144` on the timeline connections (5–20 % for `only` filters on
+      small files), large row groups 42–50 %.
+    - *Not yet measured:* wall-clock query time (bytes and request counts only). Plan task C10 measures it on real data
+      and adds the flat column and connection settings only if it pays.

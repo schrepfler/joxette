@@ -11125,6 +11125,26 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 UI wiring of `matcher:<type>` in the stream toolbar (suggestions, URL state, chips, showing `label` from `/timeline/matchers`) is left to the matcher-UI work (spec 14, question 9); the API above is complete for it.
 
+
+### Task C10 (follow-up, not in this release): measure index read cost in wall time on real data; flat `ix_stamp` column if it pays
+
+Release C ships `joxette.index.read-enabled=false` by default (spec 12, 14 q10): the arms are exact, but today's arm F
+can't be pruned (no VARIANT predicate prunes NULL or not-indexed rows; DuckLake doesn't skip files by variant stats) and
+nested-column prefetching over-reads about 1 MB per row group, so measured bytes were 107–287 % of all-decode locally
+and 100 % on S3 with small files.
+
+- [ ] Measure wall-clock time (cold and warm) of density, values and events, with reads on vs off, on a real catalog
+  (local and S3 data path, fresh and compacted files), not only bytes.
+- [ ] If the index pays (or would with the flat column): add `ix_stamp VARCHAR` to general and entity tables
+  (`ALTER TABLE … ADD COLUMN`), written at ingest as the stamp when metadata is non-NULL and nothing is skipped, else
+  NULL; every scrub path sets it NULL with `metadata`; a writer test and a reconciliation check of the invariant.
+  Arms become `ix_stamp IN (S)` / `(ix_stamp NOT IN (S) OR ix_stamp IS NULL)` (never `NOT COALESCE`).
+- [ ] Timeline connection settings (per `duplicate()`): `disable_parquet_prefetching=true` for a local data path;
+  `external_file_cache_remote_max_block_size=262144` on S3 (measured: flat 21 % / flat + no-prefetch 4 % of all-decode
+  for `only` filters locally; 5–20 % on S3 small files with 256 kB blocks).
+- [ ] Re-run `MetadataIndexReadExactnessTest`'s pushdown baseline (it should then meet the spec 13 gate) and decide the
+  `read-enabled` default. File the DuckDB nested-column prefetch over-read issue.
+
 ---
 
 ## Spec coverage

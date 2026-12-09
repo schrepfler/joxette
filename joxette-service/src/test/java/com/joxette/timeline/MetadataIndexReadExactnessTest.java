@@ -140,6 +140,7 @@ class MetadataIndexReadExactnessTest {
             HeadersHelper.registerMacros(conn);
             DuckDBTestSupport.initSchema(conn);
             props.getCatalog().setPath(dir.resolve("joxette.ducklake").toString());
+            props.getIndex().setReadEnabled(true);   // default off in release C; this test is about reading
             try (Statement st = conn.createStatement()) {
                 st.execute("CALL lake.set_option('data_inlining_row_limit', " + (mixed ? 2000 : 0) + ")");
                 st.execute(SchemaManager.generalCassetteDdl("lake", "general_feed_v1", "VARIANT"));

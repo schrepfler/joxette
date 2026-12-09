@@ -147,7 +147,8 @@ curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lane
 
 ## Metadata index
 
-With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default true) both on,
+With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default false in this
+release: see Known limits) both on,
 read per request, and indexed rows present (see `docs/metadata-index.md`), each request resolves S: the config stamps
 whose rows the index can answer for every substituted dimension (json/header/key dimensions whose field has today's
 definition and a string/long/boolean type; entity types the stamp routes). Every source select of the `src` CTE becomes
@@ -187,10 +188,11 @@ an indexed id no entity table has. `read-enabled=false` switches reads back with
   `metadata.entities.<type> IS NULL`.
 - An `only` filter on an indexed `boolean` field compares text only (`CAST(x AS VARCHAR) IN (?)`), so arm I can't skip
   row groups by it; `string` and `long` fields (a typed `CAST(x AS BIGINT) = ?` per canonical value) and entities can.
-- The metadata index can read **more** than the all-decode read: arm F's `NOT COALESCE(stamp IN S …, FALSE)` can't be
-  pruned by statistics, so every row group's metadata is read whatever arm I skips, and with default Parquet prefetching
-  the projected columns around it too (in `MetadataIndexReadExactnessTest`: `only` reads 61–63 % of the `hide` control's
-  bytes and about 3× the all-decode statement's; density with an entity filter 6 %). Open until arm F is restructured
-  (spec section 14).
+- The metadata index can read **more** than the all-decode read, so `read-enabled` defaults to false: arm F's
+  `NOT COALESCE(stamp IN S …, FALSE)` can't be pruned (no VARIANT predicate prunes NULL or not-indexed rows, and DuckLake
+  doesn't skip files by variant stats), so every row group's metadata in the window is read whatever arm I skips; and
+  with Parquet prefetching any nested column (`metadata`, `headers`) costs about 1 MB per row group. Measured: 107–287 %
+  of the all-decode bytes locally, 100 % on S3 with small files. Follow-up: plan task C10 (wall time, flat `ix_stamp`
+  column; spec section 14 q10).
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
   wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

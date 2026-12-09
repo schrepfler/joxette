@@ -1336,8 +1336,11 @@ public class JoxetteProperties {
 
         /** Writers fill the cassette {@code metadata} column. Off: metadata stays NULL (release A behaviour). */
         private boolean enabled = false;
-        /** Stream timeline readers use the stored index; off: every read decodes as before. */
-        private boolean readEnabled = true;
+        /**
+         * Stream timeline readers use the stored index; off (the default in release C): every read decodes as before.
+         * Off until the read-cost follow-up (spec 12, 14 q10): today's arms can read more bytes than decoding.
+         */
+        private boolean readEnabled = false;
         private ConflictCheck conflictCheck = ConflictCheck.ALL;
         /**
          * The sampled cadence: messages whose {@code offset % n == 0}. With {@code sampled} every later matcher runs only
