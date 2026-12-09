@@ -129,7 +129,7 @@ class EntityControllerBucketChangeRaceTest {
         SchemaManager schemaManager = Mockito.mock(SchemaManager.class);
         ConfigEventBus eventBus = Mockito.mock(ConfigEventBus.class);
 
-        controller = new EntityController(configRepo, schemaManager, eventBus, knownEntities, proxyConn, null);
+        controller = new EntityController(configRepo, schemaManager, eventBus, knownEntities, proxyConn, null, null);
     }
 
     @AfterEach

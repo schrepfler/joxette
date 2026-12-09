@@ -66,7 +66,8 @@ class CassetteLifecycleServiceCompactionExclusionTest {
                 new com.joxette.metrics.JoxetteMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
         writeChannel.start();
         service = new CassetteLifecycleService(duckDB, properties, new ConfigRepository(duckDB, properties),
-                Optional.empty(), recordingCoordinator, new ObjectMapper(), lockManager, writeChannel);
+                Optional.empty(), recordingCoordinator, new ObjectMapper(), lockManager, writeChannel,
+                new com.joxette.index.EntityIndexScrubService(duckDB, lockManager));
     }
 
     @AfterEach

@@ -248,7 +248,8 @@ class DuckLakeWriteChannelConcurrentMaintenanceTest {
         props.getCatalog().setPath(dir.resolve("joxette.ducklake").toString());
         CompactionLockManager locks = new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn));
         CassetteLifecycleService lifecycle = new CassetteLifecycleService(conn, props, new ConfigRepository(conn, props),
-                Optional.empty(), null, new ObjectMapper(), locks, channel);
+                Optional.empty(), null, new ObjectMapper(), locks, channel,
+                new com.joxette.index.EntityIndexScrubService(conn, locks));
         retentionConn = ((DuckDBConnection) conn).duplicate();
         RetentionService retention = new RetentionService(conn, retentionConn, new ConfigRepository(conn, props), props,
                 new JoxetteMetrics(new SimpleMeterRegistry()), locks, Clock.fixed(Instant.parse("2026-12-09T00:00:00Z"),

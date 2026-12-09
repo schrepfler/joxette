@@ -22,26 +22,31 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Spec 8.3: the index on general rows must not name entity ids whose entity rows were removed, or entity filters and
  * {@code find=entity:} on topic sources (arm I) would keep matching them while today's probes (arm F) no longer do.
  * Besides the GDPR delete and entity retention (task C3b), two paths remove a type's entity rows wholesale:
  * <ul>
- *   <li><b>entity truncate</b> ({@link #truncateEntityCassette}): the general rows naming the type get
- *       {@code metadata = NULL} in the transaction that deletes the entity rows. Per topic of the entity rows, they are
- *       bounded by those rows' {@code kafka_timestamp} range and by their latest {@code recorded_at} (a message's general
- *       row is written before its entity rows, so a message recorded after the delete's snapshot keeps its index);</li>
+ *   <li><b>entity truncate</b> ({@link #truncateEntityCassette}): in the transaction that deletes the entity rows,
+ *       and on its snapshot, the general rows at their {@code (topic, kafka_partition, kafka_offset)} that still name
+ *       the type get {@code metadata = NULL} (every copy of the message; per topic, bounded by that topic's entity
+ *       rows' {@code kafka_timestamp} range). The DELETE removes exactly the entity rows of that snapshot, so a batch
+ *       committed meanwhile keeps both its general row's index and its entity row (or the commit conflicts and is
+ *       retried);</li>
  *   <li><b>entity-type delete</b> ({@link #scrubThenDrop}): every general row naming the type, in the topics of its
- *       entity rows and the topics it was mapped from, with no time bound, before the table is dropped (so a type
- *       recreated under the same name doesn't inherit stale ids).</li>
+ *       entity rows and the topics it was mapped from, with no time bound, then the DROP while the locks are held (so a
+ *       type recreated under the same name doesn't inherit stale ids).</li>
  * </ul>
- * Only rows with metadata naming the type are touched (a repeat finds nothing), and only general tables whose
- * {@code metadata} is VARIANT (others are never read through the index). Compaction's locks are taken for the entity
- * type and every general table rewritten (409 when a merge holds one). The work runs on its own {@code duplicate()} of the
- * shared connection, never holding the shared monitor across the rewrite; a commit conflict with a concurrent append is
- * retried ({@link #ATTEMPTS}), then 409 with nothing changed. It doesn't use the write channel's drain: these rewrites
- * can be large and would stall the recorders.
+ * Only rows still naming the type are touched (a repeat finds nothing), and only general tables whose {@code metadata}
+ * is VARIANT (others are never read through the index). Compaction's locks are taken for the entity type and, up
+ * front, for the general tables of the type's entity-row topics and mapped topics (409 when a merge holds one); a
+ * table the transaction finds beyond those (a topic newly routed to the type) is locked before it is rewritten, or the
+ * request fails with 409. The work runs on its own {@code duplicate()} of the shared connection ({@code http_timeout}
+ * 30 s), never holding the shared monitor across the rewrite; a commit conflict with a concurrent append is retried
+ * ({@link #ATTEMPTS}), then 409 with nothing changed. It doesn't use the write channel's drain: these rewrites can be
+ * large and would stall the recorders.
  */
 @Service
 public class EntityIndexScrubService {
@@ -50,6 +55,8 @@ public class EntityIndexScrubService {
 
     static final int ATTEMPTS = 5;
     private static final long RETRY_BASE_DELAY_MS = 100;
+    /** {@code http_timeout} (seconds) of the scrub's connection, as for the write channel's maintenance connection. */
+    static final int HTTP_TIMEOUT_SECONDS = 30;
 
     /** A SQL action run while the locks are held. */
     @FunctionalInterface
@@ -59,23 +66,27 @@ public class EntityIndexScrubService {
 
     private final Connection duckDB;
     private final CompactionLockManager compactionLocks;
+    /** Test seam: runs after the up-front locks are taken, before the transaction starts. */
+    private volatile Runnable beforeTransactionHook;
 
     public EntityIndexScrubService(Connection duckDB, CompactionLockManager compactionLocks) {
         this.duckDB = duckDB;
         this.compactionLocks = compactionLocks;
     }
 
-    /** One general table to scrub and, for a truncate, its bounds. */
-    record Target(String topic, String table, OffsetDateTime fromTs, OffsetDateTime toTs, OffsetDateTime recordedTo) {}
+    void setBeforeTransactionHook(Runnable hook) {
+        this.beforeTransactionHook = hook;
+    }
 
     /**
-     * {@code DELETE FROM entity_<type>} with the general rows naming the type scrubbed in the same transaction.
+     * {@code DELETE FROM entity_<type>} with the general rows of the deleted rows' messages scrubbed in the same
+     * transaction. {@code mappedTopics}: the topics the type is mapped from (their general tables are locked up front).
      *
      * @return entity rows deleted
      */
-    public long truncateEntityCassette(String type) throws SQLException {
+    public long truncateEntityCassette(String type, Collection<String> mappedTopics) throws SQLException {
         SchemaManager.validateEntityType(type);
-        long[] counts = run(type, List.of(), true, null);
+        long[] counts = run(type, mappedTopics, true, null);
         log.info("Truncated entity cassette for type '{}': {} rows deleted, index metadata cleared on {} general row(s)",
                 type, counts[1], counts[0]);
         return counts[1];
@@ -91,28 +102,50 @@ public class EntityIndexScrubService {
         log.info("Entity type '{}' deleted: index metadata cleared on {} general row(s) naming it", type, counts[0]);
     }
 
+    /** Whether {@code lake.main.entity_<type>} exists. */
+    public boolean entityTableExists(String type) throws SQLException {
+        SchemaManager.validateEntityType(type);
+        synchronized (duckDB) {
+            return lakeTableExists(duckDB, "entity_" + type);
+        }
+    }
+
     private long[] run(String type, Collection<String> mappedTopics, boolean truncate, SqlAction after)
             throws SQLException {
         String entityTarget = CompactionLockManager.targetForEntityType(type);
         if (!compactionLocks.tryAcquireExclusive(entityTarget)) throw ConflictException.compactionInProgress(entityTarget);
         List<String> held = new ArrayList<>(List.of(entityTarget));
         try (Connection lake = duckDB.unwrap(DuckDBConnection.class).duplicate()) {
-            List<Target> targets;
+            try (Statement st = lake.createStatement()) {
+                st.execute("SET http_timeout = " + HTTP_TIMEOUT_SECONDS);
+            }
+            Set<String> upFront;
             synchronized (lake) {
-                targets = plan(lake, type, mappedTopics, truncate);
+                upFront = new LinkedHashSet<>(tablesOf(lake, entityTopics(lake, type).keySet()));
+                upFront.addAll(tablesOf(lake, mappedTopics));
             }
-            for (Target t : targets) {
-                String target = CompactionLockManager.targetForLakeTable(t.table()).orElseThrow();
-                if (held.contains(target)) continue;
-                if (!compactionLocks.tryAcquireExclusive(target)) throw ConflictException.compactionInProgress(target);
-                held.add(target);
-            }
+            for (String table : upFront) lock(table, held);
+            Runnable hook = beforeTransactionHook;
+            if (hook != null) hook.run();
             long[] counts = inTransaction(lake, type, tx -> {
                 long[] c = new long[2];
-                for (Target t : targets) c[0] += scrub(tx, type, t);
+                Map<String, OffsetDateTime[]> topics = entityTopics(tx, type);   // this transaction's snapshot
                 if (truncate) {
+                    for (Map.Entry<String, OffsetDateTime[]> t : topics.entrySet()) {
+                        String table = generalTable(t.getKey());
+                        if (!variantMetadata(tx, table)) continue;
+                        lock(table, held);
+                        c[0] += scrubPositions(tx, type, t.getKey(), table, t.getValue());
+                    }
                     try (Statement st = tx.createStatement()) {
                         c[1] = st.executeUpdate("DELETE FROM lake.main.entity_" + type);
+                    }
+                } else {
+                    Set<String> topicSet = new LinkedHashSet<>(topics.keySet());
+                    topicSet.addAll(mappedTopics);
+                    for (String table : tablesOf(tx, topicSet)) {
+                        lock(table, held);
+                        c[0] += scrubAll(tx, type, table);
                     }
                 }
                 return c;
@@ -124,65 +157,63 @@ public class EntityIndexScrubService {
         }
     }
 
-    /** The general tables to scrub: VARIANT-metadata tables of the entity rows' topics (and {@code mappedTopics}). */
-    static List<Target> plan(Connection conn, String type, Collection<String> mappedTopics, boolean truncate)
+    /** Compaction's lock for a general table, once per request; 409 when a merge holds it. */
+    private void lock(String table, List<String> held) throws SQLException {
+        String target = CompactionLockManager.targetForLakeTable(table).orElseThrow();
+        if (held.contains(target)) return;
+        if (!compactionLocks.tryAcquireExclusive(target)) throw ConflictException.compactionInProgress(target);
+        held.add(target);
+    }
+
+    /** Topic → {min, max kafka_timestamp} of {@code entity_<type>}'s rows (empty when the table doesn't exist). */
+    private static Map<String, OffsetDateTime[]> entityTopics(Connection conn, String type) throws SQLException {
+        Map<String, OffsetDateTime[]> topics = new LinkedHashMap<>();
+        if (!lakeTableExists(conn, "entity_" + type)) return topics;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT topic, min(kafka_timestamp), max(kafka_timestamp) FROM"
+                + " lake.main.entity_" + type + " GROUP BY topic ORDER BY topic");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                topics.put(rs.getString(1), new OffsetDateTime[]{rs.getObject(2, OffsetDateTime.class),
+                        rs.getObject(3, OffsetDateTime.class)});
+            }
+        }
+        return topics;
+    }
+
+    /** The existing VARIANT-metadata general tables of {@code topics}, deduplicated. */
+    private static List<String> tablesOf(Connection conn, Collection<String> topics) throws SQLException {
+        Set<String> tables = new LinkedHashSet<>();
+        for (String topic : topics) tables.add(generalTable(topic));
+        List<String> out = new ArrayList<>();
+        for (String table : tables) {
+            if (variantMetadata(conn, table)) out.add(table);
+        }
+        return out;
+    }
+
+    /**
+     * {@code metadata = NULL} on the rows of {@code table} at the positions of {@code entity_<type>}'s rows of
+     * {@code topic} (every copy), within their {@code kafka_timestamp} range, that still name the type.
+     */
+    static long scrubPositions(Connection conn, String type, String topic, String table, OffsetDateTime[] range)
             throws SQLException {
-        Map<String, Target> byTopic = new LinkedHashMap<>();
-        if (lakeTableExists(conn, "entity_" + type)) {
-            try (PreparedStatement ps = conn.prepareStatement("SELECT topic, min(kafka_timestamp), max(kafka_timestamp),"
-                    + " max(recorded_at) FROM lake.main.entity_" + type + " GROUP BY topic ORDER BY topic");
-                 ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    String topic = rs.getString(1);
-                    byTopic.put(topic, new Target(topic, generalTable(topic), rs.getObject(2, OffsetDateTime.class),
-                            rs.getObject(3, OffsetDateTime.class), rs.getObject(4, OffsetDateTime.class)));
-                }
-            }
-        }
-        if (!truncate) {
-            for (String topic : new LinkedHashSet<>(mappedTopics)) {
-                byTopic.putIfAbsent(topic, new Target(topic, generalTable(topic), null, null, null));
-            }
-            // a drop has no time bound
-            byTopic.replaceAll((k, t) -> new Target(t.topic(), t.table(), null, null, null));
-        }
-        // topics normalizing to one table share it: widen the bounds; tables without VARIANT metadata aren't indexed
-        Map<String, Target> byTable = new LinkedHashMap<>();
-        for (Target t : byTopic.values()) byTable.merge(t.table(), t, EntityIndexScrubService::widen);
-        List<Target> targets = new ArrayList<>();
-        for (Target t : byTable.values()) {
-            if (variantMetadata(conn, t.table())) targets.add(t);
-        }
-        return targets;
-    }
-
-    private static Target widen(Target a, Target b) {
-        if (a.fromTs() == null || b.fromTs() == null) return new Target(a.topic(), a.table(), null, null, null);
-        return new Target(a.topic(), a.table(), min(a.fromTs(), b.fromTs()), max(a.toTs(), b.toTs()),
-                max(a.recordedTo(), b.recordedTo()));
-    }
-
-    private static OffsetDateTime min(OffsetDateTime a, OffsetDateTime b) {
-        return a.isBefore(b) ? a : b;
-    }
-
-    private static OffsetDateTime max(OffsetDateTime a, OffsetDateTime b) {
-        return a.isAfter(b) ? a : b;
-    }
-
-    /** {@code metadata = NULL} on the rows of {@code t.table} naming {@code type}, within the target's bounds. */
-    static long scrub(Connection conn, String type, Target t) throws SQLException {
-        String member = "metadata.entities." + type;
-        StringBuilder sql = new StringBuilder("UPDATE lake.main." + t.table() + " SET metadata = NULL"
-                + " WHERE metadata IS NOT NULL AND " + member + " IS NOT NULL");
-        if (t.fromTs() != null) sql.append(" AND kafka_timestamp BETWEEN ? AND ? AND recorded_at <= ?");
-        try (PreparedStatement ps = conn.prepareStatement(sql.toString())) {
-            if (t.fromTs() != null) {
-                ps.setObject(1, t.fromTs());
-                ps.setObject(2, t.toTs());
-                ps.setObject(3, t.recordedTo());
-            }
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main." + table + " g SET metadata = NULL"
+                + " FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM lake.main.entity_" + type
+                + " WHERE topic = ?) x WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"
+                + " AND g.kafka_timestamp BETWEEN ? AND ? AND g.metadata IS NOT NULL"
+                + " AND g.metadata.entities." + type + " IS NOT NULL")) {
+            ps.setString(1, topic);
+            ps.setObject(2, range[0]);
+            ps.setObject(3, range[1]);
             return ps.executeUpdate();
+        }
+    }
+
+    /** {@code metadata = NULL} on every row of {@code table} that names the type. */
+    static long scrubAll(Connection conn, String type, String table) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            return st.executeUpdate("UPDATE lake.main." + table + " SET metadata = NULL WHERE metadata IS NOT NULL"
+                    + " AND metadata.entities." + type + " IS NOT NULL");
         }
     }
 

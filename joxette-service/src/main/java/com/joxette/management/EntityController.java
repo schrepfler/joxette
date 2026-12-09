@@ -3,6 +3,7 @@ package com.joxette.management;
 import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.index.EntityIndexScrubService;
+import com.joxette.replay.MessageRouter;
 import com.joxette.api.error.ValidationException;
 import com.joxette.config.events.ConfigEventBus;
 import com.joxette.config.events.EntityConfigChanged;
@@ -64,6 +65,8 @@ public class EntityController {
     private final Connection duckDB;
     /** Scrubs the general rows' index of a deleted type before its table is dropped (spec 8.3). */
     private final EntityIndexScrubService indexScrub;
+    /** Reloaded on this node before the scrub of a deleted type, so local recorders stop naming it first. */
+    private final MessageRouter router;
 
     public record CreateEntityRequest(@NotBlank String type, int buckets) {}
     public record UpdateEntityRequest(int buckets) {}
@@ -93,8 +96,9 @@ public class EntityController {
      */
     public EntityController(ConfigRepository config, SchemaManager schemaManager,
                             ConfigEventBus eventBus, KnownEntitiesRepository knownEntities,
-                            Connection duckDB, EntityIndexScrubService indexScrub) {
+                            Connection duckDB, EntityIndexScrubService indexScrub, MessageRouter router) {
         this.indexScrub    = indexScrub;
+        this.router        = router;
         this.config        = config;
         this.schemaManager = schemaManager;
         this.eventBus      = eventBus;
@@ -177,27 +181,56 @@ public class EntityController {
     }
 
     /**
-     * Deletes the type's config and drops its table. Spec 8.3: first, every general row whose index names the type
-     * gets {@code metadata = NULL} (no time bound; the topics of its entity rows and of its mappings), under
-     * compaction's locks, which stay held through the DROP ({@link EntityIndexScrubService#scrubThenDrop}); a type
-     * recreated under the same name then can't match stale ids through the index. 409 (nothing changed) when compaction
-     * holds a table or the scrub keeps conflicting.
+     * Deletes the type's config and drops its table. Spec 8.3: the general rows whose index names the type must not
+     * outlive it (a type recreated under the same name would match stale ids), so, in this order:
+     * <ol>
+     *   <li>the config is deleted and the change published;</li>
+     *   <li>this node's router is reloaded: from then on its recorders no longer route to the type;</li>
+     *   <li>every general row naming the type gets {@code metadata = NULL} (no time bound; the topics of its entity rows
+     *       and of its mappings), under compaction's locks, which stay held through the DROP
+     *       ({@link EntityIndexScrubService#scrubThenDrop}).</li>
+     * </ol>
+     * Remaining window: batches routed before the reload but still in the write channel, and catalog-mode peers that
+     * reload on their own schedule, can write general rows naming the type after the scrub. Those rows name an id no
+     * entity table has (like a quarantined partial write) until a repeat delete (idempotent while the table exists or
+     * the config does) or a recreate-then-delete clears them.
+     *
+     * <p>Idempotent: 404 only when neither the config nor the table exists, so a delete that failed with 409 after its
+     * config was removed can be repeated.
      */
     @DeleteMapping("/{type}")
+    @Operation(summary = "Delete an entity type",
+            description = "Deletes the entity type's config, then clears the metadata index on every general row naming "
+                    + "the type and drops its entity table (recorded entity data is deleted). Repeatable until the table "
+                    + "is gone.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "204", description = "Deleted"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
+            description = "No such entity type (neither its config nor its table exists) (ERR_NOT_FOUND)",
+            content = @io.swagger.v3.oas.annotations.media.Content(mediaType = "application/problem+json",
+                schema = @Schema(type = "object"))),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+            description = "Compaction holds the entity type or a general table whose index must be cleared, or the "
+                    + "clearing kept conflicting with concurrent writes (ERR_CONFLICT). The table and index are "
+                    + "unchanged; the config may already be deleted. Retry the DELETE.",
+            content = @io.swagger.v3.oas.annotations.media.Content(mediaType = "application/problem+json",
+                schema = @Schema(type = "object")))
+    })
     public ResponseEntity<Void> deleteEntityType(@PathVariable String type) throws SQLException {
-        config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
-        List<String> mappedTopics = config.listSources(type).stream().map(EntitySourceConfig::topic).toList();
-        indexScrub.scrubThenDrop(type, mappedTopics, () -> {
-            boolean deleted = config.deleteEntityType(type);
-            if (!deleted) {
-                throw ResourceNotFoundException.entityType(type);
-            }
-            // dropEntityTable() likewise wraps its DROP TABLE DDL in synchronized(conn)
-            // against the same shared duckDB connection instance — see the comment on
-            // schemaManager.createEntityTable() above.
-            schemaManager.dropEntityTable(type);
-        });
-        publish(type, "deleted");
+        SchemaManager.validateEntityType(type);
+        boolean configured = config.findEntityType(type).isPresent();
+        if (!configured && !indexScrub.entityTableExists(type)) {
+            throw ResourceNotFoundException.entityType(type);
+        }
+        List<String> mappedTopics = configured
+                ? config.listSources(type).stream().map(EntitySourceConfig::topic).toList() : List.of();
+        if (configured) {
+            config.deleteEntityType(type);
+            publish(type, "deleted");
+        }
+        router.reload();
+        // dropEntityTable() wraps its DROP TABLE DDL in synchronized(conn) against the shared duckDB connection
+        indexScrub.scrubThenDrop(type, mappedTopics, () -> schemaManager.dropEntityTable(type));
         return ResponseEntity.noContent().build();
     }
 

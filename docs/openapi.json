@@ -551,6 +551,8 @@
       },
       "delete" : {
         "tags" : [ "entity-controller" ],
+        "summary" : "Delete an entity type",
+        "description" : "Deletes the entity type's config, then clears the metadata index on every general row naming the type and drops its entity table (recorded entity data is deleted). Repeatable until the table is gone.",
         "operationId" : "deleteEntityType",
         "parameters" : [ {
           "name" : "type",
@@ -561,8 +563,28 @@
           }
         } ],
         "responses" : {
-          "200" : {
-            "description" : "OK"
+          "204" : {
+            "description" : "Deleted"
+          },
+          "404" : {
+            "description" : "No such entity type (neither its config nor its table exists) (ERR_NOT_FOUND)",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "Compaction holds the entity type or a general table whose index must be cleared, or the clearing kept conflicting with concurrent writes (ERR_CONFLICT). The table and index are unchanged; the config may already be deleted. Retry the DELETE.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
           }
         }
       }
@@ -2429,7 +2451,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Truncate entity cassette",
-        "description" : "Permanently deletes all recorded events for the given entity type from `lake.main.entity_{entityType}`. Returns the number of deleted rows. This operation cannot be undone.",
+        "description" : "Permanently deletes all recorded events for the given entity type from `lake.main.entity_{entityType}`. Returns the number of deleted rows. This operation cannot be undone. In the same transaction, the metadata index of the deleted events' general rows stops naming the type.",
         "operationId" : "truncateEntityCassette",
         "parameters" : [ {
           "name" : "entityType",
@@ -2471,7 +2493,7 @@
             }
           },
           "409" : {
-            "description" : "Compaction is currently in progress on this entity type's cassette (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+            "description" : "Compaction is currently in progress on this entity type's cassette or on a general table whose index must be cleared, or the delete kept conflicting with concurrent writes (ERR_CONFLICT) — nothing was deleted; retry shortly.",
             "content" : {
               "application/problem+json" : {
                 "schema" : {

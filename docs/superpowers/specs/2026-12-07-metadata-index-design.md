@@ -625,10 +625,11 @@ tables (row per entity), and entity filters are `EXISTS` / `NOT EXISTS` probes. 
     entity delete (on the write channel's drain).
   - **Entity retention** (C3b): the general rows at the expiring entity rows' positions, in the transaction of the
     entity delete.
-  - **Entity truncate** (C4 rework): the general rows naming the type, per topic of the entity rows, bounded by their
-    `kafka_timestamp` range and newest `recorded_at`, in the transaction of the entity delete.
-  - **Entity-type delete** (C4 rework): every general row naming the type (topics of its entity rows and mappings),
-    with no time bound, before the DROP.
+  - **Entity truncate** (C4 rework): the general rows at the deleted entity rows' positions that still name the
+    type, decided on the snapshot of the transaction that deletes them (per topic, bounded by `kafka_timestamp`).
+  - **Entity-type delete** (C4 rework): after the config delete and a local router reload, every general row naming
+    the type (topics of its entity rows and mappings), with no time bound, before the DROP. Catalog-mode peers and
+    in-flight batches can still write rows naming it afterwards (documented window; a repeat delete clears them).
 
   The entity truncate and the entity-type delete run on their own connection with commit-conflict retry, then 409.
   Deleting general rows (topic retention, topic truncate) scrubs nothing. See `docs/metadata-index.md`.

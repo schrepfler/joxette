@@ -82,7 +82,8 @@ class CassetteLifecycleServiceRestoreResilienceTest {
                 recordingCoordinator, new ObjectMapper(),
                 new com.joxette.compaction.CompactionLockManager(duckDB, properties,
                         DuckDBTestSupport.newInstanceRegistry(duckDB)),
-                mock(com.joxette.recording.DuckLakeWriteChannel.class));
+                mock(com.joxette.recording.DuckLakeWriteChannel.class),
+                mock(com.joxette.index.EntityIndexScrubService.class));
 
         service.createSnapshot(SNAPSHOT_NAME);
     }

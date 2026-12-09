@@ -87,11 +87,12 @@ public class CassetteLifecycleService {
     public CassetteLifecycleService(Connection duckDB, JoxetteProperties properties,
                                     ConfigRepository configRepo, Optional<S3Client> s3Client,
                                     @Lazy RecordingCoordinator recordingCoordinator, ObjectMapper objectMapper,
-                                    CompactionLockManager compactionLocks, DuckLakeWriteChannel writeChannel) {
+                                    CompactionLockManager compactionLocks, DuckLakeWriteChannel writeChannel,
+                                    EntityIndexScrubService indexScrub) {
         this.duckDB               = duckDB;
         this.writeChannel         = writeChannel;
         this.compactionLocks      = compactionLocks;
-        this.indexScrub           = new EntityIndexScrubService(duckDB, compactionLocks);
+        this.indexScrub           = indexScrub;
         this.session              = new DuckDbSession(duckDB);
         this.configRepo           = configRepo;
         this.properties           = properties;
@@ -277,7 +278,10 @@ public class CassetteLifecycleService {
      */
     public long truncateEntityCassette(String entityType) throws SQLException {
         log.info("Truncating entity cassette for type '{}'", entityType);
-        return indexScrub.truncateEntityCassette(entityType);
+        com.joxette.db.SchemaManager.validateEntityType(entityType);
+        List<String> mappedTopics = configRepo.listSources(entityType).stream()
+                .map(com.joxette.management.EntitySourceConfig::topic).toList();
+        return indexScrub.truncateEntityCassette(entityType, mappedTopics);
     }
 
     // -------------------------------------------------------------------------

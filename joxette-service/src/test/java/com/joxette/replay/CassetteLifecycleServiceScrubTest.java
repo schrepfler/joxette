@@ -88,7 +88,8 @@ class CassetteLifecycleServiceScrubTest {
         writeChannel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props), new JoxetteMetrics(meters));
         writeChannel.start();
         service = new CassetteLifecycleService(recording.connection(), props, new ConfigRepository(conn, props),
-                Optional.empty(), null, new ObjectMapper(), locks, writeChannel);
+                Optional.empty(), null, new ObjectMapper(), locks, writeChannel,
+                new com.joxette.index.EntityIndexScrubService(conn, locks));
     }
 
     @AfterEach

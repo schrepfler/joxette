@@ -1719,7 +1719,8 @@ public class CassetteController {
         operationId = "truncateEntityCassette",
         summary = "Truncate entity cassette",
         description = "Permanently deletes all recorded events for the given entity type from `lake.main.entity_{entityType}`. " +
-                      "Returns the number of deleted rows. This operation cannot be undone."
+                      "Returns the number of deleted rows. This operation cannot be undone. In the same transaction, " +
+                      "the metadata index of the deleted events' general rows stops naming the type."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Number of deleted rows",
@@ -1728,7 +1729,7 @@ public class CassetteController {
                 examples = @ExampleObject(name = "result", value = "{\"deleted\": 17000}"))),
         @ApiResponse(responseCode = "400", description = "Invalid entity type name",
             content = @Content(schema = @Schema(type = "string"))),
-        @ApiResponse(responseCode = "409", description = "Compaction is currently in progress on this entity type's cassette (ERR_CONFLICT) — nothing was deleted; retry shortly.",
+        @ApiResponse(responseCode = "409", description = "Compaction is currently in progress on this entity type's cassette or on a general table whose index must be cleared, or the delete kept conflicting with concurrent writes (ERR_CONFLICT) — nothing was deleted; retry shortly.",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))

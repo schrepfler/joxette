@@ -516,9 +516,9 @@ class StreamSqlIndexEntityTest {
         writeChannel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
                 new JoxetteMetrics(new SimpleMeterRegistry()));
         writeChannel.start();
+        CompactionLockManager locks = new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn));
         return new CassetteLifecycleService(conn, props, new ConfigRepository(conn, props), Optional.empty(), null,
-                new ObjectMapper(), new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn)),
-                writeChannel);
+                new ObjectMapper(), locks, writeChannel, new com.joxette.index.EntityIndexScrubService(conn, locks));
     }
 
     /** Density (both steps), values over every dimension and every events page agree with and without {@code read}. */

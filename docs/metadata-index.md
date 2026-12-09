@@ -189,18 +189,27 @@ read decodes it).
   compaction holds a general table that needs scrubbing, the entity type is skipped this run (logged) rather than
   deleted unscrubbed. A repeat run issues no UPDATE: the entity rows are gone and scrubbed rows have no metadata.
 - **Entity truncate** (`POST /cassettes/entities/{type}/truncate`):
-  - the general rows naming the type are scrubbed in the transaction that deletes the entity rows;
-  - per topic of those rows, bounded by their `kafka_timestamp` range and newest `recorded_at` (a message recorded
-    after the delete's snapshot keeps its index);
-  - only general tables with VARIANT metadata, only rows still naming the type, so a repeat is a no-op.
-- **Entity-type delete** (`DELETE /entities/{type}`):
-  - every general row naming the type is scrubbed before the DROP, with no time bound, in the topics of its entity
-    rows and of its mappings;
-  - the locks stay held through the config delete and the DROP, so a type recreated under the same name can't match
-    the old ids through the index.
-- Both of these run on their own `duplicate()` of the shared connection, not the drain, because they can be large.
-  They take compaction's lock for the entity type and every general table they rewrite (409 when busy) and retry
-  commit conflicts, then answer 409 with nothing changed (`EntityIndexScrubService`).
+  - The transaction that deletes the entity rows also clears the general rows still naming the type, at those
+    rows' `(topic, partition, offset)`. Every copy of a message is cleared. Each topic's update is bounded by that
+    topic's entity rows' `kafka_timestamp` range.
+  - The topics and positions come from that transaction's own snapshot. A batch committed before it is deleted and
+    scrubbed together; one committed during it makes the commit conflict, which is retried.
+  - The general tables of the type's entity-row topics and mapped topics are locked up front. A table the
+    transaction finds beyond those (a topic newly routed to the type) is locked before it is rewritten, or the
+    truncate answers 409 with nothing changed.
+- **Entity-type delete** (`DELETE /entities/{type}`) runs in this order:
+  1. The config is deleted and the change published.
+  2. This node's router is reloaded, so its recorders stop naming the type.
+  3. Every general row naming the type is scrubbed (no time bound, topics of its entity rows and of its mappings).
+  4. The table is dropped while the scrub's locks are still held.
+  - It returns 404 only when neither the config nor the table exists, so a delete that failed with 409 can be
+    repeated.
+  - Remaining window: batches routed before the reload but still in the write channel, and catalog-mode peers that
+    reload on their own schedule, can write general rows naming the type after the scrub. Those rows name an id no
+    entity table has, like a quarantined partial write. Repeating the delete clears them while the table exists.
+- Both of these run on their own `duplicate()` of the shared connection (`http_timeout` 30 s), not the drain,
+  because they can be large. They take compaction's lock for the entity type and each general table they rewrite
+  (409 when busy) and retry commit conflicts, then answer 409 with nothing changed (`EntityIndexScrubService`).
 - **Only these four paths scrub, and only general rows:** GDPR delete, entity retention, entity truncate,
   entity-type delete. Deleting general rows (topic retention, topic truncate) leaves the entity rows' metadata as it
   is. Entity lanes don't read the index (deferred; see below), so this is harmless.
