@@ -1,6 +1,8 @@
 # Matcher editor with a live preview, and the "re-route a window" job: design
 
-Date: 2026-12-09. Status: design, not implemented.
+Date: 2026-12-09. Status: design, not implemented. Revised 2026-12-10 after review
+(`.superpowers/sdd/matcher-editor-spec-review.md`): preview sampling, the re-route job's pauses, lock lifetime,
+`known_entities` deltas, deletion ledger completeness, versions and many clarifications.
 
 Inputs:
 
@@ -52,15 +54,16 @@ range so they match the saved rules.
 
 ## 2. Non-goals
 
-- No change to routing semantics, the stamp (index spec §7) or what ingest writes. Saving behaves as today's
-  `PUT …/matchers` / `PUT …/index/fields`.
+- No change to entity routing semantics, the stamp (index spec §7) or what ingest writes for a given rule set. Saving
+  behaves as today's `PUT …/matchers` / `PUT …/index/fields` (plus `If-Match`). Two additions touch ingest: P2's new
+  tagging label sources (`labelFrom: value | firstKey`, §9.1) and P3's recorder pause gate (§11.5).
 - The editor preview never reads the metadata index. Index reads ship off (`joxette.index.read-enabled=false`), and the
   preview must be correct whatever the index switches say (§7.8).
 - No new timeline syntax. The `matcher:<type>` dimension already exists on the server; its UI wiring is phase P4 (§12).
 - No `name` alias for `messageType` in the API (index spec §14 q9): the UI maps "Name" to `messageType` in one place
   (`ui/src/lib/matchers.ts`) and the API stays as released.
-- No full-topic backfill, no automatic re-route on save, and no change to GDPR erasure semantics beyond the erasure
-  ledger in §11.5.
+- No full-topic backfill, no automatic re-route on save, and no change to GDPR erasure or truncate semantics beyond
+  recording them in the deletion ledger (§11.7, §11.8).
 
 ## 3. Information architecture
 
@@ -94,7 +97,7 @@ The page is deep-linkable for everything except the draft itself:
 |---|---|---|
 | `view` | `hits` (default) \| `entity` | Hits & misses or By entity. Tagging and indexed-field editors have only `hits`. |
 | `data` | `latest` (default) \| `window` \| `message` | Preview data mode (§7.1). `message` is only set when a message was handed over (§3.3). |
-| `from`, `to` | ISO instants | The window for `data=window`, written by the shared `TimeWindowUrlSync`/`TimeWindowBar`, same names as the timeline. |
+| `from`, `to` | ISO instants | The window for `data=window`, written by the shared `TimeWindowUrlSync`/`TimeWindowBar`, same names as the timeline. This is the app-wide window (`timeWindowStore`) on purpose: opening the topic timeline from the editor shows the same range. |
 | `sel` | `<partition>:<offset>@<epochMs>` | The selected message in the preview. |
 | `show` | `all` (default) \| `misses` \| `conflicts` \| `changed` | Filter of the messages table. |
 
@@ -111,7 +114,10 @@ matcher" / "Save as entity matcher") is retired in P2:
   "Message tagging rules" and one "Entity matchers · <type>" per type the topic feeds. It navigates to the editor with
   the peeked message in router state (`key`, `value`, `valueEncoding`, `headers`, as the playground receives it today)
   and `data=message`: the preview evaluates the draft on that message (supplied-message mode) and the message viewer
-  shows it for picking.
+  shows it for picking. The preview's `messages[].value` is a string: a peeked value with `valueEncoding: 'utf8'` is
+  sent as is; a `base64` value is decoded and sent when the bytes are valid UTF-8, else it is omitted and the editor
+  offers only key and header rules for that message ("binary value: value rules can't be tested on it"). The broker id is
+  dropped: topics are keyed by name.
 - For a broker topic that Joxette does not record, the item reads "Record this topic to build rules" and opens
   `AddTopicModal`: the preview endpoint and the rule APIs need a registered topic.
 - The old route stays one release as a redirect to `/topics/$topic/tagging` (router state is passed through when
@@ -144,7 +150,7 @@ One generic list editor, parameterised by a `RuleKind` adapter in `ui/src/lib/ru
 | Stored as | `entity_source_matchers` | `topic_message_type_matchers` (P2 model, §9.1) | `topic_indexed_fields` |
 | Identity | `id` (integer) | `id` (integer, P2) | `name` |
 | Order | `ordinal`, evaluation order | `ordinal`, evaluation order (P2) | `ordinal`, display order only |
-| Name | optional (`messageType`), shown as `#<position>` when absent | label: literal (required) or "from the extracted value" (§9.1) | required, `[a-z][a-zA-Z0-9_]{0,62}`, unique case-insensitively |
+| Name | optional (`messageType`), shown as `#<position>` when absent | label: literal (required), "from the extracted value" or "first object key" (§9.1) | required, `[a-z][a-zA-Z0-9_]{0,62}`, unique case-insensitively |
 | Source | `key` \| `value` \| `header` | same | same |
 | Expression | Jayway JSONPath for `value`; header name for `header`; none for `key` | same as entity matcher | `FieldPath` subset `$.a.b[0]`, ≤ 6 steps, for `value`; `[A-Za-z0-9._-]{1,128}` for `header`; none for `key` |
 | Type | – | – | `string` \| `long` \| `double` \| `boolean` \| `timestamp`, fixed once saved |
@@ -203,9 +209,11 @@ Three layers, cheapest first; none blocks typing:
 
 1. **Client, immediate:** source enum; expression required for `value`/`header`; header name pattern; `FieldPath`
    syntax and depth ≤ 6 for indexed fields (same regex as the timeline's `JSON_PATH`, built from `StreamLimits.SEGMENT`,
-   plus the depth check); field name pattern and case-insensitive uniqueness; caps; exact duplicates (same source and
-   expression twice for one list, a `400` on the server: the second can never win) are marked on the second row
-   ("never reached: same as #1").
+   plus the depth check); field name pattern and case-insensitive uniqueness; caps; exact duplicates are marked on the
+   second row ("never reached: same as #1"): for entity matchers the same source and expression, for tagging rules the
+   same source, expression and `labelFrom` (whatever the labels), for indexed fields the same source and expression
+   under two names (pointless: a warning in the editor; the server's field validation decides whether it is accepted).
+   The first two are a `400` on the server, because the second rule can never win.
 2. **Server, through the preview:** the preview validates the candidate like the write (index spec §6.4,
    `docs/metadata-index.md` "Preview"): a `400 ERR_VALIDATION` marks the draft invalid; the last valid preview stays on
    screen, dimmed, labelled "Preview of an earlier draft". P1 makes the error `field` precise (additive, the `message`
@@ -228,25 +236,39 @@ Save always sends the full ordered list, which is also the reorder operation:
 
 The response is the stored list; it replaces `base` and the draft (new ids appear), the `sessionStorage` draft is
 removed, and the queries `['entities', type, 'sources']`, `['topics', topic, 'index']` and the editor's own list
-query are invalidated. A `503 ERR_UPSTREAM_UNAVAILABLE` from the fields `PUT` means the list was stored but the
-topic's stamp couldn't be registered (`docs/metadata-index.md`): the editor treats it as saved, reloads, and shows "Saved;
-this node records the topic without metadata until its next reload".
+query are invalidated. A `503 ERR_UPSTREAM_UNAVAILABLE` from the fields `PUT` **with** `reason: "stamp-not-registered"`
+(an extension P1 adds to exactly that case) means the list was stored but the topic's stamp couldn't be registered
+(`docs/metadata-index.md`): the editor treats it as saved, reloads, and shows "Saved; this node records the topic without
+metadata until its next reload". Any other `503` (`GlobalExceptionHandler` maps every `SQLException` to it, so it may
+mean nothing was stored) keeps the draft and says "Not saved: the service is unavailable", with Retry.
 
 ### 5.6 Concurrency: list versions and `If-Match`
 
 `PUT` replaces the whole list, so two people editing at once would silently overwrite each other. P1 adds an
 optimistic version to every rule list:
 
-- `version` = the first 16 hex characters of SHA-256 over the canonical JSON of the stored list in order, including
-  ids, names, sources, expressions (and types for fields). Unlike the stamp it covers names, because a rename is a
-  change someone else would lose.
-- **Read:** new `GET /v1/entities/{type}/sources/{topic}/matchers` returns the ordered list with `ETag: "<version>"`;
-  `GET /v1/entities/{type}/sources` adds `matchersVersion` per source; `GET /v1/topics/{topic}/matchers` and
-  `GET /v1/topics/{topic}/index` add `ETag` / `fieldsVersion`.
+- `version` = the first 16 lower-case hex characters of SHA-256 over the UTF-8 **canonical JSON** of the stored list.
+  Unlike the stamp it covers names, because a rename is a change someone else would lose. Canonical JSON: an array in
+  evaluation (or display) order, one object per rule; every key always present, `null` for an absent value, keys in
+  lexicographic order, no insignificant whitespace, strings escaped as Jackson's default writer does, integers without
+  sign or leading zeros; ordinals are not included (the array position is the order). Keys per kind: entity matcher
+  `{id, idExpression, idSource, messageType}`; tagging rule `{id, idExpression, idSource, labelFrom, messageType}`;
+  indexed field `{expression, name, source, type}`. The format is fixed; a change would need a new prefix, so the version
+  is comparable across nodes and releases. Golden vectors in Java tests pin it (the UI never computes it).
+- **Read:** new `GET /v1/entities/{type}/sources/{topic}/matchers` returns `{version, matchers}` and `ETag:
+  "<version>"`; `GET /v1/entities/{type}/sources` adds `matchersVersion` per source; `GET /v1/topics/{topic}/index` adds
+  `fieldsVersion` in the body only (an `ETag` there would describe the whole plan, not the field list). P2 adds
+  `version` and `ETag` to `GET /v1/topics/{topic}/matchers` (tagging rules).
 - **Write:** the three `PUT`s accept `If-Match: "<version>"`. A mismatch is `412` with a new error code
   `ERR_PRECONDITION_FAILED` (a `JoxetteException` subclass, added to `docs/error-handling.md`) and the extension
   `currentVersion`. Without `If-Match` the `PUT` is unconditional, as today (scripts keep working). Every write response
-  (`PUT`, `POST`, `PATCH`, `DELETE`) carries the new `ETag`.
+  (`PUT`, `POST`, `PATCH`, `DELETE`) carries the new version in the body and as `ETag`.
+- **Atomic across nodes:** `synchronized(duckDB)` is per process, so the check alone would let two catalog-mode nodes
+  both pass it. Each `PUT` reads the stored list, computes its version, compares it with `If-Match` and replaces the
+  list in **one** DuckDB transaction on the config connection (`ConfigTransactions.run`). The catalog backend serialises
+  conflicting transactions; the loser's commit fails and is answered `412` after re-reading the version.
+- **CORS:** `WebConfig` adds `PATCH` to `allowedMethods` (the matcher and field `PATCH` endpoints exist but a cross-origin
+  UI can't call them today) and `exposedHeaders("ETag")`; the UI reads the version from the body anyway.
 - **UI on 412:** a dialog "These matchers were changed after you opened them" with a side-by-side diff of their list
   and your draft, and three actions: *Load theirs* (discard the draft), *Keep mine* (re-send with the new version;
   draft rules whose `id` no longer exists are sent without one and listed: "#2 was deleted by someone else and will be
@@ -314,8 +336,13 @@ the server has every sampled value parsed:
   rendered as in the canvas: "value · in 23 of 23 coverage messages · 9 distinct ids", "header · in 98 % of messages ·
   agrees with matcher 1".
 - **Dismiss** hides a suggestion for this browser (`localStorage`, per topic and type); Edit puts it in the add row.
-- Tagging rules get suggestions for *discriminators* instead: candidates present in ≥ 90 % of all messages with 2–50
-  distinct values that separate the stored groups (P2 uses the same request flag with `suggest: {kind: "messageType"}`).
+- Tagging rules get suggestions for *discriminators* instead (P2, `suggest: {kind: "messageType"}`): candidates (same
+  extraction as above, plus a `firstKey` candidate) present in ≥ 90 % of all sampled messages with 2–50 distinct values.
+  When the sample has at least two stored types, a candidate is kept if its **purity** is ≥ 0.95 (the share of messages
+  whose candidate value maps, by majority, to their own stored type) and ranked by purity, then presence. When there are
+  fewer than two stored types (a topic without tagging rules: everything is "(no type)"), it is kept if its normalised
+  entropy (Shannon entropy of its value distribution divided by log2 of its distinct count) is ≥ 0.5, so one dominant
+  value doesn't win, and ranked by fewest distinct values, then entropy. At most 5.
   Indexed fields get none from this panel; their author path is the message viewer and autocomplete.
 
 ### 6.3 Typing an expression
@@ -328,7 +355,8 @@ The expression input is a `StreamCombobox` (ARIA combobox, as in the timeline pi
   `$.offset`, `$.timestamp`) are mixed in. The editor strips the `$.value.` prefix (`$.value.a.b` → `$.a.b`), drops the
   envelope paths (the key is offered as `source: key` instead), and keeps only paths matching the timeline's
   `JSON_PATH`. The service walks at most `MAX_DEPTH` = 4 levels including `value`, so deeper paths are typed or picked
-  (§6.1). Indexed fields additionally drop paths deeper than 6 steps.
+  (§6.1). Indexed fields additionally drop paths deeper than 6 steps. The entity variant samples the whole entity table,
+  so its paths come from every topic feeding the type, not only this one; the list says so.
 - **Header names** for `source: header` from `GET /v1/timeline/header-keys` (as the timeline's header picker; top 20,
   typed text as `q` after 200 ms).
 - **Free text** is accepted and validated as in §5.4. Jayway syntax beyond simple paths (filters, `..`, wildcards) is
@@ -349,12 +377,12 @@ only; everything else defaults to the stored config on the server:
 
 | Mode | Request | Notes |
 |---|---|---|
-| Latest 500 | `from` = `/timeline/range` `from`, `to` = range `to` + 1 ms, `sample: 500`, `spread: "newest"` | The newest 500 recorded messages. Nothing recorded (`range` null/null): empty state. |
+| Latest 500 | `sample: 500`, `spread: "newest"`, no `from`/`to` | The newest 500 recorded messages of the topic (a new request form, §7.2: no window, so no range lookup is needed, also for `entity_only` topics). Nothing recorded: empty state. |
 | Timeline window | `from`, `to` from the page's window bar, `sample: 2000`, `spread: "even"` | Evenly spread over the window (§7.2). Default window: the last 24 h clipped to the recorded range. |
 | This message | `messages: [{key, value, headers}]` | Handed over from the broker page (§3.3); partition 0, offset 0, current time (server rule). |
 
-Every request of a mode after the first sends `sampleId` instead of `from`/`to`/`sample` (§7.3), plus
-`compare: true` and, in the entity editor, `suggest: {type: <type>}`.
+Every request carries `compare: true` and, in the entity editor, `suggest: {type: <type>}` (the first one of a mode
+too). Every request of a mode after the first sends `sampleId` instead of `from`/`to`/`sample` (§7.3).
 
 ### 7.2 Preview endpoint extensions (P1 unless marked)
 
@@ -363,17 +391,20 @@ hides what depends on them (`windowTotal`, compare, suggestions).
 
 | Member | Request / response | Behaviour |
 |---|---|---|
-| One row per position | request: both spreads (P1) | Sampling keeps one row per `(topic, kafka_partition, kafka_offset)`: the newest recorded copy (`QUALIFY row_number() OVER (PARTITION BY kafka_partition, kafka_offset ORDER BY recorded_at DESC) = 1` on the narrow first pass), so redelivered copies don't count twice. `windowTotal` counts positions. Entity-table sampling (`entity_only`) already samples distinct positions. |
-| `spread` | request: `newest` (default, today) \| `even` | `even`: a first query reads only `(kafka_partition, kafka_offset, kafka_timestamp, octet_length(kafka_value))` of the window, counts it (`windowTotal`), and keeps every k-th row in `(kafka_timestamp, kafka_partition, kafka_offset)` order with k = ⌈total / sample⌉; if the kept rows' value bytes exceed the 64 MiB cap, k grows until they fit (`truncated: true, truncatedReason: "bytes"`), so a cap thins the sample evenly instead of cutting off the older part. A second query fetches the kept rows by position within the window. Both on the timeline pool inside the existing 10 s sampling timeout. |
-| `windowTotal` | response | Rows in the window (both spreads; for `newest` from the same count query only when `spread=even`, else omitted). |
-| `sampleId` | response; request alternative to `from`/`to`/`sample`/`messages` | The evaluated sample is kept in memory on the node for 5 min after last use (LRU, at most 256 MiB of values per node). A request with `sampleId` skips sampling and evaluates the same messages, so counts compare across edits and the sampling query runs once per sample. Unknown or evicted id: `410` with a new error code `ERR_SAMPLE_EXPIRED` (a typed exception added to `docs/error-handling.md`); the UI then re-samples silently. "Refresh sample" in the preview header asks for a new sample. A node behind a load balancer without affinity just misses and re-samples. |
+| Window optional for `newest` | request | `sample` + `spread: "newest"` without `from`/`to` samples the newest messages of the whole topic (top-N by `kafka_timestamp DESC`). `from`/`to` remain required for `even`. |
+| One row per position | both spreads (P1) | The sample keeps one row per `(topic, kafka_partition, kafka_offset)`, the newest recorded copy, so redelivered copies don't count twice; the cost stays that of today's top-N or of the `even` pass, never a window function over the whole window. **`newest`:** a narrow top-N query reads the newest `sample × 1.1` rows (`kafka_partition`, `kafka_offset`, `kafka_timestamp`, `recorded_at`, value length) by `kafka_timestamp DESC`; Java keeps the newest-recorded copy per position; if fewer than `sample` positions remain, it reads the next `sample × 1.1` rows below the oldest one read, up to 3 top-ups (then the sample is just smaller); a second query fetches the payloads of the kept copies by `(kafka_partition, kafka_offset, recorded_at)`. **`even`:** see below. **Entity-table sampling** (`entity_only`, below) takes distinct positions the same way. |
+| `spread` | request: `newest` (default, today) \| `even` | `even`: a first query reads only `(kafka_partition, kafka_offset, kafka_timestamp, recorded_at, octet_length(kafka_value))` of the window in `(kafka_timestamp, kafka_partition, kafka_offset, recorded_at DESC)` order, counts it (`windowTotal`) and keeps every k-th row with k = ⌈total / sample⌉. Copies of one position are adjacent in that order, so the kept row is replaced by the first row of its position (the newest-recorded copy), and a position kept twice (k = 1) is kept once. If the kept rows' value bytes exceed the 64 MiB cap, k grows until they fit (`truncated: true, truncatedReason: "bytes"`), so a cap thins the sample evenly instead of cutting off the older part. A second query fetches the kept copies by `(kafka_partition, kafka_offset, recorded_at)` within the window. Both run under one caller deadline (below). |
+| `windowTotal` | response, `even` only | The number of **rows** in the window (redelivered copies included; counting positions would need the whole-window window function), labelled "rows" in the UI. Omitted for `newest`. |
+| `sampleId` | response; request alternative to `from`/`to`/`sample`/`messages` | The sampled messages (key, value and header bytes; parse trees are not kept) and the compare result (§7.8) are kept in memory on the node for 5 min after last use, LRU, within `joxette.index.preview.sample-cache-bytes` (default 256 MiB of message bytes; with Java object overhead budget about twice that in heap). One `even` sample can hold up to 64 MiB, so about four such samples fit per node; small ones many more. A `sampleId` is bound to its topic, sample source (`general` / `entity`) and sample spec; a request for another topic or source with it is a `400`. A request with `sampleId` skips sampling and compare and evaluates the same messages, so counts compare across edits. Unknown or evicted id: `410` with a new error code `ERR_SAMPLE_EXPIRED` (a typed exception added to `docs/error-handling.md`); the UI then re-samples silently. "Refresh sample" asks for a new sample. A node behind a load balancer without affinity just misses and re-samples. |
 | `winners` | response, per message | `{<type>: <ordinal>}`: the deciding matcher's position for every type with an id. Needed because `matched` carries matcher ids, which new draft matchers don't have. |
 | `compare` | request flag; response per message `stored`, totals `compare` | See §7.8. |
 | `suggest` | request `{type}` (P1) or `{kind: "messageType"}` (P2); response `suggestions[]` | See §6.2. Computed inside the 10 s evaluation budget; skipped when less than 1 s is left (`suggestionsTruncated: true`). |
 | `messageTypes` | request candidate (P2); response per message `messageType`, totals `typeHits: [{ordinal, hits}]` | Evaluates tagging rules (§9.2). Omitted: the stored rules. |
 | `fieldIssues` | response per message (P2) | `{<field>: "coerced" \| "invalid" \| "non_scalar" \| "too_long" \| "duplicate_key"}` for every field in `skipped`, so the editor can say why. |
 | Entity-table sampling | request on an `entity_only` topic (P1) | Today a `400`. Instead the window is sampled from the entity tables of the types the topic feeds: distinct positions (`topic`, `kafka_partition`, `kafka_offset`) of rows with `topic = ?` in the window, payload from any copy, same spreads and caps. Response flag `sampledFrom: "entity"` and per message `storedIn: <type>` (a type whose table holds it, for the record lookup of §6.1); the UI labels counts "only messages that matched an entity when recorded (unmatched ones were not stored)". |
-| Supersede | header `X-Joxette-Preview-Session: <uuid>` | A newer preview with the same session id cancels the older one still running on that node: its sampling statement is cancelled (`StreamQueryExecutor` run cancel) and its evaluation loop stops at the next message (the loop already checks its time budget per message). The older request answers `409 ERR_CONFLICT` `reason: "superseded"`, which the UI ignores. |
+| Supersede | header `X-Joxette-Preview-Session: <uuid>` | A newer preview with the same session id cancels the **evaluation** of the older one still running on that node (its loop already checks its time budget per message, and now a cancel token too). Sampling is shared, not cancelled: a newer request with the same session and sample spec while that sample is still being read attaches to the in-flight sampling and evaluates on its result, so a burst of edits during the first sample doesn't restart the query. A newer request with a different spec (mode or window changed) does cancel the older sampling. The older request answers `409 ERR_CONFLICT` with `reason: "superseded"`, which the UI ignores. |
+| Executor API | server (P1) | `StreamQueryExecutor` gains `query(sql, params, Deadline deadline, CancelToken token)`: one caller deadline across several statements (both sampling queries and compare share the 10 s), and a cancel token that cancels the running statement (today `Run.abort` is private and only interrupting the caller aborts). |
+| `reason` | every problem body (P1) | A generic `reason` extension on `JoxetteException` / ProblemDetail for machine-readable sub-cases (`superseded`, `sample-expired`, `stamp-not-registered`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing`, …), documented in `docs/error-handling.md`. |
 
 ### 7.3 Request lifecycle
 
@@ -388,7 +419,8 @@ hides what depends on them (`windowTotal`, compare, suggestions).
   "Refresh sample", samples again. "Latest 500" therefore does not drift while editing; the sample line says
   "sampled at 10:58" and offers Refresh.
 - **Caching:** TanStack Query key `['index-preview', topic, kind, scope, sampleId ?? sampleSpec, canonicalCandidate]`,
-  `staleTime` 5 min, so undo/redo and toggling views reuse results.
+  `staleTime` 5 min, so undo/redo and toggling views reuse results. The stored ids of compare don't depend on the draft:
+  the server computes them once per sample and keeps them with it (§7.2 `sampleId`), so edits never re-run that lookup.
 - **Errors** keep the last good result on screen, marked stale (§14).
 
 ### 7.4 Limits shown
@@ -399,10 +431,11 @@ hides what depends on them (`windowTotal`, compare, suggestions).
 | 64 MiB of sampled values (`truncatedReason: "bytes"`) | "Sample thinned to 1,412 messages: values exceed 64 MiB" (`even`) or "only the newest 1,412 fitted" (`newest`). |
 | 10 s evaluation (`truncatedReason: "time"`) | "Evaluated 1,630 of 2,000 messages within 10 s"; coverage numbers say "of 1,630". |
 | Sampling query timeout (`503`) | "The preview timed out reading the window: try a shorter window." with Retry. |
-| `windowTotal` | "sampled 2,000 of 71,782 messages, evenly spread". |
+| `windowTotal` (`even` only) | "sampled 2,000 messages, evenly spread over 71,782 rows". |
 
 Counts are over messages, not rows: the sample keeps one row per position (the newest recorded copy, §7.2), so a
-redelivered message counts once. The stored-id comparison (§7.8) still reads every stored copy.
+redelivered message counts once; only `windowTotal` counts rows. The stored-id comparison (§7.8) still reads every stored
+copy.
 
 ### 7.5 Hits & misses view
 
@@ -413,9 +446,14 @@ redelivered message counts once. The stored-id comparison (§7.8) still reads ev
   The lane caption gives "412 matched", "23 uncovered", "4 · 2 conflicts" as drawn.
 - **Renderer:** the stream timeline's `StreamCanvas` with `CanvasLane.mode = 'events'` and `StreamEvent`s synthesized
   from the preview messages (`lane` = message type, `colour` = the deciding matcher's label or `miss`), plus
-  `StreamLanes` for the gutter (pin and hide are local state; reorder off; colour picker off). `ColourLegend` shows the
-  matcher labels (`matcherLabel`: Name or `#<position>`) with the legend's hover highlight. The view uses the sample's
-  own span as its time axis (`View` from first to last timestamp), not the global window.
+  `StreamLanes` for the gutter (pin and hide are local state). `ColourLegend` shows the matcher labels (`matcherLabel`:
+  Name or `#<position>`) with the legend's hover highlight. The view uses the sample's own span as its time axis (`View`
+  from first to last timestamp), not the global window.
+- **Reuse needs new optional props (budgeted in P1):** `StreamLanes` requires `onReorder`, `onColour` and `lanesBy:
+  LaneDimension`, and `ColourLegend` requires `dimension: LaneDimension` and `filters: FilterChip[]` (dim-chip
+  semantics). P1 makes `onReorder` / `onColour` optional (absent: no drag, no colour picker), and widens the dimension
+  props to `LaneDimension | { kind: 'preview'; label: string }` so a "deciding matcher" colour dimension can be named
+  without pretending to be a timeline dimension; the legend's chip toggling is off when `filters` is absent.
 - **Coverage table** under the lanes, as drawn: Message type | Messages | Caught by (`#1 · 412`) | Uncovered |
   Conflicts (`2 (#1 gives another id)`). A conflict row names the later disagreeing matcher and the winner from the
   `conflicts` entries (`winnerOrdinal`, `ordinal`), with the two ids on hover. Clicking a row filters the messages table
@@ -459,9 +497,12 @@ How (`compare: true`, P1):
   `SELECT kafka_partition, kafka_offset, entity_id FROM lake.main.entity_<type> WHERE topic = ? AND kafka_timestamp
   BETWEEN ? AND ? AND (kafka_partition, kafka_offset) IN (<the sample's positions>)`, bounded by the sample's own min
   and max `kafka_timestamp`. Positions are bound as a `VALUES` list. There is no bucket pruning: the stored id is the
-  unknown. Entity tables are partitioned by `(bucket, epoch_month(recorded_at))` and sorted by `entity_id`, so the cost
-  is reading the five narrow columns of the row groups whose `kafka_timestamp` stats overlap the sample's span: small for
-  "Latest 500", up to the whole span of the table for a long window.
+  unknown. Entity tables are partitioned by `(bucket, epoch_month(recorded_at))` and sorted by `entity_id` within each
+  partition, so after compaction a row group's `kafka_timestamp` min/max spans most of its month and the time bound
+  prunes little: the query reads these narrow columns of the sample span's month partitions across all buckets. That is
+  cheap only while the recent files are still small and uncompacted; on a large, compacted table even "Latest 500" can
+  read a month of an entity table. The result is cached with the sample (§7.3), so it runs once per sample, and its
+  timeout never fails the preview (below).
 - **Message types** need no extra query: the sampling query also selects the general row's `message_type`
   (`stored.messageType`).
 - **Budget:** compare shares the 10 s sampling timeout but cannot fail the preview: on timeout or error it is dropped
@@ -472,7 +513,7 @@ How (`compare: true`, P1):
   a message *changed* = stored ids non-empty and the draft id not among them, *gained* = none stored and the draft finds
   one, *lost* = stored ids and the draft finds none. Messages whose general row exists but whose entity row doesn't
   (never matched, erased, expired, truncated, quarantined) count as "none stored".
-- **Erased ids (P3):** once the erasure ledger exists (§11.5), compare marks a draft id that the ledger lists
+- **Erased ids (P3):** using the erasure ledger (§11.7), compare marks a draft id that the ledger lists
   (`erased: true` on the message); such ids are not counted as *gained*, and the summary says "N messages carry an erased
   id; a re-route would not restore it".
 
@@ -512,8 +553,11 @@ metadata").
   - when the preview is truncated or compare was skipped, the numbers say "of the 1,630 evaluated" or the line is
     omitted with the reason;
   - actions: Cancel, Save, and (P3) "Save, then re-route a window…", which saves and on success opens the re-route
-    dialog (§11.13) prefilled with the preview's window (Timeline window mode) or the last 24 h.
-- A rename-only draft saves directly (names aren't in the stamp and change no stored data).
+    dialog (§11.14) prefilled with the preview's window (Timeline window mode) or the last 24 h.
+- A rename-only draft skips the compare lines (names aren't in the stamp and change no stored row) but still confirms in
+  one line: "New fixture rows recorded from now on get the message type 'marketSet v2' instead of 'marketSet'" (a
+  matcher's Name is written as new entity rows' `message_type`, `MessageRouter.routes`, which entity replay's
+  `message_types` filter reads).
 - When the topic's mode is `general`, the editor still works but shows the banner "This topic records in general mode:
   matchers run once its mode is both or entity_only" (the preview's `entities` warning), and Save says the same.
 
@@ -535,7 +579,8 @@ CREATE TABLE topic_message_type_matchers (
     label_from    VARCHAR NOT NULL DEFAULT 'literal' CHECK (label_from IN ('literal', 'value', 'firstKey')),
     id_source     VARCHAR NOT NULL CHECK (id_source IN ('key', 'value', 'header')),
     id_expression VARCHAR,
-    UNIQUE (topic, ordinal)
+    UNIQUE (topic, ordinal),
+    CHECK ((label_from = 'literal') = (message_type IS NOT NULL))
 );
 ```
 
@@ -553,7 +598,15 @@ CREATE TABLE topic_message_type_matchers (
 - API, mirroring index spec §4.4: `GET /v1/topics/{topic}/matchers` gains `id`, `ordinal`, `labelFrom` and `ETag`;
   new `PUT` (ordered list, `If-Match`), `POST` with `position`, `PATCH …/{id}`, `DELETE …/{id}`. `DELETE
   …/{messageType}` (non-numeric) and the label upsert of `POST` stay one release, deprecated as in index spec §4.6.
-  At most 32 rules; exact duplicates (same source, expression and label) are a `400`.
+  At most 32 rules; exact duplicates (same source, expression and `labelFrom`, whatever the labels: the second rule can
+  never win, as for entity matchers) are a `400`. As in `docs/metadata-index.md`, a stored pair of duplicates makes a
+  `PUT` of the list as stored a `400` naming both, until one is removed.
+- **Rolling upgrade and downgrade** (release note, as index spec §12): an older node's `upsertTopicMatcher` relies on
+  `ON CONFLICT (topic, message_type)` and fails once the table is rebuilt, and an older router reads `NULL` labels for
+  `value` / `firstKey` rules (it would tag nothing where new nodes tag). So: finish the rolling upgrade before editing
+  tagging rules (the API refuses tagging writes while `node_capabilities` shows a live node without
+  `tagging-rules-v2`, `409 ERR_CONFLICT` `reason: "rolling-upgrade"`), and use `value` / `firstKey` rules only after it.
+  A downgrade past P2 requires deleting `value` / `firstKey` rules and making literal labels unique per topic first.
 - Tagging rules are not part of the stamp (index spec §7.1), so saving them changes no metadata; it changes the
   `message_type` of new general rows and of new entity rows whose matcher is unnamed.
 
@@ -565,7 +618,7 @@ CREATE TABLE topic_message_type_matchers (
   Compare (`stored.messageType`) gives "12 would change type". No By entity view.
 - Suggestions: discriminators (§6.2); when the sample's values are mostly single-key objects whose keys differ, the
   first suggestion is a `firstKey` rule.
-- Save summary: changed types vs stored, untyped messages; "Save, then re-route a window…" with scope "message types"
+- Save summary: changed types vs stored, untyped messages; "Save, then re-route a window…" with the `messageTypes` scope
   preselected.
 
 ## 10. Indexed fields editor (P2)
@@ -583,8 +636,9 @@ CREATE TABLE topic_message_type_matchers (
   "Indexed fields are stored in the config but nothing is written until the metadata index is enabled".
 - Caps from `/config/runtime` (`joxette.index.max-fields-per-topic`, `max-members`); the counter "7 of 16 fields · 9 of
   32 members (2 entity types count 2 each)" follows index spec §5.7.
-- Save: `PUT …/index/fields` with `If-Match`; "Save, then re-index a window…" opens the re-route dialog with scope
-  "entities and index" (§11.2), which rewrites the window's metadata.
+- Save: `PUT …/index/fields` with `If-Match`; "Save, then re-index a window…" opens the re-route dialog with the `index`
+  scope (§11.2), which rewrites the window's metadata, on `general` topics too. On a topic with entity rules it also
+  re-routes ids where they differ from today's matchers; the dialog says so (§11.14).
 
 ## 11. Re-route a window (P3)
 
@@ -596,110 +650,200 @@ write for those messages **with the rules saved now**:
 - entity rows of every entity type the topic feeds (right id, bucket and `message_type`; rows added for newly matched
   messages, removed for messages that no longer match);
 - the general rows' `message_type` (tagging rules) and `metadata` (entities, matched, fields, stamp);
-- `known_entities` for every id it touched.
+- `known_entities` for every id it touched (§11.9).
 
 It never changes the rules, and it never touches rows outside the window, rows of other topics, or entity types the
-topic no longer feeds.
+topic no longer feeds (except to read them as sources, §11.3).
 
 ### 11.2 Scope
 
 `scope` is a non-empty subset of:
 
-- `entities` — entity rows of the topic for every entity type its current config routes (the types of its current
-  stamp, i.e. `MessageRouter.routedEntityTypes(topic)`), and the general rows' `metadata`. All routed types are always
-  processed together, because a general row's `metadata.entities` holds all of them: re-routing one type alone would
-  leave the row naming stale ids of another. This scope also re-indexes fields.
-- `messageTypes` — the general rows' `message_type`, and the `message_type` of the topic's entity rows whose deciding
-  matcher is unnamed (they inherit the general label).
+- `index` — allowed when the topic's pinned plan has entity rules or indexed fields. It rewrites the entity rows of
+  every entity type the topic's current config routes (`MessageRouter.routedEntityTypes(topic)`) and the general rows'
+  `metadata`. All routed types are always processed together (settled, §18: no per-type mode), because a general row's
+  `metadata.entities` holds all of them. On a topic with no routed types (a `general` topic with indexed fields) it only
+  rewrites the general rows' `metadata`: a fields re-index. On a topic with entity rules, a re-index after a fields-only
+  change also re-routes ids wherever the stored ids differ from today's matchers; the dialog says so and the estimate
+  shows the id-change line (§11.14).
+- `messageTypes` — the general rows' `message_type`, plus entity rows' `message_type` under this rule: the job
+  re-evaluates the message with the pinned rules and updates `message_type` only on stored entity rows whose (type,
+  position, `entity_id`) equals the pinned winner **and** whose pinned winning matcher is unnamed (those inherit the
+  general label). Every other entity row is left as it is (its id may be one today's matchers no longer produce; fixing
+  that is the `index` scope's job).
 
-With only `entities`, an unnamed matcher's entity rows take the general row's **stored** `message_type`; with only
-`messageTypes`, entity ids and metadata are left as they are.
+Where an unnamed winner's entity row needs a general label and the `messageTypes` scope is not selected, the label is the
+general row's **stored** `message_type`. On `entity_only` topics (no general row) the label is always computed with the
+pinned tagging rules on the payload, as ingest does.
 
 ### 11.3 Source messages
 
 - **`both` and `general` modes:** the general table `lake.main.general_<topic>`; every row in the window is a source
   message (copies of a redelivered message are processed together, by position).
 - **`entity_only`:** there is no general table. Source messages are the distinct positions `(topic, kafka_partition,
-  kafka_offset)` of the topic's rows in the entity tables of its routed types within the window, with the payload taken
-  from any copy. Messages that matched no entity type were never stored and can't be recovered (the canvas note). A
-  message whose stored rows would all disappear under the new rules (no type matches it any more) is **left as it is**
-  and counted `keptUnmatched`: deleting would destroy its only stored copy.
+  kafka_offset)` of the topic's rows within the window in the entity tables of its routed types **and** of any extra
+  `sourceTypes` named in the request (for example a type the topic was routed to before: "move this topic from type C to
+  type A and backfill A"). Extra source types are read-only: their rows are never rewritten. The payload is taken from
+  any copy. Messages that matched no entity type were never stored and can't be recovered (the canvas note). A message
+  whose stored rows in the routed types would all disappear under the new rules, and that has no row in an extra source
+  type, is **left as it is** and counted `keptUnmatched`: deleting would destroy its only stored copy.
 - **Rows without a source:** entity rows of the window whose position has no general row (general retention shorter
   than the entity type's, a topic truncate, a quarantined partial write) are never touched; counted `noSource`. The
   dialog warns when the window starts before the general table's oldest row (`/timeline/range`).
+- **`recorded_at` of an inserted entity row:** the oldest `recorded_at` among the stored entity rows it replaces at that
+  position (any routed or source type); without one, the oldest general copy's. Entity partitions and retention keep
+  following the original recording time, and a re-route never extends a row's life.
+- **Metadata of `entity_only` entity rows:** the pinned plan's metadata, as ingest writes it on entity rows (index spec
+  §5.6), under the same conditions as §11.6; otherwise `NULL`.
 
-### 11.4 Per chunk
+### 11.4 Planning
 
-The window is split into chunks of at most `joxette.reroute.chunk-messages` (default 50 000) source messages, as
-half-open `kafka_timestamp` ranges found by a planning scan of narrow columns (`kafka_timestamp` only, counted per
-minute). Each chunk:
+Planning runs once per job (and again for a chunk whose inputs changed, §11.5 step 4), on the job connection, with no
+locks and no pause:
 
-1. **Plan** (job connection, no locks): read the source messages (positions, `kafka_timestamp`, `recorded_at`, key,
-   value, headers, `message_type`, `metadata`), and for each routed type the stored entity rows at those positions
-   (`topic = ? AND kafka_timestamp` in the chunk AND position in the set; no bucket pruning, the stored id is unknown).
-   This lookup is exact by design: it takes no `recorded_at` slack for partition pruning (settled, §18), because the
-   entity writer stamps `recorded_at` separately from the general writer and a slack would miss late rows.
-2. **Compute** with the pinned rules (§11.9) through the router's own code (`MessageRouter` snapshot evaluation:
-   `MessageIndexer`, the `Label` rule, `computeBucket` with the type's current bucket count), so a re-routed row is
-   byte-for-byte what ingest would write for that message now, apart from the stored-text caveats of §7.9. The desired
-   set D = per (type, position) one entity row `{entity_id, bucket, message_type, metadata}`; S = the stored rows. A
-   stored row matches D when its (type, position, `entity_id`, `bucket`) equal a desired row's; copies of a redelivered
-   message that match are all kept (duplicates stay harmless, deduplicated on read).
-3. **Lock**: `CompactionLockManager.tryAcquireExclusive` (which also excludes same-process holders, as truncate, GDPR
-   delete and retention use it) for `topic:general_<topic>` (when the table exists) and `entity:<type>` for every routed
-   type. Busy (a merge, retention, an erasure, a truncate): wait with backoff, status `WAITING_LOCK`, up to
-   `joxette.reroute.lock-wait` (default 10 min), then the job stops as `INTERRUPTED` (resumable).
-4. **Apply**, in one DuckLake transaction:
-   - read the erasure ledger (§11.5) and the types' retention cutoffs **now**, after the locks;
-   - drop from D every row whose (type, id) is erased (`skippedErased`) or whose `recorded_at` is older than its type's
-     retention cutoff (`skippedExpired`);
-   - delete S \ D (rows whose id or bucket differs, or that the new rules don't produce) by exact row identity
-     (`topic`, position, `entity_id`, `recorded_at`);
-   - insert D \ S. An inserted row keeps the `recorded_at` of the entity row it replaces at that position, else the
-     general row's (oldest copy): entity partitions and retention keep following the original recording time, and a
-     re-route never extends a row's life;
+1. **Positions:** one narrow scan of the source (`kafka_timestamp`, `kafka_partition`, `kafka_offset`, `recorded_at`)
+   into a temporary table `rr_positions` on the job connection. Chunk boundaries are positions in
+   `(kafka_timestamp, kafka_partition, kafka_offset)` order, so a chunk can be split down to a single message, also
+   inside one millisecond. The window is refused above `joxette.reroute.max-window-messages` (default 10 000 000
+   positions), which bounds the temporary tables.
+2. **Stored rows S:** for each routed type (and extra source type), **one** scan of the entity table for the whole
+   window: `topic = ? AND kafka_timestamp BETWEEN <window bounds>` joined with `rr_positions`, projecting position,
+   `entity_id`, `bucket`, `recorded_at`, `message_type` and `metadata` into `rr_stored_<type>`. No bucket pruning (the
+   stored id is the unknown) and no `recorded_at` slack (settled, §18: the entity writer stamps `recorded_at`
+   separately from the general writer, so a slack would miss rows). Entity tables are sorted by `entity_id` within
+   `(bucket, epoch_month(recorded_at))` partitions, so after compaction a row group's `kafka_timestamp` range spans most
+   of a month and this scan reads the narrow columns of the window's months across all buckets. Doing it once per type
+   per job, instead of once per chunk, keeps that cost to one month-range scan per type.
+3. **Plan snapshot:** the DuckLake snapshot id the scans read (`current_snapshot()`), stored per chunk.
+
+### 11.5 Applying a chunk: brief cluster-wide pauses
+
+DuckLake fails a commit that deletes from or updates a table another transaction appended to meanwhile. A live topic
+appends to its general table about once per batch timeout (1 s), and every topic feeding an entity type appends to that
+type's table, on whichever nodes record them. A chunk apply therefore can't win commit races on a busy topic in a
+cluster. Instead each chunk is applied while recording of the affected topics is briefly paused **cluster-wide**
+(decision, §18):
+
+1. **Compute** D for the chunk in Java, from the chunk's source messages (read on the job connection by position) and S
+   from `rr_stored_*`, with the pinned rules (§11.11) through the router's own code (`MessageRouter` snapshot
+   evaluation: `MessageIndexer`, the `Label` rule, `computeBucket` with the pinned bucket count), so a re-routed row is
+   what ingest would write for that message now, apart from the stored-text caveats of §7.9. D = per (type, position)
+   one entity row `{entity_id, bucket, message_type, metadata, recorded_at}`. A stored row matches D when its (type,
+   position, `entity_id`, `bucket`) equal a desired row's; copies of a redelivered message that match are all kept
+   (duplicates stay harmless, deduplicated on read).
+2. **Lock, all or nothing** (`CompactionLockManager.tryAcquireExclusive`, which also excludes same-process holders, as
+   truncate, GDPR delete and retention use it), in a fixed order: `entity:<type>` for the routed types sorted by name,
+   then `topic:general_<normalized topic>` (`CompactionLockManager.targetForLakeTable`) when the table exists. If any
+   lock is busy (a merge, retention, an erasure, a truncate), every lock already taken is released before backing off;
+   `WAITING_LOCK` holds no locks. After `joxette.reroute.lock-wait` (default 10 min) the job stops as `INTERRUPTED`
+   (resumable).
+3. **Pause the affected topics:** the job's topic plus every topic currently mapped to any routed type with a mode that
+   writes entity rows (recomputed per chunk from `entity_source_mappings`).
+   - **Lease:** one row per topic in a new config table `recording_pauses (topic, job_id, generation BIGINT, expires_at
+     TIMESTAMPTZ, PRIMARY KEY (topic, job_id))`, with `expires_at` = now + `pause-max` + 1 s, announced through the
+     existing `ConfigEventBus` topic events (as `POST /topics/{topic}/pause` publishes `paused`), event
+     `maintenance-paused`. It is independent of the operator's `topic_configs.paused` flag, which is never touched: a
+     recorder records only while neither applies.
+   - **Gate:** each recorder closes a pause gate in front of routing (`TopicRecorder.buildWriteBatch`, before
+     `router.snapshot()`): records already polled stay buffered, unrouted. Batches already past the gate are in flight.
+   - **In-flight accounting** (also the basis of §11.11): `WriteBatch` gains `routingGeneration` (the router snapshot it
+     was routed with). Each node keeps a per-(topic, generation) in-flight counter, incremented when `buildWriteBatch`
+     takes the snapshot and decremented when the batch has been committed or dropped **and** its `known_entities` upsert
+     has finished, so a batch blocked in `writeChannel.submit` (backpressure) is still counted.
+   - **Acknowledgement:** a node acknowledges the pause for a topic once its gate is closed and that topic's in-flight
+     counters are all 0, by writing `recording_pause_acks (job_id, generation, node, topic, acked_at)`. Nodes that don't
+     record the topic acknowledge at once. The job polls the acks on its own connection every 20 ms until every **live**
+     node (§11.11) has acknowledged every affected topic.
+   - **Caps:** a pause lasts at most `joxette.reroute.pause-max` (default 2 s) from the lease write to the resume,
+     acknowledgements included, and the next pause starts no sooner than `joxette.reroute.pause-min-gap` (default
+     5 × `pause-max` = 10 s) after the previous one ended. Recording of the affected topics is therefore paused at most
+     about 17 % of the time while the job runs, and consumer lag stays bounded by about one pause.
+4. **Apply**, in one DuckLake transaction on the job connection, inside the pause:
+   - **Change check:** if any in-scope table (`general_<topic>`, the routed types' and extra source types' entity
+     tables) had a commit other than inserts since the chunk's plan snapshot (DuckLake's snapshot change list: deletes,
+     updates, file rewrites), the chunk's inputs may be stale: the job resumes recording, releases its locks, re-plans
+     the chunk's S (§11.4 step 2 restricted to the chunk's positions) and retries the chunk. Appends alone don't
+     invalidate S: rows appended after the plan were routed with the saved rules (§11.11) and are left alone.
+   - read the deletion ledger **now**, after the locks (§11.7), and the types' retention cutoffs and truncation
+     watermarks (§11.8);
+   - drop from D every row whose (type, id) is erased (`skippedErased`), whose `recorded_at` is older than its type's
+     retention cutoff (`skippedExpired`) or older than its type's truncation watermark (`skippedTruncated`);
+   - delete S \ D by exact row identity (`topic`, position, `entity_id`, `recorded_at`), with the chunk's
+     `kafka_timestamp` bounds in the predicate for pruning;
+   - insert D \ S;
    - `UPDATE` in place the rows of S ∩ D whose `message_type` or `metadata` differ;
-   - update the general rows per §11.4.1;
-   - commit. Rows appended after the plan step (late messages, redeliveries) are not in S and are left alone: they were
-     routed by the rules already saved (§11.9).
-5. **After commit** (shared connection, `synchronized(duckDB)`; one DuckDB transaction can write only one attached
-   database): `known_entities` per §11.7, then the job row's progress.
-6. Release the locks.
+   - update the general rows per §11.6;
+   - commit.
+   - Then, still inside the pause, write the `known_entities` deltas (§11.9) on the shared connection
+     (`synchronized(duckDB)`; one DuckDB transaction can write only one attached database).
+5. **Resume:** delete the lease rows and publish `maintenance-resumed`; then release the locks, but only once the apply
+   transaction has ended (below).
+6. **Budget:** the apply must commit within what is left of `pause-max` after the acknowledgements. If it doesn't, the
+   job cancels its statement (DuckDB interrupt through the job connection's cancel handle), waits for the rollback to
+   end, resumes recording, halves the chunk and retries. Chunks start at 2 000 messages and are resized after each apply
+   to take about half the budget (at most `joxette.reroute.chunk-messages`, default 50 000). A single message that can't
+   be applied within the budget fails the job (`error.reason = "chunk-too-slow"`).
+7. **Backstop:** a commit conflict (an appender the pause didn't cover: a topic mapped after the pause set was computed,
+   a node that joined during the pause) retries the chunk up to 5 times with backoff (200 ms, doubling), then halves
+   it; after `joxette.reroute.max-chunk-attempts` (default 20) the job stops as `INTERRUPTED`.
+
+**Lock lifetime (the erasure proof depends on it).** The locks are released only when the apply transaction has
+actually ended (committed or rolled back), never when the job merely stops waiting for it. Cancel, the budget, an
+interrupt or a node shutdown cancel the statement and wait; if the native call doesn't return within the lock-hold bound
+(`joxette.reroute.apply-end-wait`, default 10 min), the job thread gives up waiting and a completion callback on its own
+virtual thread releases the locks when the transaction does end (the `releaseLater` pattern of
+`CassetteLifecycleService.onDrain`), with a WARN. A user cancel never interrupts a running apply; it takes effect between
+chunks.
+
+**Crashes during a pause.** Recording always resumes on its own:
+
+- **The job's node dies:** the leases expire. Each recorder reopens its gate when `expires_at` passes **or** when
+  `pause-max` + 1 s have passed on its own monotonic clock since it closed the gate, whichever comes first, so clock
+  skew between nodes can't extend a pause. Its locks expire with their TTL (`compaction_locks.expires_at`) as for any
+  dead holder (`cleanLocksForDeadInstances`). The job is `INTERRUPTED` (§11.12).
+- **A recorder node dies:** it never acknowledges; the chunk's pause hits `pause-max`, recording resumes, and the chunk is
+  retried after the gap. Once the node stops being live (§11.11) it no longer counts. Its uncommitted batches are lost
+  with it and redelivered by Kafka to another node, which routes them with the saved rules.
+- **Stale leases** (a job that died before deleting them) are ignored once expired and deleted by the next lease write
+  or the job cleanup (§11.12).
 
 A chunk is idempotent: re-running it against its own result finds D = S and writes nothing, so a resumed or repeated job
 is safe.
 
-#### 11.4.1 General rows: the metadata invariant
+### 11.6 General rows: the metadata invariant
 
 Every path that changes entity rows while general rows stay must keep index and decode in agreement (index spec §8.3).
 The job uses one rule per source message, decided in the apply transaction:
 
 - **Write new metadata** (the pinned plan's JSON through `from_json(?, '<schema>')::VARIANT`, exactly as the writers
   bind it, index spec §5.2) when all of these hold: `joxette.index.enabled`, the topic's pinned plan is usable, its stamp
-  is in `metadata_index_stamps` with `written_from` set (checked once at job start and again before each chunk; the
-  scrub gate of `IndexedTopics` keys on it), and every routed type's entity rows at that position now equal D (nothing
-  of the message was skipped as erased or expired).
+  is in `metadata_index_stamps` with `written_from` set (checked at job start and again before each chunk; the scrub gate
+  of `IndexedTopics` keys on it), and every routed type's entity rows at that position now equal D (nothing of the
+  message was skipped as erased, expired or truncated, and it isn't `keptUnmatched`).
 - **Otherwise set `metadata = NULL`** if it isn't already (the same effect as the erasure scrub): the row falls back to
   decoding, whose probes read the entity rows as they now are.
 - Only rows whose `metadata` or `message_type` actually differ are updated (compared in Java on parsed values), so
   unchanged rows cost nothing but the read. With the index enabled, though, nearly every row of the window gets a new
-  stamp: an `entities` job is then a re-index of the window and rewrites its general files (compaction-sized, as the
-  canvas says).
+  stamp: an `index` job then rewrites the window's general files (compaction-sized, as the canvas says).
 - Entity rows inserted or updated by the job carry the same metadata text as their general row, or `NULL` under the
   second rule (index spec §5.6).
-- The job is thus a fifth path that removes entity rows while general rows stay, next to the four of index spec §8.3
-  (GDPR delete, entity retention, entity truncate, entity-type delete), and it keeps their invariant in the same
-  transaction; `docs/metadata-index.md`'s list is extended accordingly. On a topic without a written stamp
-  (`IndexedTopics`), no general row carries metadata, so the job neither reads nor nulls it there.
+- `metadata_index_stamps.written_from` is a flag, not a time bound: after a job, rows recorded before `written_from`
+  carry the stamp. Nothing reads it as a time (the scrub gate only tests that it is set); `docs/metadata-index.md` says
+  so.
+- The job is a fifth path that removes entity rows while general rows stay, next to the four of index spec §8.3 (GDPR
+  delete, entity retention, entity truncate, entity-type delete), and it keeps their invariant in the same transaction;
+  `docs/metadata-index.md`'s list is extended accordingly. On a topic without a written stamp (`IndexedTopics`), no
+  general row carries metadata, so the job neither reads nor nulls it there.
 - Re-routed rows are history: they are not published on the live recording bus, so open follow sessions don't see them.
 - Out of scope, as the index spec's known item for erasure: entity rows of types the topic no longer routes keep their
   metadata naming old ids of other types; no read uses those members (index spec §14 q11).
 
-### 11.5 GDPR erasure must not be undone
+### 11.7 Erasures must not be undone: the deletion ledger
 
 An erasure (`DELETE /v1/cassettes/entities/{type}/{id}`) deletes the id's entity rows and `known_entities` row and scrubs
 the general rows' metadata, but the general rows stay, payload included. Re-computing ids from them would re-create the
-erased entity. P3 therefore adds an **erasure ledger**, a plain DuckDB config table next to the others:
+erased entity. P1 therefore adds an **erasure ledger**, plain DuckDB config tables next to the others (truncations use
+the same "complete from" time, §11.8):
 
 ```sql
 CREATE TABLE IF NOT EXISTS entity_erasures (
@@ -711,7 +855,14 @@ CREATE TABLE IF NOT EXISTS entity_erasures (
 );
 
 CREATE TABLE IF NOT EXISTS entity_erasure_ledger_info (
-    installed_at TIMESTAMPTZ NOT NULL  -- one row, written when the table is first created (P1 upgrade)
+    installed_at  TIMESTAMPTZ NOT NULL,  -- one row, written when the first P1 node creates the tables
+    complete_from TIMESTAMPTZ            -- set once every live node records erasures and truncations (below)
+);
+
+CREATE TABLE IF NOT EXISTS node_capabilities (
+    node          VARCHAR PRIMARY KEY,   -- the instance id
+    capabilities  VARCHAR[] NOT NULL,    -- e.g. ['deletion-ledger']
+    updated_at    TIMESTAMPTZ NOT NULL
 );
 ```
 
@@ -719,185 +870,229 @@ CREATE TABLE IF NOT EXISTS entity_erasure_ledger_info (
 
 - `joxette.security.erasure-ledger-key` (`<keyId>:<secret>`, secret ≥ 32 bytes base64) is the current key; new rows are
   written with it. `joxette.security.erasure-ledger-previous-keys` lists retired keys in the same form. Key ids match
-  `[a-z0-9-]{1,32}`.
+  `[a-z0-9-]{1,32}`. Every node that serves erasures, previews (`erased`, §7.8) or re-route jobs needs the keys, not
+  only compaction nodes.
+- The secrets never appear in `/config/runtime`, logs or `/health` (only key ids do).
 - Digests must be stable across restarts and nodes, so there is no random per-process key (unlike the cursor signing
   key). When no key is set, erasures are **never blocked**: rows are written with a fixed derived key (key id
   `derived`, secret = SHA-256 of the constant `joxette-erasure-ledger-v1`) and a startup WARN says the ledger is guessable
   until a key is configured.
-- **Checks try every known key:** for each (type, id) the job computes the digest under the current key, every previous
-  key and `derived`, and looks up `(entity_type, key_id, id_digest)` for each; a hit under any of them counts as erased.
-  The job loads the type's ledger rows once per chunk (they are few) and checks in memory.
+- **Checks try every known key:** for each candidate (type, id) the job computes the digest under the current key, every
+  previous key and `derived`, and looks the digests up by key (`WHERE entity_type = ? AND (key_id, id_digest) IN (…)` for
+  the chunk's candidate ids; the ledger is never pruned, so it is never loaded whole). A hit under any key counts as
+  erased.
 - **Rotation:** add the new key as current and move the old one to `previous-keys`. Old rows stay valid because rows
   record their `key_id`; they can't be re-keyed (the ids are not stored), so a key must stay configured as long as rows
   with its `key_id` exist. If `entity_erasures` holds a `key_id` (other than `derived`) that no configured key provides,
   those erasures can no longer be checked: the service still starts and erasures keep working (they are never blocked),
-  but a startup WARN names the missing key ids, `/health` reports them (`erasureLedger.unknownKeyIds`, never secrets), and
+  but a startup WARN names the missing key ids, `/health` reports them (`erasureLedger.unknownKeyIds`), and
   `POST /reroute-jobs` refuses with `409 ERR_CONFLICT` (`reason: "erasure-ledger-key-missing"`) until the key is
   configured again.
 - **Re-route jobs require a configured key:** `POST /reroute-jobs` answers `409 ERR_CONFLICT` (`reason:
   "erasure-ledger-key-unset"`) while only `derived` is available. Rows written under `derived` before a key was set are
   still checked.
 
+**Order and proof.**
+
 - **Erasure writes the ledger first:** the GDPR delete inserts its row (`ON CONFLICT DO NOTHING`, shared connection)
   **before** taking compaction locks and deleting (today `deleteEntityFromCassette` takes the lock first; P1 moves the
-  ledger write ahead of it). If the delete then fails, the entry only blocks re-creation of an id
-  someone asked to erase, and the request is repeated anyway (it is idempotent). The ledger write ships in P1, so
-  erasures from then on are covered before the job exists.
-- **The job reads the ledger after taking its locks** (§11.4 step 4). Both orders are then safe: an erasure that
-  finished first is in the ledger and its id is skipped; an erasure that starts after the job's ledger read can't
-  proceed while the job holds `entity:<type>` (every erasure path takes that lock first with `tryAcquireExclusive` and
-  answers `409` when it is held, as during a merge), so it is repeated after the chunk, and its delete then removes every
-  row of the id, including rows the job just inserted, because erasure deletes by `entity_id` across the whole table
-  (`docs/metadata-index.md`, "Erasure is not bucket-pruned") and scrubs the general rows at their positions. An erasure
-  request during a running job can therefore get `409` and must be repeated, exactly as during a compaction merge; the
-  job releases its locks between chunks.
-- A message whose id is erased keeps no entity row for that type, and its general row gets `metadata = NULL` (§11.4.1).
-- **Erasures before the ledger:** ids erased before P1 aren't in it. A job whose window starts before
-  `entity_erasure_ledger_info.installed_at` is refused (`400 ERR_VALIDATION`, field `confirmPreLedgerErasures`) unless the
-  request carries `confirmPreLedgerErasures: true`. The re-route dialog shows a warning with a checkbox naming the risk
-  ("Erasures made before <installed_at> are not recorded: re-routing this window can re-create entities that were erased
-  then. I have repeated those erasure requests or accept the risk.") and sends the flag only when ticked; the flag is
-  stored on the job row. The release notes ask operators to repeat past erasure requests (idempotent: they now record
-  the ledger entry).
-- The ledger is never pruned in v1 (rows are 50 bytes); ingest does not consult it (new messages are new processing,
-  as today).
+  ledger write ahead of it). If the delete then fails, the entry only blocks re-creation of an id someone asked to erase,
+  and the request is repeated anyway (it is idempotent).
+- **The job reads the ledger inside the apply transaction, after taking its locks** (§11.5 step 4), on the job
+  connection (a DuckDB transaction may read `main` while it writes `lake`); there is no earlier read on the shared
+  connection. Both orders are then safe: an erasure that finished first is in the ledger and its id is skipped; an erasure
+  that starts after the job's ledger read can't proceed while the job holds `entity:<type>` (every erasure path takes
+  that lock first with `tryAcquireExclusive` and answers `409` when it is held, as during a merge), and the job holds it
+  until its apply transaction has ended (§11.5, lock lifetime). The erasure is repeated after the chunk, and its delete
+  removes every row of the id, including rows the job just inserted, because erasure deletes by `entity_id` across the
+  whole table (`docs/metadata-index.md`, "Erasure is not bucket-pruned") and scrubs the general rows at their positions.
+  An erasure request during a running job can therefore get `409` and must be repeated, as during a compaction merge;
+  the job releases its locks between chunks.
+- A message whose id is erased keeps no entity row for that type, and its general row gets `metadata = NULL` (§11.6).
+- The preview's `erased` flag (§7.8) discloses that an erasure happened for an id present in a sampled message. That is
+  acceptable behind the API key (§5.7), and stated in the API docs.
 
-### 11.6 Retention
+**Deletions the ledger doesn't know (decision, §18).** Erasures made before P1, and erasures served by not-yet-upgraded
+nodes during the P1 rolling upgrade, are not in the ledger:
 
-- The job never inserts an entity row older than its type's retention cutoff (`skippedExpired`), computed at apply time,
-  so it can't bring back data retention was about to delete or just deleted.
-- Retention and the job serialize per chunk through the compaction locks; a retention run that deletes rows of the
-  window between plan and apply simply makes the job's deletes find nothing.
-- General retention is not affected: the job only updates general rows.
+- Every node writes its capabilities (`deletion-ledger` from P1 on) to `node_capabilities` at startup and with each
+  heartbeat. A node that observes every live node (§11.11) with the capability, and `complete_from` unset, sets
+  `complete_from` = now. From then on every erasure and truncation is recorded.
+- A job whose window starts before `complete_from` (or while it is unset) is refused (`400 ERR_VALIDATION`, field
+  `confirmPreLedgerErasures`) unless the request carries `confirmPreLedgerErasures: true`. The dialog shows a warning
+  with a checkbox naming the risk ("Erasures and truncations made before <complete_from> are not recorded: re-routing
+  this window can re-create entities that were erased or truncated then. I have repeated those erasure requests or
+  accept the risk.") and sends the flag only when ticked; the flag is stored on the job row.
+- Release notes (P1): finish the rolling upgrade promptly; repeat erasure requests made before or during it
+  (idempotent: they now record the ledger entry).
+- The ledger is never pruned in v1 (rows are about 80 bytes); ingest does not consult it (new messages are new
+  processing, as today).
 
-### 11.7 `known_entities`
+### 11.8 Retention and truncation
 
-After each chunk commits, for every (type, id) the chunk removed or added, the row is recomputed from the entity table
-(`count(*)`, `min`/`max(recorded_at)`, distinct `topic`s; filtered on `entity_id IN (…)` only, without bucket pruning, so
-rows written under an earlier bucket count are included) and upserted, or deleted when the count is 0. It runs on the
-shared connection inside `synchronized(duckDB)`, in batches of 500 ids. A failure marks the job `knownEntitiesStale`
-(the lake data is already correct) and the job page offers "Rebuild known entities"
-(`POST /v1/cassettes/entities/rebuild-known-entities`). Erased ids have no rows and are never re-added.
+- **Retention:** the job never inserts an entity row older than its type's retention cutoff (`skippedExpired`), computed
+  at apply time, so it can't bring back data retention was about to delete or just deleted. Retention and the job
+  serialize per chunk through the compaction locks. General retention is not affected: the job only updates general
+  rows.
+- **Truncation:** an entity truncate (`POST /cassettes/entities/{type}/truncate`, which deletes every row of the type) or
+  an entity-type delete leaves the general rows, from which the job would re-create the rows. P1 adds a watermark table
+  `entity_truncations (entity_type VARCHAR, truncated_at TIMESTAMPTZ)`, written by both operations (shared connection,
+  before they delete, like the ledger). The apply skips every desired row whose `recorded_at` is older than the type's
+  newest `truncated_at` (`skippedTruncated`). A type deleted and created again keeps its watermark. Truncations before
+  `complete_from` are covered by the confirmation above.
+- A truncate, retention run or erasure between planning and apply is caught by the change check (§11.5 step 4) and the
+  chunk is re-planned.
 
-### 11.8 Where it runs; connections and conflicts
+### 11.9 `known_entities`
+
+The job knows exactly which entity rows it deleted and inserted, so it applies **deltas** instead of re-scanning the
+lake: no lake read happens for `known_entities`, and nothing touches object storage on the shared monitor.
+
+- Per (type, id): `message_count += inserted − deleted`; `first_seen` / `last_seen` widened by the inserted rows'
+  `recorded_at`; the chunk's topic added to `source_topics` when rows were inserted; `last_message_type` set from the
+  inserted row with the newest `recorded_at` when that is newer than `last_seen`. A row whose count reaches 0 or below is
+  deleted. Erased ids have no inserted rows and are never re-added.
+- The deltas are written inside the same pause as the chunk (§11.5 step 4), when no batch of the affected types is in
+  flight anywhere (the in-flight counters include each batch's `known_entities` upsert), so ingest's own incremental
+  upserts can't interleave and counts stay exact relative to the table's state before the chunk.
+- Bounds that would only shrink (an id that lost rows keeps its old `first_seen`/`last_seen`, a topic it no longer has
+  rows from stays in `source_topics`, and `last_message_type` isn't lowered) are left as they are: they can be wider than
+  the rows. The job reports `knownEntitiesApproximate: true` when any such id exists, and a failed delta write sets
+  `knownEntitiesStale: true`; both offer "Rebuild known entities" (`POST /v1/cassettes/entities/rebuild-known-entities`).
+
+### 11.10 Where it runs
 
 - **Placement:** on a node with the `compaction` role (CLAUDE.md, Compaction → Placement). `POST` stores the job as
   `PENDING` in `reroute_jobs` (a config table, so every node reads it); compaction-role nodes poll for pending jobs every
-  5 s and claim one with a conditional update (`SET status = 'RUNNING', node = ? WHERE id = ? AND status = 'PENDING'`).
-  `POST` answers `503` when `CompactionNodeAvailability.available()` is false. Cancel and status work from any node
-  through the row, so no request forwarding is needed.
+  5 s and claim one with a conditional update (`SET status = 'WAITING_CONFIG', node = ?, lease_until = ? WHERE id = ?
+  AND status = 'PENDING'`). `POST` answers `503` when `CompactionNodeAvailability.available()` is false. Cancel and status
+  work from any node through the row, so no request forwarding is needed.
 - **Connections:** never the shared monitor for lake work. The job has its own `DuckDBConnection#duplicate()`
-  (`rerouteDuckDbConnection` in `DuckDBConfig`, `http_timeout=30`, synchronized on itself) for planning, computing and
-  applying. The shared connection is used only for the short config-table writes (`reroute_jobs`, `known_entities`,
-  reading `entity_erasures` before the job starts), each inside `synchronized(duckDB)`.
-- **Commit conflicts:** DuckLake fails a commit that deletes from or updates a table another transaction appended to
-  meanwhile. Live recording of the topic appends to its general table and to the shared entity tables continuously, so:
-  - the apply transaction retries 5 times with backoff (200 ms, doubling), like retention;
-  - then the chunk is halved (down to 1 000 messages) and retried;
-  - then, if this node records the topic, the apply step runs on the write channel's drain between batches
-    (`DuckLakeWriteChannel.submitMaintenance`, on the drain's own connection), where no append of this process can commit
-    meanwhile. Drain chunks are sized adaptively to keep each apply under 500 ms (halving when exceeded), because
-    recorders wait while it runs; a task not started within 30 s is withdrawn and the chunk retried later;
-  - a topic recorded on another node (catalog mode) keeps retrying on the job's connection; after
-    `joxette.reroute.max-chunk-attempts` (default 20) the job stops as `INTERRUPTED`.
+  (`rerouteDuckDbConnection` in `DuckDBConfig`, `http_timeout=30`, synchronized on itself) for planning, computing,
+  reading the ledger and acknowledgements, and applying. The shared connection is used only for short config-table
+  writes (`reroute_jobs`, `recording_pauses`, `known_entities` deltas), each inside `synchronized(duckDB)`.
+- **Runner fencing:** the runner renews `reroute_jobs.lease_until` (now + 60 s) every 15 s with a conditional update
+  (`WHERE id = ? AND node = <self> AND status IN (running states)`), and repeats that check immediately before each
+  chunk's pause. If the update changes no row (another node marked the job `INTERRUPTED` after a missed heartbeat, and
+  maybe resumed it elsewhere), the runner stops without applying; the locks keep two applies apart meanwhile.
 - **Exclusivity:** one active job per topic (`POST` returns `409 ERR_CONFLICT` naming the active job; a claim that finds
-  another `RUNNING` job for the topic fails its own job), at most `joxette.reroute.max-concurrent` (default 1) per node.
+  another active job for the topic fails its own job), at most `joxette.reroute.max-concurrent` (default 1) per node.
   Compaction is not blocked for the job's duration: locks are held per chunk only.
-- **After the last chunk** the job asks the compaction singleton for a run on its targets (the routed entity types and
-  `general:<topic>`, as `POST /compaction/trigger` would) to merge the small files its inserts created; a busy singleton
-  is fine, the file-count monitor catches up.
+- **Tables:** the job never creates tables. Entity tables are created when the type is registered
+  (`SchemaManager.createEntityTable` from `EntityController`); a routed type without a table fails the job
+  (`error.reason = "missing-table"`).
+- **After the last chunk** the job asks the compaction singleton for a threshold-style run on its targets (the routed
+  types and `general:<topic>`, the target names `SingletonThresholdCompactionTrigger` uses; not the REST endpoint, which
+  only takes bare types or `general`) to merge the small files its inserts created; a busy singleton is fine, the
+  file-count monitor catches up.
 
-### 11.9 Pinning the rules
+### 11.11 Pinning the rules; every node must have applied them
 
-At start (claim), the job copies from the router snapshot the topic's rules it will apply: its `TopicIndexPlan` (entity
-rules with matcher ids, fields, schema, stamp), its tagging rules, and the routed types' bucket counts, into
-`reroute_jobs.pinned` (JSON), plus their `version`s (§5.6). Before each chunk it compares them with the live snapshot:
+At claim time, the job copies from the router snapshot the topic's rules it will apply: its mode, its `TopicIndexPlan`
+(entity rules with matcher ids, fields, schema, stamp), its tagging rules, and the routed types' bucket counts, into
+`reroute_jobs.pinned` (JSON), plus their `version`s (§5.6). The mode is pinned because a `both` → `entity_only` change
+keeps the stamp but changes where source messages come from. Before each chunk the job compares the pin with the live
+snapshot:
 
 - equal: continue;
-- different (someone saved again): the job stops as `SUPERSEDED` after the current chunk; chunks done stay consistent
-  with the rules they used, and the UI offers "Re-route again with the current rules" for the rest of the window.
+- different (someone saved again, or changed the mode): the job stops as `SUPERSEDED` after the current chunk; chunks
+  done stay consistent with the rules they used, and the UI offers "Re-route again with the current rules" for the rest
+  of the window.
 
 `POST` accepts the versions the UI saved (`expected: {matchersVersions, rulesVersion, fieldsVersion}`); a mismatch at
 `POST` is `412 ERR_PRECONDITION_FAILED`, so "Save, then re-route" can't start a job on someone else's newer rules
-without the user seeing them. `to` is capped at the job's start time: later messages are routed by the saved rules at
-ingest.
+without the user seeing them. `to` is capped at the claim time: later messages are routed by the saved rules at ingest.
 
-**Every live node must have applied the pinned rules first.** Peers reload on the config change event
-(`EntityConfigWatcher`), but a node can lag, and batches routed before its reload may still sit in its write channel. So
-each node reports the rules it has applied, and the job waits for all of them before its first chunk:
+**Applied-rules reports (decision, §18).** Peers reload on the config change event (`EntityConfigWatcher`), but a node
+can lag, and batches routed before its reload may still be in flight. So each node reports, per topic, the rules
+versions it has applied, and the job waits for all of them before its first chunk:
 
-- **What a node reports:** a map topic → applied rules version, the same `version`s the job pins (matchers per routed
-  type, tagging rules, fields, bucket counts). A node reports a topic's new version only after its router reloaded
-  **and** its write channel has committed or dropped every batch routed with an older snapshot. The drain tracks the
-  snapshot generation of each batch; the report waits for the oldest queued generation to pass the reload.
-- **Catalog mode:** a new column `joxette_instances.applied_rules JSON`, written with each heartbeat and right after such
-  a report.
-- **`pekko-management` mode:** each member publishes the same map through Pekko Distributed Data (an `LWWMap` keyed by
-  member address, updated with `WriteLocal` and gossiped). Live nodes are the `Up` members.
-- **Waiting:** after the claim the job is `WAITING_CONFIG` (a new status) until every live node reports the pinned
-  versions for the topic, polling every 2 s, for at most `joxette.reroute.config-sync-timeout` (default 2 min). Past
-  that it fails as `FAILED` with `error.reason = "config-not-applied"` and the lagging nodes named. A node that leaves
-  (no heartbeat, or no longer `Up`) stops counting.
-- **Delivery:** this may land late in P3, but P3 is not GA without it. Until it lands, P3 builds use an interim fixed
+- **What a node reports:** a topic's new versions only once its router has reloaded **and** no batch of that topic
+  routed with an older snapshot generation is in flight (the per-(topic, generation) counters of §11.5 step 3, which
+  cover batches from `router.snapshot()` to commit or drop, including those blocked in `writeChannel.submit`).
+- **Where:** a small config table `node_rule_reports (node VARCHAR, topic VARCHAR, versions JSON, updated_at
+  TIMESTAMPTZ, PRIMARY KEY (node, topic))`, written right after such a change and refreshed with each heartbeat. The same
+  table serves both clustering modes.
+- **Live nodes:** catalog mode, the `joxette_instances` rows with a live heartbeat; `pekko-management` mode, the cluster's
+  `Up` members. A single-node deployment waits only for itself.
+- **Waiting:** after the claim the job is `WAITING_CONFIG` until every live node reports the pinned versions for the
+  topic, polling every 2 s, for at most `joxette.reroute.config-sync-timeout` (default 2 min). Past that it fails as
+  `FAILED` with `error.reason = "config-not-applied"` and the lagging nodes named. A node that stops being live stops
+  counting.
+- With that, every row appended to the window after the job's plan was routed with the pinned rules, which is what lets
+  the change check of §11.5 ignore appends.
+- **Delivery:** this can land late in P3, but P3 is not GA without it. Until it lands, P3 builds use an interim fixed
   delay (`joxette.reroute.start-delay`, 30 s) and say so in the job's status.
 
-### 11.10 API
+### 11.12 API and lifecycle
 
 All under `/v1`, writes need `X-API-Key` (§5.7):
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/reroute-jobs` | Body `{topic, from, to, scope: ["entities", "messageTypes"], expected?}` → `202` with the job. `400` window invalid or longer than `joxette.reroute.max-window` (default 31 days), topic unknown or (for `entities`) routing no entity type; `409` active job for the topic, no erasure-ledger key configured, or a ledger key id no configured key provides (§11.5); `400` a window starting before the ledger's `installed_at` without `confirmPreLedgerErasures: true`; `412` stale `expected`; `503` no compaction node. Body also takes `confirmPreLedgerErasures`. |
+| `POST` | `/reroute-jobs` | Body `{topic, from, to, scope: ["index", "messageTypes"], sourceTypes?, expected?, confirmPreLedgerErasures?}` → `202` with the job. `400`: window invalid, longer than `joxette.reroute.max-window` (default 31 days) or above `max-window-messages`; topic unknown; `index` on a topic with neither entity rules nor indexed fields; `messageTypes` on a topic without tagging rules; `sourceTypes` on a topic that isn't `entity_only`; a window starting before the ledger's `complete_from` without `confirmPreLedgerErasures: true`. `409`: an active job for the topic, no erasure-ledger key configured, or a ledger key id no configured key provides (§11.7). `412`: stale `expected`. `503`: no compaction node. |
 | `GET` | `/reroute-jobs?topic=&limit=` | Jobs newest first (default 20). |
 | `GET` | `/reroute-jobs/{id}` | The job (below). |
-| `DELETE` | `/reroute-jobs/{id}` | Cancel: sets `cancel_requested`; a running chunk finishes or rolls back (its transaction is atomic), then `CANCELLED`. `PENDING` jobs are cancelled at once. Terminal jobs: `409`. |
+| `DELETE` | `/reroute-jobs/{id}` | Cancel: sets `cancel_requested`; status `CANCELLING` until the current chunk (and its `known_entities` deltas) has ended, then `CANCELLED`. A running apply is never interrupted (§11.5). `PENDING` and `WAITING_CONFIG` jobs are cancelled at once. Terminal jobs: `409`. |
 | `POST` | `/reroute-jobs/{id}/resume` | `INTERRUPTED` → `PENDING`, continuing at the first unfinished chunk; `409` if the pinned rules are no longer current (start a new job instead). |
 
-Job representation: `{id, topic, from, to, scope, status, node, createdAt, startedAt, finishedAt, pinned: {stamp,
-versions}, progress: {chunksTotal, chunksDone, messagesTotal, messagesDone, currentChunk: {from, to}, etaSeconds},
-counts: {messagesRead, entityRowsDeleted, entityRowsInserted, entityRowsUpdated, idsChanged, generalRowsUpdated,
-messageTypesChanged, metadataNulled, skippedErased, skippedExpired, keptUnmatched, noSource, conflictRetries,
-drainChunks}, knownEntitiesStale, error}`.
+Job representation: `{id (UUID string), topic, from, to, scope, sourceTypes, status, node, createdAt, startedAt,
+finishedAt, pinned: {stamp, versions, mode}, progress: {chunksDone, messagesTotal, messagesDone, currentChunk: {from,
+to}, etaSeconds}, counts: {messagesRead, entityRowsDeleted, entityRowsInserted, entityRowsUpdated, idsChanged,
+generalRowsUpdated, messageTypesChanged, metadataNulled, skippedErased, skippedExpired, skippedTruncated,
+keptUnmatched, noSource, conflictRetries, replans, pauses, pausedMillis}, knownEntitiesApproximate,
+knownEntitiesStale, confirmPreLedgerErasures, error: {reason, message, nodes?}}`. Chunks are sized adaptively, so
+progress counts messages, not chunks.
 
-`status` ∈ `PENDING`, `WAITING_CONFIG`, `RUNNING`, `WAITING_LOCK`, `CANCELLING`, `CANCELLED`, `SUCCEEDED`, `FAILED`, `SUPERSEDED`,
-`INTERRUPTED`. A node that starts up and finds its own jobs `RUNNING`, or any node that finds a `RUNNING` job whose node
-has no live `joxette_instances` heartbeat, marks it `INTERRUPTED`. Resuming is explicit, so an operator sees an
-interrupted rewrite instead of having it restart behind their back.
+`status` ∈ `PENDING`, `WAITING_CONFIG`, `RUNNING`, `WAITING_LOCK`, `CANCELLING`, `CANCELLED`, `SUCCEEDED`, `FAILED`,
+`SUPERSEDED`, `INTERRUPTED`. Transitions: `PENDING` → `WAITING_CONFIG` (claim) → `RUNNING` ⇄ `WAITING_LOCK` →
+`SUCCEEDED` | `FAILED` | `SUPERSEDED`; any non-terminal state → `CANCELLING` → `CANCELLED` (or straight to `CANCELLED`
+from `PENDING`/`WAITING_CONFIG`); a running state → `INTERRUPTED` when the runner's lease lapses (any node may mark it,
+§11.10) or its node restarts. Resuming is explicit, so an operator sees an interrupted rewrite instead of having it
+restart behind their back.
 
-`reroute_jobs` (config table, next to `export_jobs`): the columns above plus `pinned JSON`, `chunk_bounds JSON`,
-`cancel_requested BOOLEAN`. Terminal jobs are kept 90 days; it is also the audit history (what window, which rules,
-what changed).
+`reroute_jobs` (config table, next to `export_jobs`): the columns above plus `pinned JSON`, `progress JSON`,
+`cancel_requested BOOLEAN`, `lease_until TIMESTAMPTZ`. It is also the audit history (what window, which rules, what
+changed). A daily cleanup on compaction-role nodes deletes terminal jobs older than 90 days, and expired
+`recording_pauses`, `recording_pause_acks` and `node_rule_reports` rows of nodes that are no longer live.
 
-### 11.11 Observability
+### 11.13 Observability
 
 - Meters (no ids, offsets or job ids as tags): counter `joxette.reroute.rows{topic, outcome}` with `outcome` ∈
-  `inserted`, `deleted`, `updated`, `general_updated`, `skipped_erased`, `skipped_expired`, `kept_unmatched`;
-  timer `joxette.reroute.chunk{topic, path=job|drain}`; counter `joxette.reroute.conflicts{topic}`; gauge
-  `joxette.reroute.active` (retained in `JoxetteMetrics.retainedGaugeState`).
+  `inserted`, `deleted`, `updated`, `general_updated`, `skipped_erased`, `skipped_expired`, `skipped_truncated`,
+  `kept_unmatched`; timer `joxette.reroute.chunk{topic}`; timer `joxette.reroute.pause{topic}` (lease to resume);
+  counter `joxette.reroute.conflicts{topic}`; gauge `joxette.reroute.active` (retained in
+  `JoxetteMetrics.retainedGaugeState`). Recorders count gate waits in `joxette.recording.maintenance_pause{topic}`.
 - Telemetry: one root span `joxette.reroute` per job with `joxette.maintenance=true` and attributes mirroring the job
-  row's counts; chunk work as span events. Cross-thread work carries the `Observation` like other maintenance runs.
-- Logs: INFO at start (topic, window, scope, pinned stamp), per 10 chunks, and at the end with counts; WARN on
-  `INTERRUPTED`, `SUPERSEDED`, `knownEntitiesStale`.
+  row's counts; chunk work and pauses as span events. Cross-thread work carries the `Observation` like other maintenance
+  runs.
+- Logs: INFO at start (topic, window, scope, pinned stamp), every 10 chunks, and at the end with counts; WARN on
+  `INTERRUPTED`, `SUPERSEDED`, a pause that hit `pause-max`, an apply that outlived `apply-end-wait`,
+  `knownEntitiesStale`.
 
-### 11.12 UI
+### 11.14 UI
 
 - **Dialog** "Re-route a window" (from the editors' header and the save summary): From / To (prefilled), scope
-  checkboxes (only those the topic supports; `entities` labelled "Entity ids and metadata index", `messageTypes`
-  "Message types"), the explanation from the canvas ("Re-extracts entities and message types for recorded messages in the
-  range with today's rules, rewriting the affected files (compaction-sized work, runs on the compaction node)"), the
-  `entity_only` note when it applies, the pre-ledger erasure warning and checkbox when the window starts before the
-  ledger's install time (§11.5), and an **estimate**: a preview with `spread: "even"` and
-  `compare: true` of the chosen window with the stored rules, giving "about 1.7 % of 718,204 messages would change"
-  (extrapolated from the sample, labelled as such). Start sends `POST /reroute-jobs` with `expected`.
+  checkboxes (only those the topic supports; `index` labelled "Entity ids and metadata index", `messageTypes` "Message
+  types"), for `entity_only` topics an optional "Also read rows from" type list (`sourceTypes`), the explanation from the
+  canvas ("Re-extracts entities and message types for recorded messages in the range with today's rules, rewriting the
+  affected files (compaction-sized work, runs on the compaction node)"), the sentence "While the job runs, recording of
+  <topic> and N other topics feeding the same entity types pauses for up to 2 s at a time, at most every 10 s", the
+  `entity_only` note when it applies, the pre-ledger warning and checkbox when the window starts before `complete_from`
+  (§11.7), and an **estimate**: a preview with `spread: "even"` and `compare: true` of the chosen window with the stored
+  rules, giving "about 1.7 % of 718,204 messages would change" (extrapolated from the sample, labelled as such). For an
+  `index` job started from the indexed-fields editor on a topic with entity rules, the estimate also shows the id-change
+  line and the dialog says ids are re-routed too. Start sends `POST /reroute-jobs` with `expected`.
 - **Progress panel** (canvas `Tagging.dc.html`) wherever the topic shows (topic Settings view, the three editors): status
-  badge, "Day 4 of 7 · 412,880 of 718,204 messages", a progress bar (`role="progressbar"` with `aria-valuenow`), "1,204
-  messages got a different fixture id · 0 errors · about 6 min left", the `WAITING_LOCK` reason, and Cancel job. Polls
-  `GET /reroute-jobs/{id}` every 2 s while not terminal (TanStack Query `refetchInterval`), then shows the summary, any
-  `knownEntitiesStale` action, and Resume for `INTERRUPTED`.
+  badge, "412,880 of 718,204 messages", a progress bar (`role="progressbar"` with `aria-valuenow`), "1,204 messages got a
+  different fixture id · 0 errors · about 6 min left", the `WAITING_CONFIG` / `WAITING_LOCK` reason, "recording paused
+  37 times, 41 s in total", and Cancel job. Polls `GET /reroute-jobs/{id}` every 2 s while not terminal (TanStack Query
+  `refetchInterval`), then shows the summary, any `knownEntitiesApproximate` / `knownEntitiesStale` action, and Resume
+  for `INTERRUPTED`.
 - **History**: the topic Settings view lists the topic's last 20 jobs.
 - The editors hide "Re-route a window…" when `GET /v1/reroute-jobs` is `404` (an older server).
 
-### 11.13 Relation to the index spec's backfill sketch
+### 11.15 Relation to the index spec's backfill sketch
 
 Index spec §12 sketched a metadata-only backfill that must not stamp old rows with today's entity rules unless those
 rules equal the ones the rows were recorded with. The re-route job doesn't have that problem: it rewrites the entity rows
@@ -919,6 +1114,7 @@ is useful only with index reads on (default off):
   (cached per source and type, refreshed with the timeline's other suggestion queries); values stay ids, so URLs survive
   renames and reorders. Unknown ids show as `#?<id>`.
 - The editors' hits & misses lanes link "Open in timeline by matcher" (`lanesBy=matcher:<type>`) only when reads are on.
+  The link lives in the P1 editors but is added in P4 (it needs the parser change above); P1 shows no link.
 
 ## 13. Accessibility
 
@@ -931,7 +1127,8 @@ is useful only with index reads on (default off):
 - "Use as matcher" buttons in the message viewer are real buttons in tab order, revealed on focus, not only on hover.
 - Dialogs (save summary, conflict, re-route) use `ModalDialog` (focus trap, Escape, return focus). The progress bar
   announces status changes (running → waiting for lock → done) once each, not every poll.
-- Tests use axe as the existing `*.a11y.test.tsx` do.
+- Accessibility tests follow the existing `*.a11y.test.tsx` (RTL role and name queries, keyboard paths); the UI has
+  no axe dependency and this work doesn't add one.
 
 ## 14. Empty and error states
 
@@ -940,7 +1137,7 @@ is useful only with index reads on (default off):
 | No matchers yet | Empty list: "No matchers: <type> ids can't be extracted from this topic. Pick a field in a message or accept a suggestion." The preview still runs (everything uncovered) so suggestions appear. |
 | Nothing recorded / empty window | "Nothing recorded in this window" with a link to widen it; suggestions empty. |
 | Topic in `general` mode (entity editor) | Banner of §8. |
-| `entity_only` topic | Note on the sample line (§7.2) and in the re-route dialog (§11.3). |
+| `entity_only` topic | Note on the sample line (§7.2) and in the re-route dialog (§11.3, §11.14). |
 | `indexEnabled: false` | Info line: "The metadata index is off: matchers still route entity rows; indexed fields are not written." |
 | `currentPlanUsable: false` | Warning: "This node records the topic without metadata: its index plan failed to build or register. Routing is unaffected." |
 | Preview `400` | Rows marked (§5.4); last good preview dimmed "Preview of an earlier draft". |
@@ -949,23 +1146,27 @@ is useful only with index reads on (default off):
 | `401` | Read-only mode (§5.7). |
 | Save `400` / `409` | Rows marked; nothing saved. |
 | Save `412` | Conflict dialog (§5.6). |
-| Fields save `503` | "Saved; recorded without metadata until the next reload" (§5.5). |
+| Fields save `503` `reason: "stamp-not-registered"` | "Saved; recorded without metadata until the next reload" (§5.5). |
+| Any other save `503` | "Not saved: the service is unavailable", draft kept, Retry. |
 | Re-route `503` | "No compaction node is available to run the job." |
+| Re-route `409` (ledger key unset or missing, rolling upgrade) | The reason in words, with the property to set. |
+| Re-route `WAITING_CONFIG` too long / `config-not-applied` | "Waiting for <node> to apply the saved rules" / the failed nodes, with Re-route again. |
 | Re-route `INTERRUPTED` / `SUPERSEDED` / `FAILED` | Panel with the reason, counts so far and Resume / Re-route again. |
 
 ## 15. API changes at a glance
 
 | Phase | Change |
 |---|---|
-| P1 | `POST /topics/{topic}/index/preview`: `spread`, `windowTotal`, `sampleId` (`410 ERR_SAMPLE_EXPIRED`), `winners`, `compare`, `suggest {type}`, entity-table sampling for `entity_only`, `X-Joxette-Preview-Session`, indexed error `field` names. |
-| P1 | `GET /entities/{type}/sources/{topic}/matchers` (new, with `ETag`); `matchersVersion` in `GET /entities/{type}/sources`; `If-Match` on `PUT …/matchers`; `ETag` on matcher writes; `412 ERR_PRECONDITION_FAILED`. |
-| P1 | GDPR delete writes `entity_erasures` first (HMAC digests with key ids, `entity_erasure_ledger_info`, `joxette.security.erasure-ledger-key` / `-previous-keys`). |
-| P2 | Tagging rules model (§9.1): `GET/PUT/POST/PATCH/DELETE /topics/{topic}/matchers[/{id}]` with ids, ordinals, `labelFrom`, `ETag`/`If-Match`; deprecated label paths for one release. Preview: `messageTypes`, `typeHits`, per-message `messageType`, `fieldIssues`, `suggest {kind: "messageType"}`. `If-Match`/`fieldsVersion` on `PUT /topics/{topic}/index/fields`. |
-| P3 | `/reroute-jobs` (§11.10); `reroute_jobs` table; `rerouteDuckDbConnection`; `joxette.reroute.*` properties (`chunk-messages`, `lock-wait`, `max-chunk-attempts`, `max-concurrent`, `max-window`, `config-sync-timeout`, interim `start-delay`), shown in `/config/runtime`; compare `erased`; `confirmPreLedgerErasures`; applied-rules reports (`joxette_instances.applied_rules`, Distributed Data in pekko mode). |
+| P1 | `POST /topics/{topic}/index/preview`: `newest` without a window, one row per position, `spread=even`, `windowTotal` (rows), `sampleId` (`410 ERR_SAMPLE_EXPIRED`, bound to topic/source/spec, compare cached with it), `winners`, `compare`, `suggest {type}`, entity-table sampling for `entity_only` (`sampledFrom`, `storedIn`), `X-Joxette-Preview-Session` (cancels evaluation, shares in-flight sampling), indexed error `field` names. `StreamQueryExecutor` deadline + cancel token. Generic `reason` problem extension. |
+| P1 | `GET /entities/{type}/sources/{topic}/matchers` (new, `{version, matchers}` + `ETag`); `matchersVersion` in `GET /entities/{type}/sources`; `fieldsVersion` in `GET /topics/{topic}/index`; `If-Match` on `PUT …/matchers` and `PUT …/index/fields`, checked and applied in one transaction; version in every write body and `ETag`; `412 ERR_PRECONDITION_FAILED`; fields `503` `reason: "stamp-not-registered"`; CORS `PATCH` + `exposedHeaders("ETag")`. |
+| P1 | Deletion ledger: GDPR delete writes `entity_erasures` first (HMAC digests with key ids; `joxette.security.erasure-ledger-key` / `-previous-keys`, derived fallback key with WARN); entity truncate and entity-type delete write `entity_truncations`; `entity_erasure_ledger_info` (`installed_at`, `complete_from`); `node_capabilities`; `/health` `erasureLedger.unknownKeyIds`. |
+| P2 | Tagging rules model (§9.1): `GET/PUT/POST/PATCH/DELETE /topics/{topic}/matchers[/{id}]` with ids, ordinals, `labelFrom` (`literal` / `value` / `firstKey`), `version`/`ETag`/`If-Match`; deprecated label paths for one release; `tagging-rules-v2` capability and the rolling-upgrade `409`. Preview: `messageTypes`, `typeHits`, per-message `messageType`, `fieldIssues`, `suggest {kind: "messageType"}`. |
+| P3 | `/reroute-jobs` (§11.12) with `scope` `index` / `messageTypes`, `sourceTypes`, `expected`, `confirmPreLedgerErasures`; `reroute_jobs` table with runner lease; `recording_pauses`, `recording_pause_acks`, `node_rule_reports`; recorder pause gate, `WriteBatch.routingGeneration` and per-(topic, generation) in-flight counters; `rerouteDuckDbConnection`; `joxette.reroute.*` properties (`chunk-messages`, `lock-wait`, `apply-end-wait`, `pause-max`, `pause-min-gap`, `max-chunk-attempts`, `max-concurrent`, `max-window`, `max-window-messages`, `config-sync-timeout`, interim `start-delay`), shown in `/config/runtime`; compare `erased`. |
 | P4 | UI only. |
 
-Every change is documented in `docs/openapi.json` (regenerated, additions only except the deprecations), `docs/metadata-index.md`
-(preview, versions, ledger, re-route) and the CLAUDE.md REST tables.
+Every change is documented in `docs/openapi.json` (regenerated, additions only except the deprecations),
+`docs/metadata-index.md` (preview, versions, ledger, the fifth scrub path, `written_from` as a flag, re-route),
+`docs/error-handling.md` (`ERR_PRECONDITION_FAILED`, `ERR_SAMPLE_EXPIRED`, `reason`) and the CLAUDE.md REST tables.
 
 ## 16. Testing
 
@@ -975,58 +1176,86 @@ Every change is documented in `docs/openapi.json` (regenerated, additions only e
   id, re-add without id; `toEntries` per kind (ids kept, Name omitted when empty); session restore with a stale base.
   Parameterized tables (`it.each`) rather than repeated cases.
 - Path → expression: `SEGMENT` keys, bracket escaping, arrays, depth > 6 refused for fields; `$.value.` stripping and
-  envelope removal for the field suggestions endpoint; type and name proposal from a picked value.
-- Preview request builder per mode; latest-wins with fake timers (debounce, abort, stale response dropped, `sampleId`
-  reuse, `410` re-sample); aggregation of hits/misses lanes, coverage rows, by-entity lanes (top 20, "+N more", "No id"),
-  compare totals; save-summary lines including truncated and compare-skipped variants.
-- Components (RTL + axe): keyboard reorder and its announcement, inline edit Enter/Escape, conflict dialog actions,
-  read-only `401` mode, progress panel polling stop on terminal status.
+  envelope removal for the field suggestions endpoint; type and name proposal from a picked value; peeked base64 values
+  (UTF-8 decoded, binary refused).
+- Preview request builder per mode (Latest 500 without a window); latest-wins with fake timers (debounce, abort, stale
+  response dropped, `sampleId` reuse, `410` re-sample, `409 superseded` ignored); aggregation of hits/misses lanes,
+  coverage rows, by-entity lanes (top 20, "+N more", "No id"), compare totals; save-summary lines including truncated,
+  compare-skipped and rename-only variants; the fields `503` with and without `stamp-not-registered`.
+- Components (RTL, role queries): keyboard reorder and its announcement, inline edit Enter/Escape, conflict dialog
+  actions, read-only `401` mode, re-route dialog (pre-ledger checkbox gates Start, pause sentence), progress panel polling
+  stop on terminal status.
 
 **UI e2e (Playwright, mocked API, port 5179, `ui/e2e/matcher-editor.e2e.ts`):** open from the entity page; pick
 `$.coverage.fixtureId` in the message viewer → row added → preview re-requested with `sampleId` → counts update; accept
 and dismiss a suggestion; drag reorder and Alt+↓; Save → summary dialog → PUT body (ids, order) and `If-Match`; `412` →
-Keep mine; tagging editor with `labelFrom: value`; fields editor with a locked type and a `warnings[]` block; re-route
-dialog → job progress → cancel. Never the dev server on 5173 or a running Joxette.
+Keep mine; tagging editor with `labelFrom: value` and `firstKey`; fields editor with a locked type and a `warnings[]`
+block; re-route dialog → `WAITING_CONFIG` → progress → cancel (`CANCELLING` → `CANCELLED`). Never the dev server on 5173
+or a running Joxette.
 
 **Backend:**
 
-- Preview: `spread=even` picks every k-th row exactly and thins evenly at the byte cap; `windowTotal`; `sampleId` reuse,
-  eviction and `410`; `winners` for id-less matchers; compare with copies stored under different ids, erased and
-  quarantined positions, and its timeout fallback; suggestions thresholds and ranking (parameterized); entity-table
-  sampling for `entity_only`; supersede cancels the older request; error `field` names.
-- Versions: canonical version is order- and name-sensitive; `If-Match` match / mismatch / absent on all three `PUT`s.
-- Tagging migration (P2): a pre-migration table keeps its evaluation order and labels; `labelFrom: value` label rules
-  (length, charset → falls through); `labelFrom: firstKey` (parameterized: object, empty object, array, scalar, invalid
-  JSON, duplicate key anywhere, key failing the charset → no label and the next rule runs; key order as recorded).
-- Preview sampling keeps one row per position (the newest recorded copy) in both spreads; `windowTotal` counts positions.
-- Erasure ledger: digests stable across restarts; current, previous and `derived` keys all checked; startup refuses a
-  ledger `key_id` no configured key provides is reported (WARN, `/health`) and blocks re-route jobs but not erasures or
-  startup; erasures still succeed with no key (WARN); `POST /reroute-jobs` refuses
-  without a key and refuses a pre-ledger window without the confirmation flag.
+- Preview: `newest` without a window is a top-N (no whole-topic scan: assert the plan reads at most the newest row
+  groups); one row per position in both spreads (newest-recorded copy kept, top-up when duplicates leave it short);
+  `spread=even` picks every k-th row exactly, keeps one copy per position and thins evenly at the byte cap; `windowTotal`
+  counts rows; `sampleId` reuse, binding to topic/source/spec, eviction and `410`, compare computed once per sample;
+  `winners` for id-less matchers; compare with copies stored under different ids, erased and quarantined positions, and
+  its timeout fallback; suggestions thresholds and ranking, including discriminator purity and entropy (parameterized);
+  entity-table sampling for `entity_only`; supersede cancels evaluation but shares an in-flight sample of the same spec;
+  the executor's shared deadline and cancel token; error `field` names and `reason`s.
+- Versions: golden vectors for the canonical JSON of each kind; version order- and name-sensitive; `If-Match` match /
+  mismatch / absent on every `PUT`; two concurrent conditional `PUT`s on two connections (simulated nodes) → exactly one
+  succeeds.
+- Tagging migration (P2): a pre-migration table keeps its evaluation order and labels; the `label_from` / `message_type`
+  CHECK; duplicate rule (same source, expression, `labelFrom`); `labelFrom: value` label rules (length, charset → falls
+  through); `labelFrom: firstKey` (parameterized: object, empty object, array, scalar, invalid JSON, duplicate key
+  anywhere, key failing the charset → no label and the next rule runs; key order as recorded); the rolling-upgrade `409`.
+- Deletion ledger: digests stable across restarts; current, previous and `derived` keys all checked, looked up by digest;
+  a ledger `key_id` no configured key provides is reported (WARN, `/health`) and blocks re-route jobs but not erasures or
+  startup; erasures still succeed with no key (WARN); secrets absent from `/config/runtime`, logs and `/health`;
+  `complete_from` set only once every live node has the capability (a simulated old node keeps it unset); truncate and
+  type delete write `entity_truncations`; `POST /reroute-jobs` refuses without a key and refuses a window before
+  `complete_from` without the confirmation flag.
 - Re-route job on a real DuckLake (local `DATA_PATH`; inlining both on and off so inlined and Parquet rows are covered),
   written through the recorder's path:
   - **Exactness:** record a corpus with rules A, save rules B, re-route the whole window; then every entity table, every
-    general row's `message_type` and `metadata`, and `known_entities` equal a second lake that recorded the same corpus
-    with rules B from the start (per position; `recorded_at` excepted where the job keeps the original by design).
+    general row's `message_type` and `metadata`, and `known_entities` counts equal a second lake that recorded the same
+    corpus with rules B from the start (per position; `recorded_at` excepted where the job keeps the original by design).
+    The corpus avoids the known stored-text differences (§7.9): no null header values under header-sourced fields, keys
+    without `\xHH` sequences, header ids that are valid UTF-8; a separate parameterized test pins the job's behaviour on
+    each of those cases against the stored text.
   - **Index equals decode:** after the job, `MetadataIndexReadExactnessTest`'s comparison (density, values, events with
     `read-enabled` true vs false) holds on the re-routed window, including windows mixing pre-index rows, index-off jobs
-    (`metadata` nulled) and index-on jobs.
+    (`metadata` nulled) and index-on jobs, and a fields-only `index` job on a `general` topic.
   - **Erasure:** erase an id, re-route → no row of it anywhere, general metadata NULL at its positions; the race in both
-    orders (hooks between plan and apply, and an erasure waiting on the job's locks) never leaves a row of the erased id.
-  - **Retention:** rows older than the entity cutoff are neither inserted nor brought back; `recorded_at` kept.
-  - **`entity_only`:** re-attribution between types; `keptUnmatched` rows untouched.
+    orders (hooks between plan and apply, and an erasure answered `409` while the job holds the locks, then repeated)
+    never leaves a row of the erased id; **the apply outliving the job's wait** (a hook blocks the apply transaction past
+    `apply-end-wait`): the locks stay held until it ends, an erasure meanwhile gets `409`, and the released locks follow
+    the transaction's end.
+  - **Retention and truncation:** rows older than the entity cutoff or the truncation watermark are neither inserted nor
+    brought back; a truncate between plan and apply triggers a re-plan; `recorded_at` kept (oldest replaced copy).
+  - **`entity_only`:** re-attribution between routed types and from an extra `sourceTypes` type (left unchanged);
+    `keptUnmatched` rows untouched; inserted rows' `recorded_at` and metadata.
+  - **`messageTypes` scope:** only rows equal to the pinned winner with an unnamed winner are relabelled.
+  - **`known_entities`:** deltas equal a rebuild for counts; `knownEntitiesApproximate` when bounds would shrink.
   - **Idempotence and resume:** a second run of the same job writes nothing; kill after chunk k, resume, result equals an
-    uninterrupted run; cancel mid-chunk leaves the chunk fully applied or not at all (fault injection in the apply
-    transaction).
-  - **Conflicts:** a concurrent appender on the topic forces retries, halving and the drain path; results still exact.
-  - **Supersede and `412`:** rules changed mid-job → `SUPERSEDED` after the chunk; stale `expected` → `412`.
-  - **Config sync:** a node that hasn't reported the pinned versions (or still has older batches queued) keeps the job in
-    `WAITING_CONFIG`; past the timeout it fails as `config-not-applied` naming the node; a node that leaves stops
-    counting. Both clustering modes.
-  - Performance guard (not a CI gate): a 7-day, 1M-message window, wall time and bytes rewritten, with the index on and
-    off.
-- End-to-end (Testcontainers Kafka + service): save new matchers while recording, re-route the last hour while the topic
-  keeps receiving messages, then verify per position as above and that the recorder never degraded.
+    uninterrupted run; cancel during an apply lets it finish (or roll back on the budget) before `CANCELLED`.
+  - **Pauses:** a concurrent appender on the topic and on a sibling topic of a routed type, on two simulated nodes: each
+    chunk applies inside a pause, acknowledgements wait for in-flight batches including one blocked in
+    `writeChannel.submit`, no pause exceeds `pause-max`, gaps respect `pause-min-gap`, results still exact; a chunk that
+    overruns the budget is cancelled, rolled back, halved; the job's node killed during a pause → recorders resume within
+    `pause-max` + 1 s on their own clocks; a recorder that never acknowledges → the chunk is retried after the gap;
+    commit conflicts from an uncovered appender take the backstop path.
+  - **Fencing:** a runner whose lease was taken over stops before its next apply.
+  - **Supersede and `412`:** rules or mode changed mid-job → `SUPERSEDED` after the chunk; stale `expected` → `412`.
+  - **Config sync:** a node that hasn't reported the pinned versions, or still has a batch of an older generation in
+    flight (including one not yet submitted to the write channel), keeps the job in `WAITING_CONFIG`; past the timeout it
+    fails as `config-not-applied` naming the node; a node that stops being live stops counting. Both clustering modes.
+  - Performance guard (not a CI gate): a 7-day, 1M-message window, wall time, bytes rewritten, pause count and total
+    paused time, with the index on and off.
+- End-to-end (Testcontainers Kafka + service, two service instances in catalog mode): save new matchers while
+  recording, re-route the last hour while the topic and a sibling topic keep receiving messages, then verify per position
+  as above, that consumer lag stays bounded, and that no recorder degraded.
 
 ## 17. Phased delivery
 
@@ -1034,40 +1263,51 @@ Each phase ships on its own and leaves the product consistent.
 
 | Phase | Contents | Depends on |
 |---|---|---|
-| **P1** | Entity matcher editor (§4–§8): draft, list with DnD/keyboard, pick/suggest/type, both preview views, compare, save summary without the re-route button; preview extensions and list versions (§15 P1); `SourceCard` read-only with "Edit matchers"; topic Settings "Entity sources" links; erasure ledger write. | Release C of the index (as built) |
-| **P2** | Tagging rules model and editor (§9), indexed fields editor (§10), preview `messageTypes`/`fieldIssues`, playground retired (§3.3). | P1 components |
-| **P3** | Re-route job (§11) and its UI; applied-rules reports and the config wait (§11.9, required before P3 GA); "Save, then re-route…" and "Save, then re-index…" in all editors; compare `erased`. | P1 (ledger, versions); P2 for the tagging scope (a P3 before P2 offers `entities` only) |
-| **P4** | `matcher:<type>` timeline wiring (§12). | none (server already has it) |
+| **P1** | Entity matcher editor (§4–§8): draft, list with DnD/keyboard, pick/suggest/type, both preview views, compare, save summary without the re-route button; preview extensions, executor API and list versions (§15 P1); `StreamLanes` / `ColourLegend` optional props; `SourceCard` read-only with "Edit matchers"; topic Settings "Entity sources" links; the deletion ledger writes (erasures, truncations), key properties, `node_capabilities`. **Release note:** set `joxette.security.erasure-ledger-key` on every node; finish the rolling upgrade promptly (erasures served by older nodes during it are not recorded); repeat erasure requests made before or during it. | Release C of the index (as built) |
+| **P2** | Tagging rules model and editor (§9) with its migration, CHECK, capability gate and rolling-upgrade / downgrade release note; indexed fields editor (§10); preview `messageTypes` / `fieldIssues` / discriminator suggestions; playground retired (§3.3). | P1 components |
+| **P3** | Re-route job (§11) and its UI: planning, pauses with the recorder gate and in-flight generation accounting, lock lifetime, deltas, fencing; "Save, then re-route…" and "Save, then re-index…" in all editors; compare `erased`. The applied-rules reports and config wait (§11.11) may land late in P3 (interim fixed delay) but are required before P3 GA. | P1 (ledger, versions); P2 for the `messageTypes` scope (a P3 before P2 offers `index` only) |
+| **P4** | `matcher:<type>` timeline wiring (§12), including the editors' "Open in timeline by matcher" link. | P1 editors (for the link); the server already has the dimension |
 
 ## 18. Settled decisions and open questions
 
-Settled after review (2026-12-09):
+Settled after review (2026-12-09 and 2026-12-10):
 
-1. **Erasures before the ledger:** P3 refuses windows starting before the ledger's install time unless the request
-   carries `confirmPreLedgerErasures: true` (dialog warning + checkbox), plus a release note (§11.5). An explicit,
-   recorded acknowledgement beats a note nobody reads.
+1. **Deletions before the ledger:** P3 refuses windows starting before the ledger's `complete_from` unless the request
+   carries `confirmPreLedgerErasures: true` (dialog warning + checkbox), plus a release note (§11.7). An explicit,
+   recorded acknowledgement beats a note nobody reads; `complete_from` (not `installed_at`) also covers erasures served by
+   older nodes during the rolling upgrade, and the same time covers truncations.
 2. **Ledger digest:** HMAC-SHA-256 with a deployment key, rows carrying a `key_id`, all known keys checked, and a fixed
    derived key with a WARN when none is set, so erasures are never blocked; re-route jobs require a configured key
-   (§11.5). Digests must be stable and not brute-forceable.
+   (§11.7). Digests must be stable and not brute-forceable.
 3. **Preview and the API key:** the preview keeps requiring `X-API-Key` (§5.7). It is costly and shows message content;
    no exemption is worth a new rate limiter.
 4. **First object key:** tagging rules get `labelFrom: firstKey` with exact semantics (§9.1). The canvas's polymorphic
    topics need it, and Jayway can't express it.
-5. **Entity-row lookup:** the job stays exact, with no `recorded_at` slack (§11.4). Correctness outranks the scan cost.
-6. **Stragglers:** nodes report the rules they have applied, and the job waits for every live node, bounded, then fails
-   clearly (§11.9). Required before P3 GA, because a fixed delay can't prove the rules are applied everywhere.
+5. **Entity-row lookup:** the job stays exact, with no `recorded_at` slack (§11.4); the lookup runs once per type per
+   job to bound its cost. Correctness outranks the scan cost.
+6. **Stragglers:** nodes report the rules they have applied, counting batches from routing to commit, and the job waits
+   for every live node, bounded, then fails clearly (§11.11). Required before P3 GA, because a fixed delay can't prove the
+   rules are applied everywhere.
 7. **Per-type re-route:** none. Processing every routed type keeps `metadata.entities` consistent, and one mode is
    simpler.
-8. **Duplicate copies in the preview:** sampling keeps one row per position, the newest recorded copy (§7.2), so counts
-   are per message.
+8. **Duplicate copies in the preview:** the sample keeps one row per position, the newest recorded copy (§7.2), so counts
+   are per message. `newest` reads a top-N with top-ups and `even` dedups only kept rows, so neither scans the whole
+   window; `windowTotal` counts rows.
+9. **Progress on busy topics:** each chunk is applied during a brief cluster-wide pause of the topic and every sibling
+   topic feeding the routed types (leases, acknowledgements after in-flight batches drain, `pause-max` 2 s, gap ≥ 5×),
+   with the commit-conflict retry as a backstop (§11.5). DuckLake's append/delete conflicts make anything else unable to
+   progress in a cluster; the pause bounds lag and needs no remote drain.
+10. **Lock lifetime:** locks are released only once a started apply has ended (`releaseLater`), and a user cancel never
+    interrupts a running apply (§11.5). The erasure proof depends on it.
+11. **`known_entities`:** maintained by deltas written inside the pause, never by lake scans on the shared connection
+    (§11.9).
 
 Open questions:
 
-1. **Cost of one row per position on long windows.** The dedup window function runs over every row of the window's
-   narrow columns, inside the 10 s sampling timeout. If it times out on large windows, should `spread=even` dedup only the
-   kept rows (exact per message, but `windowTotal` would count rows), or should the UI cap the window length?
-2. **Key loss.** If a ledger key is lost, the rows written under it can no longer be checked and re-route jobs stay
-   refused. Is an explicit operator override (`joxette.security.erasure-ledger-abandoned-keys`, accepting that those erasures are
-   no longer honoured by re-route) needed, or is "restore the key" the only path?
-3. **Applied-rules map size.** `joxette_instances.applied_rules` holds one 16-hex version per (topic, rule set) on every
-   heartbeat. With many topics, should nodes report a single digest of the map plus the full map only when it changes?
+1. **Key loss.** If a ledger key is lost, the rows written under it can no longer be checked and re-route jobs stay
+   refused. Is an explicit operator override (`joxette.security.erasure-ledger-abandoned-keys`, accepting that those
+   erasures are no longer honoured by re-route) needed, or is "restore the key" the only path?
+2. **Report volume.** `node_rule_reports` holds one row per (node, topic), refreshed with every heartbeat. With hundreds
+   of topics, should nodes refresh only a digest of their map per heartbeat and rewrite rows only when it changes?
+3. **Pause set size.** An entity type fed by many topics makes every chunk pause all of them. Should the job refuse (or
+   warn) above some number of affected topics, or is the 2 s / 10 s bound enough whatever the count?
