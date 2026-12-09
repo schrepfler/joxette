@@ -154,6 +154,48 @@ class EntityIdExtractorTest {
         assertThat(extractor.extract(msg, IdSource.HEADER, "x-entity-id")).isEmpty();
     }
 
+    static Stream<Arguments> headerValueCorpus() {
+        return Stream.of(
+                Arguments.of("ascii", "ENT-1".getBytes(StandardCharsets.UTF_8), "ENT-1"),
+                Arguments.of("utf-8 multibyte", "\u00e9-\ud83d\ude00".getBytes(StandardCharsets.UTF_8), "\u00e9-\ud83d\ude00"),
+                Arguments.of("invalid utf-8", new byte[]{(byte) 0xC3, (byte) 0x28}, "wyg="),
+                Arguments.of("binary", new byte[]{0, 1, 2, (byte) 0xFF}, "AAEC/w=="),
+                Arguments.of("empty", new byte[0], ""),
+                Arguments.of("null", null, null));
+    }
+
+    /**
+     * A header matcher's id is the header's stored text ({@code CassetteBatchWriter.decodeHeaderValue}: UTF-8 if valid,
+     * else base64), the same text header fields, the timeline and the preview see. Valid UTF-8 is unchanged; a value
+     * that is not UTF-8 used to become replacement characters ({@code new String(bytes, UTF_8)}) and is now base64.
+     * A null value stays a failed extraction.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("headerValueCorpus")
+    void header_idIsTheStoredHeaderText(String name, byte[] value, String expected) {
+        List<KafkaMessage.Header> headers = new java.util.ArrayList<>();
+        headers.add(new KafkaMessage.Header("x-entity-id", value));
+        KafkaMessage msg = messageWithHeaders("orders.events", headers);
+
+        EntityIdExtractor.Extraction result = extractor.extractDetailed(msg, IdSource.HEADER, "x-entity-id", false);
+
+        if (value == null) {
+            assertThat(result.failed()).isTrue();
+            assertThat(result.value()).isEmpty();
+            return;
+        }
+        assertThat(result.failed()).isFalse();
+        assertThat(result.value()).hasValue(expected);
+        assertThat(expected).isEqualTo(com.joxette.recording.CassetteBatchWriter.decodeHeaderValue(value));
+        if (!"invalid utf-8".equals(name) && !"binary".equals(name)) {
+            assertThat(expected).as("valid UTF-8 is decoded as before").isEqualTo(new String(value, StandardCharsets.UTF_8));
+        }
+        // The preview rebuilds a sampled message's headers from the stored text's UTF-8 bytes: same id as ingest.
+        KafkaMessage stored = messageWithHeaders("orders.events", List.of(new KafkaMessage.Header("x-entity-id",
+                com.joxette.recording.CassetteBatchWriter.decodeHeaderValue(value).getBytes(StandardCharsets.UTF_8))));
+        assertThat(extractor.extract(stored, IdSource.HEADER, "x-entity-id")).isEqualTo(result.value());
+    }
+
     @ParameterizedTest(name = "{0} {1} -> {2}")
     @org.junit.jupiter.params.provider.CsvSource(nullValues = "NULL", value = {
             "KEY, NULL, true", "HEADER, x-id, true", "VALUE, $.a.b, true", "VALUE, $.a[0], true",

@@ -114,9 +114,11 @@ evaluated so far). The sampling query has its own 10 s timeout (`503`).
 Supplied messages get partition 0, offsets 0..n-1 and the current time. Sampled messages come from the general cassette
 (`entity_only` topics: supply messages instead; a topic with nothing recorded yet samples nothing) and are read on the
 stream timeline's pool (per-query `duplicate()`s of `streamsDuckDbConnection`), never on the shared connection.
-Header matchers and header fields on sampled messages see the stored header text, not the bytes ingest saw: a value that
-wasn't UTF-8 is stored base64 (ingest decodes the raw bytes), and a null value is stored as `""`, so their results can
-differ from ingest for binary or null header values. Keys are the stored text too (UTF-8, or base64).
+Header matchers and header fields on sampled messages see the stored header text, not the bytes ingest saw. A value that
+wasn't UTF-8 is stored base64, and ingest decodes it the same way (UTF-8 if valid, else base64; see "Header entity ids
+use the stored header text" below), so preview and ingest agree on binary values. A null value is stored as `""`: ingest
+fails that header matcher (counted as an extraction failure), while the preview sees `""`, so they can differ only for
+null header values. Keys are the stored text too (UTF-8, or base64).
 `POST …/matchers/preview` stays for single-expression checks.
 
 ### Deprecated (removed in the release after A)
@@ -324,3 +326,19 @@ now bind the key's UTF-8 bytes (NULL stays NULL), so every key is stored and `de
   before. For such a row whose stored bytes are not UTF-8 (`\xFF` stored as the byte 0xFF), replay still returns the
   escaped text it always did; one whose stored bytes are UTF-8 (`a\x5Cb` stored as `a\b`) now replays as the decoded
   text.
+
+### Header entity ids use the stored header text (behaviour change)
+
+A `header` entity matcher used to decode the header with `new String(bytes, UTF_8)`, while header fields, the stored
+header text (timeline, replay) and the preview use `decodeHeaderValue`: UTF-8 if valid, else base64. Matchers now use
+`decodeHeaderValue` too, so a header-sourced entity id is exactly the header text the timeline shows.
+
+- **Changed:** a matched header value that is **not valid UTF-8** used to give an id with replacement characters
+  (`U+FFFD`, e.g. bytes `C3 28` → `"\uFFFD("`), and now gives its base64 text (`"wyg="`). Messages with such headers
+  recorded after the upgrade land under the new id (and its bucket); entity rows recorded before keep the old id. To
+  follow one entity across the upgrade, query both ids.
+- **Unchanged:** valid UTF-8 values (ASCII, multibyte), the empty value (`""`), and a null value, which is still a failed
+  extraction (`joxette.recording.entity_extraction_failures`) so the next matcher runs.
+- No stamp or algorithm change: header fields already used `decodeHeaderValue`, so no indexed field value changes, and
+  an indexed row's `metadata.entities.<type>` was written by the same evaluation as its entity row (old rows: old id in
+  both places, new rows: new id in both), which is all entity reads rely on (spec 7.4).

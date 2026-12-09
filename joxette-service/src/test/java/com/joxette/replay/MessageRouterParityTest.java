@@ -33,7 +33,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class MessageRouterParityTest {
 
-    /** The pre-A10 {@code MessageRouter.route}, verbatim in behaviour, over the same config. */
+    /**
+     * The pre-A10 {@code MessageRouter.route}, verbatim in behaviour, over the same config. It evaluates matchers with
+     * today's {@link EntityIdExtractor}, so header ids follow its current decoding: since the header-decoding fix a
+     * value that is not UTF-8 yields its base64 text (as header fields and the timeline show it), not the replacement
+     * characters the pre-A10 router produced. Every header in this corpus is valid UTF-8, where nothing changed;
+     * {@code EntityIdExtractorTest.header_idIsTheStoredHeaderText} covers the rest.
+     */
     static final class LegacyRouter {
         private final MessageRouterTest.StubConfigRepository repo;
         private final EntityIdExtractor extractor = new EntityIdExtractor();

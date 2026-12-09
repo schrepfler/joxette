@@ -9,6 +9,7 @@ import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
 import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
 import com.joxette.index.ParsedValue;
 import com.joxette.management.IdSource;
+import com.joxette.recording.CassetteBatchWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -265,8 +266,11 @@ public class EntityIdExtractor {
     }
 
     /**
-     * The first header named {@code headerName}, as UTF-8. A first match with a null value (Kafka allows it) is a
-     * failed extraction, never an exception: it used to throw from {@code new String(null)} and fail the whole batch.
+     * The first header named {@code headerName}, as its stored text ({@link CassetteBatchWriter#decodeHeaderValue}:
+     * UTF-8 if valid, else base64), so the id is what header fields, the timeline and the preview see. Until this
+     * change a value that is not UTF-8 was decoded with {@code new String(bytes, UTF_8)}, i.e. replacement characters.
+     * A first match with a null value (Kafka allows it) is a failed extraction, never an exception: it used to throw
+     * from {@code new String(null)} and fail the whole batch.
      */
     private Extraction extractFromHeaders(KafkaMessage message, String headerName, boolean logFailures) {
         List<KafkaMessage.Header> headers = message.headers();
@@ -282,7 +286,7 @@ public class EntityIdExtractor {
                 }
                 return Extraction.failure(reason);
             }
-            return Extraction.of(Optional.of(new String(h.value(), StandardCharsets.UTF_8)));
+            return Extraction.of(Optional.of(CassetteBatchWriter.decodeHeaderValue(h.value())));
         }
         return Extraction.of(Optional.empty());
     }
