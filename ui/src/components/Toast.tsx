@@ -1,3 +1,4 @@
+import { Button } from '../design/primitives'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 
 interface ToastItem {
@@ -42,12 +43,13 @@ const toastStyles: Record<ToastItem['type'], React.CSSProperties> = {
 
 /** One toast. Its timer runs only while focus is outside it, so a keyboard user can reach the action. */
 function ToastView({ toast: t, onDismiss }: { toast: ToastItem; onDismiss(id: number): void }) {
+  const { action } = t
   const [held, setHeld] = useState(false)
   useEffect(() => {
     if (held) return
-    const timer = setTimeout(() => onDismiss(t.id), t.action ? 8000 : 3500)
+    const timer = setTimeout(() => onDismiss(t.id), action ? 8000 : 3500)
     return () => clearTimeout(timer)
-  }, [held, t.id, t.action, onDismiss])
+  }, [held, t.id, action, onDismiss])
   return (
     <div
       role={t.type === 'error' ? 'alert' : 'status'}
@@ -66,17 +68,18 @@ function ToastView({ toast: t, onDismiss }: { toast: ToastItem; onDismiss(id: nu
       }}
     >
       {t.message}
-      {t.action && (
-        <button
+      {action && (
+        <Button
           type="button"
+          size="sm"
           style={{ marginLeft: 12 }}
           onClick={() => {
-            t.action!.onClick()
+            action.onClick()
             onDismiss(t.id)
           }}
         >
-          {t.action.label}
-        </button>
+          {action.label}
+        </Button>
       )}
     </div>
   )
