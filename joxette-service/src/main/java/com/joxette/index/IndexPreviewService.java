@@ -92,6 +92,8 @@ public class IndexPreviewService {
     public static final String SESSION_HEADER = "X-Joxette-Preview-Session";
     private static final Pattern SESSION =
             Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+    /** {@code suggest.kind} of discriminator suggestions (spec 6.2, P2). */
+    public static final String SUGGEST_MESSAGE_TYPE = "messageType";
     /** Suggestions are skipped when less than this is left of the evaluation budget. */
     static final Duration SUGGESTION_RESERVE = Duration.ofSeconds(1);
     /** Window bounds outside years 1..9999 overflow the microsecond conversion or DuckDB's timestamps: a 400. */
@@ -111,9 +113,13 @@ public class IndexPreviewService {
             this(null, messageType, idSource, idExpression);
         }
     }
-    /** {@code type}: id suggestions for that entity type (P1); {@code kind: "messageType"}: discriminators (P2). */
-    @Schema(name = "IndexPreviewSuggest")
-    public record SuggestRequest(String type, String kind) {}
+    /**
+     * {@code type}: id suggestions for that entity type (P1); {@code kind: "messageType"}: discriminators for tagging rules
+     * (P2). Not both; any other {@code kind} is a 400.
+     */
+    @Schema(name = "IndexPreviewSuggest", description = "type: id suggestions for that entity type; kind \"messageType\": "
+            + "discriminator suggestions for tagging rules; not both")
+    public record SuggestRequest(String type, @Schema(allowableValues = {SUGGEST_MESSAGE_TYPE}) String kind) {}
     /**
      * A draft tagging rule (spec 9.1/9.2); {@code id} (optional) is one of the topic's stored rules' ids. Validated as the
      * {@code PUT …/matchers} entry is: {@code idSource} is required, {@code labelFrom} defaults to {@code literal}.
@@ -171,13 +177,24 @@ public class IndexPreviewService {
     public record CompareView(String status, Map<String, CompareTotals> perType) {}
     @Schema(name = "IndexPreviewAgreement")
     public record Agreement(int ordinal, int agreeing, int compared) {}
-    @Schema(name = "IndexPreviewSuggestion")
+    /**
+     * An id suggestion (P1: {@code labelFrom}, {@code purity} and {@code entropy} null) or a discriminator (P2, group
+     * {@code (all)}, {@code agreesWith} null, {@code nameHint} false): a {@code value} rule on (source, expression), or a
+     * {@code firstKey} rule (source {@code value}, expression null), with {@code purity} when the sample has at least two
+     * stored message types, else {@code entropy}; see {@link PreviewSuggester#discriminators}.
+     */
+    @Schema(name = "IndexPreviewSuggestion", description = "labelFrom, purity, entropy: discriminator suggestions only "
+            + "(suggest.kind messageType). labelFrom value: the rule labels a message with the value at (source, expression); "
+            + "firstKey: with the first key of the value's top-level object (expression null). purity (with at least two "
+            + "stored message types): the share of messages whose value maps, by majority, to their own stored type; else "
+            + "entropy: Shannon entropy of the value distribution divided by log2 of the distinct count")
     public record Suggestion(String source, String expression, String group, int groupSize, int present, int distinct,
-                             Agreement agreesWith, boolean nameHint) {}
+                             Agreement agreesWith, boolean nameHint,
+                             @Schema(allowableValues = {"value", "firstKey"}) String labelFrom, Double purity, Double entropy) {}
     @Schema(name = "IndexPreviewResponse", description = "suggestionsTruncated: suggestions skipped, less than 1 s of the "
             + "evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) "
-            + "dropped fields of uncovered messages, so a suggestion may be missing; typeHits: per tagging rule position "
-            + "that decided at least one evaluated message, its count")
+            + "dropped fields (of uncovered messages for id suggestions), so a suggestion may be missing; typeHits: per "
+            + "tagging rule position that decided at least one evaluated message, its count")
     public record PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits,
                                   Map<String, Long> fieldSkips, boolean truncated, String truncatedReason,
                                   boolean indexEnabled, boolean currentPlanUsable, String conflictCheck,
@@ -269,6 +286,13 @@ public class IndexPreviewService {
         if (suggestType != null && !TopicIndexPlan.ENTITY_TYPE.matcher(suggestType).matches()) {
             throw ValidationException.field("suggest.type", "must match " + TopicIndexPlan.ENTITY_TYPE.pattern());
         }
+        String suggestKind = req.suggest() == null ? null : req.suggest().kind();
+        if (suggestKind != null && !SUGGEST_MESSAGE_TYPE.equals(suggestKind)) {
+            throw ValidationException.field("suggest.kind", "must be " + SUGGEST_MESSAGE_TYPE);
+        }
+        if (suggestKind != null && suggestType != null) {
+            throw ValidationException.field("suggest", "send either type or kind, not both");
+        }
         // the candidate's types and the ones the draft names (an emptied type has no rules left: its stored ids are "lost")
         Set<String> compareTypes = new TreeSet<>(candidate.entityTypes());
         if (req.entities() != null) compareTypes.addAll(req.entities().keySet());
@@ -321,16 +345,18 @@ public class IndexPreviewService {
         // spec 7.2: suggestions are computed inside the evaluation budget, per message as it is evaluated
         PreviewSuggester.Accumulator suggester = suggestType == null ? null
                 : new PreviewSuggester.Accumulator(suggestType, draftKeys(candidate, suggestType), evaluation);
-        Evaluated ev = evaluate(candidate, sample.messages(), tagging, evaluation, suggester);
+        PreviewSuggester.Discriminators discriminators = suggestKind == null ? null
+                : new PreviewSuggester.Discriminators(discriminatorKeys(tagging), evaluation);
+        Evaluated ev = evaluate(candidate, sample.messages(), tagging, evaluation, suggester, discriminators);
         List<Suggestion> suggestions = List.of();
         boolean suggestionsTruncated = false;
         boolean suggestionsCapped = false;
-        if (suggester != null) {
-            suggestionsCapped = suggester.capped();
+        if (suggester != null || discriminators != null) {
+            suggestionsCapped = suggester != null ? suggester.capped() : discriminators.capped();
             if (ev.remainingMillis() < SUGGESTION_RESERVE.toMillis()) {
                 suggestionsTruncated = true;   // less than 1 s of the budget left (spec 7.2)
             } else {
-                suggestions = suggester.suggestions();
+                suggestions = suggester != null ? suggester.suggestions() : discriminators.suggestions();
             }
         }
         CompareView compareView = null;
@@ -467,6 +493,28 @@ public class IndexPreviewService {
         return keys;
     }
 
+    /**
+     * The tagging rules of the draft (or the stored ones) that discriminator suggestions repeat: {@code value} rules by
+     * (source, expression), the expression spelled as {@link #draftKeys} spells it, and a {@code firstKey} rule. Literal
+     * rules exclude nothing (a {@code value} rule on the same field labels differently).
+     */
+    static Set<PreviewSuggester.DKey> discriminatorKeys(List<TopicMatcherConfig> tagging) {
+        Set<PreviewSuggester.DKey> keys = new HashSet<>();
+        for (TopicMatcherConfig r : tagging) {
+            if (r.labelFrom() == LabelFrom.FIRST_KEY) {
+                keys.add(new PreviewSuggester.DKey("value", null, PreviewSuggester.FIRST_KEY));
+            } else if (r.labelFrom() == LabelFrom.VALUE && r.idSource() != null) {
+                String expression = switch (r.idSource()) {
+                    case KEY -> null;
+                    case HEADER -> r.idExpression() == null ? null : r.idExpression().trim();
+                    case VALUE -> PreviewSuggester.normalisePath(r.idExpression());
+                };
+                keys.add(new PreviewSuggester.DKey(r.idSource().getValue(), expression, PreviewSuggester.VALUE));
+            }
+        }
+        return keys;
+    }
+
     /** Supplied messages (no stored view), no tagging rules. */
     Evaluated evaluate(TopicIndexPlan candidate, List<KafkaMessage> messages) {
         return evaluate(candidate, messages.stream().map(m -> new PreviewSampler.SampledMessage(m, null, null, false)).toList(),
@@ -490,6 +538,13 @@ public class IndexPreviewService {
      */
     Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, List<TopicMatcherConfig> tagging,
                        CancelToken token, PreviewSuggester.Accumulator suggester) {
+        return evaluate(candidate, messages, tagging, token, suggester, null);
+    }
+
+    /** As above; {@code discriminators} (optional) receives each evaluated message with its stored type. */
+    Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, List<TopicMatcherConfig> tagging,
+                       CancelToken token, PreviewSuggester.Accumulator suggester,
+                       PreviewSuggester.Discriminators discriminators) {
         long start = clock.millis();
         long budgetMs = budget.toMillis();
         boolean timedOut = false;
@@ -537,6 +592,7 @@ public class IndexPreviewService {
                 String group = s.storedMessageType() == null ? PreviewSuggester.NO_TYPE : s.storedMessageType();
                 suggester.add(m, parsed, group, entities.get(type), winners.get(type));
             }
+            if (discriminators != null) discriminators.add(m, parsed, s.storedMessageType());
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
         hits.forEach((type, byOrdinal) -> byOrdinal.forEach((ordinal, n) -> matcherHits.add(new MatcherHits(type, ordinal, n))));

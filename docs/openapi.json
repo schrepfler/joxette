@@ -8172,12 +8172,14 @@
       },
       "IndexPreviewSuggest" : {
         "type" : "object",
+        "description" : "type: id suggestions for that entity type; kind \"messageType\": discriminator suggestions for tagging rules; not both",
         "properties" : {
           "type" : {
             "type" : "string"
           },
           "kind" : {
-            "type" : "string"
+            "type" : "string",
+            "enum" : [ "messageType" ]
           }
         }
       },
@@ -8367,7 +8369,7 @@
       },
       "IndexPreviewResponse" : {
         "type" : "object",
-        "description" : "suggestionsTruncated: suggestions skipped, less than 1 s of the evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) dropped fields of uncovered messages, so a suggestion may be missing; typeHits: per tagging rule position that decided at least one evaluated message, its count",
+        "description" : "suggestionsTruncated: suggestions skipped, less than 1 s of the evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) dropped fields (of uncovered messages for id suggestions), so a suggestion may be missing; typeHits: per tagging rule position that decided at least one evaluated message, its count",
         "properties" : {
           "stamp" : {
             "type" : "string"
@@ -8468,6 +8470,7 @@
       },
       "IndexPreviewSuggestion" : {
         "type" : "object",
+        "description" : "labelFrom, purity, entropy: discriminator suggestions only (suggest.kind messageType). labelFrom value: the rule labels a message with the value at (source, expression); firstKey: with the first key of the value's top-level object (expression null). purity (with at least two stored message types): the share of messages whose value maps, by majority, to their own stored type; else entropy: Shannon entropy of the value distribution divided by log2 of the distinct count",
         "properties" : {
           "source" : {
             "type" : "string"
@@ -8495,6 +8498,18 @@
           },
           "nameHint" : {
             "type" : "boolean"
+          },
+          "labelFrom" : {
+            "type" : "string",
+            "enum" : [ "value", "firstKey" ]
+          },
+          "purity" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "entropy" : {
+            "type" : "number",
+            "format" : "double"
           }
         }
       },

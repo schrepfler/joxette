@@ -2,12 +2,14 @@ package com.joxette.index;
 
 import com.joxette.recording.CassetteBatchWriter;
 import com.joxette.replay.KafkaMessage;
+import com.joxette.replay.TaggingLabels;
 import com.joxette.timeline.CancelToken;
 import com.joxette.timeline.StreamLimits;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -16,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
@@ -342,7 +345,7 @@ final class PreviewSuggester {
                     IndexPreviewService.Agreement agreement = a[1] > 0 && share >= AGREEMENT
                             ? new IndexPreviewService.Agreement(mostCommon(agreeingOrdinals.get(key)), a[0], a[1]) : null;
                     ranked.add(new Ranked(new IndexPreviewService.Suggestion(key.source(), key.expression(), group.getKey(),
-                            size, s.present, s.distinct.size(), agreement, nameHint(key, type)), share));
+                            size, s.present, s.distinct.size(), agreement, nameHint(key, type), null, null, null), share));
                 }
                 ranked.sort(Comparator.comparingDouble((Ranked r) -> -r.share())
                         .thenComparing(r -> !r.suggestion().nameHint())
@@ -355,6 +358,194 @@ final class PreviewSuggester {
                 }
             }
             return out;
+        }
+    }
+
+    // ---- discriminators (spec 6.2, P2): suggestions for tagging rules ----
+
+    static final String VALUE = "value";
+    static final String FIRST_KEY = "firstKey";
+    /** The one group of discriminator suggestions: the whole sample. */
+    static final String ALL = "(all)";
+    static final int MAX_DISCRIMINATORS = 5;
+    /** More distinct values than this and a candidate is no discriminator (it stops collecting them). */
+    static final int MAX_DISTINCT_LABELS = 50;
+    static final double PURITY = 0.95;
+    static final double ENTROPY = 0.5;
+
+    /** A discriminator candidate: a value, header or key ({@code labelFrom} value) or the first object key (firstKey). */
+    record DKey(String source, String expression, String labelFrom) {}
+
+    private static final DKey FIRST_KEY_DKEY = new DKey(VALUE, null, FIRST_KEY);
+
+    /** One candidate's values: per distinct label, the count per stored type; null once it can't be a discriminator. */
+    private static final class DStats {
+        int present;
+        TreeMap<String, Map<String, Integer>> byValue = new TreeMap<>();
+
+        void add(String text, String type) {
+            present++;
+            if (byValue == null) return;
+            // the router drops a value label that fails LABEL: a candidate with such a value is never suggested
+            if (text == null || !TaggingLabels.LABEL.matcher(text).matches()) {
+                byValue = null;
+                return;
+            }
+            Map<String, Integer> types = byValue.get(text);
+            if (types == null) {
+                if (byValue.size() >= MAX_DISTINCT_LABELS) {
+                    byValue = null;
+                    return;
+                }
+                types = new HashMap<>(4);
+                byValue.put(text, types);
+            }
+            types.merge(type, 1, Integer::sum);
+        }
+    }
+
+    /** Discriminators of {@code items} (their {@code group} is the stored type, {@link #NO_TYPE} for none). */
+    static List<IndexPreviewService.Suggestion> discriminators(List<Item> items, Set<DKey> exclude) {
+        Discriminators d = new Discriminators(exclude, new CancelToken());
+        for (Item it : items) d.add(it.message(), it.parsed(), NO_TYPE.equals(it.group()) ? null : it.group());
+        return d.suggestions();
+    }
+
+    /**
+     * Spec 6.2 discriminators for tagging rules, collected one message at a time as the preview evaluates (no parse tree
+     * outlives its message); not thread-safe (one per request). Checks {@code token} per message and throws
+     * {@link IndexPreviewService#superseded()} once it is cancelled.
+     *
+     * <p>Candidates: those of {@link #collect} (a {@code value} rule on the key, a header or a value path), plus the first
+     * key of a top-level JSON object (a {@code firstKey} rule; the strict parse, as {@link TaggingLabels#firstKey}).
+     * Kept when present in ≥ 90 % of all evaluated messages with 2–{@value #MAX_DISTINCT_LABELS} distinct values, every
+     * one a label the router keeps ({@link TaggingLabels#LABEL}: so booleans, floats and values over 128 characters,
+     * which {@link #collect} keeps no text for, never qualify), and not in {@code exclude}.
+     *
+     * <ul>
+     *   <li>With at least two stored message types in the sample: {@code purity} = the share of the messages carrying
+     *   the candidate whose value maps, by majority, to their own stored type (per distinct value, the count of its most
+     *   common stored type, summed, over the messages carrying it); messages without a stored type count as one more
+     *   type, {@link #NO_TYPE}, but not toward the two. Kept at ≥ {@value #PURITY}, ranked by purity, then presence, then
+     *   fewest distinct values.</li>
+     *   <li>Otherwise: {@code entropy} = Shannon entropy of the value distribution divided by log2 of the distinct count
+     *   (1 = balanced), rounded to 9 decimals. Kept at ≥ {@value #ENTROPY} (one dominant value doesn't win), ranked by
+     *   fewest distinct values, then entropy, then presence.</li>
+     * </ul>
+     * Ties: by source, expression (none first), labelFrom, so the same sample in any order gives the same list. When at
+     * least half the messages are single-key objects, a kept {@code firstKey} candidate goes first. At most
+     * {@value #MAX_DISCRIMINATORS}, group {@link #ALL}.
+     *
+     * <p>Bounds: per message at most {@value #MAX_CANDIDATES} candidates plus the first key; at most
+     * {@value #MAX_KEYS_PER_GROUP} candidates tracked (first seen); each keeps at most {@value #MAX_DISTINCT_LABELS}
+     * distinct labels (≤ 128 characters) with a count per stored type, and drops them once it can't qualify. A candidate
+     * a cap dropped sets {@link #capped()}.
+     */
+    static final class Discriminators {
+        private final Set<DKey> exclude;
+        private final CancelToken token;
+        private final Map<DKey, DStats> stats = new HashMap<>();
+        private final Set<String> storedTypes = new HashSet<>();
+        private int messages;
+        private int singleKeyObjects;
+        private long dropped;
+
+        Discriminators(Set<DKey> exclude, CancelToken token) {
+            this.exclude = exclude;
+            this.token = token;
+        }
+
+        /** True when a cap dropped a candidate. */
+        boolean capped() {
+            return dropped > 0;
+        }
+
+        /** {@code storedType}: the message's stored {@code message_type}, null for none. */
+        void add(KafkaMessage m, ParsedValue parsed, String storedType) {
+            if (token.isCancelled()) throw IndexPreviewService.superseded();
+            String type = storedType == null ? NO_TYPE : storedType;
+            if (!type.equals(NO_TYPE)) storedTypes.add(type);
+            messages++;
+            Candidates c = collect(m, parsed);
+            if (c.capped()) dropped++;
+            for (Map.Entry<Key, Value> e : c.values().entrySet()) {
+                Value v = e.getValue();
+                record(new DKey(e.getKey().source(), e.getKey().expression(), VALUE), v.idLike() ? v.text() : null, type);
+            }
+            JsonNode tree = parsed == null ? null : parsed.tree();
+            if (tree != null && tree.isObject() && !tree.isEmpty()) {
+                if (tree.size() == 1) singleKeyObjects++;
+                record(FIRST_KEY_DKEY, tree.properties().iterator().next().getKey(), type);
+            }
+        }
+
+        private void record(DKey key, String text, String type) {
+            if (exclude.contains(key)) return;
+            DStats s = stats.get(key);
+            if (s == null) {
+                if (stats.size() >= MAX_KEYS_PER_GROUP) {
+                    dropped++;
+                    return;
+                }
+                s = new DStats();
+                stats.put(key, s);
+            }
+            s.add(text, type);
+        }
+
+        List<IndexPreviewService.Suggestion> suggestions() {
+            if (token.isCancelled()) throw IndexPreviewService.superseded();
+            int n = messages;
+            if (n == 0) return List.of();
+            boolean typed = storedTypes.size() >= 2;
+            List<IndexPreviewService.Suggestion> kept = new ArrayList<>();
+            for (Map.Entry<DKey, DStats> e : stats.entrySet()) {
+                DKey key = e.getKey();
+                DStats s = e.getValue();
+                if (s.byValue == null || s.present * 10L < n * 9L) continue;   // present in < 90 % of all messages
+                int distinct = s.byValue.size();
+                if (distinct < 2) continue;
+                Double purity = null;
+                Double entropy = null;
+                if (typed) {
+                    int majority = 0;
+                    for (Map<String, Integer> byType : s.byValue.values()) majority += Collections.max(byType.values());
+                    purity = (double) majority / s.present;
+                    if (purity < PURITY) continue;
+                } else {
+                    double h = 0;
+                    for (Map<String, Integer> byType : s.byValue.values()) {
+                        int count = 0;
+                        for (int c : byType.values()) count += c;
+                        double p = (double) count / s.present;
+                        h -= p * Math.log(p);
+                    }
+                    entropy = Math.round(h / Math.log(distinct) * 1e9) / 1e9;
+                    if (entropy < ENTROPY) continue;
+                }
+                boolean firstKey = key.labelFrom().equals(FIRST_KEY);
+                kept.add(new IndexPreviewService.Suggestion(key.source(), firstKey ? null : key.expression(), ALL, n,
+                        s.present, distinct, null, false, key.labelFrom(), purity, entropy));
+            }
+            Comparator<IndexPreviewService.Suggestion> rank = typed
+                    ? Comparator.comparingDouble((IndexPreviewService.Suggestion x) -> -x.purity())
+                            .thenComparingInt(x -> -x.present())
+                            .thenComparingInt(IndexPreviewService.Suggestion::distinct)
+                    : Comparator.comparingInt(IndexPreviewService.Suggestion::distinct)
+                            .thenComparingDouble(x -> -x.entropy())
+                            .thenComparingInt(x -> -x.present());
+            kept.sort(rank.thenComparing(IndexPreviewService.Suggestion::source)
+                    .thenComparing(x -> x.expression() == null ? "" : x.expression())
+                    .thenComparing(IndexPreviewService.Suggestion::labelFrom));
+            if (singleKeyObjects * 2L >= n) {
+                for (int i = 0; i < kept.size(); i++) {
+                    if (FIRST_KEY.equals(kept.get(i).labelFrom())) {
+                        kept.addFirst(kept.remove(i));
+                        break;
+                    }
+                }
+            }
+            return kept.size() > MAX_DISCRIMINATORS ? List.copyOf(kept.subList(0, MAX_DISCRIMINATORS)) : List.copyOf(kept);
         }
     }
 

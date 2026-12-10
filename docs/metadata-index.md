@@ -602,3 +602,30 @@ non_scalar | too_long | duplicate_key}` for every field in `skipped`; reason tag
 `typeHits` (`[{ordinal, hits}]`, positions that decided at least one evaluated message). The draft is not part of the
 sample: a `sampleId` is re-evaluated under any draft. Tagging runs inside the evaluation loop, so the time budget and a
 superseding request stop it like the rest.
+
+### Discriminator suggestions
+
+`suggest: {kind: "messageType"}` (instead of `suggest: {type}`; both, or any other `kind`, is a `400` naming `suggest` /
+`suggest.kind`) suggests tagging rules in `suggestions[]`, group `(all)`, each with `labelFrom` (`value` or
+`firstKey`) and either `purity` or `entropy` (`agreesWith` null, `nameHint` false; id suggestions carry `labelFrom`,
+`purity` and `entropy` as `null`). Candidates are the id suggestions' (the key, the first header of each name, value
+leaves breadth-first, same caps) plus the first key of a top-level JSON object (a `firstKey` rule: source `value`,
+expression `null`, read from the strict parse as the router does). One is kept when it is present in ≥ 90 % of all
+evaluated messages with 2–50 distinct values, every one a label the router keeps (1–128 characters of
+`[A-Za-z0-9._:/-]`; booleans, floats and longer values never qualify), and the draft (or stored) list has no `value`
+rule on the same source and expression (normalised as above) or, for the `firstKey` candidate, no `firstKey` rule:
+
+- **With at least two stored message types** in the sample: `purity` = the share of the messages carrying the candidate
+  whose value maps, by majority, to their own stored type (per distinct value, the count of its most common stored type,
+  summed, divided by the messages carrying the candidate). Messages without a stored type count as one more type,
+  "(no type)", in the purity, but not toward the two. Kept at ≥ 0.95, ranked by purity, then presence, then fewest
+  distinct values.
+- **Otherwise** (a topic without tagging rules: everything is "(no type)"): `entropy` = Shannon entropy of the value
+  distribution divided by log2 of its distinct count (1 = balanced), rounded to 9 decimals. Kept at ≥ 0.5, so one
+  dominant value doesn't win; ranked by fewest distinct values, then entropy, then presence.
+
+Ties go by source, expression (none first) and `labelFrom`, so the same sample gives the same list in any order. When
+at least half the evaluated messages are single-key objects, a kept `firstKey` suggestion comes first. At most 5.
+Collected per message inside the evaluation like id suggestions (same budget, `suggestionsTruncated` and cancel token);
+at most 1,024 candidates are tracked (first seen) and each keeps at most 50 distinct labels with a count per stored
+type, dropping them once it can't qualify; a dropped candidate sets `suggestionsCapped: true`. No extra reads.

@@ -227,6 +227,109 @@ class IndexPreviewTaggingTest {
                 token, null)).isInstanceOf(com.joxette.api.error.ConflictException.class);
     }
 
+    static IndexPreviewService.PreviewRequest suggestingTypes(List<IndexPreviewService.PreviewTaggingRule> rules, String... values) {
+        IndexPreviewService.PreviewRequest r = request(rules, values);
+        return new IndexPreviewService.PreviewRequest(r.fields(), r.entities(), r.messages(), null, null, null, null, null, null,
+                new IndexPreviewService.SuggestRequest(null, "messageType"), rules);
+    }
+
+    static String[] discriminated(int n) {
+        return IntStream.range(0, n).mapToObj(i -> "{\"sport\":{\"x\":1},\"kind\":\"k" + (i % 3) + "\",\"other\":\"o" + (i % 2) + "\"}")
+                .toArray(String[]::new);
+    }
+
+    /** Spec 6.2: {@code suggest: {kind: "messageType"}} lists discriminators; rules of the draft are not suggested again. */
+    @Test
+    void suggestMessageType_listsDiscriminators_withoutTheDraftsRules() throws Exception {
+        IndexPreviewService.PreviewResponse r = service.preview("feed", suggestingTypes(List.of(), discriminated(30)));
+        assertThat(r.suggestionsTruncated()).isFalse();
+        assertThat(r.suggestionsCapped()).isFalse();
+        assertThat(r.suggestions()).extracting(IndexPreviewService.Suggestion::source, IndexPreviewService.Suggestion::expression,
+                        IndexPreviewService.Suggestion::labelFrom, IndexPreviewService.Suggestion::group)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("value", "$.other", "value", "(all)"),
+                        org.assertj.core.groups.Tuple.tuple("value", "$.kind", "value", "(all)"));
+        assertThat(r.suggestions()).allSatisfy(s -> {
+            assertThat(s.entropy()).isNotNull();
+            assertThat(s.purity()).isNull();
+        });
+
+        // the draft's value rules are not suggested again, whatever their spelling; a literal rule excludes nothing
+        assertThat(service.preview("feed", suggestingTypes(List.of(rule(null, "value", "value", " $['kind'] "),
+                rule("lit", "literal", "value", "$.other")), discriminated(30))).suggestions())
+                .extracting(IndexPreviewService.Suggestion::expression).containsExactly("$.other");
+        assertThat(service.preview("feed", suggestingTypes(List.of(rule(null, "value", "value", "$[\"other\"]")),
+                discriminated(30))).suggestions())
+                .extracting(IndexPreviewService.Suggestion::expression).containsExactly("$.kind");
+    }
+
+    @Test
+    void suggestMessageType_usesTheStoredTypesForPurity() throws Exception {
+        DuckDBTestSupport.createGeneralCassetteTable(conn, "feed");
+        for (int i = 0; i < 20; i++) {
+            DuckDBTestSupport.insertCassetteRow(conn, "feed", 0, i, T0.plusSeconds(i), T0, "k",
+                    ("{\"kind\":\"" + (i % 2 == 0 ? "a" : "b") + "\",\"noise\":\"n" + (i % 4 < 2 ? 0 : 1) + "\"}")
+                            .getBytes(StandardCharsets.UTF_8), i % 2 == 0 ? "A" : "B");
+        }
+        IndexPreviewService.PreviewResponse r = service.preview("feed",
+                new IndexPreviewService.PreviewRequest(null, null, null, null, null, 500, "newest", null, null,
+                        new IndexPreviewService.SuggestRequest(null, "messageType"), null));
+        assertThat(r.suggestions()).extracting(IndexPreviewService.Suggestion::expression).containsExactly("$.kind");
+        assertThat(r.suggestions().getFirst().purity()).isEqualTo(1.0);
+        assertThat(r.suggestions().getFirst().entropy()).isNull();
+    }
+
+    /** A firstKey rule in the draft excludes the firstKey suggestion. */
+    @Test
+    void suggestMessageType_skipsFirstKeyWhenTheDraftHasIt() throws Exception {
+        String[] values = IntStream.range(0, 30).mapToObj(i -> "{\"k" + (i % 3) + "\":{}}").toArray(String[]::new);
+        assertThat(service.preview("feed", suggestingTypes(List.of(), values)).suggestions())
+                .extracting(IndexPreviewService.Suggestion::labelFrom).containsExactly("firstKey");
+        assertThat(service.preview("feed", suggestingTypes(List.of(rule(null, "firstKey", "value", null)), values)).suggestions())
+                .isEmpty();
+    }
+
+    @Test
+    void idSuggestionsCarryNoDiscriminatorMembers() throws Exception {
+        IndexPreviewService.PreviewRequest r = request(null, IntStream.range(0, 6).mapToObj(i -> "{\"ref\":\"r" + i + "\"}")
+                .toArray(String[]::new));
+        IndexPreviewService.PreviewResponse out = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null,
+                r.messages(), null, null, null, null, null, null, new IndexPreviewService.SuggestRequest("fixture", null), null));
+        assertThat(out.suggestions()).isNotEmpty().allSatisfy(s -> {
+            assertThat(s.labelFrom()).isNull();
+            assertThat(s.purity()).isNull();
+            assertThat(s.entropy()).isNull();
+        });
+    }
+
+    static Stream<Arguments> invalidSuggests() {
+        return Stream.of(
+                Arguments.of(new IndexPreviewService.SuggestRequest(null, "fields"), "suggest.kind"),
+                Arguments.of(new IndexPreviewService.SuggestRequest(null, ""), "suggest.kind"),
+                Arguments.of(new IndexPreviewService.SuggestRequest("fixture", "messageType"), "suggest"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidSuggests")
+    void invalidSuggestsAre400s(IndexPreviewService.SuggestRequest suggest, String field) {
+        IndexPreviewService.PreviewRequest r = request(null, "{}");
+        assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, r.messages(), null, null,
+                null, null, null, null, suggest, null)))
+                .isInstanceOfSatisfying(ValidationException.class,
+                        e -> assertThat(e.errors().getFirst().get("field")).isEqualTo(field));
+    }
+
+    @Test
+    void suggestMessageType_isSkippedWhenLessThanASecondOfTheBudgetIsLeft() throws Exception {
+        JoxetteProperties props = new JoxetteProperties();
+        var bounded = new IndexPreviewService(config, new IndexConfigRepository(conn, props), router, new EntityIdExtractor(),
+                executor, props, new IndexPreviewServiceTest.TickingClock(), Duration.ofMillis(3500),
+                IndexPreviewService.MAX_SAMPLE_BYTES);
+        IndexPreviewService.PreviewResponse r = bounded.preview("feed", suggestingTypes(List.of(), discriminated(2)));
+        assertThat(r.truncated()).isFalse();
+        assertThat(r.suggestionsTruncated()).isTrue();
+        assertThat(r.suggestions()).isEmpty();
+    }
+
     @Test
     void controller_acceptsMessageTypes_andRendersTheNewMembers() throws Exception {
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new TopicIndexPreviewController(service))
@@ -244,5 +347,17 @@ class IndexPreviewTaggingTest {
                         .content("{\"messages\":[{\"value\":\"{}\"}],\"messageTypes\":[{\"labelFrom\":\"nope\",\"idSource\":\"value\"}]}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0].field").value("messageTypes[0].labelFrom"));
+        mvc.perform(post("/topics/feed/index/preview").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messages\":[{\"value\":\"{\\\"t\\\":\\\"a\\\"}\"},{\"value\":\"{\\\"t\\\":\\\"b\\\"}\"}],"
+                                + "\"messageTypes\":[],\"suggest\":{\"kind\":\"messageType\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suggestions[0].expression").value("$.t"))
+                .andExpect(jsonPath("$.suggestions[0].labelFrom").value("value"))
+                .andExpect(jsonPath("$.suggestions[0].entropy").value(1.0))
+                .andExpect(jsonPath("$.suggestions[0].group").value("(all)"));
+        mvc.perform(post("/topics/feed/index/preview").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messages\":[{\"value\":\"{}\"}],\"suggest\":{\"kind\":\"nope\"}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("suggest.kind"));
     }
 }
