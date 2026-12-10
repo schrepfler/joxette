@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Header } from '../../api/client'
 import { ruleEditorApi, type SuppliedMessage } from '../../api/ruleEditor'
@@ -45,18 +46,25 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
     queryFn: ({ signal }) => ruleEditorApi.record(topic, recordSource,
       { partition: view!.result.partition, offset: view!.result.offset, timestamp: view!.result.timestamp }, signal),
   })
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const toggle = (id: string) => setExpanded(prev => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const value = supplied ? supplied.value : record.data?.value ?? null
+  const preview = useMemo(() => previewValue(value, expanded), [value, expanded])
   if (!supplied && !view) {
     return <section className="re-panel" aria-label="Selected message"><div>Select a message to see it here.</div></section>
   }
   const gone = !supplied && record.isSuccess && record.data === null
-  const value = supplied ? supplied.value : record.data?.value ?? null
   const headers: Header[] = supplied ? supplied.headers : record.data?.headers ?? []
   const loaded = supplied != null || record.isSuccess
-  const preview = previewValue(value)
   const field = pick.mode === 'field'
   const headerOffered = (key: string) => !readOnly && (!field || HEADER_NAME.test(key))
-  const pickHeader = (key: string): NewRule => (field
-    ? { name: proposeFieldName([key], pick.takenNames), source: 'header', expression: key, type: 'string' }
+  const pickHeader = (key: string, value: string): NewRule => (field
+    ? { name: proposeFieldName([key], pick.takenNames), source: 'header', expression: key, type: proposeFieldType(value) }
     : { name: null, source: 'header', expression: key })
   const pickKey = (): NewRule => (field
     ? { name: proposeFieldName(['key'], pick.takenNames), source: 'key', expression: null, type: 'string' }
@@ -93,7 +101,7 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
                   <li key={`${i}-${h.key}`}>
                     <code>{h.key}</code>: {h.value}{' '}
                     {headerOffered(h.key) && (
-                      <button type="button" onClick={() => onPick(pickHeader(h.key))}>Use header {h.key}</button>
+                      <button type="button" onClick={() => onPick(pickHeader(h.key, h.value))}>Use header {h.key}</button>
                     )}
                   </li>
                 ))}
@@ -106,15 +114,22 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
               <pre className="re-json">{preview.text}</pre>
             </>
           )}
+          {preview?.kind === 'json' && field && !readOnly && (
+            <div id="sm-field-note" className="rl-stat">
+              Lines marked — are outside the indexed-field path subset (at most 6 steps, plain names) and cannot become fields.
+            </div>
+          )}
           {preview?.kind === 'json' && (
-            <div className="re-json" role="group" aria-label="Value">
+            <div className="re-json" role="group" aria-label="Value" aria-describedby={field ? 'sm-field-note' : undefined}>
               {preview.lines.map((line, i) => {
                 const pickable = SCALAR.has(line.kind) && line.path.length > 0 && !readOnly
                 const offered = pickable ? pickLine(line, pick) : null
                 return (
                   <div key={i} className="re-json-line" style={{ paddingLeft: line.indent * 7 }}>
                     {line.key !== undefined && <span>{JSON.stringify(line.key)}: </span>}
-                    <span>{line.text}</span>{line.suffix}
+                    {line.more
+                      ? <button type="button" className="re-pick" aria-expanded={line.more.expanded} onClick={() => toggle(line.more!.id)}>{line.text}</button>
+                      : <><span>{line.text}</span>{line.suffix}</>}
                     {offered?.expression && (
                       <button type="button" className="re-pick" onClick={() => onPick(offered)}>Use as {pick.noun}: {offered.expression}</button>
                     )}

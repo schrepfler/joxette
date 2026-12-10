@@ -147,7 +147,8 @@ const nameAt = (labels: string[], ordinal: number): string | null => {
   return name != null && name.trim() !== '' ? name : null
 }
 
-const positionLabel = (labels: string[], ordinal: number) => {
+/** `#2 · marketSet`, or `#2` for a rule without a name (ordinals are 0-based in the response). */
+export const matcherLabel = (labels: string[], ordinal: number): string => {
   const name = nameAt(labels, ordinal)
   return name != null ? `#${ordinal + 1} · ${name}` : `#${ordinal + 1}`
 }
@@ -170,7 +171,7 @@ export function coverageRows(views: MessageView[], labels: string[]): CoverageRo
     return {
       messageType,
       messages: vs.length,
-      caughtBy: [...caught.entries()].sort((a, b) => a[0] - b[0]).map(([o, count]) => ({ label: positionLabel(labels, o), count })),
+      caughtBy: [...caught.entries()].sort((a, b) => a[0] - b[0]).map(([o, count]) => ({ label: matcherLabel(labels, o), count })),
       uncovered: vs.filter(v => v.winner == null).length,
       conflicts: [...conflicts.values()],
     }

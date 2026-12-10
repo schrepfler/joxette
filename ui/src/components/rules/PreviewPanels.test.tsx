@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { ruleEditorApi, type PreviewSuggestion } from '../../api/ruleEditor'
-import { entityLanes, hitsLanes, type MessageView } from '../../lib/previewModel'
+import { entityLanes, hitsLanes, matcherLabel, type MessageView } from '../../lib/previewModel'
 import { CoverageTable } from './CoverageTable'
 import { entityLaneCaption, hitsLaneCaption, PreviewLanes, sampleView, storedElsewhere } from './PreviewLanes'
 import { filterViews, PreviewMessagesTable } from './PreviewMessagesTable'
@@ -111,10 +111,73 @@ describe('SelectedMessagePanel', () => {
     expect(await screen.findByText('Could not load the message: boom')).toBeTruthy()
   })
 
+  it('the "+N more" fold is a toggle, and items past the limit can be expanded and picked', () => {
+    const onPick = vi.fn()
+    const value = JSON.stringify({ ids: Array.from({ length: 52 }, (_, i) => i) })
+    wrap(<SelectedMessagePanel topic="feed" source={{ kind: 'topics', topics: ['feed'] }} view={null}
+      supplied={{ key: null, value, headers: [] }} verdict={[]}
+      pick={{ mode: 'jayway', noun: 'matcher', takenNames: [] }} onPick={onPick} readOnly={false} />)
+    expect(screen.queryByRole('button', { name: 'Use as matcher: $.ids[51]' })).toBeNull()
+    const more = screen.getByRole('button', { name: '+2 more' })
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(more)
+    expect(screen.getByRole('button', { name: 'show fewer' }).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Use as matcher: $.ids[51]' }))
+    expect(onPick).toHaveBeenCalledWith({ name: null, source: 'value', expression: '$.ids[51]' })
+  })
+
+  it('in field mode a header pick proposes the type from the header value', () => {
+    const onPick = vi.fn()
+    wrap(<SelectedMessagePanel topic="feed" source={{ kind: 'topics', topics: ['feed'] }} view={null}
+      supplied={{ key: null, value: '{}', headers: [{ key: 'x-count', value: '42' }, { key: 'x-at', value: '2026-12-07T10:00:00Z' }] }}
+      verdict={[]} pick={{ mode: 'field', noun: 'field', takenNames: [] }} onPick={onPick} readOnly={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Use header x-at' }))
+    expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'header', expression: 'x-at', type: 'timestamp' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use header x-count' }))
+    expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'header', expression: 'x-count', type: 'string' }))
+  })
+
+  it('explains the missing field picks once, in text a screen reader reads', () => {
+    wrap(<SelectedMessagePanel topic="feed" source={{ kind: 'topics', topics: ['feed'] }} view={null}
+      supplied={{ key: null, value: '{"order id":"o"}', headers: [] }} verdict={[]}
+      pick={{ mode: 'field', noun: 'field', takenNames: [] }} onPick={() => {}} readOnly={false} />)
+    expect(screen.getByText(/outside the indexed-field path subset/).closest('[aria-hidden="true"]')).toBeNull()
+  })
+
+  it('changing the selected view aborts the in-flight record request', async () => {
+    const signals: AbortSignal[] = []
+    vi.spyOn(ruleEditorApi, 'record').mockImplementation((_t, _s, _p, signal) => {
+      signals.push(signal as AbortSignal)
+      return new Promise(() => {})
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const el = (v: MessageView) => (
+      <QueryClientProvider client={client}>
+        <SelectedMessagePanel topic="feed" source={{ kind: 'topics', topics: ['feed'] }} view={v} supplied={null} verdict={[]}
+          pick={{ mode: 'jayway', noun: 'matcher', takenNames: [] }} onPick={() => {}} readOnly={false} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(el(view(1)))
+    await waitFor(() => expect(signals).toHaveLength(1))
+    rerender(el(view(2)))
+    await waitFor(() => expect(signals).toHaveLength(2))
+    expect(signals[0].aborted).toBe(true)
+    expect(signals[1].aborted).toBe(false)
+  })
+
   it('nothing selected', () => {
     wrap(<SelectedMessagePanel topic="feed" source={{ kind: 'topics', topics: ['feed'] }} view={null} supplied={null}
       verdict={[]} pick={{ mode: 'jayway', noun: 'matcher', takenNames: [] }} onPick={() => {}} readOnly={false} />)
     expect(screen.getByText('Select a message to see it here.')).toBeTruthy()
+  })
+})
+
+describe('matcherLabel', () => {
+  it('numbers from 1 and appends a non-blank name', () => {
+    expect(matcherLabel(['marketSet', '', ' '], 0)).toBe('#1 · marketSet')
+    expect(matcherLabel(['marketSet', '', ' '], 1)).toBe('#2')
+    expect(matcherLabel(['marketSet', '', ' '], 2)).toBe('#3')
+    expect(matcherLabel([], 4)).toBe('#5')
   })
 })
 

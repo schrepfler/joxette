@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { createColumnHelper, flexRender, tableFeatures, useTable } from '@tanstack/react-table'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { fmtCount, NO_TYPE, type MessageView } from '../../lib/previewModel'
+import { fmtCount, matcherLabel, NO_TYPE, type MessageView } from '../../lib/previewModel'
 import './rules.css'
 
 export type ShowFilter = 'all' | 'misses' | 'conflicts' | 'changed'
@@ -21,12 +21,6 @@ export function filterViews(views: MessageView[], show: ShowFilter, messageType:
       default: return true
     }
   })
-}
-
-/** `#2 · marketSet`, or `#2` for a rule without a name (positions are 0-based in the response). */
-function matcherLabel(labels: string[], ordinal: number): string {
-  const name = labels[ordinal]
-  return name != null && name.trim() !== '' ? `#${ordinal + 1} · ${name}` : `#${ordinal + 1}`
 }
 
 function marker(v: MessageView): string {
