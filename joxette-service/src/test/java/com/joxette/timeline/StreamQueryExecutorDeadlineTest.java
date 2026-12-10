@@ -115,6 +115,8 @@ class StreamQueryExecutorDeadlineTest {
 
             CancelToken queuedToken = new CancelToken();
             CompletableFuture<Throwable> queued = runAsync(executor, new SqlQuery("SELECT 1", List.of()), queuedToken);
+            // cancel only once it waits in the pool's queue, past the pre-submit token check
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.queuedQueries() == 1);
             queuedToken.cancel();
             assertThat(queued.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
             assertThat(executor.activeQueries()).isEqualTo(1);
@@ -167,6 +169,38 @@ class StreamQueryExecutorDeadlineTest {
             assertThat(seenByMapper.get()).isInstanceOf(SQLException.class).hasMessage("cancelled");
             assertThat((Boolean) executor.query(new SqlQuery("SELECT 1", List.of()), rs -> rs.next(),
                     Deadline.in(Duration.ofSeconds(5)), new CancelToken())).isTrue();
+        }
+    }
+
+    @Test
+    void aFailingListenerDoesNotStopTheOthers() {
+        CancelToken token = new CancelToken();
+        int[] calls = {0};
+        token.onCancel(() -> {
+            throw new IllegalStateException("boom");
+        });
+        token.onCancel(() -> calls[0]++);
+        token.onCancel(() -> {
+            throw new IllegalStateException("boom again");
+        });
+        token.cancel();
+        assertThat(calls[0]).isEqualTo(1);
+        assertThat(token.isCancelled()).isTrue();
+    }
+
+    @Test
+    void httpTimeoutFollowsWhatIsLeftOfACallerDeadline() {
+        SqlQuery setting = new SqlQuery("SELECT current_setting('http_timeout')::BIGINT", List.of());
+        StreamQueryExecutor.RowMapper<Long> read = rs -> {
+            rs.next();
+            return rs.getLong(1);
+        };
+        try (var executor = new StreamQueryExecutor(base, Duration.ofSeconds(7), 2)) {
+            // the 2-arg form: the executor's full timeout, as before
+            assertThat(executor.query(setting, read)).isEqualTo(7L);
+            // a 30 s budget with 3 s left: 3 (rounded up), not 30
+            Deadline mostlySpent = new Deadline(System.nanoTime() + Duration.ofMillis(2500).toNanos(), Duration.ofSeconds(30));
+            assertThat(executor.query(setting, read, mostlySpent, new CancelToken())).isEqualTo(3L);
         }
     }
 

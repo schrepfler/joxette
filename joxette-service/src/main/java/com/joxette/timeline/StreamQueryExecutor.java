@@ -22,6 +22,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.Set;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -115,7 +116,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
     }
 
     public <T> T query(SqlQuery q, RowMapper<T> mapper) {
-        return query(q, mapper, Deadline.in(timeout), new CancelToken());
+        return runQuery(q, mapper, Deadline.in(timeout), new CancelToken(), false);
     }
 
     /**
@@ -124,6 +125,14 @@ public final class StreamQueryExecutor implements AutoCloseable {
      * being mapped. The executor's own timeout does not apply to this form.
      */
     public <T> T query(SqlQuery q, RowMapper<T> mapper, Deadline deadline, CancelToken token) {
+        return runQuery(q, mapper, deadline, token, true);
+    }
+
+    /**
+     * {@code httpTimeoutFromRemaining}: {@code SET http_timeout} from what is left of {@code deadline} when the statement
+     * starts (a shared caller deadline), else from its full budget (the 2-arg form, as before).
+     */
+    private <T> T runQuery(SqlQuery q, RowMapper<T> mapper, Deadline deadline, CancelToken token, boolean httpTimeoutFromRemaining) {
         if (closed) throw UpstreamUnavailableException.database("stream query executor is closed", null);
         if (token.isCancelled()) throw new QueryCancelledException();
         long deadlineNs = deadline.atNanos();
@@ -137,7 +146,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
                 run.running.set(true);
                 active.incrementAndGet();
                 try {
-                    return execute(q, mapper, run, budget);
+                    return execute(q, mapper, run, httpTimeoutFromRemaining ? deadline.remaining() : budget);
                 } finally {
                     active.decrementAndGet();
                     run.finished.set(true);
@@ -179,7 +188,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
         }
     }
 
-    private <T> T execute(SqlQuery q, RowMapper<T> mapper, Run run, Duration budget) throws SQLException {
+    private <T> T execute(SqlQuery q, RowMapper<T> mapper, Run run, Duration httpTimeout) throws SQLException {
         Connection conn = base.duplicate();
         run.connection.set(conn);
         if (run.cancelled.get() || Thread.currentThread().isInterrupted()) throw new SQLException("cancelled");
@@ -187,7 +196,7 @@ public final class StreamQueryExecutor implements AutoCloseable {
             // SET is per connection, so each duplicate needs its own.
             set.execute("SET TimeZone = 'UTC'");
             set.execute("SET http_retries = 1");
-            set.execute("SET http_timeout = " + Math.max(1, (budget.toMillis() + 999) / 1000));
+            set.execute("SET http_timeout = " + httpTimeoutSeconds(httpTimeout));
         }
         try (PreparedStatement ps = conn.prepareStatement(q.sql())) {
             run.statement.set(ps);
@@ -199,9 +208,16 @@ public final class StreamQueryExecutor implements AutoCloseable {
         }
     }
 
+    /** Whole seconds, rounded up, at least 1 ({@code http_timeout} takes seconds). */
+    static long httpTimeoutSeconds(Duration d) {
+        return Math.max(1, (d.toMillis() + 999) / 1000);
+    }
+
     /**
      * Results are materialised by the driver, so {@link Statement#cancel()} no longer reaches a mapper walking the rows;
      * this view's {@code next()} fails once the run was aborted (cancel token or deadline), freeing the slot promptly.
+     * Only {@code next()} is guarded: {@code unwrap}/{@code isWrapperFor} hand out the driver's own ResultSet, which
+     * bypasses the abort check (no mapper uses them today).
      */
     private static ResultSet stopOnAbort(ResultSet rs, AtomicBoolean aborted) {
         return (ResultSet) Proxy.newProxyInstance(StreamQueryExecutor.class.getClassLoader(), new Class<?>[] {ResultSet.class},
@@ -225,6 +241,11 @@ public final class StreamQueryExecutor implements AutoCloseable {
     /** Queries currently holding a slot (tests and diagnostics). */
     int activeQueries() {
         return active.get();
+    }
+
+    /** Tasks submitted and waiting for a slot (tests and diagnostics). */
+    int queuedQueries() {
+        return ((ThreadPoolExecutor) executor).getQueue().size();
     }
 
     private static void cancelQuietly(Statement st) {
