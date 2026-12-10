@@ -1,23 +1,22 @@
 package com.joxette.index;
 
+import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.JoxetteException;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
-import com.joxette.db.SchemaManager;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.EntitySourceConfig;
 import com.joxette.management.EntityTypeConfig;
 import com.joxette.management.IdSource;
 import com.joxette.management.TopicConfig;
 import com.joxette.management.TopicMode;
-import com.joxette.replay.CassetteRecord;
 import com.joxette.replay.EntityIdExtractor;
 import com.joxette.replay.KafkaMessage;
 import com.joxette.replay.MessageRouter;
-import com.joxette.replay.TopicReplayService;
-import com.joxette.timeline.SqlQuery;
+import com.joxette.timeline.CancelToken;
+import com.joxette.timeline.Deadline;
 import com.joxette.timeline.StreamQueryExecutor;
-import com.joxette.timeline.StreamSql;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -37,23 +36,17 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * Spec 6.4 preview: evaluates a candidate index config (fields and/or per-type matcher lists, the current config for
- * anything omitted) against supplied messages or the newest sampled ones. Writes nothing: no config table, no matcher,
- * no stamp registration, no catalog row.
+ * Spec 6.4 / matcher-editor spec 7.2 preview: evaluates a candidate index config (fields and/or per-type matcher lists,
+ * the current config for anything omitted) against supplied messages or sampled recorded ones. Writes nothing.
  *
- * <p>Sampled messages are read on the stream timeline's pool ({@code streamQueryExecutor}: per-query
- * {@code duplicate()}s of {@code streamsDuckDbConnection}, 10 s timeout including queue wait, 503 on timeout), never on
- * the shared connection. Config is read the usual way (small metadata reads). Per-request work is bounded by
- * {@link #MAX_MESSAGES} supplied messages of at most {@link #MAX_VALUE_CHARS} characters each, or
- * {@link #MAX_SAMPLE} sampled rows whose values together stop the sample at {@link #MAX_SAMPLE_BYTES}; the candidate is
- * bounded by the index caps (fields per topic, members) and {@link ConfigRepository#MAX_MATCHERS_PER_SOURCE}.
- * Evaluation has a wall-clock budget ({@link #EVALUATION_BUDGET}) checked before each message; when it runs out, or the
- * sample stops at the byte cap, the response carries what was evaluated with {@code truncated} and its reason.
+ * <p>Sampling ({@link PreviewSampler}) runs on the stream timeline's pool, never the shared connection: {@code newest}
+ * (a top-N, with or without a window) or {@code even} (every k-th row of a window), one row per Kafka position, all
+ * statements under one {@link #SAMPLING_BUDGET} deadline. Evaluation has its own wall-clock budget
+ * ({@link #EVALUATION_BUDGET}) checked before each message; when it runs out, or the sample stops at the byte cap, the
+ * response carries what was evaluated with {@code truncated} and its reason.
  *
- * <p>Omitted parts of the candidate come from the stored config (what ingest routes: the topic's entity sources when its
- * mode writes entity rows, and its indexed fields), not from the router's index plan, which is empty for a topic whose
- * plan failed ({@code currentPlanUsable=false}). Conflicts are always checked in mode {@code all} on every message,
- * whatever {@code joxette.index.conflict-check} ingest uses (echoed as {@code conflictCheck}).
+ * <p>Omitted parts of the candidate come from the stored config (what ingest routes), not from the router's index plan.
+ * Conflicts are always checked in mode {@code all} on every message.
  */
 @Service
 public class IndexPreviewService {
@@ -63,12 +56,16 @@ public class IndexPreviewService {
     public static final int DEFAULT_SAMPLE = 200;
     /** Per supplied message value. */
     public static final int MAX_VALUE_CHARS = 1 << 20;
-    /** The sample stops early (newest first) once the values read reach this many bytes. */
+    /** The sample's values stop (newest) or thin (even) at this many bytes. */
     public static final long MAX_SAMPLE_BYTES = 64L << 20;
-    /** Wall-clock budget for evaluating the messages (the sampling query has its own 10 s timeout). */
+    /** Wall-clock budget for evaluating the messages. */
     public static final Duration EVALUATION_BUDGET = Duration.ofSeconds(10);
+    /** One caller deadline for the sampling queries and the stored-id compare. */
+    public static final Duration SAMPLING_BUDGET = Duration.ofSeconds(10);
     public static final String TRUNCATED_TIME = "time";
     public static final String TRUNCATED_BYTES = "bytes";
+    public static final String SPREAD_NEWEST = "newest";
+    public static final String SPREAD_EVEN = "even";
 
     // schema names: the matcher preview (MatcherPreviewController) already owns PreviewRequest/PreviewResponse
 
@@ -83,30 +80,54 @@ public class IndexPreviewService {
             this(null, messageType, idSource, idExpression);
         }
     }
+    /** {@code type}: id suggestions for that entity type (P1); {@code kind: "messageType"}: discriminators (P2). */
+    @Schema(name = "IndexPreviewSuggest")
+    public record SuggestRequest(String type, String kind) {}
     @Schema(name = "IndexPreviewRequest")
     public record PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities,
-                                 List<PreviewMessage> messages, Instant from, Instant to, Integer sample) {}
+                                 List<PreviewMessage> messages, Instant from, Instant to, Integer sample, String spread,
+                                 String sampleId, Boolean compare, SuggestRequest suggest) {
+        public PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities,
+                              List<PreviewMessage> messages, Instant from, Instant to, Integer sample) {
+            this(fields, entities, messages, from, to, sample, null, null, null, null);
+        }
+    }
     @Schema(name = "IndexPreviewConflict")
     public record ConflictView(String type, int winnerOrdinal, String winnerId, int ordinal, String id) {}
+    /** What is stored for a sampled message: its general row's message_type, and (compare) its entity ids per type. */
+    @Schema(name = "IndexPreviewStored")
+    public record StoredView(String messageType, Map<String, List<String>> entities) {}
     @Schema(name = "IndexPreviewMessageResult")
     public record MessageResult(int partition, long offset, Instant timestamp, Map<String, String> entities,
                                 Map<String, Long> matched, Map<String, Object> fields, List<String> skipped,
-                                List<ConflictView> conflicts, boolean indexFailed) {}
+                                List<ConflictView> conflicts, boolean indexFailed, Map<String, Integer> winners,
+                                StoredView stored, String storedIn) {}
     @Schema(name = "IndexPreviewMatcherHits")
     public record MatcherHits(String type, int ordinal, long hits) {}
     /** A condition the write would refuse (409) or that makes ingest ignore part of the candidate; preview still answers 200. */
     @Schema(name = "IndexPreviewWarning")
     public record Warning(String field, String reason) {}
+    @Schema(name = "IndexPreviewCompareTotals")
+    public record CompareTotals(long changed, long gained, long lost) {}
+    /** {@code status}: ok | timeout | unavailable; {@code perType} only for types compared. */
+    @Schema(name = "IndexPreviewCompare")
+    public record CompareView(String status, Map<String, CompareTotals> perType) {}
+    @Schema(name = "IndexPreviewAgreement")
+    public record Agreement(int ordinal, int agreeing, int compared) {}
+    @Schema(name = "IndexPreviewSuggestion")
+    public record Suggestion(String source, String expression, String group, int groupSize, int present, int distinct,
+                             Agreement agreesWith, boolean nameHint) {}
     @Schema(name = "IndexPreviewResponse")
     public record PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits,
                                   Map<String, Long> fieldSkips, boolean truncated, String truncatedReason,
                                   boolean indexEnabled, boolean currentPlanUsable, String conflictCheck,
-                                  List<Warning> warnings) {}
+                                  List<Warning> warnings, Long windowTotal, String sampleId, String sampledFrom,
+                                  Instant sampledAt, CompareView compare, List<Suggestion> suggestions,
+                                  boolean suggestionsTruncated) {}
 
+    /** {@code parsed[i]} is the parse of {@code messages[i]}; {@code remainingMillis} is what is left of the budget. */
     record Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips,
-                     boolean timedOut) {}
-
-    private record Sample(List<KafkaMessage> messages, boolean bytesTruncated) {}
+                     boolean timedOut, List<ParsedValue> parsed, long remainingMillis) {}
 
     private final ConfigRepository config;
     private final IndexConfigRepository index;
@@ -116,7 +137,7 @@ public class IndexPreviewService {
     private final JoxetteProperties properties;
     private final Clock clock;
     private final Duration budget;
-    private final long maxSampleBytes;
+    private final PreviewSampler sampler;
 
     @Autowired
     public IndexPreviewService(ConfigRepository config, IndexConfigRepository index, MessageRouter router,
@@ -137,62 +158,90 @@ public class IndexPreviewService {
         this.properties = properties;
         this.clock = clock;
         this.budget = budget;
-        this.maxSampleBytes = maxSampleBytes;
+        this.sampler = new PreviewSampler(executor, maxSampleBytes, clock);
     }
 
     public PreviewResponse preview(String topic, PreviewRequest req) throws SQLException {
         TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
         if (req == null) throw ValidationException.field("body", "is required");
-        boolean sampling = req.messages() == null;
-        if (!sampling && (req.from() != null || req.to() != null || req.sample() != null)) {
-            throw ValidationException.field("messages", "send either messages or from/to/sample, not both");
+        boolean supplied = req.messages() != null;
+        if (supplied && (req.from() != null || req.to() != null || req.sample() != null || req.spread() != null)) {
+            throw ValidationException.field("messages", "send either messages or from/to/sample/spread, not both");
         }
         TopicIndexPlan candidate = candidate(topic, tc, req);
         List<Warning> warnings = warnings(topic, tc, candidate);
-        Sample sample = sampling ? sampled(topic, tc, req) : new Sample(supplied(topic, req.messages()), false);
-        Evaluated ev = evaluate(candidate, sample.messages());
+        PreviewSampler.Sample sample = supplied
+                ? new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null)
+                : sampled(topic, tc, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
+        Evaluated ev = evaluate(candidate, sample.messages(), new CancelToken());
+        return response(candidate, topic, sample, ev, warnings, null, null, List.of(), false);
+    }
+
+    private PreviewResponse response(TopicIndexPlan candidate, String topic, PreviewSampler.Sample sample, Evaluated ev,
+                                     List<Warning> warnings, String sampleId, CompareView compare,
+                                     List<Suggestion> suggestions, boolean suggestionsTruncated) {
         String reason = ev.timedOut() ? TRUNCATED_TIME : sample.bytesTruncated() ? TRUNCATED_BYTES : null;
         JoxetteProperties.Index cfg = properties.getIndex();
         return new PreviewResponse(candidate.stamp(), ev.messages(), ev.matcherHits(), ev.fieldSkips(), reason != null,
                 reason, cfg.isEnabled(), router.snapshot().hasPlan(topic), cfg.getConflictCheck().name().toLowerCase(Locale.ROOT),
-                warnings);
+                warnings, sample.windowTotal(), sampleId, sample.sampledFrom(), sample.sampledAt(), compare, suggestions,
+                suggestionsTruncated);
     }
 
-    /** Evaluates {@code messages} in order until done or the budget runs out (checked before each message). */
+    /** A newer preview of the same session replaced this one (spec 7.2 Supersede); the UI ignores it. */
+    static JoxetteException superseded() {
+        return new ConflictException("A newer preview of this editor session replaced this request").withReason("superseded");
+    }
+
+    /** Supplied messages (no stored view). */
     Evaluated evaluate(TopicIndexPlan candidate, List<KafkaMessage> messages) {
+        return evaluate(candidate, messages.stream().map(m -> new PreviewSampler.SampledMessage(m, null, null, false)).toList(),
+                new CancelToken());
+    }
+
+    /** Evaluates in order until done, the budget runs out (checked before each message) or {@code token} is cancelled. */
+    Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token) {
         long start = clock.millis();
         long budgetMs = budget.toMillis();
         boolean timedOut = false;
         List<MessageResult> results = new ArrayList<>(messages.size());
+        List<ParsedValue> parsedValues = new ArrayList<>(messages.size());
         Map<String, TreeMap<Integer, Long>> hits = new TreeMap<>();
         Map<String, Long> skips = new TreeMap<>();
-        for (KafkaMessage m : messages) {
+        for (PreviewSampler.SampledMessage s : messages) {
+            if (token.isCancelled()) throw superseded();
             if (clock.millis() - start >= budgetMs) {
                 timedOut = true;
                 break;
             }
+            KafkaMessage m = s.message();
+            ParsedValue parsed = new ParsedValue(m.value());
             // ALL with a cadence of 1: every later matcher runs, so every conflict in the sample is reported
-            MessageIndexer.Evaluation ev = indexer.evaluate(m, new ParsedValue(m.value()), candidate,
+            MessageIndexer.Evaluation ev = indexer.evaluate(m, parsed, candidate,
                     JoxetteProperties.Index.ConflictCheck.ALL, 1, true, null);
             Map<String, String> entities = new TreeMap<>();
             Map<String, Long> matched = new TreeMap<>();
+            Map<String, Integer> winners = new TreeMap<>();
             ev.winners().forEach((type, w) -> {
                 hits.computeIfAbsent(type, t -> new TreeMap<>()).merge(w.ordinal(), 1L, Long::sum);
                 entities.put(type, w.id());
+                winners.put(type, w.ordinal());
                 if (w.matcher().id() != null) matched.put(type, w.matcher().id().longValue());
             });
             IndexedMetadata md = ev.metadata();
             Map<String, Object> fields = md == null ? Map.of() : md.jsonFields();
             List<String> skipped = md == null ? List.of() : md.skipped();
             skipped.forEach(f -> skips.merge(f, 1L, Long::sum));
+            StoredView stored = s.recorded() ? new StoredView(s.storedMessageType(), null) : null;
             results.add(new MessageResult(m.partition(), m.offset(), Instant.ofEpochMilli(m.timestampMs()), entities,
                     matched, fields, skipped, ev.conflicts().stream()
                     .map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(), c.winnerId(), c.ordinal(), c.id()))
-                    .toList(), ev.indexFailed()));
+                    .toList(), ev.indexFailed(), winners, stored, s.storedIn()));
+            parsedValues.add(parsed);
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
         hits.forEach((type, byOrdinal) -> byOrdinal.forEach((ordinal, n) -> matcherHits.add(new MatcherHits(type, ordinal, n))));
-        return new Evaluated(results, matcherHits, skips, timedOut);
+        return new Evaluated(results, matcherHits, skips, timedOut, parsedValues, budgetMs - (clock.millis() - start));
     }
 
     /**
@@ -298,9 +347,9 @@ public class IndexPreviewService {
         }
     }
 
-    private static List<KafkaMessage> supplied(String topic, List<PreviewMessage> messages) {
+    private static List<PreviewSampler.SampledMessage> supplied(String topic, List<PreviewMessage> messages) {
         if (messages.size() > MAX_MESSAGES) throw ValidationException.field("messages", "at most " + MAX_MESSAGES);
-        List<KafkaMessage> out = new ArrayList<>(messages.size());
+        List<PreviewSampler.SampledMessage> out = new ArrayList<>(messages.size());
         long now = System.currentTimeMillis();
         for (int i = 0; i < messages.size(); i++) {
             PreviewMessage p = messages.get(i);
@@ -315,48 +364,57 @@ public class IndexPreviewService {
                     headers.add(new KafkaMessage.Header(h.key(), h.value() == null ? new byte[0] : h.value().getBytes(StandardCharsets.UTF_8)));
                 }
             }
-            out.add(new KafkaMessage(topic, 0, i, now, p.key(),
-                    p.value() == null ? null : p.value().getBytes(StandardCharsets.UTF_8), headers));
+            out.add(new PreviewSampler.SampledMessage(new KafkaMessage(topic, 0, i, now, p.key(),
+                    p.value() == null ? null : p.value().getBytes(StandardCharsets.UTF_8), headers), null, null, false));
         }
         return out;
     }
 
-    private Sample sampled(String topic, TopicConfig tc, PreviewRequest req) {
-        if (req.from() == null || req.to() == null || !req.from().isBefore(req.to())) {
-            throw ValidationException.field("from", "from and to (from < to) are required when no messages are supplied");
-        }
-        int sample = req.sample() == null ? DEFAULT_SAMPLE : req.sample();
-        if (sample < 1 || sample > MAX_SAMPLE) throw ValidationException.field("sample", "must be between 1 and " + MAX_SAMPLE);
+    /** The sample source of {@code topic}: its general table (entity tables for entity_only, Task P1-7). */
+    PreviewSampler.Source source(String topic, TopicConfig tc) {
         if (tc.mode() == TopicMode.ENTITY_ONLY) {
             throw ValidationException.field("messages", "topic '" + topic + "' has no general cassette to sample; supply messages");
         }
-        String tableName = "general_" + SchemaManager.normalize(topic);
-        boolean exists = executor.query(new SqlQuery("SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' "
-                + "AND schema_name = 'main' AND table_name = CAST(? AS VARCHAR)", List.of(tableName)),
-                rs -> rs.next() && rs.getLong(1) > 0);
-        if (!exists) return new Sample(List.of(), false);   // nothing recorded yet
-        // the identifier comes from a registered topic, normalized to [a-z0-9_]
-        SqlQuery q = new SqlQuery("SELECT kafka_partition, kafka_offset, epoch_ms(kafka_timestamp) AS ts_ms, "
-                + StreamSql.KEY_TEXT + " AS key_text, kafka_value, headers FROM lake.main." + tableName
-                + " WHERE kafka_timestamp >= make_timestamptz(CAST(? AS BIGINT)) AND kafka_timestamp < make_timestamptz(CAST(? AS BIGINT))"
-                + " ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset LIMIT CAST(? AS INTEGER)",
-                List.of(StreamSql.micros(req.from()), StreamSql.micros(req.to()), sample));
-        return executor.query(q, rs -> {
-            List<KafkaMessage> out = new ArrayList<>();
-            long bytes = 0;
-            while (rs.next()) {
-                if (bytes >= maxSampleBytes) return new Sample(out, true);   // newest first: a prefix of the sample
-                List<KafkaMessage.Header> headers = new ArrayList<>();
-                // stored header values are text (base64 when the original bytes weren't UTF-8)
-                for (CassetteRecord.Header h : TopicReplayService.mapHeaders(rs.getObject("headers"))) {
-                    headers.add(new KafkaMessage.Header(h.key(), h.value() == null ? new byte[0] : h.value().getBytes(StandardCharsets.UTF_8)));
-                }
-                byte[] value = rs.getBytes("kafka_value");
-                if (value != null) bytes += value.length;
-                out.add(new KafkaMessage(topic, rs.getInt("kafka_partition"), rs.getLong("kafka_offset"), rs.getLong("ts_ms"),
-                        rs.getString("key_text"), value, headers));
-            }
-            return new Sample(out, false);
-        });
+        try {
+            return PreviewSampler.Source.general(topic);
+        } catch (IllegalArgumentException e) {
+            // a topic name that normalizes to no table name: a 400, never a 500
+            throw ValidationException.field("messages", "topic '" + topic + "' has no general cassette to sample; supply messages");
+        }
+    }
+
+    /** The spec of a sampling request: spread, window and size (also the sample cache's key part). */
+    record SampleSpec(String spread, Instant from, Instant to, int sample) {
+        String key(String sourceKind) {
+            return sourceKind + "|" + spread + "|" + from + "|" + to + "|" + sample;
+        }
+    }
+
+    SampleSpec spec(PreviewRequest req) {
+        String spread = req.spread() == null ? SPREAD_NEWEST : req.spread();
+        if (!spread.equals(SPREAD_NEWEST) && !spread.equals(SPREAD_EVEN)) {
+            throw ValidationException.field("spread", "must be newest or even (got '" + spread + "')");
+        }
+        int sample = req.sample() == null ? DEFAULT_SAMPLE : req.sample();
+        if (sample < 1 || sample > MAX_SAMPLE) throw ValidationException.field("sample", "must be between 1 and " + MAX_SAMPLE);
+        boolean window = req.from() != null || req.to() != null;
+        if (window && (req.from() == null || req.to() == null || !req.from().isBefore(req.to()))) {
+            throw ValidationException.field("from", "from and to (from < to) are both required when either is set");
+        }
+        if (spread.equals(SPREAD_EVEN) && !window) {
+            throw ValidationException.field("from", "from and to are required for spread even");
+        }
+        return new SampleSpec(spread, req.from(), req.to(), sample);
+    }
+
+    PreviewSampler.Sample sampled(String topic, TopicConfig tc, PreviewRequest req, Deadline deadline, CancelToken token) {
+        return sampleWith(source(topic, tc), spec(req), deadline, token);
+    }
+
+    /** The one dispatch on the spread (the session's shared sampling uses it too, Task P1-9). */
+    PreviewSampler.Sample sampleWith(PreviewSampler.Source source, SampleSpec spec, Deadline deadline, CancelToken token) {
+        return spec.spread().equals(SPREAD_EVEN)
+                ? sampler.even(source, spec.from(), spec.to(), spec.sample(), deadline, token)
+                : sampler.newest(source, spec.from(), spec.to(), spec.sample(), deadline, token);
     }
 }

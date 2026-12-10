@@ -402,3 +402,23 @@ order; keys in lexicographic order, every key present, `null` for absent; ordina
   `POST`/`PATCH` add `listVersion`; `DELETE` carries `ETag`. A `503` with `reason: "stamp-not-registered"` means the
   list was stored and this node records the topic without metadata until its next reload; any other `503` may mean
   nothing was stored.
+
+### Preview sampling
+
+`POST /v1/topics/{topic}/index/preview` samples one row per `(topic, kafka_partition, kafka_offset)`, the newest
+recorded copy, so redelivered copies count once:
+
+- `spread: "newest"` (default), optionally without `from`/`to`: a top-N of the newest `sample × 1.1` rows by
+  `kafka_timestamp`, topped up (up to 3 times) when copies leave it short, then the payloads of the kept copies. The
+  sample stops before its values would pass 64 MiB (newest first, `truncatedReason: "bytes"`; a single larger value is
+  taken alone).
+- `spread: "even"` (needs `from`/`to`): counts the window's rows (`windowTotal`, copies included), reads the window's
+  narrow columns in order and keeps every k-th row (k = ⌈rows / sample⌉); past 64 MiB k doubles until the values fit
+  (the sample thins evenly, `truncatedReason: "bytes"`).
+- Payloads are fetched in batches of kept rows (32 first, then sized from the average value read so far to what the
+  cap still allows, at most 500), each bounded by its own rows' `kafka_timestamp` and `recorded_at` ranges
+  (`BETWEEN`). All sampling queries share one 10 s deadline on the timeline pool. Per message the response adds `winners`
+  (`{<type>: <deciding matcher position>}`) and, for sampled messages, `stored.messageType` (the general row's label).
+- The response adds `sampledFrom` (`general`; null for supplied messages) and `sampledAt`. `messages` and
+  `from`/`to`/`sample`/`spread` are exclusive (`400`); `sample` outside 1..2000, an unknown `spread`, `even` without a
+  window, or a window without `from < to` is a `400` with `errors`.

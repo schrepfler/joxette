@@ -202,11 +202,42 @@ class IndexPreviewServiceTest {
     }
 
     @Test
-    void sampling_needsAWindow_andAtMost2000() {
-        assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, null, null, null, 10)))
-                .hasMessageContaining("from");
+    void sampling_withoutAWindowTakesTheNewest_evenNeedsAWindow_andAtMost2000() throws Exception {
+        IndexPreviewService.PreviewResponse r = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, null,
+                null, null, 10, "newest", null, null, null));
+        assertThat(r.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(2L, 1L);
+        assertThat(r.windowTotal()).isNull();
+        assertThat(r.sampledFrom()).isEqualTo("general");
+        assertThat(r.sampledAt()).isNotNull();
+        assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, null,
+                null, null, 10, "even", null, null, null))).hasMessageContaining("from");
         assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, null,
                 T0, T0.plusSeconds(1), 2001))).hasMessageContaining("2000");
+        assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, null,
+                null, null, 10, "random", null, null, null))).hasMessageContaining("spread");
+    }
+
+    @Test
+    void evenSampling_reportsTheWindowsRows_andEveryMessageCarriesItsWinnerAndStoredType() throws Exception {
+        DuckDBTestSupport.insertCassetteRow(conn, "feed", 0, 3, T0.plusSeconds(2), T0, "k3",
+                "{\"fixtureId\":\"7\"}".getBytes(StandardCharsets.UTF_8), "marketSet");
+        IndexPreviewService.PreviewResponse r = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, null,
+                T0, T0.plusSeconds(60), 2000, "even", null, null, null));
+        assertThat(r.windowTotal()).isEqualTo(3L);
+        assertThat(r.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(1L, 2L, 3L);
+        IndexPreviewService.MessageResult third = r.messages().get(2);
+        assertThat(third.winners()).containsEntry("fixture", 0);
+        assertThat(third.stored().messageType()).isEqualTo("marketSet");
+        assertThat(third.storedIn()).isNull();
+    }
+
+    @Test
+    void suppliedMessagesHaveNoStoredView() throws Exception {
+        IndexPreviewService.PreviewResponse r = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null,
+                List.of(new IndexPreviewService.PreviewMessage(null, "{\"fixtureId\":\"9\"}", null)), null, null, null));
+        assertThat(r.messages().getFirst().stored()).isNull();
+        assertThat(r.sampledFrom()).isNull();
+        assertThat(r.messages().getFirst().winners()).containsEntry("fixture", 0);
     }
 
     static Stream<Arguments> invalidRequests() {
@@ -282,6 +313,40 @@ class IndexPreviewServiceTest {
                                 + " \"messages\": []}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0].field").value("name"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "sample above the cap | {\"sample\": 2001}                        | sample",
+            "sample zero          | {\"sample\": 0, \"spread\": \"newest\"}   | sample",
+            "unknown spread       | {\"spread\": \"random\"}                  | spread",
+            "even without window  | {\"spread\": \"even\", \"sample\": 5}    | from"})
+    void controller_rendersBadSamplingBoundsAs400s(String name, String body, String field) throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new TopicIndexPreviewController(service))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        mvc.perform(post("/topics/feed/index/preview").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value(field));
+    }
+
+    @Test
+    void controller_bindsTheSamplingMembers() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new TopicIndexPreviewController(service))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        mvc.perform(post("/topics/feed/index/preview").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sample\": 1, \"spread\": \"newest\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages.length()").value(1))
+                .andExpect(jsonPath("$.messages[0].offset").value(2))
+                .andExpect(jsonPath("$.messages[0].winners").isMap())   // offset 2 has no $.fixtureId
+                .andExpect(jsonPath("$.sampledFrom").value("general"));
+        mvc.perform(post("/topics/feed/index/preview").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"from\": \"%s\", \"to\": \"%s\", \"sample\": 10, \"spread\": \"even\"}"
+                                .formatted(T0, T0.plusSeconds(60))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.windowTotal").value(2))
+                .andExpect(jsonPath("$.messages[0].offset").value(1))
+                .andExpect(jsonPath("$.messages[0].winners.fixture").value(0));
     }
 
     @Test

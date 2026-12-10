@@ -1145,7 +1145,7 @@
       "post" : {
         "tags" : [ "Metadata index" ],
         "summary" : "Evaluate a candidate index config without writing anything",
-        "description" : "Body: {fields?, entities?: {<type>: [{id?, messageType?, idSource, idExpression}]}, messages?: [{key, value, headers}] (<= 100, values <= 1 MiB) | from, to, sample (<= 2000, default 200; newest first)}; messages and from/to/sample are exclusive. Omitted fields/entities default to the stored config (what ingest routes); an entity type mapped to [] is removed. A matcher may carry the id of one of the pair's existing matchers, kept in matched and in the stamp. Per message: entities, matched, fields, skipped, conflicts (always checked in mode all), indexFailed; totals: per-matcher wins, per-field skips, the stamp the candidate would get, indexEnabled, currentPlanUsable, the ingest conflictCheck and non-fatal warnings (what the write would refuse with 409). Evaluation stops after 10 s and sampling at 64 MiB of values: truncated=true with truncatedReason time|bytes. POST /matchers/preview stays for single-expression checks.",
+        "description" : "Body: {fields?, entities?: {<type>: [{id?, messageType?, idSource, idExpression}]}, messages?: [{key, value, headers}] (<= 100, values <= 1 MiB) | from?, to?, sample (<= 2000, default 200), spread (newest (default) | even)}; messages and from/to/sample/spread are exclusive. newest without from/to samples the newest messages of the whole topic; even needs from/to, keeps every k-th row of the window and reports windowTotal (rows). The sample keeps one row per (partition, offset), the newest recorded copy. Omitted fields/entities default to the stored config (what ingest routes); an entity type mapped to [] is removed. A matcher may carry the id of one of the pair's existing matchers, kept in matched and in the stamp. Per message: entities, matched, winners (deciding matcher positions), fields, skipped, conflicts (mode all), indexFailed, stored.messageType (sampled messages); totals: per-matcher wins, per-field skips, the candidate's stamp, indexEnabled, currentPlanUsable, conflictCheck, warnings (what the write would refuse with 409), sampledFrom, sampledAt. Evaluation stops after 10 s and sampling at 64 MiB of values: truncated=true with truncatedReason time|bytes. POST /matchers/preview stays for single-expression checks.",
         "operationId" : "previewIndex",
         "parameters" : [ {
           "name" : "topic",
@@ -7959,6 +7959,77 @@
           "sample" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "spread" : {
+            "type" : "string"
+          },
+          "sampleId" : {
+            "type" : "string"
+          },
+          "compare" : {
+            "type" : "boolean"
+          },
+          "suggest" : {
+            "$ref" : "#/components/schemas/IndexPreviewSuggest"
+          }
+        }
+      },
+      "IndexPreviewSuggest" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          }
+        }
+      },
+      "IndexPreviewAgreement" : {
+        "type" : "object",
+        "properties" : {
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "agreeing" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "compared" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "IndexPreviewCompare" : {
+        "type" : "object",
+        "properties" : {
+          "status" : {
+            "type" : "string"
+          },
+          "perType" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "$ref" : "#/components/schemas/IndexPreviewCompareTotals"
+            }
+          }
+        }
+      },
+      "IndexPreviewCompareTotals" : {
+        "type" : "object",
+        "properties" : {
+          "changed" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "gained" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "lost" : {
+            "type" : "integer",
+            "format" : "int64"
           }
         }
       },
@@ -8046,6 +8117,19 @@
           },
           "indexFailed" : {
             "type" : "boolean"
+          },
+          "winners" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int32"
+            }
+          },
+          "stored" : {
+            "$ref" : "#/components/schemas/IndexPreviewStored"
+          },
+          "storedIn" : {
+            "type" : "string"
           }
         }
       },
@@ -8094,6 +8178,81 @@
             "items" : {
               "$ref" : "#/components/schemas/IndexPreviewWarning"
             }
+          },
+          "windowTotal" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "sampleId" : {
+            "type" : "string"
+          },
+          "sampledFrom" : {
+            "type" : "string"
+          },
+          "sampledAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "compare" : {
+            "$ref" : "#/components/schemas/IndexPreviewCompare"
+          },
+          "suggestions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewSuggestion"
+            }
+          },
+          "suggestionsTruncated" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "IndexPreviewStored" : {
+        "type" : "object",
+        "properties" : {
+          "messageType" : {
+            "type" : "string"
+          },
+          "entities" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "array",
+              "items" : {
+                "type" : "string"
+              }
+            }
+          }
+        }
+      },
+      "IndexPreviewSuggestion" : {
+        "type" : "object",
+        "properties" : {
+          "source" : {
+            "type" : "string"
+          },
+          "expression" : {
+            "type" : "string"
+          },
+          "group" : {
+            "type" : "string"
+          },
+          "groupSize" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "present" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "distinct" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "agreesWith" : {
+            "$ref" : "#/components/schemas/IndexPreviewAgreement"
+          },
+          "nameHint" : {
+            "type" : "boolean"
           }
         }
       },
