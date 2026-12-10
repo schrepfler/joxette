@@ -83,6 +83,13 @@ public class CassetteLifecycleService {
     private final EntityIndexScrubService indexScrub;
     /** Runs GDPR erasure's lake work on its drain VT, between recorder writes. */
     private final DuckLakeWriteChannel writeChannel;
+    /** Spec 11.7/11.8 deletion ledger; optional so unit tests without it keep their constructor. */
+    private com.joxette.erasure.ErasureLedger erasureLedger;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setErasureLedger(com.joxette.erasure.ErasureLedger erasureLedger) {
+        this.erasureLedger = erasureLedger;
+    }
 
     public CassetteLifecycleService(Connection duckDB, JoxetteProperties properties,
                                     ConfigRepository configRepo, Optional<S3Client> s3Client,
@@ -274,6 +281,9 @@ public class CassetteLifecycleService {
      * compaction's locks for the entity type and those general tables (409 when one is busy or the commit keeps
      * conflicting).
      *
+     * <p>Spec 11.8: the truncation watermark (taken before the delete) is written to the deletion ledger after the delete
+     * succeeded; if that write fails the request answers 503 {@code reason: "truncation-not-recorded"} and is repeated.
+     *
      * @return number of rows deleted
      */
     public long truncateEntityCassette(String entityType) throws SQLException {
@@ -281,7 +291,20 @@ public class CassetteLifecycleService {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
         List<String> mappedTopics = configRepo.listSources(entityType).stream()
                 .map(com.joxette.management.EntitySourceConfig::topic).toList();
-        return indexScrub.truncateEntityCassette(entityType, mappedTopics);
+        // taken BEFORE the delete: rows recorded while it runs survive it and must stay above the watermark
+        Instant truncatedAt = Instant.now();
+        long deleted = indexScrub.truncateEntityCassette(entityType, mappedTopics);
+        // Spec 11.8: the watermark is written after the delete succeeded; a repeat deletes nothing more and writes it.
+        if (erasureLedger != null) {
+            try {
+                erasureLedger.recordTruncation(entityType, truncatedAt);
+            } catch (SQLException | RuntimeException e) {
+                throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
+                        + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
+                        + "repeat the truncate", e).withReason("truncation-not-recorded");
+            }
+        }
+        return deleted;
     }
 
     // -------------------------------------------------------------------------
@@ -348,12 +371,26 @@ public class CassetteLifecycleService {
      * <p>Compaction's lock is taken for the entity type and for every general table the scrub rewrites (409 if a merge
      * holds one); the scrub refuses (409) a general table it holds no lock for.
      *
+     * <p>Spec 11.7: the erasure is recorded in the deletion ledger (a keyed digest, never the id) before any compaction
+     * lock is taken; if it can't be, the request answers 503 {@code reason: "erasure-not-recorded"} and deletes nothing.
+     *
      * @return total number of rows deleted across both tables (scrubbed general rows are not counted)
      */
     public long deleteEntityFromCassette(String entityType, String entityId) throws SQLException {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
         log.info("GDPR delete: removing entity type='{}' id='{}' from cassette and known_entities",
                 entityType, entityId);
+        // Spec 11.7: the ledger row goes first, before any lock: a failed delete then only blocks re-creation of an id
+        // someone asked to erase, and the (idempotent) request is repeated anyway.
+        if (erasureLedger != null) {
+            try {
+                erasureLedger.recordErasure(entityType, entityId);
+            } catch (SQLException | RuntimeException e) {
+                throw new com.joxette.api.error.UpstreamUnavailableException("The erasure of an entity_" + entityType
+                        + " id could not be recorded in the deletion ledger; nothing was deleted. Repeat the request", e)
+                        .withReason("erasure-not-recorded");
+            }
+        }
         String entityTarget = CompactionLockManager.targetForEntityType(entityType);
         if (!compactionLocks.tryAcquireExclusive(entityTarget)) {
             throw com.joxette.api.error.ConflictException.compactionInProgress(entityTarget);
@@ -1093,6 +1130,22 @@ public class CassetteLifecycleService {
      * @throws SQLException if any DB operation fails
      */
     public long rebuildKnownEntities(boolean recoverOrphanedFiles) throws SQLException {
+        // Spec 11.7: known_entities_rebuilds marks the run (start, then end even when it fails)
+        Instant started = erasureLedger == null ? null : erasureLedger.recordRebuildStart();
+        try {
+            return rebuildKnownEntitiesUnrecorded(recoverOrphanedFiles);
+        } finally {
+            if (started != null) {
+                try {
+                    erasureLedger.recordRebuildEnd(started);
+                } catch (SQLException | RuntimeException e) {
+                    log.warn("Could not record the end of the known_entities rebuild started at {}: {}", started, e.getMessage());
+                }
+            }
+        }
+    }
+
+    private long rebuildKnownEntitiesUnrecorded(boolean recoverOrphanedFiles) throws SQLException {
         List<String> entityTypes = configRepo.listEntityTypes().stream()
                 .map(etc -> etc.entityType())
                 .toList();

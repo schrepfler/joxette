@@ -523,3 +523,30 @@ Validation errors of the preview and of `PUT …/index/fields` name the entry: `
 `fields[<i>].name` / `.expression` (`i` = list index); the `message` text is unchanged. A missing or unknown `source`/`type`
 of a field is rejected while parsing and keeps `source`/`type`. An error naming no index (`fields`,
 `entities.<type>`) concerns the whole list.
+
+### Deletion ledger (P1)
+
+- A GDPR delete (`DELETE /v1/cassettes/entities/{type}/{id}`) first inserts `(entity_type, key_id,
+  HMAC-SHA-256(key, type || 0x00 || id))` into `entity_erasures` (`ON CONFLICT DO NOTHING`, shared connection), then
+  takes its compaction locks and deletes. The id itself is never stored.
+- An entity truncate writes `entity_truncations (entity_type, incarnation = entity_type_configs.created_at,
+  truncated_at)` after its delete; if that write fails it answers `503` with `reason: "truncation-not-recorded"` and is
+  repeated (it deletes nothing more and writes the watermark). Entity-type delete writes no watermark: it ends the
+  incarnation.
+- `rebuild-known-entities` records its start and end in `known_entities_rebuilds`; every node writes its
+  `node_capabilities` row (`['deletion-ledger']`) at startup and with each heartbeat; `entity_erasure_ledger_info`
+  holds `installed_at` (`complete_from` comes with P3).
+- Keys: `joxette.security.erasure-ledger-key` (`<keyId>:<base64 secret ≥ 32 bytes>`) and
+  `joxette.security.erasure-ledger-previous-keys`. Without a key a fixed derived key is used (WARN at startup):
+  erasures are never blocked. A configured key that is malformed fails startup (the message names the property and the
+  key id, never the secret). If the ledger row of a GDPR delete can't be written, the delete answers `503` with
+  `reason: "erasure-not-recorded"` and deletes nothing: repeat it. `/health` reports `erasureLedger.unknownKeyIds` for ledger rows no configured key
+  provides. Secrets never appear in `/config/runtime`, logs or `/health`.
+- **Scope:** the ledger lives in the config database of the process that served the erasure. On a single-process
+  deployment an erased id is never re-created by the re-route job (P3); in a cluster the guarantee is best-effort per
+  node until the shared coordination state (spec 19).
+
+**Release note (P1):** set `joxette.security.erasure-ledger-key` on every node (a malformed key now fails startup); the ledger is per process, so its
+guarantee is complete on single-process deployments and best-effort per node in clusters until the shared coordination
+state lands; finish the rolling upgrade promptly (erasures served by older nodes during it are not recorded); repeat
+erasure requests made before or during it (idempotent: they now record the ledger entry).

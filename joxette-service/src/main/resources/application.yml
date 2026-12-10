@@ -97,6 +97,16 @@ joxette:
   # ---------------------------------------------------------------------------
 
   # ---------------------------------------------------------------------------
+  # Erasure ledger key (GDPR deletes record HMAC digests of erased ids; see docs/security.md)
+  # ---------------------------------------------------------------------------
+  # Unset (default): a built-in `derived` key is used — digests are guessable and a WARN is
+  # logged at startup; erasures are never blocked. Set the same key on every node.
+  # A malformed key (`<keyId>:<base64 secret ≥ 32 bytes>`, key id [a-z0-9-]{1,32}) fails startup.
+  # security:
+  #   erasure-ledger-key: "k1:<base64 secret>"          # env JOXETTE_SECURITY_ERASURE-LEDGER-KEY
+  #   erasure-ledger-previous-keys: []                   # rotated-out keys, still checked
+
+  # ---------------------------------------------------------------------------
   # Pekko cluster configuration
   # ---------------------------------------------------------------------------
   # remote-port: 0 = OS-assigns a free port (default; suitable for local dev).

@@ -44,3 +44,27 @@ header is a small, mechanical change with no new trust boundary. The UI would
 need either a server-side proxy/BFF to hold the key (the browser must never
 receive it directly) or a per-user auth flow, which is a larger design
 exercise deliberately deferred rather than bolted on ad hoc.
+
+## Erasure ledger keys
+
+`joxette.security.erasure-ledger-key` (`<keyId>:<base64 secret>`, key id `[a-z0-9-]{1,32}`, secret at least 32 bytes)
+keys the HMAC digests of erased entity ids. Rotate by adding the new key as current and moving the old one to
+`joxette.security.erasure-ledger-previous-keys`; keep a key configured as long as ledger rows carry its key id (they
+can't be re-keyed: ids are not stored). Every node that serves erasures, previews or re-route jobs needs the keys.
+Without a key a built-in derived key is used and a startup WARN says digests are guessable. A configured key that is
+malformed (no `<keyId>:` prefix, a key id outside `[a-z0-9-]{1,32}` or `derived`, a secret that is not base64 or shorter
+than 32 bytes) fails startup with a message naming the property and the key id, never the secret. Secrets never appear
+in `/config/runtime`, logs or `/health` (only key ids).
+
+Example (`application.yml`, or env `JOXETTE_SECURITY_ERASURE-LEDGER-KEY`; generate a secret with
+`openssl rand -base64 32`):
+
+```yaml
+joxette:
+  security:
+    erasure-ledger-key: "k2:<base64 secret>"
+    erasure-ledger-previous-keys: ["k1:<base64 secret>"]
+```
+
+`GET /health` → `erasureLedger` reports `keyConfigured`, `currentKeyId`, `keyIds` and `unknownKeyIds` (ledger key ids no
+configured key provides: configure that key again as a previous key, or those erasures can't be checked).

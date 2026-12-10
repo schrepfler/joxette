@@ -11142,6 +11142,36 @@
           }
         }
       },
+      "ErasureLedgerHealth" : {
+        "type" : "object",
+        "description" : "Erasure ledger keys (ids only, never secrets) and ledger key ids no configured key provides",
+        "properties" : {
+          "keyConfigured" : {
+            "type" : "boolean",
+            "description" : "joxette.security.erasure-ledger-key is set",
+            "example" : true
+          },
+          "currentKeyId" : {
+            "type" : "string",
+            "description" : "Key id new ledger rows are written with",
+            "example" : "k1"
+          },
+          "keyIds" : {
+            "type" : "array",
+            "description" : "Every key id checked: current, previous, derived",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "unknownKeyIds" : {
+            "type" : "array",
+            "description" : "Key ids in the ledger no configured key provides: those erasures can't be checked",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }
+      },
       "HealthStatus" : {
         "type" : "object",
         "description" : "Liveness and observability response from GET /health",
@@ -11180,6 +11210,12 @@
             "enabled" : false,
             "variantSupported" : true,
             "variantShredding" : true
+          },
+          "erasureLedger" : {
+            "keyConfigured" : true,
+            "currentKeyId" : "k1",
+            "keyIds" : [ "k1", "k0", "derived" ],
+            "unknownKeyIds" : [ ]
           }
         },
         "properties" : {
@@ -11270,6 +11306,10 @@
           "index" : {
             "$ref" : "#/components/schemas/IndexHealth",
             "description" : "Metadata index state"
+          },
+          "erasureLedger" : {
+            "$ref" : "#/components/schemas/ErasureLedgerHealth",
+            "description" : "Erasure ledger key state"
           }
         }
       },

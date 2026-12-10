@@ -118,7 +118,8 @@ public class HealthController {
               "compactionNodeAvailable": true,
               "instanceId": "myhost:12345",
               "cluster": {"instanceCount": 1, "alive": 1, "stale": 0},
-              "index": {"enabled": false, "variantSupported": true, "variantShredding": true}
+              "index": {"enabled": false, "variantSupported": true, "variantShredding": true},
+              "erasureLedger": {"keyConfigured": true, "currentKeyId": "k1", "keyIds": ["k1", "k0", "derived"], "unknownKeyIds": []}
             }""")
     public record HealthStatus(
             @Schema(description = "Liveness status; always 'UP' when the endpoint responds", example = "UP")
@@ -162,7 +163,9 @@ public class HealthController {
             @Schema(description = "Summary of background tasks managed by BackgroundTaskRegistry")
             BackgroundTasksSummary backgroundTasks,
             @Schema(description = "Metadata index state")
-            IndexHealth index
+            IndexHealth index,
+            @Schema(description = "Erasure ledger key state")
+            ErasureLedgerHealth erasureLedger
     ) {
         public HealthStatus(String status, List<String> activeRecorders, List<TopicLag> consumerLag, long catalogSizeBytes,
                             long inlinedDataSizeBytes, long flushedDataSizeBytes, String catalogPath, boolean recordingEnabled,
@@ -170,7 +173,16 @@ public class HealthController {
                             ClusterSummary cluster, BackgroundTasksSummary backgroundTasks) {
             this(status, activeRecorders, consumerLag, catalogSizeBytes, inlinedDataSizeBytes, flushedDataSizeBytes,
                     catalogPath, recordingEnabled, compactionEnabled, roles, compactionNodeAvailable, instanceId, cluster,
-                    backgroundTasks, null);
+                    backgroundTasks, null, null);
+        }
+
+        public HealthStatus(String status, List<String> activeRecorders, List<TopicLag> consumerLag, long catalogSizeBytes,
+                            long inlinedDataSizeBytes, long flushedDataSizeBytes, String catalogPath, boolean recordingEnabled,
+                            boolean compactionEnabled, List<String> roles, boolean compactionNodeAvailable, String instanceId,
+                            ClusterSummary cluster, BackgroundTasksSummary backgroundTasks, IndexHealth index) {
+            this(status, activeRecorders, consumerLag, catalogSizeBytes, inlinedDataSizeBytes, flushedDataSizeBytes,
+                    catalogPath, recordingEnabled, compactionEnabled, roles, compactionNodeAvailable, instanceId, cluster,
+                    backgroundTasks, index, null);
         }
     }
 
@@ -192,6 +204,29 @@ public class HealthController {
     static IndexHealth indexHealth(JoxetteProperties properties, SchemaManager schema) {
         return new IndexHealth(properties.getIndex().isEnabled(),
                 schema != null && schema.isVariantSupported(), schema != null && schema.isVariantShredding());
+    }
+
+    @Schema(description = "Erasure ledger keys (ids only, never secrets) and ledger key ids no configured key provides")
+    public record ErasureLedgerHealth(
+            @Schema(description = "joxette.security.erasure-ledger-key is set", example = "true") boolean keyConfigured,
+            @Schema(description = "Key id new ledger rows are written with", example = "k1") String currentKeyId,
+            @Schema(description = "Every key id checked: current, previous, derived") List<String> keyIds,
+            @Schema(description = "Key ids in the ledger no configured key provides: those erasures can't be checked")
+            List<String> unknownKeyIds) {}
+
+    private com.joxette.erasure.ErasureLedger erasureLedger;
+
+    /** Optional so the existing unit tests' constructor stays valid; Spring always provides it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setErasureLedger(com.joxette.erasure.ErasureLedger erasureLedger) {
+        this.erasureLedger = erasureLedger;
+    }
+
+    /** From the ledger's startup scan (cached): {@code /health} runs no query on the never-pruned ledger table. */
+    static ErasureLedgerHealth erasureLedgerHealth(com.joxette.erasure.ErasureLedger ledger) {
+        if (ledger == null) return null;
+        return new ErasureLedgerHealth(ledger.keys().configured(), ledger.keys().current().id(),
+                List.copyOf(ledger.keys().keyIds()), List.copyOf(new java.util.TreeSet<>(ledger.unknownKeyIds())));
     }
 
     public record BackgroundTasksSummary(
@@ -374,7 +409,8 @@ public class HealthController {
                 instanceRegistry.getInstanceId(),
                 cluster,
                 bgTasks,
-                indexHealth(properties, schemaManager));
+                indexHealth(properties, schemaManager),
+                erasureLedgerHealth(erasureLedger));
     }
 
     /** Reads the instance registry and computes alive/stale counts. */

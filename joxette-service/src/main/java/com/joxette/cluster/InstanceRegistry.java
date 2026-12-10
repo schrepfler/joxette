@@ -83,6 +83,14 @@ public class InstanceRegistry {
     /** Background virtual thread driving the 30-second heartbeat loop. */
     private volatile Thread heartbeatThread;
 
+    /** Spec 11.7: this node's {@code node_capabilities} row, re-published with each heartbeat; optional in unit tests. */
+    private volatile com.joxette.erasure.NodeCapabilities nodeCapabilities;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setNodeCapabilities(com.joxette.erasure.NodeCapabilities nodeCapabilities) {
+        this.nodeCapabilities = nodeCapabilities;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     public InstanceRegistry(
             Connection connection,
@@ -160,7 +168,8 @@ public class InstanceRegistry {
     // -------------------------------------------------------------------------
 
     /**
-     * Deletes rows whose {@code last_heartbeat} is older than {@link #STALE_THRESHOLD}.
+     * Deletes rows whose {@code last_heartbeat} is older than {@link #STALE_THRESHOLD}, then the
+     * {@code node_capabilities} rows of instances no longer registered.
      * Called at startup to clean up rows left by crashed pods or previous runs.
      */
     public void reapStaleInstances() {
@@ -175,6 +184,10 @@ public class InstanceRegistry {
                     } else {
                         log.debug("No stale instances to reap");
                     }
+                }
+                int capabilityRows = com.joxette.erasure.NodeCapabilities.reapStale(connection, instanceId);
+                if (capabilityRows > 0) {
+                    log.info("Reaped {} node_capabilities row(s) of instances no longer registered", capabilityRows);
                 }
             }
         } catch (SQLException e) {
@@ -214,6 +227,8 @@ public class InstanceRegistry {
                     instanceId, e.getErrorCode(), e.getSQLState());
             upsertSelf();
         }
+        com.joxette.erasure.NodeCapabilities caps = nodeCapabilities;
+        if (caps != null) caps.publish();   // never throws: a failure is logged once, not per heartbeat
     }
 
     // -------------------------------------------------------------------------
