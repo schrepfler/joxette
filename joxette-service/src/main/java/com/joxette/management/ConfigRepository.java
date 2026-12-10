@@ -550,8 +550,18 @@ public class ConfigRepository {
         }
     }
 
+    /** Index of the later entry of the first exact (source, expression) duplicate pair, or -1. */
+    public static int duplicateOf(List<EntitySourceConfig.MatcherConfig> matchers) {
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < matchers.size(); i++) {
+            if (matchers.get(i) == null || matchers.get(i).idSource() == null) continue;
+            if (!seen.add(identity(matchers.get(i)))) return i;
+        }
+        return -1;
+    }
+
     /** One matcher's own fields: a source, and an expression for value/header. */
-    static void validateEntry(EntitySourceConfig.MatcherConfig m) {
+    public static void validateEntry(EntitySourceConfig.MatcherConfig m) {
         if (m.idSource() == null) throw ValidationException.field("idSource", "is required (key, value or header)");
         if (m.idSource() != IdSource.KEY && (m.idExpression() == null || m.idExpression().isBlank())) {
             throw ValidationException.field("idExpression",

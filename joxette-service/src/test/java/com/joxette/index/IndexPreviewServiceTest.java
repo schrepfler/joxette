@@ -353,7 +353,7 @@ class IndexPreviewServiceTest {
                         .content("{\"fields\": [{\"name\": \"Bad\", \"source\": \"value\", \"expression\": \"$.a\", \"type\": \"string\"}],"
                                 + " \"messages\": []}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors[0].field").value("name"));
+                .andExpect(jsonPath("$.errors[0].field").value("fields[0].name"));
     }
 
     @ParameterizedTest(name = "{0}")

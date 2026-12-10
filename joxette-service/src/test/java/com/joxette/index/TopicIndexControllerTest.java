@@ -161,10 +161,10 @@ class TopicIndexControllerTest {
 
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
-            "case-insensitive collision | [{\"name\":\"sportId\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"},{\"name\":\"sportid\",\"source\":\"value\",\"expression\":\"$.b\",\"type\":\"long\"}] | name",
-            "exact duplicate            | [{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"},{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.b\",\"type\":\"long\"}] | name",
-            "name too long              | [{\"name\":\"a234567890123456789012345678901234567890123456789012345678901234\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"}] | name",
-            "missing name               | [{\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"}] | name",
+            "case-insensitive collision | [{\"name\":\"sportId\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"},{\"name\":\"sportid\",\"source\":\"value\",\"expression\":\"$.b\",\"type\":\"long\"}] | fields[1].name",
+            "exact duplicate            | [{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"},{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.b\",\"type\":\"long\"}] | fields[1].name",
+            "name too long              | [{\"name\":\"a234567890123456789012345678901234567890123456789012345678901234\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"}] | fields[0].name",
+            "missing name               | [{\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"}] | fields[0].name",
             "missing type               | [{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.a\"}] | type",
             "null element               | [null] | fields"})
     void planRejections_are400WithPerFieldErrors_andWriteNothing(String name, String body, String field) throws Exception {

@@ -548,11 +548,17 @@ public class IndexPreviewService {
                 if (list.stream().anyMatch(p -> p == null)) {
                     throw ValidationException.field("entities", "matcher lists must not contain null entries");
                 }
-                List<EntitySourceConfig.MatcherConfig> matchers = list.stream()
-                        .map(p -> new EntitySourceConfig.MatcherConfig(p.id(), null, p.messageType(), source(p.idSource()),
-                                p.idExpression()))
-                        .toList();
-                ConfigRepository.validateMatchers(matchers);
+                List<EntitySourceConfig.MatcherConfig> matchers = new ArrayList<>(list.size());
+                for (int i = 0; i < list.size(); i++) {
+                    PreviewMatcher p = list.get(i);
+                    try {
+                        matchers.add(new EntitySourceConfig.MatcherConfig(p.id(), null, p.messageType(), source(p.idSource()),
+                                p.idExpression()));
+                    } catch (ValidationException ve) {
+                        throw ValidationException.at("entities." + type + "[" + i + "].idSource", ve);
+                    }
+                }
+                validateIndexed(type, matchers);
                 checkIds(type, topic, matchers);
                 rules.put(type, matchers);
             }
@@ -575,13 +581,41 @@ public class IndexPreviewService {
         Set<Integer> own = new HashSet<>();
         for (EntitySourceConfig.MatcherConfig m : config.listMatchers(type, topic)) own.add(m.id());
         Set<Integer> listed = new HashSet<>();
-        for (EntitySourceConfig.MatcherConfig m : matchers) {
+        for (int i = 0; i < matchers.size(); i++) {
+            EntitySourceConfig.MatcherConfig m = matchers.get(i);
             if (m.id() == null) continue;
+            String field = "entities." + type + "[" + i + "].id";
             if (!own.contains(m.id())) {
-                throw ValidationException.field("entities", "matcher id " + m.id() + " does not belong to " + type + "/" + topic);
+                throw ValidationException.field(field, "matcher id " + m.id() + " does not belong to " + type + "/" + topic);
             }
             if (!listed.add(m.id())) {
-                throw ValidationException.field("entities", "matcher id " + m.id() + " is listed more than once");
+                throw ValidationException.field(field, "matcher id " + m.id() + " is listed more than once");
+            }
+        }
+    }
+
+    /** {@link ConfigRepository#validateMatchers} with the error's {@code field} naming the list position (spec 5.4). */
+    private static void validateIndexed(String type, List<EntitySourceConfig.MatcherConfig> matchers) {
+        String at = "entities." + type;
+        try {
+            if (matchers.size() > ConfigRepository.MAX_MATCHERS_PER_SOURCE) ConfigRepository.validateMatchers(matchers);
+        } catch (ValidationException e) {
+            throw ValidationException.at(at, e);
+        }
+        for (int i = 0; i < matchers.size(); i++) {
+            try {
+                ConfigRepository.validateEntry(matchers.get(i));
+            } catch (ValidationException e) {
+                throw ValidationException.at(at + "[" + i + "]." + e.errors().getFirst().get("field"), e);
+            }
+        }
+        int duplicate = ConfigRepository.duplicateOf(matchers);
+        if (duplicate >= 0) {
+            try {
+                ConfigRepository.validateMatchers(matchers);
+            } catch (ValidationException e) {
+                boolean key = matchers.get(duplicate).idSource() == IdSource.KEY;   // no expression to point at
+                throw ValidationException.at(at + "[" + duplicate + "]" + (key ? "" : ".idExpression"), e);
             }
         }
     }

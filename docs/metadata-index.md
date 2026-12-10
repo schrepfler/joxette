@@ -515,3 +515,11 @@ draft; ranked by agreement with the draft's ids on covered messages (`agreesWith
   ~64 KB nested values ~490 ms (parse dominates; extraction ≤ 20 ms), retained ~0.1 MiB; a worst case of 200 distinct
   100-character id-like leaves per message retains ~3 MiB (~130 ms); 2,000 groups of one message each with 200 new
   dynamic keys (the 16,384 backstop applies) ~5 MiB.
+
+### Error fields name the list position
+
+Validation errors of the preview and of `PUT …/index/fields` name the entry: `errors[0].field` is
+`entities.<type>[<i>].idExpression` / `.idSource` / `.id` (a duplicate key-source matcher: `entities.<type>[<i>]`), or
+`fields[<i>].name` / `.expression` (`i` = list index); the `message` text is unchanged. A missing or unknown `source`/`type`
+of a field is rejected while parsing and keeps `source`/`type`. An error naming no index (`fields`,
+`entities.<type>`) concerns the whole list.

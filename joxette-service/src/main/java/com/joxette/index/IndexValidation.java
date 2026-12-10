@@ -50,44 +50,53 @@ public final class IndexValidation {
                     + " (this topic feeds " + ctx.entityTypes().size() + " entity type(s))");
         }
         Map<String, String> names = new HashMap<>();
-        for (IndexedFieldConfig f : fields) {
+        for (int i = 0; i < fields.size(); i++) {
+            IndexedFieldConfig f = fields.get(i);
             if (f == null) throw ValidationException.field("fields", "must not contain null entries");
-            if (f.name() == null || !TopicIndexPlan.FIELD_NAME.matcher(f.name()).matches()) {
-                throw ValidationException.field("name", "must match " + TopicIndexPlan.FIELD_NAME.pattern() + " (got '" + f.name() + "')");
-            }
-            // the stored metadata is a from_json object: DuckDB compares its keys case-insensitively (TopicIndexPlan.build)
-            String clash = names.putIfAbsent(f.name().toLowerCase(Locale.ROOT), f.name());
-            if (clash != null) {
-                throw ValidationException.field("name", clash.equals(f.name()) ? "duplicate field name '" + f.name() + "'"
-                        : "field names '" + clash + "' and '" + f.name() + "' collide (names are compared case-insensitively)");
-            }
-            if (f.source() == null) throw ValidationException.field("source", "is required (value, header or key)");
-            if (f.type() == null) throw ValidationException.field("type", "is required");
-            String expression = f.expression();
-            switch (f.source()) {
-                case VALUE -> {
-                    if (expression == null || !StreamLimits.JSON_PATH.matcher(expression).matches()
-                            || EventValues.steps(expression).size() > MAX_PATH_DEPTH) {
-                        throw ValidationException.field("expression", "must be a $.a.b[0] path with at most " + MAX_PATH_DEPTH
-                                + " steps; filters, wildcards and .. are not supported (got '" + expression + "')");
-                    }
-                }
-                case HEADER -> {
-                    if (expression == null || !StreamLimits.HEADER_KEY.matcher(expression).matches()) {
-                        throw ValidationException.field("expression", "must be a header key matching "
-                                + StreamLimits.HEADER_KEY.pattern() + " (got '" + expression + "')");
-                    }
-                }
-                case KEY -> {
-                    if (expression != null && !expression.isEmpty()) {
-                        throw ValidationException.field("expression", "must be empty for source key");
-                    }
-                }
+            try {
+                validateOne(f, names);
+            } catch (ValidationException e) {
+                throw ValidationException.at("fields[" + i + "]." + e.errors().getFirst().get("field"), e);
             }
         }
         checkPlan(fields, ctx);
         List<Conflict> conflicts = conflicts(fields, ctx);
         if (!conflicts.isEmpty()) throw new ConflictException(conflicts.getFirst().reason());
+    }
+
+    private static void validateOne(IndexedFieldConfig f, Map<String, String> names) {
+        if (f.name() == null || !TopicIndexPlan.FIELD_NAME.matcher(f.name()).matches()) {
+            throw ValidationException.field("name", "must match " + TopicIndexPlan.FIELD_NAME.pattern() + " (got '" + f.name() + "')");
+        }
+        // the stored metadata is a from_json object: DuckDB compares its keys case-insensitively (TopicIndexPlan.build)
+        String clash = names.putIfAbsent(f.name().toLowerCase(Locale.ROOT), f.name());
+        if (clash != null) {
+            throw ValidationException.field("name", clash.equals(f.name()) ? "duplicate field name '" + f.name() + "'"
+                    : "field names '" + clash + "' and '" + f.name() + "' collide (names are compared case-insensitively)");
+        }
+        if (f.source() == null) throw ValidationException.field("source", "is required (value, header or key)");
+        if (f.type() == null) throw ValidationException.field("type", "is required");
+        String expression = f.expression();
+        switch (f.source()) {
+            case VALUE -> {
+                if (expression == null || !StreamLimits.JSON_PATH.matcher(expression).matches()
+                        || EventValues.steps(expression).size() > MAX_PATH_DEPTH) {
+                    throw ValidationException.field("expression", "must be a $.a.b[0] path with at most " + MAX_PATH_DEPTH
+                            + " steps; filters, wildcards and .. are not supported (got '" + expression + "')");
+                }
+            }
+            case HEADER -> {
+                if (expression == null || !StreamLimits.HEADER_KEY.matcher(expression).matches()) {
+                    throw ValidationException.field("expression", "must be a header key matching "
+                            + StreamLimits.HEADER_KEY.pattern() + " (got '" + expression + "')");
+                }
+            }
+            case KEY -> {
+                if (expression != null && !expression.isEmpty()) {
+                    throw ValidationException.field("expression", "must be empty for source key");
+                }
+            }
+        }
     }
 
     /** One type-stability or sibling-type problem: a 409 on a write, a warning in a preview. */
