@@ -9,6 +9,8 @@ import org.duckdb.DuckDBConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -17,6 +19,7 @@ import java.sql.ResultSet;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -191,5 +194,95 @@ class PreviewSamplerTest {
             }
             assertThat(plan.toString()).as("DuckDB 2.0 prints the operator as \"Top N\"").containsAnyOf("TOP_N", "Top N");
         }
+    }
+
+    @Test
+    void aSingleOverCapValueWithNothingElseToTakeIsNotTruncated_newest() throws Exception {
+        row(0, 0, T0, T0, "0123456789");
+        PreviewSampler.Sample s = sampler(5).newest(PreviewSampler.Source.general("feed"), null, null, 5, deadline(), new CancelToken());
+        assertThat(offsets(s)).containsExactly(0L);
+        assertThat(s.bytesTruncated()).as("no candidate was dropped").isFalse();
+    }
+
+    @Test
+    void aSingleOverCapValueWithNothingElseToTakeIsNotTruncated_even() throws Exception {
+        row(0, 0, T0, T0, "0123456789");
+        PreviewSampler.Sample s = sampler(5).even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60), 5,
+                deadline(), new CancelToken());
+        assertThat(offsets(s)).containsExactly(0L);
+        assertThat(s.bytesTruncated()).as("no candidate was dropped").isFalse();
+    }
+
+    @Test
+    void evenTakesASingleOverCapValueAloneWhenOthersWereKept() throws Exception {
+        row(0, 0, T0, T0, "0123456789");
+        row(0, 1, T0.plusSeconds(1), T0, "0123456789");
+        PreviewSampler.Sample s = sampler(5).even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60), 5,
+                deadline(), new CancelToken());
+        assertThat(offsets(s)).containsExactly(0L);
+        assertThat(s.bytesTruncated()).isTrue();
+    }
+
+    /**
+     * The plan's rule, computed independently: k = ceil(total / sample), keep rows whose index is a multiple of k, then
+     * double the step while more than one row is kept and their values exceed the cap. The sampler fetches values only
+     * for kept rows and thins while fetching; its answer must be the same.
+     */
+    @ParameterizedTest(name = "rows={0} sample={1} cap={2}")
+    @CsvSource({
+            "40, 10, 1000000",
+            "40, 10, 120",
+            "40, 40, 60",
+            "37, 9, 75",
+            "1200, 1200, 1000000",
+            "1200, 1200, 9000",
+            "1200, 700, 3000",
+            "1200, 1200, 40",
+    })
+    void evenMatchesThePlansRule(int rows, int sample, long cap) throws Exception {
+        List<Integer> lengths = new ArrayList<>();
+        for (int i = 0; i < rows; i++) {
+            int len = 1 + (i * 7 % 13) * 3;
+            lengths.add(len);
+            row(0, i, T0.plusMillis(i), T0, "x".repeat(len));
+        }
+        long k = Math.max(1, (rows + sample - 1) / sample);
+        long step = k;
+        List<Long> expected = keptEvery(rows, step);
+        while (expected.size() > 1 && bytesOf(expected, lengths) > cap) {
+            step *= 2;
+            expected = keptEvery(rows, step);
+        }
+
+        PreviewSampler.Sample s = sampler(cap).even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60), sample,
+                deadline(), new CancelToken());
+
+        assertThat(offsets(s)).isEqualTo(expected);
+        assertThat(s.bytesTruncated()).isEqualTo(step > k);
+        assertThat(s.windowTotal()).isEqualTo((long) rows);
+    }
+
+    static List<Long> keptEvery(int rows, long step) {
+        List<Long> out = new ArrayList<>();
+        for (long i = 0; i < rows; i += step) out.add(i);
+        return out;
+    }
+
+    static long bytesOf(List<Long> offsets, List<Integer> lengths) {
+        long n = 0;
+        for (long o : offsets) n += lengths.get((int) o);
+        return n;
+    }
+
+    @Test
+    void thePayloadFetchIsBoundedByATimeRangeNotAnInList() {
+        List<PreviewSampler.Narrow> rows = List.of(
+                new PreviewSampler.Narrow(0, 1, 1_000L, 5L, null),
+                new PreviewSampler.Narrow(1, 2, 9_000L, 6L, null),
+                new PreviewSampler.Narrow(0, 3, 4_000L, 7L, null));
+        SqlQuery q = PreviewSampler.fetchQuery(PreviewSampler.Source.general("feed"), rows);
+        assertThat(q.sql()).contains("kafka_timestamp BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
+                .doesNotContain(" IN (").doesNotContain("'");
+        assertThat(q.params().subList(q.params().size() - 2, q.params().size())).containsExactly(1_000L, 9_000L);
     }
 }
