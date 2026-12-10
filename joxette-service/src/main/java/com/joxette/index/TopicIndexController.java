@@ -212,8 +212,8 @@ public class TopicIndexController {
                 eventBus.publishEntityConfig(new EntityConfigChanged("*", "index_fields_changed"));
             }
             TopicIndexPlan plan = router.snapshot().plan(topic);
-            // judged against what is stored now (what the reload read), not this write's own list: another node's later
-            // write is not a failure to apply this one
+            // judged against what is stored now (what the reload read), not this write's own list: a defensive fresh read,
+            // since writeLock already serialises this process's writers and the config database is per process
             // fields only: entity routing may change concurrently (EntityController), and a topic whose entity routing
             // can't be indexed has an empty plan, which is right when no field is stored (deleting the last one)
             if (!plan.fields().equals(index.listFields(topic))) {
