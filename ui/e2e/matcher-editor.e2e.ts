@@ -11,12 +11,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface StoredMatcher { id: number; ordinal: number; messageType?: string; idSource: string; idExpression: string }
 
+type PreviewBody = Record<string, any>
+type PutEntry = { id?: number; messageType?: string; idSource: string; idExpression: string | null }
+
 export interface Mock {
   /** The bodies of the preview requests, in order. */
-  previews: Record<string, any>[]
+  previews: PreviewBody[]
   /** The X-Joxette-Preview-Session header of each preview request (parallel to `previews`). */
   sessions: (string | null)[]
-  puts: { body: any; ifMatch: string | null }[]
+  puts: { body: PutEntry[]; ifMatch: string | null }[]
   version: string
   /** The list GET answers (and what a 412 reload shows); a test may replace it. */
   stored: StoredMatcher[]
@@ -72,7 +75,7 @@ const etag = (version: string) => ({ ETag: `"${version}"`, 'Access-Control-Expos
 
 export async function setup(page: Page, options: { conflictOnce?: boolean } = {}): Promise<Mock> {
   const mock: Mock = {
-    previews: [], sessions: [], puts: [], version: 'v1', stored: STORED, conflictOnce: options.conflictOnce ?? false,
+    previews: [], sessions: [], puts: [], version: 'v1', stored: structuredClone(STORED), conflictOnce: options.conflictOnce ?? false,
     previewFailures: [], unmocked: [],
   }
   // registered first, matches last: anything no other route claims is recorded and fails the test
@@ -83,7 +86,7 @@ export async function setup(page: Page, options: { conflictOnce?: boolean } = {}
   await page.route(`${API}/v1/topics/feed`, route => route.fulfill({ json: { topic: 'feed', mode: 'both', paused: false, active: true } }))
   await page.route(`${API}/v1/entities/fixture/sources/feed/matchers`, async route => {
     if (route.request().method() === 'PUT') {
-      const body = route.request().postDataJSON()
+      const body: PutEntry[] = route.request().postDataJSON()
       mock.puts.push({ body, ifMatch: route.request().headers()['if-match'] ?? null })
       if (mock.conflictOnce) {
         mock.conflictOnce = false
@@ -91,7 +94,7 @@ export async function setup(page: Page, options: { conflictOnce?: boolean } = {}
         return route.fulfill(problem(412, { errorCode: 'ERR_PRECONDITION_FAILED', currentVersion: 'v2', detail: 'changed' }))
       }
       mock.version = 'v3'
-      return route.fulfill({ json: body.map((m: any, i: number) => ({ ...m, id: m.id ?? 10 + i, ordinal: i })), headers: etag('v3') })
+      return route.fulfill({ json: body.map((m, i) => ({ ...m, id: m.id ?? 10 + i, ordinal: i })), headers: etag('v3') })
     }
     return route.fulfill({ json: { version: mock.version, matchers: mock.stored }, headers: etag(mock.version) })
   })
@@ -104,7 +107,7 @@ export async function setup(page: Page, options: { conflictOnce?: boolean } = {}
     json: { value: '{"coverage":{"fixtureId":"14782025"}}', headers: [{ key: 'x-trace', value: 't1' }] },
   }))
   await page.route(`${API}/v1/topics/feed/index/preview`, route => {
-    const body = route.request().postDataJSON()
+    const body: PutEntry[] = route.request().postDataJSON()
     mock.previews.push(body)
     mock.sessions.push(route.request().headers()['x-joxette-preview-session'] ?? null)
     const failure = mock.previewFailures.shift()
@@ -168,11 +171,14 @@ test.describe('entity matcher editor', () => {
     await page.keyboard.press('Alt+ArrowDown')
     await expect(rows(page).nth(1)).toHaveAttribute('aria-label', 'Matcher 2, marketSet')
     await expect.poll(() => mock.previews.at(-1)?.entities.fixture.map((m: any) => m.id)).toEqual([2, 1])
+    const beforeDrag = mock.previews.length
     await page.getByRole('button', { name: 'Reorder matcher 2, marketSet' })
       .dragTo(page.getByRole('listitem', { name: 'Matcher 1, #1' }), { targetPosition: { x: 20, y: 2 } })
     await expect(rows(page).first()).toHaveAttribute('aria-label', 'Matcher 1, marketSet')
     // back in the stored order: not a change, and the preview of that draft is already cached (no new request)
     await expect(page.getByText('unsaved change')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Save 2 matchers' })).toBeDisabled()
+    expect(mock.previews).toHaveLength(beforeDrag)
   })
 
   test('Save waits for the preview of the draft, sends If-Match; a 412 offers Review, Keep mine, Load theirs', async ({ page }) => {
@@ -209,7 +215,7 @@ test.describe('entity matcher editor', () => {
     let release!: () => void
     const held = new Promise<void>(r => { release = r })
     await page.route(`${API}/v1/topics/feed/index/preview`, async route => {
-      const body = route.request().postDataJSON()
+      const body: PutEntry[] = route.request().postDataJSON()
       mock.previews.push(body)
       mock.sessions.push(route.request().headers()['x-joxette-preview-session'] ?? null)
       await held
@@ -233,6 +239,10 @@ test.describe('entity matcher editor', () => {
     await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
     expect(mock.previews).toHaveLength(2)
     expect(mock.previews[1]).toEqual(mock.previews[0])
+    // the hook keeps one session per open editor: the re-send carries the same UUID
+    expect(mock.sessions[0]).toMatch(UUID)
+    expect(mock.sessions[1]).toMatch(UUID)
+    expect(mock.sessions[1]).toBe(mock.sessions[0])
     // the sample is gone on the server: the next draft's request carries its id, gets 410, and sends a fresh sample request
     const before = mock.previews.length
     mock.previewFailures.push({ status: 410, errorCode: 'ERR_SAMPLE_EXPIRED' })
@@ -242,6 +252,10 @@ test.describe('entity matcher editor', () => {
     expect(mock.previews[before].sampleId).toBe('s-1')
     expect(mock.previews[before + 1]).toMatchObject({ sample: 500, spread: 'newest' })
     expect(mock.previews[before + 1].sampleId).toBeUndefined()
+    expect(mock.sessions.slice(before).every(x => x === mock.sessions[0])).toBe(true)
+    await expect.poll(() => mock.previews.length).toBe(before + 2)
+    await expect(page.getByText('Waiting')).toHaveCount(0)
+    expect(mock.previews).toHaveLength(before + 2)
   })
 
   test('Timeline window waits for the recorded range, then samples the window evenly once', async ({ page }) => {
@@ -258,9 +272,62 @@ test.describe('entity matcher editor', () => {
     range()
     await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
     expect(mock.previews).toHaveLength(1)
+    await expect.poll(() => mock.previews.length).toBe(1)
     expect(mock.previews[0]).toMatchObject({ sample: 2000, spread: 'even', compare: true })
     expect(Date.parse(mock.previews[0].from)).toBeGreaterThanOrEqual(T)
     expect(Date.parse(mock.previews[0].to)).toBeGreaterThan(Date.parse(mock.previews[0].from))
+    // exactly one preview per sample: nothing late arrives after the first answer
+    await expect(page.getByRole('button', { name: 'Refresh sample' })).toBeEnabled()
+    expect(mock.previews).toHaveLength(1)
+  })
+
+  test('Load theirs after a 412 shows their list and no unsaved change; Review keeps the rebased draft', async ({ page }) => {
+    const mock = await setup(page, { conflictOnce: true })
+    await page.goto('/topics/feed/matchers/fixture')
+    await first(mock)
+    // theirs: only the header matcher survives
+    mock.stored = [{ id: 2, ordinal: 0, idSource: 'header', idExpression: 'fixture-id' }]
+    const conflictTitle = 'These matchers were changed after you opened them'
+    const save = async () => {
+      await page.getByRole('button', { name: /^Save \d matchers?$/ }).click()
+      await page.getByRole('dialog', { name: /^Save \d matchers? for fixture\?$/ }).getByRole('button', { name: 'Save', exact: true }).click()
+    }
+    await page.getByRole('listitem', { name: 'Matcher 1, marketSet' }).focus()
+    await page.keyboard.press('Alt+ArrowDown')
+    await save()
+    const conflict = page.getByRole('dialog', { name: conflictTitle })
+    await conflict.getByRole('button', { name: 'Review' }).click()
+    await expect(conflict).toHaveCount(0)
+    await expect(page.getByText('Your draft is now based on their list')).toBeVisible()
+    await expect(page.getByText(/\d unsaved change/)).toBeVisible()
+    expect(mock.puts).toHaveLength(1)
+    // saving again conflicts again: this time take theirs
+    mock.conflictOnce = true
+    await save()
+    await page.getByRole('dialog', { name: conflictTitle }).getByRole('button', { name: 'Load theirs' }).click()
+    await expect(rows(page)).toHaveCount(mock.stored.length)
+    await expect(rows(page).first()).toHaveAttribute('aria-label', 'Matcher 1, #1')
+    await expect(page.getByText('unsaved change')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Save 1 matcher' })).toBeDisabled()
+    expect(mock.puts).toHaveLength(2)
+  })
+
+  test('picking an autocomplete suggestion only fills the expression; Enter adds the matcher', async ({ page }) => {
+    const mock = await setup(page)
+    await page.goto('/topics/feed/matchers/fixture')
+    await first(mock)
+    const before = mock.previews.length
+    const input = page.getByRole('combobox', { name: 'New matcher expression' })
+    await input.fill('coverage')
+    await page.getByRole('option', { name: '$.coverage.fixtureId' }).click()
+    await expect(input).toHaveValue('$.coverage.fixtureId')
+    await expect(rows(page)).toHaveCount(2)
+    await expect(page.getByText('unsaved change')).toHaveCount(0)
+    expect(mock.previews).toHaveLength(before)
+    await input.press('Enter')
+    await expect(rows(page)).toHaveCount(3)
+    await expect(page.getByText('1 unsaved change')).toBeVisible()
+    await expect.poll(() => mock.previews.at(-1)?.entities.fixture.at(-1)?.idExpression).toBe('$.coverage.fixtureId')
   })
 
   test('the Sources card opens the editor', async ({ page }) => {
