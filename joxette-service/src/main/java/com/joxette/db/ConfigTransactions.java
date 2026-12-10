@@ -51,8 +51,9 @@ public final class ConfigTransactions {
      * failure, autocommit restored. Inside an already-open transaction (a nested call) it just runs {@code work}. DuckDB
      * (duckdb_jdbc 2.0.1) accepts delete-then-reinsert of the same PRIMARY KEY/UNIQUE values within one transaction.
      *
-     * <p>The failure thrown is always the first one ({@code work}'s or the COMMIT's); a failing rollback or autocommit
-     * restore is attached as suppressed. DuckDB ends the transaction itself when a COMMIT fails (e.g. a UNIQUE violation
+     * <p>Any failure rolls back, an {@link Error} included (in this driver {@code setAutoCommit(true)} COMMITs an open
+     * transaction, so skipping the rollback would persist the partial work). The failure thrown is always the first one
+     * ({@code work}'s or the COMMIT's), unchanged; a failing rollback or autocommit restore is attached as suppressed. DuckDB ends the transaction itself when a COMMIT fails (e.g. a UNIQUE violation
      * against another connection's committed rows), but the driver still believes one is running and would then neither
      * roll back nor start the next transaction, leaving the connection silently non-transactional; {@link #rollback}
      * resynchronises it.
@@ -68,10 +69,10 @@ public final class ConfigTransactions {
             try {
                 work.run();
                 duckDB.commit();
-            } catch (SQLException | RuntimeException e) {
+            } catch (Throwable e) {   // Errors too: restoring autocommit below would otherwise COMMIT the partial work
                 failure = e;
                 rollback(duckDB, e);
-                throw e;
+                throw e;               // precise rethrow: SQLException or unchecked, unchanged
             } finally {
                 try {
                     duckDB.setAutoCommit(true);

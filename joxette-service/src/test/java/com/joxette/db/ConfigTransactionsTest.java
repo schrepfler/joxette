@@ -75,6 +75,25 @@ class ConfigTransactionsTest {
         assertThat(count()).isEqualTo(2);
     }
 
+    /**
+     * An {@link Error} thrown from {@code work} must roll back too: restoring autocommit in this driver COMMITs an open
+     * transaction, which would otherwise persist the partial work. The original error is rethrown unchanged.
+     */
+    @Test
+    void anErrorFromWorkRollsBackAndIsRethrownUnchanged() throws Exception {
+        AssertionError boom = new AssertionError("boom");
+        assertThatThrownBy(() -> ConfigTransactions.run(a, () -> {
+            insert(a, "partial");
+            throw boom;
+        })).isSameAs(boom);
+        assertThat(boom.getSuppressed()).isEmpty();
+        assertThat(a.getAutoCommit()).isTrue();
+        assertThat(count()).as("the partial insert was rolled back, not committed").isZero();
+
+        ConfigTransactions.run(a, () -> insert(a, "next"));
+        assertThat(count()).isEqualTo(1);
+    }
+
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
             "TransactionContext Error: Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key \"p, 0\"|false|true",
