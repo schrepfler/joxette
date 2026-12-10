@@ -5,6 +5,7 @@ import type { Draft, NewRule } from '../../lib/ruleDraft'
 import { PreviewLanes } from './PreviewLanes'
 import type { ShowFilter } from './PreviewMessagesTable'
 import type { PreviewContext } from './RuleEditor'
+import { SelectMessageButton, VirtualRowsTable, type RowColumn } from './VirtualRowsTable'
 
 const NO_TYPE = '(no type)'
 const ENTITY_NOT_COMPARED = "Stored types not compared: this topic records entity_only, and an entity row's type can be its matcher's name"
@@ -149,6 +150,15 @@ const SHOW: { value: ShowFilter; label: string }[] = [
   { value: 'all', label: 'all messages' }, { value: 'misses', label: 'without a type' }, { value: 'changed', label: 'changed from stored' },
 ]
 
+/**
+ * The filter the select shows and the table applies: `conflicts` (no tagging meaning) and `changed` when nothing was
+ * compared (an entity_only sample, a supplied message) fall back to all.
+ */
+export function effectiveShow(show: ShowFilter, compared: boolean): 'all' | 'misses' | 'changed' {
+  if (show === 'misses') return 'misses'
+  return show === 'changed' && compared ? 'changed' : 'all'
+}
+
 function shown(views: TaggingView[], show: ShowFilter): TaggingView[] {
   if (show === 'misses') return views.filter(v => v.draftType == null)
   if (show === 'changed') return views.filter(v => v.changed)
@@ -163,7 +173,8 @@ export function TaggingPreview({ ctx, topic }: { ctx: PreviewContext; topic: str
   const byKey = new Map(views.map(v => [v.key, v]))
   const compared = views.some(v => v.compared)
   const entityNote = ctx.preview.sampledFrom === 'entity' && views.length > 0
-  const rows = shown(views, ctx.search.show)
+  const show = effectiveShow(ctx.search.show, compared)
+  const rows = shown(views, show)
   return (
     <>
       <div>{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
@@ -174,35 +185,34 @@ export function TaggingPreview({ ctx, topic }: { ctx: PreviewContext; topic: str
       <PreviewLanes topic={topic} lanes={lanes} caption={l => `${l.label} · ${fmtCount(l.total)}`} selectedKey={ctx.selectedKey}
         onSelect={ctx.onSelect} legendLabel="draft type" ariaLabel="Message types"
         markOf={e => (byKey.get(`${e.partition}:${e.offset}`)?.draftType == null ? 'hollow' : null)} />
-      <section className="re-panel" aria-label="Previewed messages">
-        <label>
-          Show{' '}
-          <select value={ctx.search.show === 'conflicts' ? 'all' : ctx.search.show}
-            onChange={e => ctx.onSearch({ show: e.target.value as ShowFilter })}>
-            {SHOW.filter(o => o.value !== 'changed' || compared).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </label>{' '}
-        <span className="rl-stat">{fmtCount(rows.length)} of {fmtCount(views.length)}</span>
-        <table className="re-table">
-          <thead><tr><th>Partition:offset</th><th>Time (UTC)</th><th>Stored type</th><th>Draft type</th><th>Marker</th></tr></thead>
-          <tbody>
-            {rows.map(v => (
-              <tr key={v.key} data-selected={ctx.selectedKey === v.key} onClick={() => ctx.onSelect(v.key)}>
-                <td>
-                  <button type="button" aria-pressed={ctx.selectedKey === v.key}
-                    onClick={e => { e.stopPropagation(); ctx.onSelect(v.key) }}>{v.key}</button>
-                </td>
-                <td>{utcTime(v.result.timestamp)}</td>
-                <td>{v.result.stored ? v.storedType ?? '(none)' : '—'}</td>
-                <td>{v.draftType ?? '(none)'}</td>
-                <td>{[v.draftType == null ? 'no type' : null, v.changed ? 'changed' : null].filter(Boolean).join(' · ')}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+      <div className="re-messages">
+        <div className="re-toggles">
+          <label className="rl-field">Show
+            <select value={show} onChange={e => ctx.onSearch({ show: e.target.value as ShowFilter })}>
+              {SHOW.map(o => <option key={o.value} value={o.value} disabled={o.value === 'changed' && !compared}>{o.label}</option>)}
+            </select>
+          </label>
+          {/* Not a live region: it changes with every preview and filter. */}
+          <span className="rl-stat">
+            {rows.length === views.length ? fmtCount(views.length) : `${fmtCount(rows.length)} of ${fmtCount(views.length)}`}{' '}
+            {views.length === 1 ? 'message' : 'messages'}
+          </span>
+        </div>
+        <VirtualRowsTable rows={rows} columns={taggingColumns(ctx.selectedKey, ctx.onSelect)} selectedKey={ctx.selectedKey}
+          onSelect={ctx.onSelect} ariaLabel="Previewed messages" />
+      </div>
     </>
   )
+}
+
+function taggingColumns(selectedKey: string | null, onSelect: (key: string) => void): RowColumn<TaggingView>[] {
+  return [
+    { id: 'time', header: 'Time', cell: v => utcTime(v.result.timestamp) },
+    { id: 'position', header: 'Partition:offset', cell: v => <SelectMessageButton messageKey={v.key} selected={selectedKey === v.key} onSelect={onSelect} /> },
+    { id: 'stored', header: 'Stored type', cell: v => (v.result.stored ? v.storedType ?? '(none)' : '—') },
+    { id: 'draft', header: 'Draft type', cell: v => v.draftType ?? '(none)' },
+    { id: 'marker', header: 'Marker', cell: v => [v.draftType == null ? 'no type' : null, v.changed ? 'changed' : null].filter(Boolean).join(' · ') },
+  ]
 }
 
 function utcTime(ts: string): string {

@@ -2,18 +2,10 @@ import { Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { ruleEditorApi, type PreviewResponseBody } from '../../api/ruleEditor'
 import { taggingKind } from '../../lib/ruleKinds'
+import { fetchTaggingList, taggingListKey } from '../../lib/taggingList'
 import { ErrorMessage } from '../ErrorMessage'
 import { LoadingSpinner } from '../LoadingSpinner'
-import type { StoredList } from './RuleEditor'
 import { taggingSummary, taggingViews } from './TaggingPreview'
-
-/** The tagging editor's stored list (shared with the topic page's summary: one cache entry, one shape). */
-export const taggingListKey = (topic: string) => ['rule-list', 'tagging', topic] as const
-
-export async function fetchTaggingList(topic: string): Promise<StoredList> {
-  const r = await ruleEditorApi.getTaggingRules(topic)
-  return { version: r.version, rules: taggingKind().fromStored(r.items) }
-}
 
 /**
  * The tagging editor's most recent cached preview of `topic` (`useIndexPreview` keys:
@@ -63,7 +55,7 @@ export function TaggingRulesSummary({ topic }: { topic: string }) {
         </table>
       )}
       {cached && (
-        <p>Preview ({cached.windowTotal != null ? 'timeline window' : 'latest 500'}): {taggingSummary(taggingViews(cached), false)} ·{' '}
+        <p>Preview of your last draft ({cached.windowTotal != null ? 'timeline window' : 'latest 500'}): {taggingSummary(taggingViews(cached), false)} ·{' '}
           <Link to="/topics/$topic/tagging" params={{ topic }}>open preview</Link></p>
       )}
       <Link to="/topics/$topic/tagging" params={{ topic }}>Edit tagging rules</Link>

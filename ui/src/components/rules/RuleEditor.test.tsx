@@ -188,6 +188,8 @@ describe('RuleEditor', () => {
     await confirmSave()
     const alerts = await screen.findAllByRole('alert')
     expect(alerts.map(a => a.textContent)).toContain('idSource: must be value for labelFrom firstKey')
+    const status = screen.getByRole('status', { name: 'Save status' })
+    expect(status.textContent?.trim()).toBe('Not saved — see the list')
     expect((screen.getByRole('button', { name: 'Save 0 matchers' }) as HTMLButtonElement).disabled).toBe(true)
   })
 

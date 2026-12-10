@@ -1,3 +1,5 @@
+import type { TaggingRule } from './ruleEditor'
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
 
 /**
@@ -38,17 +40,6 @@ export interface CreateTopicRequest {
 export interface UpdateTopicRequest {
   mode: string
   brokerId?: string | null
-}
-
-/** A message tagging rule; `messageType` is the literal label, null for `value` / `firstKey` rules (spec 9.1). */
-export interface TopicMatcherConfig {
-  topic: string
-  id: number
-  ordinal: number
-  messageType: string | null
-  labelFrom: 'literal' | 'value' | 'firstKey'
-  idSource: string
-  idExpression: string | null
 }
 
 export interface AddMatcherRequest {
@@ -456,13 +447,8 @@ export const topicsApi = {
   delete: (topic: string) => request<void>(`/topics/${encodeURIComponent(topic)}`, { method: 'DELETE' }),
   pause: (topic: string) => request<TopicConfig>(`/topics/${encodeURIComponent(topic)}/pause`, { method: 'POST' }),
   resume: (topic: string) => request<TopicConfig>(`/topics/${encodeURIComponent(topic)}/resume`, { method: 'POST' }),
-  listMatchers: (topic: string) =>
-    request<TopicMatcherConfig[]>(`/topics/${encodeURIComponent(topic)}/matchers`),
   addMatcher: (topic: string, body: AddMatcherRequest) =>
-    request<TopicMatcherConfig>(`/topics/${encodeURIComponent(topic)}/matchers`, { method: 'POST', body: JSON.stringify(body) }),
-  /** By rule id: `value` / `firstKey` rules have no label (the by-label form is deprecated). */
-  deleteMatcher: (topic: string, id: number) =>
-    request<void>(`/topics/${encodeURIComponent(topic)}/matchers/${id}`, { method: 'DELETE' }),
+    request<TaggingRule>(`/topics/${encodeURIComponent(topic)}/matchers`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
 // ---- Entities ----

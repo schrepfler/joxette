@@ -12,9 +12,9 @@ import { RuleEditor, type StoredList } from '../../components/rules/RuleEditor'
 import {
   TaggingPreview, taggingPick, taggingRuleFromSuggestion, taggingSaveSummary, taggingStats, taggingVerdict, taggingViews,
 } from '../../components/rules/TaggingPreview'
-import { fetchTaggingList, taggingListKey } from '../../components/rules/TopicRuleSummaries'
 import { draftStorageKey } from '../../lib/ruleDraft'
 import { taggingKind } from '../../lib/ruleKinds'
+import { fetchTaggingList, taggingListKey } from '../../lib/taggingList'
 import { normaliseFieldSuggestions } from '../../lib/rulePaths'
 
 export const Route = createFileRoute('/topics/$topic_/tagging')({

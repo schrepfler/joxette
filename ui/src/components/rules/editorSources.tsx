@@ -11,6 +11,16 @@ export interface TopicRuleSources {
   ready: boolean
 }
 
+/**
+ * The autocomplete paths of one table: a topic's general table, or an entity type's table (whatever topic edits it). One
+ * key per table, shared by every editor, so a path list is fetched once.
+ */
+export function fieldPathsQuery(table: { topic: string } | { entityType: string }): { queryKey: string[]; queryFn: () => Promise<string[]> } {
+  return 'entityType' in table
+    ? { queryKey: ['rule-editor', 'fields', 'entity', table.entityType], queryFn: () => cassettesApi.getEntityFields(table.entityType) }
+    : { queryKey: ['rule-editor', 'fields', 'topic', table.topic], queryFn: () => cassettesApi.getTopicFields(table.topic) }
+}
+
 /** Unique paths in first-seen order. */
 export function mergeFieldPaths(lists: (string[] | undefined)[]): string[] {
   const out: string[] = []
@@ -38,8 +48,8 @@ export function useTopicRuleSources(topic: string): TopicRuleSources {
   const fields = useQueries({
     queries: !ready ? []
       : entityOnly
-        ? types.map(t => ({ queryKey: ['rule-editor', 'fields', 'entity', t], queryFn: () => cassettesApi.getEntityFields(t) }))
-        : [{ queryKey: ['rule-editor', 'fields', topic, ''], queryFn: () => cassettesApi.getTopicFields(topic) }],
+        ? types.map(t => fieldPathsQuery({ entityType: t }))
+        : [fieldPathsQuery({ topic })],
   })
   return {
     entityOnly,
@@ -52,6 +62,13 @@ export function useTopicRuleSources(topic: string): TopicRuleSources {
 
 export function EntityOnlyNote({ sources }: { sources: TopicRuleSources }) {
   if (!sources.entityOnly) return null
+  if (sources.ready && sources.types.length === 0) {
+    return (
+      <div className="re-banner warn">
+        This topic records entity_only but feeds no entity type, so nothing is recorded: there are no messages to preview.
+      </div>
+    )
+  }
   return (
     <div className="re-banner">
       This topic records entity_only: samples and field suggestions come from the {sources.types.join(', ') || 'entity'} table(s),

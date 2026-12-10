@@ -241,7 +241,9 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
       setNotice({ tone: 'error', text: 'Not saved: the service is unavailable', retry: true })
     } else if (isProblem(e, 400) || isProblem(e, 409)) {
       setSaveProblem({ problem: e, draft: d })
-      setNotice({ tone: 'error', text: `Not saved: ${e.fieldMessage ?? e.message}`, retry: false })
+      // an issue placed in the list is announced there (role=alert): the status must not say it a second time
+      const placed = saveIssues(e, d).length > 0
+      setNotice({ tone: 'error', text: placed ? 'Not saved — see the list' : `Not saved: ${e.fieldMessage ?? e.message}`, retry: false })
     } else {
       setNotice({ tone: 'error', text: `Not saved: ${(e as Error).message}`, retry: false })
     }

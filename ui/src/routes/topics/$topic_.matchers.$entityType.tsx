@@ -1,13 +1,14 @@
 import { createFileRoute, Link, useBlocker } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { cassettesApi, topicsApi } from '../../api/client'
+import { topicsApi } from '../../api/client'
 import { ruleEditorApi, type EntityMatcherEntry, type PreviewResponseBody } from '../../api/ruleEditor'
 import { streamTimelineApi, type StreamSource } from '../../api/streamTimeline'
 import { Layout } from '../../components/Layout'
 import { TimeWindowBar } from '../../components/TimeWindowBar'
 import { EntityPreview, entityRuleStats, entityVerdict } from '../../components/rules/EntityPreview'
 import { useEditorSearch } from '../../components/rules/editorSearch'
+import { fieldPathsQuery } from '../../components/rules/editorSources'
 import { useEditorWindow } from '../../components/rules/editorWindow'
 import { RuleEditor, type StoredList } from '../../components/rules/RuleEditor'
 import { saveSummary } from '../../lib/previewModel'
@@ -36,11 +37,7 @@ function EntityMatcherEditorPage() {
   const topicQ = useQuery({ queryKey: ['topics', topic], queryFn: () => topicsApi.get(topic) })
   const entityOnly = topicQ.data?.mode === 'entity_only'
   const recordSource: StreamSource = entityOnly ? { kind: 'entityType', type: entityType } : { kind: 'topics', topics: [topic] }
-  const fieldsQ = useQuery({
-    queryKey: ['rule-editor', 'fields', topic, entityOnly ? entityType : ''],
-    queryFn: () => (entityOnly ? cassettesApi.getEntityFields(entityType) : cassettesApi.getTopicFields(topic)),
-    enabled: topicQ.isFetched,
-  })
+  const fieldsQ = useQuery({ ...fieldPathsQuery(entityOnly ? { entityType } : { topic }), enabled: topicQ.isFetched })
   const [search, setSearch] = useEditorSearch()
   const [windowRefresh, setWindowRefresh] = useState(0)
   // the record source follows the topic's mode: the window waits for it, so it isn't resolved (and sampled) twice
