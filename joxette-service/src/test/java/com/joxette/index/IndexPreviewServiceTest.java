@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -316,11 +317,15 @@ class IndexPreviewServiceTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+    @CsvSource(delimiter = '|', value = {
             "sample above the cap | {\"sample\": 2001}                        | sample",
             "sample zero          | {\"sample\": 0, \"spread\": \"newest\"}   | sample",
             "unknown spread       | {\"spread\": \"random\"}                  | spread",
-            "even without window  | {\"spread\": \"even\", \"sample\": 5}    | from"})
+            "even without window  | {\"spread\": \"even\", \"sample\": 5}    | from",
+            "from before year 1   | {\"from\": \"-300000-01-01T00:00:00Z\", \"to\": \"2026-01-01T00:00:00Z\"} | from",
+            "to after year 9999   | {\"from\": \"2026-01-01T00:00:00Z\", \"to\": \"+300000-01-01T00:00:00Z\"} | to",
+            "only an extreme to   | {\"spread\": \"newest\", \"from\": \"2026-01-01T00:00:00Z\", \"to\": \"+10000-01-01T00:00:00Z\"} | to",
+            "sampleId not yet     | {\"sampleId\": \"abc\"}                    | sampleId"})
     void controller_rendersBadSamplingBoundsAs400s(String name, String body, String field) throws Exception {
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new TopicIndexPreviewController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
@@ -347,6 +352,16 @@ class IndexPreviewServiceTest {
                 .andExpect(jsonPath("$.windowTotal").value(2))
                 .andExpect(jsonPath("$.messages[0].offset").value(1))
                 .andExpect(jsonPath("$.messages[0].winners.fixture").value(0));
+    }
+
+    @Test
+    void parseTreesAreKeptOnlyWhenAskedFor() {
+        TopicIndexPlan plan = router.snapshot().plan("feed");
+        List<PreviewSampler.SampledMessage> msgs = List.of(new PreviewSampler.SampledMessage(new KafkaMessage("feed", 0, 0, 0,
+                null, "{\"fixtureId\":\"1\"}".getBytes(StandardCharsets.UTF_8), List.of()), null, null, false));
+
+        assertThat(service.evaluate(plan, msgs, new com.joxette.timeline.CancelToken()).parsed()).isEmpty();
+        assertThat(service.evaluate(plan, msgs, new com.joxette.timeline.CancelToken(), true).parsed()).hasSize(1);
     }
 
     @Test

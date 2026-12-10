@@ -37,16 +37,26 @@ import java.util.TreeMap;
 
 /**
  * Spec 6.4 / matcher-editor spec 7.2 preview: evaluates a candidate index config (fields and/or per-type matcher lists,
- * the current config for anything omitted) against supplied messages or sampled recorded ones. Writes nothing.
+ * the current config for anything omitted) against supplied messages or sampled recorded ones. Writes nothing: no
+ * config table, no matcher, no stamp registration, no catalog row.
  *
- * <p>Sampling ({@link PreviewSampler}) runs on the stream timeline's pool, never the shared connection: {@code newest}
- * (a top-N, with or without a window) or {@code even} (every k-th row of a window), one row per Kafka position, all
- * statements under one {@link #SAMPLING_BUDGET} deadline. Evaluation has its own wall-clock budget
- * ({@link #EVALUATION_BUDGET}) checked before each message; when it runs out, or the sample stops at the byte cap, the
- * response carries what was evaluated with {@code truncated} and its reason.
+ * <p>Sampling ({@link PreviewSampler}) runs on the stream timeline's pool ({@code streamQueryExecutor}: per-query
+ * {@code duplicate()}s of {@code streamsDuckDbConnection}), never on the shared connection: {@code newest} (a top-N,
+ * with or without a window) or {@code even} (every k-th row of a window), one row per Kafka position, all statements
+ * under one {@link #SAMPLING_BUDGET} deadline. Config is read the usual way (small metadata reads). Per-request work is
+ * bounded by {@link #MAX_MESSAGES} supplied messages of at most {@link #MAX_VALUE_CHARS} characters each, or
+ * {@link #MAX_SAMPLE} sampled rows whose values together stop the sample at {@link #MAX_SAMPLE_BYTES}; the candidate is
+ * bounded by the index caps (fields per topic, members) and {@link ConfigRepository#MAX_MATCHERS_PER_SOURCE}.
+ * Evaluation has its own wall-clock budget ({@link #EVALUATION_BUDGET}) checked before each message; when it runs out,
+ * or the sample stops at the byte cap, the response carries what was evaluated with {@code truncated} and its reason.
  *
- * <p>Omitted parts of the candidate come from the stored config (what ingest routes), not from the router's index plan.
- * Conflicts are always checked in mode {@code all} on every message.
+ * <p>Omitted parts of the candidate come from the stored config (what ingest routes: the topic's entity sources when its
+ * mode writes entity rows, and its indexed fields), not from the router's index plan, which is empty for a topic whose
+ * plan failed ({@code currentPlanUsable=false}). Conflicts are always checked in mode {@code all} on every message,
+ * whatever {@code joxette.index.conflict-check} ingest uses (echoed as {@code conflictCheck}).
+ *
+ * <p>{@code winners} per message: {@code {<type>: <position>}}, the 0-based position of the deciding matcher in the
+ * type's evaluated list (the candidate's order for a type in the request, the stored ordinal order for an omitted one).
  */
 @Service
 public class IndexPreviewService {
@@ -66,6 +76,9 @@ public class IndexPreviewService {
     public static final String TRUNCATED_BYTES = "bytes";
     public static final String SPREAD_NEWEST = "newest";
     public static final String SPREAD_EVEN = "even";
+    /** Window bounds outside years 1..9999 overflow the microsecond conversion or DuckDB's timestamps: a 400. */
+    static final Instant MIN_BOUND = Instant.parse("0001-01-01T00:00:00Z");
+    static final Instant MAX_BOUND = Instant.parse("9999-12-31T23:59:59.999999Z");
 
     // schema names: the matcher preview (MatcherPreviewController) already owns PreviewRequest/PreviewResponse
 
@@ -97,7 +110,10 @@ public class IndexPreviewService {
     /** What is stored for a sampled message: its general row's message_type, and (compare) its entity ids per type. */
     @Schema(name = "IndexPreviewStored")
     public record StoredView(String messageType, Map<String, List<String>> entities) {}
-    @Schema(name = "IndexPreviewMessageResult")
+    /** {@code winners}: per type, the 0-based position of the deciding matcher in that type's evaluated list. */
+    @Schema(name = "IndexPreviewMessageResult", description = "winners: per entity type, the 0-based position of the "
+            + "deciding matcher in that type's evaluated list (the request's order, or the stored ordinal order for an "
+            + "omitted type); stored: what is stored for a sampled message (null for supplied messages)")
     public record MessageResult(int partition, long offset, Instant timestamp, Map<String, String> entities,
                                 Map<String, Long> matched, Map<String, Object> fields, List<String> skipped,
                                 List<ConflictView> conflicts, boolean indexFailed, Map<String, Integer> winners,
@@ -125,7 +141,11 @@ public class IndexPreviewService {
                                   Instant sampledAt, CompareView compare, List<Suggestion> suggestions,
                                   boolean suggestionsTruncated) {}
 
-    /** {@code parsed[i]} is the parse of {@code messages[i]}; {@code remainingMillis} is what is left of the budget. */
+    /**
+     * {@code parsed[i]} is the parse of {@code messages[i]}, kept only when asked for (suggestions), else empty;
+     * {@code remainingMillis} is what is left of the budget. Note for the suggestions task: extract the candidates per
+     * message while evaluating and keep those, not the parse trees, which can be several times the 64 MiB of values.
+     */
     record Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips,
                      boolean timedOut, List<ParsedValue> parsed, long remainingMillis) {}
 
@@ -164,6 +184,10 @@ public class IndexPreviewService {
     public PreviewResponse preview(String topic, PreviewRequest req) throws SQLException {
         TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
         if (req == null) throw ValidationException.field("body", "is required");
+        if (req.sampleId() != null) {
+            // until the sample cache lands: never silently sample the newest instead of the sample asked for
+            throw ValidationException.field("sampleId", "sampleId is not supported yet");
+        }
         boolean supplied = req.messages() != null;
         if (supplied && (req.from() != null || req.to() != null || req.sample() != null || req.spread() != null)) {
             throw ValidationException.field("messages", "send either messages or from/to/sample/spread, not both");
@@ -173,7 +197,7 @@ public class IndexPreviewService {
         PreviewSampler.Sample sample = supplied
                 ? new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null)
                 : sampled(topic, tc, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
-        Evaluated ev = evaluate(candidate, sample.messages(), new CancelToken());
+        Evaluated ev = evaluate(candidate, sample.messages(), new CancelToken(), req.suggest() != null);
         return response(candidate, topic, sample, ev, warnings, null, null, List.of(), false);
     }
 
@@ -201,11 +225,17 @@ public class IndexPreviewService {
 
     /** Evaluates in order until done, the budget runs out (checked before each message) or {@code token} is cancelled. */
     Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token) {
+        return evaluate(candidate, messages, token, false);
+    }
+
+    Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token,
+                       boolean keepParsed) {
         long start = clock.millis();
         long budgetMs = budget.toMillis();
         boolean timedOut = false;
         List<MessageResult> results = new ArrayList<>(messages.size());
-        List<ParsedValue> parsedValues = new ArrayList<>(messages.size());
+        // only suggestions read the parse trees; without them none are kept (a sample can hold up to 64 MiB of values)
+        List<ParsedValue> parsedValues = keepParsed ? new ArrayList<>(messages.size()) : List.of();
         Map<String, TreeMap<Integer, Long>> hits = new TreeMap<>();
         Map<String, Long> skips = new TreeMap<>();
         for (PreviewSampler.SampledMessage s : messages) {
@@ -237,7 +267,7 @@ public class IndexPreviewService {
                     matched, fields, skipped, ev.conflicts().stream()
                     .map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(), c.winnerId(), c.ordinal(), c.id()))
                     .toList(), ev.indexFailed(), winners, stored, s.storedIn()));
-            parsedValues.add(parsed);
+            if (keepParsed) parsedValues.add(parsed);
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
         hits.forEach((type, byOrdinal) -> byOrdinal.forEach((ordinal, n) -> matcherHits.add(new MatcherHits(type, ordinal, n))));
@@ -397,6 +427,8 @@ public class IndexPreviewService {
         }
         int sample = req.sample() == null ? DEFAULT_SAMPLE : req.sample();
         if (sample < 1 || sample > MAX_SAMPLE) throw ValidationException.field("sample", "must be between 1 and " + MAX_SAMPLE);
+        checkBound("from", req.from());
+        checkBound("to", req.to());
         boolean window = req.from() != null || req.to() != null;
         if (window && (req.from() == null || req.to() == null || !req.from().isBefore(req.to()))) {
             throw ValidationException.field("from", "from and to (from < to) are both required when either is set");
@@ -405,6 +437,12 @@ public class IndexPreviewService {
             throw ValidationException.field("from", "from and to are required for spread even");
         }
         return new SampleSpec(spread, req.from(), req.to(), sample);
+    }
+
+    private static void checkBound(String field, Instant t) {
+        if (t != null && (t.isBefore(MIN_BOUND) || t.isAfter(MAX_BOUND))) {
+            throw ValidationException.field(field, "must be between " + MIN_BOUND + " and " + MAX_BOUND + " (got " + t + ")");
+        }
     }
 
     PreviewSampler.Sample sampled(String topic, TopicConfig tc, PreviewRequest req, Deadline deadline, CancelToken token) {

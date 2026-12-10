@@ -418,7 +418,11 @@ recorded copy, so redelivered copies count once:
 - Payloads are fetched in batches of kept rows (32 first, then sized from the average value read so far to what the
   cap still allows, at most 500), each bounded by its own rows' `kafka_timestamp` and `recorded_at` ranges
   (`BETWEEN`). All sampling queries share one 10 s deadline on the timeline pool. Per message the response adds `winners`
-  (`{<type>: <deciding matcher position>}`) and, for sampled messages, `stored.messageType` (the general row's label).
+  (`{<type>: <position>}`: the 0-based position of the deciding matcher in the type's evaluated list, i.e. the
+  request's order for a type it sends and the stored ordinal order for an omitted one; the same numbering as
+  `matcherHits[].ordinal`) and, for sampled messages, `stored.messageType` (the general row's label).
 - The response adds `sampledFrom` (`general`; null for supplied messages) and `sampledAt`. `messages` and
   `from`/`to`/`sample`/`spread` are exclusive (`400`); `sample` outside 1..2000, an unknown `spread`, `even` without a
-  window, or a window without `from < to` is a `400` with `errors`.
+  window, a window without `from < to`, or a `from`/`to` outside years 1..9999 is a `400` with `errors`. `sampleId`
+  is not supported yet (`400`, field `sampleId`) until the sample cache lands. Parse trees of the sample are kept only
+  when `suggest` is sent.
