@@ -225,6 +225,61 @@ class TopicControllerTaggingTest {
     }
 
     @Test
+    void theDeprecatedPostTrimsTheLabelBeforeLookingItUp() throws Exception {
+        int id = repo.listTopicMatchers("feed").getFirst().id();
+        mvc.perform(post("/topics/feed/matchers").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messageType\":\"  marketSet \",\"idSource\":\"value\",\"idExpression\":\"$.ms\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Deprecation", "true"))
+                .andExpect(jsonPath("$.id").value(id))
+                .andExpect(jsonPath("$.messageType").value("marketSet"));
+        assertThat(repo.listTopicMatchers("feed")).hasSize(1);
+    }
+
+    /** A numeric segment is an id when a rule has it; otherwise it falls back to the deprecated label delete. */
+    @ParameterizedTest(name = "label {0}")
+    @CsvSource({"404", "0123"})
+    void aNumericSegmentMatchingNoIdFallsBackToTheLabel(String label) throws Exception {
+        repo.replaceTaggingRules("feed", List.of(
+                new TopicMatcherConfig("feed", label, IdSource.VALUE, "$.a"),
+                new TopicMatcherConfig("feed", "keep", IdSource.VALUE, "$.b")), null);
+        assertThat(repo.listTopicMatchers("feed")).extracting(TopicMatcherConfig::id).doesNotContain(Integer.parseInt(label));
+        mvc.perform(delete("/topics/feed/matchers/" + label))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Deprecation", "true"));
+        assertThat(repo.listTopicMatchers("feed")).extracting(TopicMatcherConfig::messageType).containsExactly("keep");
+        verifyReloads(1);
+    }
+
+    @Test
+    void aNumericSegmentThatIsAnIdWinsOverALabel() throws Exception {
+        repo.replaceTaggingRules("feed", List.of(new TopicMatcherConfig("feed", "keep", IdSource.VALUE, "$.b")), null);
+        int keepId = repo.listTopicMatchers("feed").getFirst().id();
+        repo.replaceTaggingRules("feed", List.of(
+                new TopicMatcherConfig("feed", keepId, null, "keep", LabelFrom.LITERAL, IdSource.VALUE, "$.b"),
+                new TopicMatcherConfig("feed", String.valueOf(keepId), IdSource.VALUE, "$.a")), null);
+        mvc.perform(delete("/topics/feed/matchers/" + keepId))
+                .andExpect(status().isNoContent())
+                .andExpect(header().doesNotExist("Deprecation"));
+        assertThat(repo.listTopicMatchers("feed")).extracting(TopicMatcherConfig::messageType).containsExactly(String.valueOf(keepId));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "PUT|[{\"labelFrom\":\"guess\",\"idSource\":\"nope\"}]",
+            "PUT|[null]",
+            "POST|{\"labelFrom\":\"guess\",\"idSource\":\"nope\"}",
+            "PATCH|{\"labelFrom\":\"guess\",\"idSource\":\"nope\"}"})
+    void anUnknownTopicIs404BeforeTheBodyIsValidated(String method, String body) throws Exception {
+        var request = switch (method) {
+            case "PUT" -> put("/topics/nope/matchers");
+            case "POST" -> post("/topics/nope/matchers");
+            default -> patch("/topics/nope/matchers/1");
+        };
+        mvc.perform(request.contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isNotFound());
+    }
+
+    @Test
     void anUnknownLabelSourceIs400() throws Exception {
         mvc.perform(post("/topics/feed/matchers").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"labelFrom\":\"guess\",\"idSource\":\"value\",\"idExpression\":\"$.a\"}"))

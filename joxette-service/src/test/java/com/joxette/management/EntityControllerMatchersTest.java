@@ -224,6 +224,28 @@ class EntityControllerMatchersTest {
         }
     }
 
+    /** A numeric segment is an id when a matcher has it; otherwise it falls back to the deprecated label delete. */
+    @ParameterizedTest(name = "label {0}")
+    @CsvSource({"404", "0123"})
+    void delete_aNumericSegmentMatchingNoId_fallsBackToTheLabel(String label) throws Exception {
+        repo.insertMatcher("fixture", "feed", new MatcherConfig(label, IdSource.HEADER, "h"), null);
+        assertThat(stored()).extracting(MatcherConfig::id).doesNotContain(Integer.parseInt(label));
+        mvc.perform(delete("/entities/fixture/sources/feed/matchers/" + label))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("Deprecation", "true"));
+        assertThat(stored()).extracting(MatcherConfig::messageType).containsExactly("marketSet", "resultSet");
+    }
+
+    @Test
+    void delete_aNumericSegmentThatIsAnId_winsOverALabel() throws Exception {
+        int id = stored().getFirst().id();
+        repo.insertMatcher("fixture", "feed", new MatcherConfig(String.valueOf(id), IdSource.HEADER, "h"), null);
+        mvc.perform(delete("/entities/fixture/sources/feed/matchers/" + id))
+                .andExpect(status().isNoContent())
+                .andExpect(header().doesNotExist("Deprecation"));
+        assertThat(stored()).extracting(MatcherConfig::messageType).containsExactly("resultSet", String.valueOf(id));
+    }
+
     @Test
     void delete_byNumericId_andLabelSharedByTwo_isConflict() throws Exception {
         int id = stored().getFirst().id();

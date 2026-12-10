@@ -442,43 +442,46 @@ public class EntityController {
     }
 
     /**
-     * {@code id} is a numeric matcher id; the rest are renumbered. A non-numeric segment is the deprecated label form (one
-     * release): it deletes the single matcher with that {@code messageType}, 409 when several have it, 404 when none.
+     * {@code id} is a numeric matcher id; the rest are renumbered. A segment that is no matcher id of the pair
+     * (non-numeric, or numeric without a matcher of that id) is the deprecated label form (one release): it deletes the
+     * single matcher with that {@code messageType}, 409 when several have it, 404 when none. An id wins over a label made
+     * of the same digits.
      */
     @DeleteMapping("/{type}/sources/{topic}/matchers/{id}")
     @Operation(operationId = "deleteMatcher_1",   // pinned: the generated id it had before
-            description = "`id` is a numeric matcher id. A non-numeric segment is the deprecated label form (one "
-                    + "release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and "
-                    + "answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of "
-                    + "digits is read as an id; delete it by id.")
+            description = "`id` is a numeric matcher id. A segment that is no matcher id of the pair is the deprecated "
+                    + "label form (one release): deletes the single matcher with that `messageType` (409 if several, 404 "
+                    + "if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. When a "
+                    + "matcher has the numeric id, the id wins over a label made of the same digits.")
     @SuppressWarnings("deprecation")
     public ResponseEntity<Void> deleteMatcher(
             @PathVariable String type,
             @PathVariable String topic,
             @PathVariable("id") String segment) throws SQLException {
-        if (segment.matches("[0-9]{1,9}")) {
-            String version;
-            synchronized (duckDB) {   // the version read in the same critical section as the delete
-                if (!config.deleteMatcherById(type, topic, Integer.parseInt(segment))) {
-                    throw new ResourceNotFoundException("No matcher " + segment + " for " + type + "/" + topic);
-                }
-                version = config.versionedMatchers(type, topic).version();
-            }
-            publish(type, "source_deleted");
-            return ResponseEntity.noContent().eTag(version).build();
-        }
+        boolean numeric = segment.matches("[0-9]{1,9}");
         int id;
+        boolean byLabel;
         String version;
-        synchronized (duckDB) {
-            List<EntitySourceConfig.MatcherConfig> same = withLabel(type, topic, segment);
-            if (same.isEmpty()) throw ResourceNotFoundException.entityMatcher(type, topic, segment);
-            id = same.getFirst().id();
-            config.deleteEntityMatcher(type, topic, segment);   // 409 when several have the label
+        synchronized (duckDB) {   // decide, delete and name the version in one critical section
+            if (numeric && config.deleteMatcherById(type, topic, Integer.parseInt(segment))) {
+                id = Integer.parseInt(segment);
+                byLabel = false;
+            } else {
+                List<EntitySourceConfig.MatcherConfig> same = withLabel(type, topic, segment);
+                if (same.isEmpty()) {
+                    throw numeric ? new ResourceNotFoundException("No matcher " + segment + " for " + type + "/" + topic)
+                                  : ResourceNotFoundException.entityMatcher(type, topic, segment);
+                }
+                id = same.getFirst().id();
+                config.deleteEntityMatcher(type, topic, segment);   // 409 when several have the label
+                byLabel = true;
+            }
             version = config.versionedMatchers(type, topic).version();
         }
+        publish(type, "source_deleted");
+        if (!byLabel) return ResponseEntity.noContent().eTag(version).build();
         warnDeprecated("DELETE", type, topic, "Deprecated: DELETE …/matchers/{} (by messageType) deleted matcher {} of "
                 + "{}/{}; use DELETE …/matchers/{}", segment, id, type, topic, id);
-        publish(type, "source_deleted");
         return ResponseEntity.noContent().eTag(version).header("Deprecation", "true")
                 .header("Link", successorLink(type, topic, id)).build();
     }

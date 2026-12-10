@@ -126,7 +126,7 @@ null header values. Keys are the stored text too (UTF-8, or base64).
 | Path | Behaviour now | Replacement |
 |---|---|---|
 | `POST …/matchers` with a `messageType` exactly one matcher already has | updates that matcher in place (`position` ignored); 409 if several have it | `PATCH …/matchers/{id}` |
-| `DELETE …/matchers/{messageType}` (non-numeric segment) | deletes the single matcher with that label; 409 if several, 404 if none. A label made only of digits is read as an id; delete it by id. | `DELETE …/matchers/{id}` |
+| `DELETE …/matchers/{messageType}` (a segment that is no matcher id of the pair) | deletes the single matcher with that label; 409 if several, 404 if none. A numeric segment is an id when a matcher has it (the id wins); otherwise it is read as a label. | `DELETE …/matchers/{id}` |
 
 Both answer with `Deprecation: true` and a `Link: </v1/entities/{type}/sources/{topic}/matchers/{id}>;
 rel="successor-version"` header, and log a `Deprecated: …` WARN at most once per hour per route and (type, topic).
@@ -576,9 +576,12 @@ without a list index). Every successful write reloads the router, as before.
 duplicates another (same source, expression and `labelFrom`: `400`) and a literal label that several rules share
 (`409`; address them by id); it also validates like every write, so a `value`/`header` rule without an expression,
 accepted before, is a `400`. `PATCH …/{id}` can't clear `idExpression` by sending `null` (absent and `null` both keep
-it; switch the source to `key` or replace the list with `PUT`). A label made only of digits can no longer be deleted by
-label (`DELETE …/{segment}` reads it as an id): delete it by id. A conditional `PUT` that loses to a concurrent writer is
-`412` with `reason: "concurrent-write"`.
+it; switch the source to `key` or replace the list with `PUT`). A numeric `DELETE …/{segment}` is read as an id first; only when
+no rule of the topic has that id does it fall back to the label (so a label `404` or `0123` can still be deleted by
+label, but not one equal to an existing id: delete by id). The same holds for entity matchers. A deprecated `POST` of an
+existing literal label (trimmed) updates that rule in place and ignores `position`. The `POST` response now omits null
+fields (`messageType` of a `value`/`firstKey` rule, `idExpression` of a key-sourced one). A conditional `PUT` that loses
+to a concurrent writer is `412` with `reason: "concurrent-write"`.
 
 **Release note (P2), upgrade:** finish the rolling upgrade before editing tagging rules: an older node's label upsert
 fails once the table is rebuilt, and an older router reads `NULL` labels for `value`/`firstKey` rules. Use

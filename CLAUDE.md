@@ -445,7 +445,7 @@ joxette:
 | POST | `/topics/{topic}/resume` | Resume consumption |
 | GET/PUT | `/topics/{topic}/matchers` | Ordered tagging rules (`id`, `ordinal`, `labelFrom` literal/value/firstKey); version as `ETag`, `PUT` replaces/reorders with `If-Match` (412 on a stale version) |
 | POST | `/topics/{topic}/matchers` | Insert a tagging rule at `position` (an existing literal label: deprecated in-place update) |
-| PATCH/DELETE | `/topics/{topic}/matchers/{id}` | Change or delete one tagging rule by id (non-numeric `DELETE` segment: deprecated label delete) |
+| PATCH/DELETE | `/topics/{topic}/matchers/{id}` | Change or delete one tagging rule by id (a `DELETE` segment that is no rule id: deprecated label delete) |
 
 ### Entity Type Management
 

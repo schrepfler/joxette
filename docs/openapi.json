@@ -2998,7 +2998,7 @@
       "delete" : {
         "tags" : [ "topic-controller" ],
         "summary" : "Delete a tagging rule by id",
-        "description" : "`id` is a numeric rule id. A non-numeric segment is the deprecated label form (one release): deletes the single literal rule with that label (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of digits is read as an id; delete it by id.",
+        "description" : "`id` is a numeric rule id. A segment that is no rule id of the topic is the deprecated label form (one release): deletes the single literal rule with that label (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. When a rule has the numeric id, the id wins over a label made of the same digits.",
         "operationId" : "deleteMatcher",
         "parameters" : [ {
           "name" : "topic",
@@ -3140,7 +3140,7 @@
     "/v1/entities/{type}/sources/{topic}/matchers/{id}" : {
       "delete" : {
         "tags" : [ "entity-controller" ],
-        "description" : "`id` is a numeric matcher id. A non-numeric segment is the deprecated label form (one release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of digits is read as an id; delete it by id.",
+        "description" : "`id` is a numeric matcher id. A segment that is no matcher id of the pair is the deprecated label form (one release): deletes the single matcher with that `messageType` (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. When a matcher has the numeric id, the id wins over a label made of the same digits.",
         "operationId" : "deleteMatcher_1",
         "parameters" : [ {
           "name" : "type",
@@ -7376,7 +7376,8 @@
             "type" : "string"
           },
           "labelFrom" : {
-            "type" : "string"
+            "type" : "string",
+            "enum" : [ "literal", "value", "firstKey" ]
           },
           "idSource" : {
             "type" : "string"
@@ -8018,7 +8019,8 @@
             "type" : "string"
           },
           "labelFrom" : {
-            "type" : "string"
+            "type" : "string",
+            "enum" : [ "literal", "value", "firstKey" ]
           },
           "idSource" : {
             "type" : "string"
@@ -10328,7 +10330,8 @@
             "type" : "string"
           },
           "labelFrom" : {
-            "type" : "string"
+            "type" : "string",
+            "enum" : [ "literal", "value", "firstKey" ]
           },
           "idSource" : {
             "type" : "string"
