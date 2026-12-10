@@ -5,6 +5,8 @@ function respond(status: number, body: unknown, headers: Record<string, string> 
   return new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 }
 
+const SID = '123e4567-e89b-12d3-a456-426614174000'
+
 afterEach(() => vi.unstubAllGlobals())
 
 describe('ruleEditorApi', () => {
@@ -66,7 +68,7 @@ describe('ruleEditorApi', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(400, {
       errorCode: 'ERR_VALIDATION', errors: [{ field: 'entities.fixture[1].idExpression', message: 'required' }],
     })))
-    const e = (await ruleEditorApi.preview('feed', {}, { session: 's' }).catch(x => x)) as ApiProblem
+    const e = (await ruleEditorApi.preview('feed', {}, { session: SID }).catch(x => x)) as ApiProblem
     expect(e.field).toBe('entities.fixture[1].idExpression')
     expect(e.reason).toBeNull()
   })
@@ -85,9 +87,9 @@ describe('ruleEditorApi', () => {
   it('sends the preview session header', async () => {
     const fetchMock = vi.fn().mockResolvedValue(respond(200, { messages: [] }))
     vi.stubGlobal('fetch', fetchMock)
-    await ruleEditorApi.preview('feed', { sample: 500, spread: 'newest' }, { session: 'abc' })
+    await ruleEditorApi.preview('feed', { sample: 500, spread: 'newest' }, { session: SID.toUpperCase() })
     const init = fetchMock.mock.calls[0][1] as RequestInit
-    expect((init.headers as Record<string, string>)[PREVIEW_SESSION_HEADER]).toBe('abc')
+    expect((init.headers as Record<string, string>)[PREVIEW_SESSION_HEADER]).toBe(SID.toUpperCase())
     expect(PREVIEW_SESSION_HEADER).toBe('X-Joxette-Preview-Session')
     expect(JSON.parse(init.body as string)).toEqual({ sample: 500, spread: 'newest' })
   })
@@ -119,5 +121,26 @@ describe('ruleEditorApi', () => {
     expect(u).toContain('/timeline/record')
     expect(u).toContain('partition=2')
     expect(u).toContain('offset=7')
+  })
+
+  it('rejects a non-UUID session without calling the server, and omits the header when none', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, { messages: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(ruleEditorApi.preview('feed', {}, { session: 'abc' })).rejects.toThrow(/UUID/)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await ruleEditorApi.preview('feed', {})
+    expect((fetchMock.mock.calls[0][1].headers as Record<string, string>)[PREVIEW_SESSION_HEADER]).toBeUndefined()
+  })
+
+  it('throws when a PUT answers without an ETag', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => respond(200, [])))
+    await expect(ruleEditorApi.putEntityMatchers('t', 'f', [], 'v1')).rejects.toThrow(/ETag/)
+    await expect(ruleEditorApi.putIndexFields('f', [], 'v1')).rejects.toThrow(/ETag/)
+  })
+
+  it('exposes the first field message', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(400, { errors: [{ field: 'fields[0].name', message: 'bad name' }] })))
+    const e = (await ruleEditorApi.putIndexFields('f', [], null).catch(x => x)) as ApiProblem
+    expect(e.fieldMessage).toBe('bad name')
   })
 })

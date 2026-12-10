@@ -5,6 +5,8 @@ import { streamTimelineApi, type StreamRecord, type StreamSource } from './strea
 export const PREVIEW_SESSION_HEADER = 'X-Joxette-Preview-Session'
 
 /** A fresh preview session id (one per open editor). */
+const SESSION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export const newPreviewSession = (): string => crypto.randomUUID()
 
 /** An RFC 7807 problem body as `GlobalExceptionHandler` writes it (docs/error-handling.md). */
@@ -37,6 +39,8 @@ export class ApiProblem extends Error {
   get reason(): string | null { return this.body?.reason ?? null }
   /** The first `errors[]` field, e.g. `entities.fixture[1].idExpression` or `fields[0].name`. */
   get field(): string | null { return this.body?.errors?.[0]?.field ?? null }
+  /** The message of that first field error. */
+  get fieldMessage(): string | null { return this.body?.errors?.[0]?.message ?? null }
 }
 
 export const isProblem = (e: unknown, status?: number): e is ApiProblem =>
@@ -54,7 +58,8 @@ export function parseETag(header: string | null): string | null {
 export interface VersionedList<T> { version: string; items: T[] }
 
 export type FieldType = 'string' | 'long' | 'double' | 'boolean' | 'timestamp'
-export interface IndexedFieldConfig { name: string; source: 'key' | 'value' | 'header'; expression: string | null; type: FieldType }
+export type IdSource = 'key' | 'value' | 'header'
+export interface IndexedFieldConfig { name: string; source: IdSource; expression: string | null; type: FieldType }
 export interface IndexPlan {
   enabled: boolean
   stamp: string | null
@@ -67,11 +72,11 @@ export interface IndexPlan {
 }
 
 /** One entry of `PUT …/matchers` (an `id` keeps that matcher; `messageType` omitted when unnamed). */
-export interface EntityMatcherEntry { id?: number; messageType?: string; idSource: string; idExpression: string | null }
+export interface EntityMatcherEntry { id?: number; messageType?: string; idSource: IdSource; idExpression: string | null }
 
-export interface PreviewMatcherEntry { id?: number; messageType?: string | null; idSource: string; idExpression: string | null }
+export interface PreviewMatcherEntry { id?: number; messageType?: string | null; idSource: IdSource; idExpression: string | null }
 /** `FieldRequest`; `position` is optional (list order otherwise). */
-export interface PreviewFieldEntry { name: string; source: string; expression: string | null; type: string; position?: number }
+export interface PreviewFieldEntry { name: string; source: IdSource; expression: string | null; type: FieldType; position?: number }
 export interface SuppliedMessage { key: string | null; value: string | null; headers: { key: string; value: string }[] }
 
 /** `sampleId` is exclusive with `from`/`to`/`sample`/`spread` and `messages` (400). */
@@ -171,6 +176,12 @@ async function send<T>(path: string, init: RequestInit & { ifMatch?: string | nu
 
 const enc = encodeURIComponent
 
+/** The new list version a PUT answers as `ETag`; a missing header (CORS `exposedHeaders`?) must not become an unconditional next PUT. */
+function requireVersion(etag: string | null, what: string): string {
+  if (etag == null) throw new Error(`${what} answered without an ETag (is ETag in the CORS exposed headers?)`)
+  return etag
+}
+
 export const ruleEditorApi = {
   async getEntityMatchers(type: string, topic: string): Promise<VersionedList<MatcherConfig>> {
     const r = await send<{ version: string; matchers: MatcherConfig[] }>(`/entities/${enc(type)}/sources/${enc(topic)}/matchers`)
@@ -180,7 +191,7 @@ export const ruleEditorApi = {
   async putEntityMatchers(type: string, topic: string, entries: EntityMatcherEntry[], ifMatch: string | null): Promise<VersionedList<MatcherConfig>> {
     const r = await send<MatcherConfig[]>(`/entities/${enc(type)}/sources/${enc(topic)}/matchers`,
       { method: 'PUT', body: JSON.stringify(entries), ifMatch })
-    return { version: r.etag ?? '', items: r.data }
+    return { version: requireVersion(r.etag, 'PUT matchers'), items: r.data }
   },
 
   async getIndexPlan(topic: string): Promise<IndexPlan> {
@@ -189,12 +200,15 @@ export const ruleEditorApi = {
 
   async putIndexFields(topic: string, fields: PreviewFieldEntry[], ifMatch: string | null): Promise<VersionedList<IndexedFieldConfig>> {
     const r = await send<IndexedFieldConfig[]>(`/topics/${enc(topic)}/index/fields`, { method: 'PUT', body: JSON.stringify(fields), ifMatch })
-    return { version: r.etag ?? '', items: r.data }
+    return { version: requireVersion(r.etag, 'PUT index fields'), items: r.data }
   },
 
-  async preview(topic: string, body: PreviewRequestBody, opts: { session: string; signal?: AbortSignal }): Promise<PreviewResponseBody> {
+  async preview(topic: string, body: PreviewRequestBody, opts: { session?: string; signal?: AbortSignal } = {}): Promise<PreviewResponseBody> {
+    if (opts.session !== undefined && !SESSION_PATTERN.test(opts.session)) {
+      throw new Error(`${PREVIEW_SESSION_HEADER} must be a UUID, got '${opts.session}'`)
+    }
     const r = await send<PreviewResponseBody>(`/topics/${enc(topic)}/index/preview`, {
-      method: 'POST', body: JSON.stringify(body), headers: { [PREVIEW_SESSION_HEADER]: opts.session }, signal: opts.signal,
+      method: 'POST', body: JSON.stringify(body), headers: opts.session ? { [PREVIEW_SESSION_HEADER]: opts.session } : {}, signal: opts.signal,
     })
     return r.data
   },
