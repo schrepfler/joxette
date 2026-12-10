@@ -46,7 +46,8 @@ import java.util.concurrent.ConcurrentMap;
  * GET    /entities/{type}/sources       list source-topic mappings
  * POST   /entities/{type}/sources       add / update a source-topic mapping
  * DELETE /entities/{type}/sources/{t}   remove a source-topic mapping
- * PUT    /entities/{type}/sources/{t}/matchers        replace the ordered matcher list (also reorders)
+ * GET    /entities/{type}/sources/{t}/matchers        the ordered list and its version (ETag)
+ * PUT    /entities/{type}/sources/{t}/matchers        replace the ordered matcher list (also reorders; If-Match)
  * POST   /entities/{type}/sources/{t}/matchers        insert a matcher (optional position; default append)
  * PATCH  /entities/{type}/sources/{t}/matchers/{id}   change one matcher in place
  * DELETE /entities/{type}/sources/{t}/matchers/{id}   delete one matcher (a non-numeric label: deprecated)
@@ -326,6 +327,19 @@ public class EntityController {
         if (due[0]) log.warn(format, args);
     }
 
+    @GetMapping(value = "/{type}/sources/{topic}/matchers", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "The pair's ordered matchers with their list version",
+            description = "`{version, matchers}`; the version is also the `ETag`. Send it as `If-Match` on `PUT …/matchers`.")
+    public ResponseEntity<ConfigRepository.VersionedMatchers> getMatchers(@PathVariable String type,
+                                                                          @PathVariable String topic) throws SQLException {
+        ConfigRepository.VersionedMatchers v;
+        synchronized (duckDB) {
+            requireSource(type, topic);
+            v = config.versionedMatchers(type, topic);
+        }
+        return ResponseEntity.ok().eTag(v.version()).body(v);
+    }
+
     /**
      * Replaces the pair's ordered list (also the reorder operation): an entry with an {@code id} keeps it, one without
      * gets a new one, matchers left out are deleted. The whole list is validated, so exact duplicates kept from before
@@ -334,22 +348,28 @@ public class EntityController {
     @PutMapping(value = "/{type}/sources/{topic}/matchers",
                 consumes = MediaType.APPLICATION_JSON_VALUE,
                 produces = MediaType.APPLICATION_JSON_VALUE)
-    public List<EntitySourceConfig.MatcherConfig> replaceMatchers(
+    @Operation(summary = "Replace the ordered matcher list (also reorders)",
+            description = "With `If-Match: \"<version>\"` the replace is conditional: a stored list whose version differs "
+                    + "answers 412 ERR_PRECONDITION_FAILED with `currentVersion`; losing to a concurrent writer answers 412 "
+                    + "with `reason: \"concurrent-write\"`. Without `If-Match` it is unconditional. The new version is the "
+                    + "`ETag`.")
+    public ResponseEntity<List<EntitySourceConfig.MatcherConfig>> replaceMatchers(
             @PathVariable String type,
             @PathVariable String topic,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
             @RequestBody List<ReplaceMatcherEntry> body) throws SQLException {
         if (body.contains(null)) throw ValidationException.field("matchers", "entries must not be null");
         List<EntitySourceConfig.MatcherConfig> list = body.stream()
                 .map(e -> new EntitySourceConfig.MatcherConfig(e.id(), null, e.messageType(), parseSource(e.idSource()),
                         e.idExpression()))
                 .toList();
-        List<EntitySourceConfig.MatcherConfig> stored;
+        ConfigRepository.VersionedMatchers stored;
         synchronized (duckDB) {
             requireSource(type, topic);
-            stored = config.replaceMatchers(type, topic, list);
+            stored = config.replaceMatchers(type, topic, list, ifMatch);
         }
         publish(type, "source_updated");
-        return stored;
+        return ResponseEntity.ok().eTag(stored.version()).body(stored.matchers());
     }
 
     /**
@@ -365,7 +385,7 @@ public class EntityController {
                     + "`messageType` that exactly one matcher already has updates that matcher in place and answers with "
                     + "`Deprecation: true` and a `Link` to `PATCH …/matchers/{id}`; several are a 409.")
     @SuppressWarnings("deprecation")
-    public ResponseEntity<EntitySourceConfig.MatcherConfig> addMatcher(
+    public ResponseEntity<MatcherResponse> addMatcher(
             @PathVariable String type,
             @PathVariable String topic,
             @RequestBody AddMatcherRequest body) throws SQLException {
@@ -375,7 +395,8 @@ public class EntityController {
         EntitySourceConfig.MatcherConfig requested = new EntitySourceConfig.MatcherConfig(label, source, body.idExpression());
         boolean inPlace;
         EntitySourceConfig.MatcherConfig stored;
-        synchronized (duckDB) {
+        String listVersion;
+        synchronized (duckDB) {   // the version read in the same critical section as the write
             List<EntitySourceConfig.MatcherConfig> same = label == null ? List.of() : withLabel(type, topic, label);
             if (same.size() > 1) {
                 throw new ConflictException("Several matchers of " + type + "/" + topic + " are labelled '" + label
@@ -384,34 +405,40 @@ public class EntityController {
             inPlace = same.size() == 1;
             stored = inPlace ? config.addEntityMatcher(type, topic, requested)
                              : config.insertMatcher(type, topic, requested, body.position());
+            listVersion = config.versionedMatchers(type, topic).version();
         }
         if (!inPlace) {
             publish(type, "source_added");
-            return ResponseEntity.status(201).body(stored);
+            return ResponseEntity.status(201).eTag(listVersion).body(MatcherResponse.of(stored, listVersion));
         }
         int id = stored.id();
         warnDeprecated("POST", type, topic, "Deprecated: POST …/matchers with existing messageType '{}' updated matcher "
                 + "{} of {}/{} in place; use PATCH …/matchers/{} (the next release always inserts)",
                 label, id, type, topic, id);
         publish(type, "source_updated");
-        return ResponseEntity.status(201).header("Deprecation", "true")
-                .header("Link", successorLink(type, topic, id)).body(stored);
+        return ResponseEntity.status(201).eTag(listVersion).header("Deprecation", "true")
+                .header("Link", successorLink(type, topic, id)).body(MatcherResponse.of(stored, listVersion));
     }
 
     /** Changes one matcher in place (position and id kept); absent fields keep their value, {@code ""} clears the label. */
     @PatchMapping(value = "/{type}/sources/{topic}/matchers/{id}",
                   consumes = MediaType.APPLICATION_JSON_VALUE,
                   produces = MediaType.APPLICATION_JSON_VALUE)
-    public EntitySourceConfig.MatcherConfig patchMatcher(
+    public ResponseEntity<MatcherResponse> patchMatcher(
             @PathVariable String type,
             @PathVariable String topic,
             @PathVariable int id,
             @RequestBody PatchMatcherRequest body) throws SQLException {
         config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
-        EntitySourceConfig.MatcherConfig updated = config.updateMatcher(type, topic, id, body.messageType(),
-                parseSource(body.idSource()), body.idExpression());
+        EntitySourceConfig.MatcherConfig updated;
+        String listVersion;
+        synchronized (duckDB) {   // the version read in the same critical section as the write
+            updated = config.updateMatcher(type, topic, id, body.messageType(), parseSource(body.idSource()),
+                    body.idExpression());
+            listVersion = config.versionedMatchers(type, topic).version();
+        }
         publish(type, "source_updated");
-        return updated;
+        return ResponseEntity.ok().eTag(listVersion).body(MatcherResponse.of(updated, listVersion));
     }
 
     /**
@@ -430,22 +457,29 @@ public class EntityController {
             @PathVariable String topic,
             @PathVariable("id") String segment) throws SQLException {
         if (segment.matches("[0-9]{1,9}")) {
-            if (!config.deleteMatcherById(type, topic, Integer.parseInt(segment))) {
-                throw new ResourceNotFoundException("No matcher " + segment + " for " + type + "/" + topic);
+            String version;
+            synchronized (duckDB) {   // the version read in the same critical section as the delete
+                if (!config.deleteMatcherById(type, topic, Integer.parseInt(segment))) {
+                    throw new ResourceNotFoundException("No matcher " + segment + " for " + type + "/" + topic);
+                }
+                version = config.versionedMatchers(type, topic).version();
             }
             publish(type, "source_deleted");
-            return ResponseEntity.noContent().build();
+            return ResponseEntity.noContent().eTag(version).build();
         }
         int id;
+        String version;
         synchronized (duckDB) {
             List<EntitySourceConfig.MatcherConfig> same = withLabel(type, topic, segment);
             if (same.isEmpty()) throw ResourceNotFoundException.entityMatcher(type, topic, segment);
             id = same.getFirst().id();
             config.deleteEntityMatcher(type, topic, segment);   // 409 when several have the label
+            version = config.versionedMatchers(type, topic).version();
         }
         warnDeprecated("DELETE", type, topic, "Deprecated: DELETE …/matchers/{} (by messageType) deleted matcher {} of "
                 + "{}/{}; use DELETE …/matchers/{}", segment, id, type, topic, id);
         publish(type, "source_deleted");
-        return ResponseEntity.noContent().header("Deprecation", "true").header("Link", successorLink(type, topic, id)).build();
+        return ResponseEntity.noContent().eTag(version).header("Deprecation", "true")
+                .header("Link", successorLink(type, topic, id)).build();
     }
 }

@@ -456,6 +456,7 @@ joxette:
 | GET | `/entities/{entity_type}/sources` | List topic→entity mappings |
 | POST | `/entities/{entity_type}/sources` | Add a source topic mapping |
 | DELETE | `/entities/{entity_type}/sources/{topic}` | Remove a source mapping |
+| GET | `/entities/{entity_type}/sources/{topic}/matchers` | Ordered matchers with their list `version` (`ETag`); `PUT` takes `If-Match` (412 on a stale version) |
 
 ### Cassette Replay
 

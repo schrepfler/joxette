@@ -377,3 +377,22 @@ header text (timeline, replay) and the preview use `decodeHeaderValue`: UTF-8 if
 - No stamp or algorithm change: header fields already used `decodeHeaderValue`, so no indexed field value changes, and
   an indexed row's `metadata.entities.<type>` was written by the same evaluation as its entity row (old rows: old id in
   both places, new rows: new id in both), which is all entity reads rely on (spec 7.4).
+
+## Matcher editor (P1)
+
+### Rule list versions and `If-Match`
+
+Every rule list has a version: the first 16 hex characters of SHA-256 over its canonical JSON (an array in evaluation
+order; keys in lexicographic order, every key present, `null` for absent; ordinals excluded). Entity matchers hash
+`{id, idExpression, idSource, messageType}`, so a rename changes the version but not the stamp.
+
+- `GET /v1/entities/{type}/sources/{topic}/matchers` → `{version, matchers}` and `ETag: "<version>"`;
+  `GET /v1/entities/{type}/sources` adds `matchersVersion` per source.
+- `PUT …/matchers` accepts `If-Match: "<version>"`: read, compare and replace run in one transaction on the config
+  connection; a mismatch is `412 ERR_PRECONDITION_FAILED` with `currentVersion`; losing to a concurrent writer of the
+  same config database (write-write conflict, or a constraint violation when both started from the same list) is `412`
+  with `reason: "concurrent-write"` and no `currentVersion`: reload. Without `If-Match` the `PUT` is unconditional.
+- `PUT` answers the list with the new version as `ETag`; `POST`/`PATCH` bodies add `listVersion`; `DELETE` answers `204`
+  with the new version as `ETag`.
+- The config database is per process in multi-node deployments, so the check is per node until the config tables are
+  shared (spec 19).

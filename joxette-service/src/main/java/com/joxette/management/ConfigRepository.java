@@ -1,9 +1,11 @@
 package com.joxette.management;
 
 import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.PreconditionFailedException;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
+import com.joxette.db.ConfigTransactions;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -410,6 +412,17 @@ public class ConfigRepository {
         return out;
     }
 
+    /** A pair's stored list with its version (spec 5.6). */
+    public record VersionedMatchers(String version, List<EntitySourceConfig.MatcherConfig> matchers) {}
+
+    /** The pair's stored list and its version, read in one critical section on the shared connection. */
+    public VersionedMatchers versionedMatchers(String entityType, String topic) throws SQLException {
+        synchronized (duckDB) {
+            List<EntitySourceConfig.MatcherConfig> list = listMatchers(entityType, topic);
+            return new VersionedMatchers(RuleListVersion.entityMatchers(list), list);
+        }
+    }
+
     /**
      * Replaces the pair's matchers by {@code matchers}, ordinal = list index. An entry carrying one of the pair's ids
      * keeps it; an entry without one gets a new id; the pair's other matchers are deleted. This is also the reorder
@@ -417,23 +430,58 @@ public class ConfigRepository {
      */
     public List<EntitySourceConfig.MatcherConfig> replaceMatchers(String entityType, String topic,
             List<EntitySourceConfig.MatcherConfig> matchers) throws SQLException {
+        return replaceMatchers(entityType, topic, matchers, null).matchers();
+    }
+
+    /**
+     * As {@link #replaceMatchers(String, String, List)}, conditional on {@code ifMatch}, the raw {@code If-Match} value
+     * (a bare version is accepted too; null, blank or {@code *}: unconditional; see {@link IfMatch}). The read, the
+     * version check, the rewrite and the re-read the returned version is computed from run in ONE transaction on this
+     * repository's connection, so the check holds against every writer of this config database. A version mismatch is a
+     * 412 naming {@code currentVersion}; losing to a concurrent transaction on another connection (DuckDB's write-write
+     * conflict, or a constraint violation when both started from the same list) is a 412 with
+     * {@code reason: "concurrent-write"} and no {@code currentVersion} (the winner may not have committed yet). Either
+     * way nothing changes.
+     */
+    public VersionedMatchers replaceMatchers(String entityType, String topic,
+            List<EntitySourceConfig.MatcherConfig> matchers, String ifMatch) throws SQLException {
         validateMatchers(matchers);
+        boolean conditional = IfMatch.tags(ifMatch) != null;
+        String what = "matchers of " + entityType + "/" + topic;
         synchronized (duckDB) {
-            Set<Integer> own = new HashSet<>();
-            for (EntitySourceConfig.MatcherConfig m : listMatchers(entityType, topic)) own.add(m.id());
-            Set<Integer> listed = new HashSet<>();
-            for (EntitySourceConfig.MatcherConfig m : matchers) {
-                if (m.id() == null) continue;
-                if (!own.contains(m.id())) {
-                    throw ValidationException.field("matchers",
-                            "matcher id " + m.id() + " does not belong to " + entityType + "/" + topic);
+            VersionedMatchers[] after = new VersionedMatchers[1];
+            try {
+                inTransaction(() -> {
+                    List<EntitySourceConfig.MatcherConfig> current = listMatchers(entityType, topic);
+                    String version = RuleListVersion.entityMatchers(current);
+                    if (!IfMatch.matches(ifMatch, version)) {
+                        throw PreconditionFailedException.listChanged(what, String.join(", ", IfMatch.tags(ifMatch)), version);
+                    }
+                    Set<Integer> own = new HashSet<>();
+                    for (EntitySourceConfig.MatcherConfig m : current) own.add(m.id());
+                    Set<Integer> listed = new HashSet<>();
+                    for (EntitySourceConfig.MatcherConfig m : matchers) {
+                        if (m.id() == null) continue;
+                        if (!own.contains(m.id())) {
+                            throw ValidationException.field("matchers",
+                                    "matcher id " + m.id() + " does not belong to " + entityType + "/" + topic);
+                        }
+                        if (!listed.add(m.id())) {
+                            throw ValidationException.field("matchers", "matcher id " + m.id() + " is listed more than once");
+                        }
+                    }
+                    rewriteMatchers(entityType, topic, matchers);
+                    after[0] = versionedMatchers(entityType, topic);   // the re-read, inside the same transaction
+                });
+            } catch (SQLException e) {
+                if (conditional && ConfigTransactions.lostRace(e)) {
+                    PreconditionFailedException lost = PreconditionFailedException.concurrentWrite(what);
+                    lost.initCause(e);
+                    throw lost;
                 }
-                if (!listed.add(m.id())) {
-                    throw ValidationException.field("matchers", "matcher id " + m.id() + " is listed more than once");
-                }
+                throw e;
             }
-            rewriteMatchers(entityType, topic, matchers);
-            return listMatchers(entityType, topic);
+            return after[0];
         }
     }
 

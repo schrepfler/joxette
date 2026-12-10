@@ -1,6 +1,7 @@
 package com.joxette.management;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -51,6 +52,12 @@ public record EntitySourceConfig(
         public MatcherConfig withId(Integer newId) {
             return new MatcherConfig(newId, ordinal, messageType, idSource, idExpression);
         }
+    }
+
+    /** The matcher list's version (spec 5.6): send it as {@code If-Match} on {@code PUT …/matchers}. */
+    @JsonProperty(value = "matchersVersion", access = JsonProperty.Access.READ_ONLY)
+    public String matchersVersion() {
+        return RuleListVersion.entityMatchers(matchers == null ? List.of() : matchers);
     }
 
     /** Mutable builder used when assembling from multi-query DB results. */
