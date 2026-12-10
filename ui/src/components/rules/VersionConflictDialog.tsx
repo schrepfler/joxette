@@ -1,13 +1,15 @@
 import { ModalDialog } from '../ModalDialog'
 
 /** Spec 5.6: a 412 (or a session draft on an old base): their list next to the draft, and what to do. */
-export function VersionConflictDialog({ noun, nounPlural = `${noun}s`, theirs, mine, recreated, onLoadTheirs, onKeepMine, onReview }: {
+export function VersionConflictDialog({ noun, nounPlural = `${noun}s`, theirs, mine, recreated, keepMineDisabled = false, onLoadTheirs, onKeepMine, onReview }: {
   noun: string
   /** For irregular plurals (default `${noun}s`). */
   nounPlural?: string
   theirs: string[]
   mine: string[]
   recreated: string[]
+  /** Read-only mode, or the draft has client errors: it can't be saved as it is (Review it instead). */
+  keepMineDisabled?: boolean
   onLoadTheirs(): void
   onKeepMine(): void
   onReview(): void
@@ -24,7 +26,7 @@ export function VersionConflictDialog({ noun, nounPlural = `${noun}s`, theirs, m
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         {/* Review first in DOM order: ModalDialog focuses the first button, and Review is the non-destructive one. */}
         <button type="button" onClick={onReview}>Review</button>
-        <button type="button" onClick={onKeepMine}>Keep mine</button>
+        <button type="button" disabled={keepMineDisabled} onClick={onKeepMine}>Keep mine</button>
         <button type="button" onClick={onLoadTheirs}>Load theirs</button>
       </div>
     </ModalDialog>

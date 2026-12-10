@@ -7,6 +7,9 @@
 .re-banner { padding: 8px 12px; border-radius: 6px; background: var(--surface-raised); border: 1px solid var(--rule); font-size: 13px; }
 .re-banner.warn { border-color: var(--signal-warn-ink); }
 .re-banner.error { border-color: var(--signal-error); }
+.re-notices { display: flex; flex-direction: column; gap: 8px; }
+/* the empty live region stays mounted (so later notices are announced) without adding a gap */
+.re-notices:empty { margin-top: -12px; }
 .re-stale { opacity: 0.55; }
 .re-preview { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .re-toggles { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

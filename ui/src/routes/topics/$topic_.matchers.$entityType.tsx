@@ -42,7 +42,9 @@ function EntityMatcherEditorPage() {
     enabled: topicQ.isFetched,
   })
   const [search, setSearch] = useEditorSearch()
-  const win = useEditorWindow(recordSource, search.data === 'window')
+  const [windowRefresh, setWindowRefresh] = useState(0)
+  // the record source follows the topic's mode: the window waits for it, so it isn't resolved (and sampled) twice
+  const win = useEditorWindow(recordSource, search.data === 'window' && topicQ.isFetched, windowRefresh)
   const [dirty, setDirty] = useState(false)
   // Only leaving the page asks: the editor's own search writes (selection, window) replace the URL in place.
   useBlocker({
@@ -93,7 +95,7 @@ function EntityMatcherEditorPage() {
         valuePaths={normaliseFieldSuggestions(fieldsQ.data ?? [], 'jayway')}
         headerKeys={headerKeys}
         views={['hits', 'entity']}
-        search={search} onSearch={setSearch} supplied={null} window={win}
+        search={search} onSearch={setSearch} supplied={null} window={win} onRefreshWindow={() => setWindowRefresh(n => n + 1)}
         windowBar={<TimeWindowBar compact />}
         banners={banners}
         emptyText={`No matchers: ${entityType} ids can't be extracted from this topic. Pick a field in a message or accept a suggestion.`}

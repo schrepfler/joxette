@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import {
   isProblem, type ApiProblem, type PreviewRequestBody, type PreviewResponseBody, type PreviewSuggestion, type SuppliedMessage,
 } from '../../api/ruleEditor'
@@ -57,7 +57,10 @@ export interface RuleEditorProps {
   search: EditorSearch
   onSearch(patch: Partial<EditorSearch>): void
   supplied: SuppliedMessage | null
-  window: { from: number; to: number }
+  /** The `data=window` range (`useEditorWindow`); null while it is being resolved (no preview is sent until then). */
+  window: { from: number; to: number } | null
+  /** Refresh sample in window mode: recompute the window (a live window moves to now). */
+  onRefreshWindow?(): void
   windowBar?: ReactNode
   banners?(preview: PreviewResponseBody | null): ReactNode
   emptyText: string
@@ -81,23 +84,29 @@ const ROW_FIELDS: Record<string, RuleIssue['field']> = {
   name: 'name', messageType: 'name', type: 'type', labelFrom: 'labelFrom',
 }
 
+/** A problem field about the rule lists (`entities…`, `fields…`, `messageTypes…`), not the request (`from`, `sampleId`, …). */
+export const isRuleField = (field: string | null): field is string => field != null && /^(entities|fields|messageTypes)(\.|\[|$)/.test(field)
+
 /**
  * A preview or save problem's first `errors[].field` placed on the draft that was sent, by list position:
  * `entities.<type>[i].idExpression|idSource|id|messageType` (and `fields[i].…`, `messageTypes[i].…`) on that row's
  * field, `…[i]` without a sub-field on the row's source, anything without an index (`entities.<type>`) or past the
- * list's end above the list.
+ * list's end above the list. Any other field (or none) is not a rule issue: [] (the caller shows it as an error).
  */
 export function serverIssues(problem: ApiProblem | null, draft: Draft): RuleIssue[] {
-  if (!problem) return []
+  if (!problem || !isRuleField(problem.field)) return []
   const message = problem.fieldMessage ?? problem.message
-  const m = problem.field ? /\[(\d+)\](?:\.(\w+))?$/.exec(problem.field) : null
+  const m = /\[(\d+)\](?:\.(\w+))?$/.exec(problem.field)
   const rule = m ? draft.rules[Number(m[1])] : undefined
   if (!m || !rule) return [{ key: '', field: 'list', message, severity: 'error' }]
   const field = m[2] === undefined ? 'source' : ROW_FIELDS[m[2]] ?? 'expression'
   return [{ key: rule.key, field, message, severity: 'error' }]
 }
 
-interface Conflict { theirs: StoredList; rebased: Draft; recreated: DraftRule[] }
+/** `restored`: a session draft on an old base found on open (Keep mine goes through the save summary); `save`: a 412. */
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+interface Conflict { theirs: StoredList; rebased: Draft; recreated: DraftRule[]; origin: 'restored' | 'save' }
 
 /** Spec 4–8: one rule list's editor (list, suggestions, preview, save) for any {@link RuleKind}. */
 export function RuleEditor(p: RuleEditorProps) {
@@ -122,7 +131,7 @@ function initialState(storageKey: string, theirs: StoredList): { draft: Draft; c
   const draft = newDraft(theirs.version, theirs.rules)
   if (!saved || !isDirty(saved)) return { draft, conflict: null }
   const r = rebaseOnto(saved, theirs.version, theirs.rules)
-  return { draft, conflict: { theirs, rebased: r.draft, recreated: r.recreated } }
+  return { draft, conflict: { theirs, rebased: r.draft, recreated: r.recreated, origin: 'restored' } }
 }
 
 function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
@@ -137,9 +146,12 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const [rebased, setRebased] = useState(false)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
+  const idBase = useId()
   const [saveProblem, setSaveProblem] = useState<{ problem: ApiProblem; draft: Draft } | null>(null)
   const [persistFailed, setPersistFailed] = useState(false)
   const [notice, setNotice] = useState<{ tone: 'info' | 'error'; text: string; retry: boolean } | null>(null)
+  /** Keep mine on a restored draft: the summary opens once the rebased draft is in place. */
+  const [saveAfterReplace, setSaveAfterReplace] = useState(false)
 
   const dirty = isDirty(draft)
   // The session draft follows the draft; while the conflict choice is open the stored one is left as it was.
@@ -171,17 +183,20 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
     setFocusKey(key)
   }
 
+  const windowPending = p.search.data === 'window' && !p.window
   const mode: PreviewMode = p.search.data === 'message' && p.supplied ? { data: 'message', message: p.supplied }
-    : p.search.data === 'window' ? { data: 'window', from: p.window.from, to: p.window.to } : { data: 'latest' }
+    : p.search.data === 'window' && p.window ? { data: 'window', from: p.window.from, to: p.window.to } : { data: 'latest' }
   const requested = mode.data === 'window' ? WINDOW_SAMPLE : mode.data === 'latest' ? LATEST_SAMPLE : 1
   const candidate = useMemo(() => p.kind.candidate(draft.rules), [p.kind, draft.rules])
   const preview = useIndexPreview({
     topic: p.topic, kind: p.kind.id, scope: p.scope, candidate, candidateKey: JSON.stringify(candidate), mode, suggest: p.suggest,
-    immediateToken: token, enabled: !readOnly,
+    immediateToken: token, enabled: !readOnly && !windowPending,
   })
   useEffect(() => { if (preview.unauthorized) setReadOnly(true) }, [preview.unauthorized])
 
   const labels = draft.rules.map(r => (r.name ?? '').trim())
+  // a preview 400 on the request itself (`from`, `sampleId`, …) is a preview error, not a row issue: it doesn't block Save
+  const requestInvalid = preview.invalid && !isRuleField(preview.invalid.field) ? preview.invalid : null
   const issues = [
     ...p.kind.validate(draft.rules), ...serverIssues(preview.invalid, draft),
     ...(saveProblem ? serverIssues(saveProblem.problem, saveProblem.draft) : []), ...(p.blocking?.(preview.data, draft) ?? []),
@@ -200,7 +215,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
     if (isProblem(e, 412)) {
       const theirs = await p.reload()
       const r = rebaseOnto(d, theirs.version, theirs.rules)
-      setConflict({ theirs, rebased: r.draft, recreated: r.recreated })
+      setConflict({ theirs, rebased: r.draft, recreated: r.recreated, origin: 'save' })
     } else if (isProblem(e, 401) || isProblem(e, 403)) {
       setReadOnly(true)
     } else if (isProblem(e, 503) && e.reason === 'stamp-not-registered') {
@@ -247,11 +262,17 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   }
 
   const startSave = () => {
-    if (savingRef.current) return
+    if (savingRef.current || hasErrors || readOnly) return
     setToken(t => t + 1)   // a draft still in its debounce is previewed now: the summary waits for exactly this draft
     if (p.summary({ draft, preview: preview.data, labels })) setDialog('summary')
     else void doSave(draft)
   }
+  useEffect(() => {
+    if (!saveAfterReplace) return
+    setSaveAfterReplace(false)
+    startSave()
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, on the render that has the rebased draft
+  }, [saveAfterReplace])
   const summary = dialog === 'summary' ? p.summary({ draft, preview: preview.data, labels }) : null
   const previewFailed = preview.error != null || preview.invalid != null
   const nounFor = (n: number) => (n === 1 ? p.kind.noun : p.kind.nounPlural)
@@ -259,7 +280,10 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
     ? isProblem(preview.error, 503)
       ? mode.data === 'window' ? 'The preview timed out reading the window: try a shorter window.' : 'The preview timed out.'
       : `The preview failed: ${preview.error.message}`
-    : null
+    : requestInvalid ? `The preview failed: ${requestInvalid.fieldMessage ?? requestInvalid.message}` : null
+  const unsaved = (n: number) => `${n} unsaved ${n === 1 ? 'change' : 'changes'}`
+  /** No edits while a save is in flight (Retry and Keep mine save with no dialog open). */
+  const locked = readOnly || saving
   const ctx: PreviewContext = {
     preview: preview.data, stale: preview.stale, draft, labels, search: p.search, onSearch: p.onSearch, selectedKey, onSelect, mode,
     requested,
@@ -275,10 +299,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
       <header className="re-header">
         <div>{p.title}</div>
         <div className="re-actions">
-          {dirty && <span>{changeCount(draft)} unsaved changes</span>}
-          {dirty && persistFailed && (
-            <span className="rl-stat" role="status">Draft not kept for a reload: this browser's session storage is unavailable or full.</span>
-          )}
+          {dirty && <span>{unsaved(changeCount(draft))}</span>}
           <button type="button" disabled={!dirty || saving} onClick={() => setDialog('discard')}>Discard</button>
           <button type="button" disabled={!dirty || hasErrors || readOnly || saving} onClick={startSave}>
             Save {draft.rules.length} {nounFor(draft.rules.length)}
@@ -291,29 +312,39 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
         </div>
       )}
       {rebased && <div className="re-banner warn">Your draft is now based on their list. Review it, then save again.</div>}
-      {notice && (
-        <div className={`re-banner${notice.tone === 'error' ? ' error' : ''}`} role={notice.tone === 'error' ? 'alert' : 'status'}>
-          {notice.text}{' '}
-          {notice.retry && <button type="button" disabled={saving} onClick={() => void doSave(draft)}>Retry</button>}
-        </div>
-      )}
+      {/* One live region, always mounted, so a screen reader announces the notices that appear in it. */}
+      <div role="status" aria-live="polite" aria-label="Save status" className="re-notices">
+        {notice && (
+          <div className={`re-banner${notice.tone === 'error' ? ' error' : ''}`}>
+            {notice.text}{' '}
+            {notice.retry && <button type="button" disabled={saving} onClick={() => void doSave(draft)}>Retry</button>}
+          </div>
+        )}
+        {dirty && persistFailed && (
+          <div className="rl-stat">Draft not kept for a reload: this browser's session storage is unavailable or full.</div>
+        )}
+      </div>
       {p.storedError && <div className="re-banner error" role="alert">Could not reload the stored {p.kind.nounPlural}: {p.storedError.message}</div>}
       {p.banners?.(preview.data)}
       <div className="rule-editor-body">
-        <div className="rl-column">
+        <section className="rl-column" aria-labelledby={`${idBase}-list`}>
+          <h2 id={`${idBase}-list`} className="rl-sr-only">{cap(p.kind.nounPlural)}</h2>
           <RuleList kind={p.kind} draft={draft} dispatch={dispatch} issues={issues} stats={stats} conflicts={conflicts}
-            readOnly={readOnly} form={{ valuePaths: p.valuePaths, headerKeys: p.headerKeys, scope: p.topic }} focusKey={focusKey}
+            readOnly={locked} form={{ valuePaths: p.valuePaths, headerKeys: p.headerKeys, scope: p.topic }} focusKey={focusKey}
             emptyText={p.emptyText} lockedTypes={p.lockedTypes} addSeed={addSeed} />
           {p.suggest && !readOnly && (
             <SuggestionsPanel topic={p.topic} scope={p.scope || p.kind.id} suggestions={preview.data?.suggestions ?? []}
               truncated={preview.data?.suggestionsTruncated ?? false} capped={preview.data?.suggestionsCapped ?? false}
-              onAccept={s => add(p.ruleFromSuggestion(s))} onEdit={s => setAddSeed(p.ruleFromSuggestion(s))} />
+              readOnly={saving} onAccept={s => add(p.ruleFromSuggestion(s))} onEdit={s => setAddSeed(p.ruleFromSuggestion(s))} />
           )}
-        </div>
+        </section>
+        <section className={`re-preview${!readOnly && preview.stale && preview.data ? ' re-stale' : ''}`}
+          aria-labelledby={`${idBase}-preview`} aria-busy={!readOnly && preview.loading}>
+          <h2 id={`${idBase}-preview`} className="rl-sr-only">Preview</h2>
         {readOnly ? (
-          <div className="re-preview"><div className="re-panel">The preview needs an API key on this deployment.</div></div>
+          <div className="re-panel">The preview needs an API key on this deployment.</div>
         ) : (
-          <div className={`re-preview${preview.stale && preview.data ? ' re-stale' : ''}`} aria-busy={preview.loading}>
+          <>
             <div className="re-toggles" role="group" aria-label="Preview data">
               <button type="button" aria-pressed={mode.data === 'latest'} onClick={() => p.onSearch({ data: 'latest', sel: null })}>
                 Latest {LATEST_SAMPLE}
@@ -332,9 +363,15 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
                   <button type="button" aria-pressed={p.search.view === 'entity'} onClick={() => p.onSearch({ view: 'entity' })}>By entity</button>
                 </span>
               )}
-              {mode.data !== 'message' && <button type="button" onClick={preview.refreshSample}>Refresh sample</button>}
+              {mode.data !== 'message' && !windowPending && (
+                <button type="button" onClick={() => {
+                  preview.refreshSample()
+                  if (mode.data === 'window') p.onRefreshWindow?.()
+                }}>Refresh sample</button>
+              )}
             </div>
-            {mode.data === 'window' && p.windowBar}
+            {p.search.data === 'window' && p.windowBar}
+            {windowPending && <div className="re-banner" role="status">Reading the recorded range…</div>}
             {preview.invalid && preview.data && <div className="re-banner warn">Preview of an earlier draft</div>}
             {previewError && (
               <div className="re-banner error" role="alert">{previewError}{' '}
@@ -347,9 +384,10 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
             {p.renderPreview(ctx)}
             <SelectedMessagePanel topic={p.topic} source={p.recordSource} view={selected}
               supplied={mode.data === 'message' ? p.supplied : null} verdict={p.verdict(selected, preview.data, labels)}
-              pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }} onPick={add} readOnly={readOnly} />
-          </div>
+              pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }} onPick={add} readOnly={locked} />
+          </>
         )}
+        </section>
       </div>
       {summary && (
         <SaveSummaryDialog title={summary.title} lines={summary.lines} compareDetail={summary.compareDetail}
@@ -357,7 +395,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
           onCancel={() => setDialog(null)} onSave={() => void doSave(draft)} />
       )}
       {dialog === 'discard' && (
-        <ConfirmDialog message={`Discard ${changeCount(draft)} unsaved changes?`}
+        <ConfirmDialog message={`Discard ${unsaved(changeCount(draft))}?`}
           onConfirm={() => { dispatch({ type: 'discard' }); setRebased(false); setDialog(null) }} onCancel={() => setDialog(null)} />
       )}
       {conflict && (
@@ -370,10 +408,13 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
             setRebased(false)
             setConflict(null)
           }}
+          keepMineDisabled={readOnly || p.kind.validate(conflict.rebased.rules).some(i => i.severity === 'error')}
           onKeepMine={() => {
             dispatch({ type: 'replace', draft: conflict.rebased })
             setConflict(null)
-            void doSave(conflict.rebased)
+            // a restored draft was never summarised: it goes through the save summary; a 412's draft already was
+            if (conflict.origin === 'restored') setSaveAfterReplace(true)
+            else void doSave(conflict.rebased)
           }}
           onReview={() => {
             dispatch({ type: 'replace', draft: conflict.rebased })

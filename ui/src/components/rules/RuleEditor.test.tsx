@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
+import { streamTimelineApi } from '../../api/streamTimeline'
+import { DEFAULT_SPAN_MS, goLive } from '../../stores/timeWindow'
+import { useEditorWindow } from './editorWindow'
+import type { EditorSearch } from './editorSearch'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiProblem, ruleEditorApi, type PreviewResponseBody } from '../../api/ruleEditor'
 import { draftStorageKey, newDraft, saveDraft, type DraftRule } from '../../lib/ruleDraft'
@@ -20,8 +25,8 @@ const preview = (extra: Partial<PreviewResponseBody> = {}): PreviewResponseBody 
   ...extra,
 })
 
-function setup(extra: Partial<RuleEditorProps> = {}) {
-  const props: RuleEditorProps = {
+function baseProps(): RuleEditorProps {
+  return {
     kind, topic: 'feed', scope: 'fixture', storageKey: draftStorageKey('entity', 'feed', 'fixture'), title: <h1>Matchers</h1>,
     stored: v1, storedError: null,
     save: vi.fn(async (rules: DraftRule[]) => ({ version: 'v2', rules: rules.map((r, i) => ({ ...r, id: r.id ?? 10 + i, key: `id:${r.id ?? 10 + i}`, origin: 'stored' as const })) })),
@@ -36,8 +41,11 @@ function setup(extra: Partial<RuleEditorProps> = {}) {
     ruleFromSuggestion: s => ({ name: null, source: s.source, expression: s.expression }),
     renderPreview: () => <div>preview body</div>,
     onSaved: vi.fn(), onDirtyChange: vi.fn(),
-    ...extra,
   }
+}
+
+function setup(extra: Partial<RuleEditorProps> = {}) {
+  const props: RuleEditorProps = { ...baseProps(), ...extra }
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RuleEditor {...props} /></QueryClientProvider>)
   return props
 }
@@ -62,7 +70,7 @@ describe('RuleEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
     expect(spy.mock.calls[1][1]).toMatchObject({ sampleId: 's-1' })
-    expect(screen.getByText('1 unsaved changes')).toBeTruthy()
+    expect(screen.getByText('1 unsaved change')).toBeTruthy()
   })
 
   it('saves through the summary with If-Match and clears the session draft', async () => {
@@ -149,7 +157,7 @@ describe('RuleEditor', () => {
     await confirmSave()
     expect(await screen.findByText(/Not saved: the service is unavailable/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
-    expect(screen.getByText('1 unsaved changes')).toBeTruthy()
+    expect(screen.getByText('1 unsaved change')).toBeTruthy()
   })
 
   it('a save 400 marks the row it names and keeps the draft', async () => {
@@ -165,7 +173,7 @@ describe('RuleEditor', () => {
     await confirmSave()
     expect(await screen.findByText('bad path')).toBeTruthy()
     expect(screen.getByRole('listitem', { name: 'Matcher 1, #1' }).textContent).toContain('bad path')
-    expect(screen.getByText('1 unsaved changes')).toBeTruthy()
+    expect(screen.getByText('1 unsaved change')).toBeTruthy()
   })
 
   it('a session draft on an old base opens the conflict choice', async () => {
@@ -182,7 +190,7 @@ describe('RuleEditor', () => {
     vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
     saveDraft(draftStorageKey('entity', 'feed', 'fixture'), { ...newDraft('v1', v1.rules), rules: [stored(1, 'renamed', '$.m')] })
     setup()
-    expect(await screen.findByText('1 unsaved changes')).toBeTruthy()
+    expect(await screen.findByText('1 unsaved change')).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
@@ -209,6 +217,109 @@ describe('RuleEditor', () => {
   })
 })
 
+describe('RuleEditor fix round 1', () => {
+  it('Discard asks about 1 unsaved change', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    setup()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete matcher 1, marketSet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(await screen.findByText('Discard 1 unsaved change?')).toBeTruthy()
+  })
+
+  it('the list is read-only while a Retry save is in flight', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    let done: (l: StoredList) => void = () => {}
+    const save = vi.fn()
+      .mockRejectedValueOnce(new ApiProblem(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE' }))
+      .mockImplementationOnce(() => new Promise<StoredList>(resolve => { done = resolve }))
+    setup({ save, stored: { version: 'v1', rules: [stored(1, 'marketSet', '$.m'), stored(2, null, '$.x')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete matcher 1, marketSet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save 1 matcher' }))
+    await confirmSave()
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Delete matcher 1, #1' }) as HTMLButtonElement).disabled).toBe(true)
+    done({ version: 'v2', rules: [stored(2, null, '$.x')] })
+    expect(await screen.findByRole('button', { name: 'Add' })).toBeTruthy()
+  })
+
+  it('a preview 400 on a non-rule field is a preview error and does not block Save', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockRejectedValue(new ApiProblem(400, {
+      errorCode: 'ERR_VALIDATION', detail: 'invalid', errors: [{ field: 'from', message: 'from must be before to' }],
+    }))
+    setup()
+    expect(await screen.findByText(/The preview failed: from must be before to/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete matcher 1, marketSet' }))
+    expect((screen.getByRole('button', { name: 'Save 0 matchers' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('Keep mine on a restored stale draft goes through the save summary', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    const old = newDraft('v0', [stored(1, 'marketSet', '$.m')])
+    saveDraft(draftStorageKey('entity', 'feed', 'fixture'), { ...old, rules: [stored(1, 'renamed', '$.m')] })
+    const props = setup()
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep mine' }))
+    expect(await screen.findByRole('dialog', { name: 'Save 1 matcher for fixture?' })).toBeTruthy()
+    expect(props.save).not.toHaveBeenCalled()
+  })
+
+  it('Keep mine is disabled when the restored draft has errors', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    const old = newDraft('v0', [stored(1, 'marketSet', '$.m')])
+    saveDraft(draftStorageKey('entity', 'feed', 'fixture'), { ...old, rules: [stored(1, 'marketSet', '')] })
+    setup()
+    expect((await screen.findByRole('button', { name: 'Keep mine' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('labelled list and preview sections and one persistent save status region', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    setup()
+    expect(screen.getByRole('region', { name: 'Matchers' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Preview' })).toBeTruthy()
+    const status = screen.getByRole('status', { name: 'Save status' })
+    expect(status.textContent).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete matcher 1, marketSet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save 0 matchers' }))
+    await confirmSave()
+    await waitFor(() => expect(within(status).getByText(/^Saved\./)).toBeTruthy())
+    expect(screen.getByRole('status', { name: 'Save status' })).toBe(status)
+  })
+
+  it('entering window mode sends exactly one preview, after the range answers', async () => {
+    goLive(DEFAULT_SPAN_MS)
+    const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    let answer: (r: { from: string | null; to: string | null }) => void = () => {}
+    vi.spyOn(streamTimelineApi, 'range').mockImplementation(() => new Promise(resolve => { answer = resolve }))
+    function Harness() {
+      const [search, setSearch] = useState<EditorSearch>({ view: 'hits', data: 'latest', sel: null, show: 'all' })
+      const [refresh, setRefresh] = useState(0)
+      const win = useEditorWindow({ kind: 'topics', topics: ['feed'] }, search.data === 'window', refresh)
+      return <RuleEditorHarness search={search} onSearch={patch => setSearch(s => ({ ...s, ...patch }))} window={win}
+        onRefreshWindow={() => setRefresh(r => r + 1)} />
+    }
+    function RuleEditorHarness(extra: Partial<RuleEditorProps>) {
+      return <RuleEditor {...baseProps()} {...extra} />
+    }
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Harness /></QueryClientProvider>)
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Timeline window' }))
+    await new Promise(r => setTimeout(r, 50))
+    expect(spy).toHaveBeenCalledTimes(1)
+    answer({ from: new Date(Date.now() - 3_600_000).toISOString(), to: null })
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    await new Promise(r => setTimeout(r, 50))
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(spy.mock.calls[1][1]).toMatchObject({ sample: 2000, spread: 'even' })
+    const from = spy.mock.calls[1][1].from
+    await new Promise(r => setTimeout(r, 5))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh sample' }))
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(3))
+    expect(spy.mock.calls[2][1].to).not.toBe(spy.mock.calls[1][1].to)
+    expect(spy.mock.calls[2][1].from).toBe(from)
+  })
+})
+
 describe('serverIssues', () => {
   const draft = newDraft('v1', [stored(1, 'a', '$.a'), stored(2, null, '$.b')])
   const problem = (field: string) => new ApiProblem(400, { errorCode: 'ERR_VALIDATION', errors: [{ field, message: 'm' }] })
@@ -221,8 +332,16 @@ describe('serverIssues', () => {
     ['entities.fixture[1]', 'id:2', 'source'],
     ['entities.fixture', '', 'list'],
     ['entities.fixture[7].idExpression', '', 'list'],
+    ['fields[0].name', 'id:1', 'name'],
+    ['fields', '', 'list'],
+    ['messageTypes[1]', 'id:2', 'source'],
   ])('%s lands on %s (%s)', (field, key, on) => {
     expect(serverIssues(problem(field), draft)).toEqual([{ key, field: on, message: 'm', severity: 'error' }])
+  })
+
+  it.each([['from'], ['sampleId'], ['sample'], [null]])('a 400 on %s is not a rule issue', field => {
+    const p = new ApiProblem(400, { errorCode: 'ERR_VALIDATION', errors: field ? [{ field, message: 'm' }] : undefined })
+    expect(serverIssues(p, draft)).toEqual([])
   })
 
   it('nothing without a problem', () => {
