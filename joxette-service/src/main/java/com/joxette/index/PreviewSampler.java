@@ -22,6 +22,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
 
 /**
  * Spec 7.2 sampling for the index preview, on the stream timeline's pool (never the shared connection). A sample keeps
@@ -43,11 +45,33 @@ final class PreviewSampler {
 
     static final double OVERREAD = 1.1;
     static final int MAX_TOP_UPS = 3;
-    /** Rows per payload query; each query is bounded by its own rows' timestamp range. */
+    /** Most rows per payload query; each query is bounded by its own rows' timestamp and recorded_at ranges. */
     static final int FETCH_BATCH = 500;
+    /**
+     * Rows of the first payload query. The driver materialises a statement's values natively, so later queries are
+     * sized from the average value read so far to about what the cap still allows (see {@link #nextBatch}).
+     */
+    static final int FIRST_BATCH = 32;
+    private static final Pattern PART_NAME = Pattern.compile("^(general|entity)_[a-z0-9_]+$");
+
+    /** Test seams, run on the calling thread between the statements of one sample. */
+    static final class Hooks {
+        volatile Runnable afterEvenCount = () -> {};
+        volatile Runnable beforeFetch = () -> {};
+        volatile IntConsumer fetchBatch = n -> {};
+    }
+
+    final Hooks hooks = new Hooks();
 
     /** One table a sample reads: a general table, or an entity table filtered to the topic ({@code storedIn} = its type). */
     record Part(String name, boolean filterTopic, boolean generalRow, String storedIn) {
+        Part {
+            // the name is spliced into SQL as an identifier: only a cassette table name gets through
+            if (name == null || !PART_NAME.matcher(name).matches()) {
+                throw new IllegalArgumentException("not a cassette table name: " + name);
+            }
+        }
+
         String table() {
             return DuckLakeManager.CATALOG_NAME + ".main." + name;
         }
@@ -121,10 +145,26 @@ final class PreviewSampler {
 
     /** The cap's running state while values are fetched. */
     private static final class Budget {
-        long bytes;
+        long bytes;          // values held (newest) or held at the current step (even)
         long count;
         long step;
         boolean truncated;
+        long fetchedBytes;   // every value read, for the average that sizes the next query
+        long fetchedRows;
+    }
+
+    /** The next payload query's rows: about what the cap still allows at the average value read so far, plus one. */
+    static int nextBatch(long cap, Budget b) {
+        if (b.fetchedRows == 0) return FIRST_BATCH;
+        long avg = Math.max(1, b.fetchedBytes / b.fetchedRows);
+        long n = Math.max(0, cap - b.bytes) / avg + 1;
+        return (int) Math.max(1, Math.min(FETCH_BATCH, n));
+    }
+
+    private static void checkSample(int sample) {
+        if (sample < 1 || sample > IndexPreviewService.MAX_SAMPLE) {
+            throw new IllegalArgumentException("sample must be between 1 and " + IndexPreviewService.MAX_SAMPLE + ", was " + sample);
+        }
     }
 
     private final StreamQueryExecutor executor;
@@ -139,6 +179,7 @@ final class PreviewSampler {
 
     /** The newest {@code sample} positions (of the window when {@code from}/{@code to} are set), newest first. */
     Sample newest(Source source, Instant from, Instant to, int sample, Deadline d, CancelToken t) {
+        checkSample(sample);
         Instant at = clock.instant();
         Source src = existing(source, d, t);
         if (src.parts().isEmpty()) return new Sample(List.of(), false, null, source.kind(), at);
@@ -151,6 +192,9 @@ final class PreviewSampler {
                     PreviewSampler::narrowRows, d, t);
             for (Narrow r : rows) kept.merge(r.pos(), r, (a, b) -> b.recMicros() > a.recMicros() ? b : a);
             if (rows.size() < batch || kept.size() >= sample) break;
+            // Pages are read at different snapshots. A row recorded between two pages with a kafka_timestamp at or
+            // after the boundary (a backdated producer timestamp) shifts the OFFSET: a row may then be read twice
+            // (merged by position) or skipped. Rare, and a preview sample tolerates it.
             long last = rows.getLast().tsMicros();
             if (boundary != null && last == boundary) {
                 atBoundary += rows.size();   // the whole page sat on the boundary timestamp
@@ -162,10 +206,16 @@ final class PreviewSampler {
         List<Narrow> candidates = kept.values().stream().limit(sample).toList();
         List<SampledMessage> out = new ArrayList<>();
         Budget budget = new Budget();
-        for (int start = 0; start < candidates.size(); start += FETCH_BATCH) {
+        hooks.beforeFetch.run();
+        int start = 0;
+        while (start < candidates.size()) {
             int base = start;
-            boolean more = fetchBatch(src, candidates.subList(start, Math.min(candidates.size(), start + FETCH_BATCH)), d, t, (i, m) -> {
+            int n = Math.min(candidates.size() - start, nextBatch(maxBytes, budget));
+            start += n;
+            boolean more = fetchBatch(src, candidates.subList(base, base + n), d, t, (i, m) -> {
                 long len = valueBytes(m);
+                budget.fetchedBytes += len;
+                budget.fetchedRows++;
                 if (!out.isEmpty() && budget.bytes + len > maxBytes) {
                     budget.truncated = true;   // newest first: the sample is a prefix within the cap
                     return false;
@@ -185,17 +235,21 @@ final class PreviewSampler {
 
     /** About {@code sample} positions spread evenly over [from, to), oldest first; {@code windowTotal} = the window's rows. */
     Sample even(Source source, Instant from, Instant to, int sample, Deadline d, CancelToken t) {
+        checkSample(sample);
         Instant at = clock.instant();
         Source src = existing(source, d, t);
         if (src.parts().isEmpty()) return new Sample(List.of(), false, 0L, source.kind(), at);
         long total = executor.query(evenCount(src, from, to), rs -> rs.next() ? rs.getLong(1) : 0L, d, t);
         if (total == 0) return new Sample(List.of(), false, 0L, source.kind(), at);
         final long k = Math.max(1, (total + sample - 1) / sample);
+        hooks.afterEvenCount.run();
         List<Kept> kept = executor.query(evenNarrow(src, from, to), rs -> {
             List<Kept> out = new ArrayList<>();
             long index = 0;
             Narrow first = null;
-            while (rs.next()) {
+            // The count and this query see different snapshots: rows recorded in between would keep more than
+            // sample rows. They are mostly at the newest end, so stop at sample.
+            while (out.size() < sample && rs.next()) {
                 Narrow r = narrow(rs);
                 if (first == null || !first.pos().equals(r.pos())) first = r;   // newest-recorded copy comes first
                 if (index % k == 0 && (out.isEmpty() || !out.getLast().row().pos().equals(first.pos()))) {
@@ -209,10 +263,12 @@ final class PreviewSampler {
         long[] lengths = new long[kept.size()];
         Budget budget = new Budget();
         budget.step = k;
+        hooks.beforeFetch.run();
         int cursor = 0;
         while (cursor < kept.size()) {
-            List<Integer> batch = new ArrayList<>(FETCH_BATCH);   // indexes into kept, still in the sample
-            while (cursor < kept.size() && batch.size() < FETCH_BATCH) {
+            int n = nextBatch(maxBytes, budget);   // from the bytes held at the current step
+            List<Integer> batch = new ArrayList<>(n);   // indexes into kept, still in the sample
+            while (cursor < kept.size() && batch.size() < n) {
                 if (kept.get(cursor).index() % budget.step == 0) batch.add(cursor);
                 cursor++;
             }
@@ -222,6 +278,8 @@ final class PreviewSampler {
                 if (kept.get(j).index() % budget.step != 0) return true;   // left the sample while this batch was read
                 held[j] = m;
                 lengths[j] = valueBytes(m);
+                budget.fetchedBytes += lengths[j];
+                budget.fetchedRows++;
                 budget.bytes += lengths[j];
                 budget.count++;
                 // multiples of 2k are a subset of the multiples of k: the sample thins evenly. A single value larger
@@ -331,10 +389,11 @@ final class PreviewSampler {
 
     /**
      * Reads the values of {@code batch} and hands them to {@code sink} in batch order; false when the sink stopped. The
-     * rows' own timestamp range bounds the scan (row groups and inlined rows outside it are skipped); the join on
-     * (partition, offset, recorded_at) picks the exact copies.
+     * rows' own kafka_timestamp and recorded_at ranges bound the scan (row groups, inlined rows and recorded_at day
+     * partitions outside them are skipped); the join on (partition, offset, recorded_at) picks the exact copies.
      */
     private boolean fetchBatch(Source src, List<Narrow> batch, Deadline d, CancelToken t, Sink sink) {
+        hooks.fetchBatch.accept(batch.size());
         return executor.query(fetchQuery(src, batch), rs -> {
             int last = -1;
             while (rs.next()) {
@@ -364,6 +423,8 @@ final class PreviewSampler {
                 .append(src.relation(true, params)).append(" s JOIN (VALUES ");
         long min = Long.MAX_VALUE;
         long max = Long.MIN_VALUE;
+        long recMin = Long.MAX_VALUE;
+        long recMax = Long.MIN_VALUE;
         for (int i = 0; i < batch.size(); i++) {
             Narrow r = batch.get(i);
             if (i > 0) sql.append(", ");
@@ -374,12 +435,17 @@ final class PreviewSampler {
             params.add(i);
             min = Math.min(min, r.tsMicros());
             max = Math.max(max, r.tsMicros());
+            recMin = Math.min(recMin, r.recMicros());
+            recMax = Math.max(recMax, r.recMicros());
         }
         sql.append(") AS k(p, o, r, i) ON s.kafka_partition = k.p AND s.kafka_offset = k.o AND epoch_us(s.recorded_at) = k.r")
                 .append(" WHERE s.kafka_timestamp BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
+                .append(" AND s.recorded_at BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
                 .append(" ORDER BY k.i");
         params.add(min);
         params.add(max);
+        params.add(recMin);
+        params.add(recMax);
         return new SqlQuery(sql.toString(), params);
     }
 }

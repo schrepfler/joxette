@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PreviewSamplerTest {
 
@@ -281,8 +283,156 @@ class PreviewSamplerTest {
                 new PreviewSampler.Narrow(1, 2, 9_000L, 6L, null),
                 new PreviewSampler.Narrow(0, 3, 4_000L, 7L, null));
         SqlQuery q = PreviewSampler.fetchQuery(PreviewSampler.Source.general("feed"), rows);
-        assertThat(q.sql()).contains("kafka_timestamp BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
+        assertThat(q.sql()).contains("s.kafka_timestamp BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
+                .contains("s.recorded_at BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
                 .doesNotContain(" IN (").doesNotContain("'");
-        assertThat(q.params().subList(q.params().size() - 2, q.params().size())).containsExactly(1_000L, 9_000L);
+        assertThat(q.params().subList(q.params().size() - 4, q.params().size())).containsExactly(1_000L, 9_000L, 5L, 7L);
+    }
+
+    PreviewSampler.Pos pos(int partition, long offset) {
+        return new PreviewSampler.Pos(partition, offset);
+    }
+
+    static List<PreviewSampler.Pos> positions(PreviewSampler.Sample s) {
+        return s.messages().stream().map(PreviewSampler.SampledMessage::pos).toList();
+    }
+
+    void delete(long offset) {
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM lake.main.general_feed WHERE kafka_offset = ?")) {
+            ps.setLong(1, offset);
+            ps.executeUpdate();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void newestTopsUpAcrossPagesMadeOnlyOfTheBoundaryTimestamp() throws Exception {
+        Instant t = T0.plusSeconds(10);
+        for (int c = 0; c < 5; c++) row(0, 1, t, T0.plusSeconds(c), "one" + c);
+        for (int c = 0; c < 5; c++) row(0, 2, t, T0.plusSeconds(c), "two" + c);
+        row(0, 3, t, T0, "three");
+        row(0, 0, T0, T0, "older");
+
+        // batch 4: page 1 = copies of offset 1 (boundary t), page 2 = all at t again (atBoundary += rows), page 3 tops up
+        PreviewSampler.Sample s = sampler(1 << 20).newest(PreviewSampler.Source.general("feed"), null, null, 3, deadline(), new CancelToken());
+
+        assertThat(offsets(s)).containsExactly(1L, 2L, 3L);
+        assertThat(s.messages().stream().map(m -> new String(m.message().value(), StandardCharsets.UTF_8)).toList())
+                .containsExactly("one4", "two4", "three");
+    }
+
+    @Test
+    void newestTopsUpWhenDistinctPositionsTieOnTheTimestampAtThePageEdge() throws Exception {
+        for (int c = 0; c < 3; c++) row(0, 9, T0.plusSeconds(10), T0.plusSeconds(c), "x" + c);
+        for (int p = 0; p < 3; p++) {
+            DuckDBTestSupport.insertCassetteRow(conn, "feed", p, 5, T0.plusSeconds(9), T0, "k", "tie".getBytes(StandardCharsets.UTF_8), null);
+        }
+        row(0, 4, T0.plusSeconds(8), T0, "older");
+
+        // sample 4 reads 5 rows a page: page 1 ends inside the tie at ts 9 (partitions 0 and 1), page 2 starts at partition 2
+        PreviewSampler.Sample s = sampler(1 << 20).newest(PreviewSampler.Source.general("feed"), null, null, 4, deadline(), new CancelToken());
+
+        assertThat(positions(s)).containsExactly(pos(0, 9), pos(0, 5), pos(1, 5), pos(2, 5));
+    }
+
+    @Test
+    void newestDropsAPositionDeletedBeforeTheFetch() throws Exception {
+        for (int i = 0; i < 4; i++) row(0, i, T0.plusSeconds(i), T0, "0123456789");
+        PreviewSampler sampler = sampler(25);
+        sampler.hooks.beforeFetch = () -> delete(3);
+
+        PreviewSampler.Sample s = sampler.newest(PreviewSampler.Source.general("feed"), null, null, 4, deadline(), new CancelToken());
+
+        assertThat(offsets(s)).as("the gone row costs nothing; the cap still stops after two").containsExactly(2L, 1L);
+        assertThat(s.bytesTruncated()).isTrue();
+    }
+
+    @Test
+    void evenDropsAPositionDeletedBeforeTheFetch() throws Exception {
+        for (int i = 0; i < 10; i++) row(0, i, T0.plusSeconds(i), T0, "v" + i);
+        PreviewSampler sampler = sampler(1 << 20);
+        sampler.hooks.beforeFetch = () -> delete(4);
+
+        PreviewSampler.Sample s = sampler.even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60), 5,
+                deadline(), new CancelToken());
+
+        assertThat(offsets(s)).containsExactly(0L, 2L, 6L, 8L);
+        assertThat(s.bytesTruncated()).isFalse();
+    }
+
+    @Test
+    void evenNeverKeepsMoreThanTheSampleWhenRowsArriveAfterTheCount() throws Exception {
+        for (int i = 0; i < 10; i++) row(0, i, T0.plusSeconds(i), T0, "v" + i);
+        PreviewSampler sampler = sampler(1 << 20);
+        sampler.hooks.afterEvenCount = () -> {
+            try {
+                for (int i = 10; i < 16; i++) row(0, i, T0.plusSeconds(i), T0, "late" + i);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+
+        PreviewSampler.Sample s = sampler.even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60), 5,
+                deadline(), new CancelToken());
+
+        assertThat(offsets(s)).as("k = 2 from the count; arrivals are at the newest end").containsExactly(0L, 2L, 4L, 6L, 8L);
+        assertThat(s.windowTotal()).isEqualTo(10L);
+    }
+
+    @Test
+    void newestFetchesOnlyAboutTheCapsWorthOfRows() throws Exception {
+        for (int i = 0; i < 500; i++) row(0, i, T0.plusMillis(i), T0, "0123456789");   // 10 bytes each
+        PreviewSampler sampler = sampler(1000);
+        List<Integer> batches = new ArrayList<>();
+        sampler.hooks.fetchBatch = batches::add;
+
+        PreviewSampler.Sample s = sampler.newest(PreviewSampler.Source.general("feed"), null, null, 500, deadline(), new CancelToken());
+
+        assertThat(s.messages()).hasSize(100);
+        assertThat(s.bytesTruncated()).isTrue();
+        // first batch FIRST_BATCH; then (cap - bytes) / avg + 1 = (1000 - 320) / 10 + 1
+        assertThat(batches).containsExactly(PreviewSampler.FIRST_BATCH, (1000 - PreviewSampler.FIRST_BATCH * 10) / 10 + 1);
+    }
+
+    @Test
+    void evenFetchesFarFewerRowsThanItKeepsWhenTheCapThins() throws Exception {
+        for (int i = 0; i < 2000; i++) row(0, i, T0.plusMillis(i), T0, "0123456789");
+        PreviewSampler sampler = sampler(1000);
+        List<Integer> batches = new ArrayList<>();
+        sampler.hooks.fetchBatch = batches::add;
+
+        PreviewSampler.Sample s = sampler.even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60), 2000,
+                deadline(), new CancelToken());
+
+        assertThat(offsets(s)).isEqualTo(keptEvery(2000, 32));   // the plan's rule: 63 rows of 10 bytes fit 1000
+        assertThat(s.bytesTruncated()).isTrue();
+        int fetched = batches.stream().mapToInt(Integer::intValue).sum();
+        assertThat(fetched).as("rows fetched, batches %s", batches).isLessThan(600);
+        assertThat(batches).allSatisfy(n -> assertThat(n).isLessThanOrEqualTo(PreviewSampler.FIRST_BATCH + 69));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, 2001})
+    void aSampleOutsideOneTo2000IsRejected(int sample) {
+        PreviewSampler sampler = sampler(1 << 20);
+        PreviewSampler.Source src = PreviewSampler.Source.general("feed");
+        assertThatThrownBy(() -> sampler.newest(src, null, null, sample, deadline(), new CancelToken()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sample");
+        assertThatThrownBy(() -> sampler.even(src, T0, T0.plusSeconds(1), sample, deadline(), new CancelToken()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sample");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"feed", "general_x; DROP TABLE y", "general_", "entity_A", "lake.main.general_x", "general_x y"})
+    void aPartNameMustBeACassetteTableName(String name) {
+        assertThatThrownBy(() -> new PreviewSampler.Part(name, false, true, null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"general_feed", "entity_order", "general_my_topic_1"})
+    void aCassetteTableNameIsAValidPartName(String name) {
+        assertThat(new PreviewSampler.Part(name, false, true, null).name()).isEqualTo(name);
     }
 }
