@@ -89,7 +89,7 @@ describe('useIndexPreview', () => {
   it('a newer draft aborts the older request, whose late answer is dropped', async () => {
     const signals: AbortSignal[] = []
     let resolveFirst: (r: PreviewResponseBody) => void = () => {}
-    vi.spyOn(ruleEditorApi, 'preview')
+    const spy = vi.spyOn(ruleEditorApi, 'preview')
       .mockImplementationOnce((_t, _b, o) => {
         signals.push(o!.signal!)
         return new Promise<PreviewResponseBody>(resolve => { resolveFirst = resolve })
@@ -109,6 +109,10 @@ describe('useIndexPreview', () => {
     })
     expect(result.current.data?.sampleId).toBe('s-2')
     expect(result.current.stale).toBe(false)
+    spy.mockResolvedValueOnce(response('s-2', 2))
+    rerender(opts('c', 2))
+    await until(() => expect(spy).toHaveBeenCalledTimes(3))
+    expect(spy.mock.calls[2][1]).toMatchObject({ sampleId: 's-2' })
   })
 
   it('re-samples silently when the sample expired', async () => {
@@ -140,17 +144,93 @@ describe('useIndexPreview', () => {
     expect(spy).toHaveBeenCalledTimes(3)
   })
 
-  it('ignores a superseded answer and keeps the last result', async () => {
-    vi.spyOn(ruleEditorApi, 'preview')
+  it('re-sends the live request once on a superseded answer', async () => {
+    const spy = vi.spyOn(ruleEditorApi, 'preview')
       .mockResolvedValueOnce(response('s-1'))
       .mockRejectedValueOnce(new ApiProblem(409, { errorCode: 'ERR_CONFLICT', reason: 'superseded' }))
+      .mockResolvedValueOnce(response('s-1', 3))
     const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
     await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
     rerender(opts('b', 1))
-    await until(() => expect(result.current.loading).toBe(false))
+    await until(() => expect(result.current.data?.messages).toHaveLength(3))
+    expect(spy).toHaveBeenCalledTimes(3)
+    expect(spy.mock.calls[2][1]).toEqual(spy.mock.calls[1][1])
+    expect(result.current.stale).toBe(false)
     expect(result.current.error).toBeNull()
+  })
+
+  it('a second superseded answer is an error with retry, the last result stays stale', async () => {
+    const superseded = () => new ApiProblem(409, { errorCode: 'ERR_CONFLICT', reason: 'superseded' })
+    const spy = vi.spyOn(ruleEditorApi, 'preview')
+      .mockResolvedValueOnce(response('s-1'))
+      .mockRejectedValueOnce(superseded())
+      .mockRejectedValueOnce(superseded())
+      .mockResolvedValueOnce(response('s-1', 3))
+    const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    rerender(opts('b', 1))
+    await until(() => expect(result.current.error).not.toBeNull())
+    await tick(500)
+    expect(spy).toHaveBeenCalledTimes(3)
+    expect(result.current.stale).toBe(true)
+    expect(result.current.data?.messages).toHaveLength(1)
+    act(() => result.current.retry())
+    await until(() => expect(result.current.data?.messages).toHaveLength(3))
+    expect(result.current.error).toBeNull()
+  })
+
+  it('a 400 on sampleId (topic mode changed) re-samples once', async () => {
+    const spy = vi.spyOn(ruleEditorApi, 'preview')
+      .mockResolvedValueOnce(response('s-1'))
+      .mockRejectedValueOnce(new ApiProblem(400, { errorCode: 'ERR_VALIDATION', errors: [{ field: 'sampleId', message: 'belongs to another topic or sample source' }] }))
+      .mockResolvedValueOnce(response('s-2'))
+    const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    rerender(opts('b', 1))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-2'))
+    expect(spy.mock.calls[2][1]).toMatchObject({ sample: 500, spread: 'newest' })
+    expect(spy.mock.calls[2][1]).not.toHaveProperty('sampleId')
     expect(result.current.invalid).toBeNull()
-    expect(result.current.data?.sampleId).toBe('s-1')
+  })
+
+  it('undo after a silent re-sample evaluates the earlier draft on the new sample', async () => {
+    const spy = vi.spyOn(ruleEditorApi, 'preview')
+      .mockResolvedValueOnce(response('s-1'))
+      .mockRejectedValueOnce(new ApiProblem(410, { errorCode: 'ERR_SAMPLE_EXPIRED', reason: 'sample-expired' }))
+      .mockResolvedValueOnce(response('s-2'))
+      .mockResolvedValueOnce(response('s-2', 4))
+    const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    rerender(opts('b', 1))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-2'))
+    rerender(opts('a', 2))   // undo: draft a was answered on s-1, which is gone
+    await until(() => expect(result.current.data?.messages).toHaveLength(4))
+    expect(spy).toHaveBeenCalledTimes(4)
+    expect(spy.mock.calls[3][1]).toMatchObject({ sampleId: 's-2' })
+  })
+
+  it('undo to a draft of the same sample is served from the cache', async () => {
+    const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValueOnce(response('s-1')).mockResolvedValueOnce(response('s-1', 2))
+    const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    rerender(opts('b', 1))
+    await until(() => expect(result.current.data?.messages).toHaveLength(2))
+    rerender(opts('a', 2))
+    await until(() => expect(result.current.data?.messages).toHaveLength(1))
+    await tick(500)
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('a reopened editor (new session) does not reuse the closed one\'s results', async () => {
+    const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(response('s-1'))
+    const first = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(first.result.current.data?.sampleId).toBe('s-1'))
+    first.unmount()
+    const second = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(spy).toHaveBeenCalledTimes(2))
+    expect(spy.mock.calls[1][2]!.session).not.toBe(spy.mock.calls[0][2]!.session)
+    expect(spy.mock.calls[1][1]).toMatchObject({ sample: 500 })
+    await until(() => expect(second.result.current.data?.sampleId).toBe('s-1'))
   })
 
   it('a 400 marks the draft invalid and keeps the earlier preview, stale', async () => {

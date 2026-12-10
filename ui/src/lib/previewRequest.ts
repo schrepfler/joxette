@@ -15,8 +15,22 @@ export function sampleSpec(mode: PreviewMode): string {
   switch (mode.data) {
     case 'latest': return `latest:${LATEST_SAMPLE}`
     case 'window': return `window:${mode.from}:${mode.to}:${WINDOW_SAMPLE}`
-    case 'message': return `message:${JSON.stringify(mode.message)}`
+    case 'message': return `message:${hash53(JSON.stringify(mode.message))}`
   }
+}
+
+/** cyrb53: a 53-bit string hash, so a supplied message (up to 1 MiB) doesn't become part of every query key. */
+function hash53(text: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 2654435761)
+    h2 = Math.imul(h2 ^ c, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
 /**

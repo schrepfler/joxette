@@ -35,4 +35,13 @@ describe('buildPreviewRequest', () => {
     expect(sampleSpec({ data: 'window', from: 1, to: 2 })).toBe('window:1:2:2000')
     expect(sampleSpec({ data: 'window', from: 1, to: 3 })).not.toBe(sampleSpec({ data: 'window', from: 1, to: 2 }))
   })
+
+  it('a supplied message is keyed by a short hash, not its full text', () => {
+    const message = (value: string) => ({ data: 'message' as const, message: { key: 'k', value, headers: [] } })
+    const big = sampleSpec(message(`{"a":"${'x'.repeat(100_000)}"}`))
+    expect(big).toMatch(/^message:[0-9a-z]+$/)
+    expect(big.length).toBeLessThan(32)
+    expect(sampleSpec(message('{"a":1}'))).toBe(sampleSpec(message('{"a":1}')))
+    expect(sampleSpec(message('{"a":1}'))).not.toBe(sampleSpec(message('{"a":2}')))
+  })
 })
