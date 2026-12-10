@@ -111,6 +111,37 @@ public class SchemaManager {
             )""", """
             ALTER TABLE metadata_index_stamps ADD COLUMN IF NOT EXISTS written_from TIMESTAMPTZ""");
 
+    /**
+     * Matcher-editor spec 11.7/11.8 (P1): the deletion ledger. Plain DuckDB tables of the process's config database: the
+     * guarantee is single-process until the shared coordination state of spec 19. Digests are keyed HMACs, never the id.
+     */
+    public static final List<String> ERASURE_LEDGER_DDL = List.of("""
+            CREATE TABLE IF NOT EXISTS entity_erasures (
+                entity_type  VARCHAR NOT NULL,
+                key_id       VARCHAR NOT NULL,
+                id_digest    BLOB    NOT NULL,
+                erased_at    TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (entity_type, key_id, id_digest)
+            )""", """
+            CREATE TABLE IF NOT EXISTS entity_erasure_ledger_info (
+                installed_at  TIMESTAMPTZ NOT NULL,
+                complete_from TIMESTAMPTZ
+            )""", """
+            CREATE TABLE IF NOT EXISTS node_capabilities (
+                node          VARCHAR PRIMARY KEY,
+                capabilities  VARCHAR[] NOT NULL,
+                updated_at    TIMESTAMPTZ NOT NULL
+            )""", """
+            CREATE TABLE IF NOT EXISTS entity_truncations (
+                entity_type  VARCHAR NOT NULL,
+                incarnation  TIMESTAMPTZ NOT NULL,
+                truncated_at TIMESTAMPTZ NOT NULL
+            )""", """
+            CREATE TABLE IF NOT EXISTS known_entities_rebuilds (
+                started_at  TIMESTAMPTZ NOT NULL,
+                finished_at TIMESTAMPTZ
+            )""");
+
     private final DuckLakeManager duckLakeManager;
     private final JoxetteProperties properties;
 
@@ -590,6 +621,7 @@ public class SchemaManager {
                 """);
 
             for (String ddl : INDEX_CONFIG_DDL) stmt.execute(ddl);
+            for (String ddl : ERASURE_LEDGER_DDL) stmt.execute(ddl);
 
             log.debug("Config tables ready");
         }

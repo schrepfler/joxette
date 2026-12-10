@@ -142,6 +142,33 @@ CREATE TABLE IF NOT EXISTS metadata_index_stamps (
     written_from  TIMESTAMPTZ          -- set once a reload runs with joxette.index.enabled; NULL: never written
 );
 
+-- Deletion ledger (matcher editor P1): keyed HMAC digests of erased ids, truncation watermarks, rebuild markers.
+CREATE TABLE IF NOT EXISTS entity_erasures (
+    entity_type  VARCHAR NOT NULL,
+    key_id       VARCHAR NOT NULL,
+    id_digest    BLOB    NOT NULL,
+    erased_at    TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (entity_type, key_id, id_digest)
+);
+CREATE TABLE IF NOT EXISTS entity_erasure_ledger_info (
+    installed_at  TIMESTAMPTZ NOT NULL,
+    complete_from TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS node_capabilities (
+    node          VARCHAR PRIMARY KEY,
+    capabilities  VARCHAR[] NOT NULL,
+    updated_at    TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS entity_truncations (
+    entity_type  VARCHAR NOT NULL,
+    incarnation  TIMESTAMPTZ NOT NULL,
+    truncated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS known_entities_rebuilds (
+    started_at  TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ
+);
+
 -- Known-entities registry: plain DuckDB so ON CONFLICT is enforced.
 -- PRIMARY KEY (entity_type, entity_id) guarantees deduplication.
 CREATE TABLE IF NOT EXISTS known_entities (

@@ -1259,6 +1259,21 @@ public class JoxetteProperties {
 
         public String getCursorSigningKey() { return cursorSigningKey; }
         public void setCursorSigningKey(String cursorSigningKey) { this.cursorSigningKey = cursorSigningKey; }
+
+        /**
+         * Current erasure-ledger key, {@code <keyId>:<base64 secret>} (key id {@code [a-z0-9-]{1,32}}, secret ≥ 32 bytes).
+         * Blank: digests use a fixed derived key (guessable; a startup WARN says so). Erasures are never blocked.
+         */
+        private String erasureLedgerKey = "";
+
+        /** Retired ledger keys in the same form; keep each one while rows with its key id exist. */
+        private java.util.List<String> erasureLedgerPreviousKeys = new java.util.ArrayList<>();
+
+        public String getErasureLedgerKey() { return erasureLedgerKey; }
+        public void setErasureLedgerKey(String erasureLedgerKey) { this.erasureLedgerKey = erasureLedgerKey; }
+
+        public java.util.List<String> getErasureLedgerPreviousKeys() { return erasureLedgerPreviousKeys; }
+        public void setErasureLedgerPreviousKeys(java.util.List<String> keys) { this.erasureLedgerPreviousKeys = keys; }
     }
 
     // -----------------------------------------------------------------------

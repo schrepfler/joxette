@@ -141,6 +141,7 @@ public final class DuckDBTestSupport {
             st.execute("CREATE SEQUENCE IF NOT EXISTS seq_entity_source_matchers START 1");
             st.execute(com.joxette.db.SchemaManager.ENTITY_SOURCE_MATCHERS_DDL.formatted("entity_source_matchers"));
             for (String ddl : com.joxette.db.SchemaManager.INDEX_CONFIG_DDL) st.execute(ddl);
+            for (String ddl : com.joxette.db.SchemaManager.ERASURE_LEDGER_DDL) st.execute(ddl);
 
             // Known-entities registry: plain DuckDB in main so ON CONFLICT is enforced
             st.execute("""

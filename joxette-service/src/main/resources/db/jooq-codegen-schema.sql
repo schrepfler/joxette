@@ -16,6 +16,7 @@
 --   - topic_message_type_matchers
 --   - topic_indexed_fields
 --   - metadata_index_stamps
+--   - entity_erasures, entity_erasure_ledger_info, node_capabilities, entity_truncations, known_entities_rebuilds
 --   - known_entities
 --   - compaction_history
 --   - retention_history
@@ -168,4 +169,34 @@ CREATE TABLE broker_configs (
     ssl_keystore_password   VARCHAR,
     created_at              TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
     updated_at              TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+
+CREATE TABLE entity_erasures (
+    entity_type  VARCHAR NOT NULL,
+    key_id       VARCHAR NOT NULL,
+    id_digest    VARBINARY NOT NULL,   -- BLOB at runtime; H2 (DDLDatabase) cannot index a BLOB
+    erased_at    TIMESTAMP WITH TIME ZONE NOT NULL,
+    PRIMARY KEY (entity_type, key_id, id_digest)
+);
+
+CREATE TABLE entity_erasure_ledger_info (
+    installed_at  TIMESTAMP WITH TIME ZONE NOT NULL,
+    complete_from TIMESTAMP WITH TIME ZONE
+);
+
+CREATE TABLE node_capabilities (
+    node          VARCHAR PRIMARY KEY,
+    capabilities  VARCHAR[] NOT NULL,
+    updated_at    TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+CREATE TABLE entity_truncations (
+    entity_type  VARCHAR NOT NULL,
+    incarnation  TIMESTAMP WITH TIME ZONE NOT NULL,
+    truncated_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+CREATE TABLE known_entities_rebuilds (
+    started_at  TIMESTAMP WITH TIME ZONE NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE
 );
