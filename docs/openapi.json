@@ -8115,6 +8115,7 @@
       },
       "IndexPreviewRequest" : {
         "type" : "object",
+        "description" : "messageTypes: draft tagging rules in evaluation order (omitted: the topic's stored rules); not part of the sample, so a sampleId is re-evaluated under any draft",
         "properties" : {
           "fields" : {
             "type" : "array",
@@ -8160,6 +8161,12 @@
           },
           "suggest" : {
             "$ref" : "#/components/schemas/IndexPreviewSuggest"
+          },
+          "messageTypes" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewTaggingRule"
+            }
           }
         }
       },
@@ -8170,6 +8177,28 @@
             "type" : "string"
           },
           "kind" : {
+            "type" : "string"
+          }
+        }
+      },
+      "IndexPreviewTaggingRule" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "labelFrom" : {
+            "type" : "string",
+            "enum" : [ "literal", "value", "firstKey" ]
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
             "type" : "string"
           }
         }
@@ -8262,7 +8291,7 @@
       },
       "IndexPreviewMessageResult" : {
         "type" : "object",
-        "description" : "winners: per entity type, the 0-based position of the deciding matcher in that type's evaluated list (the request's order, or the stored ordinal order for an omitted type); stored: what is stored for a sampled message (null for supplied messages)",
+        "description" : "winners: per entity type, the 0-based position of the deciding matcher in that type's evaluated list (the request's order, or the stored ordinal order for an omitted type); stored: what is stored for a sampled message (null for supplied messages); messageType: the (draft) tagging rules' label, null when no rule labels the message; messageTypeOrdinal: the 0-based list position of the deciding rule; fieldIssues: why each field in skipped was skipped (coerced | invalid | non_scalar | too_long | duplicate_key)",
         "properties" : {
           "partition" : {
             "type" : "integer",
@@ -8320,12 +8349,25 @@
           },
           "storedIn" : {
             "type" : "string"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "messageTypeOrdinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "fieldIssues" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
           }
         }
       },
       "IndexPreviewResponse" : {
         "type" : "object",
-        "description" : "suggestionsTruncated: suggestions skipped, less than 1 s of the evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) dropped fields of uncovered messages, so a suggestion may be missing",
+        "description" : "suggestionsTruncated: suggestions skipped, less than 1 s of the evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) dropped fields of uncovered messages, so a suggestion may be missing; typeHits: per tagging rule position that decided at least one evaluated message, its count",
         "properties" : {
           "stamp" : {
             "type" : "string"
@@ -8398,6 +8440,12 @@
           },
           "suggestionsCapped" : {
             "type" : "boolean"
+          },
+          "typeHits" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexPreviewTypeHits"
+            }
           }
         }
       },
@@ -8447,6 +8495,19 @@
           },
           "nameHint" : {
             "type" : "boolean"
+          }
+        }
+      },
+      "IndexPreviewTypeHits" : {
+        "type" : "object",
+        "properties" : {
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "hits" : {
+            "type" : "integer",
+            "format" : "int64"
           }
         }
       },

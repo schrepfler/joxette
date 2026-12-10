@@ -10,11 +10,14 @@ import com.joxette.management.ConfigRepository;
 import com.joxette.management.EntitySourceConfig;
 import com.joxette.management.EntityTypeConfig;
 import com.joxette.management.IdSource;
+import com.joxette.management.LabelFrom;
 import com.joxette.management.TopicConfig;
+import com.joxette.management.TopicMatcherConfig;
 import com.joxette.management.TopicMode;
 import com.joxette.replay.EntityIdExtractor;
 import com.joxette.replay.KafkaMessage;
 import com.joxette.replay.MessageRouter;
+import com.joxette.replay.TaggingLabels;
 import com.joxette.timeline.CancelToken;
 import com.joxette.timeline.Deadline;
 import com.joxette.timeline.QueryCancelledException;
@@ -61,6 +64,11 @@ import java.util.regex.Pattern;
  *
  * <p>{@code winners} per message: {@code {<type>: <position>}}, the 0-based position of the deciding matcher in the
  * type's evaluated list (the candidate's order for a type in the request, the stored ordinal order for an omitted one).
+ *
+ * <p>Tagging (matcher-editor spec 9.2): {@code messageTypes} is a draft of the topic's tagging rules (omitted: the stored
+ * rules), labelled per message with {@link TaggingLabels#label} over the message's single parse, as ingest does;
+ * {@code messageTypeOrdinal} is the deciding rule's 0-based list position and {@code typeHits} counts wins per position.
+ * The draft is not part of the sample (a {@code sampleId} is re-evaluated under any draft).
  */
 @Service
 public class IndexPreviewService {
@@ -106,13 +114,32 @@ public class IndexPreviewService {
     /** {@code type}: id suggestions for that entity type (P1); {@code kind: "messageType"}: discriminators (P2). */
     @Schema(name = "IndexPreviewSuggest")
     public record SuggestRequest(String type, String kind) {}
-    @Schema(name = "IndexPreviewRequest")
+    /**
+     * A draft tagging rule (spec 9.1/9.2); {@code id} (optional) is one of the topic's stored rules' ids. Validated as the
+     * {@code PUT …/matchers} entry is: {@code idSource} is required, {@code labelFrom} defaults to {@code literal}.
+     */
+    @Schema(name = "IndexPreviewTaggingRule")
+    public record PreviewTaggingRule(Integer id, String messageType,
+                                     @Schema(allowableValues = {"literal", "value", "firstKey"}) String labelFrom,
+                                     String idSource, String idExpression) {}
+    /** {@code hits}: messages whose label the rule at 0-based list position {@code ordinal} decided. */
+    @Schema(name = "IndexPreviewTypeHits")
+    public record TypeHits(int ordinal, long hits) {}
+    @Schema(name = "IndexPreviewRequest", description = "messageTypes: draft tagging rules in evaluation order (omitted: "
+            + "the topic's stored rules); not part of the sample, so a sampleId is re-evaluated under any draft")
     public record PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities,
                                  List<PreviewMessage> messages, Instant from, Instant to, Integer sample, String spread,
-                                 String sampleId, Boolean compare, SuggestRequest suggest) {
+                                 String sampleId, Boolean compare, SuggestRequest suggest,
+                                 List<PreviewTaggingRule> messageTypes) {
         public PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities,
                               List<PreviewMessage> messages, Instant from, Instant to, Integer sample) {
-            this(fields, entities, messages, from, to, sample, null, null, null, null);
+            this(fields, entities, messages, from, to, sample, null, null, null, null, null);
+        }
+
+        public PreviewRequest(List<TopicIndexController.FieldRequest> fields, Map<String, List<PreviewMatcher>> entities,
+                              List<PreviewMessage> messages, Instant from, Instant to, Integer sample, String spread,
+                              String sampleId, Boolean compare, SuggestRequest suggest) {
+            this(fields, entities, messages, from, to, sample, spread, sampleId, compare, suggest, null);
         }
     }
     @Schema(name = "IndexPreviewConflict")
@@ -123,11 +150,15 @@ public class IndexPreviewService {
     /** {@code winners}: per type, the 0-based position of the deciding matcher in that type's evaluated list. */
     @Schema(name = "IndexPreviewMessageResult", description = "winners: per entity type, the 0-based position of the "
             + "deciding matcher in that type's evaluated list (the request's order, or the stored ordinal order for an "
-            + "omitted type); stored: what is stored for a sampled message (null for supplied messages)")
+            + "omitted type); stored: what is stored for a sampled message (null for supplied messages); messageType: "
+            + "the (draft) tagging rules' label, null when no rule labels the message; messageTypeOrdinal: the 0-based list "
+            + "position of the deciding rule; fieldIssues: why each field in skipped was skipped (coerced | invalid | "
+            + "non_scalar | too_long | duplicate_key)")
     public record MessageResult(int partition, long offset, Instant timestamp, Map<String, String> entities,
                                 Map<String, Long> matched, Map<String, Object> fields, List<String> skipped,
                                 List<ConflictView> conflicts, boolean indexFailed, Map<String, Integer> winners,
-                                StoredView stored, String storedIn) {}
+                                StoredView stored, String storedIn, String messageType, Integer messageTypeOrdinal,
+                                Map<String, String> fieldIssues) {}
     @Schema(name = "IndexPreviewMatcherHits")
     public record MatcherHits(String type, int ordinal, long hits) {}
     /** A condition the write would refuse (409) or that makes ingest ignore part of the candidate; preview still answers 200. */
@@ -145,25 +176,27 @@ public class IndexPreviewService {
                              Agreement agreesWith, boolean nameHint) {}
     @Schema(name = "IndexPreviewResponse", description = "suggestionsTruncated: suggestions skipped, less than 1 s of the "
             + "evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) "
-            + "dropped fields of uncovered messages, so a suggestion may be missing")
+            + "dropped fields of uncovered messages, so a suggestion may be missing; typeHits: per tagging rule position "
+            + "that decided at least one evaluated message, its count")
     public record PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits,
                                   Map<String, Long> fieldSkips, boolean truncated, String truncatedReason,
                                   boolean indexEnabled, boolean currentPlanUsable, String conflictCheck,
                                   List<Warning> warnings, Long windowTotal, String sampleId, String sampledFrom,
                                   Instant sampledAt, CompareView compare, List<Suggestion> suggestions,
-                                  boolean suggestionsTruncated, boolean suggestionsCapped) {}
+                                  boolean suggestionsTruncated, boolean suggestionsCapped, List<TypeHits> typeHits) {}
 
     /**
      * {@code remainingMillis} is what is left of the budget. Suggestions are collected per message while evaluating (a
      * {@link PreviewSuggester.Accumulator}); no parse tree outlives its message (a sample holds up to 64 MiB of values).
      */
     record Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips,
-                     boolean timedOut, long remainingMillis) {}
+                     boolean timedOut, long remainingMillis, List<TypeHits> typeHits) {}
 
     private final ConfigRepository config;
     private final IndexConfigRepository index;
     private final MessageRouter router;
     private final MessageIndexer indexer;
+    private final EntityIdExtractor extractor;
     private final StreamQueryExecutor executor;
     private final JoxetteProperties properties;
     private final Clock clock;
@@ -187,6 +220,7 @@ public class IndexPreviewService {
         this.index = index;
         this.router = router;
         this.indexer = new MessageIndexer(extractor, false);   // a failed build is flagged per message, never logged
+        this.extractor = extractor;
         this.executor = executor;
         this.storedLookup = (type, topic, messages, deadline, token) ->
                 PreviewCompare.storedIds(executor, type, topic, messages, deadline, token);
@@ -225,6 +259,7 @@ public class IndexPreviewService {
         List<TopicIndexPlan.EntityRule> stored = storedRules(topic, tc);   // read once: the candidate and the sample source
         TopicIndexPlan candidate = candidate(topic, tc, req, stored);
         List<Warning> warnings = warnings(topic, tc, candidate);
+        List<TopicMatcherConfig> tagging = taggingCandidate(topic, req);
         // every 400 (and the 410 of an expired sampleId) comes before superseding the session's running request
         List<PreviewSampler.SampledMessage> suppliedMessages = supplied ? supplied(topic, req.messages()) : null;
         SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);
@@ -286,7 +321,7 @@ public class IndexPreviewService {
         // spec 7.2: suggestions are computed inside the evaluation budget, per message as it is evaluated
         PreviewSuggester.Accumulator suggester = suggestType == null ? null
                 : new PreviewSuggester.Accumulator(suggestType, draftKeys(candidate, suggestType), evaluation);
-        Evaluated ev = evaluate(candidate, sample.messages(), evaluation, suggester);
+        Evaluated ev = evaluate(candidate, sample.messages(), tagging, evaluation, suggester);
         List<Suggestion> suggestions = List.of();
         boolean suggestionsTruncated = false;
         boolean suggestionsCapped = false;
@@ -378,12 +413,14 @@ public class IndexPreviewService {
             String messageType = mr.stored() == null ? null : mr.stored().messageType();
             withStored.add(new MessageResult(mr.partition(), mr.offset(), mr.timestamp(), mr.entities(), mr.matched(),
                     mr.fields(), mr.skipped(), mr.conflicts(), mr.indexFailed(), mr.winners(),
-                    new StoredView(messageType, stored), mr.storedIn()));
+                    new StoredView(messageType, stored), mr.storedIn(), mr.messageType(), mr.messageTypeOrdinal(),
+                    mr.fieldIssues()));
         }
         Map<String, CompareTotals> perType = new TreeMap<>();
         totals.forEach((type, t) -> perType.put(type, new CompareTotals(t[0], t[1], t[2])));
         return new Compared(new CompareView(status, perType),
-                new Evaluated(withStored, ev.matcherHits(), ev.fieldSkips(), ev.timedOut(), ev.remainingMillis()));
+                new Evaluated(withStored, ev.matcherHits(), ev.fieldSkips(), ev.timedOut(), ev.remainingMillis(),
+                        ev.typeHits()));
     }
 
     /** The cached sample {@code sampleId}: 410 when this node doesn't hold it, 400 for another topic or source. */
@@ -405,7 +442,7 @@ public class IndexPreviewService {
         return new PreviewResponse(candidate.stamp(), ev.messages(), ev.matcherHits(), ev.fieldSkips(), reason != null,
                 reason, cfg.isEnabled(), router.snapshot().hasPlan(topic), cfg.getConflictCheck().name().toLowerCase(Locale.ROOT),
                 warnings, sample.windowTotal(), sampleId, sample.sampledFrom(), sample.sampledAt(), compare, suggestions,
-                suggestionsTruncated, suggestionsCapped);
+                suggestionsTruncated, suggestionsCapped, ev.typeHits());
     }
 
     /** A newer preview of the same session replaced this one (spec 7.2 Supersede); the UI ignores it. */
@@ -430,7 +467,7 @@ public class IndexPreviewService {
         return keys;
     }
 
-    /** Supplied messages (no stored view). */
+    /** Supplied messages (no stored view), no tagging rules. */
     Evaluated evaluate(TopicIndexPlan candidate, List<KafkaMessage> messages) {
         return evaluate(candidate, messages.stream().map(m -> new PreviewSampler.SampledMessage(m, null, null, false)).toList(),
                 new CancelToken());
@@ -438,17 +475,27 @@ public class IndexPreviewService {
 
     /** Evaluates in order until done, the budget runs out (checked before each message) or {@code token} is cancelled. */
     Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token) {
-        return evaluate(candidate, messages, token, null);
+        return evaluate(candidate, messages, List.of(), token, null);
     }
 
-    /** {@code suggester} (optional) receives each evaluated message with the candidate's id for its type. */
-    Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token,
-                       PreviewSuggester.Accumulator suggester) {
+    /** As {@link #evaluate(TopicIndexPlan, List, CancelToken)}, labelling each message with {@code tagging}. */
+    Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, List<TopicMatcherConfig> tagging,
+                       CancelToken token) {
+        return evaluate(candidate, messages, tagging, token, null);
+    }
+
+    /**
+     * {@code tagging}: the (draft) tagging rules, labelled with {@link TaggingLabels#label} over the message's one parse;
+     * {@code suggester} (optional) receives each evaluated message with the candidate's id for its type.
+     */
+    Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, List<TopicMatcherConfig> tagging,
+                       CancelToken token, PreviewSuggester.Accumulator suggester) {
         long start = clock.millis();
         long budgetMs = budget.toMillis();
         boolean timedOut = false;
         List<MessageResult> results = new ArrayList<>(messages.size());
         Map<String, TreeMap<Integer, Long>> hits = new TreeMap<>();
+        TreeMap<Integer, Long> typeHits = new TreeMap<>();
         Map<String, Long> skips = new TreeMap<>();
         for (PreviewSampler.SampledMessage s : messages) {
             if (token.isCancelled()) throw superseded();
@@ -470,15 +517,21 @@ public class IndexPreviewService {
                 winners.put(type, w.ordinal());
                 if (w.matcher().id() != null) matched.put(type, w.matcher().id().longValue());
             });
+            // the router's own labelling (one parse, never logs values): preview and ingest cannot diverge
+            TaggingLabels.Result label = TaggingLabels.label(extractor, m, parsed, tagging, false);
+            if (label != null) typeHits.merge(label.ordinal(), 1L, Long::sum);
             IndexedMetadata md = ev.metadata();
             Map<String, Object> fields = md == null ? Map.of() : md.jsonFields();
             List<String> skipped = md == null ? List.of() : md.skipped();
+            Map<String, String> fieldIssues = new TreeMap<>();
+            if (md != null) md.issues().forEach((f, issue) -> fieldIssues.put(f, issue.tag()));
             skipped.forEach(f -> skips.merge(f, 1L, Long::sum));
             StoredView stored = s.recorded() ? new StoredView(s.storedMessageType(), null) : null;
             results.add(new MessageResult(m.partition(), m.offset(), Instant.ofEpochMilli(m.timestampMs()), entities,
                     matched, fields, skipped, ev.conflicts().stream()
                     .map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(), c.winnerId(), c.ordinal(), c.id()))
-                    .toList(), ev.indexFailed(), winners, stored, s.storedIn()));
+                    .toList(), ev.indexFailed(), winners, stored, s.storedIn(), label == null ? null : label.label(),
+                    label == null ? null : label.ordinal(), fieldIssues));
             if (suggester != null) {
                 String type = suggester.type();
                 String group = s.storedMessageType() == null ? PreviewSuggester.NO_TYPE : s.storedMessageType();
@@ -487,7 +540,9 @@ public class IndexPreviewService {
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
         hits.forEach((type, byOrdinal) -> byOrdinal.forEach((ordinal, n) -> matcherHits.add(new MatcherHits(type, ordinal, n))));
-        return new Evaluated(results, matcherHits, skips, timedOut, budgetMs - (clock.millis() - start));
+        List<TypeHits> typeHitList = new ArrayList<>(typeHits.size());
+        typeHits.forEach((ordinal, n) -> typeHitList.add(new TypeHits(ordinal, n)));
+        return new Evaluated(results, matcherHits, skips, timedOut, budgetMs - (clock.millis() - start), typeHitList);
     }
 
     /**
@@ -618,6 +673,65 @@ public class IndexPreviewService {
                 throw ValidationException.at(at + "[" + duplicate + "]" + (key ? "" : ".idExpression"), e);
             }
         }
+    }
+
+    /**
+     * The draft tagging rules (spec 9.2), validated as {@code PUT …/matchers} validates its body, with errors naming
+     * {@code messageTypes[<i>].<field>} (spec 5.4); omitted: the stored rules (what ingest labels with now).
+     */
+    private List<TopicMatcherConfig> taggingCandidate(String topic, PreviewRequest req) throws SQLException {
+        List<PreviewTaggingRule> draft = req.messageTypes();
+        if (draft == null) return config.listTopicMatchers(topic);
+        if (draft.stream().anyMatch(p -> p == null)) throw ValidationException.field("messageTypes", "must not contain null entries");
+        if (draft.size() > ConfigRepository.MAX_TAGGING_RULES) {
+            throw ValidationException.field("messageTypes", "at most " + ConfigRepository.MAX_TAGGING_RULES + " tagging rules per topic");
+        }
+        List<TopicMatcherConfig> rules = new ArrayList<>(draft.size());
+        for (int i = 0; i < draft.size(); i++) {
+            PreviewTaggingRule p = draft.get(i);
+            try {
+                TopicMatcherConfig r = ConfigRepository.normalizeTaggingRule(new TopicMatcherConfig(topic, p.id(), i,
+                        p.messageType(), LabelFrom.fromWire(p.labelFrom()), taggingSource(p.idSource()), p.idExpression()));
+                ConfigRepository.validateTaggingRule(r);
+                rules.add(r);
+            } catch (ValidationException e) {
+                throw ValidationException.at("messageTypes[" + i + "]." + e.errors().getFirst().get("field"), e);
+            }
+        }
+        checkTaggingIds(topic, rules);
+        int duplicate = ConfigRepository.taggingDuplicateOf(rules);
+        if (duplicate >= 0) {
+            try {
+                ConfigRepository.validateTaggingRules(rules);
+            } catch (ValidationException e) {
+                // key-sourced and firstKey rules have no expression to point at: the duplicate is the whole entry
+                TopicMatcherConfig d = rules.get(duplicate);
+                boolean expression = d.idSource() != IdSource.KEY && d.labelFrom() != LabelFrom.FIRST_KEY;
+                throw ValidationException.at("messageTypes[" + duplicate + "]" + (expression ? ".idExpression" : ""), e);
+            }
+        }
+        return rules;
+    }
+
+    /** A draft's ids must be the topic's own stored rules, each listed once (as {@code PUT …/matchers} checks). */
+    private void checkTaggingIds(String topic, List<TopicMatcherConfig> rules) throws SQLException {
+        if (rules.stream().allMatch(r -> r.id() == null)) return;
+        Set<Integer> own = new HashSet<>();
+        for (TopicMatcherConfig r : config.listTopicMatchers(topic)) own.add(r.id());
+        Set<Integer> listed = new HashSet<>();
+        for (int i = 0; i < rules.size(); i++) {
+            Integer id = rules.get(i).id();
+            if (id == null) continue;
+            String field = "messageTypes[" + i + "].id";
+            if (!own.contains(id)) throw ValidationException.field(field, "rule id " + id + " does not belong to topic " + topic);
+            if (!listed.add(id)) throw ValidationException.field(field, "rule id " + id + " is listed more than once");
+        }
+    }
+
+    /** As the tagging write: a missing source is a 400, never defaulted (the entity-matcher preview defaults to value). */
+    private static IdSource taggingSource(String raw) {
+        if (raw == null) throw ValidationException.field("idSource", "is required (key, value or header)");
+        return source(raw);
     }
 
     private static IdSource source(String raw) {

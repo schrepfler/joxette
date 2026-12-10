@@ -588,3 +588,17 @@ fails once the table is rebuilt, and an older router reads `NULL` labels for `va
 `value`/`firstKey` rules only after every node runs P2. A downgrade past P2 requires deleting `value`/`firstKey` rules
 and making literal labels unique per topic first. Each P2 node advertises `tagging-rules-v2` in `node_capabilities`; an
 enforced cluster-wide gate waits for the shared coordination state (spec 19).
+
+### Preview of tagging rules and field issues
+
+`messageTypes: [{id?, messageType?, labelFrom, idSource, idExpression?}]` in the preview request is the draft tagging
+list in evaluation order (omitted: the stored rules). Each draft is validated as `PUT …/matchers` validates its body
+(`idSource` required, at most 32, no exact duplicates, ids the topic's own and each listed once); errors name
+`messageTypes[<i>].<field>` (`messageTypes[<i>]` for a duplicate key-sourced or `firstKey` rule, `messageTypes` for the
+size cap or a `null` entry). Labels come from the router's own code (`TaggingLabels`) over the message's single parse, so
+preview and ingest agree. Per message the response adds `messageType` (the label, `null` when no rule labels it),
+`messageTypeOrdinal` (the deciding rule's 0-based list position) and `fieldIssues` (`{<field>: coerced | invalid |
+non_scalar | too_long | duplicate_key}` for every field in `skipped`; reason tags only, never values); totals add
+`typeHits` (`[{ordinal, hits}]`, positions that decided at least one evaluated message). The draft is not part of the
+sample: a `sampleId` is re-evaluated under any draft. Tagging runs inside the evaluation loop, so the time budget and a
+superseding request stop it like the rest.
