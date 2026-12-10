@@ -144,6 +144,24 @@ describe('RuleList', () => {
     expect(screen.getByRole('listitem', { name: 'Matcher 4, #4' })).toBeTruthy()
   })
 
+  it.each([['click'], ['keyboard']])('the inline editor: picking a suggestion (%s) only fills the expression; Enter applies', how => {
+    render(<Harness />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit matcher 2, #2' }))
+    const expr = screen.getByLabelText('Expression')
+    fireEvent.change(expr, { target: { value: '$.cov' } })
+    if (how === 'click') fireEvent.mouseDown(screen.getByRole('option', { name: '$.coverage.fixtureId' }))
+    else {
+      fireEvent.keyDown(expr, { key: 'ArrowDown' })
+      fireEvent.keyDown(expr, { key: 'Enter' })
+    }
+    expect((screen.getByLabelText('Expression') as HTMLInputElement).value).toBe('$.coverage.fixtureId')
+    expect(screen.queryByText('edited')).toBeNull()
+    fireEvent.keyDown(screen.getByLabelText('Expression'), { key: 'Enter' })
+    expect(screen.queryByLabelText('Expression')).toBeNull()
+    expect(within(row('id:2')).getByText('$.coverage.fixtureId')).toBeTruthy()
+    expect(screen.getAllByText('edited').length).toBe(1)
+  })
+
   it('the add row: Enter on typed text adds the rule', () => {
     render(<Harness />)
     fireEvent.change(screen.getByLabelText('New matcher expression'), { target: { value: '$.typed' } })
@@ -280,6 +298,19 @@ describe('RuleList', () => {
     expect(screen.getByText('bad name')).toBeTruthy()
     expect(screen.getByLabelText('Name').getAttribute('aria-invalid')).toBe('true')
     expect(screen.getByLabelText('Expression').getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it("each field in the inline editor is described by its own issue lines", () => {
+    render(<Harness extraIssues={[
+      { key: 'id:2', field: 'name', message: 'bad name', severity: 'error' },
+      { key: 'id:2', field: 'expression', message: 'odd path', severity: 'warning' },
+    ]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit matcher 2, #2' }))
+    const describedBy = (label: string) => (screen.getByLabelText(label).getAttribute('aria-describedby') ?? '')
+      .split(' ').filter(Boolean).map(i => document.getElementById(i)?.textContent)
+    expect(describedBy('Name')).toEqual(['bad name'])
+    expect(describedBy('Expression')).toEqual(['odd path'])
+    expect(describedBy('Source')).toEqual([])
   })
 
   it('while one row is being edited, the other rows\' Edit waits', () => {

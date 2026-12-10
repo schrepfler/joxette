@@ -27,6 +27,8 @@ interface ComboboxCommon {
   /** Select the text when the box gains focus (an in-place editor). */
   selectOnFocus?: boolean
   invalid?: boolean
+  /** `aria-describedby` of the input (e.g. the ids of issue lines about this field). */
+  describedBy?: string
   className?: string
   testId?: string
 }
@@ -151,7 +153,7 @@ function ComboboxView({ p, open, setOpen, options, status }: {
     <span className={`sv-combo${p.className ? ` ${p.className}` : ''}`}>
       <input
         role="combobox" aria-label={p.label} aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
-        aria-activedescendant={open && active >= 0 ? `${id}-o${active}` : undefined} aria-invalid={p.invalid || undefined}
+        aria-activedescendant={open && active >= 0 ? `${id}-o${active}` : undefined} aria-invalid={p.invalid || undefined} aria-describedby={p.describedBy}
         data-testid={p.testId} value={p.value} placeholder={p.placeholder} size={p.size} autoFocus={p.autoFocus}
         autoComplete="off" spellCheck={false}
         onFocus={e => { if (p.selectOnFocus) e.currentTarget.select(); setOpen(true) }}

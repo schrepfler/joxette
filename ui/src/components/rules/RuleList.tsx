@@ -240,7 +240,7 @@ function RuleRow({ rule, index, props: p, keysRef, editing, otherEditing, menuOp
           submitLabel="Apply" options={p.form} idPrefix={rule.key} lockedType={p.lockedTypes?.has(rule.key) ?? false}
           onCancel={() => { onEdit(false); ref.current?.focus() }}
           onSubmit={patch => { p.dispatch({ type: 'edit', key: rule.key, patch }); onEdit(false); ref.current?.focus() }}
-          issues={rowIssues} />
+          issues={rowIssues.map((issue, i) => ({ ...issue, lineId: `${id}-issue-${i}` }))} />
       ) : null}
       {editing && issueLines}
       {!editing && (
