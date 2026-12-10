@@ -165,11 +165,16 @@ export const draftStorageKey = (kind: string, topic: string, scope?: string): st
 
 /** The draft survives a reload (sessionStorage, spec 5.2); storage can be missing or full, so every access is guarded. */
 const SOURCES_OK = ['key', 'value', 'header']
+export const LABEL_FROMS: readonly LabelFrom[] = ['literal', 'value', 'firstKey']
+export const FIELD_TYPES: readonly FieldType[] = ['string', 'long', 'double', 'boolean', 'timestamp']
+/** Absent (older drafts, other kinds) or one of `allowed`. */
+const absentOr = (v: unknown, allowed: readonly string[]) => v == null || (typeof v === 'string' && allowed.includes(v))
 const validRule = (r: unknown): boolean => {
   if (r == null || typeof r !== 'object') return false
   const x = r as Record<string, unknown>
   return typeof x.key === 'string' && SOURCES_OK.includes(x.source as string) && (x.origin === 'stored' || x.origin === 'added')
     && (x.name == null || typeof x.name === 'string') && (x.expression == null || typeof x.expression === 'string')
+    && absentOr(x.labelFrom, LABEL_FROMS) && absentOr(x.type, FIELD_TYPES)
 }
 
 /** True when the draft was persisted. */

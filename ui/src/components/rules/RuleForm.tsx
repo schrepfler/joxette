@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from 'react'
 import { StreamCombobox } from '../stream/StreamCombobox'
-import type { FieldType, LabelFrom, NewRule, RuleSource } from '../../lib/ruleDraft'
+import { FIELD_TYPES, type FieldType, type LabelFrom, type NewRule, type RuleSource } from '../../lib/ruleDraft'
 import { SOURCES, type RuleIssue, type RuleKind } from '../../lib/ruleKinds'
 
 export interface RuleFormOptions {
@@ -14,7 +14,6 @@ export interface RuleFormOptions {
 
 export const EMPTY_RULE: NewRule = { name: null, source: 'value', expression: '' }
 
-const FIELD_TYPES: FieldType[] = ['string', 'long', 'double', 'boolean', 'timestamp']
 const LABEL_FROM: { value: LabelFrom; label: string }[] = [
   { value: 'literal', label: 'literal label' }, { value: 'value', label: 'from the extracted value' },
   { value: 'firstKey', label: 'first object key' },

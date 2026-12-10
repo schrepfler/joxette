@@ -102,10 +102,23 @@ describe('session storage', () => {
     ['a rule without a key', { ...d0, rules: [{ source: 'value', origin: 'added' }] }],
     ['a bad source', { ...d0, base: [{ key: 'a', source: 'x', origin: 'stored' }] }],
     ['a bad origin', { ...d0, rules: [{ key: 'a', source: 'key', origin: 'z' }] }],
+    ['an unknown labelFrom', { ...d0, rules: [{ key: 'a', source: 'value', origin: 'added', labelFrom: 'regex' }] }],
+    ['a non-string labelFrom', { ...d0, rules: [{ key: 'a', source: 'value', origin: 'added', labelFrom: 1 }] }],
+    ['an unknown field type', { ...d0, base: [{ key: 'a', source: 'value', origin: 'stored', type: 'int' }] }],
   ])('drops and clears a draft with %s', (_n, bad) => {
     sessionStorage.setItem('k', JSON.stringify(bad))
     expect(loadDraft('k')).toBeNull()
     expect(sessionStorage.getItem('k')).toBeNull()
+  })
+
+  it.each([
+    ['without labelFrom or type (an older draft)', { key: 'a', source: 'value', origin: 'added', name: null, expression: '$.a' }],
+    ['with null labelFrom and type', { key: 'a', source: 'value', origin: 'added', labelFrom: null, type: null }],
+    ['with every labelFrom and field type', { key: 'a', source: 'value', origin: 'added', labelFrom: 'firstKey', type: 'timestamp' }],
+  ])('loads a draft rule %s', (_n, rule) => {
+    const d = { ...d0, rules: [rule] }
+    sessionStorage.setItem('k', JSON.stringify(d))
+    expect(loadDraft('k')).toEqual(d)
   })
 
   it('saveDraft reports whether it persisted', () => {
