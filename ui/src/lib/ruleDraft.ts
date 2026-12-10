@@ -1,0 +1,174 @@
+import type { FieldType, IdSource } from '../api/ruleEditor'
+
+/** Spec 5.2: the editor's client-side draft of one ordered rule list, as pure data and a reducer. */
+export type RuleSource = IdSource
+/** Declared once, in the API module; re-exported for the editor code. */
+export type { FieldType }
+
+export interface DraftRule {
+  /** Client-only stable key: `id:<id>` / `name:<name>` for stored rules, a random one for added rules. */
+  key: string
+  /** Stored id; absent for a rule added in this draft (indexed fields: none, the name is the identity). */
+  id?: number
+  /** Entity matcher Name / tagging label / field name. */
+  name: string | null
+  source: RuleSource
+  expression: string | null
+  type?: FieldType
+  origin: 'stored' | 'added'
+}
+
+export interface Draft { baseVersion: string; base: DraftRule[]; rules: DraftRule[] }
+
+export type NewRule = Omit<DraftRule, 'key' | 'origin' | 'id'>
+export type RulePatch = Partial<Pick<DraftRule, 'name' | 'source' | 'expression' | 'type'>>
+
+export type DraftAction =
+  | { type: 'add'; rule: NewRule; at?: number; key?: string }
+  | { type: 'edit'; key: string; patch: RulePatch }
+  | { type: 'delete'; key: string }
+  | { type: 'undoDelete'; key: string }
+  | { type: 'move'; key: string; to: number }
+  | { type: 'discard' }
+  /** After a save or "Load theirs": the stored list becomes base and draft. */
+  | { type: 'reset'; baseVersion: string; base: DraftRule[] }
+  /** "Review" / "Keep mine": a new base, the draft kept (see rebaseOnto). */
+  | { type: 'replace'; draft: Draft }
+
+let counter = 0
+export function newKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  counter += 1
+  return `k${counter}`
+}
+
+export const newDraft = (baseVersion: string, base: DraftRule[]): Draft => ({ baseVersion, base, rules: base })
+
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
+const norm = (s: string | null | undefined): string | null => (s == null || s.trim() === '' ? null : s.trim())
+const expr = (r: DraftRule): string | null => (r.source === 'key' ? null : norm(r.expression))
+
+/** Same stored values: names compare trimmed (empty = none), expressions trimmed, key rules ignore the expression. */
+export function sameRule(a: DraftRule, b: DraftRule): boolean {
+  return norm(a.name) === norm(b.name) && a.source === b.source
+    && expr(a) === expr(b) && (a.type ?? null) === (b.type ?? null)
+}
+
+export function draftReducer(d: Draft, a: DraftAction): Draft {
+  switch (a.type) {
+    case 'add': {
+      const rule: DraftRule = { ...a.rule, key: a.key ?? newKey(), origin: 'added' }
+      const rules = [...d.rules]
+      rules.splice(a.at == null ? rules.length : clamp(a.at, 0, rules.length), 0, rule)
+      return { ...d, rules }
+    }
+    case 'edit':
+      return { ...d, rules: d.rules.map(r => (r.key === a.key ? { ...r, ...a.patch } : r)) }
+    case 'delete':
+      return { ...d, rules: d.rules.filter(r => r.key !== a.key) }
+    case 'undoDelete': {
+      if (d.rules.some(r => r.key === a.key)) return d
+      const i = d.base.findIndex(r => r.key === a.key)
+      if (i < 0) return d
+      const rules = [...d.rules]
+      rules.splice(Math.min(i, rules.length), 0, d.base[i])
+      return { ...d, rules }
+    }
+    case 'move': {
+      const from = d.rules.findIndex(r => r.key === a.key)
+      if (from < 0) return d
+      const to = clamp(a.to, 0, d.rules.length - 1)
+      if (to === from) return d
+      const rules = [...d.rules]
+      const [moved] = rules.splice(from, 1)
+      rules.splice(to, 0, moved)
+      return { ...d, rules }
+    }
+    case 'discard':
+      return { ...d, rules: d.base }
+    case 'reset':
+      return newDraft(a.baseVersion, a.base)
+    case 'replace':
+      return a.draft
+  }
+}
+
+export function isDirty(d: Draft): boolean {
+  return d.rules.length !== d.base.length || d.rules.some((r, i) => r.key !== d.base[i].key || !sameRule(r, d.base[i]))
+}
+
+/** added / edited / moved (relative order of the stored rules changed) or null. */
+export function rowMarker(d: Draft, r: DraftRule): 'added' | 'edited' | 'moved' | null {
+  const b = d.base.find(x => x.key === r.key)
+  if (r.origin === 'added' || !b) return 'added'
+  if (!sameRule(r, b)) return 'edited'
+  const kept = d.rules.filter(x => x.origin === 'stored').map(x => x.key)
+  const baseKept = d.base.filter(x => kept.includes(x.key)).map(x => x.key)
+  return kept.indexOf(r.key) !== baseKept.indexOf(r.key) ? 'moved' : null
+}
+
+export const removedRules = (d: Draft): DraftRule[] => d.base.filter(b => !d.rules.some(r => r.key === b.key))
+
+export function changeCount(d: Draft): number {
+  return d.rules.filter(r => rowMarker(d, r) !== null).length + removedRules(d).length
+}
+
+/** Spec 8: only names changed (same rules, same order): no routing change, a one-line confirmation. */
+export function isRenameOnly(d: Draft): boolean {
+  if (d.rules.length !== d.base.length || !isDirty(d)) return false
+  return d.rules.every((r, i) => r.key === d.base[i].key && sameRule({ ...r, name: d.base[i].name }, d.base[i]))
+}
+
+export function renames(d: Draft): { from: string | null; to: string | null; position: number }[] {
+  const out: { from: string | null; to: string | null; position: number }[] = []
+  d.rules.forEach((r, i) => {
+    const b = d.base.find(x => x.key === r.key)
+    if (b && norm(b.name) !== norm(r.name)) out.push({ from: norm(b.name), to: norm(r.name), position: i + 1 })
+  })
+  return out
+}
+
+/** Keeps the draft on their list: stored rules whose key is gone from theirs are sent again without an id. */
+export function rebaseOnto(d: Draft, baseVersion: string, theirs: DraftRule[]): { draft: Draft; recreated: DraftRule[] } {
+  const theirKeys = new Set(theirs.map(r => r.key))
+  const recreated: DraftRule[] = []
+  const rules = d.rules.map(r => {
+    if (r.origin !== 'stored' || theirKeys.has(r.key)) return r
+    const again: DraftRule = { ...r, id: undefined, key: newKey(), origin: 'added' }
+    recreated.push(again)
+    return again
+  })
+  return { draft: { baseVersion, base: theirs, rules }, recreated }
+}
+
+export const draftStorageKey = (kind: string, topic: string, scope?: string): string =>
+  `joxette:rule-draft:${kind}:${topic}${scope ? `:${scope}` : ''}`
+
+/** The draft survives a reload (sessionStorage, spec 5.2); storage can be missing or full, so every access is guarded. */
+export function saveDraft(key: string, d: Draft): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(d))
+  } catch {
+    // storage full or unavailable: the draft lives in memory only
+  }
+}
+
+export function loadDraft(key: string): Draft | null {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return null
+    const d = JSON.parse(raw) as Draft
+    if (d == null || typeof d.baseVersion !== 'string' || !Array.isArray(d.base) || !Array.isArray(d.rules)) return null
+    return d
+  } catch {
+    return null
+  }
+}
+
+export function clearDraft(key: string): void {
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // nothing stored
+  }
+}
