@@ -421,15 +421,20 @@ recorded copy, so redelivered copies count once:
   (`{<type>: <position>}`: the 0-based position of the deciding matcher in the type's evaluated list, i.e. the
   request's order for a type it sends and the stored ordinal order for an omitted one; the same numbering as
   `matcherHits[].ordinal`) and, for sampled messages, `stored.messageType` (the general row's label).
-- `entity_only` topics (no general table) are sampled from the entity tables of every type they feed: distinct positions
-  of rows with `topic = ?`, same spreads and caps; `windowTotal` counts rows, a copy per table included. Of a position's
-  copies the newest recorded one is kept, ties going to the lowest type name, and its payload is fetched from that
-  copy's table only. The response says `sampledFrom: "entity"` and each message `storedIn: <type>` (the table that
-  holds the kept copy); `stored.messageType` is null (entity rows carry no general label). Only messages that matched
-  an entity when recorded are there; a topic feeding no type samples nothing. An entity table is sorted by `entity_id`,
-  so once compacted its files span a month and the `kafka_timestamp` bounds prune nothing: a payload batch then reads
-  the values of the copy table's month(s) it touches (measured: ~500 MB per batch for 1 GB/month per type, against
-  ~40 MB on uncompacted files), so narrow windows cost much more than on a general table.
+- `entity_only` topics (no general table) are sampled from the entity tables of the types the topic is routed to now
+  (its stored entity sources; rows left in a type it no longer feeds are not sampled; a type's table is
+  `entity_<normalized type>`): distinct positions of rows with `topic = ?`, same spreads and caps. `windowTotal`
+  counts rows, a copy per table included, but `even` steps over positions (k = ⌈positions / sample⌉), so a message
+  stored in several types is not kept more often. Of a position's copies the newest recorded one is kept, ties going to
+  the lowest type name, and its payload is fetched from that copy's table only (the join includes the table). The
+  response says `sampledFrom: "entity"` and each message `storedIn: <type>` (the configured name of the table holding
+  the kept copy); `stored.messageType` is null (entity rows carry no general label). Only messages that matched an
+  entity when recorded are there; a topic feeding no type samples nothing. An entity table is sorted by `entity_id`,
+  so once compacted its files span a month and the `kafka_timestamp` bounds prune nothing: every payload statement
+  reads the values of the copy table's month(s) it touches (measured: ~500 MB for 1 GB/month per type, against ~40 MB
+  on uncompacted files). Entity payload batches therefore grow to the whole sample (32 rows first, then sized by bytes
+  up to 2000 rows), so a sample usually takes two payload statements; narrow windows still cost much more than on a
+  general table.
 - The response adds `sampledFrom` (`general`, `entity`; null for supplied messages) and `sampledAt`. `messages` and
   `from`/`to`/`sample`/`spread` are exclusive (`400`); `sample` outside 1..2000, an unknown `spread`, `even` without a
   window, a window without `from < to`, or a `from`/`to` outside years 1..9999 is a `400` with `errors`. `sampleId`

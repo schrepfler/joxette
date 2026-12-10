@@ -199,14 +199,75 @@ class PreviewSamplerTest {
     }
 
     @Test
-    void anEntitySourceReadsOnlyTypesTheIndexCanName_inTypeOrder() {
-        PreviewSampler.Source src = PreviewSampler.Source.entity("feed", List.of("market", "Bad-Type", "fixture", "x;drop"));
+    void anEntitySourceMapsTypesToTheirTables_keepingTheConfiguredNameAsStoredIn() {
+        // bootstrap types aren't validated: the table is entity_<normalize(type)>, as SchemaManager creates it
+        PreviewSampler.Source src = PreviewSampler.Source.entity("feed", List.of("market", "Fixture", "fixture", "", "x;drop"));
         assertThat(src.kind()).isEqualTo("entity");
-        assertThat(src.parts()).extracting(PreviewSampler.Part::name).containsExactly("entity_fixture", "entity_market");
+        assertThat(src.parts()).extracting(PreviewSampler.Part::name, PreviewSampler.Part::storedIn)
+                .as("one part per table (the first configured name wins), a name with no table skipped")
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("entity_fixture", "Fixture"),
+                        org.assertj.core.groups.Tuple.tuple("entity_market", "market"),
+                        org.assertj.core.groups.Tuple.tuple("entity_x_drop", "x;drop"));
         assertThat(src.parts()).allSatisfy(p -> {
             assertThat(p.filterTopic()).isTrue();
             assertThat(p.generalRow()).isFalse();
         });
+    }
+
+    /**
+     * {@code even} on an entity source spreads over positions, not rows: a position stored in c types must not be c
+     * times as likely to be kept. k = ceil(positions / sample) and the kept positions are every k-th distinct one;
+     * windowTotal stays the rows.
+     */
+    @ParameterizedTest(name = "positions={0} sample={1}")
+    @CsvSource({"30, 10", "30, 7", "31, 4", "12, 12"})
+    void evenOnAnEntitySourceKeepsEveryKthPosition(int positions, int sample) throws Exception {
+        for (String type : List.of("t1", "t2", "t3")) DuckDBTestSupport.createEntityTable(conn, type);
+        long rows = 0;
+        for (int i = 0; i < positions; i++) {
+            int copies = 1 + (i * 5 % 3);   // 1, 3, 2, 1, 3, 2, ...
+            for (int c = 1; c <= copies; c++) {
+                entityRow("t" + c, i, T0.plusMillis(i), T0, "v" + i);
+                rows++;
+            }
+        }
+        PreviewSampler.Sample s = sampler(1 << 20).even(PreviewSampler.Source.entity("feed", List.of("t1", "t2", "t3")),
+                T0, T0.plusSeconds(60), sample, deadline(), new CancelToken());
+        long k = Math.max(1, (positions + sample - 1) / sample);
+        List<Long> expected = keptEvery(positions, k);
+        assertThat(offsets(s)).containsExactlyElementsOf(expected);
+        assertThat(s.windowTotal()).as("rows, copies included").isEqualTo(rows);
+        assertThat(s.messages()).allSatisfy(m -> assertThat(m.storedIn()).isEqualTo("t1"));
+    }
+
+    /** Every payload statement of an entity source may re-read a month of values: batches grow to the whole sample. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"general", "entity"})
+    void payloadBatchesGrowToTheSampleOnlyForEntitySources(String kind) throws Exception {
+        DuckDBTestSupport.createEntityTable(conn, "t1");
+        int n = 1200;
+        for (int i = 0; i < n; i++) {
+            if (kind.equals("general")) row(0, i, T0.plusMillis(i), T0, "v");
+            else entityRow("t1", i, T0.plusMillis(i), T0, "v");
+        }
+        PreviewSampler sampler = sampler(1 << 20);
+        List<Integer> batches = new ArrayList<>();
+        sampler.hooks.fetchBatch = batches::add;
+        PreviewSampler.Source src = kind.equals("general") ? PreviewSampler.Source.general("feed")
+                : PreviewSampler.Source.entity("feed", List.of("t1"));
+        PreviewSampler.Sample s = sampler.even(src, T0, T0.plusSeconds(60), n, deadline(), new CancelToken());
+        assertThat(s.messages()).hasSize(n);
+        assertThat(batches).containsExactlyElementsOf(kind.equals("general")
+                ? List.of(PreviewSampler.FIRST_BATCH, 500, 500, n - PreviewSampler.FIRST_BATCH - 1000)
+                : List.of(PreviewSampler.FIRST_BATCH, n - PreviewSampler.FIRST_BATCH));
+    }
+
+    @Test
+    void aPayloadQueryJoinsOnTheChosenCopysTable() {
+        PreviewSampler.Source src = PreviewSampler.Source.entity("feed", List.of("fixture", "market"));
+        SqlQuery q = PreviewSampler.fetchQuery(src, List.of(new PreviewSampler.Narrow(0, 1, 10, 20, "market")));
+        assertThat(q.sql()).contains("s.stored_in IS NOT DISTINCT FROM k.s");
+        assertThat(q.params()).containsSubsequence(0, 1L, 20L, 0, "market");
     }
 
     /**

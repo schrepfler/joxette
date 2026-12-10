@@ -192,11 +192,12 @@ public class IndexPreviewService {
         if (supplied && (req.from() != null || req.to() != null || req.sample() != null || req.spread() != null)) {
             throw ValidationException.field("messages", "send either messages or from/to/sample/spread, not both");
         }
-        TopicIndexPlan candidate = candidate(topic, tc, req);
+        List<TopicIndexPlan.EntityRule> stored = storedRules(topic, tc);   // read once: the candidate and the sample source
+        TopicIndexPlan candidate = candidate(topic, tc, req, stored);
         List<Warning> warnings = warnings(topic, tc, candidate);
         PreviewSampler.Sample sample = supplied
                 ? new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null)
-                : sampled(topic, tc, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
+                : sampled(topic, tc, stored, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
         Evaluated ev = evaluate(candidate, sample.messages(), new CancelToken(), req.suggest() != null);
         return response(candidate, topic, sample, ev, warnings, null, null, List.of(), false);
     }
@@ -304,7 +305,8 @@ public class IndexPreviewService {
         return rules;
     }
 
-    private TopicIndexPlan candidate(String topic, TopicConfig tc, PreviewRequest req) throws SQLException {
+    private TopicIndexPlan candidate(String topic, TopicConfig tc, PreviewRequest req, List<TopicIndexPlan.EntityRule> stored)
+            throws SQLException {
         List<IndexedFieldConfig> fields;
         if (req.fields() == null) {
             fields = index.listFields(topic);
@@ -315,7 +317,7 @@ public class IndexPreviewService {
             fields = req.fields().stream().map(TopicIndexController::toField).toList();
         }
         Map<String, List<EntitySourceConfig.MatcherConfig>> rules = new TreeMap<>();
-        for (TopicIndexPlan.EntityRule r : storedRules(topic, tc)) rules.put(r.entityType(), r.matchers());
+        for (TopicIndexPlan.EntityRule r : stored) rules.put(r.entityType(), r.matchers());
         if (req.entities() != null) {
             for (Map.Entry<String, List<PreviewMatcher>> e : req.entities().entrySet()) {
                 String type = e.getKey();
@@ -402,17 +404,12 @@ public class IndexPreviewService {
 
     /**
      * The sample source of {@code topic}: its general table, or for an entity_only topic (no general table) the entity
-     * tables of every type it feeds; only messages that matched an entity when recorded are there.
+     * tables of the types it is routed to now ({@code stored}, the stored rules); only messages that matched an entity
+     * when recorded are there, and rows in a type the topic no longer feeds are not sampled.
      */
-    PreviewSampler.Source source(String topic, TopicConfig tc) throws SQLException {
+    PreviewSampler.Source source(String topic, TopicConfig tc, List<TopicIndexPlan.EntityRule> stored) {
         if (tc.mode() == TopicMode.ENTITY_ONLY) {
-            List<String> types = new ArrayList<>();
-            for (EntityTypeConfig etc : config.listEntityTypes()) {
-                for (EntitySourceConfig src : config.listSources(etc.entityType())) {
-                    if (src.topic().equals(topic)) types.add(etc.entityType());
-                }
-            }
-            return PreviewSampler.Source.entity(topic, types);
+            return PreviewSampler.Source.entity(topic, stored.stream().map(TopicIndexPlan.EntityRule::entityType).toList());
         }
         try {
             return PreviewSampler.Source.general(topic);
@@ -459,10 +456,9 @@ public class IndexPreviewService {
         }
     }
 
-    PreviewSampler.Sample sampled(String topic, TopicConfig tc, PreviewRequest req, Deadline deadline, CancelToken token)
-            throws SQLException {
-        SampleSpec spec = spec(req);   // a request error answers before any config read
-        return sampleWith(source(topic, tc), spec, deadline, token);
+    PreviewSampler.Sample sampled(String topic, TopicConfig tc, List<TopicIndexPlan.EntityRule> stored, PreviewRequest req,
+                                  Deadline deadline, CancelToken token) {
+        return sampleWith(source(topic, tc, stored), spec(req), deadline, token);
     }
 
     /** The one dispatch on the spread (the session's shared sampling uses it too, Task P1-9). */

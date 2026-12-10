@@ -10,6 +10,8 @@ import com.joxette.timeline.Deadline;
 import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamQueryExecutor;
 import com.joxette.timeline.StreamSql;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -54,6 +56,7 @@ final class PreviewSampler {
      */
     static final int FIRST_BATCH = 32;
     private static final Pattern PART_NAME = Pattern.compile("^(general|entity)_[a-z0-9_]+$");
+    private static final Logger log = LoggerFactory.getLogger(PreviewSampler.class);
 
     /** Test seams, run on the calling thread between the statements of one sample. */
     static final class Hooks {
@@ -87,15 +90,39 @@ final class PreviewSampler {
 
         /**
          * An entity_only topic: the rows with {@code topic = ?} of every type it feeds (copies across types count once).
-         * Types the index can't name are skipped: their table names would be spliced into SQL (bootstrap config is not
-         * validated here).
+         * A type's table is {@code entity_<normalize(type)>}, as {@link SchemaManager} creates it (bootstrap type names
+         * are not validated); {@code storedIn} stays the configured name. Types are taken in name order, one part per
+         * table (the first name wins); a name that maps to no table name is skipped.
          */
         static Source entity(String topic, List<String> types) {
             List<Part> parts = new ArrayList<>();
+            Set<String> tables = new HashSet<>();
             for (String type : new TreeSet<>(types)) {
-                if (TopicIndexPlan.ENTITY_TYPE.matcher(type).matches()) parts.add(new Part("entity_" + type, true, false, type));
+                String table = "entity_" + SchemaManager.normalize(type);
+                if (!PART_NAME.matcher(table).matches()) {
+                    log.debug("Index preview: entity type '{}' maps to no table name, not sampled", type);
+                } else if (tables.add(table)) {
+                    parts.add(new Part(table, true, false, type));
+                }
             }
             return new Source("entity", topic, List.copyOf(parts));
+        }
+
+        /**
+         * Whether {@code even} spreads over positions rather than rows: in entity tables a position has a copy per type
+         * it was routed to, and a row-based step would keep a position with c copies about c times as often.
+         */
+        boolean evenByPosition() {
+            return kind.equals("entity");
+        }
+
+        /**
+         * Most rows per payload statement. Entity tables are sorted by entity_id: once compacted, the timestamp bounds
+         * prune nothing and every statement re-reads the month(s) it touches, so batches may grow to a whole sample
+         * (still sized by bytes, so the values materialised stay about the cap).
+         */
+        int maxFetchRows() {
+            return kind.equals("entity") ? IndexPreviewService.MAX_SAMPLE : FETCH_BATCH;
         }
 
         Source withParts(List<Part> kept) {
@@ -168,11 +195,11 @@ final class PreviewSampler {
     }
 
     /** The next payload query's rows: about what the cap still allows at the average value read so far, plus one. */
-    static int nextBatch(long cap, Budget b) {
+    static int nextBatch(long cap, Budget b, int maxRows) {
         if (b.fetchedRows == 0) return FIRST_BATCH;
         long avg = Math.max(1, b.fetchedBytes / b.fetchedRows);
         long n = Math.max(0, cap - b.bytes) / avg + 1;
-        return (int) Math.max(1, Math.min(FETCH_BATCH, n));
+        return (int) Math.max(1, Math.min(maxRows, n));
     }
 
     private static void checkSample(int sample) {
@@ -224,7 +251,7 @@ final class PreviewSampler {
         int start = 0;
         while (start < candidates.size()) {
             int base = start;
-            int n = Math.min(candidates.size() - start, nextBatch(maxBytes, budget));
+            int n = Math.min(candidates.size() - start, nextBatch(maxBytes, budget, src.maxFetchRows()));
             start += n;
             boolean more = fetchBatch(src, candidates.subList(base, base + n), d, t, (i, m) -> {
                 long len = valueBytes(m);
@@ -253,19 +280,30 @@ final class PreviewSampler {
         Instant at = clock.instant();
         Source src = existing(source, d, t);
         if (src.parts().isEmpty()) return new Sample(List.of(), false, 0L, source.kind(), at);
-        long total = executor.query(evenCount(src, from, to), rs -> rs.next() ? rs.getLong(1) : 0L, d, t);
+        boolean byPosition = src.evenByPosition();
+        long[] counts = executor.query(evenCount(src, from, to),
+                rs -> rs.next() ? new long[]{rs.getLong(1), byPosition ? rs.getLong(2) : rs.getLong(1)} : new long[2], d, t);
+        long total = counts[0];
         if (total == 0) return new Sample(List.of(), false, 0L, source.kind(), at);
-        final long k = Math.max(1, (total + sample - 1) / sample);
+        final long k = Math.max(1, (counts[1] + sample - 1) / sample);   // over rows, or positions for entity sources
         hooks.afterEvenCount.run();
         List<Kept> kept = executor.query(evenNarrow(src, from, to), rs -> {
             List<Kept> out = new ArrayList<>();
-            long index = 0;
+            long index = 0;   // of the row, or of the position (entity sources)
             Narrow first = null;
             // The count and this query see different snapshots: rows recorded in between would keep more than
             // sample rows. They are mostly at the newest end, so stop at sample.
             while (out.size() < sample && rs.next()) {
                 Narrow r = narrow(rs);
-                if (first == null || !first.pos().equals(r.pos())) first = r;   // newest-recorded copy comes first
+                boolean newPosition = first == null || !first.pos().equals(r.pos());
+                if (newPosition) first = r;   // newest-recorded copy comes first (then the lowest type name)
+                if (byPosition) {
+                    // copies of a position are adjacent: count each position once
+                    if (!newPosition) continue;
+                    if (index % k == 0) out.add(new Kept(index, first));
+                    index++;
+                    continue;
+                }
                 if (index % k == 0 && (out.isEmpty() || !out.getLast().row().pos().equals(first.pos()))) {
                     out.add(new Kept(index, first));
                 }
@@ -280,7 +318,7 @@ final class PreviewSampler {
         hooks.beforeFetch.run();
         int cursor = 0;
         while (cursor < kept.size()) {
-            int n = nextBatch(maxBytes, budget);   // from the bytes held at the current step
+            int n = nextBatch(maxBytes, budget, src.maxFetchRows());   // from the bytes held at the current step
             List<Integer> batch = new ArrayList<>(n);   // indexes into kept, still in the sample
             while (cursor < kept.size() && batch.size() < n) {
                 if (kept.get(cursor).index() % budget.step == 0) batch.add(cursor);
@@ -363,9 +401,11 @@ final class PreviewSampler {
         return new SqlQuery(sql.toString(), params);
     }
 
+    /** The window's rows; for entity sources also its distinct positions (second column). */
     static SqlQuery evenCount(Source src, Instant from, Instant to) {
         List<Object> params = new ArrayList<>();
-        StringBuilder sql = new StringBuilder("SELECT count(*) FROM ").append(src.relation(false, params)).append(" s WHERE true");
+        StringBuilder sql = new StringBuilder(src.evenByPosition()
+                ? "SELECT count(*), count(DISTINCT (kafka_partition, kafka_offset)) FROM " : "SELECT count(*) FROM ").append(src.relation(false, params)).append(" s WHERE true");
         window(sql, params, from, to);
         return new SqlQuery(sql.toString(), params);
     }
@@ -404,7 +444,7 @@ final class PreviewSampler {
     /**
      * Reads the values of {@code batch} and hands them to {@code sink} in batch order; false when the sink stopped. The
      * rows' own kafka_timestamp and recorded_at ranges bound the scan (row groups, inlined rows and recorded_at day
-     * partitions outside them are skipped); the join on (partition, offset, recorded_at) picks the exact copies.
+     * partitions outside them are skipped); the join on (partition, offset, recorded_at, stored_in) picks the exact copy.
      */
     private boolean fetchBatch(Source src, List<Narrow> batch, Deadline d, CancelToken t, Sink sink) {
         hooks.fetchBatch.accept(batch.size());
@@ -412,7 +452,7 @@ final class PreviewSampler {
             int last = -1;
             while (rs.next()) {
                 int i = rs.getInt("i");
-                if (i == last) continue;   // identical copies, or one copy per entity table: the first is the chosen one
+                if (i == last) continue;   // identical copies of one row in the chosen copy's table
                 last = i;
                 List<KafkaMessage.Header> headers = new ArrayList<>();
                 // stored header values are text (base64 when the original bytes weren't UTF-8)
@@ -449,20 +489,22 @@ final class PreviewSampler {
         for (int i = 0; i < batch.size(); i++) {
             Narrow r = batch.get(i);
             if (i > 0) sql.append(", ");
-            sql.append("(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS INTEGER))");
+            sql.append("(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS INTEGER), CAST(? AS VARCHAR))");
             params.add(r.partition());
             params.add(r.offset());
             params.add(r.recMicros());
             params.add(i);
+            params.add(r.storedIn());
             min = Math.min(min, r.tsMicros());
             max = Math.max(max, r.tsMicros());
             recMin = Math.min(recMin, r.recMicros());
             recMax = Math.max(recMax, r.recMicros());
         }
-        sql.append(") AS k(p, o, r, i) ON s.kafka_partition = k.p AND s.kafka_offset = k.o AND epoch_us(s.recorded_at) = k.r")
+        sql.append(") AS k(p, o, r, i, s) ON s.kafka_partition = k.p AND s.kafka_offset = k.o AND epoch_us(s.recorded_at) = k.r")
+                .append(" AND s.stored_in IS NOT DISTINCT FROM k.s")
                 .append(" WHERE s.kafka_timestamp BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
                 .append(" AND s.recorded_at BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
-                .append(" ORDER BY k.i, s.stored_in");   // the narrow query's copy: same recorded_at, lowest type name
+                .append(" ORDER BY k.i");
         params.add(min);
         params.add(max);
         params.add(recMin);

@@ -297,11 +297,12 @@ class IndexPreviewServiceTest {
         DuckDBTestSupport.insertEntityRow(conn, "market", "m", 0, "mk", "feed", 0, 10, T0, T0, "k", v);
         DuckDBTestSupport.insertEntityRow(conn, "market", "m", 0, "mk", "feed", 0, 11, T0.plusSeconds(1), T0, "k", v);
         DuckDBTestSupport.insertEntityRow(conn, "market", "m", 0, "mk", "other", 0, 12, T0.plusSeconds(2), T0, "k", v);
+        DuckDBTestSupport.createEntityTable(conn, "zone");   // a type the topic no longer feeds: not sampled
+        DuckDBTestSupport.insertEntityRow(conn, "zone", "z", 0, null, "feed", 0, 13, T0.plusSeconds(3), T0, "k", v);
 
         IndexPreviewService.PreviewResponse even = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null,
                 null, T0, T0.plusSeconds(60), 100, "even", null, null, null));
         assertThat(even.sampledFrom()).isEqualTo("entity");
-        assertThat(IndexPreviewService.sourceKind(config.findTopic("feed").orElseThrow())).isEqualTo("entity");
         assertThat(even.windowTotal()).as("rows of the topic in its types' tables").isEqualTo(3L);
         assertThat(even.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(10L, 11L);
         assertThat(even.messages().get(1).storedIn()).isEqualTo("market");
@@ -313,9 +314,15 @@ class IndexPreviewServiceTest {
         assertThat(newest.messages()).extracting(IndexPreviewService.MessageResult::offset).containsExactly(11L, 10L);
     }
 
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource({"general, general", "both, general", "entity_only, entity"})
+    void theSampleSourceKindFollowsTheMode(String mode, String kind) throws Exception {
+        config.upsertTopic("feed", mode, false);
+        assertThat(IndexPreviewService.sourceKind(config.findTopic("feed").orElseThrow())).isEqualTo(kind);
+    }
+
     @Test
     void anEntityOnlyTopicFeedingNoTypeSamplesNothing() throws Exception {
-        assertThat(IndexPreviewService.sourceKind(config.findTopic("feed").orElseThrow())).isEqualTo("general");
         config.upsertTopic("lonely", "entity_only", false);
         IndexPreviewService.PreviewResponse r = service.preview("lonely", new IndexPreviewService.PreviewRequest(null, null,
                 null, null, null, 10, "newest", null, null, null));
