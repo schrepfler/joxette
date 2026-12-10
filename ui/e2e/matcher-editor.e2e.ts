@@ -107,7 +107,7 @@ export async function setup(page: Page, options: { conflictOnce?: boolean } = {}
     json: { value: '{"coverage":{"fixtureId":"14782025"}}', headers: [{ key: 'x-trace', value: 't1' }] },
   }))
   await page.route(`${API}/v1/topics/feed/index/preview`, route => {
-    const body: PutEntry[] = route.request().postDataJSON()
+    const body: PreviewBody = route.request().postDataJSON()
     mock.previews.push(body)
     mock.sessions.push(route.request().headers()['x-joxette-preview-session'] ?? null)
     const failure = mock.previewFailures.shift()
@@ -215,7 +215,7 @@ test.describe('entity matcher editor', () => {
     let release!: () => void
     const held = new Promise<void>(r => { release = r })
     await page.route(`${API}/v1/topics/feed/index/preview`, async route => {
-      const body: PutEntry[] = route.request().postDataJSON()
+      const body: PreviewBody = route.request().postDataJSON()
       mock.previews.push(body)
       mock.sessions.push(route.request().headers()['x-joxette-preview-session'] ?? null)
       await held
