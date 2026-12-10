@@ -159,6 +159,10 @@ export interface DrawLane {
   isDimmed(e: StreamEvent): boolean
   /** The colour value the legend highlights (hover or focus): every other colour value is drawn faded. Null or absent: none. */
   highlight?: string | null
+  /** The preview's marks: a miss is drawn hollow, a conflict with an outline (shape, not colour alone). */
+  markOf?(e: StreamEvent): 'hollow' | 'outline' | null
+  /** The outline's colour (defaults to the event's). */
+  markColour?: string
 }
 
 const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
@@ -310,8 +314,22 @@ export function drawLaneMarkers(ctx: CanvasRenderingContext2D, lane: DrawLane, v
     const t = eventTime(e)
     if (t < view.t0 || t >= view.t1) continue
     ctx.globalAlpha = lane.isDimmed(e) || (lane.highlight != null && (e.colour ?? NONE_LANE) !== lane.highlight) ? FADED_ALPHA : 1
-    ctx.fillStyle = e.colour === null || e.colour === NONE_LANE ? lane.colour : lane.colourOf(e.colour)
-    ctx.fillRect(snap(xAt(t, view, size.w), size.dpr) - 1, y, 2, markH)
+    const colour = e.colour === null || e.colour === NONE_LANE ? lane.colour : lane.colourOf(e.colour)
+    const x = snap(xAt(t, view, size.w), size.dpr) - 1
+    const mark = lane.markOf?.(e) ?? null
+    if (mark === 'hollow') {
+      ctx.strokeStyle = colour
+      ctx.lineWidth = 1
+      ctx.strokeRect(x - 1, y + 0.5, 4, markH - 1)
+    } else {
+      ctx.fillStyle = colour
+      ctx.fillRect(x, y, 2, markH)
+      if (mark === 'outline') {
+        ctx.strokeStyle = lane.markColour ?? colour
+        ctx.lineWidth = 1
+        ctx.strokeRect(x - 2, y - 2, 6, markH + 4)
+      }
+    }
   }
   ctx.globalAlpha = 1
 }

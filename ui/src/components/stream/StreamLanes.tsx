@@ -13,6 +13,7 @@ import type { LaneDimension, LaneState, StreamSource } from '../../api/streamTim
 import { StreamCombobox } from './StreamCombobox'
 import type { ValueSuggest } from './streamSuggest'
 import { rate, short } from './streamDraw'
+import { dimensionLabel, type PreviewDimension } from './StreamLegend'
 import { isLaneDrag, renderLanePreview, SPLIT_DND_TYPE } from './streamSplit'
 
 export interface GutterLane {
@@ -34,13 +35,15 @@ export interface StreamLanesProps {
   scrollTop: number
   onScroll(top: number): void
   palette: string[]
-  onColour(lane: string, colour: string | null): void
+  /** Absent: no colour button. */
+  onColour?(lane: string, colour: string | null): void
   onPin(lane: string): void
   onHide(lane: string): void
-  onReorder(lane: string, before: string | null): void
+  /** Absent: lanes can't be dragged or moved by keyboard. */
+  onReorder?(lane: string, before: string | null): void
   onRetry(): void
   /** The current lanes dimension: the "Pin a lane" box suggests its values. */
-  lanesBy: LaneDimension
+  lanesBy: LaneDimension | PreviewDimension
   /** The panel's pinned lanes, rendered or not: the pin box never toggles one off. */
   pinned: string[]
   suggestValues?: ValueSuggest
@@ -121,11 +124,13 @@ export function StreamLanes(props: StreamLanesProps) {
 
   /** Alt+↑ / Alt+↓ on a focused row: the keyboard path for reordering. */
   const moveByKey = (lane: string, dir: -1 | 1) => {
+    const reorder = propsRef.current.onReorder
+    if (!reorder) return
     const o = orderRef.current
     const i = o.indexOf(lane)
     if (i < 0) return
-    if (dir < 0 && i > 0) propsRef.current.onReorder(lane, o[i - 1])
-    if (dir > 0 && i < o.length - 1) propsRef.current.onReorder(lane, o[i + 2] ?? null)
+    if (dir < 0 && i > 0) reorder(lane, o[i - 1])
+    if (dir > 0 && i < o.length - 1) reorder(lane, o[i + 2] ?? null)
   }
 
   return (
@@ -139,13 +144,15 @@ export function StreamLanes(props: StreamLanesProps) {
             if (!props.pinned.includes(v)) props.onPin(v)
             setPinText('')
           }}
-          suggest={(t, s) => props.suggestValues?.(props.lanesBy, t, s) ?? Promise.resolve([])}
-          suggestKey={['stream', 'pin', props.suggestValues?.scope ?? '', props.lanesBy]} />
+          suggest={(t, s) => (typeof props.lanesBy === 'string'
+            ? props.suggestValues?.(props.lanesBy, t, s) ?? Promise.resolve([])
+            : Promise.resolve([]))}
+          suggestKey={['stream', 'pin', props.suggestValues?.scope ?? '', dimensionLabel(props.lanesBy)]} />
       </div>
       <div ref={scroller} className="sv-lanes-scroll" onScroll={e => props.onScroll(e.currentTarget.scrollTop)}>
         {props.lanes.map(lane => (
           <LaneRow key={lane.key} lane={lane} height={props.laneHeight} orderRef={orderRef} propsRef={propsRef}
-            onMoveKey={moveByKey}
+            onMoveKey={moveByKey} reorderable={!!props.onReorder} colourable={!!props.onColour}
             onOpenColour={(opener, box) => {
               menuOpener.current = opener
               setMenu({ lane: lane.key, left: box.left, top: box.bottom + 6 })
@@ -157,10 +164,10 @@ export function StreamLanes(props: StreamLanesProps) {
           <div className="sv-colour-title">Colour for <b>{menu.lane}</b></div>
           <div className="sv-swatches">
             <button type="button" aria-label="Default" title="Default" className="sv-default"
-              onClick={() => { props.onColour(menu.lane, null); closeMenu(true) }} />
+              onClick={() => { props.onColour?.(menu.lane, null); closeMenu(true) }} />
             {props.palette.map((c, i) => (
               <button key={c + i} type="button" aria-label={`Colour ${i + 1}`} style={{ background: c }}
-                onClick={() => { props.onColour(menu.lane, c); closeMenu(true) }} />
+                onClick={() => { props.onColour?.(menu.lane, c); closeMenu(true) }} />
             ))}
           </div>
         </div>
@@ -175,11 +182,13 @@ interface LaneRowProps {
   orderRef: React.RefObject<string[]>
   propsRef: React.RefObject<StreamLanesProps>
   onMoveKey(lane: string, dir: -1 | 1): void
+  reorderable: boolean
+  colourable: boolean
   onOpenColour(opener: HTMLElement, box: DOMRect): void
 }
 
 /** index.html 2383-2438 (row), 2459-2517 (drag reorder, here through pragmatic-drag-and-drop). */
-function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour }: LaneRowProps) {
+function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour, reorderable, colourable }: LaneRowProps) {
   const rowRef = useRef<HTMLDivElement>(null)
   const [edge, setEdge] = useState<Edge | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -188,7 +197,7 @@ function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour }: 
 
   useEffect(() => {
     const el = rowRef.current
-    if (!el || isOther) return
+    if (!el || isOther || !reorderable) return
     const cleanupDraggable = draggable({
       element: el,
       getInitialData: ({ input }) => laneDragData(propsRef.current?.split, key, input.altKey),
@@ -218,11 +227,11 @@ function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour }: 
         const moved = source.data.lane
         if (typeof moved !== 'string') return
         const result = dropBefore(orderRef.current ?? [], moved, key, extractClosestEdge(self.data))
-        if (result) propsRef.current?.onReorder(moved, result.before)
+        if (result) propsRef.current?.onReorder?.(moved, result.before)
       },
     })
     return () => { cleanupDraggable(); cleanupDropTarget() }
-  }, [key, isOther, orderRef, propsRef])
+  }, [key, isOther, reorderable, orderRef, propsRef])
 
   const p = propsRef.current!
   return (
@@ -233,22 +242,22 @@ function LaneRow({ lane, height, orderRef, propsRef, onMoveKey, onOpenColour }: 
       data-testid={`stream-lane-${key}`}
       style={{ height }}
       tabIndex={isOther ? undefined : 0}
-      aria-label={isOther ? undefined : `${lane.label}. Alt+Up or Alt+Down moves the lane.`}
+      aria-label={isOther ? undefined : reorderable ? `${lane.label}. Alt+Up or Alt+Down moves the lane.` : lane.label}
       onKeyDown={e => {
-        if (isOther || !e.altKey || e.target !== e.currentTarget) return
+        if (!reorderable || isOther || !e.altKey || e.target !== e.currentTarget) return
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault()
           onMoveKey(key, e.key === 'ArrowUp' ? -1 : 1)
         }
       }}
     >
-      {!isOther && (
+      {!isOther && colourable && (
         <button type="button" className="sv-lane-colour" aria-label={`Choose a colour for ${lane.label}`}
           onClick={e => onOpenColour(e.currentTarget, e.currentTarget.getBoundingClientRect())}>
           <span className="sv-swatch" style={{ background: lane.colour }} />
         </button>
       )}
-      {!isOther && (
+      {!isOther && reorderable && (
         <svg className="sv-grip" viewBox="0 0 8 14" fill="currentColor" aria-hidden="true">
           <circle cx="2" cy="2" r="1.1" /><circle cx="6" cy="2" r="1.1" /><circle cx="2" cy="7" r="1.1" />
           <circle cx="6" cy="7" r="1.1" /><circle cx="2" cy="12" r="1.1" /><circle cx="6" cy="12" r="1.1" />

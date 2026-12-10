@@ -12,21 +12,26 @@ export const LEGEND_MAX = 12
 /** `(none)` has no palette colour: the canvas draws events and density slices without a value in their lane's colour. */
 const NONE_TITLE = 'No value: drawn in the lane colour'
 
+/** A colour dimension that is not a timeline dimension (the editor preview's "deciding matcher"). */
+export interface PreviewDimension { kind: 'preview'; label: string }
+
+export const dimensionLabel = (d: LaneDimension | PreviewDimension): string => (typeof d === 'string' ? d : d.label)
+
 /** The panel a legend entry is dragged out of (/timeline). */
 export interface LegendDragContext { panel: number; source: StreamSource; lanesBy: LaneDimension }
 
 export interface ColourLegendProps {
-  dimension: LaneDimension
+  dimension: LaneDimension | PreviewDimension
   /** The colour groups in view, most events first (`colourLegend`). */
   entries: LegendEntry[]
-  /** The panel's chips: an entry with a dim chip `dim:<dimension>:<value>` is pinned. */
-  filters: FilterChip[]
+  /** The panel's chips: an entry with a dim chip `dim:<dimension>:<value>` is pinned. Absent: entries are not pinnable. */
+  filters?: FilterChip[]
   /** The colour value of the event under the canvas pointer (null: none). */
   current: string | null
   /** Hover or focus on an entry highlights its group (no URL change); null clears it. */
   onHighlight(value: string | null): void
-  /** A click toggles the entry's dim chip. */
-  onToggleDim(value: string): void
+  /** A click toggles the entry's dim chip. Absent: entries do not toggle. */
+  onToggleDim?(value: string): void
   /** /timeline: entries drag out into a new timeline (`stream-legend-group`, no modifier key). */
   drag?: LegendDragContext | null
   /** "Open in a new timeline", the entry's context action (context-menu key, Shift+F10, right-click). */
@@ -37,7 +42,7 @@ export interface ColourLegendProps {
 
 interface EntryProps {
   entry: LegendEntry
-  dimension: LaneDimension
+  dimension: LaneDimension | PreviewDimension
   pinned: boolean
   current: boolean
   drag: LegendDragContext | null
@@ -48,7 +53,7 @@ interface EntryProps {
   onBlur(value: string): void
   /** A drag start drops the entry's hover and focus: the pointer is carried away without a leave. */
   onDragStart(value: string): void
-  onToggleDim(value: string): void
+  onToggleDim: ((value: string) => void) | null
   onContextAction: ((value: string, trigger: HTMLElement) => void) | null
 }
 
@@ -62,9 +67,10 @@ function LegendEntryButton({
   const dragStartRef = useRef(onDragStart)
   dragStartRef.current = onDragStart
   const draggableOn = drag !== null
+  const dimensionKey = dimensionLabel(dimension)
   useEffect(() => {
     const el = ref.current
-    if (!el || !draggableOn) return
+    if (!el || !draggableOn || typeof dimension !== 'string') return
     return draggable({
       element: el,
       getInitialData: () => (dragRef.current ? legendDragData(dragRef.current, dimension, entry.value) : {}),
@@ -75,14 +81,15 @@ function LegendEntryButton({
       }),
       onDragStart: () => dragStartRef.current(entry.value),
     })
-  }, [draggableOn, dimension, entry.value])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dimensionKey stands for dimension
+  }, [draggableOn, dimensionKey, entry.value])
   const none = entry.value === NONE_LANE
   // Not a <button>: Firefox does not start a native drag from a button (or inside one). A role=button span drags everywhere.
-  const activate = () => onToggleDim(entry.value)
+  const activate = () => onToggleDim?.(entry.value)
   return (
     <span ref={ref} role="button" tabIndex={0} className="sv-legend-entry" data-testid="stream-legend-entry"
-      aria-pressed={pinned} aria-current={current ? 'true' : undefined}
-      title={`${none ? `${NONE_TITLE}. ` : ''}Click to ${pinned ? 'unpin' : 'pin'} a highlight.${hint}`}
+      aria-pressed={onToggleDim ? pinned : undefined} aria-current={current ? 'true' : undefined}
+      title={`${none ? `${NONE_TITLE}. ` : ''}${onToggleDim ? `Click to ${pinned ? 'unpin' : 'pin'} a highlight.` : ''}${hint}`}
       onPointerEnter={() => onEnter(entry.value)} onPointerLeave={() => onLeave(entry.value)}
       onFocus={() => onFocus(entry.value)} onBlur={() => onBlur(entry.value)}
       onClick={activate}
@@ -116,8 +123,9 @@ function LegendEntryButton({
  * leaves the list (filtered out, collapsed, out of view) drops its hover or focus, as it gets no leave or blur.
  */
 export function ColourLegend({
-  dimension, entries, filters, current, onHighlight, onToggleDim, drag = null, onOpenInNewTimeline, openDisabledReason = null,
+  dimension, entries, filters, current, onHighlight, onToggleDim, drag: dragProp = null, onOpenInNewTimeline, openDisabledReason = null,
 }: ColourLegendProps) {
+  const drag = typeof dimension === 'string' ? dragProp : null
   const [expanded, setExpanded] = useState(false)
   const [needle, setNeedle] = useState('')
   const [menu, setMenu] = useState<string | null>(null)
@@ -138,7 +146,7 @@ export function ColourLegend({
   const lower = needle.trim().toLowerCase()
   const shown = expanded ? entries.filter(e => e.value.toLowerCase().includes(lower)) : entries.slice(0, LEGEND_MAX)
   const rest = Math.max(0, entries.length - LEGEND_MAX)
-  const pinned = (value: string) => filters.some(c => c.mode === 'dim' && c.key === dimension && c.value === value)
+  const pinned = (value: string) => (filters ?? []).some(c => c.mode === 'dim' && c.key === dimension && c.value === value)
   const hover = useRef<string | null>(null)
   const focus = useRef<string | null>(null)
   const reported = useRef<string | null>(null)
@@ -190,9 +198,9 @@ export function ColourLegend({
     if (reported.current !== null) onHighlightRef.current(null)
   }, [])
   return (
-    <div ref={legendRef} className="sv-legend" role="group" aria-label={`Colour legend: ${dimension}`} data-testid="stream-legend"
+    <div ref={legendRef} className="sv-legend" role="group" aria-label={`Colour legend: ${dimensionLabel(dimension)}`} data-testid="stream-legend"
       data-expanded={expanded ? 'true' : undefined}>
-      <span className="sv-legend-title">Colour · {dimension}</span>
+      <span className="sv-legend-title">Colour · {dimensionLabel(dimension)}</span>
       {entries.length === 0 && <span className="sv-legend-empty">no values in view</span>}
       {expanded && (
         <input className="sv-legend-filter" aria-label="Filter colour values" placeholder="Filter values" value={needle}
@@ -202,7 +210,7 @@ export function ColourLegend({
         {shown.map(e => (
           <li key={e.value}>
             <LegendEntryButton entry={e} dimension={dimension} pinned={pinned(e.value)} current={current === e.value}
-              drag={drag} hint={hint} onToggleDim={onToggleDim} onContextAction={contextAction}
+              drag={drag} hint={hint} onToggleDim={onToggleDim ?? null} onContextAction={contextAction}
               onEnter={v => { hover.current = v; report() }}
               onLeave={v => { if (hover.current === v) hover.current = null; report() }}
               onFocus={v => { focus.current = v; report() }}

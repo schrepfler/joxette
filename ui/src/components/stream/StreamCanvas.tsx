@@ -42,6 +42,8 @@ export interface StreamCanvasProps {
   trace: TraceStep[]
   isDimmed: (e: StreamEvent) => boolean
   colourOfValue: (value: string) => string
+  /** The editor preview: per event, a hollow (miss) or outlined (conflict) mark. */
+  markOf?: (e: StreamEvent) => 'hollow' | 'outline' | null
   /** The colour dimension, named in the tooltip with the value (colour is never the only cue). */
   colourBy?: string | null
   /** The legend's highlighted colour value (hover or focus): other colour values are drawn faded. Exposed as `data-highlight`. */
@@ -267,6 +269,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
     // One scratch lane, reused for every row.
     const scratch: DrawLane = {
       top: 0, height: p.laneHeight, colour: '', buckets: [], events: [], isDimmed: p.isDimmed, highlight: p.highlight ?? null,
+      markOf: p.markOf, markColour: colors.text,
       colourOf: v => (v === null ? scratch.colour : p.colourOfValue(v)),
     }
     for (let i = 0; i < p.lanes.length; i++) {
