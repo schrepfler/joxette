@@ -62,6 +62,13 @@ const features = tableFeatures({})
 const colHelper = createColumnHelper<typeof features, CassetteRecord>()
 const matcherColHelper = createColumnHelper<typeof features, TopicMatcherConfig>()
 
+/** A tagging rule's label as shown: the literal label, else where it comes from (`value` / `firstKey` rules have none). */
+export const taggingRuleName = (r: TopicMatcherConfig): string =>
+  r.labelFrom === 'value' ? 'label from value' : r.labelFrom === 'firstKey' ? 'first object key' : r.messageType ?? `#${r.ordinal + 1}`
+
+/** Deletes by rule id: a `value` / `firstKey` rule has no label to delete by. */
+export const deleteTaggingRule = (topic: string, r: TopicMatcherConfig): Promise<void> => topicsApi.deleteMatcher(topic, r.id)
+
 export function AddMatcherModal({ topic, onClose }: { topic: string; onClose: () => void }) {
   const qc = useQueryClient()
   const { addToast } = useToast()
@@ -168,7 +175,7 @@ function TopicDetailPage() {
   const [cursors, setCursors] = useState<string[]>([])
   const [showTruncateDialog, setShowTruncateDialog] = useState(false)
   const [showAddMatcher, setShowAddMatcher] = useState(false)
-  const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<string | null>(null)
+  const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<TopicMatcherConfig | null>(null)
   const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'replay' | 'settings'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
@@ -212,7 +219,7 @@ function TopicDetailPage() {
   })
 
   const deleteMatcherMutation = useMutation({
-    mutationFn: (messageType: string) => topicsApi.deleteMatcher(topic, messageType),
+    mutationFn: (r: TopicMatcherConfig) => deleteTaggingRule(topic, r),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['topics', topic, 'matchers'] }); addToast('Matcher deleted', 'success') },
     onError: (e: Error) => addToast(e.message, 'error'),
   })
@@ -399,7 +406,7 @@ function TopicDetailPage() {
   const matcherColumns = matcherColHelper.columns([
     matcherColHelper.accessor('messageType', {
       header: 'Message type',
-      cell: i => <span style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>{i.getValue()}</span>,
+      cell: i => <span style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>{taggingRuleName(i.row.original)}</span>,
     }),
     matcherColHelper.accessor('idSource', {
       header: 'Source',
@@ -413,7 +420,7 @@ function TopicDetailPage() {
       id: 'actions',
       header: '',
       cell: ({ row }) => (
-        <Button size="sm" variant="danger" onClick={() => setConfirmDeleteMatcher(row.original.messageType)}>
+        <Button size="sm" variant="danger" onClick={() => setConfirmDeleteMatcher(row.original)}>
           Remove
         </Button>
       ),
@@ -947,7 +954,7 @@ function TopicDetailPage() {
       {showAddMatcher && <AddMatcherModal topic={topic} onClose={() => setShowAddMatcher(false)} />}
       {confirmDeleteMatcher && (
         <ConfirmDialog
-          message={`Delete matcher "${confirmDeleteMatcher}"?`}
+          message={`Delete matcher "${taggingRuleName(confirmDeleteMatcher)}"?`}
           onConfirm={() => { deleteMatcherMutation.mutate(confirmDeleteMatcher); setConfirmDeleteMatcher(null) }}
           onCancel={() => setConfirmDeleteMatcher(null)}
         />

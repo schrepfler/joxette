@@ -40,11 +40,15 @@ export interface UpdateTopicRequest {
   brokerId?: string | null
 }
 
+/** A message tagging rule; `messageType` is the literal label, null for `value` / `firstKey` rules (spec 9.1). */
 export interface TopicMatcherConfig {
   topic: string
-  messageType: string
+  id: number
+  ordinal: number
+  messageType: string | null
+  labelFrom: 'literal' | 'value' | 'firstKey'
   idSource: string
-  idExpression: string
+  idExpression: string | null
 }
 
 export interface AddMatcherRequest {
@@ -456,8 +460,9 @@ export const topicsApi = {
     request<TopicMatcherConfig[]>(`/topics/${encodeURIComponent(topic)}/matchers`),
   addMatcher: (topic: string, body: AddMatcherRequest) =>
     request<TopicMatcherConfig>(`/topics/${encodeURIComponent(topic)}/matchers`, { method: 'POST', body: JSON.stringify(body) }),
-  deleteMatcher: (topic: string, messageType: string) =>
-    request<void>(`/topics/${encodeURIComponent(topic)}/matchers/${encodeURIComponent(messageType)}`, { method: 'DELETE' }),
+  /** By rule id: `value` / `firstKey` rules have no label (the by-label form is deprecated). */
+  deleteMatcher: (topic: string, id: number) =>
+    request<void>(`/topics/${encodeURIComponent(topic)}/matchers/${id}`, { method: 'DELETE' }),
 }
 
 // ---- Entities ----

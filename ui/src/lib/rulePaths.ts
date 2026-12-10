@@ -8,7 +8,8 @@ export const JSON_PATH = /^\$(\.[A-Za-z_][A-Za-z0-9_-]{0,63}|\[[0-9]{1,4}\]){1,1
 /** IndexValidation.MAX_PATH_DEPTH. */
 export const FIELD_PATH_MAX_STEPS = 6
 const ISO_WITH_OFFSET = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/
-const FIELD_NAME = /^[a-z][a-zA-Z0-9_]{0,62}$/
+/** TopicIndexPlan.FIELD_NAME: an indexed field's name. */
+export const FIELD_NAME = /^[a-z][a-zA-Z0-9_]{0,62}$/
 /** FieldSuggestionsService.ENVELOPE_FIELDS. */
 const ENVELOPE = new Set(['$.key', '$.headers', '$.topic', '$.partition', '$.offset', '$.timestamp'])
 

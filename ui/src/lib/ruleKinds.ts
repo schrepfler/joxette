@@ -1,6 +1,11 @@
 import type { MatcherConfig } from '../api/client'
-import type { EntityMatcherEntry, PreviewRequestBody } from '../api/ruleEditor'
-import type { DraftRule, RuleSource } from './ruleDraft'
+import type {
+  EntityMatcherEntry, IndexedFieldConfig, PreviewFieldEntry, PreviewRequestBody, PreviewTaggingRuleEntry, TaggingRule, TaggingRuleEntry,
+} from '../api/ruleEditor'
+import type { DraftRule, FieldType, LabelFrom, RuleSource } from './ruleDraft'
+import { FIELD_NAME, FIELD_PATH_MAX_STEPS, JSON_PATH, pathSteps } from './rulePaths'
+
+export { FIELD_NAME }
 
 export type RuleKindId = 'entity' | 'tagging' | 'fields'
 
@@ -109,6 +114,126 @@ export function entityMatcherKind(type: string): RuleKind {
             message: 'checked for conflicts on a sample of messages at ingest (1 in joxette.index.conflict-sample-every)' })
         }
       }
+      return issues
+    },
+  }
+}
+
+/** TaggingLabels.LABEL: what a `value` / `firstKey` rule's extracted label must be (literal labels are only required non-blank, spec 9.1). */
+export const TAGGING_LABEL = /^[A-Za-z0-9._:/-]{1,128}$/
+
+/** ConfigRepository.taggingIdentity: source, expression (none for key and firstKey) and label source, whatever the labels. */
+const taggingIdentity = (r: DraftRule) => {
+  const from = r.labelFrom ?? 'literal'
+  const expression = r.source === 'key' || from === 'firstKey' ? '' : trimmed(r.expression) ?? ''
+  return `${r.source}\u0000${expression}\u0000${from}`
+}
+
+/** A key rule's expression is sent as is (ignored by evaluation, but part of the stored list and its version). */
+const taggingExpression = (r: DraftRule, from: LabelFrom): string | null =>
+  from === 'firstKey' ? null : r.source === 'key' ? r.expression : trimmed(r.expression)
+
+/** Message tagging rules of one topic (spec 9). */
+export function taggingKind(): RuleKind {
+  return {
+    id: 'tagging',
+    noun: 'rule',
+    nounPlural: 'rules',
+    cap: 32,
+    candidate: rules => ({
+      messageTypes: rules.map((r): PreviewTaggingRuleEntry => {
+        const from = r.labelFrom ?? 'literal'
+        return {
+          ...(r.id != null ? { id: r.id } : {}),
+          messageType: from === 'literal' ? trimmed(r.name) : null,
+          labelFrom: from,
+          idSource: r.source,
+          idExpression: taggingExpression(r, from),
+        }
+      }),
+    }),
+    fromStored: stored => (stored as TaggingRule[]).map(r => ({
+      key: `id:${r.id}`, id: r.id, name: r.messageType ?? null, labelFrom: r.labelFrom ?? 'literal',
+      source: r.idSource, expression: r.idExpression ?? null, origin: 'stored' as const,
+    })),
+    toEntries: rules => rules.map((r): TaggingRuleEntry => {
+      const from = r.labelFrom ?? 'literal'
+      const name = from === 'literal' ? trimmed(r.name) : null
+      return {
+        ...(r.id != null ? { id: r.id } : {}),
+        ...(name ? { messageType: name } : {}),
+        labelFrom: from,
+        idSource: r.source,
+        idExpression: taggingExpression(r, from),
+      }
+    }),
+    label: (r, i) => {
+      const from = r.labelFrom ?? 'literal'
+      if (from === 'value') return 'label from value'
+      if (from === 'firstKey') return 'first object key'
+      return trimmed(r.name) ?? `#${i + 1}`
+    },
+    validate: rules => {
+      const issues = validateOrdered(rules, 32, 'rule', taggingIdentity, ' per topic')
+      for (const r of rules) {
+        const from = r.labelFrom ?? 'literal'
+        if (from === 'literal' && trimmed(r.name) == null) {
+          issues.push({ key: r.key, field: 'name', message: 'a label is required', severity: 'error' })
+        }
+        if (from === 'firstKey' && r.source !== 'value') {
+          issues.push({ key: r.key, field: 'source', message: 'first object key reads the value', severity: 'error' })
+        }
+      }
+      return issues
+    },
+  }
+}
+
+const fieldEntry = (r: DraftRule): PreviewFieldEntry => ({
+  name: trimmed(r.name) ?? '', source: r.source, expression: r.source === 'key' ? null : trimmed(r.expression),
+  type: r.type ?? 'string',
+})
+
+/** Indexed fields of one topic (spec 10); identity is the name, order is display order only. */
+export function indexedFieldKind(maxFields: number): RuleKind {
+  return {
+    id: 'fields',
+    noun: 'field',
+    nounPlural: 'fields',
+    cap: maxFields,
+    candidate: rules => ({ fields: rules.map(fieldEntry) }),
+    fromStored: stored => (stored as IndexedFieldConfig[]).map(fld => ({
+      key: `name:${fld.name}`, name: fld.name, source: fld.source, expression: fld.expression ?? null,
+      type: fld.type as FieldType, origin: 'stored' as const,
+    })),
+    toEntries: rules => rules.map(fieldEntry),
+    label: (r, i) => trimmed(r.name) ?? `#${i + 1}`,
+    validate: rules => {
+      const issues: RuleIssue[] = []
+      if (rules.length > maxFields) issues.push({ key: '', field: 'list', message: `at most ${maxFields} fields`, severity: 'error' })
+      const names = new Map<string, number>()
+      const values = new Map<string, number>()
+      rules.forEach((r, i) => {
+        const name = trimmed(r.name)
+        if (name == null) issues.push({ key: r.key, field: 'name', message: 'a name is required', severity: 'error' })
+        else if (!FIELD_NAME.test(name)) issues.push({ key: r.key, field: 'name', message: 'names match [a-z][a-zA-Z0-9_]{0,62}', severity: 'error' })
+        else if (names.has(name.toLowerCase())) {
+          issues.push({ key: r.key, field: 'name', message: `same name as #${names.get(name.toLowerCase())! + 1} (names compare case-insensitively)`, severity: 'error' })
+        } else names.set(name.toLowerCase(), i)
+        const expression = trimmed(r.expression)
+        if (r.source === 'value' && (expression == null || !JSON_PATH.test(expression) || pathSteps(expression) > FIELD_PATH_MAX_STEPS)) {
+          issues.push({ key: r.key, field: 'expression', message: `a $.a.b[0] path of at most ${FIELD_PATH_MAX_STEPS} steps`, severity: 'error' })
+          return
+        }
+        if (r.source === 'header' && !HEADER_NAME.test(expression ?? '')) {
+          issues.push({ key: r.key, field: 'expression', message: 'a header key matching [A-Za-z0-9._-]{1,128}', severity: 'error' })
+          return
+        }
+        const v = `${r.source}\u0000${r.source === 'key' ? '' : expression}`
+        if (values.has(v)) {
+          issues.push({ key: r.key, field: 'expression', message: `same value as #${values.get(v)! + 1} under another name`, severity: 'warning' })
+        } else values.set(v, i)
+      })
       return issues
     },
   }

@@ -21,7 +21,7 @@ const v1: StoredList = { version: 'v1', rules: [stored(1, 'marketSet', '$.m')] }
 const preview = (extra: Partial<PreviewResponseBody> = {}): PreviewResponseBody => ({
   stamp: 's', messages: [], matcherHits: [], fieldSkips: {}, truncated: false, truncatedReason: null, indexEnabled: true,
   currentPlanUsable: true, conflictCheck: 'all', warnings: [], windowTotal: null, sampleId: 's-1', sampledFrom: 'general',
-  sampledAt: null, compare: { status: 'ok', perType: {} }, suggestions: [], suggestionsTruncated: false, suggestionsCapped: false,
+  sampledAt: null, compare: { status: 'ok', perType: {} }, suggestions: [], suggestionsTruncated: false, suggestionsCapped: false, typeHits: [],
   ...extra,
 })
 
@@ -203,7 +203,7 @@ describe('RuleEditor', () => {
   })
 
   it("a suggestion's Edit fills the add row once; Accept adds at once", async () => {
-    const suggestion = { source: 'value' as const, expression: '$.fid', group: 'coverage', groupSize: 5, present: 5, distinct: 5, agreesWith: null, nameHint: false }
+    const suggestion = { source: 'value' as const, expression: '$.fid', group: 'coverage', groupSize: 5, present: 5, distinct: 5, agreesWith: null, nameHint: false, labelFrom: null, purity: null, entropy: null }
     const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview({ suggestions: [suggestion] }))
     setup()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit $.fid' }))
@@ -354,7 +354,7 @@ describe('entityVerdict', () => {
     messages: [{
       partition: 0, offset: 1, timestamp: '2026-12-10T10:00:00Z', entities: id ? { fixture: id } : {}, matched: {}, fields: {},
       skipped: [], conflicts: [], indexFailed: false, winners: winner == null ? {} : { fixture: winner },
-      stored: { messageType: 'm', entities: stored == null ? null : { fixture: stored } }, storedIn: null,
+      stored: { messageType: 'm', entities: stored == null ? null : { fixture: stored } }, storedIn: null, messageType: null, messageTypeOrdinal: null, fieldIssues: {},
     }],
   })
 

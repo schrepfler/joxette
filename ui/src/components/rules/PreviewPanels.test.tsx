@@ -17,7 +17,7 @@ const view = (offset: number, extra: Partial<MessageView> = {}): MessageView => 
   key: `0:${offset}`, messageType: 'marketSet', draftId: '1', winner: 0, conflicts: [], storedIds: null, changed: null,
   result: {
     partition: 0, offset, timestamp: `2026-12-07T10:00:0${offset % 10}Z`, entities: {}, matched: {}, fields: {}, skipped: [], conflicts: [],
-    indexFailed: false, winners: {}, stored: null, storedIn: null,
+    indexFailed: false, winners: {}, stored: null, storedIn: null, messageType: null, messageTypeOrdinal: null, fieldIssues: {},
   },
   ...extra,
 })
@@ -183,7 +183,7 @@ describe('matcherLabel', () => {
 
 describe('SuggestionsPanel', () => {
   const s: PreviewSuggestion = { source: 'value', expression: '$.coverage.fixtureId', group: 'coverage', groupSize: 23, present: 23,
-    distinct: 9, agreesWith: { ordinal: 0, agreeing: 40, compared: 40 }, nameHint: true }
+    distinct: 9, agreesWith: { ordinal: 0, agreeing: 40, compared: 40 }, nameHint: true, labelFrom: null, purity: null, entropy: null }
 
   it('renders, accepts, edits and dismisses (remembered per topic and type)', () => {
     const onAccept = vi.fn()

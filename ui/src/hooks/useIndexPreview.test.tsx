@@ -9,10 +9,10 @@ import { useIndexPreview } from './useIndexPreview'
 const response = (sampleId: string | null, n = 1): PreviewResponseBody => ({
   stamp: 's', messages: Array.from({ length: n }, (_, i) => ({
     partition: 0, offset: i, timestamp: '2026-12-07T10:00:00Z', entities: {}, matched: {}, fields: {}, skipped: [], conflicts: [],
-    indexFailed: false, winners: {}, stored: null, storedIn: null,
+    indexFailed: false, winners: {}, stored: null, storedIn: null, messageType: null, messageTypeOrdinal: null, fieldIssues: {},
   })), matcherHits: [], fieldSkips: {}, truncated: false, truncatedReason: null, indexEnabled: false, currentPlanUsable: true,
   conflictCheck: 'all', warnings: [], windowTotal: null, sampleId, sampledFrom: 'general', sampledAt: null, compare: null,
-  suggestions: [], suggestionsTruncated: false, suggestionsCapped: false,
+  suggestions: [], suggestionsTruncated: false, suggestionsCapped: false, typeHits: [],
 })
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -74,6 +74,25 @@ export interface IndexPlan {
 /** One entry of `PUT …/matchers` (an `id` keeps that matcher; `messageType` omitted when unnamed). */
 export interface EntityMatcherEntry { id?: number; messageType?: string; idSource: IdSource; idExpression: string | null }
 
+export type LabelFrom = 'literal' | 'value' | 'firstKey'
+
+/** A stored message tagging rule (`GET /topics/{topic}/matchers`); `messageType` is null unless `labelFrom` is `literal`. */
+export interface TaggingRule {
+  topic: string
+  id: number
+  ordinal: number
+  messageType: string | null
+  labelFrom: LabelFrom
+  idSource: IdSource
+  idExpression: string | null
+}
+
+/** One entry of `PUT /topics/{topic}/matchers` (an `id` keeps that rule; `messageType` only for `literal`). */
+export interface TaggingRuleEntry { id?: number; messageType?: string; labelFrom: LabelFrom; idSource: IdSource; idExpression: string | null }
+
+/** A draft tagging rule of the preview's `messageTypes` (`IndexPreviewTaggingRule`); `messageType` null unless `literal`. */
+export interface PreviewTaggingRuleEntry { id?: number; messageType: string | null; labelFrom: LabelFrom; idSource: IdSource; idExpression: string | null }
+
 export interface PreviewMatcherEntry { id?: number; messageType?: string | null; idSource: IdSource; idExpression: string | null }
 /** `FieldRequest`; `position` is optional (list order otherwise). */
 export interface PreviewFieldEntry { name: string; source: IdSource; expression: string | null; type: FieldType; position?: number }
@@ -90,7 +109,10 @@ export interface PreviewRequestBody {
   spread?: 'newest' | 'even'
   sampleId?: string
   compare?: boolean
-  suggest?: { type?: string; kind?: 'messageType' }
+  /** `type`: id suggestions for that entity type; `kind: 'messageType'`: discriminators for tagging rules. Not both. */
+  suggest?: { type: string; kind?: never } | { kind: 'messageType'; type?: never }
+  /** Draft tagging rules in evaluation order; omitted: the backend evaluates the topic's stored rules. */
+  messageTypes?: PreviewTaggingRuleEntry[]
 }
 
 export interface PreviewConflict { type: string; winnerOrdinal: number; winnerId: string; ordinal: number; id: string }
@@ -112,6 +134,12 @@ export interface PreviewMessageResult {
   stored: { messageType: string | null; entities?: Record<string, string[]> | null } | null
   /** For an entity-sampled topic: the entity type whose copy was kept. */
   storedIn: string | null
+  /** The (draft) tagging rules' label; null when no rule labels the message. */
+  messageType: string | null
+  /** The 0-based list position of the deciding tagging rule (draft position for `messageTypes`). */
+  messageTypeOrdinal: number | null
+  /** Why each field in `skipped` was skipped: coerced | invalid | non_scalar | too_long | duplicate_key. */
+  fieldIssues: Record<string, string>
 }
 
 export interface PreviewCompare { status: 'ok' | 'timeout' | 'unavailable'; perType: Record<string, { changed: number; gained: number; lost: number }> }
@@ -125,6 +153,12 @@ export interface PreviewSuggestion {
   distinct: number
   agreesWith: { ordinal: number; agreeing: number; compared: number } | null
   nameHint: boolean
+  /** Discriminators only (`suggest.kind: 'messageType'`): `firstKey` has no expression. Null for id suggestions. */
+  labelFrom: 'value' | 'firstKey' | null
+  /** Discriminators with at least two stored message types: share mapping, by majority, to its own stored type. */
+  purity: number | null
+  /** Discriminators otherwise: normalised Shannon entropy of the values. */
+  entropy: number | null
 }
 
 export interface PreviewResponseBody {
@@ -149,6 +183,8 @@ export interface PreviewResponseBody {
   suggestionsTruncated: boolean
   /** A candidate cap dropped fields of uncovered messages, so a suggestion may be missing. */
   suggestionsCapped: boolean
+  /** Per tagging rule position that decided at least one evaluated message, its count. */
+  typeHits: { ordinal: number; hits: number }[]
 }
 
 interface Sent<T> { data: T; etag: string | null }
@@ -192,6 +228,24 @@ export const ruleEditorApi = {
     const r = await send<MatcherConfig[]>(`/entities/${enc(type)}/sources/${enc(topic)}/matchers`,
       { method: 'PUT', body: JSON.stringify(entries), ifMatch })
     return { version: requireVersion(r.etag, 'PUT matchers'), items: r.data }
+  },
+
+  /** The ordered tagging rules; the body is a bare array, the version only the `ETag`. */
+  async getTaggingRules(topic: string): Promise<VersionedList<TaggingRule>> {
+    const r = await send<TaggingRule[]>(`/topics/${enc(topic)}/matchers`)
+    return { version: requireVersion(r.etag, 'GET tagging rules'), items: r.data }
+  },
+
+  async putTaggingRules(topic: string, entries: TaggingRuleEntry[], ifMatch: string | null): Promise<VersionedList<TaggingRule>> {
+    const r = await send<TaggingRule[]>(`/topics/${enc(topic)}/matchers`, { method: 'PUT', body: JSON.stringify(entries), ifMatch })
+    return { version: requireVersion(r.etag, 'PUT tagging rules'), items: r.data }
+  },
+
+  /** The stored field list and its version (`storedFields`, `fieldsVersion` of the plan; the backend always sends both). */
+  async getIndexFields(topic: string): Promise<VersionedList<IndexedFieldConfig>> {
+    const plan = await ruleEditorApi.getIndexPlan(topic)
+    if (plan.fieldsVersion == null) throw new Error('GET index plan answered without fieldsVersion (an older backend?)')
+    return { version: plan.fieldsVersion, items: plan.storedFields ?? plan.fields }
   },
 
   async getIndexPlan(topic: string): Promise<IndexPlan> {

@@ -132,6 +132,44 @@ describe('ruleEditorApi', () => {
     expect((fetchMock.mock.calls[0][1].headers as Record<string, string>)[PREVIEW_SESSION_HEADER]).toBeUndefined()
   })
 
+  it('reads tagging rules as a bare array with the version from the ETag', async () => {
+    const rule = { topic: 'feed', id: 3, ordinal: 0, messageType: null, labelFrom: 'firstKey', idSource: 'value', idExpression: null }
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, [rule], { ETag: '"t1"' }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await ruleEditorApi.getTaggingRules('feed.v1')).toEqual({ version: 't1', items: [rule] })
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/topics\/feed\.v1\/matchers$/)
+  })
+
+  it('refuses tagging rules without an ETag (a later PUT must not become unconditional)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => respond(200, [])))
+    await expect(ruleEditorApi.getTaggingRules('feed')).rejects.toThrow(/ETag/)
+    await expect(ruleEditorApi.putTaggingRules('feed', [], 't1')).rejects.toThrow(/ETag/)
+  })
+
+  it('puts tagging rules with If-Match and takes the new version from the ETag', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(respond(200, [], { ETag: '"t2"' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const entries = [{ labelFrom: 'firstKey' as const, idSource: 'value' as const, idExpression: null }]
+    expect(await ruleEditorApi.putTaggingRules('feed', entries, 't1')).toEqual({ version: 't2', items: [] })
+    const init = fetchMock.mock.calls[0][1] as RequestInit
+    expect(init.method).toBe('PUT')
+    expect((init.headers as Record<string, string>)['If-Match']).toBe('"t1"')
+    expect(JSON.parse(init.body as string)).toEqual(entries)
+  })
+
+  it('reads the stored index fields with their version from the plan', async () => {
+    const stored = [{ name: 'a', source: 'value', expression: '$.a', type: 'long' }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(200, {
+      enabled: true, stamp: 's', fields: [], entities: [], variantShredding: false, fieldsVersion: 'f1', storedFields: stored,
+    })))
+    expect(await ruleEditorApi.getIndexFields('feed')).toEqual({ version: 'f1', items: stored })
+  })
+
+  it('refuses a plan without fieldsVersion (an older backend: no conditional save possible)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(200, { enabled: true, stamp: null, fields: [], entities: [], variantShredding: false })))
+    await expect(ruleEditorApi.getIndexFields('feed')).rejects.toThrow(/fieldsVersion/)
+  })
+
   it('throws when a PUT answers without an ETag', async () => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => respond(200, [])))
     await expect(ruleEditorApi.putEntityMatchers('t', 'f', [], 'v1')).rejects.toThrow(/ETag/)

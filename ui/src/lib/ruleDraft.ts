@@ -1,10 +1,9 @@
-import type { FieldType, IdSource } from '../api/ruleEditor'
+import type { FieldType, IdSource, LabelFrom } from '../api/ruleEditor'
 
 /** Spec 5.2: the editor's client-side draft of one ordered rule list, as pure data and a reducer. */
 export type RuleSource = IdSource
-export type LabelFrom = 'literal' | 'value' | 'firstKey'
 /** Declared once, in the API module; re-exported for the editor code. */
-export type { FieldType }
+export type { FieldType, LabelFrom }
 
 export interface DraftRule {
   /** Client-only stable key: `id:<id>` / `name:<name>` for stored rules, a random one for added rules. */
@@ -107,6 +106,24 @@ export function rowMarker(d: Draft, r: DraftRule): 'added' | 'edited' | 'moved' 
   const kept = d.rules.filter(x => x.origin === 'stored').map(x => x.key)
   const baseKept = d.base.filter(x => kept.includes(x.key)).map(x => x.key)
   return kept.indexOf(r.key) !== baseKept.indexOf(r.key) ? 'moved' : null
+}
+
+/** Indexed fields: stored fields still under their stored name keep their type locked (spec 10). */
+export function lockedFieldTypes(d: Draft): Set<string> {
+  const out = new Set<string>()
+  for (const r of d.rules) {
+    const b = d.base.find(x => x.key === r.key)
+    if (r.origin === 'stored' && b && norm(b.name) === norm(r.name)) out.add(r.key)
+  }
+  return out
+}
+
+/** Indexed fields renamed in the draft: a rename is delete + add (readers see a new field). */
+export function renamedFields(d: Draft): DraftRule[] {
+  return d.rules.filter(r => {
+    const b = d.base.find(x => x.key === r.key)
+    return r.origin === 'stored' && b != null && norm(b.name) !== norm(r.name)
+  })
 }
 
 export const removedRules = (d: Draft): DraftRule[] => d.base.filter(b => !d.rules.some(r => r.key === b.key))

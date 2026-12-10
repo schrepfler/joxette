@@ -9,13 +9,13 @@ const msg = (offset: number, type: string | null, id: string | null, winner: num
   extra: Partial<PreviewMessageResult> = {}): PreviewMessageResult => ({
   partition: 0, offset, timestamp: new Date(Date.UTC(2026, 11, 7, 10, 1) + offset * 1000).toISOString(),
   entities: id == null ? {} : { fixture: id }, matched: {}, fields: {}, skipped: [], conflicts: [], indexFailed: false,
-  winners: winner == null ? {} : { fixture: winner }, stored: { messageType: type, entities: null }, storedIn: null, ...extra,
+  winners: winner == null ? {} : { fixture: winner }, stored: { messageType: type, entities: null }, storedIn: null, messageType: null, messageTypeOrdinal: null, fieldIssues: {}, ...extra,
 })
 
 const resp = (messages: PreviewMessageResult[], extra: Partial<PreviewResponseBody> = {}): PreviewResponseBody => ({
   stamp: 's', messages, matcherHits: [], fieldSkips: {}, truncated: false, truncatedReason: null, indexEnabled: true,
   currentPlanUsable: true, conflictCheck: 'all', warnings: [], windowTotal: null, sampleId: null, sampledFrom: null,
-  sampledAt: null, compare: null, suggestions: [], suggestionsTruncated: false, suggestionsCapped: false, ...extra,
+  sampledAt: null, compare: null, suggestions: [], suggestionsTruncated: false, suggestionsCapped: false, typeHits: [], ...extra,
 })
 
 const labels = ['marketSet', '#2', 'fixture']
