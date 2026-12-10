@@ -7,6 +7,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -18,7 +19,9 @@ import java.util.regex.Pattern;
 /**
  * Spec 11.7 ledger keys. Digest = HMAC-SHA-256(key, entity_type || 0x00 || entity_id). Keys are stable across restarts
  * and nodes (no random per-process key). Without a configured key a fixed derived key (id {@code derived}, secret =
- * SHA-256 of {@value #DERIVED_CONSTANT}) is used, so erasures are never blocked. Secrets never leave this class.
+ * SHA-256 of {@value #DERIVED_CONSTANT}) is used, so erasures are never blocked. Secrets are never logged or
+ * serialised: {@link Key#toString()} names only the id, {@link Key#secret()} hands out a copy, and error messages name
+ * the property and key id only.
  */
 public final class ErasureLedgerKeys {
 
@@ -27,7 +30,28 @@ public final class ErasureLedgerKeys {
     static final Pattern KEY_ID = Pattern.compile("[a-z0-9-]{1,32}");
     static final int MIN_SECRET_BYTES = 32;
 
+    /** A ledger key; equal by id and secret content. */
     public record Key(String id, byte[] secret) {
+        public Key {
+            secret = secret.clone();
+        }
+
+        /** A copy: the key's own bytes can't be changed through it. */
+        @Override
+        public byte[] secret() {
+            return secret.clone();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Key k && id.equals(k.id) && MessageDigest.isEqual(secret, k.secret);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * id.hashCode() + Arrays.hashCode(secret);
+        }
+
         @Override
         public String toString() {
             return "Key[" + id + "]";
@@ -57,7 +81,7 @@ public final class ErasureLedgerKeys {
             if (previous == null || previous.isBlank()) continue;
             Key k = parse("joxette.security.erasure-ledger-previous-keys", previous);
             Key clash = all.putIfAbsent(k.id(), k);
-            if (clash != null && !MessageDigest.isEqual(clash.secret(), k.secret())) {
+            if (clash != null && !clash.equals(k)) {
                 throw new IllegalStateException("joxette.security.erasure-ledger-previous-keys: key id '" + k.id()
                         + "' is configured twice with different secrets");
             }
@@ -108,7 +132,7 @@ public final class ErasureLedgerKeys {
     public byte[] digest(Key key, String entityType, String entityId) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(key.secret(), "HmacSHA256"));
+            mac.init(new SecretKeySpec(key.secret, "HmacSHA256"));   // the field: no copy per digest
             mac.update(entityType.getBytes(StandardCharsets.UTF_8));
             mac.update((byte) 0);
             mac.update(entityId.getBytes(StandardCharsets.UTF_8));

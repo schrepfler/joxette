@@ -17,6 +17,8 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -75,12 +77,13 @@ public class ErasureLedger {
 
     /** Records that {@code (type, id)} was erased, under the current key; idempotent. */
     public void recordErasure(String entityType, String entityId) throws SQLException {
+        byte[] digest = keys.digest(keys.current(), entityType, entityId);   // outside the shared monitor
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO entity_erasures (entity_type, key_id, id_digest, "
                     + "erased_at) VALUES (?, ?, ?, now()) ON CONFLICT DO NOTHING")) {
                 ps.setString(1, entityType);
                 ps.setString(2, keys.current().id());
-                ps.setBytes(3, keys.digest(keys.current(), entityType, entityId));
+                ps.setBytes(3, digest);
                 ps.executeUpdate();
             }
         }
@@ -89,15 +92,19 @@ public class ErasureLedger {
     /** Whether {@code (type, id)} was erased under any known key (the ledger is looked up by digest, never loaded whole). */
     public boolean isErased(String entityType, String entityId) throws SQLException {
         StringJoiner any = new StringJoiner(" OR ", "(", ")");
-        for (int i = 0; i < keys.all().size(); i++) any.add("(key_id = ? AND id_digest = ?)");
+        List<byte[]> digests = new ArrayList<>();   // computed outside the shared monitor
+        for (ErasureLedgerKeys.Key k : keys.all()) {
+            any.add("(key_id = ? AND id_digest = ?)");
+            digests.add(keys.digest(k, entityType, entityId));
+        }
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("SELECT 1 FROM entity_erasures WHERE entity_type = ? AND "
                     + any + " LIMIT 1")) {
                 int p = 1;
                 ps.setString(p++, entityType);
-                for (ErasureLedgerKeys.Key k : keys.all()) {
-                    ps.setString(p++, k.id());
-                    ps.setBytes(p++, keys.digest(k, entityType, entityId));
+                for (int i = 0; i < keys.all().size(); i++) {
+                    ps.setString(p++, keys.all().get(i).id());
+                    ps.setBytes(p++, digests.get(i));
                 }
                 try (ResultSet rs = ps.executeQuery()) {
                     return rs.next();
@@ -144,13 +151,18 @@ public class ErasureLedger {
         return now;
     }
 
+    /** Closes the row {@link #recordRebuildStart()} wrote; {@code started} is matched at the column's microseconds. */
     public void recordRebuildEnd(Instant started) throws SQLException {
+        int updated;
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("UPDATE known_entities_rebuilds SET finished_at = now() "
                     + "WHERE started_at = ? AND finished_at IS NULL")) {
-                ps.setObject(1, OffsetDateTime.ofInstant(started, ZoneOffset.UTC));
-                ps.executeUpdate();
+                ps.setObject(1, OffsetDateTime.ofInstant(started.truncatedTo(ChronoUnit.MICROS), ZoneOffset.UTC));
+                updated = ps.executeUpdate();
             }
+        }
+        if (updated != 1) {
+            log.warn("Closing the known_entities rebuild started at {} updated {} rows (expected 1)", started, updated);
         }
     }
 

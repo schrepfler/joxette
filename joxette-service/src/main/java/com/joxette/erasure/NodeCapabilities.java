@@ -28,6 +28,8 @@ public class NodeCapabilities {
     private final Connection duckDB;
     private final String node;
     private final List<String> capabilities;
+    /** Whether the last {@link #publish()} failed: a persistent failure logs one WARN, not one per heartbeat. */
+    private volatile boolean failing;
 
     @Autowired
     public NodeCapabilities(Connection duckDB) {
@@ -44,19 +46,36 @@ public class NodeCapabilities {
         return capabilities;
     }
 
+    /**
+     * Upserts this node's row. Never throws (it runs inside the heartbeat): the first failure is a WARN, repeats while it
+     * keeps failing are DEBUG, and the first success after a failure is an INFO.
+     */
     @PostConstruct
     public void publish() {
         String joined = String.join(",", capabilities);   // capability names never contain commas
-        synchronized (duckDB) {
-            try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO node_capabilities (node, capabilities, updated_at) "
-                    + "VALUES (?, string_split(CAST(? AS VARCHAR), ','), now()) ON CONFLICT (node) DO UPDATE SET "
-                    + "capabilities = excluded.capabilities, updated_at = excluded.updated_at")) {
-                ps.setString(1, node);
-                ps.setString(2, joined);
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                log.warn("Could not write node_capabilities for {}: {}", node, e.getMessage());
+        try {
+            synchronized (duckDB) {
+                try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO node_capabilities (node, capabilities, "
+                        + "updated_at) VALUES (?, string_split(CAST(? AS VARCHAR), ','), now()) ON CONFLICT (node) DO UPDATE "
+                        + "SET capabilities = excluded.capabilities, updated_at = excluded.updated_at")) {
+                    ps.setString(1, node);
+                    ps.setString(2, joined);
+                    ps.executeUpdate();
+                }
             }
+        } catch (SQLException | RuntimeException e) {
+            if (!failing) {
+                failing = true;
+                log.warn("Could not write node_capabilities for {} (repeats are logged at DEBUG until it succeeds): {}",
+                        node, e.getMessage());
+            } else {
+                log.debug("Could not write node_capabilities for {}: {}", node, e.getMessage());
+            }
+            return;
+        }
+        if (failing) {
+            failing = false;
+            log.info("node_capabilities for {} written again", node);
         }
     }
 

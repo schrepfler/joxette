@@ -3,6 +3,7 @@ package com.joxette.erasure;
 import com.joxette.config.JoxetteProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.HexFormat;
@@ -57,6 +58,46 @@ class ErasureLedgerKeysTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("joxette.security.erasure-ledger-key")
                 .satisfies(e -> assertThat(e.getMessage()).doesNotContain("AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"nocolon", "Bad:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", "k0:AQID"})
+    void aMalformedPreviousKeyNamesThePreviousKeysProperty(String raw) {
+        assertThatThrownBy(() -> ErasureLedgerKeys.from(security(K1, List.of(raw))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("joxette.security.erasure-ledger-previous-keys")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("AQID"));
+    }
+
+    /** A key id configured twice with different secrets fails, whether both are previous keys or one is the current key. */
+    @ParameterizedTest
+    @CsvSource({"current-and-previous, true", "two-previous, false"})
+    void theSameKeyIdWithDifferentSecretsFails(String name, boolean clashWithCurrent) {
+        String otherK1 = "k1:ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0A=";
+        List<String> previous = clashWithCurrent ? List.of(otherK1) : List.of(K0, "k0:" + K1.substring(3));
+        assertThatThrownBy(() -> ErasureLedgerKeys.from(security(K1, previous)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("joxette.security.erasure-ledger-previous-keys")
+                .hasMessageContaining(clashWithCurrent ? "'k1'" : "'k0'")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("AQID").doesNotContain("ISIj"));
+    }
+
+    @Test
+    void aPreviousKeyRepeatingTheCurrentKeyIsOneKey() {
+        ErasureLedgerKeys keys = ErasureLedgerKeys.from(security(K1, List.of(K1)));
+        assertThat(keys.all()).extracting(ErasureLedgerKeys.Key::id).containsExactly("k1", "derived");
+    }
+
+    @Test
+    void aKeyHandsOutACopyOfItsSecret_andComparesByContent() {
+        ErasureLedgerKeys keys = ErasureLedgerKeys.from(security(K1, List.of()));
+        String before = hex(keys.digest(keys.current(), "order", "42"));
+        keys.current().secret()[0] ^= 1;
+        assertThat(hex(keys.digest(keys.current(), "order", "42"))).isEqualTo(before);
+        ErasureLedgerKeys again = ErasureLedgerKeys.from(security(K1, List.of()));
+        assertThat(again.current()).isEqualTo(keys.current()).hasSameHashCodeAs(keys.current());
+        assertThat(ErasureLedgerKeys.from(security("k1:" + K0.substring(3), List.of())).current())
+                .isNotEqualTo(keys.current());
     }
 
     @Test

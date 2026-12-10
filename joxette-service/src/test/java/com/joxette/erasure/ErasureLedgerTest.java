@@ -132,6 +132,42 @@ class ErasureLedgerTest {
     }
 
     @Test
+    void aRebuildEndMatchesItsStartAtMicrosecondPrecision() throws Exception {
+        ErasureLedger l = ledger("", List.of());
+        Instant started = l.recordRebuildStart();
+        l.recordRebuildEnd(started.plusNanos(700));   // a caller holding a nanosecond Instant still closes its row
+        assertThat(count("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NOT NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void aFailingCapabilityWriteWarnsOnce_andItsRecoveryIsLogged() throws Exception {
+        Logger capsLogger = (Logger) LoggerFactory.getLogger(NodeCapabilities.class);
+        ListAppender<ILoggingEvent> capsLogs = new ListAppender<>();
+        capsLogs.start();
+        capsLogger.addAppender(capsLogs);
+        try {
+            NodeCapabilities caps = new NodeCapabilities(conn, "node-a", List.of(NodeCapabilities.DELETION_LEDGER));
+            try (Statement st = conn.createStatement()) {
+                st.execute("ALTER TABLE node_capabilities RENAME TO node_capabilities_away");
+            }
+            caps.publish();
+            caps.publish();
+            caps.publish();
+            assertThat(capsLogs.list).filteredOn(e -> e.getLevel() == Level.WARN).hasSize(1);
+            try (Statement st = conn.createStatement()) {
+                st.execute("ALTER TABLE node_capabilities_away RENAME TO node_capabilities");
+            }
+            caps.publish();
+            assertThat(capsLogs.list).filteredOn(e -> e.getLevel() == Level.INFO).hasSize(1);
+            assertThat(count("SELECT count(*) FROM node_capabilities WHERE node = 'node-a'")).isEqualTo(1);
+            caps.publish();
+            assertThat(capsLogs.list).filteredOn(e -> e.getLevel().isGreaterOrEqual(Level.INFO)).hasSize(2);
+        } finally {
+            capsLogger.detachAppender(capsLogs);
+        }
+    }
+
+    @Test
     void rowsOfNodesWithoutAnInstanceRowAreReaped() throws Exception {
         new NodeCapabilities(conn, "gone:1", List.of(NodeCapabilities.DELETION_LEDGER)).publish();
         new NodeCapabilities(conn, "me:2", List.of(NodeCapabilities.DELETION_LEDGER)).publish();
