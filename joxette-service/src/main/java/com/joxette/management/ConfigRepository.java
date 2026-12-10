@@ -724,25 +724,38 @@ public class ConfigRepository {
     }
 
     // -------------------------------------------------------------------------
-    // Topic message-type matchers CRUD
+    // Message tagging rules (matcher-editor spec 9.1): ordered, ids, labelFrom
     // -------------------------------------------------------------------------
+
+    public static final int MAX_TAGGING_RULES = 32;
+
+    @FunctionalInterface
+    public interface SqlSupplier<T> {
+        T get() throws SQLException;
+    }
+
+    /**
+     * Runs {@code work} under this repository's {@code synchronized (duckDB)}: a read-decide-write sequence (and the
+     * version a response names) sees no other config writer of this process in between.
+     */
+    public <T> T underConfigLock(SqlSupplier<T> work) throws SQLException {
+        synchronized (duckDB) {
+            return work.get();
+        }
+    }
+
+    /** A topic's stored tagging rules with their version (spec 5.6). */
+    public record VersionedTagging(String version, List<TopicMatcherConfig> rules) {}
 
     public List<TopicMatcherConfig> listTopicMatchers(String topic) throws SQLException {
         List<TopicMatcherConfig> result = new ArrayList<>();
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement(
-                    "SELECT topic, message_type, id_source, id_expression" +
-                    " FROM topic_message_type_matchers WHERE topic = ?" +
-                    " ORDER BY rowid")) {
+                    "SELECT topic, id, ordinal, message_type, label_from, id_source, id_expression"
+                    + " FROM topic_message_type_matchers WHERE topic = ? ORDER BY ordinal")) {
                 ps.setString(1, topic);
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        result.add(new TopicMatcherConfig(
-                                rs.getString("topic"),
-                                rs.getString("message_type"),
-                                IdSource.fromValue(rs.getString("id_source")),
-                                rs.getString("id_expression")));
-                    }
+                    while (rs.next()) result.add(readTaggingRule(rs));
                 }
             }
         }
@@ -753,51 +766,294 @@ public class ConfigRepository {
         List<TopicMatcherConfig> result = new ArrayList<>();
         synchronized (duckDB) {
             try (Statement st = duckDB.createStatement();
-                 ResultSet rs = st.executeQuery(
-                         "SELECT topic, message_type, id_source, id_expression" +
-                         " FROM topic_message_type_matchers ORDER BY topic, rowid")) {
-                while (rs.next()) {
-                    result.add(new TopicMatcherConfig(
-                            rs.getString("topic"),
-                            rs.getString("message_type"),
-                            IdSource.fromValue(rs.getString("id_source")),
-                            rs.getString("id_expression")));
-                }
+                 ResultSet rs = st.executeQuery("SELECT topic, id, ordinal, message_type, label_from, id_source, id_expression"
+                         + " FROM topic_message_type_matchers ORDER BY topic, ordinal")) {
+                while (rs.next()) result.add(readTaggingRule(rs));
             }
         }
         return result;
     }
 
-    public TopicMatcherConfig upsertTopicMatcher(String topic, String messageType,
-                                                  String idSource, String idExpression)
-            throws SQLException {
-        IdSource resolvedIdSource = IdSource.fromValue(idSource);
+    /** The topic's stored rules and their version, read in one critical section on the shared connection. */
+    public VersionedTagging versionedTaggingRules(String topic) throws SQLException {
         synchronized (duckDB) {
-            try (PreparedStatement ps = duckDB.prepareStatement("""
-                    INSERT INTO topic_message_type_matchers (topic, message_type, id_source, id_expression)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT (topic, message_type) DO UPDATE SET
-                        id_source    = excluded.id_source,
-                        id_expression = excluded.id_expression
-                    """)) {
-                ps.setString(1, topic);
-                ps.setString(2, messageType);
-                ps.setString(3, resolvedIdSource.getValue());
-                ps.setString(4, idExpression);
-                ps.executeUpdate();
-            }
+            List<TopicMatcherConfig> rules = listTopicMatchers(topic);
+            return new VersionedTagging(RuleListVersion.taggingRules(rules), rules);
         }
-        return new TopicMatcherConfig(topic, messageType, resolvedIdSource, idExpression);
     }
 
+    /**
+     * Replaces the topic's rules by {@code rules} (also the reorder operation), ordinal = list index, conditional on
+     * {@code ifMatch}, the raw {@code If-Match} value (null, blank or {@code *}: unconditional; see {@link IfMatch}). An
+     * entry carrying one of the topic's ids keeps it; an entry without one gets a new id; the topic's other rules are
+     * deleted. The read, the version check, the rewrite and the re-read the returned version is computed from run in ONE
+     * transaction on this repository's connection. A mismatch is a 412 naming {@code currentVersion}; losing to a
+     * concurrent writer of the config database is a 412 with {@code reason: "concurrent-write"}. Either way nothing
+     * changes.
+     */
+    public VersionedTagging replaceTaggingRules(String topic, List<TopicMatcherConfig> rules, String ifMatch) throws SQLException {
+        List<TopicMatcherConfig> normalized = rules.stream().map(ConfigRepository::normalizeTaggingRule).toList();
+        validateTaggingRules(normalized);
+        boolean conditional = IfMatch.tags(ifMatch) != null;
+        String what = "tagging rules of topic '" + topic + "'";
+        synchronized (duckDB) {
+            VersionedTagging[] after = new VersionedTagging[1];
+            try {
+                inTransaction(() -> {
+                    List<TopicMatcherConfig> current = listTopicMatchers(topic);
+                    String version = RuleListVersion.taggingRules(current);
+                    if (!IfMatch.matches(ifMatch, version)) {
+                        throw PreconditionFailedException.listChanged(what, String.join(", ", IfMatch.tags(ifMatch)), version);
+                    }
+                    Set<Integer> own = new HashSet<>();
+                    for (TopicMatcherConfig r : current) own.add(r.id());
+                    Set<Integer> listed = new HashSet<>();
+                    for (TopicMatcherConfig r : normalized) {
+                        if (r.id() == null) continue;
+                        if (!own.contains(r.id())) {
+                            throw ValidationException.field("rules", "rule id " + r.id() + " does not belong to topic " + topic);
+                        }
+                        if (!listed.add(r.id())) throw ValidationException.field("rules", "rule id " + r.id() + " is listed more than once");
+                    }
+                    rewriteTaggingRules(topic, normalized);
+                    after[0] = versionedTaggingRules(topic);   // the re-read, inside the same transaction
+                });
+            } catch (SQLException e) {
+                if (conditional && ConfigTransactions.lostRace(e)) {
+                    PreconditionFailedException lost = PreconditionFailedException.concurrentWrite(what);
+                    lost.initCause(e);
+                    throw lost;
+                }
+                throw e;
+            }
+            return after[0];
+        }
+    }
+
+    /** Inserts {@code rule} at {@code position} (null = append). */
+    public TopicMatcherConfig insertTaggingRule(String topic, TopicMatcherConfig rule, Integer position) throws SQLException {
+        TopicMatcherConfig r = normalizeTaggingRule(rule).withId(null);
+        synchronized (duckDB) {
+            List<TopicMatcherConfig> list = new ArrayList<>(listTopicMatchers(topic));
+            int at = position == null ? list.size() : position;
+            if (at < 0 || at > list.size()) throw ValidationException.field("position", "must be between 0 and " + list.size());
+            list.add(at, r);
+            if (list.size() > MAX_TAGGING_RULES) throw tooManyTaggingRules();
+            validateTaggingChange(list, at);
+            rewriteTaggingRules(topic, list);
+            return listTopicMatchers(topic).get(at);
+        }
+    }
+
+    /** Changes one rule in place; null arguments keep the current value. */
+    public TopicMatcherConfig updateTaggingRule(String topic, int id, String messageType, LabelFrom labelFrom, IdSource idSource,
+                                                String idExpression) throws SQLException {
+        synchronized (duckDB) {
+            List<TopicMatcherConfig> list = new ArrayList<>(listTopicMatchers(topic));
+            int index = indexOfTaggingRule(list, id);
+            if (index < 0) throw new ResourceNotFoundException("No tagging rule " + id + " for topic " + topic);
+            TopicMatcherConfig old = list.get(index);
+            LabelFrom from = labelFrom == null ? old.labelFrom() : labelFrom;
+            String label = messageType != null ? messageType : from == LabelFrom.LITERAL ? old.messageType() : null;
+            TopicMatcherConfig updated = normalizeTaggingRule(new TopicMatcherConfig(topic, old.id(), old.ordinal(), label, from,
+                    idSource == null ? old.idSource() : idSource, idExpression == null ? old.idExpression() : idExpression));
+            list.set(index, updated);
+            validateTaggingChange(list, index);
+            rewriteTaggingRules(topic, list);
+            return listTopicMatchers(topic).get(index);
+        }
+    }
+
+    public boolean deleteTaggingRuleById(String topic, int id) throws SQLException {
+        synchronized (duckDB) {
+            List<TopicMatcherConfig> list = new ArrayList<>(listTopicMatchers(topic));
+            int index = indexOfTaggingRule(list, id);
+            if (index < 0) return false;
+            list.remove(index);
+            rewriteTaggingRules(topic, list);
+            return true;
+        }
+    }
+
+    /**
+     * Deprecated label-addressed upsert (one release, spec 9.1): exactly one literal rule labelled {@code messageType} is
+     * updated in place; none: a literal rule is appended; several: 409.
+     */
+    @Deprecated
+    public TopicMatcherConfig upsertTopicMatcher(String topic, String messageType, String idSource, String idExpression)
+            throws SQLException {
+        IdSource source = IdSource.fromValue(idSource);
+        synchronized (duckDB) {
+            List<TopicMatcherConfig> list = new ArrayList<>(listTopicMatchers(topic));
+            int index = indexOfLiteral(list, messageType, topic);
+            if (index < 0) return insertTaggingRule(topic, new TopicMatcherConfig(topic, messageType, source, idExpression), null);
+            TopicMatcherConfig old = list.get(index);
+            list.set(index, normalizeTaggingRule(new TopicMatcherConfig(topic, old.id(), old.ordinal(), messageType,
+                    LabelFrom.LITERAL, source, idExpression)));
+            validateTaggingChange(list, index);
+            rewriteTaggingRules(topic, list);
+            return listTopicMatchers(topic).get(index);
+        }
+    }
+
+    /** Deprecated label-addressed delete (one release): false when no literal rule has the label; 409 when several do. */
+    @Deprecated
     public boolean deleteTopicMatcher(String topic, String messageType) throws SQLException {
         synchronized (duckDB) {
-            try (PreparedStatement ps = duckDB.prepareStatement(
-                    "DELETE FROM topic_message_type_matchers WHERE topic = ? AND message_type = ?")) {
-                ps.setString(1, topic);
-                ps.setString(2, messageType);
-                return ps.executeUpdate() > 0;
-            }
+            List<TopicMatcherConfig> list = listTopicMatchers(topic);
+            int index = indexOfLiteral(list, messageType, topic);
+            return index >= 0 && deleteTaggingRuleById(topic, list.get(index).id());
+        }
+    }
+
+    /** Null labelFrom → literal; a blank label or expression → null; labels trimmed. */
+    public static TopicMatcherConfig normalizeTaggingRule(TopicMatcherConfig r) {
+        LabelFrom from = r.labelFrom() == null ? LabelFrom.LITERAL : r.labelFrom();
+        String label = r.messageType() == null || r.messageType().isBlank() ? null : r.messageType().trim();
+        String expression = r.idExpression() == null || r.idExpression().isBlank() ? null : r.idExpression();
+        return new TopicMatcherConfig(r.topic(), r.id(), r.ordinal(), label, from, r.idSource(), expression);
+    }
+
+    /** One rule's own fields (spec 9.1). */
+    public static void validateTaggingRule(TopicMatcherConfig r) {
+        if (r.idSource() == null) throw ValidationException.field("idSource", "is required (key, value or header)");
+        LabelFrom from = r.labelFrom() == null ? LabelFrom.LITERAL : r.labelFrom();
+        if (from == LabelFrom.LITERAL && r.messageType() == null) {
+            throw ValidationException.field("messageType", "is required for labelFrom literal");
+        }
+        if (from != LabelFrom.LITERAL && r.messageType() != null) {
+            throw ValidationException.field("messageType", "must be empty unless labelFrom is literal (the label comes from the message)");
+        }
+        if (from == LabelFrom.FIRST_KEY) {
+            if (r.idSource() != IdSource.VALUE) throw ValidationException.field("idSource", "must be value for labelFrom firstKey");
+            if (r.idExpression() != null) throw ValidationException.field("idExpression", "must be empty for labelFrom firstKey");
+            return;
+        }
+        if (r.idSource() != IdSource.KEY && r.idExpression() == null) {
+            throw ValidationException.field("idExpression", "an expression is required for source " + r.idSource().getValue());
+        }
+    }
+
+    /** At most 32; each rule valid; no exact duplicates (source, expression and labelFrom, whatever the labels). */
+    public static void validateTaggingRules(List<TopicMatcherConfig> rules) {
+        if (rules.size() > MAX_TAGGING_RULES) throw tooManyTaggingRules();
+        Map<String, Integer> seen = new HashMap<>();
+        for (int i = 0; i < rules.size(); i++) {
+            TopicMatcherConfig r = rules.get(i);
+            validateTaggingRule(r);
+            Integer first = seen.putIfAbsent(taggingIdentity(r), i);
+            if (first != null) throw duplicateTaggingRule(rules, first, i);
+        }
+    }
+
+    /** Index of the later rule of the first exact duplicate pair, or -1. */
+    public static int taggingDuplicateOf(List<TopicMatcherConfig> rules) {
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < rules.size(); i++) {
+            if (rules.get(i) == null || rules.get(i).idSource() == null) continue;
+            if (!seen.add(taggingIdentity(rules.get(i)))) return i;
+        }
+        return -1;
+    }
+
+    private void validateTaggingChange(List<TopicMatcherConfig> list, int changed) {
+        TopicMatcherConfig r = list.get(changed);
+        validateTaggingRule(r);
+        String identity = taggingIdentity(r);
+        for (int i = 0; i < list.size(); i++) {
+            if (i != changed && taggingIdentity(list.get(i)).equals(identity)) throw duplicateTaggingRule(list, Math.min(i, changed), Math.max(i, changed));
+        }
+    }
+
+    private static String taggingIdentity(TopicMatcherConfig r) {
+        LabelFrom from = r.labelFrom() == null ? LabelFrom.LITERAL : r.labelFrom();
+        String source = r.idSource() == null ? "" : r.idSource().getValue();
+        String expression = r.idSource() == IdSource.KEY || from == LabelFrom.FIRST_KEY || r.idExpression() == null
+                ? "" : r.idExpression().trim();
+        return source + '\u0000' + expression + '\u0000' + from.wire();
+    }
+
+    private static ValidationException tooManyTaggingRules() {
+        return ValidationException.field("rules", "at most " + MAX_TAGGING_RULES + " tagging rules per topic");
+    }
+
+    private static ValidationException duplicateTaggingRule(List<TopicMatcherConfig> list, int first, int second) {
+        TopicMatcherConfig r = list.get(second);
+        return ValidationException.field("rules", "duplicate rule (" + r.idSource().getValue()
+                + (r.idExpression() == null ? "" : " " + r.idExpression()) + ", labelFrom " + r.labelFrom().wire() + "): "
+                + describeTagging(list, first) + " and " + describeTagging(list, second)
+                + " are the same; the second can never win, remove one");
+    }
+
+    private static String describeTagging(List<TopicMatcherConfig> list, int index) {
+        TopicMatcherConfig r = list.get(index);
+        List<String> parts = new ArrayList<>();
+        if (r.id() != null) parts.add("id " + r.id());
+        if (r.messageType() != null) parts.add("label '" + r.messageType() + "'");
+        return "[" + index + "]" + (parts.isEmpty() ? "" : " (" + String.join(", ", parts) + ")");
+    }
+
+    private static int indexOfTaggingRule(List<TopicMatcherConfig> list, int id) {
+        for (int i = 0; i < list.size(); i++) if (list.get(i).id() != null && list.get(i).id() == id) return i;
+        return -1;
+    }
+
+    private static int indexOfLiteral(List<TopicMatcherConfig> list, String label, String topic) {
+        if (label == null) return -1;
+        int found = -1;
+        for (int i = 0; i < list.size(); i++) {
+            TopicMatcherConfig r = list.get(i);
+            if (r.labelFrom() != LabelFrom.LITERAL || !label.equals(r.messageType())) continue;
+            if (found >= 0) throw new ConflictException("Several tagging rules of topic " + topic + " are labelled '" + label
+                    + "'; address them by id");
+            found = i;
+        }
+        return found;
+    }
+
+    private static TopicMatcherConfig readTaggingRule(ResultSet rs) throws SQLException {
+        return new TopicMatcherConfig(rs.getString("topic"), rs.getInt("id"), rs.getInt("ordinal"), rs.getString("message_type"),
+                LabelFrom.fromWire(rs.getString("label_from")), IdSource.fromValue(rs.getString("id_source")),
+                rs.getString("id_expression"));
+    }
+
+    /** DELETE + INSERT in one transaction; ordinal = list index; kept ids are re-used. */
+    private void rewriteTaggingRules(String topic, List<TopicMatcherConfig> rules) throws SQLException {
+        synchronized (duckDB) {
+            inTransaction(() -> {
+                Set<Integer> existing = new HashSet<>();
+                try (PreparedStatement ps = duckDB.prepareStatement("SELECT id FROM topic_message_type_matchers WHERE topic = ?")) {
+                    ps.setString(1, topic);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) existing.add(rs.getInt(1));
+                    }
+                }
+                try (PreparedStatement del = duckDB.prepareStatement("DELETE FROM topic_message_type_matchers WHERE topic = ?")) {
+                    del.setString(1, topic);
+                    del.executeUpdate();
+                }
+                if (rules.isEmpty()) return;
+                try (PreparedStatement kept = duckDB.prepareStatement("""
+                        INSERT INTO topic_message_type_matchers (topic, ordinal, message_type, label_from, id_source, id_expression, id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)""");
+                     PreparedStatement fresh = duckDB.prepareStatement("""
+                        INSERT INTO topic_message_type_matchers (topic, ordinal, message_type, label_from, id_source, id_expression)
+                        VALUES (?, ?, ?, ?, ?, ?)""")) {
+                    for (int i = 0; i < rules.size(); i++) {
+                        TopicMatcherConfig r = rules.get(i);
+                        boolean keep = r.id() != null && existing.contains(r.id());
+                        PreparedStatement ps = keep ? kept : fresh;
+                        ps.setString(1, topic);
+                        ps.setInt(2, i);
+                        ps.setString(3, r.messageType());
+                        ps.setString(4, (r.labelFrom() == null ? LabelFrom.LITERAL : r.labelFrom()).wire());
+                        ps.setString(5, r.idSource().getValue());
+                        ps.setString(6, r.idExpression());
+                        if (keep) ps.setInt(7, r.id());
+                        ps.executeUpdate();
+                    }
+                }
+            });
         }
     }
 

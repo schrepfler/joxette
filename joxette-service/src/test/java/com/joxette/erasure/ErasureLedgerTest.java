@@ -185,4 +185,11 @@ class ErasureLedgerTest {
         assertThat(count("SELECT count(*) FROM node_capabilities WHERE node = 'node-a' "
                 + "AND list_contains(capabilities, 'deletion-ledger')")).isEqualTo(1);
     }
+
+    @Test
+    void theSpringConstructorAdvertisesTheDeletionLedgerAndTaggingRulesV2() {
+        assertThat(new NodeCapabilities(conn).capabilities())
+                .containsExactly(NodeCapabilities.DELETION_LEDGER, NodeCapabilities.TAGGING_RULES_V2);
+        assertThat(NodeCapabilities.TAGGING_RULES_V2).isEqualTo("tagging-rules-v2");
+    }
 }

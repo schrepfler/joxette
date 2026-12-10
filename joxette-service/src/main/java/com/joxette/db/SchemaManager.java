@@ -84,6 +84,24 @@ public class SchemaManager {
             """;
 
     /**
+     * Matcher-editor spec 9.1: ordered tagging rules. {@code ordinal} is the evaluation order (dense), {@code id} the API
+     * identity; {@code message_type} is the literal label, NULL unless {@code label_from = 'literal'}.
+     */
+    public static final String TOPIC_MESSAGE_TYPE_MATCHERS_DDL = """
+            CREATE TABLE IF NOT EXISTS %s (
+                id            INTEGER PRIMARY KEY DEFAULT nextval('seq_topic_message_type_matchers'),
+                topic         VARCHAR NOT NULL,
+                ordinal       INTEGER NOT NULL CHECK (ordinal >= 0),
+                message_type  VARCHAR,
+                label_from    VARCHAR NOT NULL DEFAULT 'literal' CHECK (label_from IN ('literal', 'value', 'firstKey')),
+                id_source     VARCHAR NOT NULL CHECK (id_source IN ('key', 'value', 'header')),
+                id_expression VARCHAR,
+                UNIQUE (topic, ordinal),
+                CHECK ((label_from = 'literal') = (message_type IS NOT NULL))
+            )
+            """;
+
+    /**
      * Spec 6.1: per-topic indexed fields and the stamp registry (plain DuckDB, never deleted with a topic). A stamp is
      * registered on every router reload; {@code written_from} is set (once) when a reload runs with
      * {@code joxette.index.enabled}, i.e. rows may carry the stamp from then on. NULL: the index never wrote it (the
@@ -476,19 +494,9 @@ public class SchemaManager {
                 )
                 """);
 
-            // Message-type matchers for general cassettes.
-            // Semantics: first matcher whose id_source/id_expression extracts a non-null
-            // value from a message wins; its message_type is stored in the cassette row.
-            stmt.execute("""
-                CREATE TABLE IF NOT EXISTS topic_message_type_matchers (
-                    topic           VARCHAR NOT NULL,
-                    message_type    VARCHAR NOT NULL,
-                    id_source       VARCHAR NOT NULL
-                                      CHECK (id_source IN ('key', 'value', 'header')),
-                    id_expression   VARCHAR NOT NULL,
-                    PRIMARY KEY (topic, message_type)
-                )
-                """);
+            stmt.execute("CREATE SEQUENCE IF NOT EXISTS seq_topic_message_type_matchers START 1");
+            // Ordered tagging rules (spec 9.1); a release-before-P2 table is rebuilt by migrateTopicMessageTypeMatchers.
+            stmt.execute(TOPIC_MESSAGE_TYPE_MATCHERS_DDL.formatted("topic_message_type_matchers"));
 
             stmt.execute("CREATE SEQUENCE IF NOT EXISTS seq_retention_history START 1");
 
@@ -632,6 +640,7 @@ public class SchemaManager {
         // Statement while the outer try-with-resources Statement is still open leaves
         // the connection in a "pending query" state and silently drops the ALTER TABLE.
         migrateEntitySourceMatchers(conn);
+        migrateTopicMessageTypeMatchers(conn);
         migrateCompactionHistory(conn);
         migrateKnownEntities(conn);
         migrateJoxetteInstances(conn);
@@ -922,6 +931,40 @@ public class SchemaManager {
                 st.execute("ALTER TABLE entity_source_matchers_v2 RENAME TO entity_source_matchers");
                 conn.commit();
                 log.info("entity_source_matchers migrated: explicit ordinal, message_type is a label only");
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        }
+    }
+
+    /**
+     * Spec 9.1: rebuilds {@code topic_message_type_matchers} once with ids, {@code ordinal} and {@code label_from}; today's
+     * order ({@code rowid}) becomes the ordinal and every rule is literal, so tagging doesn't change. Runs only when the
+     * table has no {@code ordinal}, in one transaction on the shared connection.
+     */
+    static void migrateTopicMessageTypeMatchers(Connection conn) throws SQLException {
+        synchronized (conn) {
+            if (hasColumn(conn, "topic_message_type_matchers", "ordinal")) return;
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try (Statement st = conn.createStatement()) {
+                st.execute("CREATE SEQUENCE IF NOT EXISTS seq_topic_message_type_matchers START 1");
+                st.execute("DROP TABLE IF EXISTS topic_message_type_matchers_v2");
+                st.execute(TOPIC_MESSAGE_TYPE_MATCHERS_DDL.formatted("topic_message_type_matchers_v2"));
+                st.execute("""
+                        INSERT INTO topic_message_type_matchers_v2
+                            (topic, ordinal, message_type, label_from, id_source, id_expression)
+                        SELECT topic, CAST(row_number() OVER (PARTITION BY topic ORDER BY rowid) - 1 AS INTEGER),
+                               message_type, 'literal', id_source, id_expression
+                        FROM topic_message_type_matchers ORDER BY topic, rowid
+                        """);
+                st.execute("DROP TABLE topic_message_type_matchers");
+                st.execute("ALTER TABLE topic_message_type_matchers_v2 RENAME TO topic_message_type_matchers");
+                conn.commit();
+                log.info("topic_message_type_matchers migrated: ids, explicit ordinal, label_from");
             } catch (SQLException e) {
                 conn.rollback();
                 throw e;

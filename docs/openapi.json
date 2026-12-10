@@ -7883,8 +7883,20 @@
           "topic" : {
             "type" : "string"
           },
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
           "messageType" : {
             "type" : "string"
+          },
+          "labelFrom" : {
+            "type" : "string",
+            "enum" : [ "literal", "value", "firstKey" ]
           },
           "idSource" : {
             "type" : "string",

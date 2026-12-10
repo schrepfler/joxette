@@ -206,17 +206,22 @@ CREATE TABLE IF NOT EXISTS snapshots (
     size_bytes  BIGINT
 );
 
--- Message-type matchers for general cassettes.
--- Semantics: first matcher (in insertion order) whose id_source/id_expression
--- extracts a non-null value from a message wins; its message_type is written to
--- the cassette row.  No match → message_type = NULL.
+-- Ordered message tagging rules (matcher-editor spec 9.1); mirrors
+-- SchemaManager.TOPIC_MESSAGE_TYPE_MATCHERS_DDL. Rules run in `ordinal` order; the first
+-- that extracts a label wins: the literal message_type (label_from = 'literal'), the
+-- extracted value ('value') or the value's first object key ('firstKey'). No match →
+-- the general row's message_type = NULL.
+CREATE SEQUENCE IF NOT EXISTS seq_topic_message_type_matchers START 1;
 CREATE TABLE IF NOT EXISTS topic_message_type_matchers (
-    topic           VARCHAR NOT NULL,
-    message_type    VARCHAR NOT NULL,
-    id_source       VARCHAR NOT NULL
-                      CHECK (id_source IN ('key', 'value', 'header')),
-    id_expression   VARCHAR NOT NULL,
-    PRIMARY KEY (topic, message_type)
+    id            INTEGER PRIMARY KEY DEFAULT nextval('seq_topic_message_type_matchers'),
+    topic         VARCHAR NOT NULL,
+    ordinal       INTEGER NOT NULL CHECK (ordinal >= 0),
+    message_type  VARCHAR,
+    label_from    VARCHAR NOT NULL DEFAULT 'literal' CHECK (label_from IN ('literal', 'value', 'firstKey')),
+    id_source     VARCHAR NOT NULL CHECK (id_source IN ('key', 'value', 'header')),
+    id_expression VARCHAR,
+    UNIQUE (topic, ordinal),
+    CHECK ((label_from = 'literal') = (message_type IS NOT NULL))
 );
 
 

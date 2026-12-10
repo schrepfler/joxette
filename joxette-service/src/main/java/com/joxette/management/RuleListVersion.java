@@ -43,6 +43,27 @@ public final class RuleListVersion {
         return JSON.writeValueAsString(fieldArray(list));
     }
 
+    public static String taggingRules(List<TopicMatcherConfig> list) {
+        return version(taggingArray(list));
+    }
+
+    public static String canonicalTaggingRules(List<TopicMatcherConfig> list) {
+        return JSON.writeValueAsString(taggingArray(list));
+    }
+
+    private static ArrayNode taggingArray(List<TopicMatcherConfig> list) {
+        ArrayNode array = JSON.createArrayNode();
+        for (TopicMatcherConfig r : list) {
+            ObjectNode o = array.addObject();
+            putInt(o, "id", r.id());
+            putText(o, "idExpression", r.idExpression());
+            putText(o, "idSource", r.idSource() == null ? null : r.idSource().getValue());
+            putText(o, "labelFrom", (r.labelFrom() == null ? LabelFrom.LITERAL : r.labelFrom()).wire());
+            putText(o, "messageType", r.messageType());
+        }
+        return array;
+    }
+
     private static ArrayNode entityArray(List<EntitySourceConfig.MatcherConfig> list) {
         ArrayNode array = JSON.createArrayNode();
         for (EntitySourceConfig.MatcherConfig m : list) {

@@ -24,6 +24,8 @@ public class NodeCapabilities {
     private static final Logger log = LoggerFactory.getLogger(NodeCapabilities.class);
 
     public static final String DELETION_LEDGER = "deletion-ledger";
+    /** Matcher-editor spec 9.1: this node reads ordered tagging rules (ids, ordinal, label_from). */
+    public static final String TAGGING_RULES_V2 = "tagging-rules-v2";
 
     private final Connection duckDB;
     private final String node;
@@ -33,7 +35,7 @@ public class NodeCapabilities {
 
     @Autowired
     public NodeCapabilities(Connection duckDB) {
-        this(duckDB, InstanceRegistry.localInstanceId(), List.of(DELETION_LEDGER));
+        this(duckDB, InstanceRegistry.localInstanceId(), List.of(DELETION_LEDGER, TAGGING_RULES_V2));
     }
 
     NodeCapabilities(Connection duckDB, String node, List<String> capabilities) {

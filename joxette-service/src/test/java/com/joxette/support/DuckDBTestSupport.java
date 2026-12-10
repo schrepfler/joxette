@@ -212,14 +212,8 @@ public final class DuckDBTestSupport {
                         expires_at  TIMESTAMPTZ NOT NULL
                     )""");
 
-            st.execute("""
-                    CREATE TABLE IF NOT EXISTS topic_message_type_matchers (
-                        topic           VARCHAR NOT NULL,
-                        message_type    VARCHAR NOT NULL,
-                        id_source       VARCHAR NOT NULL,
-                        id_expression   VARCHAR NOT NULL,
-                        PRIMARY KEY (topic, message_type)
-                    )""");
+            st.execute("CREATE SEQUENCE IF NOT EXISTS seq_topic_message_type_matchers START 1");
+            st.execute(com.joxette.db.SchemaManager.TOPIC_MESSAGE_TYPE_MATCHERS_DDL.formatted("topic_message_type_matchers"));
 
             st.execute("""
                     CREATE TABLE IF NOT EXISTS broker_configs (

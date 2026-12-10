@@ -100,4 +100,17 @@ class RuleListVersionTest {
     void ifMatchParsing(String header, String expected) {
         assertThat(IfMatch.parse(header)).isEqualTo(expected);
     }
+
+    @Test
+    void taggingRuleVector() {
+        List<TopicMatcherConfig> rules = List.of(
+                new TopicMatcherConfig("feed", 1, 0, "marketSet", LabelFrom.LITERAL, IdSource.VALUE, "$.marketSet"),
+                new TopicMatcherConfig("feed", 2, 1, null, LabelFrom.FIRST_KEY, IdSource.VALUE, null),
+                new TopicMatcherConfig("feed", 3, 2, null, LabelFrom.VALUE, IdSource.HEADER, "__TypeId__"));
+        assertThat(RuleListVersion.canonicalTaggingRules(rules)).isEqualTo(
+                "[{\"id\":1,\"idExpression\":\"$.marketSet\",\"idSource\":\"value\",\"labelFrom\":\"literal\",\"messageType\":\"marketSet\"},"
+                        + "{\"id\":2,\"idExpression\":null,\"idSource\":\"value\",\"labelFrom\":\"firstKey\",\"messageType\":null},"
+                        + "{\"id\":3,\"idExpression\":\"__TypeId__\",\"idSource\":\"header\",\"labelFrom\":\"value\",\"messageType\":null}]");
+        assertThat(RuleListVersion.taggingRules(rules)).isEqualTo("c35484ce4941a173");
+    }
 }

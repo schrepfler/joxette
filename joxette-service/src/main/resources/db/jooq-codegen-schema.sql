@@ -135,15 +135,17 @@ CREATE TABLE snapshots (
     size_bytes  BIGINT
 );
 
--- Message-type matchers for general cassettes.
--- First matcher (in insertion order) whose id_source/id_expression extracts a
--- non-null value from a message wins; its message_type is stored in the cassette row.
+-- Ordered message tagging rules (spec 9.1): first rule (by ordinal) that extracts a
+-- label wins; label_from = literal | value | firstKey.
 CREATE TABLE topic_message_type_matchers (
-    topic           VARCHAR NOT NULL,
-    message_type    VARCHAR NOT NULL,
-    id_source       VARCHAR NOT NULL,
-    id_expression   VARCHAR NOT NULL,
-    PRIMARY KEY (topic, message_type)
+    id            INTEGER PRIMARY KEY,
+    topic         VARCHAR NOT NULL,
+    ordinal       INTEGER NOT NULL,
+    message_type  VARCHAR,
+    label_from    VARCHAR NOT NULL,
+    id_source     VARCHAR NOT NULL,
+    id_expression VARCHAR,
+    UNIQUE (topic, ordinal)
 );
 
 -- Named transform pipeline presets.
