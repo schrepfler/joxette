@@ -2,6 +2,7 @@ import type { FieldType, IdSource } from '../api/ruleEditor'
 
 /** Spec 5.2: the editor's client-side draft of one ordered rule list, as pure data and a reducer. */
 export type RuleSource = IdSource
+export type LabelFrom = 'literal' | 'value' | 'firstKey'
 /** Declared once, in the API module; re-exported for the editor code. */
 export type { FieldType }
 
@@ -12,6 +13,7 @@ export interface DraftRule {
   id?: number
   /** Entity matcher Name / tagging label / field name. */
   name: string | null
+  labelFrom?: LabelFrom
   source: RuleSource
   expression: string | null
   type?: FieldType
@@ -21,7 +23,7 @@ export interface DraftRule {
 export interface Draft { baseVersion: string; base: DraftRule[]; rules: DraftRule[] }
 
 export type NewRule = Omit<DraftRule, 'key' | 'origin' | 'id'>
-export type RulePatch = Partial<Pick<DraftRule, 'name' | 'source' | 'expression' | 'type'>>
+export type RulePatch = Partial<Pick<DraftRule, 'name' | 'labelFrom' | 'source' | 'expression' | 'type'>>
 
 export type DraftAction =
   | { type: 'add'; rule: NewRule; at?: number; key?: string }
@@ -50,7 +52,7 @@ const expr = (r: DraftRule): string | null => (r.source === 'key' ? null : norm(
 
 /** Same stored values: names compare trimmed (empty = none), expressions trimmed, key rules ignore the expression. */
 export function sameRule(a: DraftRule, b: DraftRule): boolean {
-  return norm(a.name) === norm(b.name) && a.source === b.source
+  return norm(a.name) === norm(b.name) && (a.labelFrom ?? 'literal') === (b.labelFrom ?? 'literal') && a.source === b.source
     && expr(a) === expr(b) && (a.type ?? null) === (b.type ?? null)
 }
 
@@ -145,11 +147,22 @@ export const draftStorageKey = (kind: string, topic: string, scope?: string): st
   `joxette:rule-draft:${kind}:${topic}${scope ? `:${scope}` : ''}`
 
 /** The draft survives a reload (sessionStorage, spec 5.2); storage can be missing or full, so every access is guarded. */
-export function saveDraft(key: string, d: Draft): void {
+const SOURCES_OK = ['key', 'value', 'header']
+const validRule = (r: unknown): boolean => {
+  if (r == null || typeof r !== 'object') return false
+  const x = r as Record<string, unknown>
+  return typeof x.key === 'string' && SOURCES_OK.includes(x.source as string) && (x.origin === 'stored' || x.origin === 'added')
+    && (x.name == null || typeof x.name === 'string') && (x.expression == null || typeof x.expression === 'string')
+}
+
+/** True when the draft was persisted. */
+export function saveDraft(key: string, d: Draft): boolean {
   try {
     sessionStorage.setItem(key, JSON.stringify(d))
+    return true
   } catch {
     // storage full or unavailable: the draft lives in memory only
+    return false
   }
 }
 
@@ -158,7 +171,11 @@ export function loadDraft(key: string): Draft | null {
     const raw = sessionStorage.getItem(key)
     if (!raw) return null
     const d = JSON.parse(raw) as Draft
-    if (d == null || typeof d.baseVersion !== 'string' || !Array.isArray(d.base) || !Array.isArray(d.rules)) return null
+    if (d == null || typeof d.baseVersion !== 'string' || !Array.isArray(d.base) || !Array.isArray(d.rules)
+      || !d.base.every(validRule) || !d.rules.every(validRule)) {
+      clearDraft(key)
+      return null
+    }
     return d
   } catch {
     return null

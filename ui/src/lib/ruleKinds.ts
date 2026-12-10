@@ -6,7 +6,7 @@ export type RuleKindId = 'entity' | 'tagging' | 'fields'
 
 export interface RuleIssue {
   key: string
-  field: 'name' | 'source' | 'expression' | 'type' | 'list'
+  field: 'name' | 'source' | 'expression' | 'type' | 'labelFrom' | 'list'
   message: string
   severity: 'error' | 'warning'
 }
@@ -45,7 +45,7 @@ export function validateOrdered(rules: DraftRule[], cap: number, noun: string, i
   }
   const first = new Map<string, number>()
   rules.forEach((r, i) => {
-    if (r.source !== 'key' && trimmed(r.expression) == null ) {
+    if (r.source !== 'key' && trimmed(r.expression) == null && r.labelFrom !== 'firstKey') {
       issues.push({ key: r.key, field: 'expression', message: `an expression is required for source ${r.source}`, severity: 'error' })
       return
     }
@@ -78,7 +78,7 @@ export function entityMatcherKind(type: string): RuleKind {
           ...(r.id != null ? { id: r.id } : {}),
           messageType: trimmed(r.name),
           idSource: r.source,
-          idExpression: r.source === 'key' ? r.expression : trimmed(r.expression),
+          idExpression: r.source === 'key' ? null : trimmed(r.expression),
         })),
       },
     }),
@@ -96,7 +96,7 @@ export function entityMatcherKind(type: string): RuleKind {
         ...(r.id != null ? { id: r.id } : {}),
         ...(name ? { messageType: name } : {}),
         idSource: r.source,
-        idExpression: r.source === 'key' ? r.expression : trimmed(r.expression),
+        idExpression: r.source === 'key' ? null : trimmed(r.expression),
       }
     }),
     label: (r, i) => trimmed(r.name) ?? `#${i + 1}`,
@@ -106,7 +106,7 @@ export function entityMatcherKind(type: string): RuleKind {
         const e = r.source === 'value' ? trimmed(r.expression) : null
         if (e && /\.\.|\*|\?\(|,/.test(e)) {
           issues.push({ key: r.key, field: 'expression', severity: 'warning',
-            message: 'checked for conflicts on 1 in conflict-sample-every messages at ingest (joxette.index.conflict-sample-every)' })
+            message: 'checked for conflicts on a sample of messages at ingest (1 in joxette.index.conflict-sample-every)' })
         }
       }
       return issues

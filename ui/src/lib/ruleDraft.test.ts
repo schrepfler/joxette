@@ -97,6 +97,30 @@ describe('session storage', () => {
     expect(loadDraft(key)).toBeNull()
   })
 
+  it.each([
+    ['a non-object rule', { ...d0, rules: [1] }],
+    ['a rule without a key', { ...d0, rules: [{ source: 'value', origin: 'added' }] }],
+    ['a bad source', { ...d0, base: [{ key: 'a', source: 'x', origin: 'stored' }] }],
+    ['a bad origin', { ...d0, rules: [{ key: 'a', source: 'key', origin: 'z' }] }],
+  ])('drops and clears a draft with %s', (_n, bad) => {
+    sessionStorage.setItem('k', JSON.stringify(bad))
+    expect(loadDraft('k')).toBeNull()
+    expect(sessionStorage.getItem('k')).toBeNull()
+  })
+
+  it('saveDraft reports whether it persisted', () => {
+    expect(saveDraft('k', d0)).toBe(true)
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full') })
+    expect(saveDraft('k', d0)).toBe(false)
+    spy.mockRestore()
+  })
+
+  it('treats labelFrom absent as literal', () => {
+    const e = draftReducer(d0, { type: 'edit', key: 'id:1', patch: { labelFrom: 'literal' } })
+    expect(isDirty(e)).toBe(false)
+    expect(isDirty(draftReducer(d0, { type: 'edit', key: 'id:1', patch: { labelFrom: 'value' } }))).toBe(true)
+  })
+
   it('ignores a malformed entry', () => {
     sessionStorage.setItem('k', '{"baseVersion":1}')
     expect(loadDraft('k')).toBeNull()

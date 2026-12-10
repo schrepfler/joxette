@@ -46,12 +46,24 @@ describe('entityMatcherKind', () => {
   it('marks Jayway expressions beyond simple paths as sampled for conflicts', () => {
     const issues = issuesFor(kind.validate([rule('a', 'value', '$..fixtureId')]), 'a')
     expect(issues).toEqual([{ key: 'a', field: 'expression', severity: 'warning',
-      message: 'checked for conflicts on 1 in conflict-sample-every messages at ingest (joxette.index.conflict-sample-every)' }])
+      message: 'checked for conflicts on a sample of messages at ingest (1 in joxette.index.conflict-sample-every)' }])
   })
 
   it('refuses more than 32 matchers', () => {
     const many = Array.from({ length: 33 }, (_, i) => rule(`k${i}`, 'value', `$.f${i}`))
     expect(kind.validate(many).some(i => i.field === 'list')).toBe(true)
+  })
+})
+
+describe('labelFrom firstKey', () => {
+  it('needs no expression', () => {
+    const r = { ...rule('a', 'value', null), labelFrom: 'firstKey' as const }
+    expect(issuesFor(kind.validate([r]), 'a')).toEqual([])
+  })
+
+  it('sends a null expression for source key', () => {
+    expect(kind.toEntries([rule('a', 'key', 'junk')])).toEqual([{ idSource: 'key', idExpression: null }])
+    expect(kind.candidate([rule('a', 'key', 'junk')]).entities?.fixture[0].idExpression).toBeNull()
   })
 })
 
