@@ -223,7 +223,10 @@ public class IndexPreviewService {
         List<PreviewSampler.SampledMessage> suppliedMessages = supplied ? supplied(topic, req.messages()) : null;
         SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);
         PreviewSampleCache.Entry entry = req.sampleId() != null ? cached(topic, tc, req.sampleId()) : null;
+        boolean compare = Boolean.TRUE.equals(req.compare());
         CancelToken evaluation = sessions.beginEvaluation(session);
+        // one caller deadline for sampling and compare (spec 7.8); a sampleId request has it whole for a missing compare
+        Deadline deadline = Deadline.in(SAMPLING_BUDGET);
         PreviewSampler.Sample sample;
         String sampleId = null;
         if (spec == null) {
@@ -234,20 +237,98 @@ public class IndexPreviewService {
             String kind = sourceKind(tc);
             String key = spec.key(kind);
             PreviewSampler.Source source = source(topic, tc, stored);
-            Deadline deadline = Deadline.in(SAMPLING_BUDGET);
             try {
-                // the session key names the topic: a session previewing two topics never shares their samples
-                entry = sessions.sample(session, topic + "|" + key, deadline,
-                        token -> cache.put(topic, kind, key, sampleWith(source, spec, deadline, token)));
+                // the session key names the topic: a session previewing two topics never shares their samples. Compare
+                // runs as part of the sampling (same deadline and token), so requests attached to it share it too.
+                entry = sessions.sample(session, topic + "|" + key, deadline, token -> {
+                    PreviewSampleCache.Entry e = cache.put(topic, kind, key, sampleWith(source, spec, deadline, token));
+                    if (compare) {
+                        try {
+                            storedIds(e, candidate, topic, deadline, token);
+                        } catch (QueryCancelledException cancelled) {
+                            cache.remove(e.id());   // nobody received its id
+                            throw cancelled;
+                        }
+                    }
+                    return e;
+                });
             } catch (QueryCancelledException e) {
                 throw superseded();
             }
             sample = entry.sample();
             sampleId = entry.id();
         }
+        Map<String, PreviewCompare.Stored> storedIds = null;
+        if (compare && entry != null) {
+            // kept with the sample: only types the sampling didn't compare (a sample taken without compare, or another
+            // draft's types) are looked up here, before evaluating, with a token of their own: a superseded request still
+            // finishes (and keeps) the lookup the next request of the session waits for, bounded by its deadline
+            storedIds = storedIds(entry, candidate, topic, deadline, new CancelToken());
+        }
         if (evaluation.isCancelled()) throw superseded();
         Evaluated ev = evaluate(candidate, sample.messages(), evaluation, req.suggest() != null);
-        return response(candidate, topic, sample, ev, warnings, sampleId, null, List.of(), false);
+        CompareView compareView = null;
+        if (storedIds != null) {
+            Compared c = compare(storedIds, ev);
+            compareView = c.view();
+            ev = c.evaluated();
+        }
+        return response(candidate, topic, sample, ev, warnings, sampleId, compareView, List.of(), false);
+    }
+
+    /** The stored ids per candidate type for the entry's sample, each looked up at most once per sample (spec 7.8). */
+    private Map<String, PreviewCompare.Stored> storedIds(PreviewSampleCache.Entry entry, TopicIndexPlan candidate, String topic,
+                                                        Deadline deadline, CancelToken token) {
+        Map<String, PreviewCompare.Stored> byType = new TreeMap<>();
+        for (String type : candidate.entityTypes()) {
+            byType.put(type, entry.stored(type, deadline,
+                    () -> PreviewCompare.storedIds(executor, type, topic, entry.sample().messages(), deadline, token)));
+        }
+        return byType;
+    }
+
+    private record Compared(CompareView view, Evaluated evaluated) {}
+
+    /**
+     * Per type compared, over the evaluated messages: changed = stored ids and the draft id not among them, gained = none
+     * stored and a draft id, lost = stored ids and no draft id. The first non-ok type's status (by type name) is the
+     * overall status; its totals and per-message ids are omitted. Per message {@code stored.entities} lists the compared
+     * types' ids.
+     */
+    private static Compared compare(Map<String, PreviewCompare.Stored> storedIds, Evaluated ev) {
+        String status = PreviewCompare.OK;
+        Map<String, PreviewCompare.Stored> byType = new TreeMap<>();
+        for (Map.Entry<String, PreviewCompare.Stored> e : storedIds.entrySet()) {
+            if (!e.getValue().status().equals(PreviewCompare.OK)) {
+                if (status.equals(PreviewCompare.OK)) status = e.getValue().status();
+                continue;
+            }
+            byType.put(e.getKey(), e.getValue());
+        }
+        Map<String, long[]> totals = new TreeMap<>();
+        byType.keySet().forEach(type -> totals.put(type, new long[3]));
+        List<MessageResult> withStored = new ArrayList<>(ev.messages().size());
+        for (MessageResult mr : ev.messages()) {
+            PreviewSampler.Pos pos = new PreviewSampler.Pos(mr.partition(), mr.offset());
+            Map<String, List<String>> stored = new TreeMap<>();
+            for (Map.Entry<String, PreviewCompare.Stored> e : byType.entrySet()) {
+                List<String> ids = e.getValue().ids().getOrDefault(pos, List.of());
+                stored.put(e.getKey(), ids);
+                String draft = mr.entities().get(e.getKey());
+                long[] t = totals.get(e.getKey());
+                if (!ids.isEmpty() && draft != null && !ids.contains(draft)) t[0]++;
+                if (ids.isEmpty() && draft != null) t[1]++;
+                if (!ids.isEmpty() && draft == null) t[2]++;
+            }
+            String messageType = mr.stored() == null ? null : mr.stored().messageType();
+            withStored.add(new MessageResult(mr.partition(), mr.offset(), mr.timestamp(), mr.entities(), mr.matched(),
+                    mr.fields(), mr.skipped(), mr.conflicts(), mr.indexFailed(), mr.winners(),
+                    new StoredView(messageType, stored), mr.storedIn()));
+        }
+        Map<String, CompareTotals> perType = new TreeMap<>();
+        totals.forEach((type, t) -> perType.put(type, new CompareTotals(t[0], t[1], t[2])));
+        return new Compared(new CompareView(status, perType),
+                new Evaluated(withStored, ev.matcherHits(), ev.fieldSkips(), ev.timedOut(), ev.parsed(), ev.remainingMillis()));
     }
 
     /** The cached sample {@code sampleId}: 410 when this node doesn't hold it, 400 for another topic or source. */

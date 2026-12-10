@@ -460,3 +460,28 @@ recorded copy, so redelivered copies count once:
   nothing (both are checked first). A finished sampling is held only by the sample cache, never by the session.
   Sessions are per node, forgotten after 5 min idle, and at most 1024 are kept (least recently used out). Without the
   header nothing is shared or cancelled.
+
+### Preview compare (stored vs draft)
+
+`compare: true` compares the draft's id per message with what is stored in the entity tables (never `metadata`): one
+query per candidate type, `SELECT kafka_partition, kafka_offset, entity_id FROM lake.main.entity_<type>` joined to the
+sample's positions (a bound `VALUES` list), `topic = ?`, bounded by the sample's own `kafka_timestamp` span, on the
+preview's timeline-pool connection. A type without a table has nothing stored.
+
+- **Once per sample.** The result is kept with the `sampleId` (whatever its status) and reused by every later preview
+  of that sample, so edits never re-run it. A sampling request with `compare` runs it as part of the sampling (same
+  deadline and cancel token), so requests attached to that sampling share it. A sample taken without `compare`, or a
+  draft adding a type, looks the missing types up on the first request that needs them, before evaluating, under that
+  request's 10 s deadline; requests arriving meanwhile wait for it (at most their own deadline, then `timeout`, not
+  kept), and a superseded request still finishes it. Supplied `messages` are never compared (`compare` is `null`).
+- **Never fails the preview.** A timeout or error becomes `compare.status` `timeout` / `unavailable` (the first non-ok
+  type by name), and that type's totals and per-message ids are omitted.
+- **Response.** Per message `stored.entities: {<type>: [ids]}` for the compared types (every stored copy's id: copies
+  may carry different ids; `[]` when none is stored). Totals per type over the evaluated messages: `changed` (stored
+  ids, draft id not among them), `gained` (none stored, a draft id), `lost` (stored ids, no draft id). A message whose
+  entity row is missing (never matched, erased, expired, truncated, quarantined) counts as none stored.
+- **Cost.** Entity tables are sorted by `entity_id` within `(bucket, month)` partitions, so the time bound prunes
+  little after compaction and file count dominates: measured locally (one type, `feed` = a third of the rows, 256
+  buckets): 2 M rows in 20,480 uncompacted files + 1,000 inlined: Latest 500 50–90 ms, 2,000 positions over a day
+  250–470 ms, over 30 days 1.9–2.2 s; the same compacted to 512 files: 50 / 94 / 122 ms; 20 M rows compacted (512
+  files, 415 MB): 117 / 255 / 380 ms. Types run one after another; on object storage expect file opens to dominate.
