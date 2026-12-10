@@ -6,6 +6,8 @@ import org.duckdb.DuckDBConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -29,8 +31,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Runs stream timeline statements off the recording path. Each query gets a fresh
  * {@link DuckDBConnection#duplicate()} of {@code base} (same database instance, its own native
- * handle and settings), runs on a platform-thread pool (JNI pins virtual-thread carriers), and is abandoned after {@code timeout}.
- * At most {@code maxConcurrent} run at once (the pool size); waiting for a slot counts towards the timeout.
+ * handle and settings), runs on a platform-thread pool (JNI pins virtual-thread carriers), and is abandoned after {@code timeout},
+ * or after the caller's {@link Deadline} (which several queries of one request may share), or when the caller's
+ * {@link CancelToken} is cancelled ({@link QueryCancelledException}). At most {@code maxConcurrent} run at once (the pool
+ * size); waiting for a slot counts towards the timeout.
  *
  * <p>{@code SET http_timeout} bounds a wedged object-storage read inside DuckDB, which
  * {@link Statement#cancel()} alone cannot unblock (see {@code ReconciliationService}).
@@ -111,18 +115,29 @@ public final class StreamQueryExecutor implements AutoCloseable {
     }
 
     public <T> T query(SqlQuery q, RowMapper<T> mapper) {
+        return query(q, mapper, Deadline.in(timeout), new CancelToken());
+    }
+
+    /**
+     * Runs {@code q} within the caller's {@code deadline} (queue wait included; several calls may share one deadline) and
+     * stops it when {@code token} is cancelled ({@link QueryCancelledException}), whether it is queued, executing or
+     * being mapped. The executor's own timeout does not apply to this form.
+     */
+    public <T> T query(SqlQuery q, RowMapper<T> mapper, Deadline deadline, CancelToken token) {
         if (closed) throw UpstreamUnavailableException.database("stream query executor is closed", null);
-        long deadline = System.nanoTime() + timeout.toNanos();
+        if (token.isCancelled()) throw new QueryCancelledException();
+        long deadlineNs = deadline.atNanos();
+        Duration budget = deadline.budget();
         Run run = new Run();
         live.add(run);
         Future<T> future;
         try {
             future = executor.submit(() -> {
-                if (run.cancelled.get() || System.nanoTime() - deadline >= 0) throw new TimeoutException("queued");
+                if (run.cancelled.get() || System.nanoTime() - deadlineNs >= 0) throw new TimeoutException("queued");
                 run.running.set(true);
                 active.incrementAndGet();
                 try {
-                    return execute(q, mapper, run);
+                    return execute(q, mapper, run, budget);
                 } finally {
                     active.decrementAndGet();
                     run.finished.set(true);
@@ -134,32 +149,37 @@ public final class StreamQueryExecutor implements AutoCloseable {
             throw UpstreamUnavailableException.database("stream query executor is closed", e);
         }
         run.future = future;
+        Runnable unregister = token.onCancel(() -> run.abort(budget));
         try {
-            long remainingNs = Math.max(0, deadline - System.nanoTime());
+            long remainingNs = Math.max(0, deadlineNs - System.nanoTime());
             return future.get(remainingNs, TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             boolean wasRunning = run.running.get();
-            run.abort(timeout);
-            log.warn("stream query timed out after {} ms ({}): {}", timeout.toMillis(), wasRunning ? "running" : "queued", q.sql());
-            throw timedOut(wasRunning, e);
+            run.abort(budget);
+            if (token.isCancelled()) throw new QueryCancelledException();
+            log.warn("stream query timed out after {} ms ({}): {}", budget.toMillis(), wasRunning ? "running" : "queued", q.sql());
+            throw timedOut(budget, wasRunning, e);
         } catch (ExecutionException e) {
+            if (token.isCancelled()) throw new QueryCancelledException();
             Throwable cause = e.getCause() == null ? e : e.getCause();
             if (cause instanceof JoxetteException typed) throw typed;
-            if (cause instanceof TimeoutException) throw timedOut(false, cause);
+            if (cause instanceof TimeoutException) throw timedOut(budget, false, cause);
             log.warn("stream query failed: {} -- {}", firstLine(cause), q.sql(), cause);
             throw UpstreamUnavailableException.database("stream query failed", cause);
         } catch (CancellationException e) {
+            if (token.isCancelled()) throw new QueryCancelledException();
             throw UpstreamUnavailableException.database("stream query cancelled", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            run.abort(timeout);
+            run.abort(budget);
             throw UpstreamUnavailableException.database("stream query interrupted", e);
         } finally {
+            unregister.run();
             live.remove(run);
         }
     }
 
-    private <T> T execute(SqlQuery q, RowMapper<T> mapper, Run run) throws SQLException {
+    private <T> T execute(SqlQuery q, RowMapper<T> mapper, Run run, Duration budget) throws SQLException {
         Connection conn = base.duplicate();
         run.connection.set(conn);
         if (run.cancelled.get() || Thread.currentThread().isInterrupted()) throw new SQLException("cancelled");
@@ -167,20 +187,38 @@ public final class StreamQueryExecutor implements AutoCloseable {
             // SET is per connection, so each duplicate needs its own.
             set.execute("SET TimeZone = 'UTC'");
             set.execute("SET http_retries = 1");
-            set.execute("SET http_timeout = " + Math.max(1, (timeout.toMillis() + 999) / 1000));
+            set.execute("SET http_timeout = " + Math.max(1, (budget.toMillis() + 999) / 1000));
         }
         try (PreparedStatement ps = conn.prepareStatement(q.sql())) {
             run.statement.set(ps);
             if (run.cancelled.get()) throw new SQLException("cancelled");
             q.bind(ps);
             try (ResultSet rs = ps.executeQuery()) {
-                return mapper.map(rs);
+                return mapper.map(stopOnAbort(rs, run.cancelled));
             }
         }
     }
 
-    private UpstreamUnavailableException timedOut(boolean wasRunning, Throwable cause) {
-        return UpstreamUnavailableException.database("stream query timed out after " + timeout.toMillis() + " ms ("
+    /**
+     * Results are materialised by the driver, so {@link Statement#cancel()} no longer reaches a mapper walking the rows;
+     * this view's {@code next()} fails once the run was aborted (cancel token or deadline), freeing the slot promptly.
+     */
+    private static ResultSet stopOnAbort(ResultSet rs, AtomicBoolean aborted) {
+        return (ResultSet) Proxy.newProxyInstance(StreamQueryExecutor.class.getClassLoader(), new Class<?>[] {ResultSet.class},
+                (proxy, method, args) -> {
+                    if (aborted.get() && method.getName().equals("next") && method.getParameterCount() == 0) {
+                        throw new SQLException("cancelled");
+                    }
+                    try {
+                        return method.invoke(rs, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static UpstreamUnavailableException timedOut(Duration budget, boolean wasRunning, Throwable cause) {
+        return UpstreamUnavailableException.database("stream query timed out after " + budget.toMillis() + " ms ("
                 + (wasRunning ? "running" : "queued") + ")", cause);
     }
 
