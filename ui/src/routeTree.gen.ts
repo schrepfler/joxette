@@ -35,6 +35,7 @@ import { Route as EntitiesEntityTypeIndexRouteImport } from './routes/entities/$
 import { Route as TopicsTopicTimelineRouteImport } from './routes/topics/$topic_.timeline'
 import { Route as EntitiesEntityTypeTimelineRouteImport } from './routes/entities/$entityType/timeline'
 import { Route as EntitiesEntityTypeEntityIdRouteImport } from './routes/entities/$entityType/$entityId'
+import { Route as TopicsTopicMatchersEntityTypeRouteImport } from './routes/topics/$topic_.matchers.$entityType'
 import { Route as EntitiesEntityTypeEntityIdTimelineRouteImport } from './routes/entities/$entityType/$entityId_.timeline'
 import { Route as BrokersBrokerIdTopicsTopicRouteImport } from './routes/brokers/$brokerId_.topics.$topic'
 import { Route as BrokersBrokerIdTopicsTopicPlaygroundRouteImport } from './routes/brokers/$brokerId_.topics.$topic_.playground'
@@ -171,6 +172,12 @@ const EntitiesEntityTypeEntityIdRoute =
     path: '/entities/$entityType/$entityId',
     getParentRoute: () => rootRouteImport,
   } as any)
+const TopicsTopicMatchersEntityTypeRoute =
+  TopicsTopicMatchersEntityTypeRouteImport.update({
+    id: '/topics/$topic_/matchers/$entityType',
+    path: '/topics/$topic/matchers/$entityType',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const EntitiesEntityTypeEntityIdTimelineRoute =
   EntitiesEntityTypeEntityIdTimelineRouteImport.update({
     id: '/entities/$entityType/$entityId_/timeline',
@@ -219,6 +226,7 @@ export interface FileRoutesByFullPath {
   '/entities/$entityType/': typeof EntitiesEntityTypeIndexRoute
   '/brokers/$brokerId/topics/$topic': typeof BrokersBrokerIdTopicsTopicRoute
   '/entities/$entityType/$entityId/timeline': typeof EntitiesEntityTypeEntityIdTimelineRoute
+  '/topics/$topic/matchers/$entityType': typeof TopicsTopicMatchersEntityTypeRoute
   '/brokers/$brokerId/topics/$topic/playground': typeof BrokersBrokerIdTopicsTopicPlaygroundRoute
 }
 export interface FileRoutesByTo {
@@ -250,6 +258,7 @@ export interface FileRoutesByTo {
   '/entities/$entityType': typeof EntitiesEntityTypeIndexRoute
   '/brokers/$brokerId/topics/$topic': typeof BrokersBrokerIdTopicsTopicRoute
   '/entities/$entityType/$entityId/timeline': typeof EntitiesEntityTypeEntityIdTimelineRoute
+  '/topics/$topic/matchers/$entityType': typeof TopicsTopicMatchersEntityTypeRoute
   '/brokers/$brokerId/topics/$topic/playground': typeof BrokersBrokerIdTopicsTopicPlaygroundRoute
 }
 export interface FileRoutesById {
@@ -282,6 +291,7 @@ export interface FileRoutesById {
   '/entities/$entityType/': typeof EntitiesEntityTypeIndexRoute
   '/brokers/$brokerId_/topics/$topic': typeof BrokersBrokerIdTopicsTopicRoute
   '/entities/$entityType/$entityId_/timeline': typeof EntitiesEntityTypeEntityIdTimelineRoute
+  '/topics/$topic_/matchers/$entityType': typeof TopicsTopicMatchersEntityTypeRoute
   '/brokers/$brokerId_/topics/$topic_/playground': typeof BrokersBrokerIdTopicsTopicPlaygroundRoute
 }
 export interface FileRouteTypes {
@@ -315,6 +325,7 @@ export interface FileRouteTypes {
     | '/entities/$entityType/'
     | '/brokers/$brokerId/topics/$topic'
     | '/entities/$entityType/$entityId/timeline'
+    | '/topics/$topic/matchers/$entityType'
     | '/brokers/$brokerId/topics/$topic/playground'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -346,6 +357,7 @@ export interface FileRouteTypes {
     | '/entities/$entityType'
     | '/brokers/$brokerId/topics/$topic'
     | '/entities/$entityType/$entityId/timeline'
+    | '/topics/$topic/matchers/$entityType'
     | '/brokers/$brokerId/topics/$topic/playground'
   id:
     | '__root__'
@@ -377,6 +389,7 @@ export interface FileRouteTypes {
     | '/entities/$entityType/'
     | '/brokers/$brokerId_/topics/$topic'
     | '/entities/$entityType/$entityId_/timeline'
+    | '/topics/$topic_/matchers/$entityType'
     | '/brokers/$brokerId_/topics/$topic_/playground'
   fileRoutesById: FileRoutesById
 }
@@ -409,6 +422,7 @@ export interface RootRouteChildren {
   EntitiesEntityTypeIndexRoute: typeof EntitiesEntityTypeIndexRoute
   BrokersBrokerIdTopicsTopicRoute: typeof BrokersBrokerIdTopicsTopicRoute
   EntitiesEntityTypeEntityIdTimelineRoute: typeof EntitiesEntityTypeEntityIdTimelineRoute
+  TopicsTopicMatchersEntityTypeRoute: typeof TopicsTopicMatchersEntityTypeRoute
   BrokersBrokerIdTopicsTopicPlaygroundRoute: typeof BrokersBrokerIdTopicsTopicPlaygroundRoute
 }
 
@@ -596,6 +610,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EntitiesEntityTypeEntityIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/topics/$topic_/matchers/$entityType': {
+      id: '/topics/$topic_/matchers/$entityType'
+      path: '/topics/$topic/matchers/$entityType'
+      fullPath: '/topics/$topic/matchers/$entityType'
+      preLoaderRoute: typeof TopicsTopicMatchersEntityTypeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/entities/$entityType/$entityId_/timeline': {
       id: '/entities/$entityType/$entityId_/timeline'
       path: '/entities/$entityType/$entityId/timeline'
@@ -650,6 +671,7 @@ const rootRouteChildren: RootRouteChildren = {
   BrokersBrokerIdTopicsTopicRoute: BrokersBrokerIdTopicsTopicRoute,
   EntitiesEntityTypeEntityIdTimelineRoute:
     EntitiesEntityTypeEntityIdTimelineRoute,
+  TopicsTopicMatchersEntityTypeRoute: TopicsTopicMatchersEntityTypeRoute,
   BrokersBrokerIdTopicsTopicPlaygroundRoute:
     BrokersBrokerIdTopicsTopicPlaygroundRoute,
 }

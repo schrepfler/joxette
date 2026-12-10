@@ -49,6 +49,11 @@ export interface IndexPreviewState {
   data: PreviewResponseBody | null
   /** `data` is not the answer for the current draft and mode. */
   stale: boolean
+  /**
+   * `data` answers exactly the current `candidateKey` and mode: false while a draft change is still in its debounce
+   * (when `stale` can still be false, the previous key's answer being fresh) or its request is in flight.
+   */
+  current: boolean
   loading: boolean
   /**
    * The last failure other than 400 and 401/403: 503, network, a second 410, or a second 409 superseded (the first is
@@ -128,6 +133,7 @@ export function useIndexPreview(o: IndexPreviewOptions): IndexPreviewState {
   return {
     data: lastGood.current?.scopeKey === scopeKey ? lastGood.current.data : null,
     stale: !fresh,
+    current: fresh && draft.key === o.candidateKey,
     loading: q.isFetching,
     error: err && !isProblem(err, 400) && !isUnauthorized(err) ? err : null,
     invalid: isProblem(err, 400) ? err : null,

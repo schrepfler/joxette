@@ -1,0 +1,386 @@
+import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import {
+  isProblem, type ApiProblem, type PreviewRequestBody, type PreviewResponseBody, type PreviewSuggestion, type SuppliedMessage,
+} from '../../api/ruleEditor'
+import type { StreamSource } from '../../api/streamTimeline'
+import { useIndexPreview } from '../../hooks/useIndexPreview'
+import { messageViews, type MessageView } from '../../lib/previewModel'
+import { LATEST_SAMPLE, WINDOW_SAMPLE, type PreviewMode } from '../../lib/previewRequest'
+import {
+  changeCount, clearDraft, draftReducer, isDirty, loadDraft, newDraft, newKey, rebaseOnto, saveDraft,
+  type Draft, type DraftAction, type DraftRule, type NewRule,
+} from '../../lib/ruleDraft'
+import type { RuleIssue, RuleKind } from '../../lib/ruleKinds'
+import { ConfirmDialog } from '../ConfirmDialog'
+import { selectedKeyOf, type EditorSearch } from './editorSearch'
+import { RuleList } from './RuleList'
+import { SaveSummaryDialog } from './SaveSummaryDialog'
+import { SelectedMessagePanel, type PickTarget } from './SelectedMessagePanel'
+import { SuggestionsPanel } from './SuggestionsPanel'
+import { VersionConflictDialog } from './VersionConflictDialog'
+import './rules.css'
+
+export interface StoredList { version: string; rules: DraftRule[] }
+
+export interface PreviewContext {
+  preview: PreviewResponseBody | null
+  stale: boolean
+  draft: Draft
+  /** The draft's rule names by position ('' when unnamed), as the preview model's `labels`. */
+  labels: string[]
+  search: EditorSearch
+  onSearch(patch: Partial<EditorSearch>): void
+  selectedKey: string | null
+  onSelect(key: string | null): void
+  mode: PreviewMode
+  requested: number
+}
+
+export interface RuleEditorProps {
+  kind: RuleKind
+  topic: string
+  /** Entity type for the entity editor; '' for topic-level lists. */
+  scope: string
+  storageKey: string
+  title: ReactNode
+  stored: StoredList | undefined
+  storedError: Error | null
+  save(rules: DraftRule[], ifMatch: string): Promise<StoredList>
+  /** The stored list, fetched again (throws when it can't be read). */
+  reload(): Promise<StoredList>
+  suggest?: PreviewRequestBody['suggest']
+  pick: Omit<PickTarget, 'takenNames'>
+  recordSource: StreamSource
+  valuePaths: string[]
+  headerKeys(q: string, signal: AbortSignal): Promise<string[]>
+  views: ('hits' | 'entity')[]
+  search: EditorSearch
+  onSearch(patch: Partial<EditorSearch>): void
+  supplied: SuppliedMessage | null
+  window: { from: number; to: number }
+  windowBar?: ReactNode
+  banners?(preview: PreviewResponseBody | null): ReactNode
+  emptyText: string
+  /** The save dialog's content; null saves at once (no routing change worth a summary). */
+  summary(ctx: { draft: Draft; preview: PreviewResponseBody | null; labels: string[] }):
+    { title: string; lines: string[]; compareDetail: string | null } | null
+  stats(preview: PreviewResponseBody | null, draft: Draft): { stats: Map<string, string>; conflicts: Map<string, number> }
+  /** The selected message's verdict lines (spec 7.10); `labels` as in {@link PreviewContext}. */
+  verdict(view: MessageView | null, preview: PreviewResponseBody | null, labels: string[]): string[]
+  ruleFromSuggestion(s: PreviewSuggestion): NewRule
+  renderPreview(ctx: PreviewContext): ReactNode
+  /** Rows blocked by preview warnings (indexed fields' 409 conditions). */
+  blocking?(preview: PreviewResponseBody | null, draft: Draft): RuleIssue[]
+  onSaved(result: StoredList): void
+  onDirtyChange(dirty: boolean): void
+  lockedTypes?: Set<string>
+}
+
+const ROW_FIELDS: Record<string, RuleIssue['field']> = {
+  idExpression: 'expression', expression: 'expression', idSource: 'source', source: 'source', id: 'expression',
+  name: 'name', messageType: 'name', type: 'type', labelFrom: 'labelFrom',
+}
+
+/**
+ * A preview or save problem's first `errors[].field` placed on the draft that was sent, by list position:
+ * `entities.<type>[i].idExpression|idSource|id|messageType` (and `fields[i].…`, `messageTypes[i].…`) on that row's
+ * field, `…[i]` without a sub-field on the row's source, anything without an index (`entities.<type>`) or past the
+ * list's end above the list.
+ */
+export function serverIssues(problem: ApiProblem | null, draft: Draft): RuleIssue[] {
+  if (!problem) return []
+  const message = problem.fieldMessage ?? problem.message
+  const m = problem.field ? /\[(\d+)\](?:\.(\w+))?$/.exec(problem.field) : null
+  const rule = m ? draft.rules[Number(m[1])] : undefined
+  if (!m || !rule) return [{ key: '', field: 'list', message, severity: 'error' }]
+  const field = m[2] === undefined ? 'source' : ROW_FIELDS[m[2]] ?? 'expression'
+  return [{ key: rule.key, field, message, severity: 'error' }]
+}
+
+interface Conflict { theirs: StoredList; rebased: Draft; recreated: DraftRule[] }
+
+/** Spec 4–8: one rule list's editor (list, suggestions, preview, save) for any {@link RuleKind}. */
+export function RuleEditor(p: RuleEditorProps) {
+  if (!p.stored) {
+    return (
+      <div className="rule-editor">
+        <header className="re-header"><div>{p.title}</div></header>
+        {p.storedError
+          ? <div className="re-banner error" role="alert">Could not load the stored {p.kind.nounPlural}: {p.storedError.message}</div>
+          : <div className="re-banner" role="status">Loading the stored {p.kind.nounPlural}…</div>}
+      </div>
+    )
+  }
+  // Keyed: another list (topic, type, kind) starts from its own stored list and session draft.
+  return <LoadedRuleEditor key={p.storageKey} {...p} stored={p.stored} />
+}
+
+/** Spec 3.2 / 5.6: the session draft when it is based on the stored version; else the stored list, and the choice if dirty. */
+function initialState(storageKey: string, theirs: StoredList): { draft: Draft; conflict: Conflict | null } {
+  const saved = loadDraft(storageKey)
+  if (saved && saved.baseVersion === theirs.version) return { draft: saved, conflict: null }
+  const draft = newDraft(theirs.version, theirs.rules)
+  if (!saved || !isDirty(saved)) return { draft, conflict: null }
+  const r = rebaseOnto(saved, theirs.version, theirs.rules)
+  return { draft, conflict: { theirs, rebased: r.draft, recreated: r.recreated } }
+}
+
+function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
+  const [init] = useState(() => initialState(p.storageKey, p.stored))
+  const [draft, dispatchRaw] = useReducer(draftReducer, init.draft)
+  const [conflict, setConflict] = useState<Conflict | null>(init.conflict)
+  const [token, setToken] = useState(0)
+  const [focusKey, setFocusKey] = useState<string | null>(null)
+  const [addSeed, setAddSeed] = useState<NewRule | null>(null)
+  const [readOnly, setReadOnly] = useState(false)
+  const [dialog, setDialog] = useState<null | 'summary' | 'discard'>(null)
+  const [rebased, setRebased] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const [saveProblem, setSaveProblem] = useState<{ problem: ApiProblem; draft: Draft } | null>(null)
+  const [persistFailed, setPersistFailed] = useState(false)
+  const [notice, setNotice] = useState<{ tone: 'info' | 'error'; text: string; retry: boolean } | null>(null)
+
+  const dirty = isDirty(draft)
+  // The session draft follows the draft; while the conflict choice is open the stored one is left as it was.
+  useEffect(() => {
+    if (conflict) return
+    if (dirty) setPersistFailed(!saveDraft(p.storageKey, draft))
+    else {
+      clearDraft(p.storageKey)
+      setPersistFailed(false)
+    }
+  }, [draft, dirty, conflict, p.storageKey])
+  const onDirtyChange = useRef(p.onDirtyChange)
+  onDirtyChange.current = p.onDirtyChange
+  useEffect(() => { onDirtyChange.current(dirty) }, [dirty])
+
+  /** Spec 7.3: picks, accepts, reorders, deletes and adds preview at once; edits are debounced. */
+  const dispatch = (a: DraftAction) => {
+    dispatchRaw(a)
+    setNotice(null)
+    setSaveProblem(null)
+    if (a.type !== 'edit') setToken(t => t + 1)
+    // the add row submitted (RuleList sends no key): a suggestion's Edit seed is used up
+    if (a.type === 'add' && a.key === undefined) setAddSeed(null)
+  }
+  /** Message-panel picks and accepted suggestions: added at once, focused. */
+  const add = (rule: NewRule) => {
+    const key = newKey()
+    dispatch({ type: 'add', rule, key })
+    setFocusKey(key)
+  }
+
+  const mode: PreviewMode = p.search.data === 'message' && p.supplied ? { data: 'message', message: p.supplied }
+    : p.search.data === 'window' ? { data: 'window', from: p.window.from, to: p.window.to } : { data: 'latest' }
+  const requested = mode.data === 'window' ? WINDOW_SAMPLE : mode.data === 'latest' ? LATEST_SAMPLE : 1
+  const candidate = useMemo(() => p.kind.candidate(draft.rules), [p.kind, draft.rules])
+  const preview = useIndexPreview({
+    topic: p.topic, kind: p.kind.id, scope: p.scope, candidate, candidateKey: JSON.stringify(candidate), mode, suggest: p.suggest,
+    immediateToken: token, enabled: !readOnly,
+  })
+  useEffect(() => { if (preview.unauthorized) setReadOnly(true) }, [preview.unauthorized])
+
+  const labels = draft.rules.map(r => (r.name ?? '').trim())
+  const issues = [
+    ...p.kind.validate(draft.rules), ...serverIssues(preview.invalid, draft),
+    ...(saveProblem ? serverIssues(saveProblem.problem, saveProblem.draft) : []), ...(p.blocking?.(preview.data, draft) ?? []),
+  ]
+  const { stats, conflicts } = p.stats(preview.data, draft)
+  const hasErrors = issues.some(i => i.severity === 'error')
+  const views = preview.data ? messageViews(preview.data, p.scope) : []
+  const selectedKey = selectedKeyOf(p.search.sel) ?? (mode.data === 'message' ? views[0]?.key ?? null : null)
+  const selected = views.find(v => v.key === selectedKey) ?? null
+  const onSelect = (key: string | null) => {
+    const v = key ? views.find(x => x.key === key) : null
+    p.onSearch({ sel: v ? `${v.key}@${Date.parse(v.result.timestamp)}` : null })
+  }
+
+  async function onSaveError(e: unknown, d: Draft) {
+    if (isProblem(e, 412)) {
+      const theirs = await p.reload()
+      const r = rebaseOnto(d, theirs.version, theirs.rules)
+      setConflict({ theirs, rebased: r.draft, recreated: r.recreated })
+    } else if (isProblem(e, 401) || isProblem(e, 403)) {
+      setReadOnly(true)
+    } else if (isProblem(e, 503) && e.reason === 'stamp-not-registered') {
+      const theirs = await p.reload()
+      dispatchRaw({ type: 'reset', baseVersion: theirs.version, base: theirs.rules })
+      clearDraft(p.storageKey)
+      setRebased(false)
+      p.onSaved(theirs)
+      setNotice({ tone: 'info', text: 'Saved; this node records the topic without metadata until its next reload', retry: false })
+    } else if (isProblem(e, 503)) {
+      setNotice({ tone: 'error', text: 'Not saved: the service is unavailable', retry: true })
+    } else if (isProblem(e, 400) || isProblem(e, 409)) {
+      setSaveProblem({ problem: e, draft: d })
+      setNotice({ tone: 'error', text: `Not saved: ${e.fieldMessage ?? e.message}`, retry: false })
+    } else {
+      setNotice({ tone: 'error', text: `Not saved: ${(e as Error).message}`, retry: false })
+    }
+  }
+
+  async function doSave(d: Draft) {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setNotice(null)
+    setSaveProblem(null)
+    try {
+      const result = await p.save(d.rules, d.baseVersion)
+      dispatchRaw({ type: 'reset', baseVersion: result.version, base: result.rules })
+      clearDraft(p.storageKey)
+      setRebased(false)
+      p.onSaved(result)
+      setNotice({ tone: 'info', text: 'Saved. The rules apply to messages recorded from now on.', retry: false })
+    } catch (e) {
+      try {
+        await onSaveError(e, d)
+      } catch (reloadError) {
+        setNotice({ tone: 'error', text: `Not saved, and the stored ${p.kind.nounPlural} could not be read again: ${(reloadError as Error).message}`, retry: false })
+      }
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+      setDialog(null)
+    }
+  }
+
+  const startSave = () => {
+    if (savingRef.current) return
+    setToken(t => t + 1)   // a draft still in its debounce is previewed now: the summary waits for exactly this draft
+    if (p.summary({ draft, preview: preview.data, labels })) setDialog('summary')
+    else void doSave(draft)
+  }
+  const summary = dialog === 'summary' ? p.summary({ draft, preview: preview.data, labels }) : null
+  const previewFailed = preview.error != null || preview.invalid != null
+  const nounFor = (n: number) => (n === 1 ? p.kind.noun : p.kind.nounPlural)
+  const previewError = preview.error
+    ? isProblem(preview.error, 503)
+      ? mode.data === 'window' ? 'The preview timed out reading the window: try a shorter window.' : 'The preview timed out.'
+      : `The preview failed: ${preview.error.message}`
+    : null
+  const ctx: PreviewContext = {
+    preview: preview.data, stale: preview.stale, draft, labels, search: p.search, onSearch: p.onSearch, selectedKey, onSelect, mode,
+    requested,
+  }
+  const positioned = (r: DraftRule, rules: DraftRule[]) => {
+    const i = rules.indexOf(r)
+    const label = p.kind.label(r, i)
+    return label === `#${i + 1}` ? label : `#${i + 1} ${label}`
+  }
+
+  return (
+    <div className="rule-editor">
+      <header className="re-header">
+        <div>{p.title}</div>
+        <div className="re-actions">
+          {dirty && <span>{changeCount(draft)} unsaved changes</span>}
+          {dirty && persistFailed && (
+            <span className="rl-stat" role="status">Draft not kept for a reload: this browser's session storage is unavailable or full.</span>
+          )}
+          <button type="button" disabled={!dirty || saving} onClick={() => setDialog('discard')}>Discard</button>
+          <button type="button" disabled={!dirty || hasErrors || readOnly || saving} onClick={startSave}>
+            Save {draft.rules.length} {nounFor(draft.rules.length)}
+          </button>
+        </div>
+      </header>
+      {readOnly && (
+        <div className="re-banner warn" role="status">
+          Changes need an API key on this deployment. The stored {p.kind.nounPlural} are shown; Save and the preview are disabled.
+        </div>
+      )}
+      {rebased && <div className="re-banner warn">Your draft is now based on their list. Review it, then save again.</div>}
+      {notice && (
+        <div className={`re-banner${notice.tone === 'error' ? ' error' : ''}`} role={notice.tone === 'error' ? 'alert' : 'status'}>
+          {notice.text}{' '}
+          {notice.retry && <button type="button" disabled={saving} onClick={() => void doSave(draft)}>Retry</button>}
+        </div>
+      )}
+      {p.storedError && <div className="re-banner error" role="alert">Could not reload the stored {p.kind.nounPlural}: {p.storedError.message}</div>}
+      {p.banners?.(preview.data)}
+      <div className="rule-editor-body">
+        <div className="rl-column">
+          <RuleList kind={p.kind} draft={draft} dispatch={dispatch} issues={issues} stats={stats} conflicts={conflicts}
+            readOnly={readOnly} form={{ valuePaths: p.valuePaths, headerKeys: p.headerKeys, scope: p.topic }} focusKey={focusKey}
+            emptyText={p.emptyText} lockedTypes={p.lockedTypes} addSeed={addSeed} />
+          {p.suggest && !readOnly && (
+            <SuggestionsPanel topic={p.topic} scope={p.scope || p.kind.id} suggestions={preview.data?.suggestions ?? []}
+              truncated={preview.data?.suggestionsTruncated ?? false} capped={preview.data?.suggestionsCapped ?? false}
+              onAccept={s => add(p.ruleFromSuggestion(s))} onEdit={s => setAddSeed(p.ruleFromSuggestion(s))} />
+          )}
+        </div>
+        {readOnly ? (
+          <div className="re-preview"><div className="re-panel">The preview needs an API key on this deployment.</div></div>
+        ) : (
+          <div className={`re-preview${preview.stale && preview.data ? ' re-stale' : ''}`} aria-busy={preview.loading}>
+            <div className="re-toggles" role="group" aria-label="Preview data">
+              <button type="button" aria-pressed={mode.data === 'latest'} onClick={() => p.onSearch({ data: 'latest', sel: null })}>
+                Latest {LATEST_SAMPLE}
+              </button>
+              <button type="button" aria-pressed={mode.data === 'window'} onClick={() => p.onSearch({ data: 'window', sel: null })}>
+                Timeline window
+              </button>
+              {p.supplied && (
+                <button type="button" aria-pressed={mode.data === 'message'} onClick={() => p.onSearch({ data: 'message', sel: null })}>
+                  This message
+                </button>
+              )}
+              {p.views.length > 1 && (
+                <span role="group" aria-label="Preview view">
+                  <button type="button" aria-pressed={p.search.view === 'hits'} onClick={() => p.onSearch({ view: 'hits' })}>Hits &amp; misses</button>{' '}
+                  <button type="button" aria-pressed={p.search.view === 'entity'} onClick={() => p.onSearch({ view: 'entity' })}>By entity</button>
+                </span>
+              )}
+              {mode.data !== 'message' && <button type="button" onClick={preview.refreshSample}>Refresh sample</button>}
+            </div>
+            {mode.data === 'window' && p.windowBar}
+            {preview.invalid && preview.data && <div className="re-banner warn">Preview of an earlier draft</div>}
+            {previewError && (
+              <div className="re-banner error" role="alert">{previewError}{' '}
+                <button type="button" onClick={preview.retry}>Retry</button>
+              </div>
+            )}
+            {mode.data === 'window' && preview.data && preview.data.messages.length === 0 && (
+              <div className="re-banner">Nothing recorded in this window: widen it in the window bar.</div>
+            )}
+            {p.renderPreview(ctx)}
+            <SelectedMessagePanel topic={p.topic} source={p.recordSource} view={selected}
+              supplied={mode.data === 'message' ? p.supplied : null} verdict={p.verdict(selected, preview.data, labels)}
+              pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }} onPick={add} readOnly={readOnly} />
+          </div>
+        )}
+      </div>
+      {summary && (
+        <SaveSummaryDialog title={summary.title} lines={summary.lines} compareDetail={summary.compareDetail}
+          waiting={!preview.current && !previewFailed} previewFailed={previewFailed} saving={saving}
+          onCancel={() => setDialog(null)} onSave={() => void doSave(draft)} />
+      )}
+      {dialog === 'discard' && (
+        <ConfirmDialog message={`Discard ${changeCount(draft)} unsaved changes?`}
+          onConfirm={() => { dispatch({ type: 'discard' }); setRebased(false); setDialog(null) }} onCancel={() => setDialog(null)} />
+      )}
+      {conflict && (
+        <VersionConflictDialog noun={p.kind.noun} nounPlural={p.kind.nounPlural}
+          theirs={conflict.theirs.rules.map((r, i) => p.kind.label(r, i))} mine={conflict.rebased.rules.map((r, i) => p.kind.label(r, i))}
+          recreated={conflict.recreated.map(r => positioned(r, conflict.rebased.rules))}
+          onLoadTheirs={() => {
+            dispatch({ type: 'reset', baseVersion: conflict.theirs.version, base: conflict.theirs.rules })
+            clearDraft(p.storageKey)
+            setRebased(false)
+            setConflict(null)
+          }}
+          onKeepMine={() => {
+            dispatch({ type: 'replace', draft: conflict.rebased })
+            setConflict(null)
+            void doSave(conflict.rebased)
+          }}
+          onReview={() => {
+            dispatch({ type: 'replace', draft: conflict.rebased })
+            setRebased(true)
+            setConflict(null)
+          }} />
+      )}
+    </div>
+  )
+}

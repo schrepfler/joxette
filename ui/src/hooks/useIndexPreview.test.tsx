@@ -70,6 +70,17 @@ describe('useIndexPreview', () => {
     expect(spy.mock.calls[0][2]!.session).toBe(spy.mock.calls[1][2]!.session)
   })
 
+  it('is current only once the answer is for this exact draft (not while the edit is in its debounce)', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(response('s-1'))
+    const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(result.current.current).toBe(true))
+    rerender(opts('b'))
+    expect(result.current.stale).toBe(false)   // the previous key's answer is still fresh
+    expect(result.current.current).toBe(false)
+    await tick(400)
+    await until(() => expect(result.current.current).toBe(true))
+  })
+
   it('an immediate change is sent without waiting', async () => {
     const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(response('s-1'))
     const { rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
