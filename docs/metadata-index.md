@@ -502,9 +502,16 @@ draft; ranked by agreement with the draft's ids on covered messages (`agreesWith
 
 - **Inside the evaluation.** Candidates are extracted per message as it is evaluated (same cancel token: a superseded
   request answers `409`), so the time counts in the 10 s budget and no parse tree outlives its message. Per message at
-  most 128 candidates (key, headers, then leaves in document order, depth ≤ 6, arrays by their first element); at most
-  1,024 distinct candidates per request; a value that is not a string or integer of ≤ 128 characters keeps no text.
-  Distinct values are counted as 64-bit hashes. Nothing is kept with the `sampleId`.
+  most 128 candidates: the key, the first header of each name (value decoded as stored, like a header matcher reads
+  it; values over 512 bytes are never ids), then the value's leaves breadth-first (shallow leaves before deeper ones;
+  depth ≤ 6, arrays by their first element). Each group tracks at most 1,024 candidates (first seen in it), all groups
+  together 16,384; covered messages count agreement for candidates a group tracks plus 1,024 others, so dynamic keys
+  (`{"markets":{"m123":…}}`) can't crowd out another group. When a cap drops a field of an uncovered message the
+  response says `suggestionsCapped: true`. A value that is not a string or integer of ≤ 128 characters keeps no text;
+  distinct values are counted as 64-bit hashes. Nothing is kept with the `sampleId`.
+- **Already in the draft** is compared after normalising the draft's value expression: `['seg']` / `["seg"]` → `.seg`
+  for keys matching `StreamLimits.SEGMENT`, whitespace removed.
 - **Cost** (measured locally, 2,000 messages, parse + extraction): ~1 KB nested values 26 ms (parse alone 18 ms),
   ~64 KB nested values ~490 ms (parse dominates; extraction ≤ 20 ms), retained ~0.1 MiB; a worst case of 200 distinct
-  100-character id-like leaves per message retains ~3 MiB.
+  100-character id-like leaves per message retains ~3 MiB (~130 ms); 2,000 groups of one message each with 200 new
+  dynamic keys (the 16,384 backstop applies) ~5 MiB.

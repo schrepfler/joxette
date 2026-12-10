@@ -415,6 +415,55 @@ class IndexPreviewServiceTest {
                 .containsExactly(tuple("value", "$.ref"), tuple("key", null));   // $.fixtureId is the stored matcher
         assertThat(r.suggestions().getFirst().agreesWith()).isEqualTo(new IndexPreviewService.Agreement(0, 6, 6));
         assertThat(r.suggestions().getFirst().group()).isEqualTo(PreviewSuggester.NO_TYPE);
+        assertThat(r.suggestionsCapped()).isFalse();
+    }
+
+    /** Runs {@code hook} once, on the third clock read made by {@code evaluate} on the calling thread. */
+    static final class HookedClock extends Clock {
+        final Thread owner = Thread.currentThread();
+        final java.util.concurrent.atomic.AtomicInteger evaluateReads = new java.util.concurrent.atomic.AtomicInteger();
+        volatile Runnable hook;
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() {
+            if (Thread.currentThread() == owner && StackWalker.getInstance().walk(f -> f.anyMatch(x ->
+                    x.getMethodName().equals("evaluate") && x.getClassName().equals(IndexPreviewService.class.getName())))
+                    && evaluateReads.incrementAndGet() == 3) {
+                hook.run();
+            }
+            return Instant.EPOCH;
+        }
+    }
+
+    @Test
+    void aNewerRequestOfTheSession_supersedesAnEvaluationWithTheSuggesterAttached() throws Exception {
+        HookedClock clock = new HookedClock();
+        var service = new IndexPreviewService(config, index, router, new EntityIdExtractor(), executor, props,
+                clock, IndexPreviewService.EVALUATION_BUDGET, IndexPreviewService.MAX_SAMPLE_BYTES);
+        String session = java.util.UUID.randomUUID().toString();
+        List<IndexPreviewService.PreviewMessage> msgs = IntStream.range(0, 3)
+                .mapToObj(i -> new IndexPreviewService.PreviewMessage("k" + i, "{\"ref\":\"r" + i + "\"}", null)).toList();
+        java.util.concurrent.atomic.AtomicReference<IndexPreviewService.PreviewResponse> newer = new java.util.concurrent.atomic.AtomicReference<>();
+        // reads: start, before message 0, before message 1 (message 0 is in the suggester): the newer request starts then
+        clock.hook = () -> {
+            Thread t = Thread.ofVirtual().start(() -> {
+                try {
+                    newer.set(service.preview("feed", suggesting("fixture", msgs), session));
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+
+        assertThatThrownBy(() -> service.preview("feed", suggesting("fixture", msgs), session))
+                .isInstanceOfSatisfying(com.joxette.api.error.ConflictException.class,
+                        e -> assertThat(e.reason()).isEqualTo("superseded"));
+        assertThat(newer.get().suggestions()).extracting(IndexPreviewService.Suggestion::expression).contains("$.ref");
     }
 
     @Test

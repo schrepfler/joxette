@@ -147,4 +147,110 @@ class PreviewSuggesterTest {
         }
         assertThat(set.size()).isEqualTo(5001);
     }
+
+    static PreviewSuggester.Accumulator accumulator() {
+        return new PreviewSuggester.Accumulator("order", Set.of(), new com.joxette.timeline.CancelToken());
+    }
+
+    static void add(PreviewSuggester.Accumulator acc, String value, String group, String draftId) {
+        byte[] v = value.getBytes(StandardCharsets.UTF_8);
+        acc.add(new KafkaMessage("feed", 0, 0, 0, null, v, List.of()), new ParsedValue(v), group, draftId, draftId == null ? null : 0);
+    }
+
+    static Stream<Arguments> dynamicKeysFirst() {
+        return Stream.of(Arguments.of("uncovered", (String) null), Arguments.of("covered", "x"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("dynamicKeysFirst")
+    void dynamicKeysOfEarlierMessages_neverStarveALaterGroup(String name, String draftId) {
+        var acc = accumulator();
+        for (int i = 0; i < 400; i++) {
+            add(acc, "{\"markets\":{\"m%d\":\"a\",\"n%d\":\"b\",\"p%d\":\"c\"}}".formatted(i, i, i), "A", draftId);
+        }
+        for (int i = 0; i < 20; i++) add(acc, "{\"orderId\":\"o" + i + "\"}", "B", null);
+
+        assertThat(acc.suggestions()).filteredOn(s -> s.group().equals("B"))
+                .extracting(IndexPreviewService.Suggestion::expression).containsExactly("$.orderId");
+        assertThat(acc.capped()).as("group A had more candidates than it tracks").isEqualTo(draftId == null);
+    }
+
+    @Test
+    void shallowLeavesComeBeforeAWideDeepObject_andTheCapIsReported() {
+        var acc = accumulator();
+        for (int i = 0; i < 10; i++) {
+            StringBuilder v = new StringBuilder("{\"m\":{");
+            for (int k = 0; k < 200; k++) v.append(k == 0 ? "" : ",").append("\"k").append(k).append("\":\"v").append(k).append('"');
+            v.append("},\"orderId\":\"o").append(i).append("\"}");
+            add(acc, v.toString(), "A", null);
+        }
+        assertThat(acc.suggestions()).extracting(IndexPreviewService.Suggestion::expression).first().isEqualTo("$.orderId");
+        assertThat(acc.capped()).isTrue();
+    }
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "$.fixtureId|$.fixtureId",
+            "  $.c.fixtureId  |$.c.fixtureId",
+            "$['c']['fixtureId']|$.c.fixtureId",
+            "$[\"c\"].ids[0]|$.c.ids[0]",
+            "$[ 'c' ] . ids [ 0 ]|$.c.ids[0]",
+            "$['order id']|$['order id']"})
+    void draftExpressionsAreNormalisedToTheCandidatesSpelling(String draft, String normalised) {
+        assertThat(PreviewSuggester.normalisePath(draft)).isEqualTo(normalised);
+    }
+
+    @Test
+    void aBracketSpelledDraftExpressionIsNotSuggestedAgain() {
+        var exclude = Set.of(new PreviewSuggester.Key("value", PreviewSuggester.normalisePath("$['c'][\"fixtureId\"]")));
+        List<IndexPreviewService.Suggestion> s = PreviewSuggester.ids("fixture",
+                uncovered(10, i -> "{\"c\":{\"fixtureId\":\"f" + i + "\"}}"), exclude);
+        assertThat(expressions(s)).doesNotContain("$.c.fixtureId");
+    }
+
+    @Test
+    void aHeaderValueOver512BytesIsNeverAnId_andOnlyTheFirstHeaderOfANameCounts() {
+        List<PreviewSuggester.Item> items = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            KafkaMessage m = new KafkaMessage("feed", 0, i, 0, null, null, List.of(
+                    new KafkaMessage.Header("x-big", "y".repeat(513).getBytes(StandardCharsets.UTF_8)),
+                    new KafkaMessage.Header("x-first", null),
+                    new KafkaMessage.Header("x-first", ("h" + i).getBytes(StandardCharsets.UTF_8))));
+            items.add(new PreviewSuggester.Item(m, new ParsedValue(null), PreviewSuggester.NO_TYPE, null, null));
+        }
+        assertThat(PreviewSuggester.ids("fixture", items, Set.of())).isEmpty();
+    }
+
+    @Test
+    void everySuggestionExtractsTheSameIdThroughEntityIdExtractor_onBothPaths() {
+        var extractor = new com.joxette.replay.EntityIdExtractor();
+        List<KafkaMessage> messages = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            byte[] v = ("{\"fixtureId\":" + (100 + i) + ",\"c\":{\"ref\":\"r" + i + "\",\"ids\":[\"a" + i + "\",\"b\"]}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            messages.add(new KafkaMessage("feed", 0, i, 0, "key-" + i, v, List.of(
+                    new KafkaMessage.Header("x-fixture-id", ("h" + i).getBytes(StandardCharsets.UTF_8)),
+                    new KafkaMessage.Header("x-bin", new byte[]{(byte) 0xff, (byte) i}))));
+        }
+        List<PreviewSuggester.Item> items = messages.stream()
+                .map(m -> new PreviewSuggester.Item(m, new ParsedValue(m.value()), "g", null, null)).toList();
+        var acc = new PreviewSuggester.Accumulator("fixture", Set.of(), new com.joxette.timeline.CancelToken());
+        items.forEach(it -> acc.add(it.message(), it.parsed(), it.group(), null, null));
+        List<PreviewSuggester.Key> suggested = acc.suggestions().stream()
+                .map(x -> new PreviewSuggester.Key(x.source(), x.expression())).toList();
+        assertThat(suggested).isNotEmpty();
+        for (KafkaMessage m : messages) {
+            var candidates = PreviewSuggester.candidates(m, new ParsedValue(m.value()));
+            assertThat(candidates.keySet()).extracting(PreviewSuggester.Key::expression)
+                    .contains(null, "x-fixture-id", "x-bin", "$.fixtureId", "$.c.ref", "$.c.ids[0]");
+            assertThat(candidates.keySet()).containsAll(suggested);   // every suggestion is checked below
+            candidates.forEach((key, value) -> {
+                var source = com.joxette.management.IdSource.fromValue(key.source());
+                assertThat(extractor.extractDetailed(m, source, key.expression(), false).value()).as("legacy " + key)
+                        .contains(value.text());
+                assertThat(extractor.extractDetailed(m, new ParsedValue(m.value()), source, key.expression(), false).value())
+                        .as("tree " + key).contains(value.text());
+            });
+        }
+    }
 }

@@ -8143,6 +8143,7 @@
       },
       "IndexPreviewResponse" : {
         "type" : "object",
+        "description" : "suggestionsTruncated: suggestions skipped, less than 1 s of the evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) dropped fields of uncovered messages, so a suggestion may be missing",
         "properties" : {
           "stamp" : {
             "type" : "string"
@@ -8211,6 +8212,9 @@
             }
           },
           "suggestionsTruncated" : {
+            "type" : "boolean"
+          },
+          "suggestionsCapped" : {
             "type" : "boolean"
           }
         }

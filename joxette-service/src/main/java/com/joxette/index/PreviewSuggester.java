@@ -1,14 +1,16 @@
 package com.joxette.index;
 
+import com.joxette.recording.CassetteBatchWriter;
 import com.joxette.replay.KafkaMessage;
 import com.joxette.timeline.CancelToken;
 import com.joxette.timeline.StreamLimits;
 import tools.jackson.databind.JsonNode;
 
-import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -19,13 +21,14 @@ import java.util.regex.Pattern;
 /**
  * Matcher-editor spec 6.2 id suggestions, computed on the sample the server parsed. Candidates: scalar leaves of the
  * value at depth ≤ {@value #MAX_DEPTH} whose keys match {@link StreamLimits#SEGMENT} (arrays by their first element),
- * header keys matching {@code [A-Za-z0-9._-]{1,128}}, and the key.
+ * header keys matching {@link StreamLimits#HEADER_KEY} (the first header of a name, its value decoded as
+ * {@link CassetteBatchWriter#decodeHeaderValue} does), and the key.
  *
  * <p>Memory: the preview feeds an {@link Accumulator} one message at a time while it evaluates, so no parse tree outlives
- * its message. Per message at most {@value #MAX_CANDIDATES} candidates are taken; a value that can't be an id (not a
- * string or integer, or longer than {@value #MAX_ID_CHARS} characters) keeps no text ({@link #NOT_ID}); a candidate
- * stops collecting distinct values once one of its values isn't id-like; at most {@value #MAX_KEYS} distinct candidates
- * are tracked per request (the first seen). What stays is a 64-bit hash per distinct id-like value per (group,
+ * its message. Per message at most {@value #MAX_CANDIDATES} candidates are taken, shallow leaves first; a value that
+ * can't be an id (not a string or integer, or longer than {@value #MAX_ID_CHARS} characters) keeps no text
+ * ({@link #NOT_ID}); a candidate stops collecting distinct values once one of its values isn't id-like; the accumulator
+ * bounds the candidates it tracks (see there). What stays is a 64-bit hash per distinct id-like value per (group,
  * candidate), in a primitive set (≤ 16 bytes each): at most 2000 × 128 of them.
  */
 final class PreviewSuggester {
@@ -36,11 +39,14 @@ final class PreviewSuggester {
     static final int TOTAL = 10;
     static final double AGREEMENT = 0.95;
     static final int MAX_ID_CHARS = 128;
-    /** Candidates taken from one message (key and headers first, then the value's leaves in document order). */
+    /** Candidates taken from one message (key, headers, then the value's leaves breadth-first). */
     static final int MAX_CANDIDATES = 128;
-    /** Distinct candidates tracked per request. */
-    static final int MAX_KEYS = 1024;
-    static final Pattern HEADER_KEY = Pattern.compile("[A-Za-z0-9._-]{1,128}");
+    /** Candidates one group tracks (first seen in it). */
+    static final int MAX_KEYS_PER_GROUP = 1024;
+    /** Backstop: (group, candidate) pairs tracked per request. */
+    static final int MAX_GROUP_KEYS_TOTAL = 16_384;
+    /** Candidates whose agreement is tracked though no group tracks them (yet). */
+    static final int MAX_AGREEMENT_ONLY_KEYS = 1024;
     static final Pattern ISO = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:?\\d{2})?");
     /** A present value that can't be an id: no text kept. */
     static final Value NOT_ID = new Value("", false);
@@ -131,51 +137,79 @@ final class PreviewSuggester {
 
     private PreviewSuggester() {}
 
+    /** Candidates of one message and whether {@value #MAX_CANDIDATES} cut some off. */
+    record Candidates(Map<Key, Value> values, boolean capped) {}
+
     /** Every candidate of one message with its value (non-null, non-blank), at most {@value #MAX_CANDIDATES}. */
     static Map<Key, Value> candidates(KafkaMessage m, ParsedValue parsed) {
+        return collect(m, parsed).values();
+    }
+
+    /**
+     * The key, then headers, then the value's scalar leaves breadth-first (shallow leaves before deeper ones, document
+     * order within a level), until {@value #MAX_CANDIDATES}.
+     */
+    static Candidates collect(KafkaMessage m, ParsedValue parsed) {
         Map<Key, Value> out = new LinkedHashMap<>();
         if (m.key() != null && !m.key().isBlank()) out.put(new Key("key", null), idValue(m.key()));
         if (m.headers() != null) {
+            Set<String> seen = new HashSet<>();
             for (KafkaMessage.Header h : m.headers()) {
-                if (out.size() >= MAX_CANDIDATES) return out;
-                if (h.key() == null || !HEADER_KEY.matcher(h.key()).matches() || h.value() == null) continue;
-                if (h.value().length > MAX_ID_CHARS * 4) {   // more than 128 characters in any UTF-8
-                    out.putIfAbsent(new Key("header", h.key()), NOT_ID);
+                if (h.key() == null || !StreamLimits.HEADER_KEY.matcher(h.key()).matches()) continue;
+                // only the first header of a name counts, as EntityIdExtractor reads it (a null value fails there)
+                if (!seen.add(h.key()) || h.value() == null) continue;
+                Key key = new Key("header", h.key());
+                if (out.size() >= MAX_CANDIDATES) return new Candidates(out, true);
+                if (h.value().length > MAX_ID_CHARS * 4) {    // more than 128 characters in any decoding
+                    out.put(key, NOT_ID);
                     continue;
                 }
-                String v = new String(h.value(), StandardCharsets.UTF_8);
-                if (!v.isBlank()) out.putIfAbsent(new Key("header", h.key()), idValue(v));
+                String v = CassetteBatchWriter.decodeHeaderValue(h.value());   // the text a header matcher reads
+                if (!v.isBlank()) out.put(key, idValue(v));
             }
         }
         JsonNode root = parsed == null ? null : parsed.tree();
-        if (root != null) walk(root, "$", 0, out);
-        return out;
+        boolean capped = root != null && walk(root, out);
+        return new Candidates(out, capped);
     }
 
     private static Value idValue(String text) {
         return text.length() <= MAX_ID_CHARS ? new Value(text, true) : NOT_ID;
     }
 
-    private static void walk(JsonNode node, String path, int depth, Map<Key, Value> out) {
-        if (out.size() >= MAX_CANDIDATES) return;
-        if (node.isObject()) {
-            if (depth >= MAX_DEPTH) return;
-            for (Map.Entry<String, JsonNode> e : node.properties()) {
-                if (out.size() >= MAX_CANDIDATES) return;
-                if (StreamLimits.SEGMENT.matcher(e.getKey()).matches()) walk(e.getValue(), path + "." + e.getKey(), depth + 1, out);
+    private record Node(JsonNode node, String path, int depth) {}
+
+    /** Breadth-first; true when {@value #MAX_CANDIDATES} stopped it with leaves left. */
+    private static boolean walk(JsonNode root, Map<Key, Value> out) {
+        ArrayDeque<Node> queue = new ArrayDeque<>();
+        queue.add(new Node(root, "$", 0));
+        while (!queue.isEmpty()) {
+            Node n = queue.poll();
+            JsonNode node = n.node();
+            if (node.isObject()) {
+                if (n.depth() >= MAX_DEPTH) continue;
+                for (Map.Entry<String, JsonNode> e : node.properties()) {
+                    if (StreamLimits.SEGMENT.matcher(e.getKey()).matches()) {
+                        queue.add(new Node(e.getValue(), n.path() + "." + e.getKey(), n.depth() + 1));
+                    }
+                }
+            } else if (node.isArray()) {
+                if (n.depth() >= MAX_DEPTH || node.isEmpty()) continue;
+                queue.add(new Node(node.get(0), n.path() + "[0]", n.depth() + 1));
+            } else if (n.depth() > 0 && !node.isNull()) {
+                Value v;
+                if (!node.isString() && !node.isIntegralNumber()) {
+                    v = NOT_ID;                                  // booleans and floats are never ids; never blank either
+                } else {
+                    String text = node.asString();
+                    if (text == null || text.isBlank()) continue;
+                    v = idValue(text);
+                }
+                if (out.size() >= MAX_CANDIDATES) return true;
+                out.put(new Key("value", n.path()), v);
             }
-        } else if (node.isArray()) {
-            if (depth >= MAX_DEPTH || node.isEmpty()) return;
-            walk(node.get(0), path + "[0]", depth + 1, out);
-        } else if (depth > 0 && !node.isNull()) {
-            if (!node.isString() && !node.isIntegralNumber()) {
-                out.put(new Key("value", path), NOT_ID);   // booleans and floats are never ids; never blank either
-                return;
-            }
-            String text = node.asString();
-            if (text == null || text.isBlank()) return;
-            out.put(new Key("value", path), idValue(text));
         }
+        return false;
     }
 
     /** Id suggestions for {@code type} from the uncovered messages, ranked by agreement, name hint and presence. */
@@ -188,16 +222,27 @@ final class PreviewSuggester {
     /**
      * Collects the statistics of one preview's messages as they are evaluated; not thread-safe (one per request).
      * Checks {@code token} per message and throws {@link IndexPreviewService#superseded()} once it is cancelled.
+     *
+     * <p>Bounds: each group tracks at most {@value #MAX_KEYS_PER_GROUP} candidates (first seen in that group), all groups
+     * together at most {@value #MAX_GROUP_KEYS_TOTAL}; an uncovered candidate dropped by either cap, or by the per-message
+     * cap, sets {@link #capped()}. Covered messages update agreement for candidates some group tracks, plus at most
+     * {@value #MAX_AGREEMENT_ONLY_KEYS} others (first seen), so dynamic keys of covered messages can't crowd out the
+     * groups; a candidate's agreement counts the covered messages seen while it was tracked.
      */
     static final class Accumulator {
         private final String type;
         private final Set<Key> exclude;
         private final CancelToken token;
-        /** Tracked candidates, also the canonical instance of each key. */
+        /** Canonical instance of every tracked key. */
         private final Map<Key, Key> keys = new HashMap<>();
+        /** Keys some group tracks. */
+        private final Set<Key> grouped = new HashSet<>();
+        private int groupKeys;
+        private int agreementOnly;
         private final Map<Key, int[]> agree = new HashMap<>();                 // [agreeing, compared] over covered messages
         private final Map<Key, Map<Integer, Integer>> agreeingOrdinals = new HashMap<>();
         private final Map<String, Group> groups = new LinkedHashMap<>();
+        private long dropped;
 
         private static final class Group {
             int size;
@@ -214,23 +259,55 @@ final class PreviewSuggester {
             return type;
         }
 
+        /** True when a cap dropped a candidate of an uncovered message. */
+        boolean capped() {
+            return dropped > 0;
+        }
+
+        /** Uncovered messages cut by the per-message cap plus uncovered candidates no group could track. */
+        long dropped() {
+            return dropped;
+        }
+
         /** {@code draftId} null: uncovered, counted in {@code group} ({@link #NO_TYPE} when null). */
         void add(KafkaMessage m, ParsedValue parsed, String group, String draftId, Integer draftOrdinal) {
             if (token.isCancelled()) throw IndexPreviewService.superseded();
-            Map<Key, Value> values = candidates(m, parsed);
+            Candidates c = collect(m, parsed);
             if (draftId == null) {
+                if (c.capped()) dropped++;
                 Group g = groups.computeIfAbsent(group == null ? NO_TYPE : group, x -> new Group());
                 g.size++;
-                for (Map.Entry<Key, Value> e : values.entrySet()) {
-                    Key key = track(e.getKey());
-                    if (key != null) g.stats.computeIfAbsent(key, k -> new Stats()).add(e.getValue());
+                for (Map.Entry<Key, Value> e : c.values().entrySet()) {
+                    if (exclude.contains(e.getKey())) continue;
+                    Stats s = g.stats.get(e.getKey());
+                    if (s == null) {
+                        if (g.stats.size() >= MAX_KEYS_PER_GROUP || groupKeys >= MAX_GROUP_KEYS_TOTAL) {
+                            dropped++;
+                            continue;
+                        }
+                        Key key = canonical(e.getKey());
+                        grouped.add(key);
+                        groupKeys++;
+                        s = new Stats();
+                        g.stats.put(key, s);
+                    }
+                    s.add(e.getValue());
                 }
                 return;
             }
-            for (Map.Entry<Key, Value> e : values.entrySet()) {
-                Key key = track(e.getKey());
-                if (key == null) continue;
-                int[] a = agree.computeIfAbsent(key, k -> new int[2]);
+            for (Map.Entry<Key, Value> e : c.values().entrySet()) {
+                Key key = e.getKey();
+                if (exclude.contains(key)) continue;
+                int[] a = agree.get(key);
+                if (a == null) {
+                    if (!grouped.contains(key)) {
+                        if (agreementOnly >= MAX_AGREEMENT_ONLY_KEYS) continue;
+                        agreementOnly++;
+                    }
+                    key = canonical(key);
+                    a = new int[2];
+                    agree.put(key, a);
+                }
                 a[1]++;
                 if (e.getValue().idLike() && e.getValue().text().equals(draftId)) {
                     a[0]++;
@@ -240,14 +317,9 @@ final class PreviewSuggester {
             }
         }
 
-        /** The canonical key, or null when it is excluded or {@value #MAX_KEYS} others are tracked already. */
-        private Key track(Key key) {
-            if (exclude.contains(key)) return null;
-            Key known = keys.get(key);
-            if (known != null) return known;
-            if (keys.size() >= MAX_KEYS) return null;
-            keys.put(key, key);
-            return key;
+        private Key canonical(Key key) {
+            Key known = keys.putIfAbsent(key, key);
+            return known == null ? key : known;
         }
 
         List<IndexPreviewService.Suggestion> suggestions() {
@@ -290,6 +362,22 @@ final class PreviewSuggester {
         if (counts == null || counts.isEmpty()) return 0;
         return counts.entrySet().stream().max(Map.Entry.<Integer, Integer>comparingByValue()
                 .thenComparing(Map.Entry.comparingByKey(Comparator.reverseOrder()))).orElseThrow().getKey();
+    }
+
+    private static final Pattern QUOTED_SEGMENT =
+            Pattern.compile("\\[\\s*(['\"])(" + StreamLimits.SEGMENT.pattern() + ")\\1\\s*]");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
+    /**
+     * A draft's value expression in the candidates' spelling, so it is recognised as already used: {@code ['seg']} and
+     * {@code ["seg"]} become {@code .seg} when {@code seg} matches {@link StreamLimits#SEGMENT}, then whitespace is removed
+     * unless a quoted key is left.
+     */
+    static String normalisePath(String expression) {
+        if (expression == null) return null;
+        String dotted = QUOTED_SEGMENT.matcher(expression.trim()).replaceAll(".$2");
+        // a quote left means a key no candidate has (not a SEGMENT): its spaces are part of it
+        return dotted.indexOf('\'') >= 0 || dotted.indexOf('"') >= 0 ? dotted : WHITESPACE.matcher(dotted).replaceAll("");
     }
 
     /** The last segment is {@code id}, ends in {@code Id}/{@code _id}, or contains the entity type's name (case-insensitive). */

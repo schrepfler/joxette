@@ -143,13 +143,15 @@ public class IndexPreviewService {
     @Schema(name = "IndexPreviewSuggestion")
     public record Suggestion(String source, String expression, String group, int groupSize, int present, int distinct,
                              Agreement agreesWith, boolean nameHint) {}
-    @Schema(name = "IndexPreviewResponse")
+    @Schema(name = "IndexPreviewResponse", description = "suggestionsTruncated: suggestions skipped, less than 1 s of the "
+            + "evaluation budget was left; suggestionsCapped: a candidate cap (per message, per group or per request) "
+            + "dropped fields of uncovered messages, so a suggestion may be missing")
     public record PreviewResponse(String stamp, List<MessageResult> messages, List<MatcherHits> matcherHits,
                                   Map<String, Long> fieldSkips, boolean truncated, String truncatedReason,
                                   boolean indexEnabled, boolean currentPlanUsable, String conflictCheck,
                                   List<Warning> warnings, Long windowTotal, String sampleId, String sampledFrom,
                                   Instant sampledAt, CompareView compare, List<Suggestion> suggestions,
-                                  boolean suggestionsTruncated) {}
+                                  boolean suggestionsTruncated, boolean suggestionsCapped) {}
 
     /**
      * {@code remainingMillis} is what is left of the budget. Suggestions are collected per message while evaluating (a
@@ -287,7 +289,9 @@ public class IndexPreviewService {
         Evaluated ev = evaluate(candidate, sample.messages(), evaluation, suggester);
         List<Suggestion> suggestions = List.of();
         boolean suggestionsTruncated = false;
+        boolean suggestionsCapped = false;
         if (suggester != null) {
+            suggestionsCapped = suggester.capped();
             if (ev.remainingMillis() < SUGGESTION_RESERVE.toMillis()) {
                 suggestionsTruncated = true;   // less than 1 s of the budget left (spec 7.2)
             } else {
@@ -300,7 +304,8 @@ public class IndexPreviewService {
             compareView = c.view();
             ev = c.evaluated();
         }
-        return response(candidate, topic, sample, ev, warnings, sampleId, compareView, suggestions, suggestionsTruncated);
+        return response(candidate, topic, sample, ev, warnings, sampleId, compareView, suggestions, suggestionsTruncated,
+                suggestionsCapped);
     }
 
     /** Looks up the stored ids of one type for a sample (a seam for tests; {@link PreviewCompare#storedIds} otherwise). */
@@ -393,13 +398,14 @@ public class IndexPreviewService {
 
     private PreviewResponse response(TopicIndexPlan candidate, String topic, PreviewSampler.Sample sample, Evaluated ev,
                                      List<Warning> warnings, String sampleId, CompareView compare,
-                                     List<Suggestion> suggestions, boolean suggestionsTruncated) {
+                                     List<Suggestion> suggestions, boolean suggestionsTruncated,
+                                     boolean suggestionsCapped) {
         String reason = ev.timedOut() ? TRUNCATED_TIME : sample.bytesTruncated() ? TRUNCATED_BYTES : null;
         JoxetteProperties.Index cfg = properties.getIndex();
         return new PreviewResponse(candidate.stamp(), ev.messages(), ev.matcherHits(), ev.fieldSkips(), reason != null,
                 reason, cfg.isEnabled(), router.snapshot().hasPlan(topic), cfg.getConflictCheck().name().toLowerCase(Locale.ROOT),
                 warnings, sample.windowTotal(), sampleId, sample.sampledFrom(), sample.sampledAt(), compare, suggestions,
-                suggestionsTruncated);
+                suggestionsTruncated, suggestionsCapped);
     }
 
     /** A newer preview of the same session replaced this one (spec 7.2 Supersede); the UI ignores it. */
@@ -413,8 +419,12 @@ public class IndexPreviewService {
         for (TopicIndexPlan.EntityRule rule : candidate.entities()) {
             if (!rule.entityType().equals(type)) continue;
             for (EntitySourceConfig.MatcherConfig m : rule.matchers()) {
-                keys.add(new PreviewSuggester.Key(m.idSource().getValue(),
-                        m.idSource() == IdSource.KEY || m.idExpression() == null ? null : m.idExpression().trim()));
+                String expression = switch (m.idSource()) {
+                    case KEY -> null;
+                    case HEADER -> m.idExpression() == null ? null : m.idExpression().trim();
+                    case VALUE -> PreviewSuggester.normalisePath(m.idExpression());
+                };
+                keys.add(new PreviewSuggester.Key(m.idSource().getValue(), expression));
             }
         }
         return keys;
