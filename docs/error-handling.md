@@ -21,8 +21,8 @@ response with a stable set of extension fields. Clients can rely on the
 | `path`        | string   | Joxette extension   | Request URI that produced the error.                                 |
 | `traceId`     | string   | Joxette extension   | Correlation ID copied from SLF4J MDC when present.                   |
 | `errors`      | array    | Joxette extension   | Per-field validation failures: bean validation, and `ValidationException.field(...)` (one entry). |
-| `reason`      | string   | Joxette extension   | Machine-readable sub-case of the error, when it has one: `superseded`, `sample-expired`, `stamp-not-registered`, `truncation-not-recorded`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing`. Clients match on `errorCode` first, then `reason`. Also `concurrent-write` (412) and `erasure-not-recorded` (503). |
-| `currentVersion` | string | Joxette extension | 412 only: the stored rule list's version now (see `If-Match` on the matcher and field `PUT`s). |
+| `reason`      | string   | Joxette extension   | Machine-readable sub-case of the error, when it has one: `concurrent-write` (412) and `sample-expired` (410) are in use; `superseded`, `stamp-not-registered`, `truncation-not-recorded`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing` and `erasure-not-recorded` (503) are introduced by later tasks. Clients match on `errorCode` first, then `reason`. |
+| `currentVersion` | string   | Joxette extension   | 412 only: the stored rule list's version now (see `If-Match` on the matcher and field `PUT`s). |
 
 The response `Content-Type` is always `application/problem+json`, including
 for validation failures and 500 fallbacks. Bodies never contain stack traces
@@ -79,8 +79,8 @@ Content-Type: application/problem+json
 | `ERR_TYPE_MISMATCH`        | `https://joxette.dev/problems/validation`                | 400   | Query or path parameter had the wrong type (e.g. non-numeric `limit`). |
 | `ERR_INVALID_CURSOR`       | `https://joxette.dev/problems/invalid-cursor`            | 400   | Cursor could not be decoded (wrong signature or malformed). No cursor expiry/TTL mechanism exists yet — a cursor signed with a since-rotated or since-restarted key falls under "wrong signature". |
 | `ERR_CONFLICT`             | `https://joxette.dev/problems/conflict`                  | 409   | Duplicate resource, violated state transition, or capacity reached. |
-| `ERR_PRECONDITION_FAILED`  | `https://joxette.dev/problems/precondition-failed`     | 412   | An `If-Match` version no longer matches the stored rule list (`currentVersion` names the stored one), or a concurrent writer won (`reason: "concurrent-write"`, no `currentVersion`: reload). |
-| `ERR_SAMPLE_EXPIRED`       | `https://joxette.dev/problems/sample-expired`          | 410   | A preview `sampleId` this node does not hold (expired after 5 min unused, evicted, or issued by another node); request a new sample. `reason: "sample-expired"`. |
+| `ERR_PRECONDITION_FAILED`  | `https://joxette.dev/problems/precondition-failed`      | 412   | An `If-Match` version no longer matches the stored rule list (`currentVersion` names the stored one), or a concurrent writer won (`reason: "concurrent-write"`, no `currentVersion`: reload). |
+| `ERR_SAMPLE_EXPIRED`       | `https://joxette.dev/problems/sample-expired`           | 410   | A preview `sampleId` this node does not hold (expired after 5 min unused, evicted, or issued by another node); request a new sample. `reason: "sample-expired"`. |
 | `ERR_UNAUTHORIZED`         | `https://joxette.dev/problems/unauthorized`              | 401   | Mutating request (POST/PUT/DELETE/PATCH) missing or with an incorrect `X-API-Key` header. |
 | `ERR_UPSTREAM_UNAVAILABLE` | `https://joxette.dev/problems/upstream-unavailable`      | 503   | A downstream dependency (broker, object store, DuckDB) is unreachable. |
 | `ERR_SNAPSHOT_VERIFICATION_FAILED` | `https://joxette.dev/problems/snapshot-verification-failed` | 409 | Snapshot restore completed but restored row counts did not match `snapshots.row_counts`; the catalog was already overwritten (no rollback) — backing Parquet file(s) may be corrupted or truncated. |

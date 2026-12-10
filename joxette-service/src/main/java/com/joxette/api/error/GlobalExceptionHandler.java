@@ -44,15 +44,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         body.setType(ex.type());
         body.setTitle(ex.title());
         decorate(body, ex.errorCode(), request.getRequestURI());
-        if (ex instanceof ValidationException v && !v.errors().isEmpty()) {
-            body.setProperty("errors", v.errors());
-        }
-        if (ex.reason() != null) {
-            body.setProperty("reason", ex.reason());
-        }
-        if (ex instanceof PreconditionFailedException p && p.currentVersion() != null) {
-            body.setProperty("currentVersion", p.currentVersion());
-        }
+        ProblemDetailSupport.extensions(ex).forEach(body::setProperty);
         if (ex instanceof UpstreamUnavailableException u && u.telemetryKind() != UpstreamUnavailableException.Telemetry.NONE) {
             // expected and polled by the UI: no stack trace, and a disabled read side stays at debug
             if (u.telemetryKind() == UpstreamUnavailableException.Telemetry.DISABLED) {

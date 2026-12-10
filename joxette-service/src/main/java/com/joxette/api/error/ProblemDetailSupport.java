@@ -62,4 +62,23 @@ public final class ProblemDetailSupport {
         }
         return map;
     }
+
+    /**
+     * The Joxette extensions of a {@link JoxetteException} ({@code errors}, {@code reason}, {@code currentVersion}),
+     * shared by {@link GlobalExceptionHandler} (HTTP bodies) and the streaming error frames so the two renderings
+     * cannot drift. Only extensions that are set are present.
+     */
+    public static Map<String, Object> extensions(JoxetteException ex) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (ex instanceof ValidationException v && !v.errors().isEmpty()) {
+            out.put("errors", v.errors());
+        }
+        if (ex.reason() != null) {
+            out.put("reason", ex.reason());
+        }
+        if (ex instanceof PreconditionFailedException p && p.currentVersion() != null) {
+            out.put("currentVersion", p.currentVersion());
+        }
+        return out;
+    }
 }

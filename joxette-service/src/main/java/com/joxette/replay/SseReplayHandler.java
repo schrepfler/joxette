@@ -638,6 +638,7 @@ public class SseReplayHandler implements SmartLifecycle {
             payload.put("status", je.status().value());
             payload.put("detail", je.detail());
             payload.put("errorCode", je.errorCode());
+            payload.putAll(com.joxette.api.error.ProblemDetailSupport.extensions(je));
         } else {
             payload.put("type", ErrorTypes.INTERNAL.toString());
             payload.put("title", "Internal Server Error");

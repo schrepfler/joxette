@@ -8,6 +8,12 @@ public class ConflictException extends JoxetteException {
         super(HttpStatus.CONFLICT, ErrorTypes.CONFLICT, "Conflict", detail, ErrorCodes.CONFLICT);
     }
 
+    @Override
+    public ConflictException withReason(String reason) {
+        super.withReason(reason);
+        return this;
+    }
+
     public static ConflictException topicAlreadyExists(String topic) {
         return new ConflictException("Topic already registered: " + topic);
     }

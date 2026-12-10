@@ -17,6 +17,8 @@ public abstract class JoxetteException extends RuntimeException {
     private final URI type;
     private final String title;
     private final String errorCode;
+    /** Machine-readable sub-case rendered as the {@code reason} problem extension; null when unset. Set before throwing. */
+    private String reason;
 
     protected JoxetteException(HttpStatus status, URI type, String title, String detail, String errorCode) {
         super(detail);
@@ -54,16 +56,13 @@ public abstract class JoxetteException extends RuntimeException {
         return errorCode;
     }
 
-    /** Machine-readable sub-case rendered as the {@code reason} problem extension; null when unset. */
-    private String reason;
-
     public String reason() {
         return reason;
     }
 
     /**
      * Sets the {@code reason} extension ({@code superseded}, {@code sample-expired}, {@code stamp-not-registered}, ...) and
-     * returns this exception, so {@code throw new ConflictException("...").withReason("superseded")} reads as one statement.
+     * returns this exception (call it before {@code throw}; subclasses narrow the return type), so {@code throw new ConflictException("...").withReason("superseded")} reads as one statement.
      */
     public JoxetteException withReason(String reason) {
         this.reason = reason;

@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -39,6 +40,11 @@ class ProblemReasonExtensionTest {
         @GetMapping("/plain")
         void plain() {
             throw new ConflictException("plain");
+        }
+
+        @GetMapping("/validation-reason")
+        void validationReason() {
+            throw ValidationException.field("a", "bad").withReason("some-reason");
         }
 
         @GetMapping("/indexed")
@@ -74,6 +80,8 @@ class ProblemReasonExtensionTest {
     void preconditionFailedCarriesTheCurrentVersion() throws Exception {
         mvc.perform(get("/precondition"))
                 .andExpect(status().isPreconditionFailed())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.title").value("Precondition Failed"))
                 .andExpect(jsonPath("$.errorCode").value("ERR_PRECONDITION_FAILED"))
                 .andExpect(jsonPath("$.type").value("https://joxette.dev/problems/precondition-failed"))
                 .andExpect(jsonPath("$.currentVersion").value("bbbb"));
@@ -91,6 +99,8 @@ class ProblemReasonExtensionTest {
     void sampleExpiredIs410WithItsReason() throws Exception {
         mvc.perform(get("/expired"))
                 .andExpect(status().isGone())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.title").value("Sample Expired"))
                 .andExpect(jsonPath("$.errorCode").value("ERR_SAMPLE_EXPIRED"))
                 .andExpect(jsonPath("$.reason").value("sample-expired"));
     }
@@ -104,5 +114,21 @@ class ProblemReasonExtensionTest {
                 .andExpect(jsonPath("$.detail").value(original.detail()))
                 .andExpect(jsonPath("$.errors[0].field").value("entities.fixture[1].idExpression"))
                 .andExpect(jsonPath("$.errors[0].message").value("an expression is required for source value"));
+    }
+
+    @Test
+    void reasonAndErrorsCoexistOnAValidationException() throws Exception {
+        mvc.perform(get("/validation-reason"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.reason").value("some-reason"))
+                .andExpect(jsonPath("$.errors[0].field").value("a"));
+    }
+
+    @Test
+    void atWithoutErrorsFallsBackToTheDetail() {
+        ValidationException plain = new ValidationException("whole request is bad");
+        ValidationException indexed = ValidationException.at("fields[0]", plain);
+        assertThat(indexed.detail()).isEqualTo("whole request is bad");
+        assertThat(indexed.errors()).containsExactly(java.util.Map.of("field", "fields[0]", "message", "whole request is bad"));
     }
 }

@@ -13,6 +13,12 @@ public class PreconditionFailedException extends JoxetteException {
         this.currentVersion = currentVersion;
     }
 
+    @Override
+    public PreconditionFailedException withReason(String reason) {
+        super.withReason(reason);
+        return this;
+    }
+
     /** The stored list's version now (the {@code currentVersion} extension). */
     public String currentVersion() {
         return currentVersion;
@@ -27,7 +33,7 @@ public class PreconditionFailedException extends JoxetteException {
      * A conditional write that lost to a concurrent writer of the same config database (DuckDB write-write conflict or a
      * constraint violation). The winner may not have committed yet, so no {@code currentVersion}: the client reloads.
      */
-    public static JoxetteException concurrentWrite(String what) {
+    public static PreconditionFailedException concurrentWrite(String what) {
         return new PreconditionFailedException("The " + what + " were changed by a concurrent writer; reload and retry", null)
                 .withReason("concurrent-write");
     }
