@@ -437,6 +437,13 @@ recorded copy, so redelivered copies count once:
   general table.
 - The response adds `sampledFrom` (`general`, `entity`; null for supplied messages) and `sampledAt`. `messages` and
   `from`/`to`/`sample`/`spread` are exclusive (`400`); `sample` outside 1..2000, an unknown `spread`, `even` without a
-  window, a window without `from < to`, or a `from`/`to` outside years 1..9999 is a `400` with `errors`. `sampleId`
-  is not supported yet (`400`, field `sampleId`) until the sample cache lands. Parse trees of the sample are kept only
-  when `suggest` is sent.
+  window, a window without `from < to`, or a `from`/`to` outside years 1..9999 is a `400` with `errors`. Parse
+  trees of the sample are kept only when `suggest` is sent.
+- Every sampled answer carries `sampleId`. A request with `sampleId` (instead of `from`/`to`/`sample`/`spread`) skips
+  sampling and evaluates the same messages, so counts compare across edits. Samples stay on the node for 5 min after last
+  use, LRU within `joxette.index.preview.sample-cache-bytes` (default 256 MB of message bytes; budget about twice that
+  in heap). The cache keeps the sampled messages, never their parse trees; a sample larger than the budget still
+  answers its own request and is the first evicted by the next one. An unknown or evicted id is `410
+  ERR_SAMPLE_EXPIRED` (`reason: "sample-expired"`): re-sample. A `sampleId` of another topic or sample source
+  (`general` / `entity`, e.g. after the topic's mode changed), or sent with `messages` or with
+  `from`/`to`/`sample`/`spread`, is a `400`.

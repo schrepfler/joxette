@@ -3,6 +3,7 @@ package com.joxette.index;
 import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.JoxetteException;
 import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.SampleExpiredException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.management.ConfigRepository;
@@ -158,6 +159,7 @@ public class IndexPreviewService {
     private final Clock clock;
     private final Duration budget;
     private final PreviewSampler sampler;
+    private final PreviewSampleCache cache;
 
     @Autowired
     public IndexPreviewService(ConfigRepository config, IndexConfigRepository index, MessageRouter router,
@@ -179,27 +181,55 @@ public class IndexPreviewService {
         this.clock = clock;
         this.budget = budget;
         this.sampler = new PreviewSampler(executor, maxSampleBytes, clock);
+        this.cache = new PreviewSampleCache(properties.getIndex().getPreview().getSampleCacheBytes().toBytes(),
+                PreviewSampleCache.TTL, clock);
     }
 
     public PreviewResponse preview(String topic, PreviewRequest req) throws SQLException {
         TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
         if (req == null) throw ValidationException.field("body", "is required");
-        if (req.sampleId() != null) {
-            // until the sample cache lands: never silently sample the newest instead of the sample asked for
-            throw ValidationException.field("sampleId", "sampleId is not supported yet");
-        }
         boolean supplied = req.messages() != null;
-        if (supplied && (req.from() != null || req.to() != null || req.sample() != null || req.spread() != null)) {
-            throw ValidationException.field("messages", "send either messages or from/to/sample/spread, not both");
+        boolean samplingParams = req.from() != null || req.to() != null || req.sample() != null || req.spread() != null;
+        if (supplied && (samplingParams || req.sampleId() != null)) {
+            throw ValidationException.field("messages", "send either messages or from/to/sample/spread/sampleId, not both");
+        }
+        if (req.sampleId() != null && samplingParams) {
+            throw ValidationException.field("sampleId", "send either sampleId or from/to/sample/spread, not both");
         }
         List<TopicIndexPlan.EntityRule> stored = storedRules(topic, tc);   // read once: the candidate and the sample source
         TopicIndexPlan candidate = candidate(topic, tc, req, stored);
         List<Warning> warnings = warnings(topic, tc, candidate);
-        PreviewSampler.Sample sample = supplied
-                ? new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null)
-                : sampled(topic, tc, stored, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
+        PreviewSampler.Sample sample;
+        String sampleId = null;
+        if (supplied) {
+            sample = new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null);
+        } else {
+            PreviewSampleCache.Entry entry = req.sampleId() != null
+                    ? cached(topic, tc, req.sampleId())
+                    : sampleAndCache(topic, tc, stored, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
+            sample = entry.sample();
+            sampleId = entry.id();
+        }
         Evaluated ev = evaluate(candidate, sample.messages(), new CancelToken(), req.suggest() != null);
-        return response(candidate, topic, sample, ev, warnings, null, null, List.of(), false);
+        return response(candidate, topic, sample, ev, warnings, sampleId, null, List.of(), false);
+    }
+
+    /** The cached sample {@code sampleId}: 410 when this node doesn't hold it, 400 for another topic or source. */
+    PreviewSampleCache.Entry cached(String topic, TopicConfig tc, String sampleId) {
+        PreviewSampleCache.Entry e = cache.get(sampleId);
+        if (e == null) throw new SampleExpiredException(sampleId);
+        if (!e.topic().equals(topic) || !e.source().equals(sourceKind(tc))) {
+            throw ValidationException.field("sampleId", "belongs to another topic or sample source; request a new sample");
+        }
+        return e;
+    }
+
+    /** Samples {@code req} and caches the messages (not their parse trees) under a new sampleId. */
+    PreviewSampleCache.Entry sampleAndCache(String topic, TopicConfig tc, List<TopicIndexPlan.EntityRule> stored,
+                                            PreviewRequest req, Deadline deadline, CancelToken token) {
+        String kind = sourceKind(tc);
+        SampleSpec spec = spec(req);
+        return cache.put(topic, kind, spec.key(kind), sampleWith(source(topic, tc, stored), spec, deadline, token));
     }
 
     private PreviewResponse response(TopicIndexPlan candidate, String topic, PreviewSampler.Sample sample, Evaluated ev,
@@ -454,11 +484,6 @@ public class IndexPreviewService {
         if (t != null && (t.isBefore(MIN_BOUND) || t.isAfter(MAX_BOUND))) {
             throw ValidationException.field(field, "must be between " + MIN_BOUND + " and " + MAX_BOUND + " (got " + t + ")");
         }
-    }
-
-    PreviewSampler.Sample sampled(String topic, TopicConfig tc, List<TopicIndexPlan.EntityRule> stored, PreviewRequest req,
-                                  Deadline deadline, CancelToken token) {
-        return sampleWith(source(topic, tc, stored), spec(req), deadline, token);
     }
 
     /** The one dispatch on the spread (the session's shared sampling uses it too, Task P1-9). */

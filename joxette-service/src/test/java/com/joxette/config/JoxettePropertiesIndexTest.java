@@ -25,6 +25,8 @@ class JoxettePropertiesIndexTest {
         assertThat(index.getConflictWarnInterval()).isEqualTo(Duration.ofSeconds(60));
         assertThat(index.getMaxFieldsPerTopic()).isEqualTo(16);
         assertThat(index.getMaxMembers()).isEqualTo(32);
+        assertThat(index.getPreview().getSampleCacheBytes())
+                .isEqualTo(org.springframework.util.unit.DataSize.ofMegabytes(256));
     }
 
     @ParameterizedTest(name = "{0}={1} is rejected")

@@ -363,7 +363,8 @@ class IndexPreviewServiceTest {
             "from before year 1   | {\"from\": \"-300000-01-01T00:00:00Z\", \"to\": \"2026-01-01T00:00:00Z\"} | from",
             "to after year 9999   | {\"from\": \"2026-01-01T00:00:00Z\", \"to\": \"+300000-01-01T00:00:00Z\"} | to",
             "only an extreme to   | {\"spread\": \"newest\", \"from\": \"2026-01-01T00:00:00Z\", \"to\": \"+10000-01-01T00:00:00Z\"} | to",
-            "sampleId not yet     | {\"sampleId\": \"abc\"}                    | sampleId"})
+            "sampleId and sample  | {\"sampleId\": \"abc\", \"sample\": 5}     | sampleId",
+            "messages and sampleId | {\"sampleId\": \"abc\", \"messages\": []} | messages"})
     void controller_rendersBadSamplingBoundsAs400s(String name, String body, String field) throws Exception {
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new TopicIndexPreviewController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();

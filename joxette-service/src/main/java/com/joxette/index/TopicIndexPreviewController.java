@@ -26,7 +26,10 @@ public class TopicIndexPreviewController {
     @Operation(summary = "Evaluate a candidate index config without writing anything",
             description = "Body: {fields?, entities?: {<type>: [{id?, messageType?, idSource, idExpression}]}, "
                     + "messages?: [{key, value, headers}] (<= 100, values <= 1 MiB) | from?, to?, sample (<= 2000, default "
-                    + "200), spread (newest (default) | even); from/to within years 1..9999; sampleId not supported yet (400)}; messages and from/to/sample/spread are exclusive. newest "
+                    + "200), spread (newest (default) | even); from/to within years 1..9999 | sampleId (re-evaluates a "
+                    + "cached sample: 5 min after last use, per node; unknown/evicted: 410 ERR_SAMPLE_EXPIRED reason "
+                    + "sample-expired; another topic or sample source: 400)}; messages, from/to/sample/spread and sampleId "
+                    + "are exclusive. Every sampled answer carries sampleId. newest "
                     + "without from/to samples the newest messages of the whole topic; even needs from/to, keeps every k-th "
                     + "row of the window and reports windowTotal (rows). The sample keeps one row per (partition, offset), "
                     + "the newest recorded copy. An entity_only topic is sampled from the entity tables of the types it "

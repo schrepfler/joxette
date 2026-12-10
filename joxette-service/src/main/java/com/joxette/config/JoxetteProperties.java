@@ -1393,6 +1393,25 @@ public class JoxetteProperties {
             }
             this.maxMembers = maxMembers;
         }
+
+        private Preview preview = new Preview();
+
+        public Preview getPreview() { return preview; }
+        public void setPreview(Preview preview) { this.preview = preview == null ? new Preview() : preview; }
+
+        /** {@code joxette.index.preview.*}: the matcher editor preview (spec 7.2). */
+        public static class Preview {
+            /**
+             * Message bytes of preview samples kept per node for {@code sampleId} reuse (LRU, 5 min after last use).
+             * Budget about twice this in heap for Java object overhead.
+             */
+            private org.springframework.util.unit.DataSize sampleCacheBytes = org.springframework.util.unit.DataSize.ofMegabytes(256);
+
+            public org.springframework.util.unit.DataSize getSampleCacheBytes() { return sampleCacheBytes; }
+            public void setSampleCacheBytes(org.springframework.util.unit.DataSize sampleCacheBytes) {
+                this.sampleCacheBytes = sampleCacheBytes == null ? org.springframework.util.unit.DataSize.ofMegabytes(256) : sampleCacheBytes;
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
