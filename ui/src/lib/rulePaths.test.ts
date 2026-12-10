@@ -41,6 +41,10 @@ describe('rulePaths', () => {
 
   it.each([
     [42, 'long'],
+    [-42, 'long'],
+    [Number.MAX_SAFE_INTEGER, 'long'],
+    [Number.MAX_SAFE_INTEGER + 1, 'double'],
+    [1e21, 'double'],
     [4.5, 'double'],
     [true, 'boolean'],
     ['2026-12-07T10:00:00+01:00', 'timestamp'],

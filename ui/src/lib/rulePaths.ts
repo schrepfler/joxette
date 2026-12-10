@@ -50,9 +50,12 @@ export function normaliseFieldSuggestions(paths: string[], mode: 'jayway' | 'fie
   return out
 }
 
-/** Spec 6.1: integer → long, other number → double, true/false → boolean, ISO-8601 with offset → timestamp, else string. */
+/**
+ * Spec 6.1: safe integer → long, other number → double (an integer beyond 2^53 has already lost precision in JS), true/false → boolean,
+ * ISO-8601 with offset → timestamp, else string.
+ */
 export function proposeFieldType(value: unknown): FieldType {
-  if (typeof value === 'number') return Number.isInteger(value) ? 'long' : 'double'
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? 'long' : 'double'
   if (typeof value === 'boolean') return 'boolean'
   if (typeof value === 'string' && ISO_WITH_OFFSET.test(value)) return 'timestamp'
   return 'string'
