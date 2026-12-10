@@ -194,4 +194,65 @@ class ConfigRepositoryTaggingRulesTest {
         assertThat(LabelFrom.VALUE.wire()).isEqualTo("value");
         assertThatThrownBy(() -> LabelFrom.fromWire("FIRST_KEY")).isInstanceOf(ValidationException.class);
     }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("expressionDroppingUpdates")
+    void anUpdateToKeyOrFirstKeyWithoutAnExpressionClearsTheStoredOne(String name, LabelFrom from, IdSource source) throws Exception {
+        TopicMatcherConfig valueRule = repo.listTopicMatchers("feed").getFirst();   // literal, value, $.marketSet
+        TopicMatcherConfig updated = repo.updateTaggingRule("feed", valueRule.id(),
+                from == LabelFrom.FIRST_KEY ? "" : null, from, source, null);
+        assertThat(updated.idExpression()).isNull();
+        assertThat(updated.idSource()).isEqualTo(source == null ? IdSource.VALUE : source);
+    }
+
+    static Stream<Arguments> expressionDroppingUpdates() {
+        return Stream.of(
+                Arguments.of("source becomes key", null, IdSource.KEY),
+                Arguments.of("labelFrom becomes firstKey", LabelFrom.FIRST_KEY, null));
+    }
+
+    @Test
+    void anUpdateThatKeepsTheSourceKeepsTheExpression() throws Exception {
+        TopicMatcherConfig valueRule = repo.listTopicMatchers("feed").getFirst();
+        assertThat(repo.updateTaggingRule("feed", valueRule.id(), "renamed", null, null, null).idExpression())
+                .isEqualTo("$.marketSet");
+    }
+
+    private List<TopicMatcherConfig> thirtyTwoRules() {
+        List<TopicMatcherConfig> rules = new ArrayList<>();
+        for (int i = 0; i < ConfigRepository.MAX_TAGGING_RULES; i++) {
+            rules.add(rule("t" + i, LabelFrom.LITERAL, IdSource.VALUE, "$.f" + i));
+        }
+        return rules;
+    }
+
+    @Test
+    void insertPastThe32RuleCapIsRefused() throws Exception {
+        repo.replaceTaggingRules("feed", thirtyTwoRules(), null);
+        assertThatThrownBy(() -> repo.insertTaggingRule("feed", rule("one", LabelFrom.LITERAL, IdSource.VALUE, "$.one"), null))
+                .isInstanceOf(ValidationException.class);
+        assertThat(repo.listTopicMatchers("feed")).hasSize(32);
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void theDeprecatedUpsertsAppendPathRespectsThe32RuleCap() throws Exception {
+        repo.replaceTaggingRules("feed", thirtyTwoRules(), null);
+        assertThatThrownBy(() -> repo.upsertTopicMatcher("feed", "newLabel", "value", "$.new"))
+                .isInstanceOf(ValidationException.class);
+        assertThat(repo.listTopicMatchers("feed")).hasSize(32);
+    }
+
+    @Test
+    void insertUpdateAndDeleteEachChangeTheVersion() throws Exception {
+        String v0 = repo.versionedTaggingRules("feed").version();
+        TopicMatcherConfig inserted = repo.insertTaggingRule("feed", rule("fixture", LabelFrom.LITERAL, IdSource.KEY, null), 1);
+        String v1 = repo.versionedTaggingRules("feed").version();
+        repo.updateTaggingRule("feed", inserted.id(), "fixtureV2", null, null, null);
+        String v2 = repo.versionedTaggingRules("feed").version();
+        repo.deleteTaggingRuleById("feed", inserted.id());
+        String v3 = repo.versionedTaggingRules("feed").version();
+        assertThat(List.of(v0, v1, v2)).doesNotHaveDuplicates();
+        assertThat(v3).isNotEqualTo(v2).isEqualTo(v0);   // back to the same list, so the same version
+    }
 }

@@ -845,7 +845,10 @@ public class ConfigRepository {
         }
     }
 
-    /** Changes one rule in place; null arguments keep the current value. */
+    /**
+     * Changes one rule in place; null arguments keep the current value, except that a rule becoming {@code key}-sourced or
+     * {@code firstKey} without an {@code idExpression} drops its stored expression.
+     */
     public TopicMatcherConfig updateTaggingRule(String topic, int id, String messageType, LabelFrom labelFrom, IdSource idSource,
                                                 String idExpression) throws SQLException {
         synchronized (duckDB) {
@@ -855,8 +858,13 @@ public class ConfigRepository {
             TopicMatcherConfig old = list.get(index);
             LabelFrom from = labelFrom == null ? old.labelFrom() : labelFrom;
             String label = messageType != null ? messageType : from == LabelFrom.LITERAL ? old.messageType() : null;
+            IdSource source = idSource == null ? old.idSource() : idSource;
+            // A rule that becomes key-sourced or firstKey has no use for its old expression: clear it unless one is sent.
+            boolean dropsExpression = (source == IdSource.KEY && old.idSource() != IdSource.KEY)
+                    || (from == LabelFrom.FIRST_KEY && old.labelFrom() != LabelFrom.FIRST_KEY);
+            String expression = idExpression != null ? idExpression : dropsExpression ? null : old.idExpression();
             TopicMatcherConfig updated = normalizeTaggingRule(new TopicMatcherConfig(topic, old.id(), old.ordinal(), label, from,
-                    idSource == null ? old.idSource() : idSource, idExpression == null ? old.idExpression() : idExpression));
+                    source, expression));
             list.set(index, updated);
             validateTaggingChange(list, index);
             rewriteTaggingRules(topic, list);

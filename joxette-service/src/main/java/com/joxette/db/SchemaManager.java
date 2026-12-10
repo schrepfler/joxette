@@ -942,35 +942,34 @@ public class SchemaManager {
 
     /**
      * Spec 9.1: rebuilds {@code topic_message_type_matchers} once with ids, {@code ordinal} and {@code label_from}; today's
-     * order ({@code rowid}) becomes the ordinal and every rule is literal, so tagging doesn't change. Runs only when the
-     * table has no {@code ordinal}, in one transaction on the shared connection.
+     * order ({@code rowid}) becomes the ordinal, ids rise with (topic, ordinal), every rule is literal (so tagging doesn't
+     * change) and a blank expression becomes NULL (a value/header rule stored that way is validated on its next save).
+     * Runs only when the table has no {@code ordinal}, in one transaction on the shared connection.
      */
     static void migrateTopicMessageTypeMatchers(Connection conn) throws SQLException {
         synchronized (conn) {
             if (hasColumn(conn, "topic_message_type_matchers", "ordinal")) return;
-            boolean autoCommit = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try (Statement st = conn.createStatement()) {
-                st.execute("CREATE SEQUENCE IF NOT EXISTS seq_topic_message_type_matchers START 1");
-                st.execute("DROP TABLE IF EXISTS topic_message_type_matchers_v2");
-                st.execute(TOPIC_MESSAGE_TYPE_MATCHERS_DDL.formatted("topic_message_type_matchers_v2"));
-                st.execute("""
-                        INSERT INTO topic_message_type_matchers_v2
-                            (topic, ordinal, message_type, label_from, id_source, id_expression)
-                        SELECT topic, CAST(row_number() OVER (PARTITION BY topic ORDER BY rowid) - 1 AS INTEGER),
-                               message_type, 'literal', id_source, id_expression
-                        FROM topic_message_type_matchers ORDER BY topic, rowid
-                        """);
-                st.execute("DROP TABLE topic_message_type_matchers");
-                st.execute("ALTER TABLE topic_message_type_matchers_v2 RENAME TO topic_message_type_matchers");
-                conn.commit();
-                log.info("topic_message_type_matchers migrated: ids, explicit ordinal, label_from");
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
-            } finally {
-                conn.setAutoCommit(autoCommit);
-            }
+            // ConfigTransactions.run: rollback on any failure, and a failed COMMIT resynchronises the driver.
+            ConfigTransactions.run(conn, () -> {
+                try (Statement st = conn.createStatement()) {
+                    st.execute("CREATE SEQUENCE IF NOT EXISTS seq_topic_message_type_matchers START 1");
+                    st.execute("DROP TABLE IF EXISTS topic_message_type_matchers_v2");
+                    st.execute(TOPIC_MESSAGE_TYPE_MATCHERS_DDL.formatted("topic_message_type_matchers_v2"));
+                    // A blank expression (key rules had to store '' while the column was NOT NULL) becomes NULL;
+                    // any other expression is copied byte for byte.
+                    st.execute("""
+                            INSERT INTO topic_message_type_matchers_v2
+                                (topic, ordinal, message_type, label_from, id_source, id_expression)
+                            SELECT topic, CAST(row_number() OVER (PARTITION BY topic ORDER BY rowid) - 1 AS INTEGER),
+                                   message_type, 'literal', id_source,
+                                   CASE WHEN trim(id_expression) = '' THEN NULL ELSE id_expression END
+                            FROM topic_message_type_matchers ORDER BY topic, rowid
+                            """);
+                    st.execute("DROP TABLE topic_message_type_matchers");
+                    st.execute("ALTER TABLE topic_message_type_matchers_v2 RENAME TO topic_message_type_matchers");
+                }
+            });
+            log.info("topic_message_type_matchers migrated: ids, explicit ordinal, label_from");
         }
     }
 

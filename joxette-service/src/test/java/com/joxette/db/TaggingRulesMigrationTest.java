@@ -1,5 +1,6 @@
 package com.joxette.db;
 
+import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.IdSource;
@@ -9,11 +10,14 @@ import com.joxette.support.DuckDBTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,9 +63,38 @@ class TaggingRulesMigrationTest {
                 TopicMatcherConfig::labelFrom, TopicMatcherConfig::idSource, TopicMatcherConfig::idExpression).containsExactly(
                 tuple("Second", 0, LabelFrom.LITERAL, IdSource.VALUE, "$.s"),
                 tuple("First", 1, LabelFrom.LITERAL, IdSource.HEADER, "x-type"));
-        assertThat(repo.listTopicMatchers("b")).extracting(TopicMatcherConfig::ordinal).containsExactly(0);
-        assertThat(repo.listAllTopicMatchers()).extracting(TopicMatcherConfig::id).doesNotContainNull().doesNotHaveDuplicates();
+        assertThat(repo.listTopicMatchers("b")).extracting(TopicMatcherConfig::ordinal, TopicMatcherConfig::idExpression)
+                .containsExactly(tuple(0, null));
+        // listAllTopicMatchers is ordered by (topic, ordinal): the ids rise with it
+        assertThat(repo.listAllTopicMatchers()).extracting(TopicMatcherConfig::id).doesNotContainNull().isSorted()
+                .doesNotHaveDuplicates();
         assertThat(conn.getAutoCommit()).isTrue();
+    }
+
+    @ParameterizedTest(name = "{0} rule with ''{1}''")
+    @CsvSource({"value, ''", "header, ''", "value, '  '"})
+    void aLegacyBlankExpressionBecomesNull(String source, String expression) throws Exception {
+        try (var ps = conn.prepareStatement("INSERT INTO topic_message_type_matchers VALUES ('c', 'Blank', ?, ?)")) {
+            ps.setString(1, source);
+            ps.setString(2, expression);
+            ps.executeUpdate();
+        }
+        SchemaManager.migrateTopicMessageTypeMatchers(conn);
+        ConfigRepository repo = new ConfigRepository(conn, new JoxetteProperties());
+        List<TopicMatcherConfig> stored = repo.listTopicMatchers("c");
+        assertThat(stored).extracting(TopicMatcherConfig::idExpression).containsExactly((String) null);
+        // the next save validates it like any other rule
+        assertThatThrownBy(() -> repo.replaceTaggingRules("c", stored, null)).isInstanceOf(ValidationException.class);
+    }
+
+    @Test
+    void nonBlankExpressionsAreCopiedUnchanged() throws Exception {
+        try (Statement st = conn.createStatement()) {
+            st.execute("INSERT INTO topic_message_type_matchers VALUES ('c', 'Padded', 'header', ' x-type ')");
+        }
+        SchemaManager.migrateTopicMessageTypeMatchers(conn);
+        assertThat(new ConfigRepository(conn, new JoxetteProperties()).listTopicMatchers("c"))
+                .extracting(TopicMatcherConfig::idExpression).containsExactly(" x-type ");
     }
 
     @Test
