@@ -16,6 +16,10 @@ import java.util.List;
  * JSON of the stored list (array in evaluation/display order; every key present, null for absent, keys in lexicographic
  * order, Jackson's default writer, no ordinals). Unlike the stamp it covers names. The format is fixed: golden vectors in
  * {@code RuleListVersionTest} pin it; a change would need a new prefix.
+ *
+ * <p>Callers must compute a version from the list as re-read from storage inside the same transaction (blank message
+ * types stored as null, assigned ids, stored KEY expressions), never from the request body, or the version would not
+ * match what a later read returns.
  */
 public final class RuleListVersion {
 
