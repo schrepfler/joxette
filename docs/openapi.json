@@ -283,6 +283,122 @@
         }
       }
     },
+    "/v1/topics/{topic}/matchers" : {
+      "get" : {
+        "tags" : [ "topic-controller" ],
+        "summary" : "The topic's tagging rules in evaluation order",
+        "description" : "Each rule has an `id`, an `ordinal` and `labelFrom` (`literal` | `value` | `firstKey`). The list version is the `ETag`; send it as `If-Match` on `PUT …/matchers`.",
+        "operationId" : "listMatchers",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/TopicMatcherConfig"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put" : {
+        "tags" : [ "topic-controller" ],
+        "summary" : "Replace the ordered tagging rules (also reorders)",
+        "description" : "With `If-Match: \"<version>\"` the replace is conditional: a stored list whose version differs answers 412 ERR_PRECONDITION_FAILED with `currentVersion`; losing to a concurrent writer answers 412 with `reason: \"concurrent-write\"`. Without `If-Match` it is unconditional. At most 32 rules; exact duplicates (same source, expression and `labelFrom`) are a 400. The new version is the `ETag`.",
+        "operationId" : "replaceTaggingRules",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "If-Match",
+          "in" : "header",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/ReplaceTaggingRuleEntry"
+                }
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/TopicMatcherConfig"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "topic-controller" ],
+        "summary" : "Insert a tagging rule",
+        "description" : "Inserts a rule at `position` (0-based; absent = append). Deprecated for one release: a literal `messageType` that exactly one literal rule already has updates that rule in place and answers with `Deprecation: true` and a `Link` to `PATCH …/matchers/{id}`; several are a 409. Exact duplicates are a 400.",
+        "operationId" : "addMatcher",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AddMatcherRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TaggingRuleResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/topics/{topic}/index/fields" : {
       "put" : {
         "tags" : [ "Metadata index" ],
@@ -1071,69 +1187,6 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/TopicConfig"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/topics/{topic}/matchers" : {
-      "get" : {
-        "tags" : [ "topic-controller" ],
-        "operationId" : "listMatchers",
-        "parameters" : [ {
-          "name" : "topic",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "type" : "array",
-                  "items" : {
-                    "$ref" : "#/components/schemas/TopicMatcherConfig"
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      "post" : {
-        "tags" : [ "topic-controller" ],
-        "operationId" : "addMatcher",
-        "parameters" : [ {
-          "name" : "topic",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/AddMatcherRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/TopicMatcherConfig"
                 }
               }
             }
@@ -2934,6 +2987,78 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/BrokerConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/topics/{topic}/matchers/{id}" : {
+      "delete" : {
+        "tags" : [ "topic-controller" ],
+        "summary" : "Delete a tagging rule by id",
+        "description" : "`id` is a numeric rule id. A non-numeric segment is the deprecated label form (one release): deletes the single literal rule with that label (409 if several, 404 if none) and answers with `Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of digits is read as an id; delete it by id.",
+        "operationId" : "deleteMatcher",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK"
+          }
+        }
+      },
+      "patch" : {
+        "tags" : [ "topic-controller" ],
+        "summary" : "Change one tagging rule in place",
+        "description" : "Position and id are kept; absent (or null) fields keep their value. A rule that becomes `key`-sourced or `firstKey` without an `idExpression` drops its stored expression.",
+        "operationId" : "patchTaggingRule",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PatchTaggingRuleRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TaggingRuleResponse"
                 }
               }
             }
@@ -6152,32 +6277,6 @@
         }
       }
     },
-    "/v1/topics/{topic}/matchers/{messageType}" : {
-      "delete" : {
-        "tags" : [ "topic-controller" ],
-        "operationId" : "deleteMatcher",
-        "parameters" : [ {
-          "name" : "topic",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "messageType",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK"
-          }
-        }
-      }
-    },
     "/v1/entities/{type}/sources/{topic}" : {
       "delete" : {
         "tags" : [ "entity-controller" ],
@@ -7266,6 +7365,57 @@
           }
         }
       },
+      "ReplaceTaggingRuleEntry" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "labelFrom" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
+      },
+      "TopicMatcherConfig" : {
+        "type" : "object",
+        "properties" : {
+          "topic" : {
+            "type" : "string"
+          },
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "ordinal" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "messageType" : {
+            "type" : "string"
+          },
+          "labelFrom" : {
+            "type" : "string",
+            "enum" : [ "literal", "value", "firstKey" ]
+          },
+          "idSource" : {
+            "type" : "string",
+            "enum" : [ "key", "value", "header" ]
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
+      },
       "FieldRequest" : {
         "type" : "object",
         "properties" : {
@@ -7865,19 +8015,24 @@
         "type" : "object",
         "properties" : {
           "messageType" : {
-            "type" : "string",
-            "minLength" : 1
+            "type" : "string"
+          },
+          "labelFrom" : {
+            "type" : "string"
           },
           "idSource" : {
             "type" : "string"
           },
           "idExpression" : {
             "type" : "string"
+          },
+          "position" : {
+            "type" : "integer",
+            "format" : "int32"
           }
-        },
-        "required" : [ "messageType" ]
+        }
       },
-      "TopicMatcherConfig" : {
+      "TaggingRuleResponse" : {
         "type" : "object",
         "properties" : {
           "topic" : {
@@ -7903,6 +8058,9 @@
             "enum" : [ "key", "value", "header" ]
           },
           "idExpression" : {
+            "type" : "string"
+          },
+          "listVersion" : {
             "type" : "string"
           }
         }
@@ -10162,6 +10320,23 @@
           }
         },
         "required" : [ "brokerId" ]
+      },
+      "PatchTaggingRuleRequest" : {
+        "type" : "object",
+        "properties" : {
+          "messageType" : {
+            "type" : "string"
+          },
+          "labelFrom" : {
+            "type" : "string"
+          },
+          "idSource" : {
+            "type" : "string"
+          },
+          "idExpression" : {
+            "type" : "string"
+          }
+        }
       },
       "FieldPatch" : {
         "type" : "object",

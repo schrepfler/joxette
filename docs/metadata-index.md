@@ -551,3 +551,37 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
 guarantee is complete on single-process deployments and best-effort per node in clusters until the shared coordination
 state lands; finish the rolling upgrade promptly (erasures served by older nodes during it are not recorded); repeat
 erasure requests made before or during it (idempotent: they now record the ledger entry).
+
+## Matcher editor (P2)
+
+### Tagging rules are ordered and may take their label from the message
+
+`topic_message_type_matchers` is rebuilt with `id`, `ordinal` and `label_from` (`literal` | `value` | `firstKey`); the
+existing order (`rowid`) becomes the ordinal and every existing rule stays literal. Rules run in order; the first that
+yields a label wins: `literal` its label, `value` the extracted text when it is 1–128 characters of `[A-Za-z0-9._:/-]`
+(a number or boolean counts by its text; an object, array or `null` yields none), `firstKey` the first key (document
+order) of the value's top-level object when it passes the same check (source `value`, no expression; a duplicate key
+anywhere, a non-object, `{}`, invalid JSON or a value that is not UTF-8 yields none). Otherwise the next rule runs.
+
+API: `GET /v1/topics/{topic}/matchers` (the array as before, each rule with `id`, `ordinal`, `labelFrom`; the list
+version as `ETag`), `PUT` (the ordered list, also the reorder; `If-Match` as for entity matchers; array body, new
+version as `ETag`), `POST` with `position`, `PATCH …/{id}` (absent fields keep their value), `DELETE …/{id}`; `POST` and
+`PATCH` bodies carry `listVersion`, `DELETE` answers `204` with `ETag`. The tagging version hashes `{id, idExpression,
+idSource, labelFrom, messageType}`. `DELETE …/{label}` and the label upsert of `POST` stay one release, deprecated
+(`Deprecation: true` and a `Link` to the rule's id). At most 32 rules; exact duplicates (same source, expression and
+`labelFrom`, whatever the labels) are a `400` with `errors[0].field = "rules"` (other errors name the rule's field
+without a list index). Every successful write reloads the router, as before.
+
+**Release note (P2), behaviour changes:** the deprecated `POST /topics/{topic}/matchers` now rejects a rule that
+duplicates another (same source, expression and `labelFrom`: `400`) and a literal label that several rules share
+(`409`; address them by id); it also validates like every write, so a `value`/`header` rule without an expression,
+accepted before, is a `400`. `PATCH …/{id}` can't clear `idExpression` by sending `null` (absent and `null` both keep
+it; switch the source to `key` or replace the list with `PUT`). A label made only of digits can no longer be deleted by
+label (`DELETE …/{segment}` reads it as an id): delete it by id. A conditional `PUT` that loses to a concurrent writer is
+`412` with `reason: "concurrent-write"`.
+
+**Release note (P2), upgrade:** finish the rolling upgrade before editing tagging rules: an older node's label upsert
+fails once the table is rebuilt, and an older router reads `NULL` labels for `value`/`firstKey` rules. Use
+`value`/`firstKey` rules only after every node runs P2. A downgrade past P2 requires deleting `value`/`firstKey` rules
+and making literal labels unique per topic first. Each P2 node advertises `tagging-rules-v2` in `node_capabilities`; an
+enforced cluster-wide gate waits for the shared coordination state (spec 19).

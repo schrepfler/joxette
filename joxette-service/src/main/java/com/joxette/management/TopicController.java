@@ -1,12 +1,15 @@
 package com.joxette.management;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.ValidationException;
 import com.joxette.config.events.ConfigEventBus;
 import com.joxette.config.events.TopicConfigChanged;
 import com.joxette.db.SchemaManager;
 import com.joxette.recording.RecorderStatus;
 import com.joxette.recording.RecordingCoordinator;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.slf4j.Logger;
@@ -15,10 +18,15 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.util.UriUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Management API for topic recording configuration.
@@ -37,6 +45,11 @@ import java.util.Map;
  * POST   /topics/{topic}/pause    stop recording, keep config
  * POST   /topics/{topic}/resume   restart recording
  * POST   /topics/{topic}/restart  force restart on all recording nodes
+ * GET    /topics/{topic}/matchers         the ordered tagging rules (version as ETag)
+ * PUT    /topics/{topic}/matchers         replace the ordered tagging rules (also reorders; If-Match)
+ * POST   /topics/{topic}/matchers         insert a tagging rule (optional position; default append)
+ * PATCH  /topics/{topic}/matchers/{id}    change one tagging rule in place
+ * DELETE /topics/{topic}/matchers/{id}    delete one tagging rule (a non-numeric label: deprecated)
  * </pre>
  */
 @RestController
@@ -62,7 +75,26 @@ public class TopicController {
     ) {}
     public record UpdateTopicRequest(String mode, String brokerId) {}
     public record SetRetentionRequest(Integer days) {}
-    public record AddMatcherRequest(@NotBlank String messageType, String idSource, String idExpression) {}
+    /**
+     * {@code labelFrom}: {@code literal} (default) | {@code value} | {@code firstKey}; {@code position}: 0-based insert
+     * position (default append).
+     */
+    public record AddMatcherRequest(String messageType, String labelFrom, String idSource, String idExpression,
+                                    Integer position) {}
+    /** One entry of {@code PUT …/matchers}: an entry with an {@code id} keeps that rule; list order is evaluation order. */
+    public record ReplaceTaggingRuleEntry(Integer id, String messageType, String labelFrom, String idSource,
+                                          String idExpression) {}
+    /** Absent fields keep their value. */
+    public record PatchTaggingRuleRequest(String messageType, String labelFrom, String idSource, String idExpression) {}
+    /** A rule as {@code POST}/{@code PATCH …/matchers} answer it: the stored rule plus its list's new version. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record TaggingRuleResponse(String topic, Integer id, Integer ordinal, String messageType, LabelFrom labelFrom,
+                                      IdSource idSource, String idExpression, String listVersion) {
+        static TaggingRuleResponse of(TopicMatcherConfig r, String listVersion) {
+            return new TaggingRuleResponse(r.topic(), r.id(), r.ordinal(), r.messageType(), r.labelFrom(), r.idSource(),
+                    r.idExpression(), listVersion);
+        }
+    }
 
     public TopicController(ConfigRepository config,
                            @Lazy RecordingCoordinator coordinator,
@@ -210,37 +242,198 @@ public class TopicController {
     }
 
     // -------------------------------------------------------------------------
-    // Message-type matchers (general cassette tagging)
+    // Message tagging rules (spec 9.1): ordered, addressed by id. The label-addressed forms (POST upsert on an existing
+    // literal messageType, DELETE …/matchers/{messageType}) are deprecated for one release, as for entity matchers.
     // -------------------------------------------------------------------------
 
-    @GetMapping(value = "/{topic}/matchers", produces = MediaType.APPLICATION_JSON_VALUE)
-    public List<TopicMatcherConfig> listMatchers(@PathVariable String topic) throws SQLException {
-        config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
-        return config.listTopicMatchers(topic);
+    /** Deprecated-path WARNs: at most one per (route, topic) per this interval. */
+    static final Duration DEPRECATION_WARN_INTERVAL = Duration.ofHours(1);
+    private final ConcurrentMap<String, Long> lastDeprecationWarn = new ConcurrentHashMap<>();
+
+    private static IdSource taggingSource(String raw) {
+        if (raw == null) throw ValidationException.field("idSource", "is required (key, value or header)");
+        try {
+            return IdSource.fromValue(raw);
+        } catch (IllegalArgumentException e) {
+            throw ValidationException.field("idSource", "must be key, value or header (got '" + raw + "')");
+        }
     }
 
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
+    }
+
+    private static String successorLink(String topic, int id) {
+        return "</v1/topics/" + UriUtils.encodePathSegment(topic, StandardCharsets.UTF_8) + "/matchers/" + id
+                + ">; rel=\"successor-version\"";
+    }
+
+    private void requireTopic(String topic) throws SQLException {
+        config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
+    }
+
+    private void warnDeprecated(String route, String topic, String format, Object... args) {
+        long now = System.nanoTime();
+        boolean[] due = {false};
+        lastDeprecationWarn.compute(route + '\u0000' + topic, (k, prev) -> {
+            if (prev == null || now - prev >= DEPRECATION_WARN_INTERVAL.toNanos()) {
+                due[0] = true;
+                return now;
+            }
+            return prev;
+        });
+        if (due[0]) log.warn(format, args);
+    }
+
+    @GetMapping(value = "/{topic}/matchers", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "The topic's tagging rules in evaluation order",
+            description = "Each rule has an `id`, an `ordinal` and `labelFrom` (`literal` | `value` | `firstKey`). The "
+                    + "list version is the `ETag`; send it as `If-Match` on `PUT …/matchers`.")
+    public ResponseEntity<List<TopicMatcherConfig>> listMatchers(@PathVariable String topic) throws SQLException {
+        ConfigRepository.VersionedTagging v = config.underConfigLock(() -> {
+            requireTopic(topic);
+            return config.versionedTaggingRules(topic);
+        });
+        return ResponseEntity.ok().eTag(v.version()).body(v.rules());
+    }
+
+    /**
+     * Replaces the topic's ordered rules (also the reorder operation): an entry with an {@code id} keeps it, one without
+     * gets a new one, rules left out are deleted.
+     */
+    @PutMapping(value = "/{topic}/matchers",
+                consumes = MediaType.APPLICATION_JSON_VALUE,
+                produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "replaceTaggingRules",   // pinned: EntityController owns "replaceMatchers"
+            summary = "Replace the ordered tagging rules (also reorders)",
+            description = "With `If-Match: \"<version>\"` the replace is conditional: a stored list whose version differs "
+                    + "answers 412 ERR_PRECONDITION_FAILED with `currentVersion`; losing to a concurrent writer answers 412 "
+                    + "with `reason: \"concurrent-write\"`. Without `If-Match` it is unconditional. At most 32 rules; exact "
+                    + "duplicates (same source, expression and `labelFrom`) are a 400. The new version is the `ETag`.")
+    public ResponseEntity<List<TopicMatcherConfig>> replaceMatchers(
+            @PathVariable String topic,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestBody List<ReplaceTaggingRuleEntry> body) throws SQLException {
+        if (body.contains(null)) throw ValidationException.field("rules", "entries must not be null");
+        List<TopicMatcherConfig> rules = body.stream()
+                .map(e -> new TopicMatcherConfig(topic, e.id(), null, blankToNull(e.messageType()),
+                        LabelFrom.fromWire(e.labelFrom()), taggingSource(e.idSource()), e.idExpression()))
+                .toList();
+        ConfigRepository.VersionedTagging stored = config.underConfigLock(() -> {
+            requireTopic(topic);
+            return config.replaceTaggingRules(topic, rules, ifMatch);
+        });
+        publish(topic, "updated");
+        return ResponseEntity.ok().eTag(stored.version()).body(stored.rules());
+    }
+
+    /**
+     * Inserts a rule at {@code position} (0-based; absent = append). Deprecated for one release: a literal
+     * {@code messageType} that exactly one literal rule already has updates that rule in place instead
+     * ({@code Deprecation} + {@code Link} headers, {@code position} ignored); several are a 409.
+     */
     @PostMapping(value = "/{topic}/matchers",
                  consumes = MediaType.APPLICATION_JSON_VALUE,
                  produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<TopicMatcherConfig> addMatcher(
+    @Operation(summary = "Insert a tagging rule",
+            description = "Inserts a rule at `position` (0-based; absent = append). Deprecated for one release: a literal "
+                    + "`messageType` that exactly one literal rule already has updates that rule in place and answers with "
+                    + "`Deprecation: true` and a `Link` to `PATCH …/matchers/{id}`; several are a 409. Exact duplicates are "
+                    + "a 400.")
+    @SuppressWarnings("deprecation")
+    public ResponseEntity<TaggingRuleResponse> addMatcher(
             @PathVariable String topic,
-            @Valid @RequestBody AddMatcherRequest body) throws SQLException {
-        config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
-        TopicMatcherConfig m = config.upsertTopicMatcher(
-                topic, body.messageType(), body.idSource(), body.idExpression());
+            @RequestBody AddMatcherRequest body) throws SQLException {
+        LabelFrom from = LabelFrom.fromWire(body.labelFrom());
+        IdSource source = taggingSource(body.idSource());
+        String label = blankToNull(body.messageType());
+        record Added(TopicMatcherConfig rule, boolean inPlace, String listVersion) {}
+        Added added = config.underConfigLock(() -> {   // decide, write and name the version in one critical section
+            requireTopic(topic);
+            long sameLabel = label == null || from != LabelFrom.LITERAL ? 0 : config.listTopicMatchers(topic).stream()
+                    .filter(r -> r.labelFrom() == LabelFrom.LITERAL && label.equals(r.messageType())).count();
+            if (sameLabel > 1) {
+                throw new ConflictException("Several tagging rules of topic " + topic + " are labelled '" + label
+                        + "'; address them by id");
+            }
+            TopicMatcherConfig stored = sameLabel == 1
+                    ? config.upsertTopicMatcher(topic, label, source.getValue(), body.idExpression())
+                    : config.insertTaggingRule(topic, new TopicMatcherConfig(topic, null, null, label, from, source,
+                            body.idExpression()), body.position());
+            return new Added(stored, sameLabel == 1, config.versionedTaggingRules(topic).version());
+        });
         publish(topic, "updated");
-        return ResponseEntity.status(201).body(m);
+        TaggingRuleResponse response = TaggingRuleResponse.of(added.rule(), added.listVersion());
+        if (!added.inPlace()) return ResponseEntity.status(201).eTag(added.listVersion()).body(response);
+        int id = added.rule().id();
+        warnDeprecated("POST", topic, "Deprecated: POST /topics/{}/matchers with existing messageType '{}' updated rule {} "
+                + "in place; use PATCH …/matchers/{} (the next release always inserts)", topic, label, id, id);
+        return ResponseEntity.status(201).eTag(added.listVersion()).header("Deprecation", "true")
+                .header("Link", successorLink(topic, id)).body(response);
     }
 
-    @DeleteMapping("/{topic}/matchers/{messageType}")
+    /** Changes one rule in place (position and id kept); absent fields keep their value. */
+    @PatchMapping(value = "/{topic}/matchers/{id}",
+                  consumes = MediaType.APPLICATION_JSON_VALUE,
+                  produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "patchTaggingRule",   // pinned: EntityController owns "patchMatcher"
+            summary = "Change one tagging rule in place",
+            description = "Position and id are kept; absent (or null) fields keep their value. A rule that becomes "
+                    + "`key`-sourced or `firstKey` without an `idExpression` drops its stored expression.")
+    public ResponseEntity<TaggingRuleResponse> patchMatcher(
+            @PathVariable String topic,
+            @PathVariable int id,
+            @RequestBody PatchTaggingRuleRequest body) throws SQLException {
+        LabelFrom from = body.labelFrom() == null ? null : LabelFrom.fromWire(body.labelFrom());
+        IdSource source = body.idSource() == null ? null : taggingSource(body.idSource());
+        TaggingRuleResponse response = config.underConfigLock(() -> {
+            requireTopic(topic);
+            TopicMatcherConfig updated = config.updateTaggingRule(topic, id, body.messageType(), from, source,
+                    body.idExpression());
+            return TaggingRuleResponse.of(updated, config.versionedTaggingRules(topic).version());
+        });
+        publish(topic, "updated");
+        return ResponseEntity.ok().eTag(response.listVersion()).body(response);
+    }
+
+    /**
+     * {@code id} is a numeric rule id; the rest are renumbered. A non-numeric segment is the deprecated label form (one
+     * release): it deletes the single literal rule with that label, 409 when several have it, 404 when none.
+     */
+    @DeleteMapping("/{topic}/matchers/{id}")
+    @Operation(summary = "Delete a tagging rule by id",
+            description = "`id` is a numeric rule id. A non-numeric segment is the deprecated label form (one release): "
+                    + "deletes the single literal rule with that label (409 if several, 404 if none) and answers with "
+                    + "`Deprecation: true` and a `Link` to `DELETE …/matchers/{id}`. A label made only of digits is read "
+                    + "as an id; delete it by id.")
+    @SuppressWarnings("deprecation")
     public ResponseEntity<Void> deleteMatcher(
             @PathVariable String topic,
-            @PathVariable String messageType) throws SQLException {
-        boolean deleted = config.deleteTopicMatcher(topic, messageType);
-        if (!deleted) {
-            throw ResourceNotFoundException.topicMatcher(topic, messageType);
+            @PathVariable("id") String segment) throws SQLException {
+        if (segment.matches("[0-9]{1,9}")) {
+            String version = config.underConfigLock(() -> {   // the version read in the same critical section as the delete
+                requireTopic(topic);
+                if (!config.deleteTaggingRuleById(topic, Integer.parseInt(segment))) {
+                    throw new ResourceNotFoundException("No tagging rule " + segment + " for topic " + topic);
+                }
+                return config.versionedTaggingRules(topic).version();
+            });
+            publish(topic, "updated");
+            return ResponseEntity.noContent().eTag(version).build();
         }
+        record Deleted(int id, String version) {}
+        Deleted deleted = config.underConfigLock(() -> {
+            requireTopic(topic);
+            List<TopicMatcherConfig> same = config.listTopicMatchers(topic).stream()
+                    .filter(r -> r.labelFrom() == LabelFrom.LITERAL && segment.equals(r.messageType())).toList();
+            if (same.isEmpty()) throw ResourceNotFoundException.topicMatcher(topic, segment);
+            config.deleteTopicMatcher(topic, segment);   // 409 when several have the label
+            return new Deleted(same.getFirst().id(), config.versionedTaggingRules(topic).version());
+        });
+        warnDeprecated("DELETE", topic, "Deprecated: DELETE /topics/{}/matchers/{} (by messageType) deleted rule {}; use "
+                + "DELETE …/matchers/{}", topic, segment, deleted.id(), deleted.id());
         publish(topic, "updated");
-        return ResponseEntity.noContent().build();
+        return ResponseEntity.noContent().eTag(deleted.version()).header("Deprecation", "true")
+                .header("Link", successorLink(topic, deleted.id())).build();
     }
 }
