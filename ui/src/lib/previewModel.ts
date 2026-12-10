@@ -1,0 +1,273 @@
+import type { StreamEvent } from '../api/streamTimeline'
+import type { PreviewCompare, PreviewMessageResult, PreviewResponseBody } from '../api/ruleEditor'
+
+export const MISS = 'miss'
+export const NO_TYPE = '(none)'
+export const OTHER_LANE = '__other__'
+export const MORE_LANE = '__more__'
+export const NO_ID_LANE = '__no_id__'
+export const MAX_TYPE_LANES = 12
+export const MAX_ENTITY_LANES = 20
+
+export const fmtCount = (n: number): string => n.toLocaleString('en-US')
+
+/** One evaluated message as the views use it, for the editor's entity type. */
+export interface MessageView {
+  key: string
+  result: PreviewMessageResult
+  messageType: string | null
+  draftId: string | null
+  winner: number | null
+  conflicts: { later: number; winner: number; laterId: string; winnerId: string }[]
+  storedIds: string[] | null
+  changed: 'changed' | 'gained' | 'lost' | null
+}
+
+export function messageViews(resp: PreviewResponseBody, type: string): MessageView[] {
+  return resp.messages.map(m => {
+    const draftId = m.entities[type] ?? null
+    const storedIds = m.stored?.entities?.[type] ?? null
+    let changed: MessageView['changed'] = null
+    if (storedIds != null) {
+      if (storedIds.length > 0 && draftId != null && !storedIds.includes(draftId)) changed = 'changed'
+      else if (storedIds.length === 0 && draftId != null) changed = 'gained'
+      else if (storedIds.length > 0 && draftId == null) changed = 'lost'
+    }
+    return {
+      key: `${m.partition}:${m.offset}`,
+      result: m,
+      messageType: m.stored?.messageType ?? null,
+      draftId,
+      winner: m.winners[type] ?? null,
+      conflicts: m.conflicts.filter(c => c.type === type)
+        .map(c => ({ later: c.ordinal, winner: c.winnerOrdinal, laterId: c.id, winnerId: c.winnerId })),
+      storedIds,
+      changed,
+    }
+  })
+}
+
+export const colourOf = (v: MessageView, labels: string[]): string =>
+  v.winner == null ? MISS : (labels[v.winner] ?? `#${v.winner + 1}`)
+
+export function eventOf(topic: string, v: MessageView, lane: string, colour: string): StreamEvent {
+  return {
+    topic, partition: v.result.partition, offset: v.result.offset, timestamp: v.result.timestamp,
+    recordedAt: v.result.timestamp, key: null, messageType: v.messageType, lane, colour, entity: null, preview: null,
+  }
+}
+
+/** Shape carries the meaning, never colour alone: misses hollow, conflicts outlined. */
+export function markFor(views: MessageView[]): (e: StreamEvent) => 'hollow' | 'outline' | null {
+  const byKey = new Map(views.map(v => [v.key, v]))
+  return e => {
+    const v = byKey.get(`${e.partition}:${e.offset}`)
+    if (!v) return null
+    if (v.winner == null) return 'hollow'
+    return v.conflicts.length > 0 ? 'outline' : null
+  }
+}
+
+export interface PreviewLane {
+  key: string
+  label: string
+  events: StreamEvent[]
+  total: number
+  matched: number
+  uncovered: number
+  conflicts: number
+  entityId: string | null
+  isOther: boolean
+  otherValues: number
+}
+
+function lane(topic: string, key: string, label: string, views: MessageView[], labels: string[],
+  extra: Partial<PreviewLane> = {}): PreviewLane {
+  return {
+    key, label,
+    events: views.map(v => eventOf(topic, v, key, colourOf(v, labels))),
+    total: views.length,
+    matched: views.filter(v => v.winner != null).length,
+    uncovered: views.filter(v => v.winner == null).length,
+    conflicts: views.filter(v => v.conflicts.length > 0).length,
+    entityId: null, isOther: false, otherValues: 0,
+    ...extra,
+  }
+}
+
+function groupBy(views: MessageView[], keyOf: (v: MessageView) => string): [string, MessageView[]][] {
+  const groups = new Map<string, MessageView[]>()
+  for (const v of views) {
+    const k = keyOf(v)
+    const list = groups.get(k)
+    if (list) list.push(v)
+    else groups.set(k, [v])
+  }
+  return [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+}
+
+/** Spec 7.5: one lane per stored message type, at most 12 by count, then "other". */
+export function hitsLanes(topic: string, views: MessageView[], labels: string[]): PreviewLane[] {
+  const groups = groupBy(views, v => v.messageType ?? NO_TYPE)
+  const lanes = groups.slice(0, MAX_TYPE_LANES).map(([k, vs]) => lane(topic, k, k, vs, labels))
+  const rest = groups.slice(MAX_TYPE_LANES)
+  if (rest.length > 0) {
+    lanes.push(lane(topic, OTHER_LANE, `other (${rest.length} types)`, rest.flatMap(([, vs]) => vs), labels,
+      { isOther: true, otherValues: rest.length }))
+  }
+  return lanes
+}
+
+/** Spec 7.6: one lane per draft id, at most 20 by count, then "+ N more", then "No <type> id". */
+export function entityLanes(topic: string, views: MessageView[], labels: string[], type: string): PreviewLane[] {
+  const groups = groupBy(views.filter(v => v.draftId != null), v => v.draftId as string)
+  const lanes = groups.slice(0, MAX_ENTITY_LANES).map(([id, vs]) => lane(topic, id, id, vs, labels, { entityId: id }))
+  const rest = groups.slice(MAX_ENTITY_LANES)
+  if (rest.length > 0) {
+    lanes.push(lane(topic, MORE_LANE, `+ ${rest.length} more`, rest.flatMap(([, vs]) => vs), labels,
+      { isOther: true, otherValues: rest.length }))
+  }
+  const missing = views.filter(v => v.draftId == null)
+  if (missing.length > 0) lanes.push(lane(topic, NO_ID_LANE, `No ${type} id`, missing, labels))
+  return lanes
+}
+
+export interface CoverageRow {
+  messageType: string
+  messages: number
+  caughtBy: { label: string; count: number }[]
+  uncovered: number
+  conflicts: { count: number; later: string; winner: string }[]
+}
+
+const positionLabel = (labels: string[], ordinal: number) =>
+  labels[ordinal] && !labels[ordinal].startsWith('#') ? `#${ordinal + 1} · ${labels[ordinal]}` : `#${ordinal + 1}`
+
+export function coverageRows(views: MessageView[], labels: string[]): CoverageRow[] {
+  return groupBy(views, v => v.messageType ?? NO_TYPE).map(([messageType, vs]) => {
+    const caught = new Map<number, number>()
+    const conflicts = new Map<string, { count: number; later: string; winner: string }>()
+    for (const v of vs) {
+      if (v.winner != null) caught.set(v.winner, (caught.get(v.winner) ?? 0) + 1)
+      for (const c of v.conflicts) {
+        const k = `${c.later}:${c.winner}`
+        const later = labels[c.later] ?? `#${c.later + 1}`
+        const winner = labels[c.winner] ?? `#${c.winner + 1}`
+        const entry = conflicts.get(k) ?? { count: 0, later, winner }
+        entry.count += 1
+        conflicts.set(k, entry)
+      }
+    }
+    return {
+      messageType,
+      messages: vs.length,
+      caughtBy: [...caught.entries()].sort((a, b) => a[0] - b[0]).map(([o, count]) => ({ label: positionLabel(labels, o), count })),
+      uncovered: vs.filter(v => v.winner == null).length,
+      conflicts: [...conflicts.values()],
+    }
+  })
+}
+
+export function coverageSummary(views: MessageView[], type: string, compare: PreviewCompare | null | undefined): string {
+  const n = views.length
+  const covered = views.filter(v => v.draftId != null).length
+  const uncovered = views.filter(v => v.draftId == null)
+  const uncoveredTypes = new Set(uncovered.map(v => v.messageType ?? NO_TYPE)).size
+  const conflicts = views.reduce((s, v) => s + v.conflicts.length, 0)
+  const pct = n === 0 ? '0.0' : ((covered / n) * 100).toFixed(1)
+  const parts = [
+    `${fmtCount(covered)} of ${fmtCount(n)} messages get a ${type} id (${pct} %)`,
+    `${fmtCount(uncovered.length)} uncovered in ${uncoveredTypes} message type${uncoveredTypes === 1 ? '' : 's'}`,
+    `${fmtCount(conflicts)} conflicts`,
+  ]
+  const t = compare?.status === 'ok' ? compare.perType[type] : undefined
+  if (t) parts.push(`${fmtCount(t.changed + t.gained + t.lost)} would change from stored`)
+  return parts.join(' · ')
+}
+
+export interface RuleStat { hits: number; conflicts: number }
+
+/** Wins per position (`matcherHits`) and conflicts in which the position is the later, disagreeing matcher. */
+export function ruleStats(resp: PreviewResponseBody, type: string): Map<number, RuleStat> {
+  const out = new Map<number, RuleStat>()
+  const get = (o: number) => out.get(o) ?? out.set(o, { hits: 0, conflicts: 0 }).get(o)!
+  for (const h of resp.matcherHits) if (h.type === type) get(h.ordinal).hits += h.hits
+  for (const m of resp.messages) for (const c of m.conflicts) if (c.type === type) get(c.ordinal).conflicts += 1
+  return out
+}
+
+export const statLine = (label: string, hits: number, n: number): string =>
+  `${label} · ${fmtCount(hits)} of ${fmtCount(n)} messages`
+
+const hhmm = (iso: string) => new Date(iso).toISOString().slice(11, 16)
+
+export function sampleLine(resp: PreviewResponseBody, mode: 'latest' | 'window' | 'message', requested: number): string {
+  const n = resp.messages.length
+  if (mode === 'message') return 'This message'
+  const parts: string[] = []
+  if (mode === 'latest') {
+    const times = resp.messages.map(m => m.timestamp).sort()
+    parts.push(n === 0 ? 'Nothing recorded yet' : `${fmtCount(n)} latest messages · ${hhmm(times[0])}–${hhmm(times[times.length - 1])} UTC`)
+  } else {
+    parts.push(`sampled ${fmtCount(n)} messages, evenly spread over ${fmtCount(resp.windowTotal ?? 0)} rows`)
+  }
+  if (resp.truncatedReason === 'bytes') {
+    parts.push(mode === 'latest' ? `only the newest ${fmtCount(n)} fitted: values exceed 64 MiB`
+      : `Sample thinned to ${fmtCount(n)} messages: values exceed 64 MiB`)
+  }
+  if (resp.truncatedReason === 'time') parts.push(`Evaluated ${fmtCount(n)} of ${fmtCount(requested)} messages within 10 s`)
+  if (resp.sampledFrom === 'entity') parts.push('only messages that matched an entity when recorded (unmatched ones were not stored)')
+  return parts.join(' · ')
+}
+
+export interface SaveSummaryInput {
+  type: string
+  resp: PreviewResponseBody | null
+  labels: string[]
+  count: number
+  renameOnly: boolean
+  renames: { from: string | null; to: string | null; position: number }[]
+}
+
+/** Spec 8: the save summary dialog's title and lines (from the current preview). */
+export function saveSummary(i: SaveSummaryInput): { title: string; lines: string[]; compareDetail: string | null } {
+  const title = `Save ${i.count} ${i.count === 1 ? 'matcher' : 'matchers'} for ${i.type}?`
+  if (i.renameOnly) {
+    return {
+      title,
+      compareDetail: null,
+      lines: i.renames.map(r => `New ${i.type} rows recorded from now on get the message type '${r.to ?? "the general row's label"}' `
+        + `instead of '${r.from ?? "the general row's label"}'`),
+    }
+  }
+  const lines = ['They apply to messages recorded from now on. Data already stored keeps the ids it was recorded with.']
+  let compareDetail: string | null = null
+  if (i.resp) {
+    const views = messageViews(i.resp, i.type)
+    const n = views.length
+    const truncated = i.resp.truncated ? ` · of the ${fmtCount(n)} evaluated` : ''
+    const compare = i.resp.compare
+    const t = compare?.status === 'ok' ? compare.perType[i.type] : undefined
+    if (t) {
+      lines.push(`${fmtCount(t.changed + t.gained + t.lost)} of the ${fmtCount(n)} ${i.resp.truncated ? 'evaluated' : 'previewed'} messages `
+        + `would get a different ${i.type} id than the one stored`)
+      compareDetail = `${fmtCount(t.changed)} changed · ${fmtCount(t.gained)} gained · ${fmtCount(t.lost)} lost`
+    } else if (compare && compare.status !== 'ok') {
+      lines.push(`Stored ids not compared (${compare.status === 'timeout' ? 'the window is too large' : 'the lookup failed'})${truncated}`)
+    }
+    const pairs = new Map<string, { later: number; winner: number; count: number }>()
+    for (const v of views) for (const c of v.conflicts) {
+      const k = `${c.later}:${c.winner}`
+      const e = pairs.get(k) ?? { later: c.later, winner: c.winner, count: 0 }
+      e.count += 1
+      pairs.set(k, e)
+    }
+    for (const p of pairs.values()) {
+      lines.push(`Matcher ${p.later + 1} conflicts with matcher ${p.winner + 1} on ${fmtCount(p.count)} messages — matcher ${p.winner + 1} still wins`)
+    }
+    for (const row of coverageRows(views, i.labels)) {
+      if (row.uncovered > 0) lines.push(`${fmtCount(row.uncovered)} ${row.messageType} messages stay without a ${i.type} id`)
+    }
+  }
+  return { title, lines, compareDetail }
+}
