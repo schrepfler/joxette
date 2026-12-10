@@ -11,6 +11,8 @@ public final class ErrorTypes {
     public static final URI NOT_FOUND            = URI.create("https://joxette.dev/problems/not-found");
     public static final URI VALIDATION           = URI.create("https://joxette.dev/problems/validation");
     public static final URI CONFLICT             = URI.create("https://joxette.dev/problems/conflict");
+    public static final URI PRECONDITION_FAILED  = URI.create("https://joxette.dev/problems/precondition-failed");
+    public static final URI SAMPLE_EXPIRED       = URI.create("https://joxette.dev/problems/sample-expired");
     public static final URI UPSTREAM_UNAVAILABLE = URI.create("https://joxette.dev/problems/upstream-unavailable");
     public static final URI INVALID_CURSOR       = URI.create("https://joxette.dev/problems/invalid-cursor");
     public static final URI INTERNAL             = URI.create("https://joxette.dev/problems/internal");

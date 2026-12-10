@@ -24,6 +24,15 @@ public class ValidationException extends JoxetteException {
                 List.of(Map.of("field", field, "message", reason)));
     }
 
+    /**
+     * {@code original} reported for an indexed {@code field} ({@code fields[2].expression},
+     * {@code entities.fixture[1].idExpression}): the detail and the message stay {@code original}'s.
+     */
+    public static ValidationException at(String field, ValidationException original) {
+        String message = original.errors().isEmpty() ? original.detail() : original.errors().getFirst().get("message");
+        return new ValidationException(original.detail(), List.of(Map.of("field", field, "message", message)));
+    }
+
     public List<Map<String, String>> errors() {
         return errors;
     }

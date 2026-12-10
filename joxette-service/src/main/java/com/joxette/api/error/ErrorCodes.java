@@ -9,6 +9,8 @@ public final class ErrorCodes {
     public static final String NOT_FOUND            = "ERR_NOT_FOUND";
     public static final String VALIDATION           = "ERR_VALIDATION";
     public static final String CONFLICT             = "ERR_CONFLICT";
+    public static final String PRECONDITION_FAILED  = "ERR_PRECONDITION_FAILED";
+    public static final String SAMPLE_EXPIRED       = "ERR_SAMPLE_EXPIRED";
     public static final String UPSTREAM_UNAVAILABLE = "ERR_UPSTREAM_UNAVAILABLE";
     public static final String INVALID_CURSOR       = "ERR_INVALID_CURSOR";
     public static final String MALFORMED_REQUEST    = "ERR_MALFORMED_REQUEST";

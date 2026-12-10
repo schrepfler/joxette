@@ -53,4 +53,20 @@ public abstract class JoxetteException extends RuntimeException {
     public String errorCode() {
         return errorCode;
     }
+
+    /** Machine-readable sub-case rendered as the {@code reason} problem extension; null when unset. */
+    private String reason;
+
+    public String reason() {
+        return reason;
+    }
+
+    /**
+     * Sets the {@code reason} extension ({@code superseded}, {@code sample-expired}, {@code stamp-not-registered}, ...) and
+     * returns this exception, so {@code throw new ConflictException("...").withReason("superseded")} reads as one statement.
+     */
+    public JoxetteException withReason(String reason) {
+        this.reason = reason;
+        return this;
+    }
 }
