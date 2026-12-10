@@ -21,7 +21,7 @@ Project rules (verbatim):
 Spec values (verbatim from the spec; every task's requirements include these):
 
 - **Version:** "`version` = the first 16 lower-case hex characters of SHA-256 over the UTF-8 **canonical JSON** of the stored list." Canonical JSON: "an array in evaluation (or display) order, one object per rule; every key always present, `null` for an absent value, keys in lexicographic order, no insignificant whitespace, strings escaped as Jackson's default writer does, integers without sign or leading zeros; ordinals are not included". Keys: entity matcher `{id, idExpression, idSource, messageType}`; tagging rule `{id, idExpression, idSource, labelFrom, messageType}`; indexed field `{expression, name, source, type}`.
-- **If-Match:** "A mismatch is `412` with a new error code `ERR_PRECONDITION_FAILED` … and the extension `currentVersion`. Without `If-Match` the `PUT` is unconditional." Read, compare and replace "in **one** DuckDB transaction on the config connection (`ConfigTransactions.run`)". "`DELETE` keeps answering `204` without a body and carries it as `ETag` only."
+- **If-Match:** "A mismatch is `412` with a new error code `ERR_PRECONDITION_FAILED` … and the extension `currentVersion`. Without `If-Match` the `PUT` is unconditional." Read, compare and replace "in **one** DuckDB transaction on the config connection (`ConfigTransactions.run`)". "`DELETE` keeps answering `204` without a body and carries it as `ETag` only." Amended 2026-12-10 (user decisions): `PUT` responses keep their array body and carry the new version as `ETag` only (the UI reads the `ETag`); `POST`/`PATCH` bodies carry `listVersion`; every version a response names is computed in the same critical section as the write; a conditional write that loses to a concurrent writer (DuckDB's "Conflict on …" / "write-write conflict", or a constraint violation while `If-Match` is present) is `412` with `reason: "concurrent-write"` and no `currentVersion`.
 - **CORS:** "`WebConfig` adds `PATCH` to `allowedMethods` … and `exposedHeaders("ETag")`".
 - **Fields 503:** "`503 ERR_UPSTREAM_UNAVAILABLE` from the fields `PUT` **with** `reason: "stamp-not-registered"`".
 - **Generic `reason`:** "A generic `reason` extension on `JoxetteException` / ProblemDetail for machine-readable sub-cases (`superseded`, `sample-expired`, `stamp-not-registered`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing`, …)".
@@ -33,6 +33,8 @@ Spec values (verbatim from the spec; every task's requirements include these):
 - **Discriminators (P2):** "present in ≥ 90 % of all sampled messages with 2–50 distinct values"; purity ≥ 0.95 with ≥ 2 stored types; else normalised entropy ≥ 0.5, ranked by fewest distinct values; "At most 5."
 - **Tagging labels (P2):** "1–128 characters of `[A-Za-z0-9._:/-]`"; `firstKey`: "`id_source` must be `value` and `id_expression` is empty (`400` otherwise)"; at most 32 rules per topic.
 - **Ledger:** `joxette.security.erasure-ledger-key` (`<keyId>:<secret>`, secret ≥ 32 bytes base64), `joxette.security.erasure-ledger-previous-keys`; key ids `[a-z0-9-]{1,32}`; derived key id `derived`, "secret = SHA-256 of the constant `joxette-erasure-ledger-v1`"; digest "HMAC-SHA-256(key, entity_type || 0x00 || entity_id)". "When no key is set, erasures are **never blocked**". Erasure "inserts its row (`ON CONFLICT DO NOTHING`, shared connection) **before** taking compaction locks". Truncation watermark written "**after** the delete succeeded …; if that write fails, the truncate answers `503` with `reason: "truncation-not-recorded"`". "On a **single-process** deployment, 'an erased id is never re-created' holds …. On a **clustered** deployment it is best-effort per node."
+- **Ledger keys:** a malformed configured key fails startup (message names the property and key id, never the secret); an unset key falls back to `derived` with a WARN. Entity-type delete writes no `entity_truncations` watermark (§11.8; spec §16 amended).
+- **Editor window:** `data=window` uses the app's current time window when one is set (a fixed window, or a live span the user chose), else the last 24 h clipped to `/timeline/range` — one shared helper (`ui/src/components/rules/editorWindow.ts`), never per-route copies.
 - **UI:** draft in `sessionStorage` under `joxette:rule-draft:<kind>:<topic>[:<type>]`; preview debounce 400 ms; lanes: at most 12 message-type lanes plus "other"; by entity: at most 20 lanes, then "+ N more", then "No <type> id"; Alt+↑/Alt+↓ reorder with `aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"`; below 1100 px the columns stack via container queries.
 
 Plan-specific rules (from the code as it is at `86a4760`):
@@ -135,7 +137,7 @@ Plan-specific rules (from the code as it is at `86a4760`):
 - Consumes: nothing new.
 - Produces:
   - `JoxetteException#withReason(String reason): JoxetteException` (returns `this`), `JoxetteException#reason(): String` (null when unset).
-  - `PreconditionFailedException(String detail, String currentVersion)`, `currentVersion(): String`, `static PreconditionFailedException listChanged(String what, String expected, String current)`.
+  - `PreconditionFailedException(String detail, String currentVersion)`, `currentVersion(): String` (null for a concurrent write), `static PreconditionFailedException listChanged(String what, String expected, String current)`, `static JoxetteException concurrentWrite(String what)` (412, `reason: "concurrent-write"`, no `currentVersion`).
   - `SampleExpiredException(String sampleId)` (410, `reason = "sample-expired"`).
   - `ValidationException.at(String field, ValidationException original): ValidationException` (same `detail`, one `errors[]` entry for `field` with the original message).
   - `ErrorCodes.PRECONDITION_FAILED = "ERR_PRECONDITION_FAILED"`, `ErrorCodes.SAMPLE_EXPIRED = "ERR_SAMPLE_EXPIRED"`; `ErrorTypes.PRECONDITION_FAILED`, `ErrorTypes.SAMPLE_EXPIRED`.
@@ -170,6 +172,11 @@ class ProblemReasonExtensionTest {
         @GetMapping("/precondition")
         void precondition() {
             throw PreconditionFailedException.listChanged("matchers of fixture/feed", "aaaa", "bbbb");
+        }
+
+        @GetMapping("/concurrent")
+        void concurrent() {
+            throw PreconditionFailedException.concurrentWrite("matchers of fixture/feed");
         }
 
         @GetMapping("/expired")
@@ -218,6 +225,14 @@ class ProblemReasonExtensionTest {
                 .andExpect(jsonPath("$.errorCode").value("ERR_PRECONDITION_FAILED"))
                 .andExpect(jsonPath("$.type").value("https://joxette.dev/problems/precondition-failed"))
                 .andExpect(jsonPath("$.currentVersion").value("bbbb"));
+    }
+
+    @Test
+    void aConcurrentWriteIs412WithItsReasonAndNoCurrentVersion() throws Exception {
+        mvc.perform(get("/concurrent"))
+                .andExpect(status().isPreconditionFailed())
+                .andExpect(jsonPath("$.reason").value("concurrent-write"))
+                .andExpect(jsonPath("$.currentVersion").doesNotExist());
     }
 
     @Test
@@ -309,6 +324,15 @@ public class PreconditionFailedException extends JoxetteException {
         return new PreconditionFailedException("The " + what + " changed: If-Match \"" + expected
                 + "\" no longer matches the stored version \"" + current + "\"", current);
     }
+
+    /**
+     * A conditional write that lost to a concurrent writer of the same config database (DuckDB write-write conflict or a
+     * constraint violation). The winner may not have committed yet, so no {@code currentVersion}: the client reloads.
+     */
+    public static JoxetteException concurrentWrite(String what) {
+        return new PreconditionFailedException("The " + what + " were changed by a concurrent writer; reload and retry", null)
+                .withReason("concurrent-write");
+    }
 }
 ```
 
@@ -357,16 +381,16 @@ In `GlobalExceptionHandler.handleJoxette`, directly after the `errors` block, ad
 
 In `docs/error-handling.md`:
 - in the "Error contract" table, after the `errors` row, add:
-  `| \`reason\`      | string   | Joxette extension   | Machine-readable sub-case of the error, when it has one: \`superseded\`, \`sample-expired\`, \`stamp-not-registered\`, \`truncation-not-recorded\`, \`erasure-ledger-key-unset\`, \`erasure-ledger-key-missing\`. Clients match on \`errorCode\` first, then \`reason\`. |`
+  `| \`reason\`      | string   | Joxette extension   | Machine-readable sub-case of the error, when it has one: \`superseded\`, \`sample-expired\`, \`stamp-not-registered\`, \`truncation-not-recorded\`, \`erasure-ledger-key-unset\`, \`erasure-ledger-key-missing\`. Clients match on \`errorCode\` first, then \`reason\`. Also \`concurrent-write\` (412) and \`erasure-not-recorded\` (503). |`
   `| \`currentVersion\` | string | Joxette extension | 412 only: the stored rule list's version now (see \`If-Match\` on the matcher and field \`PUT\`s). |`
 - in the "Error code catalog" table, after `ERR_CONFLICT`, add:
-  `| \`ERR_PRECONDITION_FAILED\`  | \`https://joxette.dev/problems/precondition-failed\`     | 412   | An \`If-Match\` version no longer matches the stored rule list; \`currentVersion\` names the stored one. |`
+  `| \`ERR_PRECONDITION_FAILED\`  | \`https://joxette.dev/problems/precondition-failed\`     | 412   | An \`If-Match\` version no longer matches the stored rule list (\`currentVersion\` names the stored one), or a concurrent writer won (\`reason: "concurrent-write"\`, no \`currentVersion\`: reload). |`
   `| \`ERR_SAMPLE_EXPIRED\`       | \`https://joxette.dev/problems/sample-expired\`          | 410   | A preview \`sampleId\` this node does not hold (expired after 5 min unused, evicted, or issued by another node); request a new sample. \`reason: "sample-expired"\`. |`
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service -am test -Dtest='ProblemReasonExtensionTest,GlobalExceptionHandlerTest' -Dsurefire.failIfNoSpecifiedTests=false`
-Expected: PASS (5 new tests, existing handler tests unchanged).
+Expected: PASS (6 new tests, existing handler tests unchanged).
 
 - [ ] **Step 5: Commit**
 
@@ -648,7 +672,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 **Interfaces:**
 - Consumes: `RuleListVersion.entityMatchers`, `IfMatch.parse`, `PreconditionFailedException.listChanged` (P1-1, P1-2).
 - Produces:
-  - `ConfigTransactions.isWriteConflict(SQLException): boolean`
+  - `ConfigTransactions.isWriteConflict(SQLException): boolean` (only DuckDB's "Conflict on …" / "write-write conflict"), `ConfigTransactions.isConstraintViolation(SQLException): boolean`, `ConfigTransactions.lostRace(SQLException): boolean` (either)
   - `ConfigRepository.VersionedMatchers(String version, List<EntitySourceConfig.MatcherConfig> matchers)` (record)
   - `ConfigRepository#versionedMatchers(String entityType, String topic): VersionedMatchers`
   - `ConfigRepository#replaceMatchers(String entityType, String topic, List<MatcherConfig> matchers, String ifMatch): VersionedMatchers` (the 3-arg form delegates with `null`)
@@ -847,8 +871,29 @@ class ConfigRepositoryConditionalReplaceTest {
                 loser.set(t);
             }
         });
-        assertThat(loser.get()).isInstanceOf(PreconditionFailedException.class);
+        assertThat(loser.get()).isInstanceOfSatisfying(PreconditionFailedException.class, e -> {
+            assertThat(e.reason()).isEqualTo("concurrent-write");
+            assertThat(e.currentVersion()).isNull();
+        });
         assertThat(repoA.listMatchers("fixture", "feed")).extracting(MatcherConfig::messageType).containsExactly("fromB");
+    }
+
+    @Test
+    void twoConditionalWritersStartingFromAnEmptyList_exactlyOneSucceeds() throws Exception {
+        repoA.upsertSource("fixture", "empty", "both", List.of());
+        String v0 = repoA.versionedMatchers("fixture", "empty").version();
+        AtomicReference<Throwable> loser = new AtomicReference<>();
+        ConfigTransactions.run(b, () -> {
+            repoB.replaceMatchers("fixture", "empty", List.of(new MatcherConfig("fromB", IdSource.VALUE, "$.b")), v0);
+            try {   // both insert ordinal 0 of the pair: no rows to conflict on, the UNIQUE constraint decides
+                repoA.replaceMatchers("fixture", "empty", List.of(new MatcherConfig("fromA", IdSource.VALUE, "$.c")), v0);
+            } catch (Throwable t) {
+                loser.set(t);
+            }
+        });
+        assertThat(loser.get()).isInstanceOfSatisfying(PreconditionFailedException.class,
+                e -> assertThat(e.reason()).isEqualTo("concurrent-write"));
+        assertThat(repoA.listMatchers("fixture", "empty")).extracting(MatcherConfig::messageType).containsExactly("fromB");
     }
 
     @Test
@@ -919,9 +964,24 @@ Expected: compilation FAILS (`versionedMatchers`, 4-arg `replaceMatchers` missin
      * database) changed or deleted the same rows and has not committed, or committed first.
      */
     public static boolean isWriteConflict(SQLException e) {
+        return messageContains(e, "Conflict on", "write-write conflict");
+    }
+
+    /** A PRIMARY KEY / UNIQUE violation, e.g. two writers that both started from an empty list inserting ordinal 0. */
+    public static boolean isConstraintViolation(SQLException e) {
+        return messageContains(e, "Constraint Error", "Duplicate key", "violates primary key", "violates unique");
+    }
+
+    /** Under {@code If-Match}, both mean a concurrent writer won: 412 {@code concurrent-write}. */
+    public static boolean lostRace(SQLException e) {
+        return isWriteConflict(e) || isConstraintViolation(e);
+    }
+
+    private static boolean messageContains(Throwable e, String... needles) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             String m = t.getMessage();
-            if (m != null && (m.contains("Conflict") || m.contains("conflict"))) return true;
+            if (m == null) continue;
+            for (String n : needles) if (m.contains(n)) return true;
         }
         return false;
     }
@@ -952,7 +1012,9 @@ Expected: compilation FAILS (`versionedMatchers`, 4-arg `replaceMatchers` missin
      * As {@link #replaceMatchers(String, String, List)}, conditional on {@code ifMatch} (null: unconditional). The read,
      * the version check and the rewrite run in ONE transaction on this repository's connection, so the check holds
      * against every writer of this config database: a version mismatch, or DuckDB's write-write conflict with a
-     * concurrent transaction on another connection, is a {@link PreconditionFailedException} and nothing changes.
+     * concurrent transaction on another connection (a write-write conflict, or a constraint violation when both started
+     * from the same list), is a 412 and nothing changes: a mismatch names {@code currentVersion}, a lost race answers
+     * {@code reason: "concurrent-write"} without one (the winner may not have committed yet).
      */
     public VersionedMatchers replaceMatchers(String entityType, String topic,
             List<EntitySourceConfig.MatcherConfig> matchers, String ifMatch) throws SQLException {
@@ -981,9 +1043,8 @@ Expected: compilation FAILS (`versionedMatchers`, 4-arg `replaceMatchers` missin
                     rewriteMatchers(entityType, topic, matchers);
                 });
             } catch (SQLException e) {
-                if (ifMatch != null && ConfigTransactions.isWriteConflict(e)) {
-                    throw PreconditionFailedException.listChanged("matchers of " + entityType + "/" + topic, ifMatch,
-                            versionedMatchers(entityType, topic).version());
+                if (ifMatch != null && ConfigTransactions.lostRace(e)) {
+                    throw PreconditionFailedException.concurrentWrite("matchers of " + entityType + "/" + topic);
                 }
                 throw e;
             }
@@ -1064,10 +1125,9 @@ public record MatcherResponse(Integer id, Integer ordinal, String messageType, I
     }
 ```
 
-3. In `addMatcher`, change the return type to `ResponseEntity<MatcherResponse>` and the two returns to:
+3. In `addMatcher`, change the return type to `ResponseEntity<MatcherResponse>`; declare `String listVersion;` next to `stored` and, as the last statement inside the existing `synchronized (duckDB)` block (right after `stored = …`), add `listVersion = config.versionedMatchers(type, topic).version();` so the version describes exactly this write's list. Then change the two returns to:
 
 ```java
-        String listVersion = config.versionedMatchers(type, topic).version();
         if (!inPlace) {
             publish(type, "source_added");
             return ResponseEntity.status(201).eTag(listVersion).body(MatcherResponse.of(stored, listVersion));
@@ -1090,24 +1150,36 @@ public record MatcherResponse(Integer id, Integer ordinal, String messageType, I
             @PathVariable int id,
             @RequestBody PatchMatcherRequest body) throws SQLException {
         config.findEntityType(type).orElseThrow(() -> ResourceNotFoundException.entityType(type));
-        EntitySourceConfig.MatcherConfig updated = config.updateMatcher(type, topic, id, body.messageType(),
-                parseSource(body.idSource()), body.idExpression());
+        EntitySourceConfig.MatcherConfig updated;
+        String listVersion;
+        synchronized (duckDB) {   // the version read in the same critical section as the write
+            updated = config.updateMatcher(type, topic, id, body.messageType(), parseSource(body.idSource()), body.idExpression());
+            listVersion = config.versionedMatchers(type, topic).version();
+        }
         publish(type, "source_updated");
-        String listVersion = config.versionedMatchers(type, topic).version();
         return ResponseEntity.ok().eTag(listVersion).body(MatcherResponse.of(updated, listVersion));
     }
 ```
 
-5. In `deleteMatcher`, replace both `return` statements:
+5. In `deleteMatcher`, read the version inside the same `synchronized (duckDB)` as the delete. The numeric branch becomes:
 
 ```java
+        if (segment.matches("[0-9]{1,9}")) {
+            String version;
+            synchronized (duckDB) {
+                if (!config.deleteMatcherById(type, topic, Integer.parseInt(segment))) {
+                    throw new ResourceNotFoundException("No matcher " + segment + " for " + type + "/" + topic);
+                }
+                version = config.versionedMatchers(type, topic).version();
+            }
             publish(type, "source_deleted");
-            return ResponseEntity.noContent().eTag(config.versionedMatchers(type, topic).version()).build();
+            return ResponseEntity.noContent().eTag(version).build();
+        }
 ```
-and
+and in the deprecated label branch declare `String version;`, add `version = config.versionedMatchers(type, topic).version();` as the last statement inside its existing `synchronized (duckDB)` block, and end with:
 ```java
         publish(type, "source_deleted");
-        return ResponseEntity.noContent().eTag(config.versionedMatchers(type, topic).version()).header("Deprecation", "true")
+        return ResponseEntity.noContent().eTag(version).header("Deprecation", "true")
                 .header("Link", successorLink(type, topic, id)).build();
 ```
 
@@ -1139,8 +1211,9 @@ order; keys in lexicographic order, every key present, `null` for absent; ordina
 - `GET /v1/entities/{type}/sources/{topic}/matchers` → `{version, matchers}` and `ETag: "<version>"`;
   `GET /v1/entities/{type}/sources` adds `matchersVersion` per source.
 - `PUT …/matchers` accepts `If-Match: "<version>"`: read, compare and replace run in one transaction on the config
-  connection; a mismatch (or a concurrent writer of the same config database) is `412 ERR_PRECONDITION_FAILED` with
-  `currentVersion`. Without `If-Match` the `PUT` is unconditional, as before.
+  connection; a mismatch is `412 ERR_PRECONDITION_FAILED` with `currentVersion`; losing to a concurrent writer of the
+  same config database (write-write conflict, or a constraint violation when both started from the same list) is `412`
+  with `reason: "concurrent-write"` and no `currentVersion`: reload. Without `If-Match` the `PUT` is unconditional.
 - `PUT` answers the list with the new version as `ETag`; `POST`/`PATCH` bodies add `listVersion`; `DELETE` answers `204`
   with the new version as `ETag`.
 - The config database is per process in multi-node deployments, so the check is per node until the config tables are
@@ -1190,7 +1263,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `joxette-service/src/test/java/com/joxette/index/TopicIndexControllerVersionsTest.java`
 
 **Interfaces:**
-- Consumes: `RuleListVersion.indexedFields`, `IfMatch.parse`, `PreconditionFailedException`, `ConfigTransactions.isWriteConflict`, `JoxetteException#withReason` (P1-1..P1-3); `TopicIndexControllerTest.FlakyIndexConfigRepository` (existing test helper, same package).
+- Consumes: `RuleListVersion.indexedFields`, `IfMatch.parse`, `PreconditionFailedException.listChanged/concurrentWrite`, `ConfigTransactions.lostRace`, `JoxetteException#withReason` (P1-1..P1-3); `TopicIndexControllerTest.FlakyIndexConfigRepository` (existing test helper, same package).
 - Produces:
   - `IndexConfigRepository.VersionedFields(String version, List<IndexedFieldConfig> fields)` (record), `versionedFields(String topic)`, `replaceFields(String topic, List<IndexedFieldConfig> fields, String ifMatch)` (the 2-arg form delegates with `null`).
   - `TopicIndexController.IndexPlanResponse` gains `String fieldsVersion` and `List<IndexedFieldConfig> storedFields` (the stored list the version covers; equal to `fields` unless this node's plan failed).
@@ -1341,8 +1414,8 @@ Expected: FAIL (no `fieldsVersion`, no `If-Match` handling, no `reason`).
 
     /**
      * As {@link #replaceFields(String, List)}, conditional on {@code ifMatch} (null: unconditional): read, compare and
-     * replace in ONE transaction on the config connection; a mismatch or a write-write conflict with a concurrent writer
-     * is a {@link PreconditionFailedException} and nothing changes.
+     * replace in ONE transaction on the config connection; a mismatch is 412 with {@code currentVersion}, losing to a
+     * concurrent writer is 412 {@code concurrent-write}; nothing changes.
      */
     public void replaceFields(String topic, List<IndexedFieldConfig> fields, String ifMatch) throws SQLException {
         synchronized (duckDB) {
@@ -1376,9 +1449,8 @@ Expected: FAIL (no `fieldsVersion`, no `If-Match` handling, no `reason`).
                     }
                 });
             } catch (SQLException e) {
-                if (ifMatch != null && ConfigTransactions.isWriteConflict(e)) {
-                    throw PreconditionFailedException.listChanged("indexed fields of topic '" + topic + "'", ifMatch,
-                            versionedFields(topic).version());
+                if (ifMatch != null && ConfigTransactions.lostRace(e)) {
+                    throw PreconditionFailedException.concurrentWrite("indexed fields of topic '" + topic + "'");
                 }
                 throw e;
             }
@@ -1438,23 +1510,71 @@ Expected: FAIL (no `fieldsVersion`, no `If-Match` handling, no `reason`).
 ```
 (add `import com.joxette.management.RuleListVersion;`)
 
-5. `addIndexField` returns `ResponseEntity<FieldResponse>`:
+5. Every version a response names is computed under the controller's `writeLock`, from the list the write itself
+re-read (no other field write of this node can run in between). Replace `edit(...)` and the three single-field
+endpoints with:
 
 ```java
-        String listVersion = index.versionedFields(topic).version();
+    /** Read-modify-write of the stored list under the write lock; returns the new list's version (read in the lock). */
+    private String edit(String topic, Consumer<List<IndexedFieldConfig>> change) throws SQLException {
+        writeLock.lock();
+        try {
+            List<IndexedFieldConfig> list = new ArrayList<>(index.listFields(topic));
+            change.accept(list);
+            return RuleListVersion.indexedFields(write(topic, list, null));
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Operation(summary = "Add one indexed field (optional 0-based position, default: append)")
+    @PostMapping(value = "/fields", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<FieldResponse> addIndexField(@PathVariable String topic, @RequestBody FieldRequest body) throws SQLException {
+        requireTopic(topic);
+        IndexedFieldConfig field = toField(body);
+        String listVersion = edit(topic, list -> {
+            int at = body.position() == null ? list.size() : body.position();
+            if (at < 0 || at > list.size()) throw ValidationException.field("position", "must be between 0 and " + list.size());
+            list.add(at, field);
+        });
         return ResponseEntity.status(201).eTag(listVersion).body(FieldResponse.of(field, listVersion));
-```
+    }
 
-6. `patchIndexField` returns `ResponseEntity<FieldResponse>`:
-
-```java
-        String listVersion = index.versionedFields(topic).version();
+    @Operation(summary = "Change an indexed field's source or expression (its type can't change)")
+    @PatchMapping(value = "/fields/{name}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<FieldResponse> patchIndexField(@PathVariable String topic, @PathVariable String name,
+                                                         @RequestBody FieldPatch body) throws SQLException {
+        requireTopic(topic);
+        IndexedFieldConfig[] updated = new IndexedFieldConfig[1];
+        String listVersion = edit(topic, list -> {
+            int i = indexOf(list, name);
+            if (i < 0) throw new ResourceNotFoundException("No indexed field '" + name + "' on topic " + topic);
+            IndexedFieldConfig old = list.get(i);
+            IdSource source = body.source() == null ? old.source() : parseSource(body.source());
+            String expression = body.expression() != null ? body.expression()
+                    : source == old.source() ? old.expression() : null;
+            updated[0] = normalize(new IndexedFieldConfig(name, source, expression, old.type()));
+            list.set(i, updated[0]);
+        });
         return ResponseEntity.ok().eTag(listVersion).body(FieldResponse.of(updated[0], listVersion));
+    }
+
+    @Operation(summary = "Remove one indexed field (rows that carry it keep it)")
+    @DeleteMapping("/fields/{name}")
+    public ResponseEntity<Void> deleteIndexField(@PathVariable String topic, @PathVariable String name) throws SQLException {
+        requireTopic(topic);
+        String listVersion = edit(topic, list -> {
+            int i = indexOf(list, name);
+            if (i < 0) throw new ResourceNotFoundException("No indexed field '" + name + "' on topic " + topic);
+            list.remove(i);
+        });
+        return ResponseEntity.noContent().eTag(listVersion).build();
+    }
 ```
 
-7. `deleteIndexField` ends with `return ResponseEntity.noContent().eTag(index.versionedFields(topic).version()).build();`
-
-8. `edit(...)` calls `write(topic, list, null)`; rename `write(String, List)` to `write(String topic, List<IndexedFieldConfig> fields, String ifMatch)`, call `index.replaceFields(topic, fields, ifMatch)` in place of `index.replaceFields(topic, fields)`, and change the 503 throw to:
+6. Rename `write(String, List)` to `write(String topic, List<IndexedFieldConfig> fields, String ifMatch)` (it keeps
+returning the re-read stored list), call `index.replaceFields(topic, fields, ifMatch)` in place of
+`index.replaceFields(topic, fields)`, and change the 503 throw to:
 
 ```java
                 throw new UpstreamUnavailableException("The indexed fields of topic '" + topic + "' were stored, but its "
@@ -1829,18 +1949,14 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 ---
 
-### Task P1-6: Preview sampler — `newest` without a window, `spread=even`, one row per position
+### Task P1-6a: Preview sampler — `newest` without a window, `spread=even`, one row per position
 
 **Files:**
 - Create: `joxette-service/src/main/java/com/joxette/index/PreviewSampler.java`
-- Modify: `joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java` (full replacement below)
-- Modify: `joxette-service/src/main/java/com/joxette/index/TopicIndexPreviewController.java` (description)
-- Modify: `joxette-service/src/test/java/com/joxette/index/IndexPreviewServiceTest.java` (one test replaced, two added)
-- Modify: `docs/metadata-index.md`, `docs/openapi.json` (regenerated)
 - Test: `joxette-service/src/test/java/com/joxette/index/PreviewSamplerTest.java`
 
 **Interfaces:**
-- Consumes: `Deadline`, `CancelToken`, `QueryCancelledException`, `StreamQueryExecutor#query(q, mapper, deadline, token)` (P1-5).
+- Consumes: `Deadline`, `CancelToken`, `QueryCancelledException`, `StreamQueryExecutor#query(q, mapper, deadline, token)` (P1-5); `DuckLakeManager.CATALOG_NAME`.
 - Produces (all in `com.joxette.index`):
   - `PreviewSampler(StreamQueryExecutor executor, long maxBytes, Clock clock)`
   - `record PreviewSampler.Part(String name, boolean filterTopic, boolean generalRow, String storedIn)`; `record PreviewSampler.Source(String kind, String topic, List<Part> parts)` with `static Source general(String topic)`, `Source withParts(List<Part>)`, `String relation(boolean payload, List<Object> params)`
@@ -1849,10 +1965,10 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
   - `record PreviewSampler.Sample(List<SampledMessage> messages, boolean bytesTruncated, Long windowTotal, String sampledFrom, Instant sampledAt)`
   - `Sample newest(Source, Instant from, Instant to, int sample, Deadline, CancelToken)` (`from`/`to` may both be null), `Sample even(Source, Instant from, Instant to, int sample, Deadline, CancelToken)`
   - `static SqlQuery newestNarrow(Source, Instant from, Instant to, Long boundaryMicros, int limit, int offset)`
-  - `IndexPreviewService` public records (final P1 shapes; later P1 tasks fill the members): `SuggestRequest(String type, String kind)`; `PreviewRequest(fields, entities, messages, from, to, sample, String spread, String sampleId, Boolean compare, SuggestRequest suggest)` plus the old 6-arg constructor; `StoredView(String messageType, Map<String, List<String>> entities)`; `MessageResult(…, boolean indexFailed, Map<String, Integer> winners, StoredView stored, String storedIn)`; `CompareTotals(long changed, long gained, long lost)`; `CompareView(String status, Map<String, CompareTotals> perType)`; `Agreement(int ordinal, int agreeing, int compared)`; `Suggestion(String source, String expression, String group, int groupSize, int present, int distinct, Agreement agreesWith, boolean nameHint)`; `PreviewResponse(…, List<Warning> warnings, Long windowTotal, String sampleId, String sampledFrom, Instant sampledAt, CompareView compare, List<Suggestion> suggestions, boolean suggestionsTruncated)`
-  - `IndexPreviewService.Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips, boolean timedOut, List<ParsedValue> parsed, long remainingMillis)`; `Evaluated evaluate(TopicIndexPlan, List<PreviewSampler.SampledMessage>, CancelToken)` and the old `evaluate(TopicIndexPlan, List<KafkaMessage>)`
-  - `static JoxetteException IndexPreviewService.superseded()` (409, `reason: "superseded"`)
-  - `IndexPreviewService.SPREAD_NEWEST = "newest"`, `SPREAD_EVEN = "even"`, `SAMPLING_BUDGET = 10 s`
+  - Every value is bound, `stored_in` included; the catalog is `DuckLakeManager.CATALOG_NAME`; the byte cap is strict (a
+    sample never exceeds it, except that a single value larger than the cap is taken alone); payloads are fetched in
+    batches of {@code FETCH_BATCH} = 500 rows with a `kafka_timestamp IN (…)` predicate of the batch's own timestamps,
+    so an `even` sample over a long window doesn't scan every value of the window.
 
 - [ ] **Step 1: Write the failing sampler test**
 
@@ -1965,7 +2081,7 @@ class PreviewSamplerTest {
 
         PreviewSampler.Sample s = sampler(25).newest(PreviewSampler.Source.general("feed"), null, null, 5, deadline(), new CancelToken());
 
-        assertThat(offsets(s)).containsExactly(4L, 3L, 2L);
+        assertThat(offsets(s)).containsExactly(4L, 3L);   // 10 + 10; a third would pass 25
         assertThat(s.bytesTruncated()).isTrue();
     }
 
@@ -2008,6 +2124,31 @@ class PreviewSamplerTest {
     }
 
     @Test
+    void aSingleValueLargerThanTheCapIsTakenAlone() throws Exception {
+        row(0, 0, T0, T0, "0123456789");
+        row(0, 1, T0.plusSeconds(1), T0, "0123456789");
+        PreviewSampler.Sample s = sampler(5).newest(PreviewSampler.Source.general("feed"), null, null, 5, deadline(), new CancelToken());
+        assertThat(offsets(s)).containsExactly(1L);
+        assertThat(s.bytesTruncated()).isTrue();
+    }
+
+    @Test
+    void aFetchLargerThanOneBatchKeepsTheOrder() throws Exception {
+        for (int i = 0; i < PreviewSampler.FETCH_BATCH + 20; i++) row(0, i, T0.plusMillis(i), T0, "v");
+        PreviewSampler.Sample s = sampler(1 << 20).even(PreviewSampler.Source.general("feed"), T0, T0.plusSeconds(60),
+                PreviewSampler.FETCH_BATCH + 20, deadline(), new CancelToken());
+        assertThat(offsets(s)).hasSize(PreviewSampler.FETCH_BATCH + 20).isSorted();
+    }
+
+    @Test
+    void storedInIsBoundNotInlined() {
+        java.util.List<Object> params = new java.util.ArrayList<>();
+        String relation = PreviewSampler.Source.general("feed").relation(false, params);
+        assertThat(relation).doesNotContain("'").contains("CAST(? AS VARCHAR) AS stored_in");
+        assertThat(params).containsExactly((Object) null);
+    }
+
+    @Test
     void aTopicWithoutATableSamplesNothing() {
         PreviewSampler.Sample s = sampler(1 << 20).newest(PreviewSampler.Source.general("nothing.here"), null, null, 5,
                 deadline(), new CancelToken());
@@ -2039,6 +2180,7 @@ Expected: compilation FAILS (`PreviewSampler` missing).
 ```java
 package com.joxette.index;
 
+import com.joxette.db.DuckLakeManager;
 import com.joxette.db.SchemaManager;
 import com.joxette.replay.CassetteRecord;
 import com.joxette.replay.KafkaMessage;
@@ -2076,11 +2218,13 @@ final class PreviewSampler {
 
     static final double OVERREAD = 1.1;
     static final int MAX_TOP_UPS = 3;
+    /** Rows per payload query; each query is bounded by its own rows' timestamps. */
+    static final int FETCH_BATCH = 500;
 
     /** One table a sample reads: a general table, or an entity table filtered to the topic ({@code storedIn} = its type). */
     record Part(String name, boolean filterTopic, boolean generalRow, String storedIn) {
         String table() {
-            return "lake.main." + name;
+            return DuckLakeManager.CATALOG_NAME + ".main." + name;
         }
     }
 
@@ -2095,7 +2239,7 @@ final class PreviewSampler {
             return new Source(kind, topic, kept);
         }
 
-        /** Every part as one relation; table names come from validated names, the topic is bound. */
+        /** Every part as one relation; table names come from validated names, {@code stored_in} and the topic are bound. */
         String relation(boolean payload, List<Object> params) {
             StringJoiner union = new StringJoiner(" UNION ALL ", "(", ")");
             for (Part p : parts) {
@@ -2105,9 +2249,9 @@ final class PreviewSampler {
                           + " AS stored_message_type"
                         : "kafka_timestamp, kafka_partition, kafka_offset, recorded_at, "
                           + "COALESCE(octet_length(kafka_value), 0) AS len";
-                String storedIn = p.storedIn() == null ? "CAST(NULL AS VARCHAR)" : "'" + p.storedIn() + "'";
-                StringBuilder sb = new StringBuilder("SELECT ").append(columns).append(", ").append(storedIn)
-                        .append(" AS stored_in FROM ").append(p.table());
+                StringBuilder sb = new StringBuilder("SELECT ").append(columns)
+                        .append(", CAST(? AS VARCHAR) AS stored_in FROM ").append(p.table());
+                params.add(p.storedIn());
                 if (p.filterTopic()) {
                     sb.append(" WHERE topic = CAST(? AS VARCHAR)");
                     params.add(topic);
@@ -2181,12 +2325,16 @@ final class PreviewSampler {
         boolean truncated = false;
         for (Narrow r : kept.values()) {
             if (chosen.size() == sample) break;
-            if (bytes >= maxBytes) {
-                truncated = true;   // newest first: the sample is a prefix
+            if (!chosen.isEmpty() && bytes + r.len() > maxBytes) {
+                truncated = true;   // newest first: the sample is a prefix within the cap
                 break;
             }
             chosen.add(r);
             bytes += r.len();
+            if (bytes > maxBytes) {   // a single value larger than the cap is taken alone
+                truncated = true;
+                break;
+            }
         }
         return new Sample(fetch(src, chosen, d, t), truncated, null, source.kind(), at);
     }
@@ -2240,8 +2388,11 @@ final class PreviewSampler {
             in.add("CAST(? AS VARCHAR)");
             params.add(p.name());
         }
-        Set<String> found = executor.query(new SqlQuery("SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake' "
-                + "AND schema_name = 'main' AND table_name IN (" + in + ")", params), rs -> {
+        List<Object> all = new ArrayList<>();
+        all.add(DuckLakeManager.CATALOG_NAME);
+        all.addAll(params);
+        Set<String> found = executor.query(new SqlQuery("SELECT table_name FROM duckdb_tables() WHERE database_name = "
+                + "CAST(? AS VARCHAR) AND schema_name = 'main' AND table_name IN (" + in + ")", all), rs -> {
             Set<String> out = new HashSet<>();
             while (rs.next()) out.add(rs.getString(1));
             return out;
@@ -2305,15 +2456,30 @@ final class PreviewSampler {
                 rs.getLong("len"), rs.getString("stored_in"));
     }
 
-    /** The payloads of {@code rows}, by (partition, offset, recorded_at) within their own time span, in {@code rows} order. */
+    /**
+     * The payloads of {@code rows}, by (partition, offset, recorded_at), in {@code rows} order. Fetched in batches of
+     * {@link #FETCH_BATCH} rows, each bounded by {@code kafka_timestamp IN (…)} of its own rows, so row groups holding
+     * none of those timestamps are skipped (an {@code even} sample is spread over the whole window).
+     */
     private List<SampledMessage> fetch(Source src, List<Narrow> rows, Deadline d, CancelToken t) {
-        if (rows.isEmpty()) return List.of();
+        Map<Pos, SampledMessage> byPos = new HashMap<>();
+        for (int from = 0; from < rows.size(); from += FETCH_BATCH) {
+            byPos.putAll(fetchBatch(src, rows.subList(from, Math.min(rows.size(), from + FETCH_BATCH)), d, t));
+        }
+        List<SampledMessage> ordered = new ArrayList<>(rows.size());
+        for (Narrow r : rows) {
+            SampledMessage m = byPos.get(r.pos());
+            if (m != null) ordered.add(m);   // a copy deleted between the two queries is dropped
+        }
+        return ordered;
+    }
+
+    private Map<Pos, SampledMessage> fetchBatch(Source src, List<Narrow> rows, Deadline d, CancelToken t) {
         List<Object> params = new ArrayList<>();
         StringBuilder sql = new StringBuilder("SELECT s.kafka_partition, s.kafka_offset, epoch_ms(s.kafka_timestamp) AS ts_ms, "
                 + "s.key_text, s.kafka_value, s.headers, s.stored_message_type, s.stored_in FROM ")
                 .append(src.relation(true, params)).append(" s JOIN (VALUES ");
-        long min = Long.MAX_VALUE;
-        long max = Long.MIN_VALUE;
+        Set<Long> timestamps = new java.util.LinkedHashSet<>();
         for (int i = 0; i < rows.size(); i++) {
             Narrow r = rows.get(i);
             if (i > 0) sql.append(", ");
@@ -2321,15 +2487,17 @@ final class PreviewSampler {
             params.add(r.partition());
             params.add(r.offset());
             params.add(r.recMicros());
-            min = Math.min(min, r.tsMicros());
-            max = Math.max(max, r.tsMicros());
+            timestamps.add(r.tsMicros());
         }
         sql.append(") AS k(p, o, r) ON s.kafka_partition = k.p AND s.kafka_offset = k.o AND epoch_us(s.recorded_at) = k.r")
-                .append(" WHERE s.kafka_timestamp >= make_timestamptz(CAST(? AS BIGINT))")
-                .append(" AND s.kafka_timestamp <= make_timestamptz(CAST(? AS BIGINT))");
-        params.add(min);
-        params.add(max);
-        Map<Pos, SampledMessage> byPos = executor.query(new SqlQuery(sql.toString(), params), rs -> {
+                .append(" WHERE s.kafka_timestamp IN (");
+        StringJoiner in = new StringJoiner(", ");
+        for (Long ts : timestamps) {
+            in.add("make_timestamptz(CAST(? AS BIGINT))");
+            params.add(ts);
+        }
+        sql.append(in).append(')');
+        return executor.query(new SqlQuery(sql.toString(), params), rs -> {
             Map<Pos, SampledMessage> out = new HashMap<>();
             while (rs.next()) {
                 Pos pos = new Pos(rs.getInt("kafka_partition"), rs.getLong("kafka_offset"));
@@ -2346,12 +2514,6 @@ final class PreviewSampler {
             }
             return out;
         }, d, t);
-        List<SampledMessage> ordered = new ArrayList<>(rows.size());
-        for (Narrow r : rows) {
-            SampledMessage m = byPos.get(r.pos());
-            if (m != null) ordered.add(m);   // a copy deleted between the two queries is dropped
-        }
-        return ordered;
     }
 }
 ```
@@ -2359,9 +2521,41 @@ final class PreviewSampler {
 - [ ] **Step 4: Run the sampler test**
 
 Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service -am test -Dtest=PreviewSamplerTest -Dsurefire.failIfNoSpecifiedTests=false`
-Expected: PASS (9 tests).
+Expected: PASS (12 tests).
 
-- [ ] **Step 5: Update the service tests (they fail until Step 6)**
+- [ ] **Step 5: Commit**
+
+```bash
+git add joxette-service/src/main/java/com/joxette/index/PreviewSampler.java \
+  joxette-service/src/test/java/com/joxette/index/PreviewSamplerTest.java
+git commit -m "Index preview sampler: newest top-N with top-ups, even spread, one row per position, bound and batched
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
+```
+
+---
+
+### Task P1-6b: Index preview service on the sampler — request/response shapes, `winners`, `stored.messageType`
+
+**Files:**
+- Modify: `joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java` (full replacement below)
+- Modify: `joxette-service/src/main/java/com/joxette/index/TopicIndexPreviewController.java` (description)
+- Modify: `joxette-service/src/test/java/com/joxette/index/IndexPreviewServiceTest.java` (one test replaced, two added)
+- Modify: `docs/metadata-index.md`, `docs/openapi.json` (regenerated)
+
+**Interfaces:**
+- Consumes: `PreviewSampler` and its records (P1-6a); `Deadline`, `CancelToken` (P1-5).
+- Produces (all in `com.joxette.index`):
+  - `IndexPreviewService` public records (final P1 shapes; later P1 tasks fill the members): `SuggestRequest(String type, String kind)`; `PreviewRequest(fields, entities, messages, from, to, sample, String spread, String sampleId, Boolean compare, SuggestRequest suggest)` plus the old 6-arg constructor; `StoredView(String messageType, Map<String, List<String>> entities)`; `MessageResult(…, boolean indexFailed, Map<String, Integer> winners, StoredView stored, String storedIn)`; `CompareTotals(long changed, long gained, long lost)`; `CompareView(String status, Map<String, CompareTotals> perType)`; `Agreement(int ordinal, int agreeing, int compared)`; `Suggestion(String source, String expression, String group, int groupSize, int present, int distinct, Agreement agreesWith, boolean nameHint)`; `PreviewResponse(…, List<Warning> warnings, Long windowTotal, String sampleId, String sampledFrom, Instant sampledAt, CompareView compare, List<Suggestion> suggestions, boolean suggestionsTruncated)`
+  - `IndexPreviewService.Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips, boolean timedOut, List<ParsedValue> parsed, long remainingMillis)`; `Evaluated evaluate(TopicIndexPlan, List<PreviewSampler.SampledMessage>, CancelToken)` and the old `evaluate(TopicIndexPlan, List<KafkaMessage>)`
+  - `static JoxetteException IndexPreviewService.superseded()` (409, `reason: "superseded"`)
+  - `IndexPreviewService.SPREAD_NEWEST = "newest"`, `SPREAD_EVEN = "even"`, `SAMPLING_BUDGET = 10 s`
+
+  - `IndexPreviewService.SampleSpec(String spread, Instant from, Instant to, int sample)` with `key(String sourceKind)`; `SampleSpec spec(PreviewRequest)`; `PreviewSampler.Sample sampleWith(PreviewSampler.Source, SampleSpec, Deadline, CancelToken)` (the one dispatch on the spread); `PreviewSampler.Sample sampled(String topic, TopicConfig, PreviewRequest, Deadline, CancelToken)`; `PreviewSampler.Source source(String topic, TopicConfig)`.
+  - The `StreamQueryExecutor executor` field stays (P1-10 uses it).
+
+- [ ] **Step 1: Update the service tests**
 
 In `IndexPreviewServiceTest.java`, replace `sampling_needsAWindow_andAtMost2000` with:
 
@@ -2406,7 +2600,12 @@ In `IndexPreviewServiceTest.java`, replace `sampling_needsAWindow_andAtMost2000`
     }
 ```
 
-- [ ] **Step 6: Replace `IndexPreviewService.java`**
+- [ ] **Step 2: Run them to verify they fail**
+
+Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service -am test -Dtest=IndexPreviewServiceTest -Dsurefire.failIfNoSpecifiedTests=false`
+Expected: compilation FAILS (the 10-argument `PreviewRequest`, `windowTotal()`, `winners()`, `stored()` don't exist).
+
+- [ ] **Step 3: Replace `IndexPreviewService.java`**
 
 ```java
 package com.joxette.index;
@@ -2544,6 +2743,7 @@ public class IndexPreviewService {
     private final IndexConfigRepository index;
     private final MessageRouter router;
     private final MessageIndexer indexer;
+    private final StreamQueryExecutor executor;
     private final JoxetteProperties properties;
     private final Clock clock;
     private final Duration budget;
@@ -2564,6 +2764,7 @@ public class IndexPreviewService {
         this.index = index;
         this.router = router;
         this.indexer = new MessageIndexer(extractor, false);   // a failed build is flagged per message, never logged
+        this.executor = executor;
         this.properties = properties;
         this.clock = clock;
         this.budget = budget;
@@ -2812,8 +3013,11 @@ public class IndexPreviewService {
     }
 
     PreviewSampler.Sample sampled(String topic, TopicConfig tc, PreviewRequest req, Deadline deadline, CancelToken token) {
-        SampleSpec spec = spec(req);
-        PreviewSampler.Source source = source(topic, tc);
+        return sampleWith(source(topic, tc), spec(req), deadline, token);
+    }
+
+    /** The one dispatch on the spread (the session's shared sampling uses it too, Task P1-9). */
+    PreviewSampler.Sample sampleWith(PreviewSampler.Source source, SampleSpec spec, Deadline deadline, CancelToken token) {
         return spec.spread().equals(SPREAD_EVEN)
                 ? sampler.even(source, spec.from(), spec.to(), spec.sample(), deadline, token)
                 : sampler.newest(source, spec.from(), spec.to(), spec.sample(), deadline, token);
@@ -2845,32 +3049,32 @@ In `TopicIndexPreviewController`, replace the `description` with:
 recorded copy, so redelivered copies count once:
 
 - `spread: "newest"` (default), optionally without `from`/`to`: a top-N of the newest `sample × 1.1` rows by
-  `kafka_timestamp`, topped up (up to 3 times) when copies leave it short, then the payloads of the kept copies. Values
-  past 64 MiB stop the sample (newest first, `truncatedReason: "bytes"`).
+  `kafka_timestamp`, topped up (up to 3 times) when copies leave it short, then the payloads of the kept copies. The
+  sample stops before its values would pass 64 MiB (newest first, `truncatedReason: "bytes"`; a single larger value is
+  taken alone).
 - `spread: "even"` (needs `from`/`to`): counts the window's rows (`windowTotal`, copies included), reads the window's
   narrow columns in order and keeps every k-th row (k = ⌈rows / sample⌉); past 64 MiB k doubles until the values fit
   (the sample thins evenly, `truncatedReason: "bytes"`).
-- Both sampling queries share one 10 s deadline on the timeline pool. Per message the response adds `winners`
+- Payloads are fetched in batches of 500 kept rows, each bounded by `kafka_timestamp IN (…)` of its own rows. All
+  sampling queries share one 10 s deadline on the timeline pool. Per message the response adds `winners`
   (`{<type>: <deciding matcher position>}`) and, for sampled messages, `stored.messageType` (the general row's label).
 ```
 
-- [ ] **Step 7: Run the preview tests**
+- [ ] **Step 4: Run the preview tests**
 
 Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service -am test -Dtest='PreviewSamplerTest,IndexPreviewServiceTest' -Dsurefire.failIfNoSpecifiedTests=false`
 Expected: PASS (the existing tests keep passing: newest-first ordering, the byte cap with `truncatedReason: "bytes"`, the `entity_only` 400).
 
-- [ ] **Step 8: Regenerate the OpenAPI document**
+- [ ] **Step 5: Regenerate the OpenAPI document**
 
 Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service verify -Dit.test=SpringDocIT -Dtest=NoSuchTest -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false && git diff --stat docs/openapi.json`
 Expected: BUILD SUCCESS; the preview schemas gain the new members.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add joxette-service/src/main/java/com/joxette/index/PreviewSampler.java \
-  joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java \
+git add joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java \
   joxette-service/src/main/java/com/joxette/index/TopicIndexPreviewController.java \
-  joxette-service/src/test/java/com/joxette/index/PreviewSamplerTest.java \
   joxette-service/src/test/java/com/joxette/index/IndexPreviewServiceTest.java \
   docs/metadata-index.md docs/openapi.json
 git commit -m "Index preview: newest without a window, spread=even with windowTotal, one row per position
@@ -2890,9 +3094,9 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Modify: `docs/metadata-index.md`
 
 **Interfaces:**
-- Consumes: `PreviewSampler.Source`, `Part` (P1-6); `ConfigRepository#listEntityTypes`, `#listSources`.
+- Consumes: `PreviewSampler.Source`, `Part` (P1-6a); `IndexPreviewService#source` (P1-6b); `ConfigRepository#listEntityTypes`, `#listSources`.
 - Produces:
-  - `static PreviewSampler.Source PreviewSampler.Source.entity(String topic, List<String> types)` (kind `entity`).
+  - `static PreviewSampler.Source PreviewSampler.Source.entity(String topic, List<String> types)` (kind `entity`; types outside `TopicIndexPlan.ENTITY_TYPE` are skipped).
   - `IndexPreviewService#source(String topic, TopicConfig tc)` now returns the entity source for `entity_only` topics.
   - `IndexPreviewService#sourceKind(TopicConfig tc): String` (`general` | `entity`).
   - Response `sampledFrom: "entity"`, per message `storedIn: <type>` for entity-sampled messages.
@@ -2951,7 +3155,10 @@ In `PreviewSampler.Source`, add:
         /** An entity_only topic: the rows with {@code topic = ?} of every type it feeds (copies across types count once). */
         static Source entity(String topic, List<String> types) {
             List<Part> parts = new ArrayList<>();
-            for (String type : types) parts.add(new Part("entity_" + type, true, false, type));
+            for (String type : types) {
+                // table names are identifiers: only types the index can name (bootstrap config is not validated here)
+                if (TopicIndexPlan.ENTITY_TYPE.matcher(type).matches()) parts.add(new Part("entity_" + type, true, false, type));
+            }
             return new Source("entity", topic, List.copyOf(parts));
         }
 ```
@@ -3019,7 +3226,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `joxette-service/src/test/java/com/joxette/index/IndexPreviewSampleIdTest.java`
 
 **Interfaces:**
-- Consumes: `PreviewSampler.Sample`, `SampledMessage#bytes()` (P1-6); `SampleExpiredException` (P1-1); `IndexPreviewService#sourceKind` (P1-7).
+- Consumes: `PreviewSampler.Sample`, `SampledMessage#bytes()` (P1-6a); `IndexPreviewService#spec`, `#sampled` (P1-6b); `SampleExpiredException` (P1-1); `IndexPreviewService#sourceKind` (P1-7).
 - Produces:
   - `PreviewSampleCache(long maxBytes, Duration ttl, Clock clock)`; `PreviewSampleCache.Entry` with `id()`, `topic()`, `source()`, `spec()`, `sample()`, `bytes()`; `Entry put(String topic, String source, String spec, PreviewSampler.Sample sample)`; `Entry get(String id)` (null when unknown or expired; touches); `int size()`; `long totalBytes()`. `PreviewSampleCache.TTL = 5 min`.
   - `JoxetteProperties.Index#getPreview(): JoxetteProperties.Index.Preview` with `DataSize getSampleCacheBytes()` (`joxette.index.preview.sample-cache-bytes`, default 256 MB).
@@ -3451,9 +3658,9 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `joxette-service/src/test/java/com/joxette/index/IndexPreviewSessionControllerTest.java`
 
 **Interfaces:**
-- Consumes: `CancelToken`, `QueryCancelledException` (P1-5); `PreviewSampleCache.Entry` (P1-8); `IndexPreviewService.superseded()` (P1-6).
+- Consumes: `CancelToken`, `QueryCancelledException` (P1-5); `PreviewSampleCache.Entry` (P1-8); `IndexPreviewService.superseded()`, `#sampleWith` (P1-6b).
 - Produces:
-  - `PreviewSessions(Clock clock)`; `CancelToken beginEvaluation(String session)` (cancels the session's previous evaluation; `session == null` → a fresh token); `PreviewSampleCache.Entry sample(String session, String spec, java.util.function.Function<CancelToken, PreviewSampleCache.Entry> sampler)`; `int size()`; `PreviewSessions.IDLE = 5 min`.
+  - `PreviewSessions(Clock clock)`; `CancelToken beginEvaluation(String session)` (cancels the session's previous evaluation; `session == null` → a fresh token); `PreviewSampleCache.Entry sample(String session, String spec, java.util.function.Function<CancelToken, PreviewSampleCache.Entry> sampler)`; `int size()`; `int waiters(String session)` (requests attached to the session's in-flight sampling; tests); `PreviewSessions.IDLE = 5 min`; `PreviewSessions.MAX_SESSIONS = 1024` (the least recently used session is dropped beyond it).
   - `IndexPreviewService#preview(String topic, PreviewRequest req, String session)`; the 2-arg form calls it with `null`.
   - `IndexPreviewService.SESSION_HEADER = "X-Joxette-Preview-Session"`; a malformed header is a 400.
 
@@ -3516,6 +3723,7 @@ class PreviewSessionsTest {
             samplings.incrementAndGet();
             return entry("A2");
         }));
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.waiters("s1") == 1);   // attached before the release
         release.countDown();
         assertThat(attached.get(5, TimeUnit.SECONDS).id()).isEqualTo("A-id");
         assertThat(owner.get(5, TimeUnit.SECONDS).id()).isEqualTo("A-id");
@@ -3542,6 +3750,13 @@ class PreviewSessionsTest {
         PreviewSampleCache.Entry b = sessions.sample("s1", "B", t -> entry("B"));
         assertThat(b.id()).isEqualTo("B-id");
         assertThat(owner.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+    }
+
+    @Test
+    void theSessionMapIsCapped() {
+        PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
+        for (int i = 0; i < PreviewSessions.MAX_SESSIONS + 10; i++) sessions.beginEvaluation("s" + i);
+        assertThat(sessions.size()).isEqualTo(PreviewSessions.MAX_SESSIONS);
     }
 
     @Test
@@ -3658,11 +3873,14 @@ final class PreviewSessions {
 
     static final Duration IDLE = Duration.ofMinutes(5);
 
+    static final int MAX_SESSIONS = 1024;
+
     private static final class State {
         CancelToken evaluation = new CancelToken();
         String spec;
         CompletableFuture<PreviewSampleCache.Entry> sampling;
         CancelToken samplingToken;
+        final java.util.concurrent.atomic.AtomicInteger waiters = new java.util.concurrent.atomic.AtomicInteger();
         volatile long lastUsed;
     }
 
@@ -3717,11 +3935,14 @@ final class PreviewSessions {
                 throw e;
             }
         }
+        st.waiters.incrementAndGet();
         try {
             return future.join();
         } catch (CompletionException e) {
             if (e.getCause() instanceof RuntimeException r) throw r;
             throw e;
+        } finally {
+            st.waiters.decrementAndGet();
         }
     }
 
@@ -3729,11 +3950,21 @@ final class PreviewSessions {
         return sessions.size();
     }
 
-    private State state(String session) {
+    int waiters(String session) {
+        State st = sessions.get(session);
+        return st == null ? 0 : st.waiters.get();
+    }
+
+    private synchronized State state(String session) {
         long now = clock.millis();
         sessions.values().removeIf(s -> now - s.lastUsed > IDLE.toMillis());
         State st = sessions.computeIfAbsent(session, k -> new State());
         st.lastUsed = now;
+        while (sessions.size() > MAX_SESSIONS) {   // client-chosen ids: bound the map, oldest out
+            sessions.entrySet().stream().filter(e -> e.getValue() != st)
+                    .min(java.util.Comparator.comparingLong(e -> e.getValue().lastUsed))
+                    .ifPresent(e -> sessions.remove(e.getKey()));
+        }
         return st;
     }
 }
@@ -3790,10 +4021,8 @@ initialise `this.sessions = new PreviewSessions(clock);` in the 9-arg constructo
                 SampleSpec spec = spec(req);
                 PreviewSampler.Source source = source(topic, tc);
                 try {
-                    entry = sessions.sample(session, spec.key(kind), token -> cache.put(topic, kind, spec.key(kind),
-                            spec.spread().equals(SPREAD_EVEN)
-                                    ? sampler.even(source, spec.from(), spec.to(), spec.sample(), deadline, token)
-                                    : sampler.newest(source, spec.from(), spec.to(), spec.sample(), deadline, token)));
+                    entry = sessions.sample(session, spec.key(kind),
+                            token -> cache.put(topic, kind, spec.key(kind), sampleWith(source, spec, deadline, token)));
                 } catch (QueryCancelledException e) {
                     throw superseded();
                 }
@@ -3807,7 +4036,7 @@ initialise `this.sessions = new PreviewSessions(clock);` in the 9-arg constructo
     }
 ```
 
-Remove the now-unused `sampleAndCache(...)` (the tests call `preview`).
+Remove the now-unused `sampleAndCache(...)` (the tests call `preview`); `sampled(...)` stays for callers outside the session path and shares `sampleWith(...)`.
 
 `TopicIndexPreviewController.previewIndex` — take the header:
 
@@ -3867,7 +4096,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `joxette-service/src/test/java/com/joxette/index/IndexPreviewCompareTest.java`
 
 **Interfaces:**
-- Consumes: `PreviewSampler.SampledMessage`, `Pos` (P1-6); `PreviewSampleCache.Entry` (P1-8); `Deadline`, `CancelToken`, `QueryCancelledException` (P1-5).
+- Consumes: `PreviewSampler.SampledMessage`, `Pos` (P1-6a); the `executor` field (P1-6b); `PreviewSampleCache.Entry` (P1-8); `Deadline`, `CancelToken`, `QueryCancelledException` (P1-5).
 - Produces:
   - `PreviewCompare.OK = "ok"`, `TIMEOUT = "timeout"`, `UNAVAILABLE = "unavailable"`; `record PreviewCompare.Stored(String status, Map<PreviewSampler.Pos, List<String>> ids)`; `static Stored storedIds(StreamQueryExecutor, String type, String topic, List<SampledMessage>, Deadline, CancelToken)`.
   - `PreviewSampleCache.Entry#stored(): Map<String, PreviewCompare.Stored>` (computed at most once per type per sample).
@@ -4026,6 +4255,7 @@ Expected: compilation FAILS (`PreviewCompare` missing).
 package com.joxette.index;
 
 import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.db.DuckLakeManager;
 import com.joxette.timeline.CancelToken;
 import com.joxette.timeline.Deadline;
 import com.joxette.timeline.QueryCancelledException;
@@ -4061,13 +4291,13 @@ final class PreviewCompare {
         if (!TopicIndexPlan.ENTITY_TYPE.matcher(type).matches()) return new Stored(UNAVAILABLE, Map.of());
         if (d.expired()) return new Stored(TIMEOUT, Map.of());
         try {
-            boolean exists = executor.query(new SqlQuery("SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' "
-                    + "AND schema_name = 'main' AND table_name = CAST(? AS VARCHAR)", List.of("entity_" + type)),
-                    rs -> rs.next() && rs.getLong(1) > 0, d, t);
+            boolean exists = executor.query(new SqlQuery("SELECT count(*) FROM duckdb_tables() WHERE database_name = "
+                    + "CAST(? AS VARCHAR) AND schema_name = 'main' AND table_name = CAST(? AS VARCHAR)",
+                    List.of(DuckLakeManager.CATALOG_NAME, "entity_" + type)), rs -> rs.next() && rs.getLong(1) > 0, d, t);
             if (!exists) return new Stored(OK, Map.of());
             List<Object> params = new ArrayList<>();
-            StringBuilder sql = new StringBuilder("SELECT e.kafka_partition, e.kafka_offset, e.entity_id FROM lake.main.entity_")
-                    .append(type).append(" e JOIN (VALUES ");
+            StringBuilder sql = new StringBuilder("SELECT e.kafka_partition, e.kafka_offset, e.entity_id FROM ")
+                    .append(DuckLakeManager.CATALOG_NAME).append(".main.entity_").append(type).append(" e JOIN (VALUES ");
             Set<PreviewSampler.Pos> positions = new LinkedHashSet<>();
             long minMs = Long.MAX_VALUE;
             long maxMs = Long.MIN_VALUE;
@@ -4116,9 +4346,50 @@ final class PreviewCompare {
         Map<String, PreviewCompare.Stored> stored() { return stored; }
 ```
 
-`IndexPreviewService` — keep the executor: add a field `private final StreamQueryExecutor executor;` set in the 9-arg constructor (`this.executor = executor;`). In `preview(topic, req, session)`, keep the sampled entry in a local `PreviewSampleCache.Entry entry = null;` declared before the `if (supplied)` branch (assign it in the sampled branch), then replace the final two lines with:
+`IndexPreviewService` — compare uses the `executor` field kept in P1-6b. Replace `preview(String, PreviewRequest, String)`
+(the P1-9 version) with this complete method; P1-11 then inserts the suggestions before its `return`:
 
 ```java
+    public PreviewResponse preview(String topic, PreviewRequest req, String session) throws SQLException {
+        if (session != null && !SESSION.matcher(session).matches()) {
+            throw ValidationException.field(SESSION_HEADER, "must be 1-64 letters, digits or dashes");
+        }
+        TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
+        if (req == null) throw ValidationException.field("body", "is required");
+        boolean supplied = req.messages() != null;
+        boolean samplingParams = req.from() != null || req.to() != null || req.sample() != null || req.spread() != null;
+        if (supplied && (samplingParams || req.sampleId() != null)) {
+            throw ValidationException.field("messages", "send either messages or from/to/sample/spread/sampleId, not both");
+        }
+        if (req.sampleId() != null && samplingParams) {
+            throw ValidationException.field("sampleId", "send either sampleId or from/to/sample/spread, not both");
+        }
+        TopicIndexPlan candidate = candidate(topic, tc, req);
+        List<Warning> warnings = warnings(topic, tc, candidate);
+        CancelToken evaluation = sessions.beginEvaluation(session);
+        Deadline deadline = Deadline.in(SAMPLING_BUDGET);
+        PreviewSampler.Sample sample;
+        PreviewSampleCache.Entry entry = null;
+        String sampleId = null;
+        if (supplied) {
+            sample = new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null);
+        } else {
+            if (req.sampleId() != null) {
+                entry = cached(topic, tc, req.sampleId());
+            } else {
+                String kind = sourceKind(tc);
+                SampleSpec spec = spec(req);
+                PreviewSampler.Source source = source(topic, tc);
+                try {
+                    entry = sessions.sample(session, spec.key(kind),
+                            token -> cache.put(topic, kind, spec.key(kind), sampleWith(source, spec, deadline, token)));
+                } catch (QueryCancelledException e) {
+                    throw superseded();
+                }
+            }
+            sample = entry.sample();
+            sampleId = entry.id();
+        }
         if (evaluation.isCancelled()) throw superseded();
         Evaluated ev = evaluate(candidate, sample.messages(), evaluation);
         CompareView compare = null;
@@ -4132,6 +4403,7 @@ final class PreviewCompare {
             }
         }
         return response(candidate, topic, sample, ev, warnings, sampleId, compare, List.of(), false);
+    }
 ```
 
 and add:
@@ -4231,7 +4503,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `joxette-service/src/test/java/com/joxette/index/PreviewSuggesterTest.java`
 
 **Interfaces:**
-- Consumes: `IndexPreviewService.Suggestion`, `Agreement`, `Evaluated#parsed()`, `Evaluated#remainingMillis()` (P1-6); `StreamLimits.SEGMENT`.
+- Consumes: `IndexPreviewService.Suggestion`, `Agreement`, `Evaluated#parsed()`, `Evaluated#remainingMillis()` (P1-6b); `StreamLimits.SEGMENT`.
 - Produces:
   - `PreviewSuggester.NO_TYPE = "(no type)"`; `record PreviewSuggester.Item(KafkaMessage message, ParsedValue parsed, String group, String draftId, Integer draftOrdinal)`; `record PreviewSuggester.Key(String source, String expression)`; `record PreviewSuggester.Value(String text, boolean idLike)`.
   - `static Map<Key, Value> candidates(KafkaMessage, ParsedValue)`; `static List<IndexPreviewService.Suggestion> ids(String type, List<Item> items, Set<Key> exclude)`; `static boolean nameHint(Key, String type)`.
@@ -4632,6 +4904,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Modify: `joxette-service/src/main/java/com/joxette/management/ConfigRepository.java`
 - Modify: `joxette-service/src/main/java/com/joxette/index/IndexValidation.java`
 - Modify: `joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java`
+- Modify: `joxette-service/src/test/java/com/joxette/index/IndexPreviewServiceTest.java`, `joxette-service/src/test/java/com/joxette/index/TopicIndexControllerTest.java` (expectations)
 - Modify: `docs/metadata-index.md`
 - Test: `joxette-service/src/test/java/com/joxette/index/IndexedErrorFieldsTest.java`
 
@@ -4639,7 +4912,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Consumes: `ValidationException.at` (P1-1).
 - Produces:
   - `ConfigRepository.validateEntry(MatcherConfig)` becomes `public static`; new `public static int ConfigRepository.duplicateOf(List<MatcherConfig>)` (index of the later of the first exact duplicate pair, or -1).
-  - Error `field` names (messages unchanged): `entities.<type>[<i>].idSource|idExpression|id`, `entities.<type>` (count), `fields[<i>].name|source|type|expression` (both the preview and `PUT …/index/fields`).
+  - Error `field` names (messages unchanged): `entities.<type>[<i>].idSource|idExpression|id` (a duplicate of a key-source matcher: `entities.<type>[<i>]`), `entities.<type>` (count); from `IndexValidation`, `fields[<i>].name|expression` (both the preview and `PUT …/index/fields`). A missing or unknown `source`/`type` is rejected earlier by `TopicIndexController.toField` and keeps the field `source`/`type`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -4722,7 +4995,10 @@ class IndexedErrorFieldsTest {
                 Arguments.of(matchers(ok, new IndexPreviewService.PreviewMatcher(987654, null, "value", "$.b")), "entities.fixture[1].id"),
                 Arguments.of(fields(okField, new TopicIndexController.FieldRequest("b", "value", "$..b", "string", null)), "fields[1].expression"),
                 Arguments.of(fields(new TopicIndexController.FieldRequest("Bad", "value", "$.a", "string", null)), "fields[0].name"),
-                Arguments.of(fields(okField, new TopicIndexController.FieldRequest("A", "value", "$.b", "string", null)), "fields[1].name"));
+                Arguments.of(fields(okField, new TopicIndexController.FieldRequest("A", "value", "$.b", "string", null)), "fields[1].name"),
+                Arguments.of(matchers(new IndexPreviewService.PreviewMatcher(null, "key", null),
+                        new IndexPreviewService.PreviewMatcher(null, "key", null)), "entities.fixture[1]"),
+                Arguments.of(fields(new TopicIndexController.FieldRequest("t", "value", "$.a", null, null)), "type"));
     }
 
     @ParameterizedTest(name = "{1}")
@@ -4873,7 +5149,8 @@ and add:
             try {
                 ConfigRepository.validateMatchers(matchers);
             } catch (ValidationException e) {
-                throw ValidationException.at(at + "[" + duplicate + "].idExpression", e);
+                boolean key = matchers.get(duplicate).idSource() == IdSource.KEY;   // no expression to point at
+                throw ValidationException.at(at + "[" + duplicate + "]" + (key ? "" : ".idExpression"), e);
             }
         }
     }
@@ -4885,23 +5162,45 @@ Append to `docs/metadata-index.md`:
 ### Error fields name the list position
 
 Validation errors of the preview and of `PUT …/index/fields` name the entry: `errors[0].field` is
-`entities.<type>[<i>].idExpression` / `.idSource` / `.id`, or `fields[<i>].name` / `.source` / `.type` / `.expression`
-(`i` = list index); the `message` text is unchanged. An error naming no index (`fields`, `entities.<type>`) concerns the
-whole list.
+`entities.<type>[<i>].idExpression` / `.idSource` / `.id` (a duplicate key-source matcher: `entities.<type>[<i>]`), or
+`fields[<i>].name` / `.expression` (`i` = list index); the `message` text is unchanged. A missing or unknown `source`/`type`
+of a field is rejected while parsing and keeps `source`/`type`. An error naming no index (`fields`,
+`entities.<type>`) concerns the whole list.
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [ ] **Step 4: Update the existing expectations that now name the position**
 
-Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service -am test -Dtest='IndexedErrorFieldsTest,IndexPreviewServiceTest,TopicIndexControllerTest,IndexValidationTest,ConfigRepositoryMatchersTest' -Dsurefire.failIfNoSpecifiedTests=false`
-Expected: PASS (existing assertions match on `detail` text, which is unchanged).
+`IndexPreviewServiceTest.controller_bindsTheJsonBody_andRendersValidationAs400ProblemDetail` (the field named `Bad`):
+change `.andExpect(jsonPath("$.errors[0].field").value("name"))` to `.andExpect(jsonPath("$.errors[0].field").value("fields[0].name"))`.
 
-- [ ] **Step 5: Commit**
+`TopicIndexControllerTest.planRejections_are400WithPerFieldErrors_andWriteNothing`: replace its `@CsvSource` rows with
+
+```java
+            "case-insensitive collision | [{\"name\":\"sportId\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"},{\"name\":\"sportid\",\"source\":\"value\",\"expression\":\"$.b\",\"type\":\"long\"}] | fields[1].name",
+            "exact duplicate            | [{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"},{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.b\",\"type\":\"long\"}] | fields[1].name",
+            "name too long              | [{\"name\":\"a234567890123456789012345678901234567890123456789012345678901234\",\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"}] | fields[0].name",
+            "missing name               | [{\"source\":\"value\",\"expression\":\"$.a\",\"type\":\"long\"}] | fields[0].name",
+            "missing type               | [{\"name\":\"a\",\"source\":\"value\",\"expression\":\"$.a\"}] | type",
+            "null element               | [null] | fields"})
+```
+
+(`missing type` is rejected by `toField` before `IndexValidation`, so it keeps `type`; the `detail` text of every case is
+unchanged.)
+
+- [ ] **Step 5: Run tests to verify they pass**
+
+Run: `JAVA_HOME=~/.sdkman/candidates/java/25.5.5.0+3-graal mvn -q -pl joxette-service -am test -Dtest='IndexedErrorFieldsTest,IndexPreviewServiceTest,TopicIndexControllerTest,ConfigRepositoryMatchersTest' -Dsurefire.failIfNoSpecifiedTests=false`
+Expected: PASS.
+
+- [ ] **Step 6: Commit**
 
 ```bash
 git add joxette-service/src/main/java/com/joxette/management/ConfigRepository.java \
   joxette-service/src/main/java/com/joxette/index/IndexValidation.java \
   joxette-service/src/main/java/com/joxette/index/IndexPreviewService.java \
-  joxette-service/src/test/java/com/joxette/index/IndexedErrorFieldsTest.java docs/metadata-index.md
+  joxette-service/src/test/java/com/joxette/index/IndexedErrorFieldsTest.java \
+  joxette-service/src/test/java/com/joxette/index/IndexPreviewServiceTest.java \
+  joxette-service/src/test/java/com/joxette/index/TopicIndexControllerTest.java docs/metadata-index.md
 git commit -m "Validation errors name the list position of the failing matcher or field
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -4929,7 +5228,8 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
   - `SchemaManager.ERASURE_LEDGER_DDL: List<String>` (tables `entity_erasures`, `entity_erasure_ledger_info`, `node_capabilities`, `entity_truncations`, `known_entities_rebuilds`).
   - `JoxetteProperties.Security#getErasureLedgerKey(): String` (default `""`), `#getErasureLedgerPreviousKeys(): List<String>`.
   - `ErasureLedgerKeys.from(JoxetteProperties.Security)`; `record ErasureLedgerKeys.Key(String id, byte[] secret)`; `Key current()`, `List<Key> all()` (current, previous…, `derived`), `boolean configured()`, `Set<String> keyIds()`, `byte[] digest(Key, String entityType, String entityId)`; `DERIVED_KEY_ID = "derived"`.
-  - `ErasureLedger(Connection duckDB, JoxetteProperties props)`; `void initialize()` (`@PostConstruct`); `void recordErasure(String type, String id)`; `boolean isErased(String type, String id)`; `int recordTruncation(String type, Instant truncatedAt)`; `Optional<Instant> latestTruncation(String type)`; `Instant recordRebuildStart()`; `void recordRebuildEnd(Instant started)`; `Optional<Instant> installedAt()`; `Set<String> unknownKeyIds(Connection conn)`; `ErasureLedgerKeys keys()`.
+  - `ErasureLedger(Connection duckDB, JoxetteProperties props)`; `void initialize()` (`@PostConstruct`); `void recordErasure(String type, String id)`; `boolean isErased(String type, String id)`; `int recordTruncation(String type, Instant truncatedAt)`; `Optional<Instant> latestTruncation(String type)`; `Instant recordRebuildStart()`; `void recordRebuildEnd(Instant started)`; `Optional<Instant> installedAt()`; `Set<String> unknownKeyIds()` (computed once at startup and cached: rows are only ever written with the current, known key, so the set can't grow at runtime; `/health` reads the cache, no query per probe); `Set<String> scanUnknownKeyIds(Connection conn)`; `ErasureLedgerKeys keys()`.
+  - `NodeCapabilities.reapStale(Connection, String selfNode)`: deletes `node_capabilities` rows of nodes with no `joxette_instances` row (instance ids are `hostname:pid`, so every restart writes a new row); called by `InstanceRegistry.reapStaleInstances` in P1-14.
   - `NodeCapabilities(Connection duckDB)`; `void publish()` (`@PostConstruct`); `List<String> capabilities()`; `NodeCapabilities.DELETION_LEDGER = "deletion-ledger"`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -5087,7 +5387,7 @@ class ErasureLedgerTest {
         ErasureLedger rotated = ledger(ErasureLedgerKeysTest.K1, List.of(ErasureLedgerKeysTest.K0));
         assertThat(rotated.isErased("order", "1")).isTrue();
         assertThat(rotated.isErased("order", "2")).isTrue();
-        assertThat(rotated.unknownKeyIds(conn)).isEmpty();
+        assertThat(rotated.unknownKeyIds()).isEmpty();
     }
 
     @Test
@@ -5095,7 +5395,8 @@ class ErasureLedgerTest {
         ledger(ErasureLedgerKeysTest.K0, List.of()).recordErasure("order", "2");
         logs.list.clear();
         ErasureLedger without = ledger(ErasureLedgerKeysTest.K1, List.of());
-        assertThat(without.unknownKeyIds(conn)).containsExactly("k0");
+        assertThat(without.unknownKeyIds()).containsExactly("k0");
+        assertThat(without.scanUnknownKeyIds(conn)).containsExactly("k0");
         assertThat(logs.list).anyMatch(e -> e.getLevel() == Level.WARN && e.getFormattedMessage().contains("k0"));
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("ISIj") || e.getFormattedMessage().contains("AQID"));
     }
@@ -5139,6 +5440,16 @@ class ErasureLedgerTest {
         assertThat(count("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NULL")).isEqualTo(1);
         l.recordRebuildEnd(started);
         assertThat(count("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NOT NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void rowsOfNodesWithoutAnInstanceRowAreReaped() throws Exception {
+        new NodeCapabilities(conn, "gone:1", List.of(NodeCapabilities.DELETION_LEDGER)).publish();
+        new NodeCapabilities(conn, "me:2", List.of(NodeCapabilities.DELETION_LEDGER)).publish();
+        DuckDBTestSupport.registerLiveInstance(conn, "live:3");
+        new NodeCapabilities(conn, "live:3", List.of(NodeCapabilities.DELETION_LEDGER)).publish();
+        assertThat(NodeCapabilities.reapStale(conn, "me:2")).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM node_capabilities")).isEqualTo(2);
     }
 
     @Test
@@ -5251,7 +5562,7 @@ CREATE TABLE entity_erasure_ledger_info (
 
 CREATE TABLE node_capabilities (
     node          VARCHAR PRIMARY KEY,
-    capabilities  VARCHAR ARRAY NOT NULL,
+    capabilities  VARCHAR[] NOT NULL,
     updated_at    TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
@@ -5460,6 +5771,8 @@ public class ErasureLedger {
 
     private final Connection duckDB;
     private final ErasureLedgerKeys keys;
+    /** Key ids of ledger rows no configured key provides, as found at startup (see {@link #unknownKeyIds()}). */
+    private volatile Set<String> unknownKeyIds = Set.of();
 
     @Autowired
     public ErasureLedger(Connection duckDB, JoxetteProperties properties) {
@@ -5483,7 +5796,8 @@ public class ErasureLedger {
             log.warn("joxette.security.erasure-ledger-key is not set: erasure ledger digests use the built-in derived key "
                     + "and are guessable. Set <keyId>:<base64 secret of at least 32 bytes> on every node.");
         }
-        Set<String> unknown = unknownKeyIds(duckDB);
+        Set<String> unknown = scanUnknownKeyIds(duckDB);
+        unknownKeyIds = Set.copyOf(unknown);
         if (!unknown.isEmpty()) {
             log.warn("The erasure ledger holds rows of key id(s) {} that no configured key provides: those erasures can no "
                     + "longer be checked. Configure the key(s) again in joxette.security.erasure-ledger-previous-keys.", unknown);
@@ -5585,8 +5899,16 @@ public class ErasureLedger {
         }
     }
 
-    /** Key ids present in the ledger that no configured key provides ({@code derived} is always provided). */
-    public Set<String> unknownKeyIds(Connection conn) throws SQLException {
+    /**
+     * Key ids of ledger rows that no configured key provides, computed by {@link #initialize()}. New rows always use the
+     * current key, so the set can't grow while the process runs; keys only change with a restart.
+     */
+    public Set<String> unknownKeyIds() {
+        return unknownKeyIds;
+    }
+
+    /** Scans the ledger for key ids no configured key provides ({@code derived} is always provided). */
+    public Set<String> scanUnknownKeyIds(Connection conn) throws SQLException {
         Set<String> unknown = new TreeSet<>();
         synchronized (conn) {
             try (Statement st = conn.createStatement();
@@ -5617,7 +5939,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.List;
-import java.util.stream.Collectors;
 
 /**
  * Spec 11.7: this node's row in {@code node_capabilities}, written at startup and with each heartbeat
@@ -5652,16 +5973,30 @@ public class NodeCapabilities {
 
     @PostConstruct
     public void publish() {
-        String json = capabilities.stream().map(c -> "\"" + c + "\"").collect(Collectors.joining(",", "[", "]"));
+        String joined = String.join(",", capabilities);   // capability names never contain commas
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO node_capabilities (node, capabilities, updated_at) "
-                    + "VALUES (?, CAST(CAST(? AS JSON) AS VARCHAR[]), now()) ON CONFLICT (node) DO UPDATE SET "
+                    + "VALUES (?, string_split(CAST(? AS VARCHAR), ','), now()) ON CONFLICT (node) DO UPDATE SET "
                     + "capabilities = excluded.capabilities, updated_at = excluded.updated_at")) {
                 ps.setString(1, node);
-                ps.setString(2, json);
+                ps.setString(2, joined);
                 ps.executeUpdate();
             } catch (SQLException e) {
                 log.warn("Could not write node_capabilities for {}: {}", node, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Deletes the rows of nodes that no longer have a {@code joxette_instances} row (instance ids are {@code hostname:pid},
+     * so each restart writes a new row). The caller's own node is kept: its registry row may be re-inserted later.
+     */
+    public static int reapStale(Connection conn, String selfNode) throws SQLException {
+        synchronized (conn) {
+            try (PreparedStatement ps = conn.prepareStatement("DELETE FROM node_capabilities WHERE node <> ? "
+                    + "AND node NOT IN (SELECT instance_id FROM joxette_instances)")) {
+                ps.setString(1, selfNode);
+                return ps.executeUpdate();
             }
         }
     }
@@ -5708,7 +6043,8 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Produces:
   - `CassetteLifecycleService#setErasureLedger(ErasureLedger)` (`@Autowired(required = false)`); the GDPR delete records the ledger row before its first `tryAcquireExclusive`; the entity truncate records its watermark after the delete, or answers `503` with `reason: "truncation-not-recorded"`; `rebuildKnownEntities` records start/end.
   - `InstanceRegistry#setNodeCapabilities(NodeCapabilities)`; each heartbeat re-publishes the row.
-  - `HealthController.ErasureLedgerHealth(boolean keyConfigured, String currentKeyId, List<String> keyIds, List<String> unknownKeyIds)`; `static ErasureLedgerHealth erasureLedgerHealth(ErasureLedger ledger, Connection conn)`; `HealthStatus.erasureLedger` (new last component).
+  - `HealthController.ErasureLedgerHealth(boolean keyConfigured, String currentKeyId, List<String> keyIds, List<String> unknownKeyIds)`; `static ErasureLedgerHealth erasureLedgerHealth(ErasureLedger ledger)` (reads the ledger's startup cache: no query per probe); `HealthStatus.erasureLedger` (new last component).
+  - Ledger-write failure in the GDPR delete → `503` `reason: "erasure-not-recorded"` (nothing deleted); `InstanceRegistry.reapStaleInstances` also reaps stale `node_capabilities` rows.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -5802,10 +6138,26 @@ class CassetteLifecycleServiceLedgerTest {
     }
 
     @Test
-    void aTruncateWritesItsWatermarkAfterTheDelete() throws Exception {
-        Instant before = Instant.now().minusSeconds(1);
+    void aTruncateWritesItsWatermark_takenBeforeTheDelete() throws Exception {
+        Instant before = Instant.now().minusMillis(1);
         service.truncateEntityCassette(TYPE);
-        assertThat(ledger.latestTruncation(TYPE)).hasValueSatisfying(t -> assertThat(t).isAfter(before));
+        Instant after = Instant.now();
+        assertThat(ledger.latestTruncation(TYPE)).hasValueSatisfying(t -> assertThat(t).isAfter(before).isBeforeOrEqualTo(after));
+    }
+
+    @Test
+    void anErasureTheLedgerCannotRecordIs503_andDeletesNothing() throws Exception {
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "42", 0, null, "feed", 0, 1, Instant.now(), Instant.now(), "k", new byte[0]);
+        service.setErasureLedger(new ErasureLedger(duckDB, new JoxetteProperties()) {
+            @Override
+            public void recordErasure(String entityType, String entityId) throws SQLException {
+                throw new SQLException("simulated");
+            }
+        });
+        assertThatThrownBy(() -> service.deleteEntityFromCassette(TYPE, "42"))
+                .isInstanceOfSatisfying(UpstreamUnavailableException.class,
+                        e -> assertThat(e.reason()).isEqualTo("erasure-not-recorded"));
+        assertThat(count("SELECT count(*) FROM lake.main.entity_" + TYPE)).isEqualTo(1);
     }
 
     @Test
@@ -5869,8 +6221,9 @@ class HealthControllerErasureLedgerTest {
             JoxetteProperties props = new JoxetteProperties();
             props.getSecurity().setErasureLedgerKey(K1);
             ErasureLedger ledger = new ErasureLedger(conn, props);
+            ledger.initialize();
 
-            HealthController.ErasureLedgerHealth h = HealthController.erasureLedgerHealth(ledger, conn);
+            HealthController.ErasureLedgerHealth h = HealthController.erasureLedgerHealth(ledger);
 
             assertThat(h.keyConfigured()).isTrue();
             assertThat(h.currentKeyId()).isEqualTo("k1");
@@ -5887,7 +6240,7 @@ class HealthControllerErasureLedgerTest {
 
     @Test
     void withoutALedgerHealthOmitsIt() {
-        assertThat(HealthController.erasureLedgerHealth(null, null)).isNull();
+        assertThat(HealthController.erasureLedgerHealth(null)).isNull();
     }
 }
 ```
@@ -5916,7 +6269,15 @@ In `deleteEntityFromCassette`, directly after the `log.info("GDPR delete: removi
 ```java
         // Spec 11.7: the ledger row goes first, before any lock: a failed delete then only blocks re-creation of an id
         // someone asked to erase, and the (idempotent) request is repeated anyway.
-        if (erasureLedger != null) erasureLedger.recordErasure(entityType, entityId);
+        if (erasureLedger != null) {
+            try {
+                erasureLedger.recordErasure(entityType, entityId);
+            } catch (SQLException | RuntimeException e) {
+                throw new com.joxette.api.error.UpstreamUnavailableException("The erasure of an entity_" + entityType
+                        + " id could not be recorded in the deletion ledger; nothing was deleted. Repeat the request", e)
+                        .withReason("erasure-not-recorded");
+            }
+        }
 ```
 
 and append to that method's Javadoc: `<p>Spec 11.7: the erasure is recorded in the deletion ledger (a keyed digest, never the id) before any compaction lock is taken.`
@@ -5929,11 +6290,13 @@ Replace `truncateEntityCassette` with:
         com.joxette.db.SchemaManager.validateEntityType(entityType);
         List<String> mappedTopics = configRepo.listSources(entityType).stream()
                 .map(com.joxette.management.EntitySourceConfig::topic).toList();
+        // taken BEFORE the delete: rows recorded while it runs survive it and must stay above the watermark
+        java.time.Instant truncatedAt = java.time.Instant.now();
         long deleted = indexScrub.truncateEntityCassette(entityType, mappedTopics);
         // Spec 11.8: the watermark is written after the delete succeeded; a repeat deletes nothing more and writes it.
         if (erasureLedger != null) {
             try {
-                erasureLedger.recordTruncation(entityType, java.time.Instant.now());
+                erasureLedger.recordTruncation(entityType, truncatedAt);
             } catch (SQLException | RuntimeException e) {
                 throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
                         + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
@@ -5981,6 +6344,14 @@ and at the end of `sendHeartbeat()` (after the try/catch):
         if (caps != null) caps.publish();
 ```
 
+In `reapStaleInstances()`, directly after the `if (deleted > 0) { … } else { … }` block (still inside
+`synchronized (connection)` and the outer try), add:
+
+```java
+                int capabilityRows = com.joxette.erasure.NodeCapabilities.reapStale(connection, instanceId);
+                if (capabilityRows > 0) log.info("Reaped {} node_capabilities row(s) of instances no longer registered", capabilityRows);
+```
+
 `HealthController.java`:
 1. Add the record and the static builder next to `IndexHealth`:
 
@@ -6000,17 +6371,11 @@ and at the end of `sendHeartbeat()` (after the try/catch):
         this.erasureLedger = erasureLedger;
     }
 
-    static ErasureLedgerHealth erasureLedgerHealth(com.joxette.erasure.ErasureLedger ledger, Connection conn) {
+    /** From the ledger's startup scan (cached): {@code /health} runs no query on the never-pruned ledger table. */
+    static ErasureLedgerHealth erasureLedgerHealth(com.joxette.erasure.ErasureLedger ledger) {
         if (ledger == null) return null;
-        List<String> unknown;
-        try {
-            unknown = List.copyOf(ledger.unknownKeyIds(conn));
-        } catch (SQLException e) {
-            log.debug("erasure ledger key ids unreadable: {}", e.getMessage());
-            unknown = List.of();
-        }
         return new ErasureLedgerHealth(ledger.keys().configured(), ledger.keys().current().id(),
-                List.copyOf(ledger.keys().keyIds()), unknown);
+                List.copyOf(ledger.keys().keyIds()), List.copyOf(new java.util.TreeSet<>(ledger.unknownKeyIds())));
     }
 ```
 
@@ -6027,7 +6392,7 @@ and at the end of `sendHeartbeat()` (after the try/catch):
         }
 ```
 
-3. In the `/health` handler, pass `indexHealth(properties, schemaManager), erasureLedgerHealth(erasureLedger, duckDB)` as the last two arguments (`duckDB` is the health connection).
+3. In the `/health` handler, pass `indexHealth(properties, schemaManager), erasureLedgerHealth(erasureLedger)` as the last two arguments.
 
 `docs/metadata-index.md` — append:
 
@@ -6046,13 +6411,15 @@ and at the end of `sendHeartbeat()` (after the try/catch):
   holds `installed_at` (`complete_from` comes with P3).
 - Keys: `joxette.security.erasure-ledger-key` (`<keyId>:<base64 secret ≥ 32 bytes>`) and
   `joxette.security.erasure-ledger-previous-keys`. Without a key a fixed derived key is used (WARN at startup):
-  erasures are never blocked. `/health` reports `erasureLedger.unknownKeyIds` for ledger rows no configured key
+  erasures are never blocked. A configured key that is malformed fails startup (the message names the property and the
+  key id, never the secret). If the ledger row of a GDPR delete can't be written, the delete answers `503` with
+  `reason: "erasure-not-recorded"` and deletes nothing: repeat it. `/health` reports `erasureLedger.unknownKeyIds` for ledger rows no configured key
   provides. Secrets never appear in `/config/runtime`, logs or `/health`.
 - **Scope:** the ledger lives in the config database of the process that served the erasure. On a single-process
   deployment an erased id is never re-created by the re-route job (P3); in a cluster the guarantee is best-effort per
   node until the shared coordination state (spec 19).
 
-**Release note (P1):** set `joxette.security.erasure-ledger-key` on every node; the ledger is per process, so its
+**Release note (P1):** set `joxette.security.erasure-ledger-key` on every node (a malformed key now fails startup); the ledger is per process, so its
 guarantee is complete on single-process deployments and best-effort per node in clusters until the shared coordination
 state lands; finish the rolling upgrade promptly (erasures served by older nodes during it are not recorded); repeat
 erasure requests made before or during it (idempotent: they now record the ledger entry).
@@ -6067,8 +6434,10 @@ erasure requests made before or during it (idempotent: they now record the ledge
 keys the HMAC digests of erased entity ids. Rotate by adding the new key as current and moving the old one to
 `joxette.security.erasure-ledger-previous-keys`; keep a key configured as long as ledger rows carry its key id (they
 can't be re-keyed: ids are not stored). Every node that serves erasures, previews or re-route jobs needs the keys.
-Without a key a built-in derived key is used and a startup WARN says digests are guessable. Secrets never appear in
-`/config/runtime`, logs or `/health` (only key ids).
+Without a key a built-in derived key is used and a startup WARN says digests are guessable. A configured key that is
+malformed (no `<keyId>:` prefix, a key id outside `[a-z0-9-]{1,32}` or `derived`, a secret that is not base64 or shorter
+than 32 bytes) fails startup with a message naming the property and the key id, never the secret. Secrets never appear
+in `/config/runtime`, logs or `/health` (only key ids).
 ```
 
 `CLAUDE.md` — under "Important Design Notes", after "### Metadata Index", add:
@@ -6626,9 +6995,12 @@ Expected: FAIL (modules not found).
 `ui/src/lib/ruleDraft.ts`:
 
 ```ts
+import type { FieldType } from '../api/ruleEditor'
+
 /** Spec 5.2: the editor's client-side draft of one ordered rule list, as pure data and a reducer. */
 export type RuleSource = 'key' | 'value' | 'header'
-export type FieldType = 'string' | 'long' | 'double' | 'boolean' | 'timestamp'
+/** Declared once, in the API module; re-exported for the editor code. */
+export type { FieldType }
 export type LabelFrom = 'literal' | 'value' | 'firstKey'
 
 export interface DraftRule {
@@ -7182,12 +7554,13 @@ describe('buildPreviewRequest', () => {
 })
 ```
 
-`ui/src/hooks/useIndexPreview.test.tsx`:
+`ui/src/hooks/useIndexPreview.test.tsx` (fake timers only: no real time leaks in; `until` advances the fake clock in 10 ms
+steps, which also runs TanStack Query's scheduled notifications):
 
 ```tsx
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactElement, ReactNode } from 'react'
 import { ApiProblem, ruleEditorApi, type PreviewResponseBody } from '../api/ruleEditor'
@@ -7204,7 +7577,7 @@ const response = (sampleId: string | null, n = 1): PreviewResponseBody => ({
 let wrapper: (p: { children: ReactNode }) => ReactElement
 
 beforeEach(() => {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.useFakeTimers()
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   wrapper = ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
 })
@@ -7214,22 +7587,40 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+async function tick(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+}
+
+/** Advances the fake clock in 10 ms steps until `check` passes (at most `maxMs`). */
+async function until(check: () => void, maxMs = 2000) {
+  for (let t = 0; t < maxMs; t += 10) {
+    try {
+      check()
+      return
+    } catch {
+      await tick(10)
+    }
+  }
+  check()
+}
+
 const opts = (candidateKey: string, immediateToken = 0) => ({
   topic: 'feed', kind: 'entity', scope: 'fixture', candidate: { entities: { fixture: [] } }, candidateKey,
   mode: { data: 'latest' } as const, suggest: { type: 'fixture' }, immediateToken, enabled: true,
 })
 
 describe('useIndexPreview', () => {
-  it('debounces edits and reuses the sample by id', async () => {
+  it('debounces edits by 400 ms and reuses the sample by id', async () => {
     const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValueOnce(response('s-1')).mockResolvedValue(response('s-1', 2))
     const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
     rerender(opts('b'))
-    rerender(opts('c'))
-    await act(async () => { vi.advanceTimersByTime(399) })
+    await tick(200)
+    rerender(opts('c'))   // restarts the debounce
+    await tick(399)
     expect(spy).toHaveBeenCalledTimes(1)
-    await act(async () => { vi.advanceTimersByTime(1) })
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    await tick(1)
+    await until(() => expect(spy).toHaveBeenCalledTimes(2))
     expect(spy.mock.calls[1][1]).toMatchObject({ sampleId: 's-1' })
     expect(spy.mock.calls[1][1]).not.toHaveProperty('sample')
     expect(spy.mock.calls[0][2].session).toBe(spy.mock.calls[1][2].session)
@@ -7238,9 +7629,35 @@ describe('useIndexPreview', () => {
   it('an immediate change is sent without waiting', async () => {
     const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(response('s-1'))
     const { rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    await until(() => expect(spy).toHaveBeenCalledTimes(1))
     rerender(opts('b', 1))
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    await tick(10)
+    await until(() => expect(spy).toHaveBeenCalledTimes(2), 100)
+  })
+
+  it('a newer draft aborts the older request, whose late answer is dropped', async () => {
+    const signals: AbortSignal[] = []
+    let resolveFirst: (r: PreviewResponseBody) => void = () => {}
+    vi.spyOn(ruleEditorApi, 'preview')
+      .mockImplementationOnce((_t, _b, o) => {
+        signals.push(o.signal!)
+        return new Promise<PreviewResponseBody>(resolve => { resolveFirst = resolve })
+      })
+      .mockImplementationOnce(async (_t, _b, o) => {
+        signals.push(o.signal!)
+        return response('s-2')
+      })
+    const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
+    await until(() => expect(signals).toHaveLength(1))
+    rerender(opts('b', 1))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-2'))
+    expect(signals[0].aborted).toBe(true)
+    await act(async () => {
+      resolveFirst(response('late'))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(result.current.data?.sampleId).toBe('s-2')
+    expect(result.current.stale).toBe(false)
   })
 
   it('re-samples silently when the sample expired', async () => {
@@ -7249,9 +7666,9 @@ describe('useIndexPreview', () => {
       .mockRejectedValueOnce(new ApiProblem(410, { errorCode: 'ERR_SAMPLE_EXPIRED', reason: 'sample-expired' }))
       .mockResolvedValueOnce(response('s-2'))
     const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
     rerender(opts('b', 1))
-    await waitFor(() => expect(result.current.data?.sampleId).toBe('s-2'))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-2'))
     expect(spy.mock.calls[2][1]).toMatchObject({ sample: 500, spread: 'newest' })
     expect(result.current.error).toBeNull()
   })
@@ -7261,9 +7678,9 @@ describe('useIndexPreview', () => {
       .mockResolvedValueOnce(response('s-1'))
       .mockRejectedValueOnce(new ApiProblem(409, { errorCode: 'ERR_CONFLICT', reason: 'superseded' }))
     const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
     rerender(opts('b', 1))
-    await waitFor(() => expect(result.current.loading).toBe(false))
+    await until(() => expect(result.current.loading).toBe(false))
     expect(result.current.error).toBeNull()
     expect(result.current.data?.sampleId).toBe('s-1')
   })
@@ -7273,9 +7690,9 @@ describe('useIndexPreview', () => {
       .mockResolvedValueOnce(response('s-1'))
       .mockRejectedValueOnce(new ApiProblem(400, { errorCode: 'ERR_VALIDATION', errors: [{ field: 'entities.fixture[0].idExpression', message: 'x' }] }))
     const { result, rerender } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(result.current.data).not.toBeNull())
+    await until(() => expect(result.current.data).not.toBeNull())
     rerender(opts('b', 1))
-    await waitFor(() => expect(result.current.invalid?.field).toBe('entities.fixture[0].idExpression'))
+    await until(() => expect(result.current.invalid?.field).toBe('entities.fixture[0].idExpression'))
     expect(result.current.stale).toBe(true)
     expect(result.current.data?.sampleId).toBe('s-1')
   })
@@ -7283,15 +7700,15 @@ describe('useIndexPreview', () => {
   it('a 401 switches to read-only mode', async () => {
     vi.spyOn(ruleEditorApi, 'preview').mockRejectedValue(new ApiProblem(401, { errorCode: 'ERR_UNAUTHORIZED' }))
     const { result } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(result.current.unauthorized).toBe(true))
+    await until(() => expect(result.current.unauthorized).toBe(true))
   })
 
   it('Refresh sample asks for a new sample', async () => {
     const spy = vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(response('s-1'))
     const { result } = renderHook(p => useIndexPreview(p), { wrapper, initialProps: opts('a') })
-    await waitFor(() => expect(result.current.data?.sampleId).toBe('s-1'))
+    await until(() => expect(result.current.data?.sampleId).toBe('s-1'))
     act(() => result.current.refreshSample())
-    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    await until(() => expect(spy).toHaveBeenCalledTimes(2))
     expect(spy.mock.calls[1][1]).toMatchObject({ sample: 500 })
   })
 })
@@ -9119,10 +9536,12 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
   onPick(rule: NewRule): void
   readOnly: boolean
 }) {
+  // an entity-sampled message (entity_only topic) is read from the entity type that holds it (spec 6.1)
+  const recordSource: StreamSource = view?.result.storedIn ? { kind: 'entityType', type: view.result.storedIn } : source
   const record = useQuery({
-    queryKey: ['preview-record', topic, JSON.stringify(source), view?.key, view?.result.timestamp],
+    queryKey: ['preview-record', topic, JSON.stringify(recordSource), view?.key, view?.result.timestamp],
     enabled: !supplied && view != null,
-    queryFn: ({ signal }) => ruleEditorApi.record(topic, source,
+    queryFn: ({ signal }) => ruleEditorApi.record(topic, recordSource,
       { partition: view!.result.partition, offset: view!.result.offset, timestamp: view!.result.timestamp }, signal),
   })
   if (!supplied && !view) return <section className="re-panel" aria-label="Selected message">Select a message to see it here.</section>
@@ -9445,31 +9864,28 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 ---
 
-### Task P1-24: Editor shell, entity matcher route, read-only Sources card, topic "Entity sources"
+### Task P1-24a: Editor shell and the entity matcher route
 
 **Files:**
 - Create: `ui/src/components/rules/editorSearch.ts`
+- Create: `ui/src/components/rules/editorWindow.ts`
 - Create: `ui/src/components/rules/RuleEditor.tsx`
 - Create: `ui/src/components/rules/EntityPreview.tsx`
-- Create: `ui/src/components/rules/TopicEntitySources.tsx`
 - Create: `ui/src/routes/topics/$topic_.matchers.$entityType.tsx`
-- Modify: `ui/src/components/Toast.tsx` (optional toast action)
-- Modify: `ui/src/routes/entities/$entityType/index.tsx` (read-only `SourceCard` with "Edit matchers"; `AddSourceModal` toast action)
-- Modify: `ui/src/routes/topics/$topic.tsx` (insert `TopicEntitySources` in Settings)
 - Modify: `ui/src/routeTree.gen.ts` (regenerated by `pnpm build`)
 - Modify: `CLAUDE.md` (UI note)
 - Test: `ui/src/components/rules/editorSearch.test.ts`
+- Test: `ui/src/components/rules/editorWindow.test.ts`
 - Test: `ui/src/components/rules/RuleEditor.test.tsx`
 
 **Interfaces:**
-- Consumes: everything from P1-15..P1-23.
+- Consumes: everything from P1-15..P1-23; the `timeWindow` store (`useTimeWindowState`, `resolveWindow`, `DEFAULT_SPAN_MS`).
 - Produces:
   - `editorSearch.ts`: `EditorSearch = { view: 'hits' | 'entity'; data: 'latest' | 'window' | 'message'; sel: string | null; show: ShowFilter }`, `parseEditorSearch(search)`, `applyEditorSearch(search, patch)`, `useEditorSearch(): [EditorSearch, (patch) => void]`, `selectedKeyOf(sel)`.
-  - `RuleEditor.tsx`: `StoredList = { version; rules }`, `PreviewContext`, `RuleEditorProps`, `RuleEditor(props)`, `serverIssues(problem, draft)`.
+  - `editorWindow.ts`: `EDITOR_DEFAULT_SPAN_MS`, `editorWindow(state, range, now)`, `useEditorWindow(source)` (used by every editor route; P2-7, P2-8).
+  - `RuleEditor.tsx`: `StoredList = { version; rules }`, `PreviewContext`, `RuleEditorProps`, `RuleEditor(props)`, `serverIssues(problem, draft)` (an error `field` ending in `[i]` without a sub-field lands on the row's source).
   - `EntityPreview.tsx`: `EntityPreview(props)`, `entityRuleStats(resp, draft, type, kind)`, `entityVerdict(view, type, labels)`.
-  - `TopicEntitySources({ topic })`.
   - Route `/topics/$topic/matchers/$entityType`.
-  - `useToast().addToast(message, type?, action?: { label: string; onClick(): void })`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -9496,6 +9912,32 @@ describe('editor URL state', () => {
   it('the selection key is partition:offset', () => {
     expect(selectedKeyOf('0:12@1700000000000')).toBe('0:12')
     expect(selectedKeyOf(null)).toBeNull()
+  })
+})
+```
+
+`ui/src/components/rules/editorWindow.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_SPAN_MS } from '../../stores/timeWindow'
+import { EDITOR_DEFAULT_SPAN_MS, editorWindow } from './editorWindow'
+
+const NOW = Date.UTC(2026, 11, 10, 12)
+const HOUR = 3_600_000
+
+describe('editorWindow', () => {
+  it.each([
+    ['a fixed app window', { live: false, from: NOW - 5 * HOUR, to: NOW - HOUR, spanMs: 4 * HOUR }, null, { from: NOW - 5 * HOUR, to: NOW - HOUR }],
+    ['a live span the user chose', { live: true, from: null, to: null, spanMs: 6 * HOUR }, null, { from: NOW - 6 * HOUR, to: NOW }],
+    ['the default live span: last 24 h', { live: true, from: null, to: null, spanMs: DEFAULT_SPAN_MS }, null,
+      { from: NOW - EDITOR_DEFAULT_SPAN_MS, to: NOW }],
+    ['…clipped to the recorded range', { live: true, from: null, to: null, spanMs: DEFAULT_SPAN_MS },
+      { from: new Date(NOW - 3 * HOUR).toISOString(), to: new Date(NOW).toISOString() }, { from: NOW - 3 * HOUR, to: NOW }],
+    ['…and never wider than 24 h', { live: true, from: null, to: null, spanMs: DEFAULT_SPAN_MS },
+      { from: new Date(NOW - 90 * 24 * HOUR).toISOString(), to: null }, { from: NOW - EDITOR_DEFAULT_SPAN_MS, to: NOW }],
+  ] as const)('%s', (_n, state, range, expected) => {
+    expect(editorWindow(state, range, NOW)).toEqual(expected)
   })
 })
 ```
@@ -9629,7 +10071,7 @@ describe('RuleEditor', () => {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `cd ui && pnpm vitest run src/components/rules/editorSearch.test.ts src/components/rules/RuleEditor.test.tsx`
+Run: `cd ui && pnpm vitest run src/components/rules/editorSearch.test.ts src/components/rules/editorWindow.test.ts src/components/rules/RuleEditor.test.tsx`
 Expected: FAIL (modules not found).
 
 - [ ] **Step 3: Implement the URL state**
@@ -9691,33 +10133,41 @@ export function useEditorSearch(): [EditorSearch, (patch: Partial<EditorSearch>)
 }
 ```
 
-- [ ] **Step 4: Implement the toast action**
+- [ ] **Step 4: Implement the shared editor window**
 
-In `ui/src/components/Toast.tsx`:
-- `interface ToastItem { id: number; message: string; type: 'success' | 'error' | 'info'; action?: { label: string; onClick(): void } }`
-- `addToast: (message: string, type?: ToastItem['type'], action?: ToastItem['action']) => void` in `ToastContextValue`
-- in `ToastProvider`:
+`ui/src/components/rules/editorWindow.ts` (the one place all three editors take their `data=window` range from):
 
-```tsx
-  const addToast = useCallback((message: string, type: ToastItem['type'] = 'info', action?: ToastItem['action']) => {
-    const id = ++nextId
-    setToasts((prev) => [...prev, { id, message, type, action }])
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, action ? 8000 : 3500)
-  }, [])
-```
+```ts
+import { useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { streamTimelineApi, type StreamRange, type StreamSource } from '../../api/streamTimeline'
+import { DEFAULT_SPAN_MS, resolveWindow, useTimeWindowState, type TimeWindowState } from '../../stores/timeWindow'
 
-- replace `{t.message}` with:
+export const EDITOR_DEFAULT_SPAN_MS = 24 * 60 * 60 * 1000
 
-```tsx
-            {t.message}
-            {t.action && (
-              <button type="button" style={{ marginLeft: 12 }} onClick={() => {
-                t.action!.onClick()
-                setToasts((prev) => prev.filter((x) => x.id !== t.id))
-              }}>{t.action.label}</button>
-            )}
+/**
+ * Spec 7.1 (amended 2026-12-10): the app's current time window when one is set — a fixed window, or a live span the user
+ * chose (a span other than the app default) — else the last 24 h clipped to the source's recorded range.
+ */
+export function editorWindow(state: TimeWindowState, range: StreamRange | null | undefined, now: number): { from: number; to: number } {
+  if (!state.live || state.spanMs !== DEFAULT_SPAN_MS) {
+    const w = resolveWindow(state, now)
+    return { from: w.from, to: w.to }
+  }
+  const first = range?.from ? Date.parse(range.from) : null
+  const from = Math.max(now - EDITOR_DEFAULT_SPAN_MS, first ?? now - EDITOR_DEFAULT_SPAN_MS)
+  return { from: Math.min(from, now - 60_000), to: now }
+}
+
+/** Resolved once per window-store change (a live window does not move on every render, which would re-sample). */
+export function useEditorWindow(source: StreamSource): { from: number; to: number } {
+  const state = useTimeWindowState()
+  const range = useQuery({
+    queryKey: ['rule-editor', 'range', JSON.stringify(source)],
+    queryFn: ({ signal }) => streamTimelineApi.range(source, signal),
+  })
+  return useMemo(() => editorWindow(state, range.data, Date.now()), [state, range.data])
+}
 ```
 
 - [ ] **Step 5: Implement the editor shell**
@@ -9803,9 +10253,11 @@ export interface RuleEditorProps {
 export function serverIssues(problem: ApiProblem | null, draft: Draft): RuleIssue[] {
   if (!problem) return []
   const message = problem.body?.errors?.[0]?.message ?? problem.message
-  const m = problem.field ? /\[(\d+)\]\.(\w+)$/.exec(problem.field) : null
+  // `…[i].idExpression`, or `…[i]` for an entry without an expression (a duplicate key or firstKey rule)
+  const m = problem.field ? /\[(\d+)\](?:\.(\w+))?$/.exec(problem.field) : null
   if (!m) return [{ key: '', field: 'list', message, severity: 'error' }]
   const rule = draft.rules[Number(m[1])]
+  if (m[2] === undefined) return [{ key: rule?.key ?? '', field: 'source', message, severity: 'error' }]
   const fields: Record<string, RuleIssue['field']> = {
     idExpression: 'expression', expression: 'expression', idSource: 'source', source: 'source', name: 'name', type: 'type',
     labelFrom: 'labelFrom', messageType: 'name', id: 'expression',
@@ -10151,42 +10603,7 @@ function EntityTables({ ctx, views }: { ctx: PreviewContext; views: MessageView[
 }
 ```
 
-- [ ] **Step 7: Implement the route, the Sources card and the topic link**
-
-`ui/src/components/rules/TopicEntitySources.tsx`:
-
-```tsx
-import { Link } from '@tanstack/react-router'
-import { useQueries, useQuery } from '@tanstack/react-query'
-import { entitiesApi } from '../../api/client'
-
-/** Spec 3.1: the topic Settings view's "Entity sources": one editor link per entity type the topic feeds. */
-export function TopicEntitySources({ topic }: { topic: string }) {
-  const types = useQuery({ queryKey: ['entities'], queryFn: () => entitiesApi.list() })
-  const sources = useQueries({
-    queries: (types.data ?? []).map(t => ({
-      queryKey: ['entities', t.entityType, 'sources'],
-      queryFn: () => entitiesApi.getSources(t.entityType),
-    })),
-  })
-  const fed = (types.data ?? []).filter((_, i) => sources[i]?.data?.some(s => s.topic === topic))
-  return (
-    <section aria-label="Entity sources">
-      <h3>Entity sources</h3>
-      {fed.length === 0 && <p>This topic feeds no entity type.</p>}
-      <ul>
-        {fed.map(t => (
-          <li key={t.entityType}>
-            <Link to="/topics/$topic/matchers/$entityType" params={{ topic, entityType: t.entityType }}>
-              Edit matchers · {t.entityType}
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
-```
+- [ ] **Step 7: Implement the entity matcher route**
 
 `ui/src/routes/topics/$topic_.matchers.$entityType.tsx`:
 
@@ -10206,25 +10623,13 @@ import { isRenameOnly, renames, draftStorageKey } from '../../lib/ruleDraft'
 import { entityMatcherKind } from '../../lib/ruleKinds'
 import { normaliseFieldSuggestions } from '../../lib/rulePaths'
 import { saveSummary } from '../../lib/previewModel'
-import { resolveWindow, useTimeWindowState } from '../../stores/timeWindow'
+import { useEditorWindow } from '../../components/rules/editorWindow'
 
 export const Route = createFileRoute('/topics/$topic_/matchers/$entityType')({
   component: EntityMatcherEditorPage,
 })
 
 const DAY_MS = 24 * 60 * 60 * 1000
-
-/** The window for `data=window`: the app window when set, else the last 24 h clipped to the recorded range. */
-function useEditorWindow(source: StreamSource): { from: number; to: number } {
-  const state = useTimeWindowState()
-  const range = useQuery({ queryKey: ['rule-editor', 'range', JSON.stringify(source)], queryFn: ({ signal }) => streamTimelineApi.range(source, signal) })
-  return useMemo(() => {
-    if (!state.live) return resolveWindow(state, Date.now())
-    const to = Date.now()
-    const from = Math.max(to - DAY_MS, range.data?.from ? Date.parse(range.data.from) : to - DAY_MS)
-    return { from: Math.min(from, to - 60_000), to }
-  }, [state, range.data])
-}
 
 function EntityMatcherEditorPage() {
   const { topic, entityType } = Route.useParams()
@@ -10329,6 +10734,148 @@ function EntityMatcherEditorPage() {
 }
 ```
 
+`CLAUDE.md` — under "### Metadata Index", append one sentence: `The matcher editor (\`/topics/{topic}/matchers/{type}\`) previews a draft matcher list on POST …/index/preview (sampleId, compare, suggestions) and saves with If-Match; docs/metadata-index.md "Matcher editor (P1)".`
+
+- [ ] **Step 8: Run the tests**
+
+Run: `cd ui && pnpm vitest run src/components/rules src/components/stream src/lib src/hooks src/api/ruleEditor.test.ts`
+Expected: PASS.
+
+- [ ] **Step 9: Regenerate the route tree, type check**
+
+Run: `cd ui && pnpm build && pnpm exec tsc -b; rm -f tsconfig.tsbuildinfo && git diff --stat src/routeTree.gen.ts`
+Expected: build succeeds, no type errors, `routeTree.gen.ts` gains `/topics/$topic_/matchers/$entityType`.
+
+- [ ] **Step 10: Commit**
+
+```bash
+git add ui/src/components/rules/editorSearch.ts ui/src/components/rules/editorSearch.test.ts \
+  ui/src/components/rules/editorWindow.ts ui/src/components/rules/editorWindow.test.ts \
+  ui/src/components/rules/RuleEditor.tsx ui/src/components/rules/RuleEditor.test.tsx \
+  ui/src/components/rules/EntityPreview.tsx 'ui/src/routes/topics/$topic_.matchers.$entityType.tsx' \
+  ui/src/routeTree.gen.ts CLAUDE.md
+git commit -m "UI: entity matcher editor shell and route with live preview
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
+```
+
+---
+
+### Task P1-24b: Editor entry points — read-only Sources card, topic "Entity sources", toast action, dead helpers
+
+**Files:**
+- Create: `ui/src/components/rules/TopicEntitySources.tsx`
+- Modify: `ui/src/components/Toast.tsx` (optional toast action)
+- Modify: `ui/src/routes/entities/$entityType/index.tsx` (read-only `SourceCard` with "Edit matchers"; `AddSourceModal` toast action)
+- Modify: `ui/src/routes/topics/$topic.tsx` (insert `TopicEntitySources` in Settings)
+- Modify: `ui/src/lib/matchers.ts`, `ui/src/lib/matchers.test.ts` (drop `toEntry`, `moveMatcher`, `fromEntries`: no callers left)
+- Test: `ui/src/components/Toast.action.test.tsx`
+
+**Interfaces:**
+- Consumes: the route of P1-24a.
+- Produces: `TopicEntitySources({ topic })`; `useToast().addToast(message, type?, action?: { label: string; onClick(): void })`; `lib/matchers.ts` keeps only `matcherLabel`.
+
+- [ ] **Step 1: Write the failing test**
+
+`ui/src/components/Toast.action.test.tsx`:
+
+```tsx
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { ToastProvider, useToast } from './Toast'
+
+function Trigger({ onClick }: { onClick(): void }) {
+  const { addToast } = useToast()
+  return <button type="button" onClick={() => addToast('Source added', 'success', { label: 'Open matcher editor', onClick })}>go</button>
+}
+
+afterEach(() => cleanup())
+
+describe('toast action', () => {
+  it('shows the action, runs it and closes the toast', () => {
+    const onClick = vi.fn()
+    render(<ToastProvider><Trigger onClick={onClick} /></ToastProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'go' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open matcher editor' }))
+    expect(onClick).toHaveBeenCalled()
+    expect(screen.queryByText('Source added')).toBeNull()
+  })
+})
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `cd ui && pnpm vitest run src/components/Toast.action.test.tsx`
+Expected: FAIL (no action button).
+
+- [ ] **Step 3: Implement the toast action**
+
+In `ui/src/components/Toast.tsx`:
+- `interface ToastItem { id: number; message: string; type: 'success' | 'error' | 'info'; action?: { label: string; onClick(): void } }`
+- `addToast: (message: string, type?: ToastItem['type'], action?: ToastItem['action']) => void` in `ToastContextValue`
+- in `ToastProvider`:
+
+```tsx
+  const addToast = useCallback((message: string, type: ToastItem['type'] = 'info', action?: ToastItem['action']) => {
+    const id = ++nextId
+    setToasts((prev) => [...prev, { id, message, type, action }])
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, action ? 8000 : 3500)
+  }, [])
+```
+
+- replace `{t.message}` with:
+
+```tsx
+            {t.message}
+            {t.action && (
+              <button type="button" style={{ marginLeft: 12 }} onClick={() => {
+                t.action!.onClick()
+                setToasts((prev) => prev.filter((x) => x.id !== t.id))
+              }}>{t.action.label}</button>
+            )}
+```
+
+- [ ] **Step 4: Implement the entry points**
+
+`ui/src/components/rules/TopicEntitySources.tsx`:
+
+```tsx
+import { Link } from '@tanstack/react-router'
+import { useQueries, useQuery } from '@tanstack/react-query'
+import { entitiesApi } from '../../api/client'
+
+/** Spec 3.1: the topic Settings view's "Entity sources": one editor link per entity type the topic feeds. */
+export function TopicEntitySources({ topic }: { topic: string }) {
+  const types = useQuery({ queryKey: ['entities'], queryFn: () => entitiesApi.list() })
+  const sources = useQueries({
+    queries: (types.data ?? []).map(t => ({
+      queryKey: ['entities', t.entityType, 'sources'],
+      queryFn: () => entitiesApi.getSources(t.entityType),
+    })),
+  })
+  const fed = (types.data ?? []).filter((_, i) => sources[i]?.data?.some(s => s.topic === topic))
+  return (
+    <section aria-label="Entity sources">
+      <h3>Entity sources</h3>
+      {fed.length === 0 && <p>This topic feeds no entity type.</p>}
+      <ul>
+        {fed.map(t => (
+          <li key={t.entityType}>
+            <Link to="/topics/$topic/matchers/$entityType" params={{ topic, entityType: t.entityType }}>
+              Edit matchers · {t.entityType}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+```
+
 `ui/src/routes/entities/$entityType/index.tsx`:
 1. Replace the whole `SourceCard` function with the read-only card:
 
@@ -10399,7 +10946,7 @@ function SourceCard({
     },
 ```
 
-4. Run the type check (Step 9) and delete exactly the imports it reports as unused in this file (the old card's `useForm`/`ConfirmDialog`/`FieldCombobox`/`AddEntityMatcherRequest`/`ReplaceMatcherEntry` users are gone; keep any still used by `AddSourceModal`).
+4. Run the type check (Step 6) and delete exactly the imports it reports as unused in this file (the old card's `useForm`/`ConfirmDialog`/`FieldCombobox`/`AddEntityMatcherRequest`/`ReplaceMatcherEntry` users are gone; keep any still used by `AddSourceModal`).
 
 `ui/src/routes/topics/$topic.tsx`: add `import { TopicEntitySources } from '../../components/rules/TopicEntitySources'` and, directly before the `{/* ── Matchers ──` comment in the Settings view, insert:
 
@@ -10409,27 +10956,53 @@ function SourceCard({
             </section>
 ```
 
-`CLAUDE.md` — under "### Metadata Index", append one sentence: `The matcher editor (\`/topics/{topic}/matchers/{type}\`) previews a draft matcher list on POST …/index/preview (sampleId, compare, suggestions) and saves with If-Match; docs/metadata-index.md "Matcher editor (P1)".`
+- [ ] **Step 5: Drop the dead matcher helpers**
 
-- [ ] **Step 8: Run the tests**
+`moveMatcher`, `fromEntries` and `toEntry` in `ui/src/lib/matchers.ts` had one caller, the old `SourceCard`. Replace the
+file with:
 
-Run: `cd ui && pnpm vitest run src/components/rules src/components/stream src/lib src/hooks src/api/ruleEditor.test.ts`
-Expected: PASS.
+```ts
+import type { MatcherConfig } from '../api/client'
 
-- [ ] **Step 9: Regenerate the route tree, type check**
+/** How a matcher shows: its name, or `#<position>` (1-based) when unnamed — as `/timeline/matchers` labels it. */
+export function matcherLabel(m: MatcherConfig): string {
+  return m.messageType || `#${(m.ordinal ?? 0) + 1}`
+}
+```
 
-Run: `cd ui && pnpm build && pnpm exec tsc -b; rm -f tsconfig.tsbuildinfo && git diff --stat src/routeTree.gen.ts`
-Expected: build succeeds, no type errors, `routeTree.gen.ts` gains `/topics/$topic_/matchers/$entityType`.
+and `ui/src/lib/matchers.test.ts` with:
 
-- [ ] **Step 10: Commit**
+```ts
+import { describe, expect, it } from 'vitest'
+import { matcherLabel } from './matchers'
+import type { MatcherConfig } from '../api/client'
+
+const list: MatcherConfig[] = [
+  { id: 1, ordinal: 0, messageType: 'marketSet', idSource: 'value', idExpression: '$.marketSet.fixtureId' },
+  { id: 2, ordinal: 1, messageType: null, idSource: 'value', idExpression: '$.fixture.id' },
+  { id: 3, ordinal: 2, idSource: 'header', idExpression: 'fixture-id' },
+]
+
+describe('matcherLabel', () => {
+  it('shows the name, or #<position> for an unnamed matcher', () => {
+    expect(matcherLabel(list[0])).toBe('marketSet')
+    expect(matcherLabel(list[1])).toBe('#2')
+    expect(matcherLabel(list[2])).toBe('#3')
+  })
+})
+```
+
+- [ ] **Step 6: Run the tests, build, type check**
+
+Run: `cd ui && pnpm vitest run src/components/Toast.action.test.tsx src/lib/matchers.test.ts src/routes && pnpm build && pnpm exec tsc -b; rm -f tsconfig.tsbuildinfo`
+Expected: PASS, no type errors.
+
+- [ ] **Step 7: Commit**
 
 ```bash
-git add ui/src/components/rules/editorSearch.ts ui/src/components/rules/editorSearch.test.ts \
-  ui/src/components/rules/RuleEditor.tsx ui/src/components/rules/RuleEditor.test.tsx \
-  ui/src/components/rules/EntityPreview.tsx ui/src/components/rules/TopicEntitySources.tsx \
-  'ui/src/routes/topics/$topic_.matchers.$entityType.tsx' ui/src/components/Toast.tsx \
-  'ui/src/routes/entities/$entityType/index.tsx' 'ui/src/routes/topics/$topic.tsx' ui/src/routeTree.gen.ts CLAUDE.md
-git commit -m "UI: entity matcher editor with live preview, read-only Sources card and topic links
+git add ui/src/components/rules/TopicEntitySources.tsx ui/src/components/Toast.tsx ui/src/components/Toast.action.test.tsx \
+  'ui/src/routes/entities/$entityType/index.tsx' 'ui/src/routes/topics/$topic.tsx' ui/src/lib/matchers.ts ui/src/lib/matchers.test.ts
+git commit -m "UI: read-only Sources card with Edit matchers, topic Entity sources, toast action; drop dead matcher helpers
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
@@ -10655,7 +11228,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
   - `record TopicMatcherConfig(String topic, Integer id, Integer ordinal, String messageType, LabelFrom labelFrom, IdSource idSource, String idExpression)` + the old 4-arg constructor + `withId(Integer)`.
   - `RuleListVersion.taggingRules(List<TopicMatcherConfig>)`, `canonicalTaggingRules(…)`.
   - `SchemaManager.TOPIC_MESSAGE_TYPE_MATCHERS_DDL` (format string), `static void migrateTopicMessageTypeMatchers(Connection)`.
-  - `ConfigRepository`: `MAX_TAGGING_RULES = 32`, `record VersionedTagging(String version, List<TopicMatcherConfig> rules)`, `listTopicMatchers`, `listAllTopicMatchers` (by ordinal), `versionedTaggingRules(topic)`, `replaceTaggingRules(topic, rules, ifMatch)`, `insertTaggingRule(topic, rule, position)`, `updateTaggingRule(topic, id, messageType, labelFrom, idSource, idExpression)`, `deleteTaggingRuleById(topic, id)`, deprecated `upsertTopicMatcher(topic, messageType, idSource, idExpression)` and `deleteTopicMatcher(topic, messageType)`, `static normalizeTaggingRule`, `static validateTaggingRule`, `static validateTaggingRules`, `static taggingDuplicateOf`.
+  - `ConfigRepository`: `MAX_TAGGING_RULES = 32`, `interface SqlSupplier<T>`, `<T> T underConfigLock(SqlSupplier<T>)`, `record VersionedTagging(String version, List<TopicMatcherConfig> rules)`, `listTopicMatchers`, `listAllTopicMatchers` (by ordinal), `versionedTaggingRules(topic)`, `replaceTaggingRules(topic, rules, ifMatch)`, `insertTaggingRule(topic, rule, position)`, `updateTaggingRule(topic, id, messageType, labelFrom, idSource, idExpression)`, `deleteTaggingRuleById(topic, id)`, deprecated `upsertTopicMatcher(topic, messageType, idSource, idExpression)` and `deleteTopicMatcher(topic, messageType)`, `static normalizeTaggingRule`, `static validateTaggingRule`, `static validateTaggingRules`, `static taggingDuplicateOf`.
   - `NodeCapabilities.TAGGING_RULES_V2 = "tagging-rules-v2"` (advertised with `deletion-ledger`).
 
 - [ ] **Step 1: Write the failing tests**
@@ -11107,6 +11680,21 @@ CREATE TABLE topic_message_type_matchers (
 
     public static final int MAX_TAGGING_RULES = 32;
 
+    @FunctionalInterface
+    public interface SqlSupplier<T> {
+        T get() throws SQLException;
+    }
+
+    /**
+     * Runs {@code work} under this repository's {@code synchronized (duckDB)}: a read-decide-write sequence (and the
+     * version a response names) sees no other config writer of this process in between.
+     */
+    public <T> T underConfigLock(SqlSupplier<T> work) throws SQLException {
+        synchronized (duckDB) {
+            return work.get();
+        }
+    }
+
     /** A topic's stored tagging rules with their version (spec 5.6). */
     public record VersionedTagging(String version, List<TopicMatcherConfig> rules) {}
 
@@ -11168,9 +11756,8 @@ CREATE TABLE topic_message_type_matchers (
                     rewriteTaggingRules(topic, normalized);
                 });
             } catch (SQLException e) {
-                if (ifMatch != null && com.joxette.db.ConfigTransactions.isWriteConflict(e)) {
-                    throw PreconditionFailedException.listChanged("tagging rules of topic '" + topic + "'", ifMatch,
-                            versionedTaggingRules(topic).version());
+                if (ifMatch != null && com.joxette.db.ConfigTransactions.lostRace(e)) {
+                    throw PreconditionFailedException.concurrentWrite("tagging rules of topic '" + topic + "'");
                 }
                 throw e;
             }
@@ -11867,25 +12454,30 @@ In `TopicController.java`, add imports `com.fasterxml.jackson.annotation.JsonInc
         LabelFrom from = LabelFrom.fromWire(body.labelFrom());
         IdSource source = taggingSource(body.idSource());
         String label = blankToNull(body.messageType());
-        long sameLabel = label == null || from != LabelFrom.LITERAL ? 0 : config.listTopicMatchers(topic).stream()
-                .filter(r -> r.labelFrom() == LabelFrom.LITERAL && label.equals(r.messageType())).count();
-        if (sameLabel > 1) {
-            throw new ConflictException("Several tagging rules of topic " + topic + " are labelled '" + label + "'; address them by id");
-        }
-        TopicMatcherConfig stored = sameLabel == 1
-                ? config.upsertTopicMatcher(topic, label, source.getValue(), body.idExpression())
-                : config.insertTaggingRule(topic, new TopicMatcherConfig(topic, null, null, label, from, source, body.idExpression()),
-                        body.position());
+        record Added(TopicMatcherConfig rule, boolean inPlace, String listVersion) {}
+        // decide (label count) and write in ONE critical section, and name that write's version
+        Added added = config.underConfigLock(() -> {
+            long sameLabel = label == null || from != LabelFrom.LITERAL ? 0 : config.listTopicMatchers(topic).stream()
+                    .filter(r -> r.labelFrom() == LabelFrom.LITERAL && label.equals(r.messageType())).count();
+            if (sameLabel > 1) {
+                throw new ConflictException("Several tagging rules of topic " + topic + " are labelled '" + label
+                        + "'; address them by id");
+            }
+            TopicMatcherConfig stored = sameLabel == 1
+                    ? config.upsertTopicMatcher(topic, label, source.getValue(), body.idExpression())
+                    : config.insertTaggingRule(topic, new TopicMatcherConfig(topic, null, null, label, from, source,
+                            body.idExpression()), body.position());
+            return new Added(stored, sameLabel == 1, config.versionedTaggingRules(topic).version());
+        });
         publish(topic, "updated");
-        String listVersion = config.versionedTaggingRules(topic).version();
-        ResponseEntity.BodyBuilder created = ResponseEntity.status(201).eTag(listVersion);
-        if (sameLabel == 1) {
+        ResponseEntity.BodyBuilder created = ResponseEntity.status(201).eTag(added.listVersion());
+        if (added.inPlace()) {
             log.warn("Deprecated: POST /topics/{}/matchers with existing label '{}' updated rule {} in place; use PATCH …/matchers/{}",
-                    topic, label, stored.id(), stored.id());
-            created.header("Deprecation", "true").header("Link", "</v1/topics/" + topic + "/matchers/" + stored.id()
+                    topic, label, added.rule().id(), added.rule().id());
+            created.header("Deprecation", "true").header("Link", "</v1/topics/" + topic + "/matchers/" + added.rule().id()
                     + ">; rel=\"successor-version\"");
         }
-        return created.body(TaggingRuleResponse.of(stored, listVersion));
+        return created.body(TaggingRuleResponse.of(added.rule(), added.listVersion()));
     }
 
     @PatchMapping(value = "/{topic}/matchers/{id}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -11893,26 +12485,33 @@ In `TopicController.java`, add imports `com.fasterxml.jackson.annotation.JsonInc
     public ResponseEntity<TaggingRuleResponse> patchMatcher(@PathVariable String topic, @PathVariable int id,
                                                             @RequestBody PatchTaggingRuleRequest body) throws SQLException {
         requireTopic(topic);
-        TopicMatcherConfig updated = config.updateTaggingRule(topic, id, body.messageType(),
-                body.labelFrom() == null ? null : LabelFrom.fromWire(body.labelFrom()),
-                body.idSource() == null ? null : taggingSource(body.idSource()), body.idExpression());
+        LabelFrom from = body.labelFrom() == null ? null : LabelFrom.fromWire(body.labelFrom());
+        IdSource source = body.idSource() == null ? null : taggingSource(body.idSource());
+        TaggingRuleResponse response = config.underConfigLock(() -> {
+            TopicMatcherConfig updated = config.updateTaggingRule(topic, id, body.messageType(), from, source, body.idExpression());
+            return TaggingRuleResponse.of(updated, config.versionedTaggingRules(topic).version());
+        });
         publish(topic, "updated");
-        String listVersion = config.versionedTaggingRules(topic).version();
-        return ResponseEntity.ok().eTag(listVersion).body(TaggingRuleResponse.of(updated, listVersion));
+        return ResponseEntity.ok().eTag(response.listVersion()).body(response);
     }
 
     @DeleteMapping("/{topic}/matchers/{id}")
     @Operation(summary = "Delete a tagging rule by id",
             description = "A non-numeric segment is the deprecated label form (one release): deletes the single literal rule "
-                    + "with that label (409 if several, 404 if none) and answers with Deprecation: true.")
+                    + "with that label (409 if several, 404 if none) and answers with Deprecation: true. A label made only "
+                    + "of digits is read as an id.")
     @SuppressWarnings("deprecation")
     public ResponseEntity<Void> deleteMatcher(@PathVariable String topic, @PathVariable("id") String segment) throws SQLException {
         requireTopic(topic);
         boolean byId = segment.matches("[0-9]{1,9}");
-        boolean deleted = byId ? config.deleteTaggingRuleById(topic, Integer.parseInt(segment)) : config.deleteTopicMatcher(topic, segment);
-        if (!deleted) throw ResourceNotFoundException.topicMatcher(topic, segment);
+        String version = config.underConfigLock(() -> {
+            boolean deleted = byId ? config.deleteTaggingRuleById(topic, Integer.parseInt(segment))
+                    : config.deleteTopicMatcher(topic, segment);
+            if (!deleted) throw ResourceNotFoundException.topicMatcher(topic, segment);
+            return config.versionedTaggingRules(topic).version();
+        });
         publish(topic, "updated");
-        ResponseEntity.HeadersBuilder<?> noContent = ResponseEntity.noContent().eTag(config.versionedTaggingRules(topic).version());
+        ResponseEntity.HeadersBuilder<?> noContent = ResponseEntity.noContent().eTag(version);
         if (!byId) {
             log.warn("Deprecated: DELETE /topics/{}/matchers/{} (by label); delete by id", topic, segment);
             noContent.header("Deprecation", "true");
@@ -11938,7 +12537,14 @@ API: `GET /v1/topics/{topic}/matchers` (ids, ordinals, `labelFrom`, `ETag`), `PU
 `position`, `PATCH …/{id}`, `DELETE …/{id}`. `DELETE …/{label}` and the label upsert of `POST` stay one release,
 deprecated. At most 32 rules; exact duplicates (same source, expression and `labelFrom`) are a `400`.
 
-**Release note (P2):** finish the rolling upgrade before editing tagging rules: an older node's label upsert fails once
+**Release note (P2), behaviour changes:** the deprecated label upsert (`POST` with an existing literal label) now validates
+like every write, so a `value`/`header` rule without an expression, accepted before, is a `400`; `PATCH …/{id}` can't
+clear `idExpression` by sending `null` (absent and `null` both keep it; replace the list with `PUT` instead); a label made
+only of digits can no longer be deleted by label (`DELETE …/{segment}` reads it as an id): delete by id. Versions named
+by `PUT`/`POST`/`PATCH`/`DELETE` describe exactly that write's list; a conditional `PUT` that loses to a concurrent writer
+is `412` with `reason: "concurrent-write"`.
+
+**Release note (P2), upgrade:** finish the rolling upgrade before editing tagging rules: an older node's label upsert fails once
 the table is rebuilt, and an older router reads `NULL` labels for `value`/`firstKey` rules. Use `value`/`firstKey` rules
 only after every node runs P2. A downgrade past P2 requires deleting `value`/`firstKey` rules and making literal labels
 unique per topic first. Each P2 node advertises `tagging-rules-v2` in `node_capabilities`; an enforced cluster-wide gate
@@ -12087,6 +12693,15 @@ class IndexPreviewTaggingTest {
                 new IndexPreviewService.PreviewTaggingRule(null, null, "sometimes", "value", "$.a")), "{}")))
                 .isInstanceOfSatisfying(ValidationException.class,
                         e -> assertThat(e.errors().getFirst().get("field")).isEqualTo("messageTypes[0].labelFrom"));
+        assertThatThrownBy(() -> service.preview("feed", request(List.of(
+                new IndexPreviewService.PreviewTaggingRule(null, "a", "literal", null, "$.a")), "{}")))
+                .isInstanceOfSatisfying(ValidationException.class,
+                        e -> assertThat(e.errors().getFirst().get("field")).isEqualTo("messageTypes[0].idSource"));
+        assertThatThrownBy(() -> service.preview("feed", request(List.of(
+                new IndexPreviewService.PreviewTaggingRule(null, null, "firstKey", "value", null),
+                new IndexPreviewService.PreviewTaggingRule(null, null, "firstKey", "value", null)), "{}")))
+                .isInstanceOfSatisfying(ValidationException.class,
+                        e -> assertThat(e.errors().getFirst().get("field")).isEqualTo("messageTypes[1]"));
     }
 }
 ```
@@ -12244,7 +12859,7 @@ and
             TopicMatcherConfig r;
             try {
                 r = ConfigRepository.normalizeTaggingRule(new TopicMatcherConfig(topic, p.id(), i, p.messageType(),
-                        LabelFrom.fromWire(p.labelFrom()), source(p.idSource()), p.idExpression()));
+                        LabelFrom.fromWire(p.labelFrom()), strictSource(p.idSource()), p.idExpression()));
                 ConfigRepository.validateTaggingRule(r);
             } catch (ValidationException e) {
                 throw ValidationException.at(at + e.errors().getFirst().get("field"), e);
@@ -12259,10 +12874,19 @@ and
             try {
                 ConfigRepository.validateTaggingRules(rules);
             } catch (ValidationException e) {
-                throw ValidationException.at("messageTypes[" + duplicate + "].idExpression", e);
+                // key and firstKey rules have no expression: the duplicate is the whole entry
+                boolean expression = rules.get(duplicate).idExpression() != null && rules.get(duplicate).idSource() != IdSource.KEY
+                        && rules.get(duplicate).labelFrom() != LabelFrom.FIRST_KEY;
+                throw ValidationException.at("messageTypes[" + duplicate + "]" + (expression ? ".idExpression" : ""), e);
             }
         }
         return rules;
+    }
+
+    /** As the save does: a missing source is a 400, never a default (the entity-matcher preview keeps its value default). */
+    private static IdSource strictSource(String raw) {
+        if (raw == null) throw ValidationException.field("idSource", "is required (key, value or header)");
+        return source(raw);
     }
 ```
 
@@ -12560,6 +13184,8 @@ object key) present in ≥ 90 % of the sample with 2–50 distinct values that a
 message types a candidate needs a purity ≥ 0.95 (messages whose value maps, by majority, to their own stored type) and is
 ranked by purity; otherwise a normalised entropy ≥ 0.5, ranked by fewest distinct values. When most messages are
 single-key objects, the `firstKey` rule comes first. At most 5; each has `labelFrom`, and `purity` or `entropy`.
+Messages without a stored type count as one more type, "(no type)", in the purity (and toward the "at least two stored
+types" test only when real types exist besides it).
 ```
 
 - [ ] **Step 4: Run tests to verify they pass**
@@ -12885,6 +13511,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 **Files:**
 - Create: `ui/src/components/rules/TaggingPreview.tsx`
+- Create: `ui/src/components/rules/editorSources.tsx`
 - Create: `ui/src/components/rules/TopicRuleSummaries.tsx`
 - Create: `ui/src/routes/topics/$topic_.tagging.tsx`
 - Modify: `ui/src/components/rules/RuleEditor.tsx` (`adaptPick`)
@@ -12894,11 +13521,12 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `ui/src/components/rules/TaggingPreview.test.tsx`
 
 **Interfaces:**
-- Consumes: `RuleEditor`, `PreviewContext`, `StoredList` (P1-24); `taggingKind`, `ruleEditorApi.getTaggingRules/putTaggingRules` (P2-6); `PreviewLanes`, `SelectedMessagePanel` (P1-22); backend P2-3..P2-5.
+- Consumes: `RuleEditor`, `PreviewContext`, `StoredList`, `useEditorWindow` (P1-24a); `taggingKind`, `ruleEditorApi.getTaggingRules/putTaggingRules` (P2-6); `PreviewLanes`, `SelectedMessagePanel` (P1-22); backend P2-3..P2-5.
 - Produces:
   - `TaggingPreview.tsx`: `TaggingView`, `taggingViews(resp)`, `taggingSummary(views, compared)`, `taggingStats(resp, draft)`, `taggingVerdict(view)`, `taggingLanes(topic, views)`, `taggingSaveSummary({ topic, resp, count })`, `TaggingPreview({ ctx, topic })`.
   - `TopicRuleSummaries.tsx`: `TaggingRulesSummary({ topic })`, `IndexedFieldsSummary({ topic })` (the latter completed in P2-8).
   - `RuleEditorProps.adaptPick?(rule: NewRule): NewRule`.
+  - `editorSources.tsx`: `TopicRuleSources = { entityOnly: boolean; types: string[]; recordSource: StreamSource; fieldPaths: string[] }`, `useTopicRuleSources(topic)` (entity_only topics: record source `entityType=<first type>`, field paths merged from `getEntityFields` of every type the topic feeds — spec 6.3), `mergeFieldPaths(lists)`, `EntityOnlyNote({ sources })` (P2-8 uses both).
   - Route `/topics/$topic/tagging`.
 
 - [ ] **Step 1: Write the failing test**
@@ -12908,6 +13536,7 @@ import { describe, expect, it } from 'vitest'
 import type { PreviewMessageResult, PreviewResponseBody } from '../../api/ruleEditor'
 import { newDraft, type DraftRule } from '../../lib/ruleDraft'
 import { taggingLanes, taggingSaveSummary, taggingStats, taggingSummary, taggingVerdict, taggingViews } from './TaggingPreview'
+import { mergeFieldPaths } from './editorSources'
 
 const msg = (offset: number, stored: string | null, draft: string | null, ordinal: number | null): PreviewMessageResult => ({
   partition: 0, offset, timestamp: '2026-12-07T10:00:00Z', entities: {}, matched: {}, fields: {}, skipped: [], conflicts: [],
@@ -12940,6 +13569,7 @@ describe('TaggingPreview model', () => {
 
   it('verdict and save summary', () => {
     expect(taggingVerdict(taggingViews(r)[1])).toEqual(['type resultSet · stored x (would change)'])
+    expect(mergeFieldPaths([['$.value.a', '$.value.b'], undefined, ['$.value.b', '$.value.c']])).toEqual(['$.value.a', '$.value.b', '$.value.c'])
     expect(taggingSaveSummary({ topic: 'feed', resp: r, count: 2 }).lines).toEqual([
       'They apply to messages recorded from now on: new general rows (and new entity rows whose matcher is unnamed) get the new labels. Stored rows keep theirs.',
       '1 of the 3 previewed messages would get another message type than the stored one',
@@ -12955,6 +13585,61 @@ Run: `cd ui && pnpm vitest run src/components/rules/TaggingPreview.test.tsx`
 Expected: FAIL (module not found).
 
 - [ ] **Step 3: Implement the preview, the summaries and the route**
+
+`ui/src/components/rules/editorSources.tsx`:
+
+```tsx
+import { useQueries, useQuery } from '@tanstack/react-query'
+import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
+import type { StreamSource } from '../../api/streamTimeline'
+
+export interface TopicRuleSources { entityOnly: boolean; types: string[]; recordSource: StreamSource; fieldPaths: string[] }
+
+/** Unique paths in first-seen order. */
+export function mergeFieldPaths(lists: (string[] | undefined)[]): string[] {
+  const out: string[] = []
+  for (const list of lists) for (const p of list ?? []) if (!out.includes(p)) out.push(p)
+  return out
+}
+
+/**
+ * Where a topic-level editor reads samples, records and autocomplete from. An entity_only topic has no general table:
+ * records come from an entity type it feeds and field paths from every such type's table (spec 6.3: they include
+ * paths of other topics feeding the type).
+ */
+export function useTopicRuleSources(topic: string): TopicRuleSources {
+  const topicQ = useQuery({ queryKey: ['topics', topic], queryFn: () => topicsApi.get(topic) })
+  const entityOnly = topicQ.data?.mode === 'entity_only'
+  const typesQ = useQuery({ queryKey: ['entities'], queryFn: () => entitiesApi.list(), enabled: entityOnly })
+  const sources = useQueries({
+    queries: (entityOnly ? typesQ.data ?? [] : []).map(t => ({
+      queryKey: ['entities', t.entityType, 'sources'], queryFn: () => entitiesApi.getSources(t.entityType),
+    })),
+  })
+  const types = entityOnly ? (typesQ.data ?? []).filter((_, i) => sources[i]?.data?.some(s => s.topic === topic)).map(t => t.entityType) : []
+  const fields = useQueries({
+    queries: entityOnly
+      ? types.map(t => ({ queryKey: ['rule-editor', 'fields', 'entity', t], queryFn: () => cassettesApi.getEntityFields(t) }))
+      : [{ queryKey: ['rule-editor', 'fields', topic, ''], queryFn: () => cassettesApi.getTopicFields(topic) }],
+  })
+  return {
+    entityOnly,
+    types,
+    recordSource: entityOnly && types.length > 0 ? { kind: 'entityType', type: types[0] } : { kind: 'topics', topics: [topic] },
+    fieldPaths: mergeFieldPaths(fields.map(f => f.data)),
+  }
+}
+
+export function EntityOnlyNote({ sources }: { sources: TopicRuleSources }) {
+  if (!sources.entityOnly) return null
+  return (
+    <div className="re-banner">
+      This topic records entity_only: samples and field suggestions come from the {sources.types.join(', ') || 'entity'} table(s),
+      so suggested paths include other topics feeding those types, and only messages that matched an entity were stored.
+    </div>
+  )
+}
+```
 
 `ui/src/components/rules/TaggingPreview.tsx`:
 
@@ -13149,18 +13834,18 @@ export function IndexedFieldsSummary({ topic }: { topic: string }) {
 import { createFileRoute, Link, useBlocker } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { cassettesApi } from '../../api/client'
 import { ruleEditorApi, type TaggingRuleEntry } from '../../api/ruleEditor'
-import { streamTimelineApi, type StreamSource } from '../../api/streamTimeline'
+import { streamTimelineApi } from '../../api/streamTimeline'
 import { Layout } from '../../components/Layout'
 import { TimeWindowBar } from '../../components/TimeWindowBar'
 import { useEditorSearch } from '../../components/rules/editorSearch'
+import { EntityOnlyNote, useTopicRuleSources } from '../../components/rules/editorSources'
+import { useEditorWindow } from '../../components/rules/editorWindow'
 import { RuleEditor, type StoredList } from '../../components/rules/RuleEditor'
 import { TaggingPreview, taggingSaveSummary, taggingStats, taggingVerdict, taggingViews } from '../../components/rules/TaggingPreview'
 import { draftStorageKey } from '../../lib/ruleDraft'
 import { taggingKind } from '../../lib/ruleKinds'
 import { normaliseFieldSuggestions } from '../../lib/rulePaths'
-import { resolveWindow, useTimeWindowState } from '../../stores/timeWindow'
 
 export const Route = createFileRoute('/topics/$topic_/tagging')({
   component: TaggingEditorPage,
@@ -13179,16 +13864,10 @@ function TaggingEditorPage() {
       return { version: r.version, rules: kind.fromStored(r.items) }
     },
   })
-  const source: StreamSource = { kind: 'topics', topics: [topic] }
-  const fieldsQ = useQuery({ queryKey: ['rule-editor', 'fields', topic, ''], queryFn: () => cassettesApi.getTopicFields(topic) })
+  const sources = useTopicRuleSources(topic)
+  const source = sources.recordSource
   const [search, setSearch] = useEditorSearch()
-  const state = useTimeWindowState()
-  const range = useQuery({ queryKey: ['rule-editor', 'range', topic], queryFn: ({ signal }) => streamTimelineApi.range(source, signal) })
-  const win = useMemo(() => {
-    if (!state.live) return resolveWindow(state, Date.now())
-    const to = Date.now()
-    return { from: Math.min(to - 60_000, Math.max(to - DAY_MS, range.data?.from ? Date.parse(range.data.from) : to - DAY_MS)), to }
-  }, [state, range.data])
+  const win = useEditorWindow(source)
   const [dirty, setDirty] = useState(false)
   useBlocker({
     shouldBlockFn: () => !window.confirm('Leave the tagging editor? Your unsaved draft stays in this tab until you discard it.'),
@@ -13216,11 +13895,12 @@ function TaggingEditorPage() {
         pick={{ mode: 'jayway', noun: 'rule' }}
         adaptPick={rule => (rule.source === 'key' ? { ...rule, labelFrom: 'value' } : { ...rule, labelFrom: 'value', name: null })}
         recordSource={source}
-        valuePaths={normaliseFieldSuggestions(fieldsQ.data ?? [], 'jayway')}
+        valuePaths={normaliseFieldSuggestions(sources.fieldPaths, 'jayway')}
         headerKeys={async (q, signal) => (await streamTimelineApi.headerKeys(source, Date.now() - DAY_MS, Date.now(),
           { q: q || undefined, limit: 20 }, signal)).keys.map(k => k.key)}
         views={['hits']}
         search={search} onSearch={setSearch} supplied={null} window={win} windowBar={<TimeWindowBar compact />}
+        banners={() => <EntityOnlyNote sources={sources} />}
         emptyText="No tagging rules: messages get no message type. Pick a field in a message or accept a suggestion."
         summary={({ draft, preview }) => taggingSaveSummary({ topic, resp: preview, count: draft.rules.length })}
         stats={(resp, draft) => taggingStats(resp, draft)}
@@ -13268,7 +13948,7 @@ Expected: PASS; build succeeds; `routeTree.gen.ts` gains `/topics/$topic_/taggin
 ```bash
 git rm ui/src/routes/topics/-AddMatcherModal.a11y.test.tsx
 git add ui/src/components/rules/TaggingPreview.tsx ui/src/components/rules/TaggingPreview.test.tsx \
-  ui/src/components/rules/TopicRuleSummaries.tsx 'ui/src/routes/topics/$topic_.tagging.tsx' \
+  ui/src/components/rules/editorSources.tsx ui/src/components/rules/TopicRuleSummaries.tsx 'ui/src/routes/topics/$topic_.tagging.tsx' \
   ui/src/components/rules/RuleEditor.tsx 'ui/src/routes/topics/$topic.tsx' ui/src/routeTree.gen.ts
 git commit -m "UI: tagging rules editor with discriminator suggestions; read-only tagging summary on the topic page
 
@@ -13288,7 +13968,7 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 - Test: `ui/src/components/rules/FieldsPreview.test.tsx`
 
 **Interfaces:**
-- Consumes: `indexedFieldKind`, `lockedFieldTypes`, `renamedFields` (P2-6); `ruleEditorApi.getIndexPlan/putIndexFields` (P1-15); `configApi.getRuntime` (client.ts); backend P1-4, P2-4.
+- Consumes: `indexedFieldKind`, `lockedFieldTypes`, `renamedFields` (P2-6); `useEditorWindow` (P1-24a); `useTopicRuleSources`, `EntityOnlyNote` (P2-7); `ruleEditorApi.getIndexPlan/putIndexFields` (P1-15); `configApi.getRuntime` (client.ts); backend P1-4, P2-4.
 - Produces: `FieldsPreview.tsx`: `FieldRow`, `fieldRows(resp, rules)`, `timelineHint(rule)`, `fieldBlocking(resp, draft)`, `fieldVerdict(result)`, `FieldsPreview({ ctx })`; route `/topics/$topic/index-fields`. `RuleEditorProps.lockedTypes` is removed (the editor computes it for the fields kind).
 
 - [ ] **Step 1: Write the failing test**
@@ -13455,18 +14135,19 @@ export function FieldsPreview({ ctx }: { ctx: PreviewContext }) {
 import { createFileRoute, Link, useBlocker } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
-import { cassettesApi, configApi } from '../../api/client'
+import { configApi } from '../../api/client'
 import { ruleEditorApi, type PreviewFieldEntry } from '../../api/ruleEditor'
-import { streamTimelineApi, type StreamSource } from '../../api/streamTimeline'
+import { streamTimelineApi } from '../../api/streamTimeline'
 import { Layout } from '../../components/Layout'
 import { TimeWindowBar } from '../../components/TimeWindowBar'
 import { useEditorSearch } from '../../components/rules/editorSearch'
+import { EntityOnlyNote, useTopicRuleSources } from '../../components/rules/editorSources'
+import { useEditorWindow } from '../../components/rules/editorWindow'
 import { FieldsPreview, fieldBlocking, fieldVerdict } from '../../components/rules/FieldsPreview'
 import { RuleEditor, type StoredList } from '../../components/rules/RuleEditor'
 import { draftStorageKey } from '../../lib/ruleDraft'
 import { indexedFieldKind } from '../../lib/ruleKinds'
 import { normaliseFieldSuggestions } from '../../lib/rulePaths'
-import { resolveWindow, useTimeWindowState } from '../../stores/timeWindow'
 
 export const Route = createFileRoute('/topics/$topic_/index-fields')({
   component: IndexedFieldsEditorPage,
@@ -13485,11 +14166,10 @@ function IndexedFieldsEditorPage() {
   const stored: StoredList | undefined = planQ.data
     ? { version: planQ.data.fieldsVersion ?? '', rules: kind.fromStored(planQ.data.storedFields ?? planQ.data.fields) }
     : undefined
-  const source: StreamSource = { kind: 'topics', topics: [topic] }
-  const fieldsQ = useQuery({ queryKey: ['rule-editor', 'fields', topic, ''], queryFn: () => cassettesApi.getTopicFields(topic) })
+  const sources = useTopicRuleSources(topic)
+  const source = sources.recordSource
   const [search, setSearch] = useEditorSearch()
-  const state = useTimeWindowState()
-  const win = useMemo(() => (state.live ? { from: Date.now() - DAY_MS, to: Date.now() } : resolveWindow(state, Date.now())), [state])
+  const win = useEditorWindow(source)
   const [dirty, setDirty] = useState(false)
   useBlocker({
     shouldBlockFn: () => !window.confirm('Leave the indexed-fields editor? Your unsaved draft stays in this tab until you discard it.'),
@@ -13519,13 +14199,14 @@ function IndexedFieldsEditorPage() {
         }}
         pick={{ mode: 'field', noun: 'field' }}
         recordSource={source}
-        valuePaths={normaliseFieldSuggestions(fieldsQ.data ?? [], 'field')}
+        valuePaths={normaliseFieldSuggestions(sources.fieldPaths, 'field')}
         headerKeys={async (q, signal) => (await streamTimelineApi.headerKeys(source, Date.now() - DAY_MS, Date.now(),
           { q: q || undefined, limit: 20 }, signal)).keys.map(k => k.key)}
         views={['hits']}
         search={search} onSearch={setSearch} supplied={null} window={win} windowBar={<TimeWindowBar compact />}
         banners={() => (
           <>
+            <EntityOnlyNote sources={sources} />
             {indexCfg && !indexCfg.enabled && (
               <div className="re-banner">Indexed fields are stored in the config but nothing is written until the metadata index is enabled.</div>
             )}
@@ -13800,7 +14481,7 @@ export const Route = createFileRoute('/brokers/$brokerId_/topics/$topic_/playgro
 })
 ```
 
-`ui/src/routes/topics/$topic_.matchers.$entityType.tsx` and `ui/src/routes/topics/$topic_.tagging.tsx`: add `import { useSuppliedMessage } from '../../components/rules/useSuppliedMessage'`, `const handed = useSuppliedMessage()` in the page component, pass `supplied={handed.message}` instead of `supplied={null}`, and add to the page's banners (the tagging page gets a `banners` prop):
+`ui/src/routes/topics/$topic_.matchers.$entityType.tsx` and `ui/src/routes/topics/$topic_.tagging.tsx`: add `import { useSuppliedMessage } from '../../components/rules/useSuppliedMessage'`, `const handed = useSuppliedMessage()` in the page component, pass `supplied={handed.message}` instead of `supplied={null}`, and add to each page's `banners` (next to the existing ones):
 
 ```tsx
       {handed.binary && <div className="re-banner warn">binary value: value rules can't be tested on it (key and header rules can)</div>}
@@ -13972,7 +14653,7 @@ Append to `docs/metadata-index.md` under "## Matcher editor (P2)":
   redirects to the tagging editor for one release; `POST /v1/matchers/preview` stays, unused by the UI.
 ```
 
-`CLAUDE.md` — replace the sentence added in P1-24 under "### Metadata Index" with: `The rule editors (\`/topics/{topic}/matchers/{type}\`, \`/topics/{topic}/tagging\`, \`/topics/{topic}/index-fields\`) preview a draft on POST …/index/preview (sampleId, compare, suggestions, messageTypes) and save with If-Match; docs/metadata-index.md "Matcher editor".`
+`CLAUDE.md` — replace the sentence added in P1-24a under "### Metadata Index" with: `The rule editors (\`/topics/{topic}/matchers/{type}\`, \`/topics/{topic}/tagging\`, \`/topics/{topic}/index-fields\`) preview a draft on POST …/index/preview (sampleId, compare, suggestions, messageTypes) and save with If-Match; docs/metadata-index.md "Matcher editor".`
 
 - [ ] **Step 4: Final checks**
 
@@ -14002,41 +14683,41 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 | Spec section (P1/P2 parts) | Tasks |
 |---|---|
 | Background, §17, §18.12 (P1/P2 rely only on what works today; ledger single-process) | P1-13, P1-14 (docs and release note), Global Constraints |
-| §3.1 Where the editors live (routes, read-only `SourceCard` + "Edit matchers", `AddSourceModal` toast, topic "Entity sources", tagging and fields sections) | P1-24, P2-7, P2-8 |
-| §3.2 URL state (`view`, `data`, `from`/`to`, `sel`, `show`) and the `sessionStorage` draft | P1-16, P1-24 |
+| §3.1 Where the editors live (routes, read-only `SourceCard` + "Edit matchers", `AddSourceModal` toast, topic "Entity sources", tagging and fields sections) | P1-24a (route), P1-24b (entry points), P2-7, P2-8 |
+| §3.2 URL state (`view`, `data`, `from`/`to`, `sel`, `show`) and the `sessionStorage` draft | P1-16, P1-24a |
 | §3.3 The old playground (menu, unrecorded topics, redirect, binary values) | P2-9, P2-10 |
-| §4 Page layout (two columns, container query at 1100 px, header actions) | P1-21 (CSS), P1-24 |
+| §4 Page layout (two columns, container query at 1100 px, header actions) | P1-21 (CSS), P1-24a |
 | §5.1 Rule kinds | P1-16 (entity), P2-6 (tagging, fields) |
-| §5.2 Draft state (reducer, dirty, Discard, leave guard, identity preservation) | P1-16, P1-21, P1-24 |
+| §5.2 Draft state (reducer, dirty, Discard, leave guard, identity preservation) | P1-16, P1-21, P1-24a |
 | §5.3 The list (drag with pragmatic-drag-and-drop, Alt+↑/↓, overflow menu, inline edit, add row) | P1-21 |
-| §5.4 Validation (client layer, indexed server fields, preview warnings) | P1-16, P2-6, P1-12, P2-4, P1-24 (`serverIssues`), P2-8 (409 warnings block) |
-| §5.5 What Save sends (full list; fields 503 `stamp-not-registered` vs other 503) | P1-4, P1-24, P2-7, P2-8 |
-| §5.6 Versions and `If-Match` (canonical JSON, GET/PUT/POST/PATCH/DELETE, atomicity, CORS, 412 dialog, stale session draft) | P1-2, P1-3, P1-4, P2-1, P2-3, P1-23, P1-24 |
-| §5.7 Permissions (401 read-only mode) | P1-18, P1-24 |
+| §5.4 Validation (client layer, indexed server fields, preview warnings) | P1-16, P2-6, P1-12, P2-4, P1-24a (`serverIssues`), P2-8 (409 warnings block) |
+| §5.5 What Save sends (full list; fields 503 `stamp-not-registered` vs other 503) | P1-4, P1-24a, P2-7, P2-8 |
+| §5.6 Versions and `If-Match` (canonical JSON, GET/PUT/POST/PATCH/DELETE with in-lock versions, atomicity, `concurrent-write` 412, CORS, 412 dialog, stale session draft; amended) | P1-2, P1-3, P1-4, P2-1, P2-3, P1-23, P1-24a |
+| §5.7 Permissions (401 read-only mode) | P1-18, P1-24a |
 | §6.1 Pick a field (record fetch, value lines, headers, key, non-JSON, field type/name proposal) | P1-17, P1-22, P2-7 (`adaptPick`) |
 | §6.2 Suggestions (id suggestions; discriminators) | P1-11, P1-22, P2-5, P2-7 |
-| §6.3 Typing an expression (autocomplete, header keys, Jayway beyond simple paths) | P1-17, P1-21, P1-16, P1-24 |
-| §7.1 Data modes (Latest 500, Timeline window, This message) | P1-18, P1-24, P2-9 |
-| §7.2 Endpoint extensions: `newest` without window, one row per position, `spread`, `windowTotal`, `sampleId`/410, `winners`, `compare`, `suggest`, entity-table sampling, supersede, executor API, `reason` | P1-1, P1-5, P1-6, P1-7, P1-8, P1-9, P1-10, P1-11 |
+| §6.3 Typing an expression (autocomplete incl. `entity_only` topics, header keys, Jayway beyond simple paths) | P1-17, P1-21, P1-16, P1-24a, P2-7 (`useTopicRuleSources`), P2-8 |
+| §7.1 Data modes (Latest 500, Timeline window — shared `editorWindow` default, This message) | P1-18, P1-24a, P2-7, P2-8, P2-9 |
+| §7.2 Endpoint extensions: `newest` without window, one row per position, `spread`, `windowTotal`, `sampleId`/410, `winners`, `compare`, `suggest`, entity-table sampling, supersede, executor API, `reason` | P1-1, P1-5, P1-6a, P1-6b, P1-7, P1-8, P1-9, P1-10, P1-11 |
 | §7.2 (P2) `messageTypes`, `typeHits`, `fieldIssues`, `suggest {kind}` | P2-4, P2-5 |
 | §7.3 Request lifecycle (debounce, latest wins, session header, stable sample, cache) | P1-18 |
-| §7.4 Limits shown | P1-19, P1-24 |
-| §7.5 Hits & misses view (lanes, renderer, optional props, coverage, messages table, per-rule stats) | P1-19, P1-20, P1-22, P1-24 |
-| §7.6 By entity view | P1-19, P1-22, P1-24 |
+| §7.4 Limits shown | P1-19, P1-24a |
+| §7.5 Hits & misses view (lanes, renderer, optional props, coverage, messages table, per-rule stats) | P1-19, P1-20, P1-22, P1-24a |
+| §7.6 By entity view | P1-19, P1-22, P1-24a |
 | §7.7 Coverage summary (entity, tagging, fields table) | P1-19, P2-7, P2-8 |
 | §7.8 Stored vs draft (compare; `erased` is P3) | P1-10, P1-19 |
 | §7.9 Encodings (stored text notes) | P1-22, P2-9 |
-| §7.10 Selected message verdict | P1-24, P2-7, P2-8 |
-| §8 Entity matcher editor (save summary, rename-only, general-mode banner, empty list) | P1-19, P1-24 |
+| §7.10 Selected message verdict | P1-24a, P2-7, P2-8 |
+| §8 Entity matcher editor (save summary, rename-only, general-mode banner, empty list) | P1-19, P1-24a |
 | §9.1 Tagging model (table rebuild, evaluation, `firstKey`, API, deprecations, release note) | P2-1, P2-2, P2-3 |
 | §9.2 Tagging editor | P2-7 |
 | §10 Indexed fields editor (type lock, rename, warnings, timeline hint, index-off banner, caps counter) | P2-8 |
-| §11.7 Erasure ledger (P1 writes: tables, keys, derived key, ledger before locks, `node_capabilities`, `/health`) | P1-13, P1-14 |
-| §11.8 Truncation watermark (after the delete, `truncation-not-recorded`, per incarnation) | P1-13, P1-14 |
+| §11.7 Erasure ledger (P1 writes: tables, keys, derived key, malformed key fails startup, ledger before locks, `erasure-not-recorded`, `node_capabilities` with reaping, cached `/health`) | P1-13, P1-14 |
+| §11.8 Truncation watermark (time taken before the delete, written after it, `truncation-not-recorded`, per incarnation; type delete writes none) | P1-13, P1-14 |
 | §11.9 `known_entities_rebuilds` (P1 write) | P1-13, P1-14 |
 | §13 Accessibility (list roles, handle names, live region, aria-hidden canvas, tables, dialogs) | P1-21, P1-22, P1-23 |
-| §14 Empty and error states (P1/P2 rows) | P1-24, P2-8 |
-| §15 API changes (P1, P2 rows); docs (`openapi.json`, `metadata-index.md`, `error-handling.md`, CLAUDE.md) | P1-1, P1-3, P1-4, P1-6, P1-9, P1-14, P2-3, P2-4, P2-5, P2-10 |
+| §14 Empty and error states (P1/P2 rows) | P1-24a, P2-8 |
+| §15 API changes (P1, P2 rows); docs (`openapi.json`, `metadata-index.md`, `error-handling.md`, CLAUDE.md) | P1-1, P1-3, P1-4, P1-6b, P1-9, P1-14, P2-3, P2-4, P2-5, P2-10 |
 | §16 Testing (P1/P2 items) | every task's Step 1; e2e P1-25, P2-10 |
 | Out of scope | §11 except the P1 ledger writes (P3), `complete_from`, compare `erased`, "Re-route a window…", §12 (P4) |
 
@@ -14044,9 +14725,17 @@ Claude-Session: https://claude.ai/code/session_01PykTRTyj47FBFHYSrD7XF4"
 
 - Placeholder scan: no "TBD"/"similar to"; where a task edits a large existing file it names the exact blocks to replace or
   delete and shows the replacement code; unused imports left by deletions are removed as the type check reports them.
-- Type consistency: `IndexPreviewService` records grow in P1-6 (final P1 shapes), P2-4 (`messageTypes`, `messageType`,
+- Type consistency: `IndexPreviewService` records grow in P1-6b (final P1 shapes), P2-4 (`messageTypes`, `messageType`,
   `messageTypeOrdinal`, `fieldIssues`, `typeHits`) and P2-5 (`Suggestion.labelFrom/purity/entropy`); every construction
   site of those records is updated in the task that grows them (`evaluate`, `compare`, `response`, `PreviewSuggester.ids`).
-  `RuleEditorProps.lockedTypes` (P1-24) is removed in P2-8; `adaptPick` is added in P2-7.
+  `RuleEditorProps.lockedTypes` (P1-24a) is removed in P2-8; `adaptPick` is added in P2-7.
+- Pre-flight review (`.superpowers/sdd/me-plan-preflight.md`) applied: user decisions 1–4 (spec §5.6, §7.1, §11.7, §16, §17
+  amended in the same commit); P1-6 and P1-24 split into a/b; P1-12 updates the existing expectations; P1-9 test is
+  deterministic (`waiters`), one sampling dispatch (`sampleWith`), capped session map; in-lock versions in P1-3/P1-4/P2-3;
+  bound `stored_in`, validated type names, batched `even` fetch, strict byte cap, `DuckLakeManager.CATALOG_NAME`;
+  `node_capabilities` reaping and `VARCHAR[]`; watermark time before the delete; cached `/health`; `erasure-not-recorded`;
+  P2 release notes; strict tagging preview source and entry-level duplicate field; one `FieldType`; deterministic hook
+  tests with an abort/stale-drop test; one `editorWindow` helper; `entity_only` autocomplete in the topic-level editors;
+  dead `lib/matchers.ts` helpers removed.
 - Known limit kept explicit: the indexed-field timeline hint is the local read rule only (the `/timeline/fields`
   confirmation with index reads on is not wired).

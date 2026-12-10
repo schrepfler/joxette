@@ -280,15 +280,19 @@ optimistic version to every rule list:
   `version` and `ETag` to `GET /v1/topics/{topic}/matchers` (tagging rules).
 - **Write:** the three `PUT`s accept `If-Match: "<version>"`. A mismatch is `412` with a new error code
   `ERR_PRECONDITION_FAILED` (a `JoxetteException` subclass, added to `docs/error-handling.md`) and the extension
-  `currentVersion`. Without `If-Match` the `PUT` is unconditional, as today (scripts keep working). `PUT`, `POST` and
-  `PATCH` responses carry the new version in the body and as `ETag`; `DELETE` keeps answering `204` without a body and
-  carries it as `ETag` only.
+  `currentVersion`. Without `If-Match` the `PUT` is unconditional, as today (scripts keep working). A conditional `PUT`
+  that loses to a concurrent writer of the same config database (DuckDB's write-write conflict, or a constraint
+  violation such as two writers both starting from an empty list) is also a `412`, with `reason: "concurrent-write"`
+  and no `currentVersion` (the winner may not have committed yet); the client reloads. `PUT` responses keep their array
+  body (backward-compatible) and carry the new version as `ETag` only; `POST` and `PATCH` responses carry it in the body
+  (`listVersion`) and as `ETag`; `DELETE` keeps answering `204` without a body and carries it as `ETag` only. Every
+  version a response names is computed in the same critical section as the write (amended 2026-12-10).
 - **Atomicity:** each `PUT` reads the stored list, computes its version, compares it with `If-Match` and replaces the
   list in **one** DuckDB transaction on the config connection (`ConfigTransactions.run`), so the check holds against
   every writer of that config database. Today that database is per process in multi-node deployments (Background), so
   the guarantee is per node there; it becomes cluster-wide when the config tables are shared (§19).
 - **CORS:** `WebConfig` adds `PATCH` to `allowedMethods` (the matcher and field `PATCH` endpoints exist but a cross-origin
-  UI can't call them today) and `exposedHeaders("ETag")`; the UI reads the version from the body anyway.
+  UI can't call them today) and `exposedHeaders("ETag")`: the UI reads a `PUT`'s new version from the `ETag` header.
 - **UI on 412:** a dialog "These matchers were changed after you opened them" with a side-by-side diff of their list
   and your draft, and three actions: *Load theirs* (discard the draft), *Keep mine* (re-send with the new version;
   draft rules whose `id` no longer exists are sent without one and listed: "#2 was deleted by someone else and will be
@@ -398,7 +402,7 @@ only; everything else defaults to the stored config on the server:
 | Mode | Request | Notes |
 |---|---|---|
 | Latest 500 | `sample: 500`, `spread: "newest"`, no `from`/`to` | The newest 500 recorded messages of the topic (a new request form, §7.2: no window, so no range lookup is needed, also for `entity_only` topics). Nothing recorded: empty state. |
-| Timeline window | `from`, `to` from the page's window bar, `sample: 2000`, `spread: "even"` | Evenly spread over the window (§7.2). Default window: the last 24 h clipped to the recorded range. |
+| Timeline window | `from`, `to` from the page's window bar, `sample: 2000`, `spread: "even"` | Evenly spread over the window (§7.2). Default window: the app's current time window when one is set (a fixed window, or a live span the user chose), else the last 24 h clipped to the recorded range (`/timeline/range`). |
 | This message | `messages: [{key, value, headers}]` | Handed over from the broker page (§3.3); partition 0, offset 0, current time (server rule). |
 
 Every request carries `compare: true` and, in the entity editor, `suggest: {type: <type>}` (the first one of a mode
@@ -958,6 +962,9 @@ CREATE TABLE IF NOT EXISTS node_capabilities (
   `[a-z0-9-]{1,32}`. Every node that serves erasures, previews (`erased`, §7.8) or re-route jobs needs the keys, not
   only compaction nodes.
 - The secrets never appear in `/config/runtime`, logs or `/health` (only key ids do).
+- A configured key that is malformed (no `<keyId>:`, a key id outside the pattern or `derived`, a secret that is not
+  base64 or shorter than 32 bytes) fails startup with a message naming the property and the key id, never the secret
+  (amended 2026-12-10). An unset key is not an error (below).
 - Digests must be stable across restarts and nodes, so there is no random per-process key (unlike the cursor signing
   key). When no key is set, erasures are **never blocked**: rows are written with a fixed derived key (key id
   `derived`, secret = SHA-256 of the constant `joxette-erasure-ledger-v1`) and a startup WARN says the ledger is guessable
@@ -1316,12 +1323,13 @@ or a running Joxette.
 - Tagging migration (P2): a pre-migration table keeps its evaluation order and labels; the `label_from` / `message_type`
   CHECK; duplicate rule (same source, expression, `labelFrom`); `labelFrom: value` label rules (length, charset → falls
   through); `labelFrom: firstKey` (parameterized: object, empty object, array, scalar, invalid JSON, duplicate key
-  anywhere, key failing the charset → no label and the next rule runs; key order as recorded); the rolling-upgrade `409`.
+  anywhere, key failing the charset → no label and the next rule runs; key order as recorded). (The rolling-upgrade `409`
+  is blocked on §19 with the gate it tests.)
 - Deletion ledger: digests stable across restarts; current, previous and `derived` keys all checked, looked up by digest;
   a ledger `key_id` no configured key provides is reported (WARN, `/health`) and blocks re-route jobs but not erasures or
   startup; erasures still succeed with no key (WARN); secrets absent from `/config/runtime`, logs and `/health`;
-  (P3) `complete_from` set only once every live node has the capability (a simulated old node keeps it unset); truncate and
-  type delete write `entity_truncations`; `POST /reroute-jobs` refuses without a key and refuses a window before
+  (P3) `complete_from` set only once every live node has the capability (a simulated old node keeps it unset); truncate
+  writes `entity_truncations` (type delete writes none, §11.8); `POST /reroute-jobs` refuses without a key and refuses a window before
   `complete_from` without the confirmation flag.
 - Re-route job on a real DuckLake (local `DATA_PATH`; inlining both on and off so inlined and Parquet rows are covered),
   written through the recorder's path:
@@ -1390,7 +1398,7 @@ Each phase ships on its own and leaves the product consistent.
 | Phase | Contents | Depends on |
 |---|---|---|
 | **P1** | Entity matcher editor (§4–§8): draft, list with DnD/keyboard, pick/suggest/type, both preview views, compare, save summary without the re-route button; preview extensions, executor API and list versions (§15 P1); `StreamLanes` / `ColourLegend` optional props; `SourceCard` read-only with "Edit matchers"; topic Settings "Entity sources" links; the deletion ledger writes (erasures, truncations), key properties, `node_capabilities`. **Release note:** set `joxette.security.erasure-ledger-key` on every node; the ledger is per process, so its guarantee is complete on single-process deployments and best-effort per node in clusters until §19; finish the rolling upgrade promptly (erasures served by older nodes during it are not recorded); repeat erasure requests made before or during it. Relies only on what works today. | Release C of the index (as built) |
-| **P2** | Tagging rules model and editor (§9) with its migration, CHECK, capability gate and rolling-upgrade / downgrade release note; indexed fields editor (§10); preview `messageTypes` / `fieldIssues` / discriminator suggestions; playground retired (§3.3). Relies only on what works today (the cluster-wide capability gate is left to §19). | P1 components |
+| **P2** | Tagging rules model and editor (§9) with its migration, CHECK, the `tagging-rules-v2` capability row and rolling-upgrade / downgrade release note (the enforced gate is blocked on §19); indexed fields editor (§10); preview `messageTypes` / `fieldIssues` / discriminator suggestions; playground retired (§3.3). Relies only on what works today (the cluster-wide capability gate is left to §19). | P1 components |
 | **P3 (blocked)** | Re-route job (§11) and its UI: planning, pauses with the recorder gate and in-flight generation accounting, lock lifetime, deltas, fencing; "Save, then re-route…" and "Save, then re-index…" in all editors; compare `erased`. The applied-rules reports and config wait (§11.11) may land late in P3 (interim fixed delay) but are required before P3 GA. | The spec "shared coordination state for clusters" and its implementation (§19); P1 (ledger, versions); P2 for the `messageTypes` scope (a P3 before P2 offers `index` only); the go/no-go load test for its defaults |
 | **P4** | `matcher:<type>` timeline wiring (§12), including the editors' "Open in timeline by matcher" link. | P1 editors (for the link); the server already has the dimension |
 
