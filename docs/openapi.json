@@ -2570,6 +2570,16 @@
               }
             }
           },
+          "503" : {
+            "description" : "`reason: \"truncation-not-recorded\"` (ERR_UPSTREAM_UNAVAILABLE): the rows WERE deleted, but the truncation watermark could not be written to the deletion ledger. Retrying is safe and expected: the repeat deletes nothing more and writes the watermark.",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "type" : "object"
+                }
+              }
+            }
+          },
           "500" : {
             "description" : "Database error",
             "content" : {
@@ -5530,7 +5540,7 @@
             }
           },
           "503" : {
-            "description" : "The write channel couldn't run the erasure (ERR_UPSTREAM_UNAVAILABLE): its maintenance queue is full, the work didn't start within 30 s, or the channel is stopped — nothing was changed; or the work is still running after 30 s — it will complete (compaction locks are released when it ends) and repeating the request confirms it and deletes the `known_entities` row.",
+            "description" : "ERR_UPSTREAM_UNAVAILABLE. With `reason: \"erasure-not-recorded\"`: the erasure could not be recorded in the deletion ledger, so nothing was deleted; repeat the request. Otherwise the write channel couldn't run the erasure: its maintenance queue is full, the work didn't start within 30 s, or the channel is stopped — nothing was changed; or the work is still running after 30 s — it will complete (compaction locks are released when it ends) and repeating the request confirms it and deletes the `known_entities` row.",
             "content" : {
               "application/problem+json" : {
                 "schema" : {

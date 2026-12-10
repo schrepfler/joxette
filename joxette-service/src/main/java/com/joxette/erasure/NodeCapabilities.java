@@ -79,6 +79,20 @@ public class NodeCapabilities {
         }
     }
 
+    /** Deletes this node's row (on deregistration); never throws. */
+    public void remove() {
+        try {
+            synchronized (duckDB) {
+                try (PreparedStatement ps = duckDB.prepareStatement("DELETE FROM node_capabilities WHERE node = ?")) {
+                    ps.setString(1, node);
+                    ps.executeUpdate();
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Could not delete node_capabilities for {}: {}", node, e.getMessage());
+        }
+    }
+
     /**
      * Deletes the rows of nodes that no longer have a {@code joxette_instances} row (instance ids are {@code hostname:pid},
      * so each restart writes a new row). The caller's own node is kept: its registry row may be re-inserted later.

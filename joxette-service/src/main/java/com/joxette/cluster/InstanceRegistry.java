@@ -161,6 +161,8 @@ public class InstanceRegistry {
             heartbeatThread.interrupt();
         }
         deleteSelf();
+        com.joxette.erasure.NodeCapabilities caps = nodeCapabilities;
+        if (caps != null) caps.remove();
     }
 
     // -------------------------------------------------------------------------

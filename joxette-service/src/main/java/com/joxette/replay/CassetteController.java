@@ -1731,6 +1731,10 @@ public class CassetteController {
             content = @Content(schema = @Schema(type = "string"))),
         @ApiResponse(responseCode = "409", description = "Compaction is currently in progress on this entity type's cassette or on a general table whose index must be cleared, or the delete kept conflicting with concurrent writes (ERR_CONFLICT) — nothing was deleted; retry shortly.",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
+        @ApiResponse(responseCode = "503", description = "`reason: \"truncation-not-recorded\"` (ERR_UPSTREAM_UNAVAILABLE): " +
+                "the rows WERE deleted, but the truncation watermark could not be written to the deletion ledger. " +
+                "Retrying is safe and expected: the repeat deletes nothing more and writes the watermark.",
+            content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))
     })
@@ -1777,7 +1781,9 @@ public class CassetteController {
                 "appeared while the delete was starting; or the delete kept conflicting with concurrent writes " +
                 "(commit conflicts after 5 attempts).",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
-        @ApiResponse(responseCode = "503", description = "The write channel couldn't run the erasure (ERR_UPSTREAM_UNAVAILABLE): " +
+        @ApiResponse(responseCode = "503", description = "ERR_UPSTREAM_UNAVAILABLE. With `reason: \"erasure-not-recorded\"`: " +
+                "the erasure could not be recorded in the deletion ledger, so nothing was deleted; repeat the request. " +
+                "Otherwise the write channel couldn't run the erasure: " +
                 "its maintenance queue is full, the work didn't start within 30 s, or the channel is stopped — " +
                 "nothing was changed; or the work is still running after 30 s — it will complete (compaction locks " +
                 "are released when it ends) and repeating the request confirms it and deletes the `known_entities` row.",

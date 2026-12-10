@@ -70,4 +70,13 @@ class InstanceRegistryNodeCapabilitiesTest {
         registry.sendHeartbeat();
         assertThat(capabilityRows(registry.getInstanceId())).isEqualTo(1);
     }
+
+    @Test
+    void deregisteringDeletesThisNodesRow() throws Exception {
+        registry.initialize();
+        registry.sendHeartbeat();
+        assertThat(capabilityRows(registry.getInstanceId())).isEqualTo(1);
+        registry.deregister();
+        assertThat(capabilityRows(registry.getInstanceId())).isZero();
+    }
 }

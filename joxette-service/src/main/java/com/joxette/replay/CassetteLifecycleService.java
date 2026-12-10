@@ -297,7 +297,10 @@ public class CassetteLifecycleService {
         // Spec 11.8: the watermark is written after the delete succeeded; a repeat deletes nothing more and writes it.
         if (erasureLedger != null) {
             try {
-                erasureLedger.recordTruncation(entityType, truncatedAt);
+                if (erasureLedger.recordTruncation(entityType, truncatedAt) == 0) {
+                    log.warn("Entity cassette '{}' was truncated but has no entity_type_configs row: no truncation "
+                            + "watermark was written", entityType);
+                }
             } catch (SQLException | RuntimeException e) {
                 throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
                         + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
@@ -378,8 +381,8 @@ public class CassetteLifecycleService {
      */
     public long deleteEntityFromCassette(String entityType, String entityId) throws SQLException {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
-        log.info("GDPR delete: removing entity type='{}' id='{}' from cassette and known_entities",
-                entityType, entityId);
+        // never the id: an erasure must not leave the erased id in the logs
+        log.info("GDPR delete: removing an entity of type='{}' from cassette and known_entities", entityType);
         // Spec 11.7: the ledger row goes first, before any lock: a failed delete then only blocks re-creation of an id
         // someone asked to erase, and the (idempotent) request is repeated anyway.
         if (erasureLedger != null) {
@@ -427,7 +430,7 @@ public class CassetteLifecycleService {
                     rows += ps.executeUpdate();
                 }
             }
-            log.info("GDPR delete complete: type='{}' id='{}' — {} total rows removed", entityType, entityId, rows);
+            log.info("GDPR delete complete: type='{}' — {} total rows removed", entityType, rows);
             return rows;
         } finally {
             if (!releaseLater[0]) held.forEach(compactionLocks::releaseExclusive);

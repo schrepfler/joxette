@@ -129,6 +129,76 @@ class CassetteLifecycleServiceLedgerTest {
         assertThat(count("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NOT NULL")).isEqualTo(1);
     }
 
+    @Test
+    void aRebuildThatFailsStillRecordsItsEnd() throws Exception {
+        ConfigRepository failing = org.mockito.Mockito.spy(config);
+        org.mockito.Mockito.doThrow(new SQLException("simulated")).when(failing).listEntityTypes();
+        CassetteLifecycleService broken = new CassetteLifecycleService(duckDB, new JoxetteProperties(), failing,
+                Optional.empty(), mock(RecordingCoordinator.class), new ObjectMapper(), locks, writeChannel,
+                new com.joxette.index.EntityIndexScrubService(duckDB, locks));
+        broken.setErasureLedger(ledger);
+        assertThatThrownBy(broken::rebuildKnownEntities).isInstanceOf(SQLException.class);
+        assertThat(count("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NOT NULL")).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NULL")).isZero();
+    }
+
+    /** The watermark predates the delete: the delete starts, time moves on, and the watermark is still at or before its start. */
+    @Test
+    void theTruncateWatermarkIsTakenBeforeTheDeleteAndWrittenAfterIt() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Instant> deleteStarted = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean watermarkDuringDelete = new java.util.concurrent.atomic.AtomicBoolean();
+        com.joxette.index.EntityIndexScrubService scrub = new com.joxette.index.EntityIndexScrubService(duckDB, locks) {
+            @Override
+            public long truncateEntityCassette(String type, java.util.Collection<String> mappedTopics) throws SQLException {
+                Instant start = Instant.now();
+                deleteStarted.set(start);
+                watermarkDuringDelete.set(ledger.latestTruncation(type).isPresent());
+                org.awaitility.Awaitility.await().until(() -> Instant.now().isAfter(start.plusMillis(5)));
+                return super.truncateEntityCassette(type, mappedTopics);
+            }
+        };
+        CassetteLifecycleService hooked = new CassetteLifecycleService(duckDB, new JoxetteProperties(), config,
+                Optional.empty(), mock(RecordingCoordinator.class), new ObjectMapper(), locks, writeChannel, scrub);
+        hooked.setErasureLedger(ledger);
+        hooked.truncateEntityCassette(TYPE);
+        assertThat(watermarkDuringDelete).isFalse();
+        assertThat(ledger.latestTruncation(TYPE)).hasValueSatisfying(t -> assertThat(t).isBeforeOrEqualTo(deleteStarted.get()));
+    }
+
+    @Test
+    void aTruncateOfATypeWithoutAConfigRowWarnsThatNoWatermarkWasWritten() throws Exception {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(CassetteLifecycleService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs = new ch.qos.logback.core.read.ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("DELETE FROM entity_type_configs");
+        }
+        try {
+            service.truncateEntityCassette(TYPE);
+        } finally {
+            logger.detachAppender(logs);
+        }
+        assertThat(ledger.latestTruncation(TYPE)).isEmpty();
+        assertThat(logs.list).anyMatch(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN
+                && e.getFormattedMessage().contains("no truncation watermark"));
+    }
+
+    @Test
+    void theGdprDeleteLogsNeverNameTheErasedId() throws Exception {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(CassetteLifecycleService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs = new ch.qos.logback.core.read.ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "secret-id-77", 0, null, "feed", 0, 1, Instant.now(), Instant.now(), "k", new byte[0]);
+        try {
+            assertThat(service.deleteEntityFromCassette(TYPE, "secret-id-77")).isEqualTo(1);
+        } finally {
+            logger.detachAppender(logs);
+        }
+        assertThat(logs.list).isNotEmpty().noneMatch(e -> e.getFormattedMessage().contains("secret-id-77"));
+    }
+
     long count(String sql) throws Exception {
         try (Statement st = duckDB.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();

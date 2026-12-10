@@ -528,7 +528,8 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
 
 - A GDPR delete (`DELETE /v1/cassettes/entities/{type}/{id}`) first inserts `(entity_type, key_id,
   HMAC-SHA-256(key, type || 0x00 || id))` into `entity_erasures` (`ON CONFLICT DO NOTHING`, shared connection), then
-  takes its compaction locks and deletes. The id itself is never stored.
+  takes its compaction locks and deletes. The id itself is never stored. A ledger row can therefore exist while the
+  entity's data remains, when the delete then failed (`409`/`503`); repeating the request completes it.
 - An entity truncate writes `entity_truncations (entity_type, incarnation = entity_type_configs.created_at,
   truncated_at)` after its delete; if that write fails it answers `503` with `reason: "truncation-not-recorded"` and is
   repeated (it deletes nothing more and writes the watermark). Entity-type delete writes no watermark: it ends the
