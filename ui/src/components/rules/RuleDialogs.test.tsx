@@ -13,7 +13,7 @@ describe('SaveSummaryDialog', () => {
       lines={['They apply to messages recorded from now on.', '27 of the 2,000 previewed messages would get a different fixture id than the one stored']}
       waiting={false} previewFailed={false} saving={false} onCancel={() => {}} onSave={onSave} />)
     expect(screen.getByRole('dialog', { name: 'Save 3 matchers for fixture?' })).toBeTruthy()
-    expect(screen.getByText(/27 of the 2,000/).getAttribute('title')).toBe('20 changed · 5 gained · 2 lost')
+    expect(screen.getByText('20 changed · 5 gained · 2 lost')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(onSave).toHaveBeenCalled()
   })
@@ -22,17 +22,35 @@ describe('SaveSummaryDialog', () => {
     render(<SaveSummaryDialog title="t" lines={[]} compareDetail={null} waiting previewFailed saving={false}
       onCancel={() => {}} onSave={() => {}} />)
     expect(screen.getByRole('status').textContent).toBe('Waiting for the preview of this draft…')
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText(/The latest preview failed/)).toBeTruthy()
   })
 
-  it('cancels with the button and Escape; saving disables Save', () => {
+  it('a failed preview still lets you save; no lines renders no list', () => {
+    render(<SaveSummaryDialog title="t" lines={[]} compareDetail={null} waiting={false} previewFailed saving={false}
+      onCancel={() => {}} onSave={() => {}} />)
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('cancels with the button and Escape', () => {
+    const onCancel = vi.fn()
+    render(<SaveSummaryDialog title="t" lines={[]} compareDetail={null} waiting={false} previewFailed={false} saving={false}
+      onCancel={onCancel} onSave={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(2)
+  })
+
+  it('while saving, Cancel is disabled and Escape and the overlay do nothing', () => {
     const onCancel = vi.fn()
     render(<SaveSummaryDialog title="t" lines={[]} compareDetail={null} waiting={false} previewFailed={false} saving
       onCancel={onCancel} onSave={() => {}} />)
     expect((screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(onCancel).toHaveBeenCalledTimes(2)
+    fireEvent.click(document.querySelector('.jx-overlay')!)
+    expect(onCancel).not.toHaveBeenCalled()
   })
 })
 
@@ -51,6 +69,14 @@ describe('VersionConflictDialog', () => {
     expect(actions.onKeepMine).toHaveBeenCalled()
     expect(actions.onLoadTheirs).toHaveBeenCalled()
     expect(actions.onReview).toHaveBeenCalled()
+  })
+
+  it('focuses the safe action (Review) on open, and takes an irregular plural', () => {
+    render(<VersionConflictDialog noun="query" nounPlural="queries" theirs={[]} mine={[]} recreated={[]}
+      onLoadTheirs={() => {}} onKeepMine={() => {}} onReview={() => {}} />)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review' }))
+    expect(screen.getByRole('dialog', { name: 'These queries were changed after you opened them' })).toBeTruthy()
+    expect(screen.getAllByText('(empty)')).toHaveLength(2)
   })
 
   it('Escape reviews; nothing re-created shows no note', () => {

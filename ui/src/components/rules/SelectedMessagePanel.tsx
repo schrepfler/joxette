@@ -63,6 +63,7 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
   const loaded = supplied != null || record.isSuccess
   const field = pick.mode === 'field'
   const headerOffered = (key: string) => !readOnly && (!field || HEADER_NAME.test(key))
+  // header values are text: proposeFieldType only upgrades an ISO timestamp, a numeric-looking header stays string
   const pickHeader = (key: string, value: string): NewRule => (field
     ? { name: proposeFieldName([key], pick.takenNames), source: 'header', expression: key, type: proposeFieldType(value) }
     : { name: null, source: 'header', expression: key })
