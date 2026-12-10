@@ -53,10 +53,10 @@ public final class ConfigTransactions {
      *
      * <p>Any failure rolls back, an {@link Error} included (in this driver {@code setAutoCommit(true)} COMMITs an open
      * transaction, so skipping the rollback would persist the partial work). The failure thrown is always the first one
-     * ({@code work}'s or the COMMIT's), unchanged; a failing rollback or autocommit restore is attached as suppressed. DuckDB ends the transaction itself when a COMMIT fails (e.g. a UNIQUE violation
-     * against another connection's committed rows), but the driver still believes one is running and would then neither
-     * roll back nor start the next transaction, leaving the connection silently non-transactional; {@link #rollback}
-     * resynchronises it.
+     * ({@code work}'s or the COMMIT's), unchanged; a failing rollback or autocommit restore is attached as suppressed.
+     * DuckDB ends the transaction itself when a COMMIT fails (e.g. a UNIQUE violation against another connection's
+     * committed rows), but the driver still believes one is running and would then neither roll back nor start the next
+     * transaction, leaving the connection silently non-transactional; {@link #rollback} resynchronises it.
      */
     public static void run(Connection duckDB, SqlWork work) throws SQLException {
         synchronized (duckDB) {
