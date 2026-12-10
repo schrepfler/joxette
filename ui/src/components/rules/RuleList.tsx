@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
 import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge'
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge'
@@ -81,6 +81,11 @@ export function RuleList(p: RuleListProps) {
     el?.scrollIntoView?.({ block: 'nearest' })
   }, [p.focusKey])
 
+  // Turning read-only closes an open edit (its changes are dropped) and an open menu.
+  useEffect(() => {
+    if (p.readOnly) { setEditing(null); setMenu(null) }
+  }, [p.readOnly])
+
   const move = (key: string, to: number, focusHandle = false) => {
     const from = keysRef.current.indexOf(key)
     if (from < 0 || to < 0 || to >= keysRef.current.length || to === from) return
@@ -123,8 +128,9 @@ export function RuleList(p: RuleListProps) {
       <ol role="list" className="rl-list" aria-label={`${cap(p.kind.nounPlural)} in evaluation order`}>
         {p.draft.rules.length === 0 && <li className="rl-empty">{p.emptyText}</li>}
         {p.draft.rules.map((r, i) => (
-          <RuleRow key={r.key} rule={r} index={i} props={p} keysRef={keysRef} editing={editing === r.key}
-            menuOpen={menu === r.key} onEdit={on => setEditing(on ? r.key : null)} onMenu={on => setMenu(on ? r.key : null)}
+          <RuleRow key={r.key} rule={r} index={i} props={p} keysRef={keysRef} editing={!p.readOnly && editing === r.key}
+            otherEditing={editing != null && editing !== r.key}
+            menuOpen={!p.readOnly && menu === r.key} onEdit={on => setEditing(on ? r.key : null)} onMenu={on => setMenu(on ? r.key : null)}
             onMove={move} onDelete={() => remove(r, i)}
             register={el => { if (el) rows.current.set(r.key, el); else rows.current.delete(r.key) }} />
         ))}
@@ -137,7 +143,8 @@ export function RuleList(p: RuleListProps) {
             return (
               <li key={r.key}>
                 Removed: #{position + 1}{label === `#${position + 1}` ? '' : ` ${label}`}{' '}
-                <button type="button" disabled={p.readOnly} onClick={() => undo(r)}>Undo</button>
+                <button type="button" disabled={p.readOnly} onClick={() => undo(r)}
+                  aria-label={`Undo removal of #${position + 1}${label === `#${position + 1}` ? '' : ` ${label}`}`}>Undo</button>
                 {r.id != null && <span> (re-adding creates a new {p.kind.noun} id; use Undo to keep the old one)</span>}
               </li>
             )
@@ -155,12 +162,14 @@ export function RuleList(p: RuleListProps) {
   )
 }
 
-function RuleRow({ rule, index, props: p, keysRef, editing, menuOpen, onEdit, onMenu, onMove, onDelete, register }: {
+function RuleRow({ rule, index, props: p, keysRef, editing, otherEditing, menuOpen, onEdit, onMenu, onMove, onDelete, register }: {
   rule: DraftRule
   index: number
   props: RuleListProps
   keysRef: React.RefObject<string[]>
   editing: boolean
+  /** Another row's inline editor is open: this row's Edit waits until it is applied or cancelled. */
+  otherEditing: boolean
   menuOpen: boolean
   onEdit(on: boolean): void
   onMenu(on: boolean): void
@@ -176,6 +185,8 @@ function RuleRow({ rule, index, props: p, keysRef, editing, menuOpen, onEdit, on
   onMoveRef.current = onMove
   const label = p.kind.label(rule, index)
   const noun = p.kind.noun
+  const id = useId()
+  const named = `${noun} ${index + 1}, ${label}`
 
   // Re-run when the inline editor closes: the handle is a new element then.
   useEffect(() => {
@@ -185,7 +196,7 @@ function RuleRow({ rule, index, props: p, keysRef, editing, menuOpen, onEdit, on
     const stopDrag = draggable({ element: el, dragHandle: h, getInitialData: () => ({ [RULE_DND]: true, key: rule.key }) })
     const stopDrop = dropTargetForElements({
       element: el,
-      canDrop: ({ source }) => source.data[RULE_DND] === true,
+      canDrop: ({ source }) => source.data[RULE_DND] === true && (keysRef.current ?? []).includes(source.data.key as string),
       getData: ({ input }) => attachClosestEdge({ [RULE_DND]: true, key: rule.key }, { element: el, input, allowedEdges: ['top', 'bottom'] }),
       onDrag: ({ self, source }) => setEdge(source.data.key === rule.key ? null : extractClosestEdge(self.data)),
       onDragLeave: () => setEdge(null),
@@ -215,33 +226,42 @@ function RuleRow({ rule, index, props: p, keysRef, editing, menuOpen, onEdit, on
   const conflicts = p.conflicts.get(rule.key) ?? 0
   const rowIssues = issuesFor(p.issues, rule.key)
   const last = (keysRef.current?.length ?? 0) - 1
+  const issueLines = rowIssues.map((issue, i) => (
+    <div key={`${i}-${issue.field}`} id={`${id}-issue-${i}`} className={`rl-issue ${issue.severity}`}>{issue.message}</div>
+  ))
+  const describedBy = [...(editing ? [] : [`${id}-stat`]), ...rowIssues.map((_, i) => `${id}-issue-${i}`)].join(' ')
   return (
     <li ref={el => { ref.current = el; register(el) }} tabIndex={0} data-key={rule.key}
       className={`rl-row${edge ? ` drop-${edge}` : ''}`} aria-label={`${cap(noun)} ${index + 1}, ${label}`}
-      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-describedby={describedBy || undefined}
       onKeyDown={e => { if (e.target === e.currentTarget) altMove(e, false) }}>
       {editing ? (
         <RuleForm kind={p.kind} initial={{ name: rule.name, labelFrom: rule.labelFrom, source: rule.source, expression: rule.expression, type: rule.type }}
           submitLabel="Apply" options={p.form} idPrefix={rule.key} lockedType={p.lockedTypes?.has(rule.key) ?? false}
           onCancel={() => { onEdit(false); ref.current?.focus() }}
-          onSubmit={patch => { p.dispatch({ type: 'edit', key: rule.key, patch }); onEdit(false); ref.current?.focus() }} />
-      ) : (
+          onSubmit={patch => { p.dispatch({ type: 'edit', key: rule.key, patch }); onEdit(false); ref.current?.focus() }}
+          issues={rowIssues} />
+      ) : null}
+      {editing && issueLines}
+      {!editing && (
         <>
           <button ref={handle} type="button" className="rl-handle" aria-label={`Reorder ${noun} ${index + 1}, ${label}`}
             aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" disabled={p.readOnly} onKeyDown={e => altMove(e, true)}>⠿</button>
           <span className="rl-pos">{index + 1}</span>
           <span className="rl-source">{rule.source}</span>
           <code className="rl-expr">{rule.source === 'key' ? '(the key)' : rule.labelFrom === 'firstKey' ? 'first object key' : rule.expression}</code>
-          {marker && <span className="rl-marker">{marker}</span>}
+          <span className="rl-marker">{marker ?? ''}</span>
           {conflicts > 0 ? <span className="rl-badge">{conflicts} {conflicts === 1 ? 'conflict' : 'conflicts'}</span> : <span />}
-          <button type="button" aria-label={`Edit ${noun} ${label}`} disabled={p.readOnly} onClick={() => onEdit(true)}>✎</button>
-          <button type="button" aria-label={`Delete ${noun} ${label}`} disabled={p.readOnly} onClick={onDelete}>×</button>
-          <button ref={more} type="button" aria-label={`More actions for ${noun} ${label}`} aria-haspopup="menu" aria-expanded={menuOpen}
-            disabled={p.readOnly} onClick={() => onMenu(!menuOpen)}>⋯</button>
-          <div className="rl-stat">{p.stats.get(rule.key) ?? `${label} · not in the preview yet`}</div>
-          {rowIssues.map(issue => <div key={issue.message} className={`rl-issue ${issue.severity}`}>{issue.message}</div>)}
+          <button type="button" aria-label={`Edit ${named}`} disabled={p.readOnly || otherEditing}
+            title={otherEditing ? 'Apply or cancel the open edit first' : undefined} onClick={() => onEdit(true)}>✎</button>
+          <button type="button" aria-label={`Delete ${named}`} disabled={p.readOnly} onClick={onDelete}>×</button>
+          <button ref={more} type="button" aria-label={`More actions for ${named}`} aria-haspopup="menu" aria-expanded={menuOpen}
+            disabled={p.readOnly || last < 1} onClick={() => onMenu(!menuOpen)}
+            onKeyDown={e => { if (e.key === 'Escape' && menuOpen) { e.preventDefault(); e.stopPropagation(); onMenu(false) } }}>⋯</button>
+          <div id={`${id}-stat`} className="rl-stat">{p.stats.get(rule.key) ?? `${label} · not in the preview yet`}</div>
+          {issueLines}
           {menuOpen && (
-            <RowMenu label={`Actions for ${noun} ${label}`} trigger={more} onClose={() => onMenu(false)} items={[
+            <RowMenu label={`Actions for ${named}`} trigger={more} onClose={() => onMenu(false)} items={[
               { label: 'Move up', disabled: index === 0, run: () => onMove(rule.key, index - 1) },
               { label: 'Move down', disabled: index === last, run: () => onMove(rule.key, index + 1) },
             ]} />
@@ -285,7 +305,9 @@ function RowMenu({ label, items, trigger, onClose }: {
           e.stopPropagation()
           const list = enabled()
           const at = list.indexOf(document.activeElement as HTMLButtonElement)
-          list[(at + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length]?.focus()
+          const next = at < 0 ? (e.key === 'ArrowDown' ? 0 : list.length - 1)
+            : (at + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length
+          list[next]?.focus()
         } else if (e.key === 'Tab') onClose()
       }}
       onBlur={e => {

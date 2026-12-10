@@ -1,7 +1,7 @@
 import { useState, type KeyboardEvent } from 'react'
 import { StreamCombobox } from '../stream/StreamCombobox'
 import type { FieldType, LabelFrom, NewRule, RuleSource } from '../../lib/ruleDraft'
-import { SOURCES, type RuleKind } from '../../lib/ruleKinds'
+import { SOURCES, type RuleIssue, type RuleKind } from '../../lib/ruleKinds'
 
 export interface RuleFormOptions {
   /** `source: value` suggestions (normalised field paths). */
@@ -21,7 +21,7 @@ const LABEL_FROM: { value: LabelFrom; label: string }[] = [
 ]
 
 /** Spec 5.3: the inline editor of one rule (and the add row); Enter applies, Escape cancels. */
-export function RuleForm({ kind, initial, submitLabel, options, lockedType = false, onSubmit, onCancel, idPrefix }: {
+export function RuleForm({ kind, initial, submitLabel, options, lockedType = false, onSubmit, onCancel, idPrefix, issues = [] }: {
   kind: RuleKind
   initial: NewRule
   submitLabel: string
@@ -30,8 +30,12 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
   onSubmit(rule: NewRule): void
   onCancel?(): void
   idPrefix: string
+  /** This rule's issues: the matching fields are marked `aria-invalid`. */
+  issues?: RuleIssue[]
 }) {
-  const [rule, setRule] = useState<NewRule>(initial)
+  // Indexed fields always have a type: the select shows `string` when none is set, so that is what is submitted.
+  const [rule, setRule] = useState<NewRule>(kind.id === 'fields' ? { ...initial, type: initial.type ?? 'string' } : initial)
+  const invalid = (field: RuleIssue['field']) => issues.some(i => i.field === field && i.severity === 'error') || undefined
   const set = (patch: Partial<NewRule>) => setRule(r => ({ ...r, ...patch }))
   const submit = (expression = rule.expression) => onSubmit({ ...rule, expression: rule.source === 'key' ? null : expression })
   const keys = (e: KeyboardEvent) => {
@@ -52,13 +56,13 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
       {showName && (
         <span className="rl-field"><span aria-hidden="true">{nameLabel}</span>
           <input aria-label={idPrefix === 'new' ? `New ${kind.noun} ${nameLabel.toLowerCase()}` : nameLabel}
-            value={rule.name ?? ''} placeholder={kind.id === 'entity' ? 'optional' : ''} onKeyDown={keys}
+            aria-invalid={invalid('name')} value={rule.name ?? ''} placeholder={kind.id === 'entity' ? 'optional' : ''} onKeyDown={keys}
             onChange={e => set({ name: e.target.value })} />
         </span>
       )}
       {kind.id === 'tagging' && (
         <span className="rl-field"><span aria-hidden="true">Label from</span>
-          <select aria-label={`${prefixLabel}label from`} value={rule.labelFrom ?? 'literal'} onKeyDown={keys}
+          <select aria-label={`${prefixLabel}label from`} aria-invalid={invalid('labelFrom')} value={rule.labelFrom ?? 'literal'} onKeyDown={keys}
             onChange={e => {
               const labelFrom = e.target.value as LabelFrom
               set(labelFrom === 'firstKey' ? { labelFrom, source: 'value', expression: null, name: null }
@@ -69,20 +73,20 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
         </span>
       )}
       <span className="rl-field"><span aria-hidden="true">Source</span>
-        <select aria-label={idPrefix === 'new' ? `New ${kind.noun} source` : 'Source'} value={rule.source} disabled={firstKey}
+        <select aria-label={idPrefix === 'new' ? `New ${kind.noun} source` : 'Source'} aria-invalid={invalid('source')} value={rule.source} disabled={firstKey}
           onKeyDown={keys} onChange={e => set({ source: e.target.value as RuleSource })}>
           {SOURCES.map(s => <option key={s} value={s}>{s}</option>)}
         </select>
       </span>
       {rule.source === 'value' && !firstKey && (
         <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
-          placeholder="$.a.b" size={28} cancelOnEscape onCancel={onCancel}
+          placeholder="$.a.b" size={28} invalid={invalid('expression')} onCancel={onCancel}
           onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }}
           localOptions={t => options.valuePaths.filter(p => p.toLowerCase().includes(t.toLowerCase())).slice(0, 50).map(value => ({ value }))} />
       )}
       {rule.source === 'header' && (
         <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
-          placeholder="header name" size={24} cancelOnEscape onCancel={onCancel}
+          placeholder="header name" size={24} invalid={invalid('expression')} onCancel={onCancel}
           onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }}
           suggest={(t, signal) => options.headerKeys(t, signal).then(keysFound => keysFound.map(value => ({ value })))}
           suggestKey={['rule-editor', 'header-keys', options.scope]} />
@@ -90,7 +94,7 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
       {rule.source === 'key' && <span className="rl-expr">(the key)</span>}
       {kind.id === 'fields' && (
         <span className="rl-field"><span aria-hidden="true">Type</span>
-          <select aria-label={idPrefix === 'new' ? 'New field type' : 'Type'} value={rule.type ?? 'string'} disabled={lockedType}
+          <select aria-label={idPrefix === 'new' ? 'New field type' : 'Type'} aria-invalid={invalid('type')} value={rule.type ?? 'string'} disabled={lockedType}
             title={lockedType ? "A field's type can't change (it would break its statistics); add a new name instead" : undefined}
             onKeyDown={keys} onChange={e => set({ type: e.target.value as FieldType })}>
             {FIELD_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
