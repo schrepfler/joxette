@@ -28,6 +28,16 @@ class PreviewSampleCacheTest {
     }
 
     @Test
+    void keysAndHeaderKeysCountTheirUtf8Bytes() {
+        KafkaMessage m = new KafkaMessage("feed", 0, 0, 0, "\u00e9\u20ac", new byte[3],
+                List.of(new KafkaMessage.Header("\u00fc", new byte[2])));
+        PreviewSampleCache cache = new PreviewSampleCache(1000, PreviewSampleCache.TTL, new MutableClock());
+        cache.put("feed", "general", "spec", new PreviewSampler.Sample(
+                List.of(new PreviewSampler.SampledMessage(m, null, null, true)), false, null, "general", Instant.EPOCH));
+        assertThat(cache.totalBytes()).isEqualTo(3 + (2 + 3) + (2 + 2));   // value, key é€, header ü + value
+    }
+
+    @Test
     void anEntryLivesFiveMinutesAfterItsLastUse() {
         MutableClock clock = new MutableClock();
         PreviewSampleCache cache = new PreviewSampleCache(1000, PreviewSampleCache.TTL, clock);

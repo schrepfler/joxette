@@ -162,10 +162,27 @@ final class PreviewSampler {
 
     /** A sampled (recorded) or supplied ({@code recorded = false}) message with what is stored about it. */
     record SampledMessage(KafkaMessage message, String storedMessageType, String storedIn, boolean recorded) {
+        /** Value and header value bytes plus the UTF-8 length of the key and header keys (the sample cache's unit). */
         long bytes() {
             long n = message.value() == null ? 0 : message.value().length;
-            if (message.key() != null) n += message.key().length();
-            for (KafkaMessage.Header h : message.headers()) n += h.key().length() + (h.value() == null ? 0 : h.value().length);
+            n += utf8Length(message.key());
+            for (KafkaMessage.Header h : message.headers()) n += utf8Length(h.key()) + (h.value() == null ? 0 : h.value().length);
+            return n;
+        }
+
+        /** Without encoding: 1 byte per char below U+0080, 2 below U+0800, 4 per surrogate pair, else 3. */
+        static long utf8Length(String s) {
+            if (s == null) return 0;
+            long n = 0;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < 0x80) n += 1;
+                else if (c < 0x800) n += 2;
+                else if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    n += 4;
+                    i++;
+                } else n += 3;
+            }
             return n;
         }
 

@@ -17,6 +17,7 @@ import com.joxette.replay.KafkaMessage;
 import com.joxette.replay.MessageRouter;
 import com.joxette.timeline.CancelToken;
 import com.joxette.timeline.Deadline;
+import com.joxette.timeline.QueryCancelledException;
 import com.joxette.timeline.StreamQueryExecutor;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +36,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /**
  * Spec 6.4 / matcher-editor spec 7.2 preview: evaluates a candidate index config (fields and/or per-type matcher lists,
@@ -77,6 +79,9 @@ public class IndexPreviewService {
     public static final String TRUNCATED_BYTES = "bytes";
     public static final String SPREAD_NEWEST = "newest";
     public static final String SPREAD_EVEN = "even";
+    /** Spec 7.2 Supersede: the editor session a preview belongs to (a UUID from the UI; 1-64 letters, digits, dashes). */
+    public static final String SESSION_HEADER = "X-Joxette-Preview-Session";
+    private static final Pattern SESSION = Pattern.compile("[A-Za-z0-9-]{1,64}");
     /** Window bounds outside years 1..9999 overflow the microsecond conversion or DuckDB's timestamps: a 400. */
     static final Instant MIN_BOUND = Instant.parse("0001-01-01T00:00:00Z");
     static final Instant MAX_BOUND = Instant.parse("9999-12-31T23:59:59.999999Z");
@@ -160,6 +165,7 @@ public class IndexPreviewService {
     private final Duration budget;
     private final PreviewSampler sampler;
     private final PreviewSampleCache cache;
+    private final PreviewSessions sessions;
 
     @Autowired
     public IndexPreviewService(ConfigRepository config, IndexConfigRepository index, MessageRouter router,
@@ -183,9 +189,22 @@ public class IndexPreviewService {
         this.sampler = new PreviewSampler(executor, maxSampleBytes, clock);
         this.cache = new PreviewSampleCache(properties.getIndex().getPreview().getSampleCacheBytes().toBytes(),
                 PreviewSampleCache.TTL, clock);
+        this.sessions = new PreviewSessions(clock);
     }
 
     public PreviewResponse preview(String topic, PreviewRequest req) throws SQLException {
+        return preview(topic, req, null);
+    }
+
+    /**
+     * {@code session} (the {@value #SESSION_HEADER} header, optional): a newer request of the same session cancels this
+     * one's evaluation (409 {@code superseded}) and attaches to (same topic, source and spec) or cancels its in-flight
+     * sampling.
+     */
+    public PreviewResponse preview(String topic, PreviewRequest req, String session) throws SQLException {
+        if (session != null && !SESSION.matcher(session).matches()) {
+            throw ValidationException.field(SESSION_HEADER, "must be 1-64 letters, digits or dashes");
+        }
         TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
         if (req == null) throw ValidationException.field("body", "is required");
         boolean supplied = req.messages() != null;
@@ -199,18 +218,34 @@ public class IndexPreviewService {
         List<TopicIndexPlan.EntityRule> stored = storedRules(topic, tc);   // read once: the candidate and the sample source
         TopicIndexPlan candidate = candidate(topic, tc, req, stored);
         List<Warning> warnings = warnings(topic, tc, candidate);
+        SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);   // validated before superseding anything
+        CancelToken evaluation = sessions.beginEvaluation(session);
         PreviewSampler.Sample sample;
         String sampleId = null;
         if (supplied) {
             sample = new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null);
         } else {
-            PreviewSampleCache.Entry entry = req.sampleId() != null
-                    ? cached(topic, tc, req.sampleId())
-                    : sampleAndCache(topic, tc, stored, req, Deadline.in(SAMPLING_BUDGET), new CancelToken());
+            PreviewSampleCache.Entry entry;
+            if (req.sampleId() != null) {
+                entry = cached(topic, tc, req.sampleId());
+            } else {
+                String kind = sourceKind(tc);
+                String key = spec.key(kind);
+                PreviewSampler.Source source = source(topic, tc, stored);
+                Deadline deadline = Deadline.in(SAMPLING_BUDGET);
+                try {
+                    // the session key names the topic: a session previewing two topics never shares their samples
+                    entry = sessions.sample(session, topic + "|" + key,
+                            token -> cache.put(topic, kind, key, sampleWith(source, spec, deadline, token)));
+                } catch (QueryCancelledException e) {
+                    throw superseded();
+                }
+            }
             sample = entry.sample();
             sampleId = entry.id();
         }
-        Evaluated ev = evaluate(candidate, sample.messages(), new CancelToken(), req.suggest() != null);
+        if (evaluation.isCancelled()) throw superseded();
+        Evaluated ev = evaluate(candidate, sample.messages(), evaluation, req.suggest() != null);
         return response(candidate, topic, sample, ev, warnings, sampleId, null, List.of(), false);
     }
 
@@ -222,14 +257,6 @@ public class IndexPreviewService {
             throw ValidationException.field("sampleId", "belongs to another topic or sample source; request a new sample");
         }
         return e;
-    }
-
-    /** Samples {@code req} and caches the messages (not their parse trees) under a new sampleId. */
-    PreviewSampleCache.Entry sampleAndCache(String topic, TopicConfig tc, List<TopicIndexPlan.EntityRule> stored,
-                                            PreviewRequest req, Deadline deadline, CancelToken token) {
-        String kind = sourceKind(tc);
-        SampleSpec spec = spec(req);
-        return cache.put(topic, kind, spec.key(kind), sampleWith(source(topic, tc, stored), spec, deadline, token));
     }
 
     private PreviewResponse response(TopicIndexPlan candidate, String topic, PreviewSampler.Sample sample, Evaluated ev,

@@ -572,4 +572,25 @@ class IndexPreviewServiceTest {
         }
         return sb.toString();
     }
+
+    @Test
+    void aMalformedSessionIdIs400() {
+        assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, List.of(),
+                null, null, null), "not a uuid!")).isInstanceOf(ValidationException.class).hasMessageContaining("Session");
+    }
+
+    @Test
+    void aSessionSharesNothingAcrossTopics() throws Exception {
+        config.upsertTopic("feed2", "general", false);
+        DuckDBTestSupport.createGeneralCassetteTable(conn, "feed2");
+        DuckDBTestSupport.insertCassetteRow(conn, "feed2", 0, 7, T0, T0, "k7",
+                "{\"fixtureId\":\"7\"}".getBytes(StandardCharsets.UTF_8));
+        var latest = new IndexPreviewService.PreviewRequest(null, null, null, null, null, 10);
+        String session = "0b9c6a8e-3f7e-4c7a-9f63-1b2a3c4d5e6f";
+
+        assertThat(service.preview("feed", latest, session).messages()).extracting(IndexPreviewService.MessageResult::offset)
+                .containsExactly(2L, 1L);
+        assertThat(service.preview("feed2", latest, session).messages()).extracting(IndexPreviewService.MessageResult::offset)
+                .containsExactly(7L);
+    }
 }

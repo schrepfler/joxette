@@ -96,6 +96,15 @@ class ProblemReasonExtensionTest {
     }
 
     @Test
+    void sampleExpired_echoesOnlyAWellFormedSampleId() {
+        String id = "0b9c6a8e-3f7e-4c7a-9f63-1b2a3c4d5e6f";
+        assertThat(new SampleExpiredException(id).detail()).contains("'" + id + "'");
+        String hostile = "<script>alert(1)</script>" + "x".repeat(10_000);
+        assertThat(new SampleExpiredException(hostile).detail()).doesNotContain("script").hasSizeLessThan(200);
+        assertThat(new SampleExpiredException(null).reason()).isEqualTo("sample-expired");
+    }
+
+    @Test
     void sampleExpiredIs410WithItsReason() throws Exception {
         mvc.perform(get("/expired"))
                 .andExpect(status().isGone())

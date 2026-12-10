@@ -1402,13 +1402,18 @@ public class JoxetteProperties {
         /** {@code joxette.index.preview.*}: the matcher editor preview (spec 7.2). */
         public static class Preview {
             /**
-             * Message bytes of preview samples kept per node for {@code sampleId} reuse (LRU, 5 min after last use).
-             * Budget about twice this in heap for Java object overhead.
+             * Message bytes of preview samples kept per node for {@code sampleId} reuse (LRU, 5 min after last use):
+             * value, key and header bytes (UTF-8 for key and header keys). Budget about twice this in heap for Java
+             * object overhead. Must be positive: there is no "disabled" value (a sample larger than the cap still
+             * answers its own request and is the first evicted by the next one).
              */
             private org.springframework.util.unit.DataSize sampleCacheBytes = org.springframework.util.unit.DataSize.ofMegabytes(256);
 
             public org.springframework.util.unit.DataSize getSampleCacheBytes() { return sampleCacheBytes; }
             public void setSampleCacheBytes(org.springframework.util.unit.DataSize sampleCacheBytes) {
+                if (sampleCacheBytes != null && sampleCacheBytes.toBytes() <= 0) {
+                    throw new IllegalArgumentException("joxette.index.preview.sample-cache-bytes must be > 0, got " + sampleCacheBytes);
+                }
                 this.sampleCacheBytes = sampleCacheBytes == null ? org.springframework.util.unit.DataSize.ofMegabytes(256) : sampleCacheBytes;
             }
         }

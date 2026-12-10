@@ -447,3 +447,13 @@ recorded copy, so redelivered copies count once:
   ERR_SAMPLE_EXPIRED` (`reason: "sample-expired"`): re-sample. A `sampleId` of another topic or sample source
   (`general` / `entity`, e.g. after the topic's mode changed), or sent with `messages` or with
   `from`/`to`/`sample`/`spread`, is a `400`.
+- `joxette.index.preview.sample-cache-bytes` must be positive (startup fails otherwise; there is no "disabled" value).
+  It counts value and header value bytes plus the UTF-8 length of keys and header keys. A `410` names the `sampleId`
+  only when it has the form this node issues (a UUID); anything else is not echoed.
+- `X-Joxette-Preview-Session: <id>` (1–64 letters, digits, dashes, else `400`; the UI sends a UUID): a newer preview with
+  the same session cancels the evaluation of the older one still running on that node, which answers `409
+  ERR_CONFLICT` with `reason: "superseded"`. A newer request for the same topic and sample spec (source, spread,
+  window, size) attaches to an in-flight sampling instead of starting another, so a burst of edits never restarts the
+  query, and evaluates its result; one with a different spec or topic cancels it (the older request answers `409`
+  `superseded`). A failed sampling fails every request attached to it. Sessions are per node, forgotten after 5 min
+  idle, and at most 1024 are kept (least recently used out). Without the header nothing is shared or cancelled.

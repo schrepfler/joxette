@@ -6,6 +6,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -43,10 +44,14 @@ public class TopicIndexPreviewController {
                     + "currentPlanUsable, conflictCheck, warnings (what the write would refuse with 409), sampledFrom "
                     + "(general | entity), "
                     + "sampledAt. Evaluation stops after 10 s and sampling at 64 MiB of values: truncated=true with "
-                    + "truncatedReason time|bytes. POST /matchers/preview stays for single-expression checks.")
+                    + "truncatedReason time|bytes. POST /matchers/preview stays for single-expression checks."
+                    + " Header X-Joxette-Preview-Session (optional, 1-64 letters, digits or dashes, else 400): a newer "
+                    + "request of the same session cancels this one's evaluation (409 reason superseded) and attaches to "
+                    + "(same topic and sample spec) or cancels its in-flight sampling; per node.")
     @PostMapping(value = "/preview", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public IndexPreviewService.PreviewResponse previewIndex(@PathVariable String topic,
-                                                            @RequestBody IndexPreviewService.PreviewRequest body) throws SQLException {
-        return preview.preview(topic, body);
+            @RequestHeader(value = IndexPreviewService.SESSION_HEADER, required = false) String session,
+            @RequestBody IndexPreviewService.PreviewRequest body) throws SQLException {
+        return preview.preview(topic, body, session);
     }
 }

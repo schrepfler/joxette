@@ -42,6 +42,14 @@ class JoxettePropertiesIndexTest {
         }).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("joxette.index");
     }
 
+    @ParameterizedTest(name = "sample-cache-bytes={0} is rejected")
+    @CsvSource({"0", "-1"})
+    void aNonPositiveSampleCacheIsRejected(long bytes) {
+        JoxetteProperties.Index.Preview preview = new JoxetteProperties().getIndex().getPreview();
+        assertThatThrownBy(() -> preview.setSampleCacheBytes(org.springframework.util.unit.DataSize.ofBytes(bytes)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("joxette.index.preview.sample-cache-bytes");
+    }
+
     @Test
     void runtimeConfig_reportsTheIndexSettings() throws Exception {
         var props = new JoxetteProperties();
