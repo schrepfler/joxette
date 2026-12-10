@@ -114,17 +114,35 @@ describe('previewModel', () => {
 
   it.each([
     ['latest', resp([msg(1, null, null, null), msg(60, null, null, null)]), 500, '2 latest messages · 10:01–10:02 UTC'],
-    ['window', resp([msg(1, null, null, null)], { windowTotal: 71782 }), 2000, 'sampled 1 messages, evenly spread over 71,782 rows'],
+    ['latest', resp([msg(1, null, null, null)]), 500, '1 latest message · 10:01–10:01 UTC'],
+    ['window', resp([msg(1, null, null, null), msg(2, null, null, null)], { windowTotal: null }), 2000, 'sampled 2 messages, evenly spread'],
+    ['window', resp([msg(1, null, null, null)], { windowTotal: 71782 }), 2000, 'sampled 1 message, evenly spread over 71,782 rows'],
     ['latest', resp([msg(1, null, null, null)], { truncated: true, truncatedReason: 'bytes' }), 500,
-      '1 latest messages · 10:01–10:01 UTC · only the newest 1 fitted: values exceed 64 MiB'],
+      '1 latest message · 10:01–10:01 UTC · only the newest 1 fitted: values exceed 64 MiB'],
     ['window', resp([msg(1, null, null, null)], { windowTotal: 10, truncated: true, truncatedReason: 'bytes' }), 2000,
-      'sampled 1 messages, evenly spread over 10 rows · Sample thinned to 1 messages: values exceed 64 MiB'],
+      'sampled 1 message, evenly spread over 10 rows · Sample thinned to 1 message: values exceed 64 MiB'],
     ['latest', resp([msg(1, null, null, null)], { truncated: true, truncatedReason: 'time' }), 500,
-      '1 latest messages · 10:01–10:01 UTC · Evaluated 1 of 500 messages within 10 s'],
+      '1 latest message · 10:01–10:01 UTC · Evaluated 1 of 500 messages within 10 s'],
     ['latest', resp([msg(1, null, null, null)], { sampledFrom: 'entity' }), 500,
-      '1 latest messages · 10:01–10:01 UTC · only messages that matched an entity when recorded (unmatched ones were not stored)'],
+      '1 latest message · 10:01–10:01 UTC · only messages that matched an entity when recorded (unmatched ones were not stored)'],
   ] as const)('sample line (%s)', (mode, r, requested, line) => {
     expect(sampleLine(r, mode, requested)).toBe(line)
+  })
+
+  it('sample line: a multi-day sample shows dates, ordered numerically', () => {
+    const at = (iso: string) => ({ ...msg(1, null, null, null), timestamp: iso })
+    const r = resp([at('2026-12-10T09:00:00Z'), at('2026-12-09T23:30:00Z'), at('2026-12-09T08:00:00+02:00')])
+    expect(sampleLine(r, 'latest', 500)).toBe('3 latest messages · 2026-12-09 06:00–2026-12-10 09:00 UTC')
+    const same = resp([at('2026-12-10T09:00:00Z'), at('2026-12-10T08:00:00Z')])
+    expect(sampleLine(same, 'latest', 500)).toBe('2 latest messages · 08:00–09:00 UTC')
+    const offset = resp([at('2026-12-10T10:00:00+02:00'), at('2026-12-10T09:30:00Z')])
+    expect(sampleLine(offset, 'latest', 500)).toBe('2 latest messages · 08:00–09:30 UTC')
+  })
+
+  it('a rule named like a position placeholder keeps its name; unnamed rules are explicit', () => {
+    const views = messageViews(resp([msg(1, 'm', '1', 0), msg(2, 'm', '1', 1), msg(3, 'm', '1', 2)]), 'fixture')
+    expect(coverageRows(views, ['#vip', '', undefined as unknown as string])[0].caughtBy.map(c => c.label))
+      .toEqual(['#1 · #vip', '#2', '#3'])
   })
 
   it('save summary: compare, conflicts and uncovered types', () => {

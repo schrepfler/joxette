@@ -48,7 +48,7 @@ export function messageViews(resp: PreviewResponseBody, type: string): MessageVi
 }
 
 export const colourOf = (v: MessageView, labels: string[]): string =>
-  v.winner == null ? MISS : (labels[v.winner] ?? `#${v.winner + 1}`)
+  v.winner == null ? MISS : (nameAt(labels, v.winner) ?? `#${v.winner + 1}`)
 
 export function eventOf(topic: string, v: MessageView, lane: string, colour: string): StreamEvent {
   return {
@@ -140,8 +140,16 @@ export interface CoverageRow {
   conflicts: { count: number; later: string; winner: string }[]
 }
 
-const positionLabel = (labels: string[], ordinal: number) =>
-  labels[ordinal] && !labels[ordinal].startsWith('#') ? `#${ordinal + 1} · ${labels[ordinal]}` : `#${ordinal + 1}`
+/** A rule's name, or null when it has none (absent or blank): a name that merely starts with '#' is still a name. */
+const nameAt = (labels: string[], ordinal: number): string | null => {
+  const name = labels[ordinal]
+  return name != null && name.trim() !== '' ? name : null
+}
+
+const positionLabel = (labels: string[], ordinal: number) => {
+  const name = nameAt(labels, ordinal)
+  return name != null ? `#${ordinal + 1} · ${name}` : `#${ordinal + 1}`
+}
 
 export function coverageRows(views: MessageView[], labels: string[]): CoverageRow[] {
   return groupBy(views, v => v.messageType ?? NO_TYPE).map(([messageType, vs]) => {
@@ -151,8 +159,8 @@ export function coverageRows(views: MessageView[], labels: string[]): CoverageRo
       if (v.winner != null) caught.set(v.winner, (caught.get(v.winner) ?? 0) + 1)
       for (const c of v.conflicts) {
         const k = `${c.later}:${c.winner}`
-        const later = labels[c.later] ?? `#${c.later + 1}`
-        const winner = labels[c.winner] ?? `#${c.winner + 1}`
+        const later = nameAt(labels, c.later) ?? `#${c.later + 1}`
+        const winner = nameAt(labels, c.winner) ?? `#${c.winner + 1}`
         const entry = conflicts.get(k) ?? { count: 0, later, winner }
         entry.count += 1
         conflicts.set(k, entry)
@@ -199,23 +207,36 @@ export function ruleStats(resp: PreviewResponseBody, type: string): Map<number, 
 export const statLine = (label: string, hits: number, n: number): string =>
   `${label} · ${fmtCount(hits)} of ${fmtCount(n)} messages`
 
-const hhmm = (iso: string) => new Date(iso).toISOString().slice(11, 16)
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
+
+/** The sample's UTC range: hh:mm within one day, `YYYY-MM-DD hh:mm` when it spans more than one. */
+function sampleRange(timestamps: string[]): string {
+  const ms = timestamps.map(t => new Date(t).getTime()).filter(Number.isFinite).sort((a, b) => a - b)
+  if (ms.length === 0) return ''
+  const iso = (t: number) => new Date(t).toISOString()
+  const first = iso(ms[0])
+  const last = iso(ms[ms.length - 1])
+  if (first.slice(0, 10) === last.slice(0, 10)) return `${first.slice(11, 16)}–${last.slice(11, 16)}`
+  const withDate = (s: string) => `${s.slice(0, 10)} ${s.slice(11, 16)}`
+  return `${withDate(first)}–${withDate(last)}`
+}
 
 export function sampleLine(resp: PreviewResponseBody, mode: 'latest' | 'window' | 'message', requested: number): string {
   const n = resp.messages.length
   if (mode === 'message') return 'This message'
   const parts: string[] = []
   if (mode === 'latest') {
-    const times = resp.messages.map(m => m.timestamp).sort()
-    parts.push(n === 0 ? 'Nothing recorded yet' : `${fmtCount(n)} latest messages · ${hhmm(times[0])}–${hhmm(times[times.length - 1])} UTC`)
+    parts.push(n === 0 ? 'Nothing recorded yet'
+      : `${fmtCount(n)} latest ${plural(n, 'message', 'messages')} · ${sampleRange(resp.messages.map(m => m.timestamp))} UTC`)
   } else {
-    parts.push(`sampled ${fmtCount(n)} messages, evenly spread over ${fmtCount(resp.windowTotal ?? 0)} rows`)
+    const spread = resp.windowTotal != null ? ` over ${fmtCount(resp.windowTotal)} rows` : ''
+    parts.push(`sampled ${fmtCount(n)} ${plural(n, 'message', 'messages')}, evenly spread${spread}`)
   }
   if (resp.truncatedReason === 'bytes') {
     parts.push(mode === 'latest' ? `only the newest ${fmtCount(n)} fitted: values exceed 64 MiB`
-      : `Sample thinned to ${fmtCount(n)} messages: values exceed 64 MiB`)
+      : `Sample thinned to ${fmtCount(n)} ${plural(n, 'message', 'messages')}: values exceed 64 MiB`)
   }
-  if (resp.truncatedReason === 'time') parts.push(`Evaluated ${fmtCount(n)} of ${fmtCount(requested)} messages within 10 s`)
+  if (resp.truncatedReason === 'time') parts.push(`Evaluated ${fmtCount(n)} of ${fmtCount(requested)} ${plural(requested, 'message', 'messages')} within 10 s`)
   if (resp.sampledFrom === 'entity') parts.push('only messages that matched an entity when recorded (unmatched ones were not stored)')
   return parts.join(' · ')
 }
