@@ -1,5 +1,6 @@
 package com.joxette.index;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.api.error.ValidationException;
@@ -36,8 +37,21 @@ public class TopicIndexController {
     public record FieldRequest(String name, String source, String expression, String type, Integer position) {}
     public record FieldPatch(String source, String expression) {}
     public record EntityPlan(String type, List<EntitySourceConfig.MatcherConfig> matchers) {}
+    /**
+     * {@code fields} is this node's applied plan; {@code storedFields} the stored list {@code fieldsVersion} covers (equal
+     * to {@code fields} unless this node's plan could not be applied).
+     */
     public record IndexPlanResponse(boolean enabled, String stamp, List<IndexedFieldConfig> fields,
-                                    List<EntityPlan> entities, boolean variantShredding) {}
+                                    List<EntityPlan> entities, boolean variantShredding,
+                                    String fieldsVersion, List<IndexedFieldConfig> storedFields) {}
+
+    /** A field as {@code POST}/{@code PATCH …/fields} answer it: the stored field and its list's new version. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record FieldResponse(String name, IdSource source, String expression, IndexedFieldType type, String listVersion) {
+        static FieldResponse of(IndexedFieldConfig f, String listVersion) {
+            return new FieldResponse(f.name(), f.source(), f.expression(), f.type(), listVersion);
+        }
+    }
     public record StampResponse(String stamp, Instant firstUsedAt, Map<String, Object> config) {}
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -62,46 +76,61 @@ public class TopicIndexController {
     }
 
     @Operation(summary = "The topic's effective index plan", description = "What the recorder on this node applies now: "
-            + "entity types with their matchers in order, indexed fields, the config stamp and the VARIANT probe result.")
+            + "entity types with their matchers in order, indexed fields, the config stamp and the VARIANT probe result; "
+            + "plus the stored field list (`storedFields`) and its version (`fieldsVersion`, the `If-Match` value for "
+            + "`PUT …/fields`).")
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public IndexPlanResponse getIndexPlan(@PathVariable String topic) throws SQLException {
         requireTopic(topic);
         TopicIndexPlan plan = router.snapshot().plan(topic);
+        IndexConfigRepository.VersionedFields stored = index.versionedFields(topic);
         return new IndexPlanResponse(properties.getIndex().isEnabled(), plan.isEmpty() ? null : plan.stamp(), plan.fields(),
                 plan.entities().stream().map(r -> new EntityPlan(r.entityType(), r.matchers())).toList(),
-                schemaManager.isVariantShredding());
+                schemaManager.isVariantShredding(), stored.version(), stored.fields());
     }
 
-    @Operation(summary = "Replace the ordered list of indexed fields (also reorders)")
+    @Operation(summary = "Replace the ordered list of indexed fields (also reorders)",
+            description = "With `If-Match: \"<version>\"` (the plan's `fieldsVersion`) the replace is conditional: a stored "
+                    + "list whose version differs answers 412 ERR_PRECONDITION_FAILED with `currentVersion` (checked before "
+                    + "the list is validated); losing to a concurrent writer answers 412 with `reason: \"concurrent-write\"`. "
+                    + "Without `If-Match` it is unconditional. The new version is the `ETag`. A 503 with "
+                    + "`reason: \"stamp-not-registered\"` means the list WAS stored but this node records the topic without "
+                    + "metadata until its next reload.")
     @PutMapping(value = "/fields", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public List<IndexedFieldConfig> replaceIndexFields(@PathVariable String topic, @RequestBody List<FieldRequest> body) throws SQLException {
+    public ResponseEntity<List<IndexedFieldConfig>> replaceIndexFields(@PathVariable String topic,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestBody List<FieldRequest> body) throws SQLException {
         requireTopic(topic);
         if (body.stream().anyMatch(Objects::isNull)) {
             throw ValidationException.field("fields", "must not contain null entries");
         }
-        return write(topic, body.stream().map(TopicIndexController::toField).toList());
+        IndexConfigRepository.VersionedFields stored =
+                write(topic, body.stream().map(TopicIndexController::toField).toList(), ifMatch);
+        return ResponseEntity.ok().eTag(stored.version()).body(stored.fields());
     }
 
-    @Operation(summary = "Add one indexed field (optional 0-based position, default: append)")
+    @Operation(summary = "Add one indexed field (optional 0-based position, default: append)",
+            description = "Answers the field with `listVersion`, the list's new version (also the `ETag`).")
     @PostMapping(value = "/fields", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<IndexedFieldConfig> addIndexField(@PathVariable String topic, @RequestBody FieldRequest body) throws SQLException {
+    public ResponseEntity<FieldResponse> addIndexField(@PathVariable String topic, @RequestBody FieldRequest body) throws SQLException {
         requireTopic(topic);
         IndexedFieldConfig field = toField(body);
-        edit(topic, list -> {
+        String listVersion = edit(topic, list -> {
             int at = body.position() == null ? list.size() : body.position();
             if (at < 0 || at > list.size()) throw ValidationException.field("position", "must be between 0 and " + list.size());
             list.add(at, field);
         });
-        return ResponseEntity.status(201).body(field);
+        return ResponseEntity.status(201).eTag(listVersion).body(FieldResponse.of(field, listVersion));
     }
 
-    @Operation(summary = "Change an indexed field's source or expression (its type can't change)")
+    @Operation(summary = "Change an indexed field's source or expression (its type can't change)",
+            description = "Answers the field with `listVersion`, the list's new version (also the `ETag`).")
     @PatchMapping(value = "/fields/{name}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public IndexedFieldConfig patchIndexField(@PathVariable String topic, @PathVariable String name, @RequestBody FieldPatch body)
-            throws SQLException {
+    public ResponseEntity<FieldResponse> patchIndexField(@PathVariable String topic, @PathVariable String name,
+                                                         @RequestBody FieldPatch body) throws SQLException {
         requireTopic(topic);
         IndexedFieldConfig[] updated = new IndexedFieldConfig[1];
-        edit(topic, list -> {
+        String listVersion = edit(topic, list -> {
             int i = indexOf(list, name);
             if (i < 0) throw new ResourceNotFoundException("No indexed field '" + name + "' on topic " + topic);
             IndexedFieldConfig old = list.get(i);
@@ -111,19 +140,20 @@ public class TopicIndexController {
             updated[0] = normalize(new IndexedFieldConfig(name, source, expression, old.type()));
             list.set(i, updated[0]);
         });
-        return updated[0];
+        return ResponseEntity.ok().eTag(listVersion).body(FieldResponse.of(updated[0], listVersion));
     }
 
-    @Operation(summary = "Remove one indexed field (rows that carry it keep it)")
+    @Operation(summary = "Remove one indexed field (rows that carry it keep it)",
+            description = "`204` without a body; the list's new version is the `ETag`.")
     @DeleteMapping("/fields/{name}")
     public ResponseEntity<Void> deleteIndexField(@PathVariable String topic, @PathVariable String name) throws SQLException {
         requireTopic(topic);
-        edit(topic, list -> {
+        String listVersion = edit(topic, list -> {
             int i = indexOf(list, name);
             if (i < 0) throw new ResourceNotFoundException("No indexed field '" + name + "' on topic " + topic);
             list.remove(i);
         });
-        return ResponseEntity.noContent().build();
+        return ResponseEntity.noContent().eTag(listVersion).build();
     }
 
     @Operation(summary = "The topic's config stamps, newest first, with the config each one hashes")
@@ -138,13 +168,16 @@ public class TopicIndexController {
 
     // ------------------------------------------------------------------ helpers
 
-    /** Read-modify-write of the stored list under the write lock, so concurrent single-field edits never lose one. */
-    private void edit(String topic, Consumer<List<IndexedFieldConfig>> change) throws SQLException {
+    /**
+     * Read-modify-write of the stored list under the write lock, so concurrent single-field edits never lose one. Returns
+     * the new list's version, computed from the re-read inside the write's own transaction.
+     */
+    private String edit(String topic, Consumer<List<IndexedFieldConfig>> change) throws SQLException {
         writeLock.lock();
         try {
             List<IndexedFieldConfig> list = new ArrayList<>(index.listFields(topic));
             change.accept(list);
-            write(topic, list);
+            return write(topic, list, null).version();
         } finally {
             writeLock.unlock();
         }
@@ -158,29 +191,37 @@ public class TopicIndexController {
      * <p>Since a topic whose stamp can't be registered no longer fails the reload (it routes without an index, spec 7.3),
      * the reloaded snapshot is checked: if the topic's plan doesn't carry the stored fields, the write is reported as
      * {@code 503} ({@link UpstreamUnavailableException}): the config stays stored and the next reload retries the
-     * registration. The change event is published either way, so other nodes pick up the stored config.
+     * registration. The change event is published either way, so other nodes pick up the stored config. That 503
+     * carries {@code reason: "stamp-not-registered"}, telling "stored, not yet live" apart from other 503s.
+     *
+     * <p>{@code ifMatch} (raw header, null = unconditional) is checked before validation, so a stale editor's list is
+     * refused for being stale rather than judged against a stored list it never saw; the authoritative check runs again
+     * inside the replace's transaction. Returns the stored list and its version, re-read in that transaction.
      */
-    private List<IndexedFieldConfig> write(String topic, List<IndexedFieldConfig> fields) throws SQLException {
+    private IndexConfigRepository.VersionedFields write(String topic, List<IndexedFieldConfig> fields, String ifMatch)
+            throws SQLException {
         writeLock.lock();
         try {
+            index.requireVersion(topic, ifMatch);
             IndexValidation.Context ctx = context(topic);
             IndexValidation.validate(fields, ctx);
-            index.replaceFields(topic, fields);
+            IndexConfigRepository.VersionedFields stored = index.replaceFields(topic, fields, ifMatch);
             try {
                 router.reload();   // registers the new stamp on this node before the call returns
             } finally {
                 eventBus.publishEntityConfig(new EntityConfigChanged("*", "index_fields_changed"));
             }
-            List<IndexedFieldConfig> stored = index.listFields(topic);
             TopicIndexPlan plan = router.snapshot().plan(topic);
+            // judged against what is stored now (what the reload read), not this write's own list: another node's later
+            // write is not a failure to apply this one
             // fields only: entity routing may change concurrently (EntityController), and a topic whose entity routing
             // can't be indexed has an empty plan, which is right when no field is stored (deleting the last one)
-            if (!plan.fields().equals(stored)) {
+            if (!plan.fields().equals(index.listFields(topic))) {
                 throw new UpstreamUnavailableException("The indexed fields of topic '" + topic + "' were stored, but its "
                         + "index plan could not be applied on this node (the plan could not be built or its config stamp "
                         + "could not be registered; see the joxette.index.plan.failures metric and the log). The topic "
                         + "records without metadata until a later reload applies it; the next config change or periodic "
-                        + "reload retries.");
+                        + "reload retries.").withReason("stamp-not-registered");
             }
             return stored;
         } finally {

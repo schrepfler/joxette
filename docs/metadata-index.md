@@ -396,3 +396,9 @@ order; keys in lexicographic order, every key present, `null` for absent; ordina
   with the new version as `ETag`.
 - The config database is per process in multi-node deployments, so the check is per node until the config tables are
   shared (spec 19).
+- Indexed fields: `GET /v1/topics/{topic}/index` adds `fieldsVersion` and `storedFields` (the stored list the version
+  covers; `fields` is this node's applied plan) in the body only. `PUT …/index/fields` takes `If-Match` (checked before
+  the list is validated, and again in the replace's transaction) and answers the list with the new version as `ETag`;
+  `POST`/`PATCH` add `listVersion`; `DELETE` carries `ETag`. A `503` with `reason: "stamp-not-registered"` means the
+  list was stored and this node records the topic without metadata until its next reload; any other `503` may mean
+  nothing was stored.

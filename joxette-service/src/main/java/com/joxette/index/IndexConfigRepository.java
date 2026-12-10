@@ -1,10 +1,13 @@
 package com.joxette.index;
 
 import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.PreconditionFailedException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.ConfigTransactions;
 import com.joxette.management.IdSource;
+import com.joxette.management.IfMatch;
+import com.joxette.management.RuleListVersion;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -152,30 +155,86 @@ public class IndexConfigRepository {
         return "entity_only".equals(mode) || "both".equals(mode);
     }
 
+    /** A topic's stored fields with their list version (spec 5.6). */
+    public record VersionedFields(String version, List<IndexedFieldConfig> fields) {}
+
+    /** The topic's stored fields and their version, read in one critical section on the shared connection. */
+    public VersionedFields versionedFields(String topic) throws SQLException {
+        synchronized (duckDB) {
+            List<IndexedFieldConfig> fields = listFields(topic);
+            return new VersionedFields(RuleListVersion.indexedFields(fields), fields);
+        }
+    }
+
+    /**
+     * Throws 412 naming {@code currentVersion} unless {@code ifMatch} (the raw {@code If-Match} value) is unconditional
+     * or matches the stored list's version.
+     */
+    public void requireVersion(String topic, String ifMatch) throws SQLException {
+        if (IfMatch.tags(ifMatch) == null) return;
+        String current = versionedFields(topic).version();
+        if (!IfMatch.matches(ifMatch, current)) {
+            throw PreconditionFailedException.listChanged(describe(topic), String.join(", ", IfMatch.tags(ifMatch)), current);
+        }
+    }
+
+    private static String describe(String topic) {
+        return "indexed fields of topic '" + topic + "'";
+    }
+
     /** Replaces the topic's fields; ordinal = list index. Callers validate first (the API layer). */
     public void replaceFields(String topic, List<IndexedFieldConfig> fields) throws SQLException {
-        ConfigTransactions.run(duckDB, () -> {
-            try (PreparedStatement del = duckDB.prepareStatement("DELETE FROM topic_indexed_fields WHERE topic = ?")) {
-                del.setString(1, topic);
-                del.executeUpdate();
-            }
-            if (fields.isEmpty()) return;
-            try (PreparedStatement ins = duckDB.prepareStatement("""
-                    INSERT INTO topic_indexed_fields (topic, name, ordinal, source, expression, type)
-                    VALUES (?, ?, ?, ?, ?, ?)""")) {
-                for (int i = 0; i < fields.size(); i++) {
-                    IndexedFieldConfig f = fields.get(i);
-                    ins.setString(1, topic);
-                    ins.setString(2, f.name());
-                    ins.setInt(3, i);
-                    ins.setString(4, f.source().getValue());
-                    ins.setString(5, f.source() == IdSource.KEY ? null : f.expression());
-                    ins.setString(6, f.type().wire());
-                    ins.addBatch();
+        replaceFields(topic, fields, null);
+    }
+
+    /**
+     * As {@link #replaceFields(String, List)}, conditional on {@code ifMatch}, the raw {@code If-Match} value (a bare
+     * version is accepted too; null, blank or {@code *}: unconditional; see {@link IfMatch}). The read, the version
+     * check, the rewrite and the re-read the returned version is computed from run in ONE transaction on this
+     * repository's connection. A version mismatch is a 412 naming {@code currentVersion}; losing to a concurrent
+     * transaction on another connection (write-write conflict, or a constraint violation when both started from the same
+     * list) is a 412 with {@code reason: "concurrent-write"} and no {@code currentVersion}. Either way nothing changes.
+     */
+    public VersionedFields replaceFields(String topic, List<IndexedFieldConfig> fields, String ifMatch) throws SQLException {
+        boolean conditional = IfMatch.tags(ifMatch) != null;
+        synchronized (duckDB) {
+            VersionedFields[] after = new VersionedFields[1];
+            try {
+                ConfigTransactions.run(duckDB, () -> {
+                    requireVersion(topic, ifMatch);
+                    try (PreparedStatement del = duckDB.prepareStatement("DELETE FROM topic_indexed_fields WHERE topic = ?")) {
+                        del.setString(1, topic);
+                        del.executeUpdate();
+                    }
+                    if (!fields.isEmpty()) {
+                        try (PreparedStatement ins = duckDB.prepareStatement("""
+                                INSERT INTO topic_indexed_fields (topic, name, ordinal, source, expression, type)
+                                VALUES (?, ?, ?, ?, ?, ?)""")) {
+                            for (int i = 0; i < fields.size(); i++) {
+                                IndexedFieldConfig f = fields.get(i);
+                                ins.setString(1, topic);
+                                ins.setString(2, f.name());
+                                ins.setInt(3, i);
+                                ins.setString(4, f.source().getValue());
+                                ins.setString(5, f.source() == IdSource.KEY ? null : f.expression());
+                                ins.setString(6, f.type().wire());
+                                ins.addBatch();
+                            }
+                            ins.executeBatch();
+                        }
+                    }
+                    after[0] = versionedFields(topic);   // the re-read, inside the same transaction
+                });
+            } catch (SQLException e) {
+                if (conditional && ConfigTransactions.lostRace(e)) {
+                    PreconditionFailedException lost = PreconditionFailedException.concurrentWrite(describe(topic));
+                    lost.initCause(e);
+                    throw lost;
                 }
-                ins.executeBatch();
+                throw e;
             }
-        });
+            return after[0];
+        }
     }
 
     /**

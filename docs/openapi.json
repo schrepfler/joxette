@@ -287,11 +287,19 @@
       "put" : {
         "tags" : [ "Metadata index" ],
         "summary" : "Replace the ordered list of indexed fields (also reorders)",
+        "description" : "With `If-Match: \"<version>\"` (the plan's `fieldsVersion`) the replace is conditional: a stored list whose version differs answers 412 ERR_PRECONDITION_FAILED with `currentVersion` (checked before the list is validated); losing to a concurrent writer answers 412 with `reason: \"concurrent-write\"`. Without `If-Match` it is unconditional. The new version is the `ETag`. A 503 with `reason: \"stamp-not-registered\"` means the list WAS stored but this node records the topic without metadata until its next reload.",
         "operationId" : "replaceIndexFields",
         "parameters" : [ {
           "name" : "topic",
           "in" : "path",
           "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "If-Match",
+          "in" : "header",
+          "required" : false,
           "schema" : {
             "type" : "string"
           }
@@ -328,6 +336,7 @@
       "post" : {
         "tags" : [ "Metadata index" ],
         "summary" : "Add one indexed field (optional 0-based position, default: append)",
+        "description" : "Answers the field with `listVersion`, the list's new version (also the `ETag`).",
         "operationId" : "addIndexField",
         "parameters" : [ {
           "name" : "topic",
@@ -353,7 +362,7 @@
             "content" : {
               "application/json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/IndexedFieldConfig"
+                  "$ref" : "#/components/schemas/FieldResponse"
                 }
               }
             }
@@ -2919,6 +2928,7 @@
       "delete" : {
         "tags" : [ "Metadata index" ],
         "summary" : "Remove one indexed field (rows that carry it keep it)",
+        "description" : "`204` without a body; the list's new version is the `ETag`.",
         "operationId" : "deleteIndexField",
         "parameters" : [ {
           "name" : "topic",
@@ -2944,6 +2954,7 @@
       "patch" : {
         "tags" : [ "Metadata index" ],
         "summary" : "Change an indexed field's source or expression (its type can't change)",
+        "description" : "Answers the field with `listVersion`, the list's new version (also the `ETag`).",
         "operationId" : "patchIndexField",
         "parameters" : [ {
           "name" : "topic",
@@ -2976,7 +2987,7 @@
             "content" : {
               "application/json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/IndexedFieldConfig"
+                  "$ref" : "#/components/schemas/FieldResponse"
                 }
               }
             }
@@ -3071,7 +3082,7 @@
       "get" : {
         "tags" : [ "Metadata index" ],
         "summary" : "The topic's effective index plan",
-        "description" : "What the recorder on this node applies now: entity types with their matchers in order, indexed fields, the config stamp and the VARIANT probe result.",
+        "description" : "What the recorder on this node applies now: entity types with their matchers in order, indexed fields, the config stamp and the VARIANT probe result; plus the stored field list (`storedFields`) and its version (`fieldsVersion`, the `If-Match` value for `PUT …/fields`).",
         "operationId" : "getIndexPlan",
         "parameters" : [ {
           "name" : "topic",
@@ -8097,6 +8108,28 @@
           }
         }
       },
+      "FieldResponse" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "source" : {
+            "type" : "string",
+            "enum" : [ "key", "value", "header" ]
+          },
+          "expression" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "string", "long", "double", "boolean", "timestamp" ]
+          },
+          "listVersion" : {
+            "type" : "string"
+          }
+        }
+      },
       "CreateStreamRequest" : {
         "type" : "object",
         "properties" : {
@@ -9999,6 +10032,15 @@
           },
           "variantShredding" : {
             "type" : "boolean"
+          },
+          "fieldsVersion" : {
+            "type" : "string"
+          },
+          "storedFields" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/IndexedFieldConfig"
+            }
           }
         }
       },
