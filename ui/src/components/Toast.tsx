@@ -1,14 +1,15 @@
-import { createContext, useCallback, useContext, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 
 interface ToastItem {
   id: number
   message: string
   type: 'success' | 'error' | 'info'
+  action?: { label: string; onClick(): void }
 }
 
 interface ToastContextValue {
   toasts: ToastItem[]
-  addToast: (message: string, type?: ToastItem['type']) => void
+  addToast: (message: string, type?: ToastItem['type'], action?: ToastItem['action']) => void
 }
 
 const ToastContext = createContext<ToastContextValue>({
@@ -39,15 +40,55 @@ const toastStyles: Record<ToastItem['type'], React.CSSProperties> = {
   },
 }
 
+/** One toast. Its timer runs only while focus is outside it, so a keyboard user can reach the action. */
+function ToastView({ toast: t, onDismiss }: { toast: ToastItem; onDismiss(id: number): void }) {
+  const [held, setHeld] = useState(false)
+  useEffect(() => {
+    if (held) return
+    const timer = setTimeout(() => onDismiss(t.id), t.action ? 8000 : 3500)
+    return () => clearTimeout(timer)
+  }, [held, t.id, t.action, onDismiss])
+  return (
+    <div
+      role={t.type === 'error' ? 'alert' : 'status'}
+      aria-live={t.type === 'error' ? 'assertive' : 'polite'}
+      onFocus={() => setHeld(true)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHeld(false) }}
+      style={{
+        ...toastStyles[t.type],
+        padding: '10px 16px',
+        borderRadius: 'var(--radius-sm)',
+        boxShadow: 'var(--shadow-xl)',
+        fontFamily: 'var(--font-body)',
+        fontSize: 'var(--type-body-sm-size)',
+        fontWeight: 500,
+        maxWidth: 360,
+      }}
+    >
+      {t.message}
+      {t.action && (
+        <button
+          type="button"
+          style={{ marginLeft: 12 }}
+          onClick={() => {
+            t.action!.onClick()
+            onDismiss(t.id)
+          }}
+        >
+          {t.action.label}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
-  const addToast = useCallback((message: string, type: ToastItem['type'] = 'info') => {
+  const dismiss = useCallback((id: number) => setToasts((prev) => prev.filter((t) => t.id !== id)), [])
+  const addToast = useCallback((message: string, type: ToastItem['type'] = 'info', action?: ToastItem['action']) => {
     const id = ++nextId
-    setToasts((prev) => [...prev, { id, message, type }])
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 3500)
+    setToasts((prev) => [...prev, { id, message, type, action }])
   }, [])
 
   return (
@@ -67,23 +108,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         }}
       >
         {toasts.map((t) => (
-          <div
-            key={t.id}
-            role={t.type === 'error' ? 'alert' : 'status'}
-            aria-live={t.type === 'error' ? 'assertive' : 'polite'}
-            style={{
-              ...toastStyles[t.type],
-              padding: '10px 16px',
-              borderRadius: 'var(--radius-sm)',
-              boxShadow: 'var(--shadow-xl)',
-              fontFamily: 'var(--font-body)',
-              fontSize: 'var(--type-body-sm-size)',
-              fontWeight: 500,
-              maxWidth: 360,
-            }}
-          >
-            {t.message}
-          </div>
+          <ToastView key={t.id} toast={t} onDismiss={dismiss} />
         ))}
       </div>
     </ToastContext.Provider>

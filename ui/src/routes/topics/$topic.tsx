@@ -35,6 +35,7 @@ import { ViewModeBar } from '../../components/ViewModeBar'
 import { SequenceBarcodeView, BarcodeLegend, BarcodeXModeToggle, type BarcodeRow, type BarcodeXMode } from '../../components/SequenceBarcodeView'
 import { StreamStatusBadge, type StreamStatus } from '../../components/StreamStatusBadge'
 import { useToast } from '../../components/Toast'
+import { TopicEntitySources } from '../../components/rules/TopicEntitySources'
 import { useDebounce } from '../../hooks/useDebounce'
 import { Button, Input, Select, Hairline, Tabular, Badge, StatusDot } from '../../design/primitives'
 import type { FragmentDefinition } from '../../transforms/types'
@@ -698,6 +699,10 @@ function TopicDetailPage() {
                   {retentionMutation.isPending ? 'Saving…' : 'Save retention'}
                 </Button>
               </form>
+            </section>
+
+            <section style={sectionStyle}>
+              <TopicEntitySources topic={topic} />
             </section>
 
             {/* ── Matchers ────────────────────────────────────────────── */}
