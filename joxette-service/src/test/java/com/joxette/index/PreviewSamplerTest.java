@@ -199,6 +199,70 @@ class PreviewSamplerTest {
     }
 
     @Test
+    void anEntitySourceReadsOnlyTypesTheIndexCanName_inTypeOrder() {
+        PreviewSampler.Source src = PreviewSampler.Source.entity("feed", List.of("market", "Bad-Type", "fixture", "x;drop"));
+        assertThat(src.kind()).isEqualTo("entity");
+        assertThat(src.parts()).extracting(PreviewSampler.Part::name).containsExactly("entity_fixture", "entity_market");
+        assertThat(src.parts()).allSatisfy(p -> {
+            assertThat(p.filterTopic()).isTrue();
+            assertThat(p.generalRow()).isFalse();
+        });
+    }
+
+    /**
+     * A position stored in several entity tables counts once: the newest-recorded copy, ties broken by the lowest type
+     * name, and the payload is that copy's (its own value, so a mixed-up copy would show).
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"newest", "even"})
+    void anEntitySourceKeepsOneCopyPerPosition_newestRecordedThenLowestType(String spread) throws Exception {
+        DuckDBTestSupport.createEntityTable(conn, "fixture");
+        DuckDBTestSupport.createEntityTable(conn, "market");
+        DuckDBTestSupport.createEntityTable(conn, "zone");
+        // offset 1: same recorded_at in all three types -> fixture (lowest name)
+        entityRow("zone", 1, T0, T0, "z1");
+        entityRow("market", 1, T0, T0, "m1");
+        entityRow("fixture", 1, T0, T0, "f1");
+        // offset 2: market's copy recorded later -> market
+        entityRow("fixture", 2, T0.plusSeconds(1), T0, "f2");
+        entityRow("market", 2, T0.plusSeconds(1), T0.plusSeconds(5), "m2");
+        // another topic's row in the same table is not sampled
+        DuckDBTestSupport.insertEntityRow(conn, "fixture", "e", 0, null, "other", 0, 3, T0.plusSeconds(2), T0, "k",
+                "o3".getBytes(StandardCharsets.UTF_8));
+
+        PreviewSampler.Source src = PreviewSampler.Source.entity("feed", List.of("zone", "market", "fixture"));
+        PreviewSampler.Sample s = spread.equals("newest")
+                ? sampler(1 << 20).newest(src, null, null, 10, deadline(), new CancelToken())
+                : sampler(1 << 20).even(src, T0, T0.plusSeconds(60), 10, deadline(), new CancelToken());
+        assertThat(s.sampledFrom()).isEqualTo("entity");
+        List<String> got = s.messages().stream()
+                .map(m -> m.message().offset() + ":" + m.storedIn() + ":" + new String(m.message().value(), StandardCharsets.UTF_8)
+                        + ":" + m.storedMessageType() + ":" + m.message().topic())
+                .toList();
+        List<String> expected = List.of("1:fixture:f1:null:feed", "2:market:m2:null:feed");
+        assertThat(got).containsExactlyElementsOf(spread.equals("newest") ? expected.reversed() : expected);
+        if (spread.equals("even")) assertThat(s.windowTotal()).as("rows, copies included").isEqualTo(5L);
+    }
+
+    /** A payload query reads only the tables holding the batch's chosen copies (an entity table's values aren't pruned by time). */
+    @Test
+    void aPayloadQueryReadsOnlyTheTablesOfItsChosenCopies() {
+        PreviewSampler.Source src = PreviewSampler.Source.entity("feed", List.of("fixture", "market", "zone"));
+        SqlQuery q = PreviewSampler.fetchQuery(src, List.of(new PreviewSampler.Narrow(0, 1, 10, 20, "fixture"),
+                new PreviewSampler.Narrow(0, 2, 11, 21, "zone")));
+        assertThat(q.sql()).contains("lake.main.entity_fixture", "lake.main.entity_zone").doesNotContain("entity_market");
+        assertThat(q.params()).contains("fixture", "zone").doesNotContain("market");
+        SqlQuery g = PreviewSampler.fetchQuery(PreviewSampler.Source.general("feed"),
+                List.of(new PreviewSampler.Narrow(0, 1, 10, 20, null)));
+        assertThat(g.sql()).contains("lake.main.general_feed");
+    }
+
+    void entityRow(String type, long offset, Instant ts, Instant recordedAt, String value) throws Exception {
+        DuckDBTestSupport.insertEntityRow(conn, type, "e" + offset, 0, "mt", "feed", 0, offset, ts, recordedAt, "k" + offset,
+                value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
     void aSingleOverCapValueWithNothingElseToTakeIsNotTruncated_newest() throws Exception {
         row(0, 0, T0, T0, "0123456789");
         PreviewSampler.Sample s = sampler(5).newest(PreviewSampler.Source.general("feed"), null, null, 5, deadline(), new CancelToken());

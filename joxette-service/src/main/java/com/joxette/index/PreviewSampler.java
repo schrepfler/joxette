@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.TreeSet;
 import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 
@@ -82,6 +83,19 @@ final class PreviewSampler {
 
         static Source general(String topic) {
             return new Source("general", topic, List.of(new Part("general_" + SchemaManager.normalize(topic), false, true, null)));
+        }
+
+        /**
+         * An entity_only topic: the rows with {@code topic = ?} of every type it feeds (copies across types count once).
+         * Types the index can't name are skipped: their table names would be spliced into SQL (bootstrap config is not
+         * validated here).
+         */
+        static Source entity(String topic, List<String> types) {
+            List<Part> parts = new ArrayList<>();
+            for (String type : new TreeSet<>(types)) {
+                if (TopicIndexPlan.ENTITY_TYPE.matcher(type).matches()) parts.add(new Part("entity_" + type, true, false, type));
+            }
+            return new Source("entity", topic, List.copyOf(parts));
         }
 
         Source withParts(List<Part> kept) {
@@ -344,7 +358,7 @@ final class PreviewSampler {
             sql.append(" AND kafka_timestamp <= make_timestamptz(CAST(? AS BIGINT))");
             params.add(boundaryMicros);
         }
-        sql.append(" ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset, recorded_at DESC LIMIT ")
+        sql.append(" ORDER BY kafka_timestamp DESC, kafka_partition, kafka_offset, recorded_at DESC, stored_in LIMIT ")
                 .append(Math.max(1, limit)).append(" OFFSET ").append(Math.max(0, offset));
         return new SqlQuery(sql.toString(), params);
     }
@@ -361,7 +375,7 @@ final class PreviewSampler {
         StringBuilder sql = new StringBuilder("SELECT kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, "
                 + "epoch_us(recorded_at) AS rec_us, stored_in FROM ").append(src.relation(false, params)).append(" s WHERE true");
         window(sql, params, from, to);
-        sql.append(" ORDER BY kafka_timestamp, kafka_partition, kafka_offset, recorded_at DESC");
+        sql.append(" ORDER BY kafka_timestamp, kafka_partition, kafka_offset, recorded_at DESC, stored_in");
         return new SqlQuery(sql.toString(), params);
     }
 
@@ -398,7 +412,7 @@ final class PreviewSampler {
             int last = -1;
             while (rs.next()) {
                 int i = rs.getInt("i");
-                if (i == last) continue;   // identical copies, or one copy per entity table
+                if (i == last) continue;   // identical copies, or one copy per entity table: the first is the chosen one
                 last = i;
                 List<KafkaMessage.Header> headers = new ArrayList<>();
                 // stored header values are text (base64 when the original bytes weren't UTF-8)
@@ -415,12 +429,19 @@ final class PreviewSampler {
         }, d, t);
     }
 
-    /** The payload query of one batch, rows in batch order ({@code i}); every value bound. */
+    /**
+     * The payload query of one batch, rows in batch order ({@code i}); every value bound. Only the parts holding the
+     * batch's chosen copies are read: an entity table is sorted by entity_id, so once compacted its files span a month
+     * and the timestamp bounds prune nothing there; every other copy's table would be read in full for nothing.
+     */
     static SqlQuery fetchQuery(Source src, List<Narrow> batch) {
+        Set<String> chosen = new HashSet<>();
+        for (Narrow r : batch) chosen.add(r.storedIn());   // null for a general part
+        Source holding = src.withParts(src.parts().stream().filter(p -> chosen.contains(p.storedIn())).toList());
         List<Object> params = new ArrayList<>();
         StringBuilder sql = new StringBuilder("SELECT s.kafka_partition, s.kafka_offset, epoch_ms(s.kafka_timestamp) AS ts_ms, "
                 + "s.key_text, s.kafka_value, s.headers, s.stored_message_type, s.stored_in, k.i FROM ")
-                .append(src.relation(true, params)).append(" s JOIN (VALUES ");
+                .append(holding.relation(true, params)).append(" s JOIN (VALUES ");
         long min = Long.MAX_VALUE;
         long max = Long.MIN_VALUE;
         long recMin = Long.MAX_VALUE;
@@ -441,7 +462,7 @@ final class PreviewSampler {
         sql.append(") AS k(p, o, r, i) ON s.kafka_partition = k.p AND s.kafka_offset = k.o AND epoch_us(s.recorded_at) = k.r")
                 .append(" WHERE s.kafka_timestamp BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
                 .append(" AND s.recorded_at BETWEEN make_timestamptz(CAST(? AS BIGINT)) AND make_timestamptz(CAST(? AS BIGINT))")
-                .append(" ORDER BY k.i");
+                .append(" ORDER BY k.i, s.stored_in");   // the narrow query's copy: same recorded_at, lowest type name
         params.add(min);
         params.add(max);
         params.add(recMin);

@@ -400,10 +400,19 @@ public class IndexPreviewService {
         return out;
     }
 
-    /** The sample source of {@code topic}: its general table (entity tables for entity_only, Task P1-7). */
-    PreviewSampler.Source source(String topic, TopicConfig tc) {
+    /**
+     * The sample source of {@code topic}: its general table, or for an entity_only topic (no general table) the entity
+     * tables of every type it feeds; only messages that matched an entity when recorded are there.
+     */
+    PreviewSampler.Source source(String topic, TopicConfig tc) throws SQLException {
         if (tc.mode() == TopicMode.ENTITY_ONLY) {
-            throw ValidationException.field("messages", "topic '" + topic + "' has no general cassette to sample; supply messages");
+            List<String> types = new ArrayList<>();
+            for (EntityTypeConfig etc : config.listEntityTypes()) {
+                for (EntitySourceConfig src : config.listSources(etc.entityType())) {
+                    if (src.topic().equals(topic)) types.add(etc.entityType());
+                }
+            }
+            return PreviewSampler.Source.entity(topic, types);
         }
         try {
             return PreviewSampler.Source.general(topic);
@@ -411,6 +420,11 @@ public class IndexPreviewService {
             // a topic name that normalizes to no table name: a 400, never a 500
             throw ValidationException.field("messages", "topic '" + topic + "' has no general cassette to sample; supply messages");
         }
+    }
+
+    /** The kind of {@link #source}: {@code general} or {@code entity} (a sampleId is bound to it). */
+    static String sourceKind(TopicConfig tc) {
+        return tc.mode() == TopicMode.ENTITY_ONLY ? "entity" : "general";
     }
 
     /** The spec of a sampling request: spread, window and size (also the sample cache's key part). */
@@ -445,8 +459,10 @@ public class IndexPreviewService {
         }
     }
 
-    PreviewSampler.Sample sampled(String topic, TopicConfig tc, PreviewRequest req, Deadline deadline, CancelToken token) {
-        return sampleWith(source(topic, tc), spec(req), deadline, token);
+    PreviewSampler.Sample sampled(String topic, TopicConfig tc, PreviewRequest req, Deadline deadline, CancelToken token)
+            throws SQLException {
+        SampleSpec spec = spec(req);   // a request error answers before any config read
+        return sampleWith(source(topic, tc), spec, deadline, token);
     }
 
     /** The one dispatch on the spread (the session's shared sampling uses it too, Task P1-9). */
