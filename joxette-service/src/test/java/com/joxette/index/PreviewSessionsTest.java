@@ -1,6 +1,8 @@
 package com.joxette.index;
 
+import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.timeline.CancelToken;
+import com.joxette.timeline.Deadline;
 import com.joxette.timeline.QueryCancelledException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +17,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,7 +61,7 @@ class PreviewSessionsTest {
         CountDownLatch release = new CountDownLatch(1);
         AtomicInteger samplings = new AtomicInteger();
         java.util.concurrent.atomic.AtomicReference<CancelToken> samplingToken = new java.util.concurrent.atomic.AtomicReference<>();
-        CompletableFuture<PreviewSampleCache.Entry> owner = async(() -> sessions.sample("s1", "A", t -> {
+        CompletableFuture<PreviewSampleCache.Entry> owner = async(() -> sessions.sample("s1", "A", d(), t -> {
             samplings.incrementAndGet();
             samplingToken.set(t);
             started.countDown();
@@ -66,7 +69,7 @@ class PreviewSessionsTest {
             return entry("A");
         }));
         started.await(5, TimeUnit.SECONDS);
-        CompletableFuture<PreviewSampleCache.Entry> attached = async(() -> sessions.sample("s1", "A", t -> {
+        CompletableFuture<PreviewSampleCache.Entry> attached = async(() -> sessions.sample("s1", "A", d(), t -> {
             samplings.incrementAndGet();
             return entry("A2");
         }));
@@ -84,7 +87,7 @@ class PreviewSessionsTest {
         CountDownLatch started = new CountDownLatch(1);
         CompletableFuture<Throwable> owner = async(() -> {
             try {
-                sessions.sample("s1", "A", t -> {
+                sessions.sample("s1", "A", d(), t -> {
                     started.countDown();
                     await().atMost(Duration.ofSeconds(5)).until(t::isCancelled);
                     throw new QueryCancelledException();
@@ -95,7 +98,7 @@ class PreviewSessionsTest {
             }
         });
         started.await(5, TimeUnit.SECONDS);
-        PreviewSampleCache.Entry b = sessions.sample("s1", "B", t -> entry("B"));
+        PreviewSampleCache.Entry b = sessions.sample("s1", "B", d(), t -> entry("B"));
         assertThat(b.id()).isEqualTo("B-id");
         assertThat(owner.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
     }
@@ -105,19 +108,19 @@ class PreviewSessionsTest {
         PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        CompletableFuture<Throwable> owner = async(() -> failure(() -> sessions.sample("s1", "A", t -> {
+        CompletableFuture<Throwable> owner = async(() -> failure(() -> sessions.sample("s1", "A", d(), t -> {
             started.countDown();
             awaitLatch(release);
             throw new AssertionError("boom");   // an Error, not a RuntimeException: still completes the shared sampling
         })));
         started.await(5, TimeUnit.SECONDS);
-        CompletableFuture<Throwable> attached = async(() -> failure(() -> sessions.sample("s1", "A",
+        CompletableFuture<Throwable> attached = async(() -> failure(() -> sessions.sample("s1", "A", d(),
                 t -> entry("A2"))));
         await().atMost(Duration.ofSeconds(5)).until(() -> sessions.waiters("s1") == 1);
         release.countDown();
         assertThat(owner.get(5, TimeUnit.SECONDS)).isInstanceOf(AssertionError.class).hasMessage("boom");
         assertThat(attached.get(5, TimeUnit.SECONDS)).isInstanceOf(AssertionError.class).hasMessage("boom");
-        assertThat(sessions.sample("s1", "A", t -> entry("A")).id()).as("a finished sampling is not reused").isEqualTo("A-id");
+        assertThat(sessions.sample("s1", "A", d(), t -> entry("A")).id()).as("a finished sampling is not reused").isEqualTo("A-id");
     }
 
     private static Throwable failure(Runnable r) {
@@ -132,8 +135,98 @@ class PreviewSessionsTest {
     @Test
     void withoutASessionNothingIsSharedOrKept() {
         PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
-        assertThat(sessions.sample(null, "A", t -> entry("A")).id()).isEqualTo("A-id");
+        assertThat(sessions.sample(null, "A", d(), t -> entry("A")).id()).isEqualTo("A-id");
         assertThat(sessions.size()).isZero();
+    }
+
+    static Deadline d() {
+        return Deadline.in(Duration.ofSeconds(10));
+    }
+
+    @Test
+    void aFinishedSamplingIsNoLongerReferencedBySession() {
+        PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
+        sessions.sample("s1", "A", d(), t -> entry("A"));
+        assertThat(sessions.holdsSampling("s1")).isFalse();
+        assertThat(failure(() -> sessions.sample("s1", "B", d(), t -> { throw new IllegalStateException("x"); })))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(sessions.holdsSampling("s1")).isFalse();
+    }
+
+    @Test
+    void anAttachedRequestOfACancelledSamplingIsCancelledToo() throws Exception {
+        PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
+        CountDownLatch started = new CountDownLatch(1);
+        CompletableFuture<Throwable> owner = async(() -> failure(() -> sessions.sample("s1", "A", d(), t -> {
+            started.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(t::isCancelled);
+            throw new QueryCancelledException();
+        })));
+        started.await(5, TimeUnit.SECONDS);
+        CompletableFuture<Throwable> attached = async(() -> failure(() -> sessions.sample("s1", "A", d(), t -> entry("A2"))));
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.waiters("s1") == 1);
+        assertThat(sessions.sample("s1", "B", d(), t -> entry("B")).id()).isEqualTo("B-id");
+        assertThat(owner.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+        assertThat(attached.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+    }
+
+    @Test
+    void aSupersededOwnersSamplingStillServesTheNewerAttachedRequest() throws Exception {
+        PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<CancelToken> samplingToken = new AtomicReference<>();
+        CancelToken olderEvaluation = sessions.beginEvaluation("s1");
+        CompletableFuture<PreviewSampleCache.Entry> owner = async(() -> sessions.sample("s1", "A", d(), t -> {
+            samplingToken.set(t);
+            started.countDown();
+            awaitLatch(release);
+            return entry("A");
+        }));
+        started.await(5, TimeUnit.SECONDS);
+        CancelToken newerEvaluation = sessions.beginEvaluation("s1");
+        CompletableFuture<PreviewSampleCache.Entry> newer = async(() -> sessions.sample("s1", "A", d(), t -> entry("A2")));
+        await().atMost(Duration.ofSeconds(5)).until(() -> sessions.waiters("s1") == 1);
+        assertThat(olderEvaluation.isCancelled()).as("the older evaluation is superseded").isTrue();
+        assertThat(samplingToken.get().isCancelled()).as("its sampling is not").isFalse();
+        release.countDown();
+        assertThat(newer.get(5, TimeUnit.SECONDS).id()).isEqualTo("A-id");
+        assertThat(owner.get(5, TimeUnit.SECONDS).id()).isEqualTo("A-id");
+        assertThat(newerEvaluation.isCancelled()).isFalse();
+    }
+
+    @Test
+    void anAttachedRequestWaitsOnlyUntilItsOwnDeadline() throws Exception {
+        PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<PreviewSampleCache.Entry> owner = async(() -> sessions.sample("s1", "A", d(), t -> {
+            started.countDown();
+            awaitLatch(release);
+            return entry("A");
+        }));
+        started.await(5, TimeUnit.SECONDS);
+        Deadline expired = Deadline.in(Duration.ZERO);
+        assertThat(failure(() -> sessions.sample("s1", "A", expired, t -> entry("A2"))))
+                .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("timed out");
+        release.countDown();
+        assertThat(owner.get(5, TimeUnit.SECONDS).id()).isEqualTo("A-id");
+    }
+
+    @Test
+    void aRequestThatDoesNotSampleCancelsTheInFlightSampling() throws Exception {
+        PreviewSessions sessions = new PreviewSessions(Clock.systemUTC());
+        CountDownLatch started = new CountDownLatch(1);
+        CompletableFuture<Throwable> owner = async(() -> failure(() -> sessions.sample("s1", "A", d(), t -> {
+            started.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(t::isCancelled);
+            throw new QueryCancelledException();
+        })));
+        started.await(5, TimeUnit.SECONDS);
+        sessions.cancelSampling("s1");
+        assertThat(owner.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+        assertThat(sessions.holdsSampling("s1")).isFalse();
+        sessions.cancelSampling("s2");   // nothing in flight: a no-op
     }
 
     @Test

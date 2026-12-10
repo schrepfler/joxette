@@ -79,9 +79,10 @@ public class IndexPreviewService {
     public static final String TRUNCATED_BYTES = "bytes";
     public static final String SPREAD_NEWEST = "newest";
     public static final String SPREAD_EVEN = "even";
-    /** Spec 7.2 Supersede: the editor session a preview belongs to (a UUID from the UI; 1-64 letters, digits, dashes). */
+    /** Spec 7.2 Supersede: the editor session a preview belongs to (a UUID, any case). */
     public static final String SESSION_HEADER = "X-Joxette-Preview-Session";
-    private static final Pattern SESSION = Pattern.compile("[A-Za-z0-9-]{1,64}");
+    private static final Pattern SESSION =
+            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
     /** Window bounds outside years 1..9999 overflow the microsecond conversion or DuckDB's timestamps: a 400. */
     static final Instant MIN_BOUND = Instant.parse("0001-01-01T00:00:00Z");
     static final Instant MAX_BOUND = Instant.parse("9999-12-31T23:59:59.999999Z");
@@ -203,7 +204,7 @@ public class IndexPreviewService {
      */
     public PreviewResponse preview(String topic, PreviewRequest req, String session) throws SQLException {
         if (session != null && !SESSION.matcher(session).matches()) {
-            throw ValidationException.field(SESSION_HEADER, "must be 1-64 letters, digits or dashes");
+            throw ValidationException.field(SESSION_HEADER, "must be a UUID");
         }
         TopicConfig tc = config.findTopic(topic).orElseThrow(() -> ResourceNotFoundException.topic(topic));
         if (req == null) throw ValidationException.field("body", "is required");
@@ -218,28 +219,28 @@ public class IndexPreviewService {
         List<TopicIndexPlan.EntityRule> stored = storedRules(topic, tc);   // read once: the candidate and the sample source
         TopicIndexPlan candidate = candidate(topic, tc, req, stored);
         List<Warning> warnings = warnings(topic, tc, candidate);
-        SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);   // validated before superseding anything
+        // every 400 (and the 410 of an expired sampleId) comes before superseding the session's running request
+        List<PreviewSampler.SampledMessage> suppliedMessages = supplied ? supplied(topic, req.messages()) : null;
+        SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);
+        PreviewSampleCache.Entry entry = req.sampleId() != null ? cached(topic, tc, req.sampleId()) : null;
         CancelToken evaluation = sessions.beginEvaluation(session);
         PreviewSampler.Sample sample;
         String sampleId = null;
-        if (supplied) {
-            sample = new PreviewSampler.Sample(supplied(topic, req.messages()), false, null, null, null);
+        if (spec == null) {
+            sessions.cancelSampling(session);   // no sampling wanted any more (spec 7.2: the mode changed)
+            sample = supplied ? new PreviewSampler.Sample(suppliedMessages, false, null, null, null) : entry.sample();
+            if (entry != null) sampleId = entry.id();
         } else {
-            PreviewSampleCache.Entry entry;
-            if (req.sampleId() != null) {
-                entry = cached(topic, tc, req.sampleId());
-            } else {
-                String kind = sourceKind(tc);
-                String key = spec.key(kind);
-                PreviewSampler.Source source = source(topic, tc, stored);
-                Deadline deadline = Deadline.in(SAMPLING_BUDGET);
-                try {
-                    // the session key names the topic: a session previewing two topics never shares their samples
-                    entry = sessions.sample(session, topic + "|" + key,
-                            token -> cache.put(topic, kind, key, sampleWith(source, spec, deadline, token)));
-                } catch (QueryCancelledException e) {
-                    throw superseded();
-                }
+            String kind = sourceKind(tc);
+            String key = spec.key(kind);
+            PreviewSampler.Source source = source(topic, tc, stored);
+            Deadline deadline = Deadline.in(SAMPLING_BUDGET);
+            try {
+                // the session key names the topic: a session previewing two topics never shares their samples
+                entry = sessions.sample(session, topic + "|" + key, deadline,
+                        token -> cache.put(topic, kind, key, sampleWith(source, spec, deadline, token)));
+            } catch (QueryCancelledException e) {
+                throw superseded();
             }
             sample = entry.sample();
             sampleId = entry.id();

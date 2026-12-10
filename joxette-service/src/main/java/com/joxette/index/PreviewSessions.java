@@ -1,13 +1,17 @@
 package com.joxette.index;
 
+import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.timeline.CancelToken;
+import com.joxette.timeline.Deadline;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -59,8 +63,11 @@ final class PreviewSessions {
      * The sample for {@code spec} (which must name the topic and source too): the session's in-flight one of the same
      * spec, or a new one read by {@code sampler} on this thread (cancelling another spec's in-flight sampling, whose
      * requests then see {@code QueryCancelledException}). A failed sampling fails the requests attached to it alike.
+     * An attached request waits at most until its own {@code deadline} (then 503, like a sampling timeout). Once the
+     * sampling finished the session no longer references it: samples are held by the byte-capped cache only.
      */
-    PreviewSampleCache.Entry sample(String session, String spec, Function<CancelToken, PreviewSampleCache.Entry> sampler) {
+    PreviewSampleCache.Entry sample(String session, String spec, Deadline deadline,
+                                    Function<CancelToken, PreviewSampleCache.Entry> sampler) {
         if (session == null) return sampler.apply(new CancelToken());
         State st = state(session);
         CompletableFuture<PreviewSampleCache.Entry> future;
@@ -88,16 +95,62 @@ final class PreviewSessions {
             } catch (Throwable t) {   // Errors too: an attached request must never wait for a future nobody completes
                 future.completeExceptionally(t);
                 throw t;
+            } finally {
+                release(st, future);
             }
         }
         try {
-            return future.join();
-        } catch (CompletionException e) {
+            return future.get(Math.max(0, deadline.remainingNanos()), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException e) {
             if (e.getCause() instanceof RuntimeException r) throw r;
             if (e.getCause() instanceof Error err) throw err;
-            throw e;
+            throw new IllegalStateException(e.getCause());
+        } catch (TimeoutException e) {
+            throw UpstreamUnavailableException.database("preview sampling timed out after "
+                    + deadline.budget().toMillis() + " ms (attached to the session's in-flight sampling)", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw UpstreamUnavailableException.database("preview sampling interrupted", e);
         } finally {
             st.waiters.decrementAndGet();
+        }
+    }
+
+    /**
+     * A request of the session that doesn't sample (supplied messages or a {@code sampleId}): the session's in-flight
+     * sampling is no longer wanted (spec 7.2: the mode changed), so it is cancelled.
+     */
+    void cancelSampling(String session) {
+        if (session == null) return;
+        State st = state(session);
+        CancelToken token;
+        synchronized (st) {
+            if (st.sampling == null) return;
+            token = st.samplingToken;
+            st.sampling = null;
+            st.spec = null;
+            st.samplingToken = null;
+        }
+        token.cancel();
+    }
+
+    /** The finished sampling leaves the session (unless a newer one already took its slot). */
+    private static void release(State st, CompletableFuture<PreviewSampleCache.Entry> future) {
+        synchronized (st) {
+            if (st.sampling == future) {
+                st.sampling = null;
+                st.spec = null;
+                st.samplingToken = null;
+            }
+        }
+    }
+
+    /** Whether any session still references a sampling (tests). */
+    boolean holdsSampling(String session) {
+        State st = sessions.get(session);
+        if (st == null) return false;
+        synchronized (st) {
+            return st.sampling != null;
         }
     }
 

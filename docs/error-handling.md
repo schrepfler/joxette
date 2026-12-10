@@ -21,7 +21,7 @@ response with a stable set of extension fields. Clients can rely on the
 | `path`        | string   | Joxette extension   | Request URI that produced the error.                                 |
 | `traceId`     | string   | Joxette extension   | Correlation ID copied from SLF4J MDC when present.                   |
 | `errors`      | array    | Joxette extension   | Per-field validation failures: bean validation, and `ValidationException.field(...)` (one entry). |
-| `reason`      | string   | Joxette extension   | Machine-readable sub-case of the error, when it has one: `concurrent-write` (412), `sample-expired` (410) and `stamp-not-registered` (503) are in use; `superseded`, `truncation-not-recorded`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing` and `erasure-not-recorded` (503) are introduced by later tasks. Clients match on `errorCode` first, then `reason`. |
+| `reason`      | string   | Joxette extension   | Machine-readable sub-case of the error, when it has one: `concurrent-write` (412), `sample-expired` (410), `superseded` (409, preview sessions) and `stamp-not-registered` (503) are in use; `truncation-not-recorded`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing` and `erasure-not-recorded` (503) are introduced by later tasks. Clients match on `errorCode` first, then `reason`. |
 | `currentVersion` | string   | Joxette extension   | 412 only: the stored rule list's version now (see `If-Match` on the matcher and field `PUT`s). |
 
 The response `Content-Type` is always `application/problem+json`, including

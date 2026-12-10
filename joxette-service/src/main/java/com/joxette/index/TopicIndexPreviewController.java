@@ -45,9 +45,10 @@ public class TopicIndexPreviewController {
                     + "(general | entity), "
                     + "sampledAt. Evaluation stops after 10 s and sampling at 64 MiB of values: truncated=true with "
                     + "truncatedReason time|bytes. POST /matchers/preview stays for single-expression checks."
-                    + " Header X-Joxette-Preview-Session (optional, 1-64 letters, digits or dashes, else 400): a newer "
-                    + "request of the same session cancels this one's evaluation (409 reason superseded) and attaches to "
-                    + "(same topic and sample spec) or cancels its in-flight sampling; per node.")
+                    + " Header X-Joxette-Preview-Session (optional, a UUID, else 400): a newer request of the same "
+                    + "session cancels this one's evaluation (409 reason superseded) and attaches to (same topic and "
+                    + "sample spec) or cancels its in-flight sampling (another spec, or messages/sampleId); a request "
+                    + "answered 400 or 410 supersedes nothing; per node.")
     @PostMapping(value = "/preview", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public IndexPreviewService.PreviewResponse previewIndex(@PathVariable String topic,
             @RequestHeader(value = IndexPreviewService.SESSION_HEADER, required = false) String session,

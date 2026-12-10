@@ -450,10 +450,13 @@ recorded copy, so redelivered copies count once:
 - `joxette.index.preview.sample-cache-bytes` must be positive (startup fails otherwise; there is no "disabled" value).
   It counts value and header value bytes plus the UTF-8 length of keys and header keys. A `410` names the `sampleId`
   only when it has the form this node issues (a UUID); anything else is not echoed.
-- `X-Joxette-Preview-Session: <id>` (1–64 letters, digits, dashes, else `400`; the UI sends a UUID): a newer preview with
-  the same session cancels the evaluation of the older one still running on that node, which answers `409
-  ERR_CONFLICT` with `reason: "superseded"`. A newer request for the same topic and sample spec (source, spread,
-  window, size) attaches to an in-flight sampling instead of starting another, so a burst of edits never restarts the
-  query, and evaluates its result; one with a different spec or topic cancels it (the older request answers `409`
-  `superseded`). A failed sampling fails every request attached to it. Sessions are per node, forgotten after 5 min
-  idle, and at most 1024 are kept (least recently used out). Without the header nothing is shared or cancelled.
+- `X-Joxette-Preview-Session: <uuid>` (a UUID, any case, else `400`): a newer preview with the same session cancels
+  the evaluation of the older one still running on that node, which answers `409 ERR_CONFLICT` with `reason:
+  "superseded"`. A newer request for the same topic and sample spec (source, spread, window, size) attaches to an
+  in-flight sampling instead of starting another, so a burst of edits never restarts the query, and evaluates its
+  result (waiting at most its own 10 s sampling deadline, then `503`); one with a different spec or topic, or one that
+  doesn't sample (`messages` or `sampleId`), cancels it (requests waiting on it answer `409` `superseded`). A failed
+  sampling fails every request attached to it. A request answered `400` or `410` (expired `sampleId`) supersedes
+  nothing (both are checked first). A finished sampling is held only by the sample cache, never by the session.
+  Sessions are per node, forgotten after 5 min idle, and at most 1024 are kept (least recently used out). Without the
+  header nothing is shared or cancelled.

@@ -573,10 +573,11 @@ class IndexPreviewServiceTest {
         return sb.toString();
     }
 
-    @Test
-    void aMalformedSessionIdIs400() {
+    @ParameterizedTest(name = "session \"{0}\" is a 400")
+    @CsvSource({"not a uuid!", "abc-123", "0b9c6a8e-3f7e-4c7a-9f63-1b2a3c4d5e6", "0b9c6a8e3f7e4c7a9f631b2a3c4d5e6f"})
+    void aMalformedSessionIdIs400(String session) {
         assertThatThrownBy(() -> service.preview("feed", new IndexPreviewService.PreviewRequest(null, null, List.of(),
-                null, null, null), "not a uuid!")).isInstanceOf(ValidationException.class).hasMessageContaining("Session");
+                null, null, null), session)).isInstanceOf(ValidationException.class).hasMessageContaining("Session");
     }
 
     @Test
