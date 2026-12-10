@@ -89,7 +89,7 @@ function LegendEntryButton({
   return (
     <span ref={ref} role="button" tabIndex={0} className="sv-legend-entry" data-testid="stream-legend-entry"
       aria-pressed={onToggleDim ? pinned : undefined} aria-current={current ? 'true' : undefined}
-      title={`${none ? `${NONE_TITLE}. ` : ''}${onToggleDim ? `Click to ${pinned ? 'unpin' : 'pin'} a highlight.` : ''}${hint}`}
+      title={`${none ? `${NONE_TITLE}. ` : ''}${onToggleDim ? `Click to ${pinned ? 'unpin' : 'pin'} a highlight.` : ''}${hint}`.trim() || undefined}
       onPointerEnter={() => onEnter(entry.value)} onPointerLeave={() => onLeave(entry.value)}
       onFocus={() => onFocus(entry.value)} onBlur={() => onBlur(entry.value)}
       onClick={activate}

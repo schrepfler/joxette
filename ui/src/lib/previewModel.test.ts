@@ -110,6 +110,21 @@ describe('previewModel', () => {
     const r = resp([], { matcherHits: [{ type: 'fixture', ordinal: 0, hits: 412 }, { type: 'other', ordinal: 0, hits: 9 }] })
     expect(ruleStats(r, 'fixture').get(0)).toEqual({ hits: 412, conflicts: 0 })
     expect(statLine('marketSet', 412, 500)).toBe('marketSet · 412 of 500 messages')
+    expect(statLine('marketSet', 1, 1)).toBe('marketSet · 1 of 1 message')
+  })
+
+  it('singular counts in the coverage line and the save summary', () => {
+    const r = resp([
+      msg(1, 'coverage', null, null, { conflicts: [{ type: 'fixture', winnerOrdinal: 0, winnerId: '1', ordinal: 2, id: '9' }] }),
+    ], { compare: { status: 'ok', perType: { fixture: { changed: 1, gained: 0, lost: 0 } } } })
+    expect(coverageSummary(messageViews(r, 'fixture'), 'fixture', null))
+      .toBe('0 of 1 message get a fixture id (0.0 %) · 1 uncovered in 1 message type · 1 conflict')
+    expect(saveSummary({ type: 'fixture', resp: r, labels, count: 3, renameOnly: false, renames: [] }).lines).toEqual([
+      'They apply to messages recorded from now on. Data already stored keeps the ids it was recorded with.',
+      '1 of the 1 previewed message would get a different fixture id than the one stored',
+      'Matcher 3 conflicts with matcher 1 on 1 message — matcher 1 still wins',
+      '1 coverage message stays without a fixture id',
+    ])
   })
 
   it.each([
@@ -155,8 +170,8 @@ describe('previewModel', () => {
     expect(s.lines).toEqual([
       'They apply to messages recorded from now on. Data already stored keeps the ids it was recorded with.',
       '27 of the 2 previewed messages would get a different fixture id than the one stored',
-      'Matcher 3 conflicts with matcher 1 on 1 messages — matcher 1 still wins',
-      '1 coverage messages stay without a fixture id',
+      'Matcher 3 conflicts with matcher 1 on 1 message — matcher 1 still wins',
+      '1 coverage message stays without a fixture id',
     ])
     expect(s.compareDetail).toBe('20 changed · 5 gained · 2 lost')
   })

@@ -10,6 +10,7 @@ export const MAX_TYPE_LANES = 12
 export const MAX_ENTITY_LANES = 20
 
 export const fmtCount = (n: number): string => n.toLocaleString('en-US')
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
 
 /** One evaluated message as the views use it, for the editor's entity type. */
 export interface MessageView {
@@ -184,9 +185,9 @@ export function coverageSummary(views: MessageView[], type: string, compare: Pre
   const conflicts = views.reduce((s, v) => s + v.conflicts.length, 0)
   const pct = n === 0 ? '0.0' : ((covered / n) * 100).toFixed(1)
   const parts = [
-    `${fmtCount(covered)} of ${fmtCount(n)} messages get a ${type} id (${pct} %)`,
+    `${fmtCount(covered)} of ${fmtCount(n)} ${plural(n, 'message', 'messages')} get a ${type} id (${pct} %)`,
     `${fmtCount(uncovered.length)} uncovered in ${uncoveredTypes} message type${uncoveredTypes === 1 ? '' : 's'}`,
-    `${fmtCount(conflicts)} conflicts`,
+    `${fmtCount(conflicts)} ${plural(conflicts, 'conflict', 'conflicts')}`,
   ]
   const t = compare?.status === 'ok' ? compare.perType[type] : undefined
   if (t) parts.push(`${fmtCount(t.changed + t.gained + t.lost)} would change from stored`)
@@ -205,9 +206,8 @@ export function ruleStats(resp: PreviewResponseBody, type: string): Map<number, 
 }
 
 export const statLine = (label: string, hits: number, n: number): string =>
-  `${label} · ${fmtCount(hits)} of ${fmtCount(n)} messages`
+  `${label} · ${fmtCount(hits)} of ${fmtCount(n)} ${plural(n, 'message', 'messages')}`
 
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
 
 /** The sample's UTC range: hh:mm within one day, `YYYY-MM-DD hh:mm` when it spans more than one. */
 function sampleRange(timestamps: string[]): string {
@@ -270,7 +270,7 @@ export function saveSummary(i: SaveSummaryInput): { title: string; lines: string
     const compare = i.resp.compare
     const t = compare?.status === 'ok' ? compare.perType[i.type] : undefined
     if (t) {
-      lines.push(`${fmtCount(t.changed + t.gained + t.lost)} of the ${fmtCount(n)} ${i.resp.truncated ? 'evaluated' : 'previewed'} messages `
+      lines.push(`${fmtCount(t.changed + t.gained + t.lost)} of the ${fmtCount(n)} ${i.resp.truncated ? 'evaluated' : 'previewed'} ${plural(n, 'message', 'messages')} `
         + `would get a different ${i.type} id than the one stored`)
       compareDetail = `${fmtCount(t.changed)} changed · ${fmtCount(t.gained)} gained · ${fmtCount(t.lost)} lost`
     } else if (compare && compare.status !== 'ok') {
@@ -284,10 +284,10 @@ export function saveSummary(i: SaveSummaryInput): { title: string; lines: string
       pairs.set(k, e)
     }
     for (const p of pairs.values()) {
-      lines.push(`Matcher ${p.later + 1} conflicts with matcher ${p.winner + 1} on ${fmtCount(p.count)} messages — matcher ${p.winner + 1} still wins`)
+      lines.push(`Matcher ${p.later + 1} conflicts with matcher ${p.winner + 1} on ${fmtCount(p.count)} ${plural(p.count, 'message', 'messages')} — matcher ${p.winner + 1} still wins`)
     }
     for (const row of coverageRows(views, i.labels)) {
-      if (row.uncovered > 0) lines.push(`${fmtCount(row.uncovered)} ${row.messageType} messages stay without a ${i.type} id`)
+      if (row.uncovered > 0) lines.push(`${fmtCount(row.uncovered)} ${row.messageType} ${plural(row.uncovered, 'message stays', 'messages stay')} without a ${i.type} id`)
     }
   }
   return { title, lines, compareDetail }

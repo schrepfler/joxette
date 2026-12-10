@@ -83,6 +83,11 @@ describe('ColourLegend', () => {
     expect(screen.getByRole('button', { name: 'v00' }).title).toBe('Click to pin a highlight.')
   })
 
+  it('renders no title on an entry with nothing to say', () => {
+    renderLegend({ onToggleDim: undefined })
+    expect(screen.getByRole('button', { name: 'v00' }).hasAttribute('title')).toBe(false)
+  })
+
   it('marks the entry of the event under the canvas pointer', () => {
     renderLegend({ current: 'v01' })
     expect(screen.getByRole('button', { name: 'v01' }).getAttribute('aria-current')).toBe('true')
