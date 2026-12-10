@@ -166,11 +166,9 @@ public class MessageRouter {
             }
         }
 
-        Map<String, List<TopicMatcherEntry>> topicMatchers = new HashMap<>();
+        Map<String, List<TopicMatcherConfig>> topicMatchers = new HashMap<>();
         for (TopicMatcherConfig m : configRepo.listAllTopicMatchers()) {
-            topicMatchers
-                    .computeIfAbsent(m.topic(), k -> new ArrayList<>())
-                    .add(new TopicMatcherEntry(m.messageType(), m.idSource(), m.idExpression()));
+            topicMatchers.computeIfAbsent(m.topic(), k -> new ArrayList<>()).add(m);
         }
 
         Map<String, List<IndexedFieldConfig>> fields = indexRepo == null ? Map.of() : indexRepo.listAllFields();
@@ -413,7 +411,7 @@ public class MessageRouter {
         return List.copyOf(routes);
     }
 
-    /** The general row's label from topic_message_type_matchers (first match wins), computed at most once. */
+    /** The general row's label from the topic's tagging rules ({@link TaggingLabels}), computed at most once. */
     private final class Label {
         private final RoutingTables t;
         private final KafkaMessage message;
@@ -432,13 +430,9 @@ public class MessageRouter {
         String get() {
             if (!computed) {
                 computed = true;
-                for (TopicMatcherEntry m : t.topicMatchers().getOrDefault(message.topic(), List.of())) {
-                    if (extractor.extractDetailed(message, parsed, m.idSource(), m.idExpression(), logFailures)
-                            .value().isPresent()) {
-                        value = m.messageType();
-                        break;
-                    }
-                }
+                TaggingLabels.Result r = TaggingLabels.label(extractor, message, parsed,
+                        t.topicMatchers().getOrDefault(message.topic(), List.of()), logFailures);
+                value = r == null ? null : r.label();
             }
             return value;
         }
@@ -464,9 +458,6 @@ public class MessageRouter {
             TopicMode mappingMode,
             List<EntitySourceConfig.MatcherConfig> matchers) {}
 
-    /** Internal transfer object for one topic_message_type_matchers row. */
-    private record TopicMatcherEntry(String messageType, IdSource idSource, String idExpression) {}
-
     /**
      * Immutable snapshot of all routing tables, swapped atomically on reload. {@code routing}: per topic, the entity rules
      * the router applies (the topic's {@link TopicIndexPlan}, or for a topic whose plan could not be built, an
@@ -476,7 +467,7 @@ public class MessageRouter {
             Map<String, TopicMode> topicModes,
             Map<String, Integer> entityBuckets,
             Map<String, List<EntitySourceEntry>> topicSourceEntries,
-            Map<String, List<TopicMatcherEntry>> topicMatchers,
+            Map<String, List<TopicMatcherConfig>> topicMatchers,
             Map<String, TopicIndexPlan> routing,
             Map<String, TopicIndexPlan> plans) {
 
