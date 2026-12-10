@@ -176,6 +176,21 @@ describe('RuleEditor', () => {
     expect(screen.getByText('1 unsaved change')).toBeTruthy()
   })
 
+  it('a save 400 naming no list position is shown above the list and blocks Save until the draft changes', async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    setup({
+      save: vi.fn().mockRejectedValue(new ApiProblem(400, {
+        errorCode: 'ERR_VALIDATION', detail: 'invalid', errors: [{ field: 'idSource', message: 'must be value for labelFrom firstKey' }],
+      })),
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete matcher 1, marketSet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save 0 matchers' }))
+    await confirmSave()
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts.map(a => a.textContent)).toContain('idSource: must be value for labelFrom firstKey')
+    expect((screen.getByRole('button', { name: 'Save 0 matchers' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('a session draft on an old base opens the conflict choice', async () => {
     vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
     const old = newDraft('v0', [stored(1, 'marketSet', '$.m')])

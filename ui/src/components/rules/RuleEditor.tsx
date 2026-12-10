@@ -71,6 +71,8 @@ export interface RuleEditorProps {
   /** The selected message's verdict lines (spec 7.10); `labels` as in {@link PreviewContext}. */
   verdict(view: MessageView | null, preview: PreviewResponseBody | null, labels: string[]): string[]
   ruleFromSuggestion(s: PreviewSuggestion): NewRule
+  /** Turns a picked field into this kind's rule, e.g. a tagging rule labelled from the value. */
+  adaptPick?(rule: NewRule): NewRule
   renderPreview(ctx: PreviewContext): ReactNode
   /** Rows blocked by preview warnings (indexed fields' 409 conditions). */
   blocking?(preview: PreviewResponseBody | null, draft: Draft): RuleIssue[]
@@ -101,6 +103,16 @@ export function serverIssues(problem: ApiProblem | null, draft: Draft): RuleIssu
   if (!m || !rule) return [{ key: '', field: 'list', message, severity: 'error' }]
   const field = m[2] === undefined ? 'source' : ROW_FIELDS[m[2]] ?? 'expression'
   return [{ key: rule.key, field, message, severity: 'error' }]
+}
+
+/**
+ * A save problem's issues: {@link serverIssues}, else a field the PUT names without a list position (`rules`,
+ * `idSource`, `matchers`, …: the body is the list) above the list, so the same list isn't saved again unchanged.
+ */
+export function saveIssues(problem: ApiProblem, draft: Draft): RuleIssue[] {
+  const placed = serverIssues(problem, draft)
+  if (placed.length > 0 || problem.field == null) return placed
+  return [{ key: '', field: 'list', message: `${problem.field}: ${problem.fieldMessage ?? problem.message}`, severity: 'error' }]
 }
 
 /** `restored`: a session draft on an old base found on open (Keep mine goes through the save summary); `save`: a 412. */
@@ -199,7 +211,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const requestInvalid = preview.invalid && !isRuleField(preview.invalid.field) ? preview.invalid : null
   const issues = [
     ...p.kind.validate(draft.rules), ...serverIssues(preview.invalid, draft),
-    ...(saveProblem ? serverIssues(saveProblem.problem, saveProblem.draft) : []), ...(p.blocking?.(preview.data, draft) ?? []),
+    ...(saveProblem ? saveIssues(saveProblem.problem, saveProblem.draft) : []), ...(p.blocking?.(preview.data, draft) ?? []),
   ]
   const { stats, conflicts } = p.stats(preview.data, draft)
   const hasErrors = issues.some(i => i.severity === 'error')
@@ -384,7 +396,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
             {p.renderPreview(ctx)}
             <SelectedMessagePanel topic={p.topic} source={p.recordSource} view={selected}
               supplied={mode.data === 'message' ? p.supplied : null} verdict={p.verdict(selected, preview.data, labels)}
-              pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }} onPick={add} readOnly={locked} />
+              pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }} onPick={rule => add(p.adaptPick ? p.adaptPick(rule) : rule)} readOnly={locked} />
           </>
         )}
         </section>

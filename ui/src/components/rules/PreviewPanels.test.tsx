@@ -221,6 +221,31 @@ describe('SuggestionsPanel', () => {
     expect(screen.getByText(text)).toBeTruthy()
   })
 
+  it.each([
+    ['a firstKey discriminator, by purity', { source: 'value', expression: null, labelFrom: 'firstKey', purity: 0.976, entropy: null },
+      'first object key', 'value · in 480 of 500 messages · 4 distinct values · purity 97.6 %'],
+    ['a value discriminator, by entropy', { source: 'header', expression: '__TypeId__', labelFrom: 'value', purity: null, entropy: 0.82 },
+      '__TypeId__', 'header · in 480 of 500 messages · 4 distinct values · entropy 0.82'],
+  ] as const)('%s', (_n, d, name, text) => {
+    const disc: PreviewSuggestion = { ...s, ...d, group: '(all)', groupSize: 500, present: 480, distinct: 4, agreesWith: null, nameHint: false }
+    const onAccept = vi.fn()
+    wrap(<SuggestionsPanel topic="feed" scope="tagging" suggestions={[disc]} truncated={false} onAccept={onAccept} onEdit={() => {}} />)
+    expect(screen.getByText(name)).toBeTruthy()
+    expect(screen.getByText(text)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: `Accept ${name}` }))
+    expect(onAccept).toHaveBeenCalledWith(disc)
+  })
+
+  it('a firstKey and a key suggestion are told apart and dismissed separately', () => {
+    const base = { ...s, group: '(all)', groupSize: 5, present: 5, distinct: 2, agreesWith: null, nameHint: false, purity: null, entropy: 1 }
+    const firstKey: PreviewSuggestion = { ...base, source: 'value', expression: null, labelFrom: 'firstKey' }
+    const key: PreviewSuggestion = { ...base, source: 'key', expression: null, labelFrom: 'value' }
+    wrap(<SuggestionsPanel topic="feed" scope="tagging-dismiss" suggestions={[firstKey, key]} truncated={false} onAccept={() => {}} onEdit={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss first object key' }))
+    expect(screen.getByText('the key')).toBeTruthy()
+    expect(screen.queryByText('first object key')).toBeNull()
+  })
+
   it('empty', () => {
     wrap(<SuggestionsPanel topic="feed" scope="fixture" suggestions={[]} truncated={false} onAccept={() => {}} onEdit={() => {}} />)
     expect(screen.getByText('No suggestions for this sample.')).toBeTruthy()

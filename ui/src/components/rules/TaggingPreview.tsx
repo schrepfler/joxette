@@ -1,0 +1,211 @@
+import type { PreviewMessageResult, PreviewResponseBody, PreviewSuggestion } from '../../api/ruleEditor'
+import type { StreamEvent } from '../../api/streamTimeline'
+import { fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, sampleLine, type PreviewLane } from '../../lib/previewModel'
+import type { Draft, NewRule } from '../../lib/ruleDraft'
+import { PreviewLanes } from './PreviewLanes'
+import type { ShowFilter } from './PreviewMessagesTable'
+import type { PreviewContext } from './RuleEditor'
+
+const NO_TYPE = '(no type)'
+const ENTITY_NOT_COMPARED = "Stored types not compared: this topic records entity_only, and an entity row's type can be its matcher's name"
+
+export interface TaggingView {
+  key: string
+  result: PreviewMessageResult
+  draftType: string | null
+  storedType: string | null
+  /** 0-based position of the deciding draft rule. */
+  ordinal: number | null
+  /**
+   * The stored type is a general row's tagging label, so comparable with the draft's. An entity-sampled row (entity_only
+   * topic) holds its matcher's name when the matcher has one: such rows are never counted as changes.
+   */
+  compared: boolean
+  changed: boolean
+}
+
+export function taggingViews(resp: PreviewResponseBody): TaggingView[] {
+  const entitySampled = resp.sampledFrom === 'entity'
+  return resp.messages.map(m => {
+    const compared = m.stored != null && !entitySampled && m.storedIn == null
+    const draftType = m.messageType ?? null
+    const storedType = m.stored?.messageType ?? null
+    return {
+      key: `${m.partition}:${m.offset}`,
+      result: m,
+      draftType,
+      storedType,
+      ordinal: m.messageTypeOrdinal ?? null,
+      compared,
+      changed: compared && storedType !== draftType,
+    }
+  })
+}
+
+/** "3 types found · 0 messages without a type", plus "12 would change type" when stored types were compared. */
+export function taggingSummary(views: TaggingView[], compared: boolean): string {
+  const types = new Set(views.map(v => v.draftType).filter(Boolean)).size
+  const untyped = views.filter(v => v.draftType == null).length
+  const parts = [`${fmtCount(types)} types found`, `${fmtCount(untyped)} messages without a type`]
+  if (compared) parts.push(`${fmtCount(views.filter(v => v.changed).length)} would change type`)
+  return parts.join(' · ')
+}
+
+/** Spec 9.2, per rule: the labels it produced in the preview and its wins, or "never reached in the preview". */
+export function taggingStats(resp: PreviewResponseBody | null, draft: Draft) {
+  const stats = new Map<string, string>()
+  const conflicts = new Map<string, number>()
+  if (!resp) return { stats, conflicts }
+  const labels = new Map<number, Set<string>>()
+  for (const v of taggingViews(resp)) {
+    if (v.ordinal == null || v.draftType == null) continue
+    const set = labels.get(v.ordinal) ?? new Set<string>()
+    set.add(v.draftType)
+    labels.set(v.ordinal, set)
+  }
+  const hits = new Map((resp.typeHits ?? []).map(h => [h.ordinal, h.hits]))
+  draft.rules.forEach((r, i) => {
+    const n = hits.get(i) ?? 0
+    stats.set(r.key, n === 0 ? 'never reached in the preview'
+      : `${[...(labels.get(i) ?? [])].sort().join(' · ')} · ${fmtCount(n)} of ${fmtCount(resp.messages.length)}`)
+  })
+  return { stats, conflicts }
+}
+
+/** Spec 7.10 for tagging: "type resultSet · stored x (would change)". */
+export function taggingVerdict(v: TaggingView | null): string[] {
+  if (!v) return []
+  let stored = ''
+  if (v.result.stored) {
+    const what = v.storedType ?? '(none)'
+    stored = v.compared ? ` · stored ${what}${v.changed ? ' (would change)' : ''}`
+      : v.storedType != null ? ` · stored ${what} (an entity row: may be its matcher's name)` : ` · stored ${what}`
+  }
+  return [`type ${v.draftType ?? '(none)'}${stored}`]
+}
+
+function lane(topic: string, key: string, label: string, vs: TaggingView[], extra: Partial<PreviewLane> = {}): PreviewLane {
+  return {
+    key, label, total: vs.length, matched: vs.filter(v => v.draftType != null).length,
+    uncovered: vs.filter(v => v.draftType == null).length, conflicts: 0, entityId: null, isOther: false, otherValues: 0,
+    events: vs.map((v): StreamEvent => ({
+      topic, partition: v.result.partition, offset: v.result.offset, timestamp: v.result.timestamp, recordedAt: v.result.timestamp,
+      key: null, messageType: v.storedType, lane: key, colour: v.draftType ?? MISS, entity: null, preview: null,
+    })),
+    ...extra,
+  }
+}
+
+/** Spec 9.2: one lane per draft type (at most 12 by count, then "other"); messages without a type in their own lane. */
+export function taggingLanes(topic: string, views: TaggingView[]): PreviewLane[] {
+  const groups = new Map<string, TaggingView[]>()
+  for (const v of views) {
+    const k = v.draftType ?? NO_TYPE
+    const list = groups.get(k)
+    if (list) list.push(v)
+    else groups.set(k, [v])
+  }
+  const sorted = [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+  const kept = new Set(sorted.filter(([k]) => k !== NO_TYPE).slice(0, MAX_TYPE_LANES).map(([k]) => k))
+  const lanes = sorted.filter(([k]) => k === NO_TYPE || kept.has(k)).map(([k, vs]) => lane(topic, k, k, vs))
+  const rest = sorted.filter(([k]) => k !== NO_TYPE && !kept.has(k))
+  if (rest.length > 0) {
+    lanes.push(lane(topic, OTHER_LANE, `other (${rest.length} types)`, rest.flatMap(([, vs]) => vs),
+      { isOther: true, otherValues: rest.length }))
+  }
+  return lanes
+}
+
+export function taggingSaveSummary({ topic, resp, count }: { topic: string; resp: PreviewResponseBody | null; count: number }) {
+  const lines = ['They apply to messages recorded from now on: new general rows (and new entity rows whose matcher is unnamed) '
+    + 'get the new labels. Stored rows keep theirs.']
+  if (resp) {
+    const views = taggingViews(resp)
+    const what = resp.truncated ? 'evaluated' : 'previewed'
+    if (views.some(v => v.compared)) {
+      const n = views.filter(v => v.compared).length
+      lines.push(`${fmtCount(views.filter(v => v.changed).length)} of the ${fmtCount(n)} ${what} messages would get another `
+        + 'message type than the stored one')
+    } else if (resp.sampledFrom === 'entity' && views.length > 0) {
+      lines.push(ENTITY_NOT_COMPARED)
+    }
+    lines.push(`${fmtCount(views.filter(v => v.draftType == null).length)} messages stay without a type`)
+  }
+  return { title: `Save ${count} tagging ${count === 1 ? 'rule' : 'rules'} for ${topic}?`, lines, compareDetail: null }
+}
+
+/** An accepted discriminator becomes a rule labelled from what it reads: its value, or the first object key. */
+export function taggingRuleFromSuggestion(s: PreviewSuggestion): NewRule {
+  return s.labelFrom === 'firstKey'
+    ? { name: null, labelFrom: 'firstKey', source: 'value', expression: null }
+    : { name: null, labelFrom: 'value', source: s.source, expression: s.expression }
+}
+
+/** A picked field, header or key becomes a rule labelled from its value (no literal label to invent). */
+export const taggingPick = (rule: NewRule): NewRule =>
+  ({ name: null, labelFrom: 'value', source: rule.source, expression: rule.expression })
+
+const SHOW: { value: ShowFilter; label: string }[] = [
+  { value: 'all', label: 'all messages' }, { value: 'misses', label: 'without a type' }, { value: 'changed', label: 'changed from stored' },
+]
+
+function shown(views: TaggingView[], show: ShowFilter): TaggingView[] {
+  if (show === 'misses') return views.filter(v => v.draftType == null)
+  if (show === 'changed') return views.filter(v => v.changed)
+  return views
+}
+
+/** Spec 9.2: lanes per draft type (misses = no type), the summary and a messages table. No By entity view. */
+export function TaggingPreview({ ctx, topic }: { ctx: PreviewContext; topic: string }) {
+  if (!ctx.preview) return <div className="re-panel">Loading the preview…</div>
+  const views = taggingViews(ctx.preview)
+  const lanes = taggingLanes(topic, views)
+  const byKey = new Map(views.map(v => [v.key, v]))
+  const compared = views.some(v => v.compared)
+  const entityNote = ctx.preview.sampledFrom === 'entity' && views.length > 0
+  const rows = shown(views, ctx.search.show)
+  return (
+    <>
+      <div>{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
+      <div>
+        <strong>{taggingSummary(views, compared)}</strong>
+        {entityNote ? " · stored types not compared (entity rows can carry their matcher's name)" : ''}
+      </div>
+      <PreviewLanes topic={topic} lanes={lanes} caption={l => `${l.label} · ${fmtCount(l.total)}`} selectedKey={ctx.selectedKey}
+        onSelect={ctx.onSelect} legendLabel="draft type" ariaLabel="Message types"
+        markOf={e => (byKey.get(`${e.partition}:${e.offset}`)?.draftType == null ? 'hollow' : null)} />
+      <section className="re-panel" aria-label="Previewed messages">
+        <label>
+          Show{' '}
+          <select value={ctx.search.show === 'conflicts' ? 'all' : ctx.search.show}
+            onChange={e => ctx.onSearch({ show: e.target.value as ShowFilter })}>
+            {SHOW.filter(o => o.value !== 'changed' || compared).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>{' '}
+        <span className="rl-stat">{fmtCount(rows.length)} of {fmtCount(views.length)}</span>
+        <table className="re-table">
+          <thead><tr><th>Partition:offset</th><th>Time (UTC)</th><th>Stored type</th><th>Draft type</th><th>Marker</th></tr></thead>
+          <tbody>
+            {rows.map(v => (
+              <tr key={v.key} data-selected={ctx.selectedKey === v.key} onClick={() => ctx.onSelect(v.key)}>
+                <td>
+                  <button type="button" aria-pressed={ctx.selectedKey === v.key}
+                    onClick={e => { e.stopPropagation(); ctx.onSelect(v.key) }}>{v.key}</button>
+                </td>
+                <td>{utcTime(v.result.timestamp)}</td>
+                <td>{v.result.stored ? v.storedType ?? '(none)' : '—'}</td>
+                <td>{v.draftType ?? '(none)'}</td>
+                <td>{[v.draftType == null ? 'no type' : null, v.changed ? 'changed' : null].filter(Boolean).join(' · ')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </>
+  )
+}
+
+function utcTime(ts: string): string {
+  const t = Date.parse(ts)
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(11, 23) : ts
+}

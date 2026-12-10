@@ -33,6 +33,7 @@ import { Route as MetricsPrometheusRouteImport } from './routes/metrics/promethe
 import { Route as BrokersBrokerIdRouteImport } from './routes/brokers/$brokerId'
 import { Route as EntitiesEntityTypeIndexRouteImport } from './routes/entities/$entityType/index'
 import { Route as TopicsTopicTimelineRouteImport } from './routes/topics/$topic_.timeline'
+import { Route as TopicsTopicTaggingRouteImport } from './routes/topics/$topic_.tagging'
 import { Route as EntitiesEntityTypeTimelineRouteImport } from './routes/entities/$entityType/timeline'
 import { Route as EntitiesEntityTypeEntityIdRouteImport } from './routes/entities/$entityType/$entityId'
 import { Route as TopicsTopicMatchersEntityTypeRouteImport } from './routes/topics/$topic_.matchers.$entityType'
@@ -160,6 +161,11 @@ const TopicsTopicTimelineRoute = TopicsTopicTimelineRouteImport.update({
   path: '/topics/$topic/timeline',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TopicsTopicTaggingRoute = TopicsTopicTaggingRouteImport.update({
+  id: '/topics/$topic_/tagging',
+  path: '/topics/$topic/tagging',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const EntitiesEntityTypeTimelineRoute =
   EntitiesEntityTypeTimelineRouteImport.update({
     id: '/entities/$entityType/timeline',
@@ -222,6 +228,7 @@ export interface FileRoutesByFullPath {
   '/traces/': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/entities/$entityType/timeline': typeof EntitiesEntityTypeTimelineRoute
+  '/topics/$topic/tagging': typeof TopicsTopicTaggingRoute
   '/topics/$topic/timeline': typeof TopicsTopicTimelineRoute
   '/entities/$entityType/': typeof EntitiesEntityTypeIndexRoute
   '/brokers/$brokerId/topics/$topic': typeof BrokersBrokerIdTopicsTopicRoute
@@ -254,6 +261,7 @@ export interface FileRoutesByTo {
   '/traces': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/entities/$entityType/timeline': typeof EntitiesEntityTypeTimelineRoute
+  '/topics/$topic/tagging': typeof TopicsTopicTaggingRoute
   '/topics/$topic/timeline': typeof TopicsTopicTimelineRoute
   '/entities/$entityType': typeof EntitiesEntityTypeIndexRoute
   '/brokers/$brokerId/topics/$topic': typeof BrokersBrokerIdTopicsTopicRoute
@@ -287,6 +295,7 @@ export interface FileRoutesById {
   '/traces/': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/entities/$entityType/timeline': typeof EntitiesEntityTypeTimelineRoute
+  '/topics/$topic_/tagging': typeof TopicsTopicTaggingRoute
   '/topics/$topic_/timeline': typeof TopicsTopicTimelineRoute
   '/entities/$entityType/': typeof EntitiesEntityTypeIndexRoute
   '/brokers/$brokerId_/topics/$topic': typeof BrokersBrokerIdTopicsTopicRoute
@@ -321,6 +330,7 @@ export interface FileRouteTypes {
     | '/traces/'
     | '/entities/$entityType/$entityId'
     | '/entities/$entityType/timeline'
+    | '/topics/$topic/tagging'
     | '/topics/$topic/timeline'
     | '/entities/$entityType/'
     | '/brokers/$brokerId/topics/$topic'
@@ -353,6 +363,7 @@ export interface FileRouteTypes {
     | '/traces'
     | '/entities/$entityType/$entityId'
     | '/entities/$entityType/timeline'
+    | '/topics/$topic/tagging'
     | '/topics/$topic/timeline'
     | '/entities/$entityType'
     | '/brokers/$brokerId/topics/$topic'
@@ -385,6 +396,7 @@ export interface FileRouteTypes {
     | '/traces/'
     | '/entities/$entityType/$entityId'
     | '/entities/$entityType/timeline'
+    | '/topics/$topic_/tagging'
     | '/topics/$topic_/timeline'
     | '/entities/$entityType/'
     | '/brokers/$brokerId_/topics/$topic'
@@ -418,6 +430,7 @@ export interface RootRouteChildren {
   TracesIndexRoute: typeof TracesIndexRoute
   EntitiesEntityTypeEntityIdRoute: typeof EntitiesEntityTypeEntityIdRoute
   EntitiesEntityTypeTimelineRoute: typeof EntitiesEntityTypeTimelineRoute
+  TopicsTopicTaggingRoute: typeof TopicsTopicTaggingRoute
   TopicsTopicTimelineRoute: typeof TopicsTopicTimelineRoute
   EntitiesEntityTypeIndexRoute: typeof EntitiesEntityTypeIndexRoute
   BrokersBrokerIdTopicsTopicRoute: typeof BrokersBrokerIdTopicsTopicRoute
@@ -596,6 +609,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TopicsTopicTimelineRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/topics/$topic_/tagging': {
+      id: '/topics/$topic_/tagging'
+      path: '/topics/$topic/tagging'
+      fullPath: '/topics/$topic/tagging'
+      preLoaderRoute: typeof TopicsTopicTaggingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/entities/$entityType/timeline': {
       id: '/entities/$entityType/timeline'
       path: '/entities/$entityType/timeline'
@@ -666,6 +686,7 @@ const rootRouteChildren: RootRouteChildren = {
   TracesIndexRoute: TracesIndexRoute,
   EntitiesEntityTypeEntityIdRoute: EntitiesEntityTypeEntityIdRoute,
   EntitiesEntityTypeTimelineRoute: EntitiesEntityTypeTimelineRoute,
+  TopicsTopicTaggingRoute: TopicsTopicTaggingRoute,
   TopicsTopicTimelineRoute: TopicsTopicTimelineRoute,
   EntitiesEntityTypeIndexRoute: EntitiesEntityTypeIndexRoute,
   BrokersBrokerIdTopicsTopicRoute: BrokersBrokerIdTopicsTopicRoute,

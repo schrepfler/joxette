@@ -5,8 +5,11 @@ import './rules.css'
 
 /** Dismissed suggestions, per browser, topic and type (spec 6.2). */
 export const dismissedKey = (topic: string, scope: string): string => `joxette:rule-suggestions-dismissed:${topic}:${scope}`
-/** A suggestion's identity: the rule it would add. */
-const idOf = (s: PreviewSuggestion) => `${s.source}\u0000${s.expression ?? ''}`
+/** A suggestion's identity: the rule it would add (a discriminator's label source too, so firstKey isn't another rule's id). */
+const idOf = (s: PreviewSuggestion) => `${s.source}\u0000${s.expression ?? ''}${s.labelFrom ? `\u0000${s.labelFrom}` : ''}`
+
+/** What the suggestion reads: its expression, the key, or a top-level object's first key. */
+const nameOf = (s: PreviewSuggestion) => (s.labelFrom === 'firstKey' ? 'first object key' : s.expression ?? 'the key')
 
 function readDismissed(key: string): string[] {
   try {
@@ -18,8 +21,18 @@ function readDismissed(key: string): string[] {
   }
 }
 
-/** Spec 6.2: "value · in 23 of 23 coverage messages · 9 distinct ids · agrees with matcher 1". */
+/**
+ * Spec 6.2: "value · in 23 of 23 coverage messages · 9 distinct ids · agrees with matcher 1"; a tagging discriminator
+ * (one group, the whole sample): "header · in 480 of 500 messages · 4 distinct values · purity 97.6 %" (or entropy).
+ */
 function detail(s: PreviewSuggestion): string {
+  if (s.labelFrom != null) {
+    const parts = [`${s.source} · in ${fmtCount(s.present)} of ${fmtCount(s.groupSize)} messages`,
+      `${fmtCount(s.distinct)} distinct ${s.distinct === 1 ? 'value' : 'values'}`]
+    if (s.purity != null) parts.push(`purity ${(Math.floor(s.purity * 1000) / 10).toFixed(1)} %`)
+    else if (s.entropy != null) parts.push(`entropy ${s.entropy.toFixed(2)}`)
+    return parts.join(' · ')
+  }
   const parts = [`${s.source} · in ${fmtCount(s.present)} of ${fmtCount(s.groupSize)} ${s.group} messages`,
     `${fmtCount(s.distinct)} distinct ${s.distinct === 1 ? 'id' : 'ids'}`]
   if (s.agreesWith) parts.push(`agrees with matcher ${s.agreesWith.ordinal + 1}`)
@@ -71,7 +84,7 @@ export function SuggestionsPanel({ topic, scope, suggestions, truncated, capped 
       {shown.length > 0 && (
         <ul className="re-suggestions">
           {shown.map(s => {
-            const name = s.expression ?? 'the key'
+            const name = nameOf(s)
             return (
               <li key={idOf(s)}>
                 <code>{name}</code>

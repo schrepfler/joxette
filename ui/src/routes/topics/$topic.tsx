@@ -20,15 +20,11 @@ import {
   type Order,
   type StreamMode,
   type TopicStreamParams,
-  type TopicMatcherConfig,
-  type AddMatcherRequest,
 } from '../../api/client'
 import { Layout } from '../../components/Layout'
 import { LoadingSpinner } from '../../components/LoadingSpinner'
 import { ErrorMessage } from '../../components/ErrorMessage'
-import { ModalDialog } from '../../components/ModalDialog'
 import { TruncateDialog } from '../../components/TruncateDialog'
-import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ReplayToTopicPanel } from '../../components/ReplayToTopicPanel'
 import { SolQueryPanel } from '../../components/SolQueryPanel'
 import { ViewModeBar } from '../../components/ViewModeBar'
@@ -36,6 +32,7 @@ import { SequenceBarcodeView, BarcodeLegend, BarcodeXModeToggle, type BarcodeRow
 import { StreamStatusBadge, type StreamStatus } from '../../components/StreamStatusBadge'
 import { useToast } from '../../components/Toast'
 import { TopicEntitySources } from '../../components/rules/TopicEntitySources'
+import { IndexedFieldsSummary, TaggingRulesSummary } from '../../components/rules/TopicRuleSummaries'
 import { useDebounce } from '../../hooks/useDebounce'
 import { Button, Input, Select, Hairline, Tabular, Badge, StatusDot } from '../../design/primitives'
 import type { FragmentDefinition } from '../../transforms/types'
@@ -60,83 +57,6 @@ export const Route = createFileRoute('/topics/$topic')({
 
 const features = tableFeatures({})
 const colHelper = createColumnHelper<typeof features, CassetteRecord>()
-const matcherColHelper = createColumnHelper<typeof features, TopicMatcherConfig>()
-
-/** A tagging rule's label as shown: the literal label, else where it comes from (`value` / `firstKey` rules have none). */
-export const taggingRuleName = (r: TopicMatcherConfig): string =>
-  r.labelFrom === 'value' ? 'label from value' : r.labelFrom === 'firstKey' ? 'first object key' : r.messageType ?? `#${r.ordinal + 1}`
-
-/** Deletes by rule id: a `value` / `firstKey` rule has no label to delete by. */
-export const deleteTaggingRule = (topic: string, r: TopicMatcherConfig): Promise<void> => topicsApi.deleteMatcher(topic, r.id)
-
-export function AddMatcherModal({ topic, onClose }: { topic: string; onClose: () => void }) {
-  const qc = useQueryClient()
-  const { addToast } = useToast()
-  const mutation = useMutation({
-    mutationFn: (d: AddMatcherRequest) => topicsApi.addMatcher(topic, d),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['topics', topic, 'matchers'] })
-      addToast('Matcher added', 'success')
-      onClose()
-    },
-    onError: (e: Error) => addToast(e.message, 'error'),
-  })
-  const form = useForm({
-    defaultValues: { messageType: '', idSource: 'value', idExpression: '' },
-    onSubmit: async ({ value }) => mutation.mutate(value),
-  })
-  return (
-    <ModalDialog title="Add matcher" onClose={onClose} style={{ minWidth: 420, maxWidth: 520 }}>
-      <p style={{ margin: '0 0 24px', color: 'var(--ink-secondary)', fontSize: 'var(--type-caption-size)' }}>
-        Tag incoming messages so they can be grouped by an extracted identifier.
-      </p>
-      <form onSubmit={e => { e.preventDefault(); void form.handleSubmit() }} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-        <form.Field name="messageType">
-          {(f) => (
-            <Input
-              label="Message type *"
-              value={f.state.value}
-              onChange={e => f.handleChange(e.target.value)}
-              required
-            />
-          )}
-        </form.Field>
-        <form.Field name="idSource">
-          {(f) => (
-            <Select
-              label="ID source"
-              value={f.state.value}
-              onChange={e => f.handleChange(e.target.value)}
-            >
-              <option value="value">value</option>
-              <option value="key">key</option>
-              <option value="header">header</option>
-            </Select>
-          )}
-        </form.Field>
-        <form.Field name="idExpression">
-          {(f) => (
-            <Input
-              label="ID expression *"
-              mono
-              placeholder="$.order_id"
-              value={f.state.value}
-              onChange={e => f.handleChange(e.target.value)}
-              required
-            />
-          )}
-        </form.Field>
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 8 }}>
-          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" disabled={mutation.isPending}>
-            {mutation.isPending ? 'Adding…' : 'Add matcher'}
-          </Button>
-        </div>
-      </form>
-    </ModalDialog>
-  )
-}
-
 const trunc = (s: string | null, n: number) =>
   s == null ? '—' : s.length > n ? s.slice(0, n) + '…' : s
 
@@ -174,8 +94,6 @@ function TopicDetailPage() {
   const [cursor, setCursor] = useState<string | undefined>()
   const [cursors, setCursors] = useState<string[]>([])
   const [showTruncateDialog, setShowTruncateDialog] = useState(false)
-  const [showAddMatcher, setShowAddMatcher] = useState(false)
-  const [confirmDeleteMatcher, setConfirmDeleteMatcher] = useState<TopicMatcherConfig | null>(null)
   const [activeTab, setActiveTab] = useState<'records' | 'sol' | 'timeline' | 'barcode' | 'sequence' | 'replay' | 'settings'>('timeline')
   const [barcodeXMode, setBarcodeXMode] = useState<BarcodeXMode>('time')
   const [_replayPipelineFragments, _setReplayPipelineFragments] = useState<FragmentDefinition[]>([])
@@ -211,17 +129,6 @@ function TopicDetailPage() {
   const topicQuery = useQuery({
     queryKey: ['topics', topic],
     queryFn: () => topicsApi.get(topic),
-  })
-
-  const matchersQuery = useQuery({
-    queryKey: ['topics', topic, 'matchers'],
-    queryFn: () => topicsApi.listMatchers(topic),
-  })
-
-  const deleteMatcherMutation = useMutation({
-    mutationFn: (r: TopicMatcherConfig) => deleteTaggingRule(topic, r),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['topics', topic, 'matchers'] }); addToast('Matcher deleted', 'success') },
-    onError: (e: Error) => addToast(e.message, 'error'),
   })
 
   const statsQuery = useQuery({
@@ -402,36 +309,6 @@ function TopicDetailPage() {
     setCursors([])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order])
-
-  const matcherColumns = matcherColHelper.columns([
-    matcherColHelper.accessor('messageType', {
-      header: 'Message type',
-      cell: i => <span style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>{taggingRuleName(i.row.original)}</span>,
-    }),
-    matcherColHelper.accessor('idSource', {
-      header: 'Source',
-      cell: i => <Tabular size="xs">{i.getValue()}</Tabular>,
-    }),
-    matcherColHelper.accessor('idExpression', {
-      header: 'Expression',
-      cell: i => <Tabular size="xs">{i.getValue()}</Tabular>,
-    }),
-    matcherColHelper.display({
-      id: 'actions',
-      header: '',
-      cell: ({ row }) => (
-        <Button size="sm" variant="danger" onClick={() => setConfirmDeleteMatcher(row.original)}>
-          Remove
-        </Button>
-      ),
-    }),
-  ])
-
-  const matcherTable = useTable({
-    features,
-    data: matchersQuery.data ?? [],
-    columns: matcherColumns,
-  })
 
   const columns = colHelper.columns([
     colHelper.accessor('timestamp', {
@@ -712,29 +589,11 @@ function TopicDetailPage() {
               <TopicEntitySources topic={topic} />
             </section>
 
-            {/* ── Matchers ────────────────────────────────────────────── */}
             <section style={sectionStyle}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 4 }}>
-                <SectionTitle kicker="Matchers" title="Message tagging rules" compact />
-                <Button variant="primary" size="sm" onClick={() => setShowAddMatcher(true)}>
-                  Add matcher
-                </Button>
-              </div>
-              <p style={{ margin: '0 0 20px', fontSize: 'var(--type-caption-size)', color: 'var(--ink-secondary)', maxWidth: 620 }}>
-                Tag messages with a <code>messageType</code> by extracting an identifier from the message header, key, or value. The first matching rule wins.
-              </p>
-              {matchersQuery.isLoading && <LoadingSpinner />}
-              {matchersQuery.error && <ErrorMessage message={(matchersQuery.error as Error).message} />}
-              {!matchersQuery.isLoading && (
-                matcherTable.getRowModel().rows.length === 0 ? (
-                  <EmptyBlock
-                    headline="No matchers yet"
-                    body="Add a matcher to tag incoming messages. Matchers let you group records by a business identifier without changing their structure."
-                  />
-                ) : (
-                  <RuledTable table={matcherTable} ariaLabel="Topic message matchers" />
-                )
-              )}
+              <TaggingRulesSummary topic={topic} />
+            </section>
+            <section style={sectionStyle}>
+              <IndexedFieldsSummary topic={topic} />
             </section>
           </>
           )}
@@ -949,14 +808,6 @@ function TopicDetailPage() {
           label={`topic "${topic}"`}
           onConfirm={(before) => { truncateMutation.mutate(before); setShowTruncateDialog(false) }}
           onCancel={() => setShowTruncateDialog(false)}
-        />
-      )}
-      {showAddMatcher && <AddMatcherModal topic={topic} onClose={() => setShowAddMatcher(false)} />}
-      {confirmDeleteMatcher && (
-        <ConfirmDialog
-          message={`Delete matcher "${taggingRuleName(confirmDeleteMatcher)}"?`}
-          onConfirm={() => { deleteMatcherMutation.mutate(confirmDeleteMatcher); setConfirmDeleteMatcher(null) }}
-          onCancel={() => setConfirmDeleteMatcher(null)}
         />
       )}
     </Layout>
