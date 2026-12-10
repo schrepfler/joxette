@@ -180,4 +180,60 @@ class IndexPreviewCompareTest {
         return new PreviewSampler.SampledMessage(new com.joxette.replay.KafkaMessage("feed", 0, offset,
                 T0.plusSeconds(offset).toEpochMilli(), null, null, List.of()), null, null, true);
     }
+
+    @Test
+    void aTypeTheDraftEmptiesStillComparesSoItsStoredIdsShowAsLost() throws Exception {
+        IndexPreviewService.PreviewResponse r = service.preview("feed", new IndexPreviewService.PreviewRequest(null,
+                Map.of("fixture", List.of()), null, null, null, 500, "newest", null, true, null));
+        assertThat(r.compare().perType()).containsEntry("fixture", new IndexPreviewService.CompareTotals(0, 0, 3));
+    }
+
+    @Test
+    void aSamplingCompareCancelledByANewerSpecDropsItsEntryAndAnswers409() throws Exception {
+        java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        service.storedLookup((type, topic, messages, deadline, token) -> {
+            if (calls.incrementAndGet() == 1) {
+                started.countDown();
+                while (!token.isCancelled()) Thread.onSpinWait();
+                throw new com.joxette.timeline.QueryCancelledException();
+            }
+            return new PreviewCompare.Stored(PreviewCompare.OK, Map.of());
+        });
+        String session = java.util.UUID.randomUUID().toString();
+        java.util.concurrent.CompletableFuture<IndexPreviewService.PreviewResponse> older =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return service.preview("feed", latest(true), session);
+                    } catch (java.sql.SQLException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+        assertThat(started.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        IndexPreviewService.PreviewResponse newer = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null,
+                null, null, null, 100, "newest", null, true, null), session);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> older.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                .cause().isInstanceOfSatisfying(com.joxette.api.error.ConflictException.class,
+                        e -> assertThat(e.reason()).isEqualTo("superseded"));
+        assertThat(service.cachedSamples()).isEqualTo(1);   // only the newer request's sample
+        assertThat(newer.compare().status()).isEqualTo("ok");
+    }
+
+    @Test
+    void aSampleIdRequestWhoseDraftAddsATypeLooksUpOnlyThatType() throws Exception {
+        List<String> looked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        service.storedLookup((type, topic, messages, deadline, token) -> {
+            looked.add(type);
+            return PreviewCompare.storedIds(executor, type, topic, messages, deadline, token);
+        });
+        IndexPreviewService.PreviewResponse first = service.preview("feed", latest(true));
+        IndexPreviewService.PreviewResponse again = service.preview("feed", new IndexPreviewService.PreviewRequest(null,
+                Map.of("market", List.of(new IndexPreviewService.PreviewMatcher(null, null, "value", "$.fixtureId"))), null,
+                null, null, null, null, first.sampleId(), true, null));
+
+        assertThat(looked).containsExactly("fixture", "market");
+        assertThat(again.compare().perType()).containsEntry("fixture", first.compare().perType().get("fixture"))
+                .containsEntry("market", new IndexPreviewService.CompareTotals(0, 3, 0));
+    }
 }

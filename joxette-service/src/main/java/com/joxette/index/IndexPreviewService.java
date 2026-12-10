@@ -36,6 +36,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -184,6 +185,8 @@ public class IndexPreviewService {
         this.router = router;
         this.indexer = new MessageIndexer(extractor, false);   // a failed build is flagged per message, never logged
         this.executor = executor;
+        this.storedLookup = (type, topic, messages, deadline, token) ->
+                PreviewCompare.storedIds(executor, type, topic, messages, deadline, token);
         this.properties = properties;
         this.clock = clock;
         this.budget = budget;
@@ -224,6 +227,9 @@ public class IndexPreviewService {
         SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);
         PreviewSampleCache.Entry entry = req.sampleId() != null ? cached(topic, tc, req.sampleId()) : null;
         boolean compare = Boolean.TRUE.equals(req.compare());
+        // the candidate's types and the ones the draft names (an emptied type has no rules left: its stored ids are "lost")
+        Set<String> compareTypes = new TreeSet<>(candidate.entityTypes());
+        if (req.entities() != null) compareTypes.addAll(req.entities().keySet());
         CancelToken evaluation = sessions.beginEvaluation(session);
         // one caller deadline for sampling and compare (spec 7.8); a sampleId request has it whole for a missing compare
         Deadline deadline = Deadline.in(SAMPLING_BUDGET);
@@ -244,7 +250,7 @@ public class IndexPreviewService {
                     PreviewSampleCache.Entry e = cache.put(topic, kind, key, sampleWith(source, spec, deadline, token));
                     if (compare) {
                         try {
-                            storedIds(e, candidate, topic, deadline, token);
+                            storedIds(e, compareTypes, topic, deadline, token, token);
                         } catch (QueryCancelledException cancelled) {
                             cache.remove(e.id());   // nobody received its id
                             throw cancelled;
@@ -263,7 +269,11 @@ public class IndexPreviewService {
             // kept with the sample: only types the sampling didn't compare (a sample taken without compare, or another
             // draft's types) are looked up here, before evaluating, with a token of their own: a superseded request still
             // finishes (and keeps) the lookup the next request of the session waits for, bounded by its deadline
-            storedIds = storedIds(entry, candidate, topic, deadline, new CancelToken());
+            try {
+                storedIds = storedIds(entry, compareTypes, topic, deadline, new CancelToken(), evaluation);
+            } catch (QueryCancelledException e) {   // superseded while waiting for another request's lookup
+                throw superseded();
+            }
         }
         if (evaluation.isCancelled()) throw superseded();
         Evaluated ev = evaluate(candidate, sample.messages(), evaluation, req.suggest() != null);
@@ -276,13 +286,36 @@ public class IndexPreviewService {
         return response(candidate, topic, sample, ev, warnings, sampleId, compareView, List.of(), false);
     }
 
-    /** The stored ids per candidate type for the entry's sample, each looked up at most once per sample (spec 7.8). */
-    private Map<String, PreviewCompare.Stored> storedIds(PreviewSampleCache.Entry entry, TopicIndexPlan candidate, String topic,
-                                                        Deadline deadline, CancelToken token) {
+    /** Looks up the stored ids of one type for a sample (a seam for tests; {@link PreviewCompare#storedIds} otherwise). */
+    @FunctionalInterface
+    interface StoredLookup {
+        PreviewCompare.Stored lookup(String type, String topic, List<PreviewSampler.SampledMessage> messages, Deadline deadline,
+                                     CancelToken token);
+    }
+
+    private volatile StoredLookup storedLookup;
+
+    /** Tests. */
+    void storedLookup(StoredLookup lookup) {
+        this.storedLookup = lookup;
+    }
+
+    /** Tests: the sample cache's entry count. */
+    int cachedSamples() {
+        return cache.size();
+    }
+
+    /**
+     * The stored ids per type for the entry's sample, each looked up at most once per sample (spec 7.8) with
+     * {@code lookupToken}; {@code waiter} stops waiting for another request's lookup of the same type.
+     */
+    private Map<String, PreviewCompare.Stored> storedIds(PreviewSampleCache.Entry entry, Set<String> types, String topic,
+                                                        Deadline deadline, CancelToken lookupToken, CancelToken waiter) {
+        StoredLookup lookup = storedLookup;
         Map<String, PreviewCompare.Stored> byType = new TreeMap<>();
-        for (String type : candidate.entityTypes()) {
-            byType.put(type, entry.stored(type, deadline,
-                    () -> PreviewCompare.storedIds(executor, type, topic, entry.sample().messages(), deadline, token)));
+        for (String type : types) {
+            byType.put(type, entry.stored(type, deadline, waiter,
+                    () -> lookup.lookup(type, topic, entry.sample().messages(), deadline, lookupToken)));
         }
         return byType;
     }

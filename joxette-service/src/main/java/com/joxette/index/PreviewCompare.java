@@ -8,12 +8,14 @@ import com.joxette.timeline.QueryCancelledException;
 import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamQueryExecutor;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Spec 7.8: the entity ids stored for the sample's positions, read from {@code lake.main.entity_<type>} (the rows replay
@@ -27,7 +29,29 @@ final class PreviewCompare {
     static final String UNAVAILABLE = "unavailable";
 
     /** Ids per position (a list: copies of a message may have been stored with different ids). */
-    record Stored(String status, Map<PreviewSampler.Pos, List<String>> ids) {}
+    record Stored(String status, Map<PreviewSampler.Pos, List<String>> ids) {
+        Stored {
+            Map<PreviewSampler.Pos, List<String>> copy = new HashMap<>();
+            ids.forEach((pos, list) -> copy.put(pos, List.copyOf(list)));
+            ids = Map.copyOf(copy);
+        }
+
+        /** The sample cache's unit for a kept result: per position 64 bytes plus the UTF-8 length of its ids. */
+        long estimatedBytes() {
+            long n = 0;
+            for (List<String> list : ids.values()) {
+                n += 64;
+                for (String id : list) n += PreviewSampler.SampledMessage.utf8Length(id);
+            }
+            return n;
+        }
+    }
+
+    /**
+     * A {@code timeout} is kept with the sample only when its lookup started with at least this much of its deadline left:
+     * one that started on a nearly spent deadline (the first request's sampling ate it) is retried by the next request.
+     */
+    static final Duration KEEP_TIMEOUT_FROM = IndexPreviewService.SAMPLING_BUDGET.dividedBy(2);
 
     private PreviewCompare() {}
 
@@ -63,9 +87,9 @@ final class PreviewCompare {
             params.add(minMs * 1000);
             params.add(maxMs * 1000 + 999);
             Map<PreviewSampler.Pos, List<String>> ids = executor.query(new SqlQuery(sql.toString(), params), rs -> {
-                Map<PreviewSampler.Pos, Set<String>> out = new HashMap<>();
+                Map<PreviewSampler.Pos, Set<String>> out = new HashMap<>();   // ids sorted: a stable answer
                 while (rs.next()) {
-                    out.computeIfAbsent(new PreviewSampler.Pos(rs.getInt(1), rs.getLong(2)), k -> new LinkedHashSet<>())
+                    out.computeIfAbsent(new PreviewSampler.Pos(rs.getInt(1), rs.getLong(2)), k -> new TreeSet<>())
                             .add(rs.getString(3));
                 }
                 Map<PreviewSampler.Pos, List<String>> lists = new HashMap<>();
@@ -78,6 +102,8 @@ final class PreviewCompare {
         } catch (UpstreamUnavailableException e) {
             String m = e.getMessage();
             return new Stored(d.expired() || (m != null && m.contains("timed out")) ? TIMEOUT : UNAVAILABLE, Map.of());
+        } catch (RuntimeException e) {   // never fails the preview (nor leaves a sampling's cached entry orphaned)
+            return new Stored(UNAVAILABLE, Map.of());
         }
     }
 }

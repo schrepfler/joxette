@@ -38,7 +38,7 @@ class PreviewSessionsTest {
     }
 
     static PreviewSampleCache.Entry entry(String spec) {
-        return new PreviewSampleCache.Entry(spec + "-id", "feed", "general", spec,
+        return new PreviewSampleCache.Entry(null, spec + "-id", "feed", "general", spec,
                 new PreviewSampler.Sample(List.of(), false, null, "general", Instant.EPOCH), 0, 0);
     }
 
