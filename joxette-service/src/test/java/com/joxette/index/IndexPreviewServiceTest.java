@@ -50,6 +50,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -263,6 +264,7 @@ class IndexPreviewServiceTest {
                         Collections.singletonList(null)), ok, null, null, null), "null"),
                 Arguments.of("sample 0", new IndexPreviewService.PreviewRequest(null, null, null, T0, T0.plusSeconds(1), 0), "sample"),
                 Arguments.of("messages and a window", new IndexPreviewService.PreviewRequest(null, null, ok, null, null, 5), "not both"),
+                Arguments.of("bad suggest type", suggesting("Bad-Type", ok), "suggest.type"),
                 Arguments.of("from after to", new IndexPreviewService.PreviewRequest(null, null, null, T0.plusSeconds(1), T0, 5), "from"));
     }
 
@@ -393,14 +395,49 @@ class IndexPreviewServiceTest {
                 .andExpect(jsonPath("$.messages[0].winners.fixture").value(0));
     }
 
-    @Test
-    void parseTreesAreKeptOnlyWhenAskedFor() {
-        TopicIndexPlan plan = router.snapshot().plan("feed");
-        List<PreviewSampler.SampledMessage> msgs = List.of(new PreviewSampler.SampledMessage(new KafkaMessage("feed", 0, 0, 0,
-                null, "{\"fixtureId\":\"1\"}".getBytes(StandardCharsets.UTF_8), List.of()), null, null, false));
+    static IndexPreviewService.PreviewRequest suggesting(String type, List<IndexPreviewService.PreviewMessage> msgs) {
+        return new IndexPreviewService.PreviewRequest(null, null, msgs, null, null, null, null, null, null,
+                new IndexPreviewService.SuggestRequest(type, null));
+    }
 
-        assertThat(service.evaluate(plan, msgs, new com.joxette.timeline.CancelToken()).parsed()).isEmpty();
-        assertThat(service.evaluate(plan, msgs, new com.joxette.timeline.CancelToken(), true).parsed()).hasSize(1);
+    @Test
+    void suggest_listsIdFieldsOfUncoveredMessages_rankedByAgreementWithTheDraft() throws Exception {
+        List<IndexPreviewService.PreviewMessage> msgs = new java.util.ArrayList<>();
+        for (int i = 0; i < 6; i++) msgs.add(new IndexPreviewService.PreviewMessage(null,
+                "{\"fixtureId\":\"f" + i + "\",\"ref\":\"f" + i + "\"}", null));
+        for (int i = 0; i < 6; i++) msgs.add(new IndexPreviewService.PreviewMessage("k" + i,
+                "{\"ref\":\"r" + i + "\",\"live\":true}", null));
+
+        IndexPreviewService.PreviewResponse r = service.preview("feed", suggesting("fixture", msgs));
+
+        assertThat(r.suggestionsTruncated()).isFalse();
+        assertThat(r.suggestions()).extracting(IndexPreviewService.Suggestion::source, IndexPreviewService.Suggestion::expression)
+                .containsExactly(tuple("value", "$.ref"), tuple("key", null));   // $.fixtureId is the stored matcher
+        assertThat(r.suggestions().getFirst().agreesWith()).isEqualTo(new IndexPreviewService.Agreement(0, 6, 6));
+        assertThat(r.suggestions().getFirst().group()).isEqualTo(PreviewSuggester.NO_TYPE);
+    }
+
+    @Test
+    void withoutSuggest_thereAreNoSuggestions() throws Exception {
+        IndexPreviewService.PreviewResponse r = service.preview("feed", new IndexPreviewService.PreviewRequest(null, null,
+                List.of(new IndexPreviewService.PreviewMessage("k", "{\"ref\":\"r\"}", null)), null, null, null));
+        assertThat(r.suggestions()).isEmpty();
+        assertThat(r.suggestionsTruncated()).isFalse();
+    }
+
+    @Test
+    void suggest_isSkippedWhenLessThanASecondOfTheBudgetIsLeft() throws Exception {
+        // ticking clock: start 0 s, checks at 1 s and 2 s, the final read at 3 s leaves 0.5 s of a 3.5 s budget
+        var bounded = new IndexPreviewService(config, index, router, new EntityIdExtractor(), executor, props,
+                new TickingClock(), Duration.ofMillis(3500), IndexPreviewService.MAX_SAMPLE_BYTES);
+        List<IndexPreviewService.PreviewMessage> msgs = IntStream.range(0, 2)
+                .mapToObj(i -> new IndexPreviewService.PreviewMessage("k" + i, "{\"ref\":\"r" + i + "\"}", null)).toList();
+
+        IndexPreviewService.PreviewResponse r = bounded.preview("feed", suggesting("fixture", msgs));
+
+        assertThat(r.truncated()).isFalse();
+        assertThat(r.suggestionsTruncated()).isTrue();
+        assertThat(r.suggestions()).isEmpty();
     }
 
     @Test

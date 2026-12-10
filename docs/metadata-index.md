@@ -489,3 +489,22 @@ preview's timeline-pool connection. A type without a table has nothing stored.
   buckets): 2 M rows in 20,480 uncompacted files + 1,000 inlined: Latest 500 50–90 ms, 2,000 positions over a day
   250–470 ms, over 30 days 1.9–2.2 s; the same compacted to 512 files: 50 / 94 / 122 ms; 20 M rows compacted (512
   files, 415 MB): 117 / 255 / 380 ms. Types run one after another; on object storage expect file opens to dominate.
+
+### Preview suggestions
+
+`suggest: {type}` adds `suggestions[]`: fields of messages the draft gives no `<type>` id, grouped by stored
+`message_type` ("(no type)" for none). Kept when present (non-blank) in ≥ 90 % of the group, every value a string or
+integer of 1–128 characters, ≥ 2 distinct values in groups of ≥ 5, not all ISO-8601 timestamps, and not already in the
+draft; ranked by agreement with the draft's ids on covered messages (`agreesWith` at ≥ 95 %), then a name hint (`id`,
+`…Id`, `…_id`, or the type's name), then presence; at most 3 per group and 10 in total. Skipped with
+`suggestionsTruncated: true` when less than 1 s of the 10 s evaluation budget is left. An invalid `suggest.type` is a
+`400` (before the session's running request is superseded).
+
+- **Inside the evaluation.** Candidates are extracted per message as it is evaluated (same cancel token: a superseded
+  request answers `409`), so the time counts in the 10 s budget and no parse tree outlives its message. Per message at
+  most 128 candidates (key, headers, then leaves in document order, depth ≤ 6, arrays by their first element); at most
+  1,024 distinct candidates per request; a value that is not a string or integer of ≤ 128 characters keeps no text.
+  Distinct values are counted as 64-bit hashes. Nothing is kept with the `sampleId`.
+- **Cost** (measured locally, 2,000 messages, parse + extraction): ~1 KB nested values 26 ms (parse alone 18 ms),
+  ~64 KB nested values ~490 ms (parse dominates; extraction ≤ 20 ms), retained ~0.1 MiB; a worst case of 200 distinct
+  100-character id-like leaves per message retains ~3 MiB.

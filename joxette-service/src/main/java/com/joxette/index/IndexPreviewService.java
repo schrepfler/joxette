@@ -84,6 +84,8 @@ public class IndexPreviewService {
     public static final String SESSION_HEADER = "X-Joxette-Preview-Session";
     private static final Pattern SESSION =
             Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+    /** Suggestions are skipped when less than this is left of the evaluation budget. */
+    static final Duration SUGGESTION_RESERVE = Duration.ofSeconds(1);
     /** Window bounds outside years 1..9999 overflow the microsecond conversion or DuckDB's timestamps: a 400. */
     static final Instant MIN_BOUND = Instant.parse("0001-01-01T00:00:00Z");
     static final Instant MAX_BOUND = Instant.parse("9999-12-31T23:59:59.999999Z");
@@ -150,12 +152,11 @@ public class IndexPreviewService {
                                   boolean suggestionsTruncated) {}
 
     /**
-     * {@code parsed[i]} is the parse of {@code messages[i]}, kept only when asked for (suggestions), else empty;
-     * {@code remainingMillis} is what is left of the budget. Note for the suggestions task: extract the candidates per
-     * message while evaluating and keep those, not the parse trees, which can be several times the 64 MiB of values.
+     * {@code remainingMillis} is what is left of the budget. Suggestions are collected per message while evaluating (a
+     * {@link PreviewSuggester.Accumulator}); no parse tree outlives its message (a sample holds up to 64 MiB of values).
      */
     record Evaluated(List<MessageResult> messages, List<MatcherHits> matcherHits, Map<String, Long> fieldSkips,
-                     boolean timedOut, List<ParsedValue> parsed, long remainingMillis) {}
+                     boolean timedOut, long remainingMillis) {}
 
     private final ConfigRepository config;
     private final IndexConfigRepository index;
@@ -227,6 +228,10 @@ public class IndexPreviewService {
         SampleSpec spec = supplied || req.sampleId() != null ? null : spec(req);
         PreviewSampleCache.Entry entry = req.sampleId() != null ? cached(topic, tc, req.sampleId()) : null;
         boolean compare = Boolean.TRUE.equals(req.compare());
+        String suggestType = req.suggest() == null ? null : req.suggest().type();
+        if (suggestType != null && !TopicIndexPlan.ENTITY_TYPE.matcher(suggestType).matches()) {
+            throw ValidationException.field("suggest.type", "must match " + TopicIndexPlan.ENTITY_TYPE.pattern());
+        }
         // the candidate's types and the ones the draft names (an emptied type has no rules left: its stored ids are "lost")
         Set<String> compareTypes = new TreeSet<>(candidate.entityTypes());
         if (req.entities() != null) compareTypes.addAll(req.entities().keySet());
@@ -276,14 +281,26 @@ public class IndexPreviewService {
             }
         }
         if (evaluation.isCancelled()) throw superseded();
-        Evaluated ev = evaluate(candidate, sample.messages(), evaluation, req.suggest() != null);
+        // spec 7.2: suggestions are computed inside the evaluation budget, per message as it is evaluated
+        PreviewSuggester.Accumulator suggester = suggestType == null ? null
+                : new PreviewSuggester.Accumulator(suggestType, draftKeys(candidate, suggestType), evaluation);
+        Evaluated ev = evaluate(candidate, sample.messages(), evaluation, suggester);
+        List<Suggestion> suggestions = List.of();
+        boolean suggestionsTruncated = false;
+        if (suggester != null) {
+            if (ev.remainingMillis() < SUGGESTION_RESERVE.toMillis()) {
+                suggestionsTruncated = true;   // less than 1 s of the budget left (spec 7.2)
+            } else {
+                suggestions = suggester.suggestions();
+            }
+        }
         CompareView compareView = null;
         if (storedIds != null) {
             Compared c = compare(storedIds, ev);
             compareView = c.view();
             ev = c.evaluated();
         }
-        return response(candidate, topic, sample, ev, warnings, sampleId, compareView, List.of(), false);
+        return response(candidate, topic, sample, ev, warnings, sampleId, compareView, suggestions, suggestionsTruncated);
     }
 
     /** Looks up the stored ids of one type for a sample (a seam for tests; {@link PreviewCompare#storedIds} otherwise). */
@@ -361,7 +378,7 @@ public class IndexPreviewService {
         Map<String, CompareTotals> perType = new TreeMap<>();
         totals.forEach((type, t) -> perType.put(type, new CompareTotals(t[0], t[1], t[2])));
         return new Compared(new CompareView(status, perType),
-                new Evaluated(withStored, ev.matcherHits(), ev.fieldSkips(), ev.timedOut(), ev.parsed(), ev.remainingMillis()));
+                new Evaluated(withStored, ev.matcherHits(), ev.fieldSkips(), ev.timedOut(), ev.remainingMillis()));
     }
 
     /** The cached sample {@code sampleId}: 410 when this node doesn't hold it, 400 for another topic or source. */
@@ -390,6 +407,19 @@ public class IndexPreviewService {
         return new ConflictException("A newer preview of this editor session replaced this request").withReason("superseded");
     }
 
+    /** The (source, expression) pairs the candidate already uses for {@code type}: never suggested. */
+    static Set<PreviewSuggester.Key> draftKeys(TopicIndexPlan candidate, String type) {
+        Set<PreviewSuggester.Key> keys = new HashSet<>();
+        for (TopicIndexPlan.EntityRule rule : candidate.entities()) {
+            if (!rule.entityType().equals(type)) continue;
+            for (EntitySourceConfig.MatcherConfig m : rule.matchers()) {
+                keys.add(new PreviewSuggester.Key(m.idSource().getValue(),
+                        m.idSource() == IdSource.KEY || m.idExpression() == null ? null : m.idExpression().trim()));
+            }
+        }
+        return keys;
+    }
+
     /** Supplied messages (no stored view). */
     Evaluated evaluate(TopicIndexPlan candidate, List<KafkaMessage> messages) {
         return evaluate(candidate, messages.stream().map(m -> new PreviewSampler.SampledMessage(m, null, null, false)).toList(),
@@ -398,17 +428,16 @@ public class IndexPreviewService {
 
     /** Evaluates in order until done, the budget runs out (checked before each message) or {@code token} is cancelled. */
     Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token) {
-        return evaluate(candidate, messages, token, false);
+        return evaluate(candidate, messages, token, null);
     }
 
+    /** {@code suggester} (optional) receives each evaluated message with the candidate's id for its type. */
     Evaluated evaluate(TopicIndexPlan candidate, List<PreviewSampler.SampledMessage> messages, CancelToken token,
-                       boolean keepParsed) {
+                       PreviewSuggester.Accumulator suggester) {
         long start = clock.millis();
         long budgetMs = budget.toMillis();
         boolean timedOut = false;
         List<MessageResult> results = new ArrayList<>(messages.size());
-        // only suggestions read the parse trees; without them none are kept (a sample can hold up to 64 MiB of values)
-        List<ParsedValue> parsedValues = keepParsed ? new ArrayList<>(messages.size()) : List.of();
         Map<String, TreeMap<Integer, Long>> hits = new TreeMap<>();
         Map<String, Long> skips = new TreeMap<>();
         for (PreviewSampler.SampledMessage s : messages) {
@@ -440,11 +469,15 @@ public class IndexPreviewService {
                     matched, fields, skipped, ev.conflicts().stream()
                     .map(c -> new ConflictView(c.entityType(), c.winnerOrdinal(), c.winnerId(), c.ordinal(), c.id()))
                     .toList(), ev.indexFailed(), winners, stored, s.storedIn()));
-            if (keepParsed) parsedValues.add(parsed);
+            if (suggester != null) {
+                String type = suggester.type();
+                String group = s.storedMessageType() == null ? PreviewSuggester.NO_TYPE : s.storedMessageType();
+                suggester.add(m, parsed, group, entities.get(type), winners.get(type));
+            }
         }
         List<MatcherHits> matcherHits = new ArrayList<>();
         hits.forEach((type, byOrdinal) -> byOrdinal.forEach((ordinal, n) -> matcherHits.add(new MatcherHits(type, ordinal, n))));
-        return new Evaluated(results, matcherHits, skips, timedOut, parsedValues, budgetMs - (clock.millis() - start));
+        return new Evaluated(results, matcherHits, skips, timedOut, budgetMs - (clock.millis() - start));
     }
 
     /**
