@@ -13,13 +13,19 @@ import java.util.regex.Pattern;
  * when its expression extracts a value; {@code value}: the extracted text when it is 1–128 characters of
  * {@code [A-Za-z0-9._:/-]}, else no label; {@code firstKey}: the first key, in document order, of the value's top-level
  * object (strict parse: a duplicate key anywhere, invalid JSON, a non-object or {@code {}} yields none), same check.
- * A rule that yields no label does not stop the next rule from labelling the message.
+ * A rule that yields no label does not stop the next rule from labelling the message. A {@code value} rule whose extracted
+ * value is a JSON number or boolean is labelled by its text when that passes the check; an object, array or JSON
+ * {@code null} yields no label. All rules share the message's single {@link ParsedValue} parse.
  */
 public final class TaggingLabels {
 
     public static final Pattern LABEL = Pattern.compile("[A-Za-z0-9._:/-]{1,128}");
 
-    /** The label and the deciding rule's position. */
+    /**
+     * The label and the deciding rule's position: its index in the list passed to {@link #label}, not the rule's stored
+     * {@code ordinal()}. For a stored list (ordered by ordinal, renumbered on every write) the two agree; for a preview
+     * draft it is the draft position, which has no stored ordinal yet.
+     */
     public record Result(String label, int ordinal) {}
 
     private TaggingLabels() {}

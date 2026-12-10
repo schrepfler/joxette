@@ -74,6 +74,56 @@ class TaggingLabelsTest {
         assertThat(label(msg("{}"), literal)).isNull();
     }
 
+    static final TopicMatcherConfig FROM_T = new TopicMatcherConfig("feed", 5, 0, null, LabelFrom.VALUE, IdSource.VALUE, "$.t");
+
+    /** Pins current behaviour: scalars are stringified and kept when they pass {@code LABEL}; containers and null fall through. */
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "{\"t\":42}|42",
+            "{\"t\":-7}|-7",
+            "{\"t\":1.5}|1.5",
+            "{\"t\":true}|true",
+            "{\"t\":false}|false",
+            "{\"t\":{\"a\":1}}|fallback",
+            "{\"t\":[1,2]}|fallback",
+            "{\"t\":[]}|fallback",
+            "{\"t\":null}|fallback"})
+    void valueLabelsFromNonStringJson(String value, String expected) {
+        assertThat(label(msg(value), FROM_T, FALLBACK).label()).isEqualTo(expected);
+    }
+
+    @Test
+    void aValueThatIsNotUtf8YieldsNoLabelFromValueOrFirstKey() {
+        byte[] notUtf8 = {'{', '"', 't', '"', ':', '"', (byte) 0xC3, (byte) 0x28, '"', '}'};
+        KafkaMessage m = new KafkaMessage("feed", 0, 0, 0, "k", notUtf8, List.of());
+        assertThat(label(m, FROM_T, FIRST_KEY, FALLBACK).label()).isEqualTo("fallback");
+    }
+
+    @Test
+    void aLiteralRuleBeforeAFirstKeyRuleWins() {
+        TopicMatcherConfig literal = new TopicMatcherConfig("feed", 6, 0, "lit", LabelFrom.LITERAL, IdSource.KEY, null);
+        TaggingLabels.Result r = label(msg("{\"marketSet\":{}}"), literal, FIRST_KEY);
+        assertThat(r).isEqualTo(new TaggingLabels.Result("lit", 0));
+    }
+
+    @Test
+    void theResultOrdinalIsTheListPosition_notTheStoredOrdinal() {
+        TopicMatcherConfig storedAt7 = new TopicMatcherConfig("feed", 7, 7, null, LabelFrom.FIRST_KEY, IdSource.VALUE, null);
+        TopicMatcherConfig miss = new TopicMatcherConfig("feed", 8, 3, "miss", LabelFrom.LITERAL, IdSource.VALUE, "$.absent");
+        assertThat(label(msg("{\"a\":1}"), miss, storedAt7)).isEqualTo(new TaggingLabels.Result("a", 1));
+    }
+
+    @Test
+    void everyRuleSharesOneParse() {
+        TopicMatcherConfig literal = new TopicMatcherConfig("feed", 9, 0, "miss", LabelFrom.LITERAL, IdSource.VALUE, "$.absent");
+        TopicMatcherConfig fromValue = new TopicMatcherConfig("feed", 10, 1, null, LabelFrom.VALUE, IdSource.VALUE, "$.also.absent");
+        KafkaMessage m = msg("{\"marketSet\":{\"x\":1}}");
+        ParsedValue parsed = new ParsedValue(m.value());
+        TaggingLabels.Result r = TaggingLabels.label(EXTRACTOR, m, parsed, List.of(literal, fromValue, FIRST_KEY), false);
+        assertThat(r.label()).isEqualTo("marketSet");
+        assertThat(parsed.parseCount()).isEqualTo(1);
+    }
+
     @Test
     void theRouterLabelsGeneralRowsWithTheNewRules() throws Exception {
         try (Connection conn = DuckDBTestSupport.newConnection()) {
