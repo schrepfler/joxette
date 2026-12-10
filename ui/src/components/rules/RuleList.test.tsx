@@ -128,6 +128,30 @@ describe('RuleList', () => {
     expect(screen.getAllByText('added').length).toBe(1)
   })
 
+  it.each([['click'], ['keyboard']])('the add row: picking a suggestion (%s) only fills the expression', how => {
+    render(<Harness />)
+    const box = screen.getByLabelText('New matcher expression')
+    fireEvent.change(box, { target: { value: '$.cov' } })
+    if (how === 'click') fireEvent.mouseDown(screen.getByRole('option', { name: '$.coverage.fixtureId' }))
+    else {
+      fireEvent.keyDown(box, { key: 'ArrowDown' })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    }
+    expect(rowNames()).toHaveLength(3)
+    expect((screen.getByLabelText('New matcher expression') as HTMLInputElement).value).toBe('$.coverage.fixtureId')
+    fireEvent.keyDown(screen.getByLabelText('New matcher expression'), { key: 'Enter' })
+    expect(rowNames()).toHaveLength(4)
+    expect(screen.getByRole('listitem', { name: 'Matcher 4, #4' })).toBeTruthy()
+  })
+
+  it('the add row: Enter on typed text adds the rule', () => {
+    render(<Harness />)
+    fireEvent.change(screen.getByLabelText('New matcher expression'), { target: { value: '$.typed' } })
+    fireEvent.keyDown(screen.getByLabelText('New matcher expression'), { key: 'Enter' })
+    expect(rowNames()[3]).toBe('Matcher 4, #4')
+    expect(screen.getByText('$.typed')).toBeTruthy()
+  })
+
   it('marks a duplicate as never reached', () => {
     render(<Harness />)
     fireEvent.change(screen.getByLabelText('New matcher expression'), { target: { value: '$.m' } })

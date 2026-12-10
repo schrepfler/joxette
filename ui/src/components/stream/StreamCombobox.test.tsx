@@ -97,6 +97,28 @@ describe('StreamCombobox', () => {
     expect(onCommit).toHaveBeenCalledWith('$.status')
   })
 
+  it.each([['click'], ['keyboard']])('onPick takes a picked option (%s) instead of onCommit; Enter on free text still commits', how => {
+    const onCommit = vi.fn()
+    const onPick = vi.fn()
+    const onChange = vi.fn()
+    render(
+      <StreamCombobox label="Path" value="$.s" onChange={onChange} onCommit={onCommit} onPick={onPick}
+        localOptions={t => [{ value: `${t}tatus` }]} />,
+    )
+    const box = screen.getByRole('combobox', { name: 'Path' })
+    fireEvent.focus(box)
+    if (how === 'click') fireEvent.mouseDown(screen.getByRole('option', { name: '$.status' }))
+    else {
+      fireEvent.keyDown(box, { key: 'ArrowDown' })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    }
+    expect(onChange).toHaveBeenCalledWith('$.status')
+    expect(onPick).toHaveBeenCalledWith('$.status')
+    expect(onCommit).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(onCommit).toHaveBeenCalledWith('$.s')
+  })
+
   it('commits free text with Enter and closes with Escape', async () => {
     const onCommit = vi.fn()
     render(<Host suggest={async () => []} onCommit={onCommit} />)

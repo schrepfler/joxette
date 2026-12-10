@@ -10,8 +10,10 @@ interface ComboboxCommon {
   label: string
   value: string
   onChange(text: string): void
-  /** Enter on the text, or a picked option (its value). */
+  /** Enter on the text, or a picked option (its value) when there is no `onPick`. */
   onCommit(value: string): void
+  /** A picked option (click, or Enter on the active one), after `onChange`; defaults to `onCommit`. */
+  onPick?(value: string): void
   /** Escape with no suggestions showing (the list closed, or only a status line in it). */
   onCancel?(): void
   onBlur?(): void
@@ -112,7 +114,7 @@ function ComboboxView({ p, open, setOpen, options, status }: {
   const pick = (o: ComboOption) => {
     setOpen(false)
     p.onChange(o.value)
-    p.onCommit(o.value)
+    ;(p.onPick ?? p.onCommit)(o.value)
   }
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

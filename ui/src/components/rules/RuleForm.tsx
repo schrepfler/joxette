@@ -51,6 +51,9 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
   const showName = kind.id !== 'tagging' || (rule.labelFrom ?? 'literal') === 'literal'
   const firstKey = kind.id === 'tagging' && rule.labelFrom === 'firstKey'
   const prefixLabel = idPrefix === 'new' ? `New ${kind.noun} ` : ''
+  // The add row: a picked suggestion only fills the expression; Enter on the text or Add creates the rule.
+  // The inline editor applies a pick at once, like Enter.
+  const onPick = idPrefix === 'new' ? (v: string) => set({ expression: v }) : undefined
   return (
     <form className="rl-form" onSubmit={e => { e.preventDefault(); submit() }}>
       {showName && (
@@ -81,13 +84,13 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
       {rule.source === 'value' && !firstKey && (
         <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
           placeholder="$.a.b" size={28} invalid={invalid('expression')} onCancel={onCancel}
-          onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }}
+          onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }} onPick={onPick}
           localOptions={t => options.valuePaths.filter(p => p.toLowerCase().includes(t.toLowerCase())).slice(0, 50).map(value => ({ value }))} />
       )}
       {rule.source === 'header' && (
         <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
           placeholder="header name" size={24} invalid={invalid('expression')} onCancel={onCancel}
-          onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }}
+          onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }} onPick={onPick}
           suggest={(t, signal) => options.headerKeys(t, signal).then(keysFound => keysFound.map(value => ({ value })))}
           suggestKey={['rule-editor', 'header-keys', options.scope]} />
       )}
