@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest'
+import { buildPreviewRequest, sampleSpec } from './previewRequest'
+
+const candidate = { entities: { fixture: [{ idSource: 'value' as const, idExpression: '$.a' }] } }
+
+describe('buildPreviewRequest', () => {
+  it('Latest 500: newest without a window, compare and suggestions', () => {
+    expect(buildPreviewRequest(candidate, { data: 'latest' }, null, { type: 'fixture' })).toEqual({
+      ...candidate, compare: true, suggest: { type: 'fixture' }, sample: 500, spread: 'newest',
+    })
+  })
+
+  it('Timeline window: even over the window, 2000', () => {
+    const from = Date.UTC(2026, 11, 7, 9)
+    const to = Date.UTC(2026, 11, 8, 9)
+    expect(buildPreviewRequest(candidate, { data: 'window', from, to }, null)).toEqual({
+      ...candidate, compare: true, from: '2026-12-07T09:00:00.000Z', to: '2026-12-08T09:00:00.000Z', sample: 2000, spread: 'even',
+    })
+  })
+
+  it.each([
+    [{ data: 'latest' } as const],
+    [{ data: 'window', from: 1, to: 2 } as const],
+  ])('a known sample is reused by id, without any sample spec (%j)', mode => {
+    expect(buildPreviewRequest(candidate, mode, 's-1')).toEqual({ ...candidate, compare: true, sampleId: 's-1' })
+  })
+
+  it('This message: supplied, nothing sampled', () => {
+    const message = { key: 'k', value: '{"a":1}', headers: [] }
+    expect(buildPreviewRequest(candidate, { data: 'message', message }, 's-1')).toEqual({ ...candidate, messages: [message] })
+  })
+
+  it('specs differ per mode and window', () => {
+    expect(sampleSpec({ data: 'latest' })).toBe('latest:500')
+    expect(sampleSpec({ data: 'window', from: 1, to: 2 })).toBe('window:1:2:2000')
+    expect(sampleSpec({ data: 'window', from: 1, to: 3 })).not.toBe(sampleSpec({ data: 'window', from: 1, to: 2 }))
+  })
+})
