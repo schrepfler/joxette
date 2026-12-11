@@ -79,6 +79,15 @@ public final class CassetteCatalogStats {
 
     /** Inlined, not yet flushed rows per cassette table. */
     public static Map<String, Long> inlinedRowCounts(Connection conn) {
+        return inlinedRowCounts(conn, null);
+    }
+
+    /** Inlined, not yet flushed rows of one cassette table ({@code 0} when none or unreadable). */
+    public static long inlinedRowCount(Connection conn, String tableName) {
+        return inlinedRowCounts(conn, tableName).getOrDefault(tableName, 0L);
+    }
+
+    private static Map<String, Long> inlinedRowCounts(Connection conn, String onlyTable) {
         List<String[]> inlinedTables = new ArrayList<>();
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
@@ -88,7 +97,9 @@ public final class CassetteCatalogStats {
                              + "  ON t.table_id = it.table_id AND t.end_snapshot IS NULL")) {
             while (rs.next()) {
                 String table = rs.getString(1);
-                if (isCassetteTable(table)) inlinedTables.add(new String[] {table, rs.getString(2)});
+                if (isCassetteTable(table) && (onlyTable == null || onlyTable.equals(table))) {
+                    inlinedTables.add(new String[] {table, rs.getString(2)});
+                }
             }
         } catch (SQLException e) {
             log.debug("Could not read ducklake_inlined_data_tables: {}", e.getMessage());

@@ -179,7 +179,12 @@ export interface CassetteStats {
   topic: string
   tableName: string
   rowCount: number
+  /** Bytes: Parquet on object storage plus an estimate for the rows still inlined in the catalog. */
   estimatedSizeBytes: number
+  /** Parquet bytes on object storage. */
+  flushedSizeBytes: number
+  /** Rows still inlined in the catalog, not yet flushed to Parquet. */
+  inlinedRows: number
 }
 
 export interface EntityStats {

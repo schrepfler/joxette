@@ -119,6 +119,30 @@ export function hitsLanes(topic: string, views: MessageView[], labels: string[])
   return lanes
 }
 
+/** True when some sampled message has a stored message type: only then do per-type lanes say anything. */
+export function hasMessageTypes(views: MessageView[]): boolean {
+  return views.some(v => v.messageType != null)
+}
+
+/**
+ * One lane per deciding matcher, in list order, then "No <type> id" for the misses. The hits view's lanes when the
+ * topic has no message types (every message would sit in one "(none)" lane).
+ */
+export function matcherLanes(topic: string, views: MessageView[], labels: string[], type: string): PreviewLane[] {
+  const byWinner = new Map<number, MessageView[]>()
+  for (const v of views) {
+    if (v.winner == null) continue
+    const list = byWinner.get(v.winner)
+    if (list) list.push(v)
+    else byWinner.set(v.winner, [v])
+  }
+  const lanes = [...byWinner.entries()].sort((a, b) => a[0] - b[0])
+    .map(([w, vs]) => lane(topic, `matcher:${w}`, colourOf(vs[0], labels), vs, labels))
+  const missing = views.filter(v => v.winner == null)
+  if (missing.length > 0) lanes.push(lane(topic, NO_ID_LANE, `No ${type} id`, missing, labels))
+  return lanes
+}
+
 /** Spec 7.6: one lane per draft id, at most 20 by count, then "+ N more", then "No <type> id". */
 export function entityLanes(topic: string, views: MessageView[], labels: string[], type: string): PreviewLane[] {
   const groups = groupBy(views.filter(v => v.draftId != null), v => v.draftId as string)

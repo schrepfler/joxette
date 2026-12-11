@@ -814,7 +814,7 @@ test('panning an inline timeline does not scroll the page back to the top', asyn
   await page.route(`${API}/v1/topics/orders`, route => route.fulfill({ json: {
     topic: 'orders', mode: 'both', paused: false, active: true, retentionDays: 90, startFrom: 'latest' } }))
   await page.route(`${API}/v1/cassettes/topics/orders/stats`, route => route.fulfill({ json: {
-    tableName: 'general_orders', rowCount: 1000, estimatedSizeBytes: 123456 } }))
+    tableName: 'general_orders', rowCount: 1000, estimatedSizeBytes: 123456, flushedSizeBytes: 100000, inlinedRows: 200 } }))
   await page.goto(`/topics/orders?${windowQuery(FROM, FROM + HOUR)}&lanes=topic`)
   const canvas = page.getByTestId('stream-canvas')
   await expect(canvas).toBeVisible()

@@ -151,6 +151,15 @@ test.describe('entity matcher editor', () => {
     await expect(page.getByText('1 unsaved change')).toBeVisible()
   })
 
+  test('the preview lanes draw on a canvas with a height (the stage stretches to the lanes box)', async ({ page }) => {
+    const mock = await setup(page)
+    await page.goto('/topics/feed/matchers/fixture')
+    await first(mock)
+    const canvas = page.getByTestId('stream-canvas').first()
+    await expect(canvas).toBeAttached()
+    await expect.poll(async () => (await canvas.boundingBox())?.height ?? 0).toBeGreaterThan(200)
+  })
+
   test('suggestions can be dismissed and accepted', async ({ page }) => {
     const mock = await setup(page)
     await page.goto('/topics/feed/matchers/fixture')
@@ -759,7 +768,7 @@ test.describe('playground redirect and message handover', () => {
     const mock = await setupTopicLevel(page)
     mock.tagging = [{ topic: 'feed', id: 7, ordinal: 0, messageType: 'marketSet', labelFrom: 'literal', idSource: 'value', idExpression: '$.marketSet' }]
     // the topic page's own chrome: stats, records, brokers and an empty timeline
-    await page.route(`${API}/v1/cassettes/topics/feed/stats`, route => route.fulfill({ json: { tableName: 'general_feed', rowCount: 0, estimatedSizeBytes: 0 } }))
+    await page.route(`${API}/v1/cassettes/topics/feed/stats`, route => route.fulfill({ json: { tableName: 'general_feed', rowCount: 0, estimatedSizeBytes: 0, flushedSizeBytes: 0, inlinedRows: 0 } }))
     await page.route(/\/v1\/cassettes\/topics\/feed(\?|$)/, route => route.fulfill({ json: { data: [], hasMore: false, cursor: null } }))
     await page.route(`${API}/v1/brokers`, route => route.fulfill({ json: [] }))
     await page.route(`${API}/v1/timeline/fields**`, route => route.fulfill({ json: { fields: [], entityTypes: [], hasMessageTypes: false } }))

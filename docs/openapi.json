@@ -5047,7 +5047,7 @@
       "get" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Topic cassette statistics",
-        "description" : "Returns row count and estimated size statistics for the given topic's slice of the general cassette table.",
+        "description" : "Returns the row count and size in bytes of the given topic's general cassette table.",
         "operationId" : "getTopicStats",
         "parameters" : [ {
           "name" : "topic",
@@ -5072,9 +5072,11 @@
                     "description" : "stats",
                     "value" : {
                       "topic" : "orders",
-                      "tableName" : "lake.cassette",
+                      "tableName" : "lake.main.general_orders",
                       "rowCount" : 1048576,
-                      "estimatedSizeBytes" : 536870912
+                      "estimatedSizeBytes" : 472514560,
+                      "flushedSizeBytes" : 471859200,
+                      "inlinedRows" : 1450
                     }
                   }
                 }
@@ -5968,6 +5970,8 @@
                       "tableName" : "lake.main.entity_order",
                       "totalRows" : 500000,
                       "totalEstimatedSizeBytes" : 134217728,
+                      "totalFlushedSizeBytes" : 121634816,
+                      "inlinedRows" : 1450,
                       "buckets" : [ {
                         "bucket" : 0,
                         "rowCount" : 2012,
@@ -12141,13 +12145,14 @@
       },
       "CassetteStats" : {
         "type" : "object",
-        "description" : "Row-count and estimated size statistics for a topic's slice of the general cassette. Note: `estimatedSizeBytes` reflects the whole `lake.cassette` table, not a per-topic slice.",
+        "description" : "Row-count and size statistics for a topic's general cassette table.",
         "example" : {
           "topic" : "orders",
-          "tableName" : "lake.cassette",
+          "tableName" : "lake.main.general_orders",
           "rowCount" : 1048576,
-          "estimatedSizeBytes" : 536870912,
-          "flushedSizeBytes" : 471859200
+          "estimatedSizeBytes" : 472514560,
+          "flushedSizeBytes" : 471859200,
+          "inlinedRows" : 1450
         },
         "properties" : {
           "topic" : {
@@ -12157,8 +12162,8 @@
           },
           "tableName" : {
             "type" : "string",
-            "description" : "DuckDB table containing this topic's data",
-            "example" : "lake.cassette"
+            "description" : "DuckLake table holding this topic's data",
+            "example" : "lake.main.general_orders"
           },
           "rowCount" : {
             "type" : "integer",
@@ -12169,14 +12174,20 @@
           "estimatedSizeBytes" : {
             "type" : "integer",
             "format" : "int64",
-            "description" : "DuckDB-estimated size of the whole cassette table in bytes (order-of-magnitude guide only; includes data still buffered inline in the catalog, not yet flushed to Parquet)",
-            "example" : 536870912
+            "description" : "Size of the table in bytes: flushedSizeBytes plus an estimate for the inlined rows (priced at the Parquet bytes per flushed row, or at their raw key + value length while nothing is flushed)",
+            "example" : 472514560
           },
           "flushedSizeBytes" : {
             "type" : "integer",
             "format" : "int64",
-            "description" : "Bytes of this table's data actually flushed to Parquet in object storage (sum of ducklake_list_files' data_file_size_bytes) — the portion of estimatedSizeBytes that has left the catalog file",
+            "description" : "Bytes of this table's data flushed to Parquet in object storage (sum of ducklake_list_files' data_file_size_bytes)",
             "example" : 471859200
+          },
+          "inlinedRows" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Rows still inlined in the catalog, not yet flushed to Parquet",
+            "example" : 1450
           }
         }
       },
@@ -12370,6 +12381,7 @@
           "totalRows" : 500000,
           "totalEstimatedSizeBytes" : 134217728,
           "totalFlushedSizeBytes" : 121634816,
+          "inlinedRows" : 1450,
           "buckets" : [ {
             "bucket" : 0,
             "rowCount" : 2012,
@@ -12400,7 +12412,7 @@
           "totalEstimatedSizeBytes" : {
             "type" : "integer",
             "format" : "int64",
-            "description" : "DuckDB-estimated total size of the entity table in bytes (order-of-magnitude guide only; includes data still buffered inline in the catalog, not yet flushed to Parquet)",
+            "description" : "Size of the entity table in bytes: totalFlushedSizeBytes plus an estimate for the inlined rows (priced at the Parquet bytes per flushed row, or at their raw key + value length while nothing is flushed)",
             "example" : 134217728
           },
           "totalFlushedSizeBytes" : {
@@ -12408,6 +12420,12 @@
             "format" : "int64",
             "description" : "Bytes of this table's data actually flushed to Parquet in object storage (sum of ducklake_list_files' data_file_size_bytes). Not broken down per bucket — DuckLake's file manifest does not expose a per-bucket size, unlike the proportional estimate used for BucketStats.estimatedSizeBytes",
             "example" : 121634816
+          },
+          "inlinedRows" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Rows still inlined in the catalog, not yet flushed to Parquet",
+            "example" : 1450
           },
           "buckets" : {
             "type" : "array",

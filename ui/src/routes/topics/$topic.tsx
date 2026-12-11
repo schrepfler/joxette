@@ -17,6 +17,7 @@ import {
   cassettesApi,
   streamTopicRecords,
   type CassetteRecord,
+  type CassetteStats,
   type Order,
   type StreamMode,
   type TopicStreamParams,
@@ -38,6 +39,7 @@ import { Button, Input, Select, Hairline, Tabular, Badge, StatusDot } from '../.
 import type { FragmentDefinition } from '../../transforms/types'
 import { SequenceQueryPanel } from '../../components/SequenceQueryPanel'
 import { OpenFullPageLink } from '../../components/OpenFullPageLink'
+import { openLive } from '../../stores/openLive'
 import { TopicTimeline, InlineTimelineFrame } from '../../components/stream/DatasetTimelines'
 import { DatasetSummaryPanel, type DatasetSummarySelection } from '../../components/DatasetSummaryPanel'
 
@@ -49,6 +51,8 @@ interface TopicSearch {
 
 export const Route = createFileRoute('/topics/$topic')({
   component: TopicDetailPage,
+  // A topic opens live on the last 15 minutes unless its link carries a window.
+  beforeLoad: openLive,
   validateSearch: (raw: Record<string, unknown>): TopicSearch => {
     const o = raw.order
     return { order: o === 'asc' || o === 'desc' ? o : undefined }
@@ -67,7 +71,16 @@ function isStreamActive(s: StreamStatus): boolean {
 function formatBytes(b: number) {
   if (b < 1024) return `${b} B`
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`
-  return `${(b / 1024 / 1024).toFixed(1)} MB`
+  if (b < 1024 ** 3) return `${(b / 1024 / 1024).toFixed(1)} MB`
+  return `${(b / 1024 ** 3).toFixed(2)} GB`
+}
+
+/** Where the size comes from: Parquet on object storage, plus the rows still inlined in the catalog (estimated). */
+function sizeHint(stats: CassetteStats): string {
+  const parquet = `${formatBytes(stats.flushedSizeBytes)} in Parquet on object storage`
+  return stats.inlinedRows > 0
+    ? `${parquet}, plus an estimate for ${stats.inlinedRows.toLocaleString()} rows still inlined in the catalog`
+    : parquet
 }
 
 function TopicDetailPage() {
@@ -422,11 +435,11 @@ function TopicDetailPage() {
             >
               {statsQuery.data && [
                 ['records', statsQuery.data.rowCount.toLocaleString()],
-                ['size', formatBytes(statsQuery.data.estimatedSizeBytes)],
+                ['size', formatBytes(statsQuery.data.estimatedSizeBytes), sizeHint(statsQuery.data)],
                 ['table', statsQuery.data.tableName],
                 ['mode', topicQuery.data.mode],
-              ].map(([k, v]) => (
-                <div key={k} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              ].map(([k, v, hint]) => (
+                <div key={k} title={hint} data-testid={`topic-stat-${k}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span
                     style={{
                       fontFamily: 'var(--font-body)',

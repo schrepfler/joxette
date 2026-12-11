@@ -41,6 +41,13 @@ export function hitsLaneCaption(l: PreviewLane): string {
   return parts.join(' · ')
 }
 
+/** A deciding-matcher lane: "marketSet · 458 messages · 2 conflicts", "No fixture id · 12 messages". */
+export function matcherLaneCaption(l: PreviewLane): string {
+  const parts = [l.label, plural(l.total, 'message', 'messages')]
+  if (l.conflicts > 0) parts.push(plural(l.conflicts, 'conflict', 'conflicts'))
+  return parts.join(' · ')
+}
+
 /** Messages of the lane whose stored ids don't include the draft's id (compare ran for them, and some id was stored). */
 export function storedElsewhere(l: PreviewLane, views: MessageView[]): number {
   const keys = new Set(l.events.map(e => `${e.partition}:${e.offset}`))
@@ -109,7 +116,7 @@ export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, mar
           onPin={k => setPinned(p => (p.includes(k) ? p.filter(x => x !== k) : [...p, k]))}
           onHide={k => setHidden(h => (h.includes(k) ? h : [...h, k]))} onRetry={() => {}}
           lanesBy={{ kind: 'preview', label: 'lane' }} pinned={pinned} />
-        <div aria-hidden="true" style={{ position: 'relative', minWidth: 0 }}>
+        <div aria-hidden="true" style={{ position: 'relative', minWidth: 0, display: 'flex' }}>
           <StreamCanvas lanes={canvasLanes} view={view} live={false} stepSeconds={1} laneHeight={LANE_HEIGHT} scrollTop={scrollTop}
             limits={LIMITS} compact selectedKey={selectedKey ? `${topic}:${selectedKey}` : null} trace={[]} isDimmed={() => false}
             colourOfValue={colourOfValue} colourBy={legendLabel} highlight={highlight} onHoverColour={setHover} markOf={markOf}

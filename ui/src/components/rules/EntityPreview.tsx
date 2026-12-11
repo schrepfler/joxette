@@ -2,13 +2,13 @@ import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import type { PreviewCompare, PreviewResponseBody } from '../../api/ruleEditor'
 import {
-  coverageRows, coverageSummary, entityLanes, hitsLanes, markFor, messageViews, ruleStats, sampleLine, statLine,
-  type MessageView,
+  coverageRows, coverageSummary, entityLanes, hasMessageTypes, hitsLanes, markFor, matcherLanes, messageViews, ruleStats,
+  sampleLine, statLine, type MessageView, type PreviewLane,
 } from '../../lib/previewModel'
 import type { Draft } from '../../lib/ruleDraft'
 import type { RuleKind } from '../../lib/ruleKinds'
 import { CoverageTable } from './CoverageTable'
-import { entityLaneCaption, hitsLaneCaption, PreviewLanes } from './PreviewLanes'
+import { entityLaneCaption, hitsLaneCaption, matcherLaneCaption, PreviewLanes } from './PreviewLanes'
 import { PreviewMessagesTable } from './PreviewMessagesTable'
 import type { PreviewContext } from './RuleEditor'
 
@@ -52,19 +52,34 @@ export function compareNote(compare: PreviewCompare | null | undefined): string 
   return `stored ids not compared (${compare.status === 'timeout' ? 'the window is too large' : 'the lookup failed'})`
 }
 
+type LanesBy = 'matcher' | 'type'
+
 /** Spec 7.5–7.7 for entity matchers: summary, hits & misses or by entity, coverage, messages. */
 export function EntityPreview({ ctx, topic, type }: { ctx: PreviewContext; topic: string; type: string }) {
+  // null: by message type when the sample has any, else by deciding matcher (one "(none)" lane says nothing)
+  const [lanesBy, setLanesBy] = useState<LanesBy | null>(null)
   if (!ctx.preview) return <div className="re-panel">Loading the preview…</div>
   const views = messageViews(ctx.preview, type)
   const byEntity = ctx.search.view === 'entity'
   const compared = ctx.preview.compare?.status === 'ok'
   const note = compareNote(ctx.preview.compare)
-  const lanes = byEntity ? entityLanes(topic, views, ctx.labels, type) : hitsLanes(topic, views, ctx.labels)
+  const hitsBy: LanesBy = lanesBy ?? (hasMessageTypes(views) ? 'type' : 'matcher')
+  const lanes = byEntity ? entityLanes(topic, views, ctx.labels, type)
+    : hitsBy === 'matcher' ? matcherLanes(topic, views, ctx.labels, type) : hitsLanes(topic, views, ctx.labels)
+  const caption = byEntity ? (l: PreviewLane) => entityLaneCaption(l, views, compared)
+    : hitsBy === 'matcher' ? matcherLaneCaption : hitsLaneCaption
   return (
     <>
       <div>{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
       <div><strong>{coverageSummary(views, type, ctx.preview.compare)}</strong>{note ? ` · ${note}` : ''}</div>
-      <PreviewLanes topic={topic} lanes={lanes} caption={l => (byEntity ? entityLaneCaption(l, views, compared) : hitsLaneCaption(l))}
+      {!byEntity && (
+        <div role="group" aria-label="Lanes by" className="re-lanes-by">
+          Lanes by{' '}
+          <button type="button" aria-pressed={hitsBy === 'matcher'} onClick={() => setLanesBy('matcher')}>deciding matcher</button>{' '}
+          <button type="button" aria-pressed={hitsBy === 'type'} onClick={() => setLanesBy('type')}>message type</button>
+        </div>
+      )}
+      <PreviewLanes topic={topic} lanes={lanes} caption={caption}
         selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} markOf={markFor(views)} legendLabel="deciding matcher"
         ariaLabel={byEntity ? 'By entity' : 'Hits and misses'} />
       {byEntity && lanes.some(l => l.entityId) && (

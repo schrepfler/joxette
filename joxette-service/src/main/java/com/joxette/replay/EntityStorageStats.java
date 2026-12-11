@@ -7,9 +7,9 @@ import java.util.List;
 /**
  * Per-bucket storage statistics for an entity cassette table.
  *
- * <p>{@code totalEstimatedSizeBytes} is the DuckDB-reported estimated size of
- * the whole entity table; per-bucket sizes are distributed proportionally by
- * row count and are approximate.
+ * <p>{@code totalEstimatedSizeBytes} is the table's Parquet bytes plus an
+ * estimate for its inlined rows; per-bucket sizes are distributed
+ * proportionally by row count and are approximate.
  */
 @Schema(description = "Per-bucket storage statistics for an entity cassette.",
         example = """
@@ -19,6 +19,7 @@ import java.util.List;
               "totalRows": 500000,
               "totalEstimatedSizeBytes": 134217728,
               "totalFlushedSizeBytes": 121634816,
+              "inlinedRows": 1450,
               "buckets": [
                 {"bucket": 0, "rowCount": 2012, "estimatedSizeBytes": 539648},
                 {"bucket": 1, "rowCount": 1987, "estimatedSizeBytes": 532941}
@@ -34,8 +35,9 @@ public record EntityStorageStats(
         @Schema(description = "Total row count across all buckets", example = "500000")
         long totalRows,
 
-        @Schema(description = "DuckDB-estimated total size of the entity table in bytes (order-of-magnitude guide only; " +
-                "includes data still buffered inline in the catalog, not yet flushed to Parquet)",
+        @Schema(description = "Size of the entity table in bytes: totalFlushedSizeBytes plus an estimate for the " +
+                "inlined rows (priced at the Parquet bytes per flushed row, or at their raw key + value length " +
+                "while nothing is flushed)",
                 example = "134217728")
         long totalEstimatedSizeBytes,
 
@@ -45,6 +47,9 @@ public record EntityStorageStats(
                 "estimate used for BucketStats.estimatedSizeBytes",
                 example = "121634816")
         long totalFlushedSizeBytes,
+
+        @Schema(description = "Rows still inlined in the catalog, not yet flushed to Parquet", example = "1450")
+        long inlinedRows,
 
         @Schema(description = "Per-bucket breakdown, ordered by bucket number")
         List<BucketStats> buckets

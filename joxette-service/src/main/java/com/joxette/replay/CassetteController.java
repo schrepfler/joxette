@@ -1572,7 +1572,7 @@ public class CassetteController {
     @Operation(
         operationId = "getTopicStats",
         summary = "Topic cassette statistics",
-        description = "Returns row count and estimated size statistics for the given topic's slice of the general cassette table."
+        description = "Returns the row count and size in bytes of the given topic's general cassette table."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Topic cassette statistics",
@@ -1581,9 +1581,11 @@ public class CassetteController {
                 examples = @ExampleObject(name = "stats", value = """
                     {
                       "topic": "orders",
-                      "tableName": "lake.cassette",
+                      "tableName": "lake.main.general_orders",
                       "rowCount": 1048576,
-                      "estimatedSizeBytes": 536870912
+                      "estimatedSizeBytes": 472514560,
+                      "flushedSizeBytes": 471859200,
+                      "inlinedRows": 1450
                     }"""))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))
@@ -1649,6 +1651,8 @@ public class CassetteController {
                       "tableName": "lake.main.entity_order",
                       "totalRows": 500000,
                       "totalEstimatedSizeBytes": 134217728,
+                      "totalFlushedSizeBytes": 121634816,
+                      "inlinedRows": 1450,
                       "buckets": [
                         {"bucket": 0, "rowCount": 2012, "estimatedSizeBytes": 539648},
                         {"bucket": 1, "rowCount": 1987, "estimatedSizeBytes": 532941}

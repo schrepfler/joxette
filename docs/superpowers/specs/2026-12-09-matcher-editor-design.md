@@ -471,6 +471,10 @@ copy.
   (`winners`), **miss** (no id for the editor's type) hollow in the warning colour, **conflict** (the message has an
   entry in `conflicts` for this type) as a hit with an outline. Shape and outline carry the meaning, never colour alone.
   The lane caption gives "412 matched", "23 uncovered", "4 · 2 conflicts" as drawn.
+- **Lanes by deciding matcher:** when no sampled message has a stored message type (a topic without tagging rules:
+  every message would sit in one `(none)` lane), the lanes are instead one per deciding matcher, in list order, then
+  "No <type> id" for the misses; captions "marketSet · 458 messages · 2 conflicts". A "Lanes by: deciding matcher /
+  message type" switch above the lanes overrides the choice (local state, not in the URL).
 - **Renderer:** the stream timeline's `StreamCanvas` with `CanvasLane.mode = 'events'` and `StreamEvent`s synthesized
   from the preview messages (`lane` = message type, `colour` = the deciding matcher's label or `miss`), plus
   `StreamLanes` for the gutter (pin and hide are local state). `ColourLegend` shows the matcher labels (`matcherLabel`:

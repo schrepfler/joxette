@@ -117,37 +117,78 @@ public class CassetteLifecycleService {
     // -------------------------------------------------------------------------
 
     /**
-     * Returns row count and estimated table size for the given topic's general
+     * Returns row count and size in bytes for the given topic's general
      * cassette table ({@code lake.main.general_{topic}}).
      */
     public CassetteStats getTopicCassetteStats(String topic) throws SQLException {
         String tableName = "general_" + normalizeTopicName(topic);
         String qualifiedTable = "lake.main." + tableName;
         long rowCount;
-        long estimatedSize;
         synchronized (duckDB) {
             try (Statement st = duckDB.createStatement();
                  ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + qualifiedTable)) {
                 rowCount = rs.next() ? rs.getLong(1) : 0;
             }
-            try (PreparedStatement ps = duckDB.prepareStatement(
-                    "SELECT COALESCE(estimated_size, 0) AS sz " +
-                    "FROM duckdb_tables() WHERE database_name='lake' AND schema_name='main' AND table_name=?")) {
-                ps.setString(1, tableName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    estimatedSize = rs.next() ? rs.getLong("sz") : 0;
-                }
+        }
+        TableSize size = tableSize(tableName, qualifiedTable, rowCount);
+        return new CassetteStats(topic, qualifiedTable, rowCount, size.estimatedBytes(), size.flushedBytes(),
+                size.inlinedRows());
+    }
+
+    /** A cassette table's size: Parquet bytes, inlined rows, and the estimate over both. */
+    record TableSize(long estimatedBytes, long flushedBytes, long inlinedRows) {}
+
+    /**
+     * Size of one cassette table. Parquet bytes come from {@code ducklake_list_files}; rows still
+     * inlined in the catalog have no file, so they are priced at the Parquet bytes per flushed row,
+     * or, when nothing is flushed yet, at their raw key + value length.
+     *
+     * <p>Never {@code duckdb_tables().estimated_size}: that is an estimated row count, not bytes.
+     */
+    private TableSize tableSize(String tableName, String qualifiedTable, long rowCount) throws SQLException {
+        long flushed = flushedTableBytes(tableName);
+        long inlined;
+        synchronized (duckDB) {
+            inlined = com.joxette.compaction.CassetteCatalogStats.inlinedRowCount(duckDB, tableName);
+        }
+        long estimated = estimateTableBytes(flushed, rowCount, inlined, () -> rawPayloadBytes(qualifiedTable));
+        return new TableSize(estimated, flushed, inlined);
+    }
+
+    /**
+     * Parquet bytes plus an estimate for the {@code inlinedRows} that are not in Parquet yet.
+     * {@code rawInlinedBytes} is only asked for when no row has been flushed, i.e. the table is all inlined.
+     */
+    static long estimateTableBytes(long flushedBytes, long rowCount, long inlinedRows,
+                                   SqlLongSupplier rawInlinedBytes) throws SQLException {
+        if (inlinedRows <= 0) return flushedBytes;
+        long flushedRows = rowCount - inlinedRows;
+        if (flushedBytes > 0 && flushedRows > 0) {
+            return flushedBytes + Math.round((double) flushedBytes / flushedRows * inlinedRows);
+        }
+        if (flushedBytes > 0) return flushedBytes;   // counts skewed by deletes: Parquet is all we know
+        return rawInlinedBytes.get();
+    }
+
+    @FunctionalInterface
+    interface SqlLongSupplier {
+        long get() throws SQLException;
+    }
+
+    /** Raw key + value bytes of every row of a table (used only while the whole table is inlined, so it is small). */
+    private long rawPayloadBytes(String qualifiedTable) throws SQLException {
+        synchronized (duckDB) {
+            try (Statement st = duckDB.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT COALESCE(SUM(COALESCE(octet_length(kafka_value), 0)"
+                         + " + COALESCE(octet_length(kafka_key), 0)), 0) FROM " + qualifiedTable)) {
+                return rs.next() ? rs.getLong(1) : 0;
             }
         }
-        long flushedSize = flushedTableBytes(tableName);
-        return new CassetteStats(topic, qualifiedTable, rowCount, estimatedSize, flushedSize);
     }
 
     /**
      * Sums {@code ducklake_list_files}'s {@code data_file_size_bytes} for one
-     * cassette table — bytes actually flushed to Parquet in object storage,
-     * as opposed to {@code duckdb_tables().estimated_size} which also counts
-     * data still buffered inline in the catalog.
+     * cassette table: bytes actually flushed to Parquet in object storage.
      */
     private long flushedTableBytes(String tableName) throws SQLException {
         synchronized (duckDB) {
@@ -165,8 +206,8 @@ public class CassetteLifecycleService {
      * Returns per-bucket row counts and proportional size estimates for the given
      * entity type's cassette table ({@code lake.main.entity_{entityType}}).
      *
-     * <p>Row counts are exact; per-bucket size estimates are proportionally
-     * distributed from the DuckDB-reported table estimate and are approximate.
+     * <p>Row counts are exact; per-bucket sizes are the table's size in bytes
+     * distributed by row count, so they are approximate.
      */
     public EntityStorageStats getEntityTypeStorageStats(String entityType) throws SQLException {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
@@ -174,7 +215,6 @@ public class CassetteLifecycleService {
         String qualifiedTable = "lake.main." + tableName;
 
         Map<Integer, Long> bucketRows = new LinkedHashMap<>();
-        long estimatedSize;
 
         synchronized (duckDB) {
             try (Statement st = duckDB.createStatement();
@@ -185,19 +225,12 @@ public class CassetteLifecycleService {
                     bucketRows.put(rs.getInt("bucket"), rs.getLong("row_count"));
                 }
             }
-            try (PreparedStatement ps = duckDB.prepareStatement(
-                    "SELECT COALESCE(estimated_size, 0) AS sz " +
-                    "FROM duckdb_tables() WHERE database_name='lake' AND schema_name='main' AND table_name=?")) {
-                ps.setString(1, tableName);
-                try (ResultSet rs = ps.executeQuery()) {
-                    estimatedSize = rs.next() ? rs.getLong("sz") : 0;
-                }
-            }
         }
 
         long totalRows = bucketRows.values().stream().mapToLong(Long::longValue).sum();
+        TableSize tableSize = tableSize(tableName, qualifiedTable, totalRows);
         final long total = totalRows;
-        final long size  = estimatedSize;
+        final long size  = tableSize.estimatedBytes();
 
         List<EntityStorageStats.BucketStats> buckets = bucketRows.entrySet().stream()
                 .map(e -> new EntityStorageStats.BucketStats(
@@ -206,8 +239,8 @@ public class CassetteLifecycleService {
                         total > 0 ? (size * e.getValue() / total) : 0L))
                 .toList();
 
-        long flushedSize = flushedTableBytes(tableName);
-        return new EntityStorageStats(entityType, qualifiedTable, totalRows, estimatedSize, flushedSize, buckets);
+        return new EntityStorageStats(entityType, qualifiedTable, totalRows, tableSize.estimatedBytes(),
+                tableSize.flushedBytes(), tableSize.inlinedRows(), buckets);
     }
 
     // -------------------------------------------------------------------------

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PreviewMessageResult, PreviewResponseBody } from '../api/ruleEditor'
 import {
-  colourOf, coverageRows, coverageSummary, entityLanes, hitsLanes, markFor, messageViews, MORE_LANE, NO_ID_LANE, OTHER_LANE, ruleStats,
+  colourOf, coverageRows, coverageSummary, entityLanes, hasMessageTypes, hitsLanes, markFor, matcherLanes, messageViews, MORE_LANE,
+  NO_ID_LANE, OTHER_LANE, ruleStats,
   sampleLine, saveSummary, statLine,
 } from './previewModel'
 
@@ -46,6 +47,26 @@ describe('previewModel', () => {
   ])('a %s compare is not rendered as 0 changed', status => {
     const views = messageViews(resp([msg(1, 'a', '1', 0)]), 'fixture')
     expect(coverageSummary(views, 'fixture', { status, perType: {} })).not.toMatch(/change/)
+  })
+
+  it('lanes per deciding matcher in list order, then the misses; events keep the matcher colour', () => {
+    const views = messageViews(resp([
+      msg(1, null, '1', 2), msg(2, null, '1', 0), msg(3, null, null, null), msg(4, null, '2', 0),
+      msg(5, null, '3', 0, { conflicts: [{ type: 'fixture', winnerOrdinal: 0, winnerId: '3', ordinal: 2, id: '9' }] }),
+    ]), 'fixture')
+    const lanes = matcherLanes('feed', views, labels, 'fixture')
+    expect(lanes.map(l => [l.key, l.label, l.total, l.conflicts])).toEqual([
+      ['matcher:0', 'marketSet', 3, 1], ['matcher:2', 'fixture', 1, 0], [NO_ID_LANE, 'No fixture id', 1, 0],
+    ])
+    expect(lanes[0].events.map(e => e.colour)).toEqual(['marketSet', 'marketSet', 'marketSet'])
+    expect(lanes[2].events.map(e => e.colour)).toEqual(['miss'])
+  })
+
+  it.each([
+    [[null, null], false],
+    [[null, 'marketSet'], true],
+  ] as const)('message types %j → hasMessageTypes %s', (types, expected) => {
+    expect(hasMessageTypes(messageViews(resp(types.map((t, i) => msg(i, t, '1', 0))), 'fixture'))).toBe(expected)
   })
 
   it('lanes per stored type: top 12 by count, then other', () => {

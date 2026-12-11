@@ -1,7 +1,8 @@
 import { Store } from '@tanstack/store'
 import { useSyncExternalStore } from 'react'
 
-export const DEFAULT_SPAN_MS = 60 * 60 * 1000
+/** The live span a page opens on: the last 15 minutes. */
+export const DEFAULT_SPAN_MS = 15 * 60 * 1000
 export const MIN_SPAN_MS = 5 * 60 * 1000
 /** Metrics retention: zooming out stops here. */
 export const MAX_SPAN_MS = 90 * 24 * 60 * 60 * 1000
