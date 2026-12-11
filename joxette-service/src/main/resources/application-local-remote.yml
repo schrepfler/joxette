@@ -1,0 +1,6 @@
+# Reach the local object store through Toxiproxy (docker compose service `toxiproxy`),
+# so scripts/storage-latency.sh can emulate a remote store. Use with the local profile:
+#   -Dspring-boot.run.profiles=local,local-remote
+joxette:
+  s3:
+    endpoint: "http://localhost:9100"

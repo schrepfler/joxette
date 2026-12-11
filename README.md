@@ -475,6 +475,20 @@ Integration tests use Testcontainers with `apache/kafka-native:4.0.2` — a Graa
 
 `mvn test` (above) runs only unit tests and does not need Docker. `mvn verify` (and `mvn install`) additionally binds `maven-failsafe-plugin`, which runs `joxette-service`'s `*IT.java` Testcontainers suite — that requires a running Docker daemon.
 
+### Emulating remote object storage
+
+Toxiproxy sits in front of the local RustFS so reads see S3-like latency and bandwidth limits.
+
+```bash
+docker compose up -d rustfs rustfs-init toxiproxy
+cd joxette-service && mvn spring-boot:run -Dspring-boot.run.profiles=local,local-remote   # S3 endpoint http://localhost:9100
+scripts/storage-latency.sh p1     # p0 = none, p1 = 20 ms +/- 5 ms and 100 MB/s, p2 = 80 ms +/- 20 ms and 25 MB/s
+scripts/storage-latency.sh status
+```
+
+Switching profiles applies to new requests immediately (the toxics are on the downstream direction). DuckDB's
+caches make warm reads look faster than a cold remote read, so measure cold reads when comparing.
+
 ### Managing Kafka Topics with Jikkou
 
 Topic definitions live in `jikkou/topics.yml`. During `docker compose up`, Jikkou applies them automatically. To apply or reconcile manually:
