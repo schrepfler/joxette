@@ -5,7 +5,7 @@ import { ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS } from '../../stores/timeWindow'
 import { StreamCanvas, type CanvasLane } from '../stream/StreamCanvas'
 import { StreamLanes, type GutterLane } from '../stream/StreamLanes'
 import { ColourLegend } from '../stream/StreamLegend'
-import { colourIndex, readStreamColors } from '../stream/streamDraw'
+import { colourIndex, readStreamColors, type StreamColors } from '../stream/streamDraw'
 import type { View } from '../stream/streamLayout'
 import { colourLegend } from '../stream/streamView'
 import '../stream/stream.css'
@@ -92,6 +92,11 @@ export function MarkShapeKey({ marks }: { marks: MarkKey }) {
   )
 }
 
+/** A preview colour value's colour, as the lanes and the legend draw it (misses in the warning colour). */
+export function previewColour(value: string, colors: Pick<StreamColors, 'palette' | 'warn'>): string {
+  return value === MISS ? colors.warn : colors.palette[colourIndex(value, colors.palette.length)]
+}
+
 /** Where the card goes: right of and below the click, kept inside the lanes' width. */
 export function cardLeft(x: number, width: number): number {
   return Math.max(0, Math.min(x + CARD_GAP, width - CARD_W))
@@ -168,7 +173,7 @@ export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, mar
   const shown = [...lanes.filter(l => pinned.includes(l.key)), ...lanes.filter(l => !pinned.includes(l.key))]
     .filter(l => !hidden.includes(l.key))
   const hiddenNow = hidden.filter(k => lanes.some(l => l.key === k)).length
-  const colourOfValue = (v: string) => (v === MISS ? colors.warn : colors.palette[colourIndex(v, colors.palette.length)])
+  const colourOfValue = (v: string) => previewColour(v, colors)
   const canvasLanes: CanvasLane[] = shown.map((l, i) => ({
     key: l.key, label: l.label, colour: colors.palette[i % colors.palette.length], mode: 'events', buckets: [], events: l.events,
     message: null, messageTone: 'warn',

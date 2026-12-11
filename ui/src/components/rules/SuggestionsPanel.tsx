@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { PreviewSuggestion } from '../../api/ruleEditor'
 import { fmtCount } from '../../lib/previewModel'
 import './rules.css'
+import { Button } from '../../design/primitives'
 
 /** Dismissed suggestions, per browser, topic and type (spec 6.2). */
 export const dismissedKey = (topic: string, scope: string): string => `joxette:rule-suggestions-dismissed:${topic}:${scope}`
@@ -77,21 +78,23 @@ export function SuggestionsPanel({ topic, scope, suggestions, truncated, capped 
   }
   return (
     <section className="re-panel" aria-label="Suggested">
-      <strong>Suggested</strong>
+      <h3 className="re-section-label">Suggested</h3>
       {truncated && <div className="rl-stat">Suggestions skipped: the preview used most of its 10 s budget.</div>}
       {capped && <div className="rl-stat">Some fields weren't examined, so a suggestion may be missing.</div>}
-      {shown.length === 0 && !truncated && <div>No suggestions for this sample.</div>}
+      {shown.length === 0 && !truncated && <div className="re-muted">No suggestions for this sample.</div>}
       {shown.length > 0 && (
         <ul className="re-suggestions">
           {shown.map(s => {
             const name = nameOf(s)
             return (
-              <li key={idOf(s)}>
-                <code>{name}</code>
+              <li key={idOf(s)} className="re-suggestion">
+                <code className="rl-expr">{name}</code>
                 <div className="rl-stat">{detail(s)}</div>
-                <button type="button" aria-label={`Accept ${name}`} disabled={readOnly} onClick={() => onAccept(s)}>Accept</button>{' '}
-                <button type="button" aria-label={`Edit ${name}`} disabled={readOnly} onClick={() => onEdit(s)}>Edit</button>{' '}
-                <button type="button" aria-label={`Dismiss ${name}`} onClick={() => dismiss(s)}>Dismiss</button>
+                <div className="re-suggestion-actions">
+                  <Button size="sm" variant="secondary" aria-label={`Accept ${name}`} disabled={readOnly} onClick={() => onAccept(s)}>Accept</Button>
+                  <Button size="sm" variant="ghost" aria-label={`Edit ${name}`} disabled={readOnly} onClick={() => onEdit(s)}>Edit</Button>
+                  <Button size="sm" variant="ghost" aria-label={`Dismiss ${name}`} onClick={() => dismiss(s)}>Dismiss</Button>
+                </div>
               </li>
             )
           })}

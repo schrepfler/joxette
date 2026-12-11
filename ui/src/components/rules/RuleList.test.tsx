@@ -34,14 +34,15 @@ const stored = (id: number, name: string | null, expression: string): DraftRule 
   ({ key: `id:${id}`, id, name, source: 'value', expression, origin: 'stored' })
 const base = [stored(1, 'marketSet', '$.m'), stored(2, null, '$.r'), stored(3, 'fixture', '$.f')]
 
-function Harness({ readOnly = false, focusKey = null, conflicts = new Map([['id:3', 2]]), extraIssues = [] }: {
+function Harness({ readOnly = false, focusKey = null, conflicts = new Map([['id:3', 2]]), extraIssues = [], colours }: {
   readOnly?: boolean; focusKey?: string | null; conflicts?: Map<string, number>; extraIssues?: ReturnType<RuleKind['validate']>
+  colours?: Map<string, string>
 }) {
   const [draft, dispatch] = useReducer(draftReducer, newDraft('v1', base))
   return (
     <QueryClientProvider client={new QueryClient()}>
       <RuleList kind={kind} draft={draft} dispatch={dispatch} issues={[...kind.validate(draft.rules), ...extraIssues]} stats={new Map([['id:1', 'marketSet · 412 of 500 messages']])}
-        conflicts={conflicts} readOnly={readOnly} focusKey={focusKey} emptyText="No matchers"
+        conflicts={conflicts} readOnly={readOnly} focusKey={focusKey} emptyText="No matchers" colours={colours}
         form={{ valuePaths: ['$.coverage.fixtureId'], headerKeys: async () => [], scope: 'feed' }} />
     </QueryClientProvider>
   )
@@ -53,6 +54,15 @@ const rowNames = () => screen.getAllByRole('listitem').filter(li => li.dataset.k
 afterEach(() => { cleanup(); dnd.targets.clear(); dnd.handles.clear() })
 
 describe('RuleList', () => {
+  it('draws a matcher name in its legend colour, only where a colour is given', () => {
+    render(<Harness colours={new Map([['id:1', 'rgb(1, 2, 3)']])} />)
+    const name = row('id:1').querySelector<HTMLElement>('.rl-name')!
+    expect(name.textContent).toBe('marketSet')
+    expect(name.style.getPropertyValue('--rl-colour')).toBe('rgb(1, 2, 3)')
+    expect(row('id:1').querySelector('.rl-stat')!.textContent).toBe('marketSet · 412 of 500 messages')
+    expect(row('id:2').querySelector('.rl-name')).toBeNull()
+  })
+
   it.each([
     [['a', 'b', 'c'], 'a', 'c', 'bottom', 2],
     [['a', 'b', 'c'], 'c', 'a', 'top', 0],

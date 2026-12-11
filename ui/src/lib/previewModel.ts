@@ -48,8 +48,11 @@ export function messageViews(resp: PreviewResponseBody, type: string): MessageVi
   })
 }
 
+/** The colour value of the matcher at `ordinal` (its name, else `#N`): what the lanes and legend colour by. */
+export const matcherColourValue = (labels: string[], ordinal: number): string => nameAt(labels, ordinal) ?? `#${ordinal + 1}`
+
 export const colourOf = (v: MessageView, labels: string[]): string =>
-  v.winner == null ? MISS : (nameAt(labels, v.winner) ?? `#${v.winner + 1}`)
+  v.winner == null ? MISS : matcherColourValue(labels, v.winner)
 
 export function eventOf(topic: string, v: MessageView, lane: string, colour: string): StreamEvent {
   return {
@@ -211,21 +214,34 @@ export function coverageRows(views: MessageView[], labels: string[]): CoverageRo
   })
 }
 
-export function coverageSummary(views: MessageView[], type: string, compare: PreviewCompare | null | undefined): string {
+/** One figure of the coverage strip: label (micro caps), value, detail on hover, tone for a problem count. */
+export interface CoverageStat { label: string; value: string; hint?: string; tone?: 'neutral' | 'warn' | 'error' | 'live'; testId?: string }
+
+/**
+ * The preview's coverage as figures: messages with an id (count, share), uncovered (in how many message types),
+ * conflicts and, when stored ids were compared, how many would change.
+ */
+export function coverageStats(views: MessageView[], type: string, compare: PreviewCompare | null | undefined): CoverageStat[] {
   const n = views.length
   const covered = views.filter(v => v.draftId != null).length
   const uncovered = views.filter(v => v.draftId == null)
   const uncoveredTypes = new Set(uncovered.map(v => v.messageType ?? NO_TYPE)).size
   const conflicts = views.reduce((s, v) => s + v.conflicts.length, 0)
   const pct = n === 0 ? '0.0' : ((covered / n) * 100).toFixed(1)
-  const parts = [
-    `${fmtCount(covered)} of ${fmtCount(n)} ${plural(n, 'message', 'messages')} get a ${type} id (${pct} %)`,
-    `${fmtCount(uncovered.length)} uncovered in ${uncoveredTypes} message type${uncoveredTypes === 1 ? '' : 's'}`,
-    `${fmtCount(conflicts)} ${plural(conflicts, 'conflict', 'conflicts')}`,
+  const stats: CoverageStat[] = [
+    { label: `messages with a ${type} id`, value: `${fmtCount(covered)} of ${fmtCount(n)} (${pct} %)`,
+      tone: n > 0 && covered === n ? 'live' : 'neutral', testId: 'coverage-ids' },
+    { label: 'uncovered', value: fmtCount(uncovered.length), hint: `in ${uncoveredTypes} message type${uncoveredTypes === 1 ? '' : 's'}`,
+      tone: uncovered.length > 0 ? 'warn' : 'neutral', testId: 'coverage-uncovered' },
+    { label: plural(conflicts, 'conflict', 'conflicts'), value: fmtCount(conflicts), tone: conflicts > 0 ? 'error' : 'neutral',
+      testId: 'coverage-conflicts' },
   ]
   const t = compare?.status === 'ok' ? compare.perType[type] : undefined
-  if (t) parts.push(`${fmtCount(t.changed + t.gained + t.lost)} would change from stored`)
-  return parts.join(' · ')
+  if (t) {
+    stats.push({ label: 'would change from stored', value: fmtCount(t.changed + t.gained + t.lost),
+      hint: `${fmtCount(t.changed)} changed · ${fmtCount(t.gained)} gained · ${fmtCount(t.lost)} lost`, testId: 'coverage-changes' })
+  }
+  return stats
 }
 
 export interface RuleStat { hits: number; conflicts: number }

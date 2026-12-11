@@ -140,14 +140,14 @@ test.describe('entity matcher editor', () => {
     await first(mock)
     expect(mock.previews[0]).toMatchObject({ sample: 500, spread: 'newest', compare: true, suggest: { type: 'fixture' } })
     expect(mock.sessions[0]).toMatch(UUID)
-    await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^1 of 2 /)
     await page.getByRole('table', { name: 'Previewed messages' }).getByRole('button', { name: 'Select message 0:2' }).click()
     await page.getByRole('button', { name: 'Use as matcher: $.coverage.fixtureId' }).click()
     await expect(rows(page)).toHaveCount(3)
     await expect.poll(() => mock.previews.at(-1)?.sampleId).toBe('s-1')
     expect(mock.previews.at(-1)?.entities.fixture).toHaveLength(3)
     expect(new Set(mock.sessions).size).toBe(1)
-    await expect(page.getByText('2 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^2 of 2 /)
     await expect(page.getByText('1 unsaved change')).toBeVisible()
   })
 
@@ -255,7 +255,7 @@ test.describe('entity matcher editor', () => {
     const mock = await setup(page)
     await page.goto('/topics/feed/matchers/fixture')
     await first(mock)
-    await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^1 of 2 /)
     // hold the preview of the next draft until released
     let release!: () => void
     const held = new Promise<void>(r => { release = r })
@@ -281,7 +281,7 @@ test.describe('entity matcher editor', () => {
     const mock = await setup(page)
     mock.previewFailures.push({ status: 409, reason: 'superseded', errorCode: 'ERR_CONFLICT' })
     await page.goto('/topics/feed/matchers/fixture')
-    await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^1 of 2 /)
     expect(mock.previews).toHaveLength(2)
     expect(mock.previews[1]).toEqual(mock.previews[0])
     // the hook keeps one session per open editor: the re-send carries the same UUID
@@ -292,7 +292,7 @@ test.describe('entity matcher editor', () => {
     const before = mock.previews.length
     mock.previewFailures.push({ status: 410, errorCode: 'ERR_SAMPLE_EXPIRED' })
     await page.getByRole('button', { name: 'Accept $.coverage.fixtureId' }).click()
-    await expect(page.getByText('2 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^2 of 2 /)
     expect(mock.previews.slice(before)).toHaveLength(2)
     expect(mock.previews[before].sampleId).toBe('s-1')
     expect(mock.previews[before + 1]).toMatchObject({ sample: 500, spread: 'newest' })
@@ -306,10 +306,11 @@ test.describe('entity matcher editor', () => {
   test('panning the lanes into the past samples the new view once, when the panning stops', async ({ page }) => {
     const mock = await setup(page)
     await page.goto('/topics/feed/matchers/fixture')
-    await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^1 of 2 /)
     const before = mock.previews.length
     const canvas = page.getByTestId('stream-canvas').first()
     await expect.poll(async () => (await canvas.boundingBox())?.height ?? 0).toBeGreaterThan(200)
+    await canvas.scrollIntoViewIfNeeded()
     const box = (await canvas.boundingBox())!
     // two drags to the right (into the past) in quick succession: one sample, of where the view ended up
     for (const dx of [150, 150]) {
@@ -341,7 +342,7 @@ test.describe('entity matcher editor', () => {
     await expect(page.getByText('Reading the recorded range')).toBeVisible()
     expect(mock.previews).toHaveLength(0)
     range()
-    await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
+    await expect(page.getByTestId('coverage-ids').locator('dd')).toHaveText(/^1 of 2 /)
     expect(mock.previews).toHaveLength(1)
     await expect.poll(() => mock.previews.length).toBe(1)
     expect(mock.previews[0]).toMatchObject({ sample: 2000, spread: 'even', compare: true })
@@ -573,7 +574,7 @@ test.describe('tagging rules editor', () => {
     await page.getByRole('button', { name: 'Accept first object key' }).click()
     await expect(rows(page)).toHaveCount(1)
     await expect.poll(() => mock.previews.at(-1)?.messageTypes).toEqual([{ messageType: null, labelFrom: 'firstKey', idSource: 'value', idExpression: null }])
-    await expect(page.getByText('2 types found')).toBeVisible()
+    await expect(page.getByTestId('tagging-types').locator('dd')).toHaveText('2')
     await expect(page.getByText('marketSet · resultSet · 2 of 2')).toBeVisible()
     await page.getByRole('button', { name: 'Accept x-type' }).click()
     await expect(rows(page)).toHaveCount(2)

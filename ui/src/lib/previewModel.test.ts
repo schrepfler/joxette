@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PreviewMessageResult, PreviewResponseBody } from '../api/ruleEditor'
 import {
-  colourOf, coverageRows, coverageSummary, entityLanes, hasMessageTypes, hitsLanes, markFor, matcherLanes, messageViews, MORE_LANE,
+  colourOf, coverageRows, coverageStats, entityLanes, hasMessageTypes, hitsLanes, markFor, matcherLanes, messageViews, MORE_LANE,
   NO_ID_LANE, OTHER_LANE, ruleStats,
   sampleLine, saveSummary, statLine,
 } from './previewModel'
@@ -46,7 +46,7 @@ describe('previewModel', () => {
     ['timeout' as const], ['unavailable' as const],
   ])('a %s compare is not rendered as 0 changed', status => {
     const views = messageViews(resp([msg(1, 'a', '1', 0)]), 'fixture')
-    expect(coverageSummary(views, 'fixture', { status, perType: {} })).not.toMatch(/change/)
+    expect(coverageStats(views, 'fixture', { status, perType: {} }).map(s => s.label)).not.toContain('would change from stored')
   })
 
   it('lanes per deciding matcher in list order, then the misses; events keep the matcher colour', () => {
@@ -134,10 +134,14 @@ describe('previewModel', () => {
     const views = messageViews(resp([
       msg(1, 'a', '1', 0, { stored: { messageType: 'a', entities: { fixture: ['2'] } } }), msg(2, 'b', null, null),
     ]), 'fixture')
-    expect(coverageSummary(views, 'fixture', { status: 'ok', perType: { fixture: { changed: 1, gained: 0, lost: 0 } } }))
-      .toBe('1 of 2 messages get a fixture id (50.0 %) · 1 uncovered in 1 message type · 0 conflicts · 1 would change from stored')
-    expect(coverageSummary(views, 'fixture', null))
-      .toBe('1 of 2 messages get a fixture id (50.0 %) · 1 uncovered in 1 message type · 0 conflicts')
+    const row = (c: Parameters<typeof coverageStats>[2]) => coverageStats(views, 'fixture', c).map(s => [s.label, s.value, s.hint ?? null, s.tone])
+    expect(row({ status: 'ok', perType: { fixture: { changed: 1, gained: 0, lost: 0 } } })).toEqual([
+      ['messages with a fixture id', '1 of 2 (50.0 %)', null, 'neutral'],
+      ['uncovered', '1', 'in 1 message type', 'warn'],
+      ['conflicts', '0', null, 'neutral'],
+      ['would change from stored', '1', '1 changed · 0 gained · 0 lost', undefined],
+    ])
+    expect(row(null)).toHaveLength(3)
   })
 
   it('per-rule stats and their line', () => {
@@ -151,8 +155,8 @@ describe('previewModel', () => {
     const r = resp([
       msg(1, 'coverage', null, null, { conflicts: [{ type: 'fixture', winnerOrdinal: 0, winnerId: '1', ordinal: 2, id: '9' }] }),
     ], { compare: { status: 'ok', perType: { fixture: { changed: 1, gained: 0, lost: 0 } } } })
-    expect(coverageSummary(messageViews(r, 'fixture'), 'fixture', null))
-      .toBe('0 of 1 message get a fixture id (0.0 %) · 1 uncovered in 1 message type · 1 conflict')
+    expect(coverageStats(messageViews(r, 'fixture'), 'fixture', null).map(s => `${s.value} ${s.label}`))
+      .toEqual(['0 of 1 (0.0 %) messages with a fixture id', '1 uncovered', '1 conflict'])
     expect(saveSummary({ type: 'fixture', resp: r, labels, count: 3, renameOnly: false, renames: [] }).lines).toEqual([
       'They apply to messages recorded from now on. Data already stored keeps the ids it was recorded with.',
       '1 of the 1 previewed message would get a different fixture id than the one stored',

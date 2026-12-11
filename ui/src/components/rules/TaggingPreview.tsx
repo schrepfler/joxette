@@ -1,6 +1,7 @@
 import type { PreviewMessageResult, PreviewResponseBody, PreviewSuggestion } from '../../api/ruleEditor'
 import type { StreamEvent } from '../../api/streamTimeline'
-import { byTime, fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, plural, sampleLine, type PreviewLane } from '../../lib/previewModel'
+import { byTime, fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, plural, sampleLine, type CoverageStat, type PreviewLane } from '../../lib/previewModel'
+import { StatStrip } from '../../design/primitives'
 import type { Draft, NewRule } from '../../lib/ruleDraft'
 import { PreviewLanes } from './PreviewLanes'
 import type { ShowFilter } from './PreviewMessagesTable'
@@ -50,6 +51,18 @@ export function taggingSummary(views: TaggingView[], compared: boolean): string 
   const parts = [`${fmtCount(types)} types found`, `${fmtCount(untyped)} messages without a type`]
   if (compared) parts.push(`${fmtCount(views.filter(v => v.changed).length)} would change type`)
   return parts.join(' · ')
+}
+
+/** The tagging preview's figures: types found, messages without a type and, when compared, how many would change type. */
+export function taggingCoverage(views: TaggingView[], compared: boolean): CoverageStat[] {
+  const types = new Set(views.map(v => v.draftType).filter(Boolean)).size
+  const untyped = views.filter(v => v.draftType == null).length
+  const stats: CoverageStat[] = [
+    { label: plural(types, 'type found', 'types found'), value: fmtCount(types), testId: 'tagging-types' },
+    { label: 'without a type', value: fmtCount(untyped), tone: untyped > 0 ? 'warn' : 'neutral', testId: 'tagging-untyped' },
+  ]
+  if (compared) stats.push({ label: 'would change type', value: fmtCount(views.filter(v => v.changed).length), testId: 'tagging-changes' })
+  return stats
 }
 
 /** Spec 9.2, per rule: the labels it produced in the preview and its wins, or "never reached in the preview". */
@@ -178,11 +191,11 @@ export function TaggingPreview({ ctx, topic }: { ctx: PreviewContext; topic: str
   const rows = shown(views, show)
   return (
     <>
-      <div>{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
-      <div>
-        <strong>{taggingSummary(views, compared)}</strong>
+      <div className="re-caption">
+        {sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}
         {entityNote ? " · stored types not compared (entity rows can carry their matcher's name)" : ''}
       </div>
+      <StatStrip label="Coverage" stats={taggingCoverage(views, compared)} />
       <PreviewLanes topic={topic} lanes={lanes} caption={l => `${l.label} · ${fmtCount(l.total)}`} selectedKey={ctx.selectedKey}
         onSelect={ctx.onSelect} card={ctx.messageCard} fixedView={ctx.lanesView} onViewSettled={ctx.onViewSettled} marks={{ plain: 'type found', hollow: 'no type' }} legendLabel="draft type" ariaLabel="Message types"
         markOf={e => (byKey.get(`${e.partition}:${e.offset}`)?.draftType == null ? 'hollow' : null)} />

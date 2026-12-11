@@ -1,4 +1,5 @@
 import { ModalDialog } from '../ModalDialog'
+import { Button } from '../../design/primitives'
 
 /** Spec 8: what the draft would change, from the current preview, before saving forward-only. */
 export function SaveSummaryDialog({ title, lines, compareDetail, waiting, previewFailed, saving, onCancel, onSave }: {
@@ -18,8 +19,8 @@ export function SaveSummaryDialog({ title, lines, compareDetail, waiting, previe
       {lines.length > 0 && <ul>{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
       {compareDetail != null && <div className="rl-stat">{compareDetail}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button type="button" disabled={saving} onClick={onCancel}>Cancel</button>
-        <button type="button" disabled={saving || waiting} onClick={onSave}>{saving ? 'Saving…' : 'Save'}</button>
+        <Button variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
+        <Button variant="primary" size="sm" disabled={saving || waiting} onClick={onSave}>{saving ? 'Saving…' : 'Save'}</Button>
       </div>
     </ModalDialog>
   )

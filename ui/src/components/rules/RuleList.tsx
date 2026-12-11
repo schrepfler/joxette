@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
 import { draggable, dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter'
 import { attachClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/attach-closest-edge'
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge'
@@ -7,6 +7,7 @@ import { removedRules, rowMarker, type Draft, type DraftAction, type DraftRule, 
 import { issuesFor, type RuleIssue, type RuleKind } from '../../lib/ruleKinds'
 import { EMPTY_RULE, RuleForm, type RuleFormOptions } from './RuleForm'
 import './rules.css'
+import { Button } from '../../design/primitives'
 
 const RULE_DND = 'joxette:rule-row'
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
@@ -40,6 +41,8 @@ export interface RuleListProps {
   lockedTypes?: Set<string>
   /** A rule to put in the add row (a suggestion's Edit). */
   addSeed?: NewRule | null
+  /** Per rule key, the colour the preview lanes and legend give it (entity matchers): shown as a swatch on its name. */
+  colours?: Map<string, string>
 }
 
 /** Where focus goes once the draft has changed: a row (or its drag handle), or the add row's first field. */
@@ -48,6 +51,18 @@ type Refocus = { key: string; handle?: boolean } | 'add' | null
 const firstField = (el: HTMLElement | null | undefined) => el?.querySelector<HTMLElement>('input, select, textarea')
 
 /** Spec 5.3 / 13: the ordered rule list. */
+/** The row's stat line; with a colour, its leading name is drawn like a legend entry (swatch, name in that colour). */
+function StatLine({ text, label, colour }: { text: string; label: string; colour: string | undefined }) {
+  if (!colour || !text.startsWith(label)) return <>{text}</>
+  return (
+    <>
+      <span className="rl-name" style={{ '--rl-colour': colour } as CSSProperties}>
+        <span className="rl-swatch" aria-hidden="true" />{label}
+      </span>{text.slice(label.length)}
+    </>
+  )
+}
+
 export function RuleList(p: RuleListProps) {
   const [editing, setEditing] = useState<string | null>(null)
   const [menu, setMenu] = useState<string | null>(null)
@@ -143,8 +158,8 @@ export function RuleList(p: RuleListProps) {
             return (
               <li key={r.key}>
                 Removed: #{position + 1}{label === `#${position + 1}` ? '' : ` ${label}`}{' '}
-                <button type="button" disabled={p.readOnly} onClick={() => undo(r)}
-                  aria-label={`Undo removal of #${position + 1}${label === `#${position + 1}` ? '' : ` ${label}`}`}>Undo</button>
+                <Button variant="ghost" size="sm" disabled={p.readOnly} onClick={() => undo(r)}
+                  aria-label={`Undo removal of #${position + 1}${label === `#${position + 1}` ? '' : ` ${label}`}`}>Undo</Button>
                 {r.id != null && <span> (re-adding creates a new {p.kind.noun} id; use Undo to keep the old one)</span>}
               </li>
             )
@@ -152,7 +167,8 @@ export function RuleList(p: RuleListProps) {
         </ul>
       )}
       {!p.readOnly && (
-        <div ref={addRow}>
+        <div ref={addRow} className="rl-add">
+          <div className="re-section-label" aria-hidden="true">Add {p.kind.noun}</div>
           <RuleForm key={`add-${addNonce}-${p.addSeed ? JSON.stringify(p.addSeed) : ''}`} kind={p.kind}
             initial={p.addSeed ?? EMPTY_RULE} submitLabel="Add" options={p.form} idPrefix="new" onSubmit={add} />
         </div>
@@ -252,13 +268,15 @@ function RuleRow({ rule, index, props: p, keysRef, editing, otherEditing, menuOp
           <code className="rl-expr">{rule.source === 'key' ? '(the key)' : rule.labelFrom === 'firstKey' ? 'first object key' : rule.expression}</code>
           <span className="rl-marker">{marker ?? ''}</span>
           {conflicts > 0 ? <span className="rl-badge">{conflicts} {conflicts === 1 ? 'conflict' : 'conflicts'}</span> : <span />}
-          <button type="button" aria-label={`Edit ${named}`} disabled={p.readOnly || otherEditing}
-            title={otherEditing ? 'Apply or cancel the open edit first' : undefined} onClick={() => onEdit(true)}>✎</button>
-          <button type="button" aria-label={`Delete ${named}`} disabled={p.readOnly} onClick={onDelete}>×</button>
-          <button ref={more} type="button" aria-label={`More actions for ${named}`} aria-haspopup="menu" aria-expanded={menuOpen}
+          <button type="button" className="rl-icon" aria-label={`Edit ${named}`} disabled={p.readOnly || otherEditing}
+            title={otherEditing ? 'Apply or cancel the open edit first' : 'Edit'} onClick={() => onEdit(true)}>✎</button>
+          <button type="button" className="rl-icon rl-icon-danger" aria-label={`Delete ${named}`} title="Delete" disabled={p.readOnly} onClick={onDelete}>×</button>
+          <button ref={more} type="button" className="rl-icon" title="More actions" aria-label={`More actions for ${named}`} aria-haspopup="menu" aria-expanded={menuOpen}
             disabled={p.readOnly || last < 1} onClick={() => onMenu(!menuOpen)}
             onKeyDown={e => { if (e.key === 'Escape' && menuOpen) { e.preventDefault(); e.stopPropagation(); onMenu(false) } }}>⋯</button>
-          <div id={`${id}-stat`} className="rl-stat">{p.stats.get(rule.key) ?? `${label} · not in the preview yet`}</div>
+          <div id={`${id}-stat`} className="rl-stat">
+            <StatLine text={p.stats.get(rule.key) ?? `${label} · not in the preview yet`} label={label} colour={p.colours?.get(rule.key)} />
+          </div>
           {issueLines}
           {menuOpen && (
             <RowMenu label={`Actions for ${named}`} trigger={more} onClose={() => onMenu(false)} items={[
@@ -316,7 +334,7 @@ export function RowMenu({ label, items, trigger, onClose }: {
         if (to) onClose()
       }}>
       {items.map(it => (
-        <button key={it.label} type="button" role="menuitem" tabIndex={-1} disabled={it.disabled} onClick={it.run}>{it.label}</button>
+        <button key={it.label} type="button" className="rl-menuitem" role="menuitem" tabIndex={-1} disabled={it.disabled} onClick={it.run}>{it.label}</button>
       ))}
     </div>
   )

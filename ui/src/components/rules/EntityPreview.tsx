@@ -1,8 +1,9 @@
 import { useState } from 'react'
+import { Segmented, StatStrip } from '../../design/primitives'
 import { Link } from '@tanstack/react-router'
 import type { PreviewCompare, PreviewResponseBody } from '../../api/ruleEditor'
 import {
-  coverageRows, coverageSummary, entityLanes, hasMessageTypes, hitsLanes, markFor, matcherLanes, messageViews, ruleStats,
+  coverageRows, coverageStats, entityLanes, hasMessageTypes, hitsLanes, markFor, matcherLanes, messageViews, ruleStats,
   sampleLine, statLine, type MessageView, type PreviewLane,
 } from '../../lib/previewModel'
 import type { Draft } from '../../lib/ruleDraft'
@@ -70,14 +71,11 @@ export function EntityPreview({ ctx, topic, type }: { ctx: PreviewContext; topic
     : hitsBy === 'matcher' ? matcherLaneCaption : hitsLaneCaption
   return (
     <>
-      <div>{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
-      <div><strong>{coverageSummary(views, type, ctx.preview.compare)}</strong>{note ? ` · ${note}` : ''}</div>
+      <div className="re-caption">{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}{note ? ` · ${note}` : ''}</div>
+      <StatStrip label="Coverage" stats={coverageStats(views, type, ctx.preview.compare)} />
       {!byEntity && (
-        <div role="group" aria-label="Lanes by" className="re-lanes-by">
-          Lanes by{' '}
-          <button type="button" aria-pressed={hitsBy === 'matcher'} onClick={() => setLanesBy('matcher')}>deciding matcher</button>{' '}
-          <button type="button" aria-pressed={hitsBy === 'type'} onClick={() => setLanesBy('type')}>message type</button>
-        </div>
+        <Segmented<LanesBy> label="Lanes by" showLabel value={hitsBy} onChange={setLanesBy}
+          options={[{ value: 'matcher', label: 'deciding matcher' }, { value: 'type', label: 'message type' }]} />
       )}
       <PreviewLanes topic={topic} lanes={lanes} caption={caption}
         selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} markOf={markFor(views)} card={ctx.messageCard} fixedView={ctx.lanesView} onViewSettled={ctx.onViewSettled}

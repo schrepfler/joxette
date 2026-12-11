@@ -167,7 +167,8 @@ async function dragRight(page: Page, times: number) {
   }
 }
 
-async function wheelOut(page: Page, times = 12) {
+/** Wheel ticks out (each widens the view about 11 %): 20 take the 15 min default span past 2 h. */
+async function wheelOut(page: Page, times = 20) {
   const box = await chartBox(page)
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   for (let i = 0; i < times; i++) await page.mouse.wheel(0, 400)   // wheel down zooms out
@@ -215,7 +216,7 @@ test('after a wheel zoom every chart shows the same visible range', async ({ pag
   await expect(canvasOf(page)).toBeVisible()
   await expect(page.getByTestId('metric-canvas-batch')).toHaveAttribute('data-visible-from', /.+/)
 
-  await wheelOut(page, 6)
+  await wheelOut(page)
 
   await expect(page.getByTestId('metrics-step')).not.toHaveText('step 10s')
   await expect.poll(async () => {
@@ -225,7 +226,7 @@ test('after a wheel zoom every chart shows the same visible range', async ({ pag
     return rs.every(r => Math.abs(r.from - base.from) <= step && Math.abs(r.to - base.to) <= step)
   }, { timeout: 15_000 }).toBe(true)
   const rs = await visibleRanges(page)
-  // the zoom really happened on all of them: the span is wider than the 1 h default
+  // the zoom really happened on all of them: the span is wider than 1 h (the default is 15 min)
   expect(rs.every(r => r.to - r.from > 3600)).toBe(true)
   expect(mock.violations).toEqual([])
 })
@@ -269,9 +270,9 @@ test('while live, a wheel zoom keeps the window pinned', async ({ page }) => {
   await page.goto('/metrics')
   await expect(canvasOf(page)).toBeVisible()
 
-  await wheelOut(page, 6)
+  await wheelOut(page)
   await expect(page.getByTestId('metrics-step')).not.toHaveText('step 10s')
-  // the 150 ms range debounce and any re-pin settle: every chart ends zoomed out (span over the 1 h default) and pinned to now
+  // the 150 ms range debounce and any re-pin settle: every chart ends zoomed out (span over 1 h; the default is 15 min) and pinned to now
   await expect.poll(() => allPinnedToNow(page, 3600), { timeout: 15_000 }).toBe(true)
 
   await expect(page).not.toHaveURL(/from=/)
@@ -285,7 +286,7 @@ test('a wheel zoom while live stays pinned when the newest chunk is slow', async
   await page.goto('/metrics')
   await expect(canvasOf(page)).toBeVisible()
 
-  await wheelOut(page, 6)
+  await wheelOut(page)
   await expect(page.getByTestId('metrics-step')).not.toHaveText('step 10s')
 
   await expect.poll(() => allPinnedToNow(page, 3600), { timeout: 15_000 }).toBe(true)
@@ -370,3 +371,4 @@ test('a past flow window longer than 24 h shows the capped banner', async ({ pag
   await expect(page.getByText('orders.events').first()).toBeVisible()
   expect(mock.violations).toEqual([])
 })
+

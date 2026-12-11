@@ -136,7 +136,7 @@ export function FieldsPreview({ ctx }: { ctx: PreviewContext }) {
   const shown = show === 'misses' ? messages.filter(m => m.missing) : messages
   return (
     <>
-      <div>{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
+      <div className="re-caption">{sampleLine(ctx.preview, ctx.mode.data, ctx.requested)}</div>
       <table className="re-table" aria-label="Indexed fields in the preview">
         <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Present</th><th scope="col">Skipped</th><th scope="col">Sample values</th><th scope="col">Timeline</th></tr></thead>
         <tbody>

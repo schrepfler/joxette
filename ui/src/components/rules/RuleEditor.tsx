@@ -4,13 +4,16 @@ import {
 } from '../../api/ruleEditor'
 import type { StreamSource } from '../../api/streamTimeline'
 import { useIndexPreview } from '../../hooks/useIndexPreview'
-import { messageViews, type MessageView } from '../../lib/previewModel'
+import { matcherColourValue, messageViews, type MessageView } from '../../lib/previewModel'
+import { readStreamColors } from '../stream/streamDraw'
+import { previewColour } from './PreviewLanes'
 import { LATEST_SAMPLE, WINDOW_SAMPLE, type PreviewMode } from '../../lib/previewRequest'
 import {
   changeCount, clearDraft, draftReducer, isDirty, loadDraft, lockedFieldTypes, newDraft, newKey, rebaseOnto, saveDraft,
   type Draft, type DraftAction, type DraftRule, type NewRule,
 } from '../../lib/ruleDraft'
 import type { RuleIssue, RuleKind } from '../../lib/ruleKinds'
+import { Badge, Button, Notice, Segmented } from '../../design/primitives'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { selectedKeyOf, type EditorSearch } from './editorSearch'
 import { RuleList } from './RuleList'
@@ -177,7 +180,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const idBase = useId()
   const [saveProblem, setSaveProblem] = useState<{ problem: ApiProblem; draft: Draft } | null>(null)
   const [persistFailed, setPersistFailed] = useState(false)
-  const [notice, setNotice] = useState<{ tone: 'info' | 'error'; text: string; retry: boolean } | null>(null)
+  const [notice, setNotice] = useState<{ tone: 'success' | 'info' | 'error'; text: string; retry: boolean } | null>(null)
   /** Keep mine on a restored draft: the summary opens once the rebased draft is in place. */
   const [saveAfterReplace, setSaveAfterReplace] = useState(false)
 
@@ -223,6 +226,12 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   useEffect(() => { if (preview.unauthorized) setReadOnly(true) }, [preview.unauthorized])
 
   const labels = draft.rules.map(r => (r.name ?? '').trim())
+  const streamColors = useMemo(() => readStreamColors(), [])
+  // Entity matchers: each row's colour is its lane / legend colour when the lanes are coloured by deciding matcher.
+  const ruleColours = useMemo(() => p.kind.id !== 'entity' ? undefined
+    : new Map(draft.rules.map((r, i) => [r.key, previewColour(matcherColourValue(labels, i), streamColors)])),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [p.kind.id, draft.rules, streamColors])
   // indexed fields: a stored field's type is locked while it keeps its name (spec 10)
   const lockedTypes = useMemo(() => (p.kind.id === 'fields' ? lockedFieldTypes(draft) : undefined), [p.kind.id, draft])
   // a preview 400 on the request itself (`from`, `sampleId`, …) is a preview error, not a row issue: it doesn't block Save
@@ -295,7 +304,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
       clearDraft(p.storageKey)
       setRebased(false)
       p.onSaved(result)
-      setNotice({ tone: 'info', text: 'Saved. The rules apply to messages recorded from now on.', retry: false })
+      setNotice({ tone: 'success', text: 'Saved. The rules apply to messages recorded from now on.', retry: false })
     } catch (e) {
       try {
         await onSaveError(e, d)
@@ -388,39 +397,42 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
       <header className="re-header">
         <div>{p.title}</div>
         <div className="re-actions">
-          {dirty && <span>{unsaved(changeCount(draft))}</span>}
-          <button type="button" disabled={!dirty || saving} onClick={() => setDialog('discard')}>Discard</button>
-          <button type="button" disabled={!dirty || hasErrors || readOnly || saving} onClick={startSave}>
+          {dirty && <Badge tone="warn" dot={{ shape: 'filled', color: 'var(--signal-warn)' }}>{unsaved(changeCount(draft))}</Badge>}
+          <Button variant="ghost" size="sm" disabled={!dirty || saving} onClick={() => setDialog('discard')}>Discard</Button>
+          <Button variant="primary" size="sm" disabled={!dirty || hasErrors || readOnly || saving} onClick={startSave}>
             Save {draft.rules.length} {nounFor(draft.rules.length)}
-          </button>
+          </Button>
         </div>
       </header>
       {readOnly && (
-        <div className="re-banner warn" role="status">
+        <Notice tone="warn" role="status">
           Changes need an API key on this deployment. The stored {p.kind.nounPlural} are shown; Save and the preview are disabled.
-        </div>
+        </Notice>
       )}
-      {rebased && <div className="re-banner warn">Your draft is now based on their list. Review it, then save again.</div>}
+      {rebased && <Notice tone="warn">Your draft is now based on their list. Review it, then save again.</Notice>}
       {/* One live region, always mounted, so a screen reader announces the notices that appear in it. */}
       <div role="status" aria-live="polite" aria-label="Save status" className="re-notices">
         {notice && (
-          <div className={`re-banner${notice.tone === 'error' ? ' error' : ''}`}>
-            {notice.text}{' '}
-            {notice.retry && <button type="button" disabled={saving} onClick={() => void doSave(draft)}>Retry</button>}
-          </div>
+          <Notice tone={notice.tone} onDismiss={notice.tone === 'error' ? undefined : () => setNotice(null)}
+            action={notice.retry ? <Button size="sm" disabled={saving} onClick={() => void doSave(draft)}>Retry</Button> : undefined}>
+            {notice.text}
+          </Notice>
         )}
         {dirty && persistFailed && (
           <div className="rl-stat">Draft not kept for a reload: this browser's session storage is unavailable or full.</div>
         )}
       </div>
-      {p.storedError && <div className="re-banner error" role="alert">Could not reload the stored {p.kind.nounPlural}: {p.storedError.message}</div>}
+      {p.storedError && <Notice tone="error" role="alert">Could not reload the stored {p.kind.nounPlural}: {p.storedError.message}</Notice>}
       {p.banners?.(preview.data, draft)}
       <div className="rule-editor-body">
         <section className="rl-column" aria-labelledby={`${idBase}-list`}>
-          <h2 id={`${idBase}-list`} className="rl-sr-only">{cap(p.kind.nounPlural)}</h2>
+          <div className="re-section-head">
+            <h2 id={`${idBase}-list`} className="re-section-label">{cap(p.kind.nounPlural)}</h2>
+            {p.kind.id !== 'fields' && <span className="re-section-hint">run in order · the first match decides</span>}
+          </div>
           <RuleList kind={p.kind} draft={draft} dispatch={dispatch} issues={issues} stats={stats} conflicts={conflicts}
             readOnly={locked} form={{ valuePaths: p.valuePaths, headerKeys: p.headerKeys, scope: p.topic }} focusKey={focusKey}
-            emptyText={p.emptyText} lockedTypes={lockedTypes} addSeed={addSeed} />
+            emptyText={p.emptyText} lockedTypes={lockedTypes} addSeed={addSeed} colours={ruleColours} />
           {p.suggest && !readOnly && (
             <SuggestionsPanel topic={p.topic} scope={p.scope || p.kind.id} suggestions={preview.data?.suggestions ?? []}
               truncated={preview.data?.suggestionsTruncated ?? false} capped={preview.data?.suggestionsCapped ?? false}
@@ -429,46 +441,37 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
         </section>
         <section className={`re-preview${!readOnly && preview.stale && preview.data ? ' re-stale' : ''}`}
           aria-labelledby={`${idBase}-preview`} aria-busy={!readOnly && preview.loading}>
-          <h2 id={`${idBase}-preview`} className="rl-sr-only">Preview</h2>
+          <h2 id={`${idBase}-preview`} className="re-section-label">Preview</h2>
         {readOnly ? (
-          <div className="re-panel">The preview needs an API key on this deployment.</div>
+          <Notice tone="info">The preview needs an API key on this deployment.</Notice>
         ) : (
           <>
-            <div className="re-toggles" role="group" aria-label="Preview data">
-              <button type="button" aria-pressed={mode.data === 'latest'} onClick={() => p.onSearch({ data: 'latest', sel: null })}>
-                Latest {LATEST_SAMPLE}
-              </button>
-              <button type="button" aria-pressed={mode.data === 'window'} onClick={() => p.onSearch({ data: 'window', sel: null })}>
-                Timeline window
-              </button>
-              {p.supplied && (
-                <button type="button" aria-pressed={mode.data === 'message'} onClick={() => p.onSearch({ data: 'message', sel: null })}>
-                  This message
-                </button>
-              )}
+            <div className="re-toolbar">
+              <Segmented label="Preview data" value={mode.data} onChange={data => p.onSearch({ data, sel: null })}
+                options={[
+                  { value: 'latest', label: `Latest ${LATEST_SAMPLE}` },
+                  { value: 'window', label: 'Timeline window' },
+                  ...(p.supplied ? [{ value: 'message' as const, label: 'This message' }] : []),
+                ]} />
               {p.views.length > 1 && (
-                <span role="group" aria-label="Preview view">
-                  <button type="button" aria-pressed={p.search.view === 'hits'} onClick={() => p.onSearch({ view: 'hits' })}>Hits &amp; misses</button>{' '}
-                  <button type="button" aria-pressed={p.search.view === 'entity'} onClick={() => p.onSearch({ view: 'entity' })}>By entity</button>
-                </span>
+                <Segmented label="Preview view" value={p.search.view} onChange={view => p.onSearch({ view })}
+                  options={[{ value: 'hits', label: 'Hits & misses' }, { value: 'entity', label: 'By entity' }]} />
               )}
               {mode.data !== 'message' && !windowPending && (
-                <button type="button" onClick={() => {
+                <Button size="sm" variant="secondary" style={{ marginLeft: 'auto' }} onClick={() => {
                   preview.refreshSample()
                   if (mode.data === 'window') p.onRefreshWindow?.()
-                }}>Refresh sample</button>
+                }}>Refresh sample</Button>
               )}
             </div>
             {p.search.data === 'window' && p.windowBar}
-            {windowPending && <div className="re-banner" role="status">Reading the recorded range…</div>}
-            {preview.invalid && preview.data && <div className="re-banner warn">Preview of an earlier draft</div>}
+            {windowPending && <Notice tone="info" role="status">Reading the recorded range…</Notice>}
+            {preview.invalid && preview.data && <Notice tone="warn">Preview of an earlier draft</Notice>}
             {previewError && (
-              <div className="re-banner error" role="alert">{previewError}{' '}
-                <button type="button" onClick={preview.retry}>Retry</button>
-              </div>
+              <Notice tone="error" role="alert" action={<Button size="sm" onClick={preview.retry}>Retry</Button>}>{previewError}</Notice>
             )}
             {mode.data === 'window' && preview.data && preview.data.messages.length === 0 && (
-              <div className="re-banner">Nothing recorded in this window: widen it in the window bar.</div>
+              <Notice tone="info">Nothing recorded in this window: widen it in the window bar.</Notice>
             )}
             {p.renderPreview(ctx)}
           </>

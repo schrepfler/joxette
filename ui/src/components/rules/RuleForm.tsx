@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent } from 'react'
 import { StreamCombobox } from '../stream/StreamCombobox'
 import { FIELD_TYPES, type FieldType, type LabelFrom, type NewRule, type RuleSource } from '../../lib/ruleDraft'
 import { SOURCES, type RuleIssue, type RuleKind } from '../../lib/ruleKinds'
+import { Button } from '../../design/primitives'
 
 export interface RuleFormOptions {
   /** `source: value` suggestions (normalised field paths). */
@@ -86,17 +87,21 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
         </select>
       </span>
       {rule.source === 'value' && !firstKey && (
-        <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
-          placeholder="$.a.b" size={28} invalid={invalid('expression')} describedBy={describedBy('expression')} onCancel={onCancel}
-          onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }} onPick={onPick}
-          localOptions={t => options.valuePaths.filter(p => p.toLowerCase().includes(t.toLowerCase())).slice(0, 50).map(value => ({ value }))} />
+        <span className="rl-field"><span aria-hidden="true">JSONPath</span>
+          <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
+            placeholder="$.a.b" size={28} invalid={invalid('expression')} describedBy={describedBy('expression')} onCancel={onCancel}
+            onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }} onPick={onPick}
+            localOptions={t => options.valuePaths.filter(p => p.toLowerCase().includes(t.toLowerCase())).slice(0, 50).map(value => ({ value }))} />
+        </span>
       )}
       {rule.source === 'header' && (
-        <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
-          placeholder="header name" size={24} invalid={invalid('expression')} describedBy={describedBy('expression')} onCancel={onCancel}
-          onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }} onPick={onPick}
-          suggest={(t, signal) => options.headerKeys(t, signal).then(keysFound => keysFound.map(value => ({ value })))}
-          suggestKey={['rule-editor', 'header-keys', options.scope]} />
+        <span className="rl-field"><span aria-hidden="true">Header</span>
+          <StreamCombobox label={idPrefix === 'new' ? `New ${kind.noun} expression` : 'Expression'} value={rule.expression ?? ''}
+            placeholder="header name" size={24} invalid={invalid('expression')} describedBy={describedBy('expression')} onCancel={onCancel}
+            onChange={t => set({ expression: t })} onCommit={v => { set({ expression: v }); submit(v) }} onPick={onPick}
+            suggest={(t, signal) => options.headerKeys(t, signal).then(keysFound => keysFound.map(value => ({ value })))}
+            suggestKey={['rule-editor', 'header-keys', options.scope]} />
+        </span>
       )}
       {rule.source === 'key' && <span className="rl-expr">(the key)</span>}
       {kind.id === 'fields' && (
@@ -108,8 +113,8 @@ export function RuleForm({ kind, initial, submitLabel, options, lockedType = fal
           </select>
         </span>
       )}
-      <button type="submit">{submitLabel}</button>
-      {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
+      <Button type="submit" size="sm" variant={onCancel ? 'primary' : 'secondary'}>{submitLabel}</Button>
+      {onCancel && <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>}
     </form>
   )
 }
