@@ -56,8 +56,9 @@ malformed (no `<keyId>:` prefix, a key id outside `[a-z0-9-]{1,32}` or `derived`
 than 32 bytes) fails startup with a message naming the property and the key id, never the secret. Secrets never appear
 in `/config/runtime`, logs or `/health` (only key ids).
 
-Example (`application.yml`, or env `JOXETTE_SECURITY_ERASURE-LEDGER-KEY`; generate a secret with
-`openssl rand -base64 32`):
+Example (`application.yml`, or env `JOXETTE_SECURITY_ERASURELEDGERKEY` and, comma-separated,
+`JOXETTE_SECURITY_ERASURELEDGERPREVIOUSKEYS` — Spring's relaxed binding, a name a shell can export; generate a secret
+with `openssl rand -base64 32`):
 
 ```yaml
 joxette:
@@ -68,3 +69,13 @@ joxette:
 
 `GET /health` → `erasureLedger` reports `keyConfigured`, `currentKeyId`, `keyIds` and `unknownKeyIds` (ledger key ids no
 configured key provides: configure that key again as a previous key, or those erasures can't be checked).
+
+### Entity ids in URLs and telemetry
+
+The GDPR delete carries the erased id in its URL (`DELETE /v1/cassettes/entities/{type}/{id}`), which with OTLP export
+on (`joxette.telemetry.otlp.enabled`) would become a span attribute. `ErasedEntityIdObservationFilter` (always
+registered) replaces that segment with `{entityId}` in the server request observation (`http.url`, or `url.path` under the OpenTelemetry convention; the route template in
+`uri` / `http.route` never held it), so the id reaches neither spans in `joxette-telemetry` nor meters. Other routes are
+**not** redacted: replay GETs (`/v1/cassettes/entities/{type}/{id}`, `…/stats`, `…/summary`, `…/storage`),
+replay-to-topic and SOL match still carry entity ids in their URLs, and so in `http.url` / `url.path` span attributes
+and in any proxy or access log. Treat the trace store like the access logs.

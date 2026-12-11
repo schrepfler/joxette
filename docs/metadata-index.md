@@ -535,7 +535,7 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
   repeated (it deletes nothing more and writes the watermark). Entity-type delete writes no watermark: it ends the
   incarnation.
 - `rebuild-known-entities` records its start and end in `known_entities_rebuilds`; every node writes its
-  `node_capabilities` row (`['deletion-ledger']`) at startup and with each heartbeat; `entity_erasure_ledger_info`
+  `node_capabilities` row (`['deletion-ledger', 'tagging-rules-v2']`) at startup and with each heartbeat; `entity_erasure_ledger_info`
   holds `installed_at` (`complete_from` comes with P3).
 - Keys: `joxette.security.erasure-ledger-key` (`<keyId>:<base64 secret ≥ 32 bytes>`) and
   `joxette.security.erasure-ledger-previous-keys`. Without a key a fixed derived key is used (WARN at startup):
@@ -543,6 +543,12 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
   key id, never the secret). If the ledger row of a GDPR delete can't be written, the delete answers `503` with
   `reason: "erasure-not-recorded"` and deletes nothing: repeat it. `/health` reports `erasureLedger.unknownKeyIds` for ledger rows no configured key
   provides. Secrets never appear in `/config/runtime`, logs or `/health`.
+- **Snapshot restore:** `POST /cassettes/snapshots/{id}/restore` leaves the ledger tables (`entity_erasures`,
+  `entity_truncations`, `known_entities_rebuilds`, `entity_erasure_ledger_info`, `node_capabilities`) as they are: they
+  are stripped from the snapshot before `IMPORT DATABASE`, so `installed_at` and every erasure recorded after the
+  snapshot survive. The lake rows, however, come back as they were at the snapshot: **data erased after the snapshot is
+  restored with it**, and those erasures must be repeated. The ledger lists them (`entity_erasures.erased_at` later
+  than the snapshot) by digest only, never by id: the ids have to come from the requests' own records.
 - **Scope:** the ledger lives in the config database of the process that served the erasure. On a single-process
   deployment an erased id is never re-created by the re-route job (P3); in a cluster the guarantee is best-effort per
   node until the shared coordination state (spec 19).
