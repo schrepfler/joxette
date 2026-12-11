@@ -968,6 +968,12 @@ public class JoxetteProperties {
          * for these streams. A stream cut by it ends, best effort, with an {@code _error}
          * frame ({@code ERR_STREAM_INTERRUPTED}). Applies to every {@code Callable} /
          * {@code WebAsyncTask} handler; SSE streams have no timeout.
+         *
+         * <p>Measured from the start of the request's async handling, so the wait of a
+         * scheduled NDJSON replay ({@code start_at} / {@code start_delay_ms}) counts
+         * toward it: a delay longer than the timeout ends the stream with
+         * {@code ERR_STREAM_INTERRUPTED} before any record, and the scheduled replay is
+         * marked failed.
          */
         private Duration streamTimeout = Duration.ZERO;
 

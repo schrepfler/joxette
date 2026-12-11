@@ -161,6 +161,75 @@ class StreamingReplayTimeoutTest {
             assertThat(last.get("_error").get("status").asInt()).isEqualTo(503);
             assertThat(last.get("_error").get("detail").asString()).contains("joxette.replay.stream-timeout");
         }
+
+        /**
+         * Backstop: the stream is blocked in one call past the deadline, so it cannot
+         * check its cancellation. The container's timeout interrupts it; the call
+         * returns (swallowing the interrupt, as Spring's write lock does), and the stream
+         * stops and writes its frame within the grace period.
+         */
+        @Test
+        void streamBlockedInOneCallIsEndedByTheContainerTimeoutWithAFrame() throws Exception {
+            var response = HTTP.sendAsync(request(port, "ndjson-blocked?until=interrupt", "application/x-ndjson"),
+                    HttpResponse.BodyHandlers.ofString());
+            await().atMost(15, TimeUnit.SECONDS).until(response::isDone);
+
+            List<String> lines = response.get().body().lines().toList();
+            assertThat(lines).hasSize(2);
+            assertThat(JSON.readTree(lines.get(0)).get("seq").asInt()).isZero();
+            JsonNode error = JSON.readTree(lines.get(1)).get("_error");
+            assertThat(error.get("errorCode").asString()).isEqualTo("ERR_STREAM_INTERRUPTED");
+            assertThat(error.get("detail").asString()).contains("joxette.replay.stream-timeout");
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertThat(TestStreamController.blockedStopped).isTrue());
+        }
+
+        /**
+         * Backstop, worst case: the call ignores the interrupt and outlasts the grace
+         * period. The response still completes (without a frame), and the stream stops
+         * once the call returns.
+         */
+        @Test
+        void streamStuckPastTheGraceIsCompletedWithoutAFrame() throws Exception {
+            TestStreamController.gate.set(false);
+            try {
+                var response = HTTP.sendAsync(request(port, "ndjson-blocked?until=gate", "application/x-ndjson"),
+                        HttpResponse.BodyHandlers.ofString());
+                await().atMost(20, TimeUnit.SECONDS).until(response::isDone);
+
+                List<String> lines = response.get().body().lines().toList();
+                assertThat(lines).hasSize(1);
+                assertThat(JSON.readTree(lines.get(0)).get("seq").asInt()).isZero();
+                assertThat(TestStreamController.blockedStopped).as("still stuck in the call").isFalse();
+            } finally {
+                TestStreamController.gate.set(true);
+            }
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertThat(TestStreamController.blockedStopped).isTrue());
+        }
+
+        /**
+         * The timeout runs from the start of the request, so a scheduled replay's wait
+         * counts toward it: a delay longer than the timeout ends the stream before any
+         * record, and the scheduled replay is failed (removed).
+         */
+        @Test
+        void scheduledWaitCountsTowardTheStreamTimeout() throws Exception {
+            TestStreamController.scheduledStreamed.set(false);
+            HttpResponse<String> response = HTTP.send(
+                    request(port, "ndjson-scheduled?delayMs=10000", "application/x-ndjson"),
+                    HttpResponse.BodyHandlers.ofString());
+
+            List<String> lines = response.body().lines().toList();
+            assertThat(lines).hasSize(2);
+            assertThat(JSON.readTree(lines.get(0)).get("event").asString()).isEqualTo("scheduled");
+            JsonNode error = JSON.readTree(lines.get(1)).get("_error");
+            assertThat(error.get("errorCode").asString()).isEqualTo("ERR_STREAM_INTERRUPTED");
+            assertThat(error.get("detail").asString()).contains("joxette.replay.stream-timeout");
+            assertThat(TestStreamController.scheduledStreamed).as("no record streamed").isFalse();
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertThat(TestStreamController.scheduled.list()).isEmpty());
+        }
     }
 
     private static HttpRequest request(int port, String pathAndQuery, String accept) {
@@ -195,7 +264,7 @@ class StreamingReplayTimeoutTest {
             JacksonAutoConfiguration.class,
     })
     @EnableConfigurationProperties(JoxetteProperties.class)
-    @Import({WebConfig.class, SseReplayHandler.class, TestStreamController.class})
+    @Import({WebConfig.class, SseReplayHandler.class, ScheduledReplayService.class, TestStreamController.class})
     static class StreamingTestApp {
     }
 
@@ -204,11 +273,57 @@ class StreamingReplayTimeoutTest {
     static class TestStreamController {
 
         static final AtomicBoolean endlessStopped = new AtomicBoolean();
+        static final AtomicBoolean blockedStopped = new AtomicBoolean();
+        static final AtomicBoolean gate = new AtomicBoolean(true);
+        static final AtomicBoolean scheduledStreamed = new AtomicBoolean();
+        static volatile ScheduledReplayService scheduled;
 
         private final SseReplayHandler handler;
 
-        TestStreamController(SseReplayHandler handler) {
+        TestStreamController(SseReplayHandler handler, ScheduledReplayService scheduledReplays) {
             this.handler = handler;
+            scheduled = scheduledReplays;
+        }
+
+        /**
+         * One long call that cannot check the stream's cancellation. {@code interrupt}:
+         * returns when the thread is interrupted, clearing the interrupt.
+         * {@code gate}: ignores interrupts and returns only once {@link #gate} opens.
+         */
+        private static void blockingCall(String until) {
+            while (true) {
+                boolean interrupted = Thread.interrupted();
+                if (until.equals("interrupt") ? interrupted : gate.get()) {
+                    return;
+                }
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+            }
+        }
+
+        @GetMapping(value = "/ndjson-blocked", produces = "application/x-ndjson")
+        ResponseEntity<StreamingResponseBody> ndjsonBlocked(@RequestParam String until) {
+            blockedStopped.set(false);
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/x-ndjson"))
+                    .body(handler.<Map<String, Object>>streamNdjson(sink -> {
+                        try {
+                            sink.accept(Map.of("seq", 0));
+                            blockingCall(until);
+                            sink.accept(Map.of("seq", 1));
+                        } finally {
+                            blockedStopped.set(true);
+                        }
+                    }));
+        }
+
+        @GetMapping(value = "/ndjson-scheduled", produces = "application/x-ndjson")
+        ResponseEntity<StreamingResponseBody> ndjsonScheduled(@RequestParam long delayMs) {
+            java.time.Instant at = java.time.Instant.now().plusMillis(delayMs);
+            String id = scheduled.registerTopicReplay("t", at, null, null, null, null, null);
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/x-ndjson"))
+                    .body(handler.<Map<String, Object>>streamNdjsonScheduled(id, at, scheduled, sink -> {
+                        scheduledStreamed.set(true);
+                        sink.accept(Map.of("seq", 0));
+                    }));
         }
 
         private static void emit(int n, java.util.function.Consumer<Map<String, Object>> sink) {

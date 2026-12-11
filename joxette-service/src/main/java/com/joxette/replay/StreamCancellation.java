@@ -64,6 +64,11 @@ public final class StreamCancellation {
                 || (timeoutMillis > 0 && System.nanoTime() - startNanos >= timeoutMillis * 1_000_000L);
     }
 
+    /** True once the container's timeout fired ({@link Reason#TIMEOUT} recorded). */
+    public boolean timeoutFired() {
+        return reason.get() == Reason.TIMEOUT;
+    }
+
     public boolean containerError() {
         return reason.get() == Reason.CONTAINER_ERROR;
     }

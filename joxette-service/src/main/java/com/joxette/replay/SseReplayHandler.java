@@ -687,6 +687,15 @@ public class SseReplayHandler implements SmartLifecycle {
                 || lower.contains("reset by peer");
     }
 
+    /** True when {@code t} or a cause is a {@link ClientGoneException}. */
+    private static boolean causedByClientGone(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof ClientGoneException) return true;
+            if (c.getCause() == c) break;
+        }
+        return false;
+    }
+
     /** {@link #isClientDisconnect} for {@code t} or any of its causes. */
     private static boolean causedByClientDisconnect(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
@@ -743,8 +752,8 @@ public class SseReplayHandler implements SmartLifecycle {
          * write (see {@link StreamCancellation}).
          */
         void checkCancelled() {
-            if (cancellation.timedOut()) throw StreamInterruptedException.timeout();
             if (cancellation.containerError()) throw new ClientGoneException();
+            if (cancellation.timedOut()) throw StreamInterruptedException.timeout();
             if (Thread.currentThread().isInterrupted()) throw StreamInterruptedException.interrupted();
         }
 
@@ -754,11 +763,16 @@ public class SseReplayHandler implements SmartLifecycle {
          */
         private Throwable frameCause(Throwable e) {
             if (e instanceof StreamInterruptedException) return e;
+            // A client that is gone stays gone, deadline or not: no frame, no WARN.
+            if (cancellation.containerError() || causedByClientGone(e)) return null;
             boolean interrupted = isInterruption(e);
-            if (cancellation.timedOut() && (interrupted || causedByClientDisconnect(e))) {
+            boolean disconnect = causedByClientDisconnect(e);
+            // After the container's timeout fired, Spring may already have completed the
+            // response, so writes fail like a disconnect; that is still the timeout.
+            if (cancellation.timedOut() && (interrupted || (disconnect && cancellation.timeoutFired()))) {
                 return StreamInterruptedException.timeout();
             }
-            if (cancellation.containerError() || causedByClientDisconnect(e)) return null;
+            if (disconnect) return null;
             if (interrupted) return StreamInterruptedException.interrupted();
             return e;
         }

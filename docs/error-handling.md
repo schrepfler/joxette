@@ -130,7 +130,11 @@ streaming thread (`ERR_STREAM_INTERRUPTED`). SSE streams have no timeout. A
 timed-out NDJSON stream stops at its next record or heartbeat and writes the
 frame; the response is held open for up to 5 s for it. A stream stuck in a
 single long call past that, such as a DuckDB page query still running more
-than 5 s after the timeout, is completed without a frame. Each NDJSON line is
+than 5 s after the timeout, is completed without a frame. The timeout is measured
+from the start of the request, so a scheduled replay's `start_at` /
+`start_delay_ms` wait counts toward it: a delay longer than the timeout ends the
+stream with `ERR_STREAM_INTERRUPTED` before any record, and the scheduled replay
+is marked failed. Each NDJSON line is
 flushed as written, so the frame follows a complete line; if a write was cut
 part-way, a newline is written first so the frame is a line of its own.
 
