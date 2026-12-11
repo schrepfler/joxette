@@ -4,7 +4,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,13 +51,42 @@ class BenchStoreTest {
     }
 
     @Test
-    void closeResetsToxics() throws Exception {
-        try (BenchStore first = BenchStore.start()) {
-            first.apply(LatencyProfile.P1);
-            assertThat(first.toxicNames()).isNotEmpty();
+    void closeResetsToxics() {
+        BenchStore store = BenchStore.start();
+        store.apply(LatencyProfile.P1);
+        assertThat(store.toxicNames()).isNotEmpty();
+        AtomicReference<List<String>> seenAfterReset = new AtomicReference<>();
+        store.close(seenAfterReset::set);
+        assertThat(seenAfterReset.get()).isNotNull().isEmpty();
+    }
+
+    @Test
+    void listsMoreThanOnePage() {
+        try (BenchStore store = BenchStore.start()) {
+            String bucket = store.createBucket("pages");
+            for (int i = 0; i < 5; i++) {
+                store.putObject(bucket, "o" + i, new byte[10 + i]);
+            }
+            assertThat(store.bucketBytes(bucket, 2)).isEqualTo(10 + 11 + 12 + 13 + 14);
         }
-        try (BenchStore second = BenchStore.start()) {
-            assertThat(second.toxicNames()).isEmpty();
+    }
+
+    @Test
+    void duckdbReadsAndWritesThroughTheProxy() throws Exception {
+        try (BenchStore store = BenchStore.start();
+             Connection c = DriverManager.getConnection("jdbc:duckdb:");
+             Statement st = c.createStatement()) {
+            store.apply(LatencyProfile.P0);
+            String bucket = store.createBucket("duck");
+            st.execute("INSTALL httpfs");
+            st.execute("LOAD httpfs");
+            st.execute(store.duckdbSecretSql("bench"));
+            st.execute("COPY (SELECT range AS i FROM range(100)) TO 's3://" + bucket + "/x.parquet' (FORMAT parquet)");
+            try (ResultSet rs = st.executeQuery("SELECT count(*), sum(i) FROM read_parquet('s3://" + bucket + "/x.parquet')")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getLong(1)).isEqualTo(100);
+                assertThat(rs.getLong(2)).isEqualTo(4950);
+            }
         }
     }
 }

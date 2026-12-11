@@ -64,7 +64,7 @@ public final class BenchStore implements AutoCloseable {
 
     public static BenchStore start() {
         Network network = Network.newNetwork();
-        GenericContainer<?> rustfs = new GenericContainer<>(DockerImageName.parse("rustfs/rustfs:latest"))
+        GenericContainer<?> rustfs = new GenericContainer<>(DockerImageName.parse("rustfs/rustfs:1.0.7"))
                 .withNetwork(network)
                 .withNetworkAliases("rustfs")
                 .withExposedPorts(S3_PORT)
@@ -156,10 +156,15 @@ public final class BenchStore implements AutoCloseable {
 
     /** Total size of every object in the bucket, listed directly (not through the proxy). */
     public long bucketBytes(String name) {
+        return bucketBytes(name, 1000);
+    }
+
+    /** As {@link #bucketBytes(String)} with an explicit page size, to exercise pagination. */
+    long bucketBytes(String name, int maxKeys) {
         long total = 0;
         String token = null;
         do {
-            String query = "list-type=2" + (token == null ? "" : "&continuation-token=" + enc(token));
+            String query = "list-type=2&max-keys=" + maxKeys + (token == null ? "" : "&continuation-token=" + enc(token));
             HttpResponse<String> r = send("GET", directEndpoint(), "/" + name, query, new byte[0]);
             if (r.statusCode() != 200) {
                 throw new IllegalStateException("list " + name + ": " + r.statusCode() + " " + r.body());
@@ -174,10 +179,27 @@ public final class BenchStore implements AutoCloseable {
         return total;
     }
 
+    /** Endpoint as {@code host:port}, for DuckDB's S3 secret (no scheme). */
+    public String s3HostPort() {
+        return toxiproxy.getHost() + ":" + toxiproxy.getMappedPort(PROXY_PORT);
+    }
+
+    /** SQL creating a DuckDB S3 secret that reads and writes through the proxy (path-style, plain HTTP). */
+    public String duckdbSecretSql(String name) {
+        return "CREATE OR REPLACE SECRET " + name + " (TYPE S3, KEY_ID '" + ACCESS_KEY + "', SECRET '" + SECRET_KEY
+                + "', REGION '" + REGION + "', ENDPOINT '" + s3HostPort() + "', URL_STYLE 'path', USE_SSL false)";
+    }
+
     @Override
     public void close() {
+        close(names -> { });
+    }
+
+    /** Resets the toxics, shows the observer what is left on the proxy, then stops the containers. */
+    void close(java.util.function.Consumer<List<String>> afterReset) {
         try {
             removeAllToxics();
+            afterReset.accept(toxicNames());
         } catch (IOException | RuntimeException ignored) {
             // the containers are going away anyway
         }
@@ -190,6 +212,7 @@ public final class BenchStore implements AutoCloseable {
 
     private HttpResponse<String> send(String method, String endpoint, String path, String query, byte[] body) {
         try {
+            query = canonicalQuery(query);
             URI uri = URI.create(endpoint + path + (query.isEmpty() ? "" : "?" + query));
             String amzDate = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").format(ZonedDateTime.now(ZoneOffset.UTC));
             String day = amzDate.substring(0, 8);
@@ -220,6 +243,14 @@ public final class BenchStore implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
+    }
+
+    /** SigV4 canonical query: parameters sorted by name (then value); the request uses the same string. */
+    private static String canonicalQuery(String query) {
+        if (query.isEmpty()) {
+            return query;
+        }
+        return java.util.Arrays.stream(query.split("&")).sorted().collect(java.util.stream.Collectors.joining("&"));
     }
 
     private static String enc(String s) {
