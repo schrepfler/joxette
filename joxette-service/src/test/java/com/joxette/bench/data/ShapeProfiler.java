@@ -249,7 +249,8 @@ public final class ShapeProfiler {
             Map<String, ShapeProfile.LeafStats> leaves = new TreeMap<>();
             for (PathAcc p : leafPaths.values()) {
                 leaves.put(p.path, new ShapeProfile.LeafStats((int) Math.max(1, Math.round(p.counts.size() / spanDays())),
-                        (int) Math.round(p.chars / (double) Math.max(1, p.stringValues))));
+                        (int) Math.round(p.chars / (double) Math.max(1, p.stringValues)),
+                        Math.round(p.present / spanDays())));
             }
             return new ShapeProfile(shapes, maxPartition + 1, round(mean, 3), round(Math.sqrt(var), 3), burstShares,
                     (int) Math.round(entityTimes.size() / spanDays()), round(total / spanDays(), 1), round(active, 3),

@@ -31,7 +31,9 @@ import java.util.stream.StreamSupport;
  *
  * <ul>
  *   <li>Message types follow the profile's shares exactly (a golden-ratio sequence, not independent draws).</li>
- *   <li>Each value fills its type's skeleton; every leaf is drawn from a pool the size of the leaf's measured distinct
+ *   <li>Each value fills its type's skeleton. A leaf whose seed values are (nearly) all distinct takes a new value
+ *       per occurrence; one with at least half its occurrences distinct draws from a pool scaled by the tier's message
+ *       rate over the seed's; any other leaf is drawn from a pool the size of the leaf's measured distinct
  *       values a day, so the data compresses like the real topic. The largest array of the skeleton is repeated to
  *       reach a size drawn from the type's value-size percentiles.</li>
  *   <li>The fixture id path holds an entity id. Entities come in bursts (sizes by the profile's
@@ -48,8 +50,14 @@ import java.util.stream.StreamSupport;
 public final class SyntheticGenerator {
 
     public static final String TOPIC = "feed.betgenius.fixture.v1";
+    /** Disjoint id ranges: fixture ids, the indexed long's namespace, and per-message-unique longs never share values. */
     static final long ENTITY_ID_BASE = 10_000_000L;
-    static final long INDEXED_LONG_BASE = 10_000_000L;
+    static final long INDEXED_LONG_BASE = 1_000_000_000L;
+    static final long UNIQUE_LONG_BASE = 100_000_000_000L;
+    /** A leaf with distinct/occurrences at or above this takes a new value per occurrence (guids, message ids). */
+    static final double UNIQUE_RATIO = 0.9;
+    /** A leaf with distinct/occurrences at or above this is message-bound: its pool grows with the tier's rate. */
+    static final double SCALED_RATIO = 0.5;
     private static final double GOLDEN = 0.6180339887498949;
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
@@ -109,6 +117,8 @@ public final class SyntheticGenerator {
         final int[] slotLeft;
         final double[] burstCumulative;
         final StringBuilder sb = new StringBuilder(1 << 16);
+        final double scale;
+        final long[] unique = {0};
         long i;
 
         Run(Tier tier) {
@@ -118,7 +128,7 @@ public final class SyntheticGenerator {
             spanDays = spanMs / 86_400_000.0;
             rng = new SplittableRandom(seed);
             weylStart = rng.nextDouble();
-            double scale = profile.messagesPerDay() > 0 ? (n / spanDays) / profile.messagesPerDay() : 1;
+            scale = profile.messagesPerDay() > 0 ? (n / spanDays) / profile.messagesPerDay() : 1;
             // The pool slides by half its size a day, so a day touches 1.5 pools: size it to give entitiesPerDay.
             pool = Math.max(1, Math.round(profile.entitiesPerDay() * scale / 1.5));
             // A slot is revisited every ~10 s of message time, well inside the burst gap, so bursts stay whole.
@@ -159,7 +169,7 @@ public final class SyntheticGenerator {
             int partition = Utils.toPositive(Utils.murmur2(key.getBytes(StandardCharsets.UTF_8))) % offsets.length;
 
             sb.setLength(0);
-            plan.write(sb, rng, entity, (ts - startMs) / 86_400_000.0);
+            plan.write(sb, rng, entity, (ts - startMs) / 86_400_000.0, scale, unique);
             byte[] value = sb.toString().getBytes(StandardCharsets.UTF_8);
 
             RecordHeaders headers = new RecordHeaders();
@@ -261,13 +271,26 @@ public final class SyntheticGenerator {
         final long pathHash;
         final int pool;
         final int length;
+        final boolean unique;
+        final boolean scaled;
+        final boolean indexedLongNamespace;
 
-        Leaf(int kind, int special, String path, ShapeProfile.LeafStats stats) {
+        /**
+         * @param indexedLongNamespace a sibling of the indexed long (same path, a further array element): its values
+         *                             share the indexed long's id range, as the real ids do
+         */
+        Leaf(int kind, int special, String path, ShapeProfile.LeafStats stats, boolean indexedLongNamespace) {
             this.kind = kind;
             this.special = special;
             this.pathHash = mix(path.hashCode() * 0x9E3779B97F4A7C15L);
             this.pool = stats == null ? 1000 : Math.max(1, stats.distinctPerDay());
-            this.length = stats == null || stats.avgLength() <= 0 ? 8 : stats.avgLength();
+            double ratio = stats == null || stats.occurrencesPerDay() <= 0 ? 0
+                    : stats.distinctPerDay() / (double) stats.occurrencesPerDay();
+            this.unique = (kind == STRING || kind == LONG) && ratio >= UNIQUE_RATIO;
+            this.scaled = !unique && ratio >= SCALED_RATIO;
+            int len = stats == null || stats.avgLength() <= 0 ? 8 : stats.avgLength();
+            this.length = unique ? Math.max(12, len) : len;
+            this.indexedLongNamespace = indexedLongNamespace;
         }
 
         @Override
@@ -290,14 +313,20 @@ public final class SyntheticGenerator {
                 }
                 default -> { }
             }
-            long k = rng.nextLong(pool);
+            long k;
+            if (unique) {
+                k = plan.unique[0]++;
+            } else {
+                k = rng.nextLong(scaled ? Math.max(1, Math.round(pool * plan.scale)) : pool);
+            }
             switch (kind) {
                 case STRING -> {
                     sb.append('"');
                     appendToken(sb, mix(pathHash ^ k), length);
                     sb.append('"');
                 }
-                case LONG -> sb.append(k);
+                case LONG -> sb.append(unique ? UNIQUE_LONG_BASE + k
+                        : indexedLongNamespace ? INDEXED_LONG_BASE + plan.longShift + k : k);
                 case DOUBLE -> sb.append(k / 100).append('.').append((char) ('0' + k % 100 / 10)).append((char) ('0' + k % 10));
                 case BOOL -> sb.append((k & 1) == 0 ? "true" : "false");
                 default -> sb.append("null");
@@ -351,12 +380,17 @@ public final class SyntheticGenerator {
         final int elementSize;
         int extraElements;
         long longShift;
+        double scale = 1;
+        long[] unique = {0};
+        final String indexedLongSiblings;
 
         TypePlan(ShapeProfile.TypeShape shape, ShapeProfile profile) {
             this.shape = shape;
             this.entityPath = shape.entityIdPath() == null ? null : JsonPaths.parse(shape.entityIdPath());
             this.stringField = profile.indexedString() == null ? null : new FieldSampler(profile.indexedString());
             this.longField = profile.indexedLong() == null ? null : new FieldSampler(profile.indexedLong());
+            this.indexedLongSiblings = profile.indexedLong() == null ? null
+                    : profile.indexedLong().path().replace("[0]", "[*]");
             List<Arr> arrays = new ArrayList<>();
             this.root = compile(shape.skeleton(), "$", "$", profile, arrays);
             this.sizes = new double[shape.valueSizePercentiles().length];
@@ -380,9 +414,12 @@ public final class SyntheticGenerator {
             root.write(sb, new SplittableRandom(1), 0, this);
             baseSize = sb.length();
             elementSize = Math.max(1, bestSize);   // 1 when the type has no array: sizes then stay at the base
+            unique = new long[]{0};                // the estimates above used a scratch counter
         }
 
-        void write(StringBuilder sb, SplittableRandom rng, long entity, double days) {
+        void write(StringBuilder sb, SplittableRandom rng, long entity, double days, double scale, long[] unique) {
+            this.scale = scale;
+            this.unique = unique;
             longShift = longField == null ? 0 : (long) Math.floor(days) * (longField.distinct / 2);
             double target = targetSize(rng.nextDouble());
             extraElements = target > baseSize ? (int) Math.round((target - baseSize) / elementSize) : 0;
@@ -441,7 +478,8 @@ public final class SyntheticGenerator {
                 else if (profile.indexedString() != null && specialPath.equals(profile.indexedString().path())) special = ISTRING;
                 else if (profile.indexedLong() != null && specialPath.equals(profile.indexedLong().path())) special = ILONG;
             }
-            return new Leaf(kind, special, starPath, profile.leaves().get(starPath));
+            return new Leaf(kind, special, starPath, profile.leaves().get(starPath),
+                    special == NONE && starPath.equals(indexedLongSiblings));
         }
     }
 

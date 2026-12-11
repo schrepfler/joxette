@@ -78,6 +78,16 @@ public final class BenchTools {
                 System.out.printf("entities/day %d / %d, active/min %.1f / %.1f, messages/day %.0f / %.0f%n",
                         p.entitiesPerDay(), g.entitiesPerDay(), p.activeEntitiesPerMinute(), g.activeEntitiesPerMinute(),
                         p.messagesPerDay(), g.messagesPerDay());
+                // Message-bound leaves (at least half their occurrences distinct): distinct a day should scale with the rate.
+                p.leaves().forEach((path, l) -> {
+                    ShapeProfile.LeafStats m = g.leaves().get(path);
+                    if (l.occurrencesPerDay() >= 1000 && l.distinctPerDay() >= 0.5 * l.occurrencesPerDay() && m != null) {
+                        System.out.printf("leaf %s distinct/day %d / %d%s (occurrences/day %d / %d)%n", path,
+                                l.distinctPerDay(), m.distinctPerDay(),
+                                m.distinctPerDay() >= ShapeProfiler.DISTINCT_CAP ? "+ (cap)" : "",
+                                l.occurrencesPerDay(), m.occurrencesPerDay());
+                    }
+                });
                 for (ShapeProfile.FieldStats[] f : new ShapeProfile.FieldStats[][]{
                         {p.indexedString(), g.indexedString()}, {p.indexedLong(), g.indexedLong()}}) {
                     System.out.printf("%s present %.4f / %.4f distinct/day %d / %d top %s / %s%n", f[0].path(),

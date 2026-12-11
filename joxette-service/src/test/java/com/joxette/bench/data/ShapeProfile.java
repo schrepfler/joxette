@@ -69,10 +69,11 @@ public record ShapeProfile(List<TypeShape> types, int partitions, double entityB
     public record FieldStats(String path, String type, double presentShare, int distinctPerDay, double[] topShares) {}
 
     /**
-     * Per leaf path (arrays as {@code [*]}): distinct values per day and, for strings, mean length; the generator draws
-     * each leaf from a pool of that size so the synthetic data compresses like the real data.
+     * Per leaf path (arrays as {@code [*]}): distinct values per day, for strings mean length, and occurrences per day;
+     * the generator draws each leaf from a pool of that size (unique or rate-scaled for message-bound values, see
+     * {@code SyntheticGenerator}) so the synthetic data compresses like the real data.
      */
-    public record LeafStats(int distinctPerDay, int avgLength) {}
+    public record LeafStats(int distinctPerDay, int avgLength, long occurrencesPerDay) {}
 
     public static ShapeProfile load(Path path) {
         try {
