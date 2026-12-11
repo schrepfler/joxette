@@ -1,6 +1,6 @@
 # Matcher editor with a live preview, and the "re-route a window" job: design
 
-Date: 2026-12-09. Status: design, not implemented. Revised 2026-12-10 after review
+Date: 2026-12-09. Status: design; P1, P2 and P4 built, P3 blocked. Revised 2026-12-10 after review
 (`.superpowers/sdd/matcher-editor-spec-review.md`): preview sampling, the re-route job's pauses, lock lifetime,
 `known_entities` deltas, deletion ledger completeness, versions and many clarifications.
 
@@ -1254,6 +1254,18 @@ is useful only with index reads on (default off):
   renames and reorders. Unknown ids show as `#?<id>`.
 - The editors' hits & misses lanes link "Open in timeline by matcher" (`lanesBy=matcher:<type>`) only when reads are on.
   The link lives in the P1 editors but is added in P4 (it needs the parser change above); P1 shows no link.
+
+**Status: built (2026-12-11).** Differences from the text above, all small:
+
+- The link sits under the hits & misses lanes of the entity matcher editor (not under "By entity"), and goes to
+  `/timeline?p0.src=topics:<topic>&p0.lanes=matcher:<type>` (the timeline's own URL params). It reads the switches from
+  `GET /config/runtime` (`deployment.index.enabled` and `readEnabled`, already exposed; no server change).
+- Until a type's `/timeline/matchers` answer arrives, ids show as they are (no `#?<id>` flash); once it has answered,
+  or failed, an id it does not list shows `#?<id>`. Labels are cached for 60 s per source and type, like
+  `/timeline/fields`, and refetch on window focus.
+- The side panel adds a "Matcher · <type>" row to the Message tab when lanes or colour are a matcher dimension; the
+  trace of an entity-backed event is always laned by topic (an entity source answers `matcher:` with 400).
+- Value suggestions for a matcher chip or pin list the label with the id as the value.
 
 ## 13. Accessibility
 

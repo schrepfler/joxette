@@ -199,6 +199,13 @@ deleted), `ordinal` its position in the newest stamp listing it, `label` the nam
 stamp the recorder writes for the topic today first (the registry's own order is by first registration, which is stale
 after a config revert), then, for ids no longer in today's config, the most recently registered stamp listing them.
 
+In the UI the Lanes and Colour boxes offer "Matcher · <type>" for every routed entity type (`/timeline/fields`
+`entityTypes`), on topics sources only and only when `/config/runtime` reports both `joxette.index.enabled` and
+`read-enabled`; otherwise it is not offered, but a URL that carries it (`lanes=matcher:<type>`, `f=only:matcher:<type>:<id>`)
+still loads. Lane captions, legend entries, chips and the side panel show the `label` from `/timeline/matchers` (cached
+per source and type for 60 s); URLs, requests and chip values stay ids, an id the answer does not list shows as `#?<id>`.
+The entity matcher editor's hits & misses lanes link to the timeline by matcher under the same condition.
+
 Live `/follow` reads the same ids from the bus record's metadata, from an S_T resolved once per session and refreshed
 with its attribution set (registry generation or TTL), never per record.
 
