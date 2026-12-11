@@ -1,0 +1,249 @@
+package com.joxette.bench.query;
+
+import com.joxette.bench.lake.BenchRouting;
+import com.joxette.bench.lake.BuiltLake;
+import com.joxette.bench.lake.Layout;
+import com.joxette.bench.query.BenchCase.FilterKind;
+import com.joxette.bench.query.BenchCase.QueryKind;
+import com.joxette.index.IndexedFieldConfig;
+import com.joxette.index.IndexedFieldType;
+import com.joxette.index.TopicIndexPlan;
+import com.joxette.timeline.IndexArmPredicates;
+import com.joxette.timeline.IndexRead;
+import com.joxette.timeline.ResolvedSource;
+import com.joxette.timeline.SqlQuery;
+import com.joxette.timeline.StreamCursor;
+import com.joxette.timeline.StreamDimension;
+import com.joxette.timeline.StreamFilter;
+import com.joxette.timeline.StreamQuery;
+import com.joxette.timeline.StreamService;
+import com.joxette.timeline.StreamSql;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * A case's statement, built by production {@link StreamSql} with the parameters the timeline service passes (spec 6.2):
+ *
+ * <ul>
+ *   <li><b>Source:</b> the lake's topic ({@link ResolvedSource#ofTopics}), lanes by partition (a single-topic source's
+ *       default); entity filters carry the {@code fixture} bucket count, as {@code StreamCatalog} adds it.</li>
+ *   <li><b>density:</b> the step the UI picks for the window at {@value #WIDTH_PX} px ({@link #densityStep}), the window
+ *       aligned to it as {@code StreamService.density} does. One statement over the whole window; the UI would fetch it
+ *       in chunks of 500 buckets, which every window here fits in.</li>
+ *   <li><b>values:</b> top {@value #VALUES_LIMIT} of the indexed string field, no prefix.</li>
+ *   <li><b>events:</b> a page of {@value #EVENTS_PAGE} (the statement asks for one more, as the service does), raw columns
+ *       selected (the topic routes {@code fixture}, so the service attributes), no find; the next page after
+ *       {@link #nextCursor}.</li>
+ *   <li><b>Index read:</b> none for L0 and L3; for L1, L2 and L2P the {@link IndexRead} the resolver would build for this
+ *       plan, by hand as {@code MetadataIndexReadExactnessTest} does: S = the lake's stamps; members = the statement's
+ *       json dimensions that are indexed fields (the values dimension, the filter key); long members for the long field;
+ *       entity types {@code [fixture]} with an entity filter; attribution columns for events.</li>
+ *   <li><b>Arms:</b> L1 {@link IndexArmPredicates#METADATA}; L2 and L2P a new {@link IxStampPredicates} per statement;
+ *       L3's {@code only} filters a {@link LookupRestriction} read when the statement runs ({@link BenchQuery}).
+ *       Every source here is a topic source, so L2's arms are always on the general table.</li>
+ * </ul>
+ */
+public final class QueryFactory {
+
+    public static final int EVENTS_PAGE = 2000;
+    public static final int VALUES_LIMIT = 50;
+    public static final int WIDTH_PX = 1200;
+    /** The UI's step ladder ({@code ui/src/components/stream/streamLayout.ts} STEP_LADDER_S), in seconds. */
+    static final long[] STEP_LADDER_S = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400};
+    /** The UI draws one density bar every {@code BIN_PX} pixels. */
+    static final int BIN_PX = 4;
+
+    /** The UI's {@code chooseStreamStep(span, WIDTH_PX)}: about one bucket every 4 px, rounded up to the ladder. */
+    public static long densityStep(Duration span) {
+        double wanted = span.toMillis() / 1000.0 / Math.max(1, WIDTH_PX / BIN_PX);
+        for (long s : STEP_LADDER_S) if (s >= wanted) return s;
+        return STEP_LADDER_S[STEP_LADDER_S.length - 1];
+    }
+
+    /** {@code c}'s statement; {@link QueryKind#EVENTS_NEXT} needs {@link #build(BenchCase, BuiltLake, Map, StreamCursor)}. */
+    public BenchQuery build(BenchCase c, BuiltLake lake, Map<FilterKind, String> values) {
+        if (c.kind() == QueryKind.EVENTS_NEXT) throw new IllegalArgumentException("EVENTS_NEXT needs the first page's cursor");
+        return build(c, lake, values, null);
+    }
+
+    /**
+     * @param values the picked value per {@link FilterKind#valueKind()} ({@link ValuePicker})
+     * @param after  for {@link QueryKind#EVENTS_NEXT}: the cursor after the first page ({@link #nextCursor}); else null
+     */
+    public BenchQuery build(BenchCase c, BuiltLake lake, Map<FilterKind, String> values, StreamCursor after) {
+        if (!lake.serves(c.layout())) throw new IllegalArgumentException(lake.layout() + " lake does not serve " + c.layout());
+        if ((c.kind() == QueryKind.EVENTS_NEXT) != (after != null)) {
+            throw new IllegalArgumentException("a cursor is for EVENTS_NEXT only: " + c.kind());
+        }
+        Fields fields = Fields.of(lake.plan());
+        Optional<StreamFilter> filter = filter(c.filter(), values, fields);
+        Instant from = c.window().from(lake.newest());
+        Instant to = c.window().to(lake.newest());
+        return switch (c.layout()) {
+            case L0 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), IndexRead.NONE));
+            case L1 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(),
+                    indexRead(c, lake, filter, fields)));
+            case L2, L2P -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after,
+                    new StreamSql().withArmPredicates(new IxStampPredicates()), indexRead(c, lake, filter, fields)));
+            case L3 -> {
+                if (filter.isEmpty() || filter.get().mode() != StreamFilter.Mode.ONLY) {
+                    yield BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), IndexRead.NONE));
+                }
+                StreamFilter f = filter.get();
+                LookupRestriction.Request request = new LookupRestriction.Request(lake.topic(), f.key().wire(), f.value(),
+                        from, to);
+                Optional<StreamFilter> fixed = filter;
+                yield BenchQuery.withLookup(request, r -> statement(c, lake, fixed, fields, from, to, after,
+                        new StreamSql().withArmPredicates(r), IndexRead.NONE));
+            }
+            case L4 -> throw new UnsupportedOperationException("L4 is probed, not measured here");
+        };
+    }
+
+    /**
+     * The cursor after the first page, from the {@link QueryKind#EVENTS_FIRST} statement's rows (it asks for one row
+     * more than a page): the page's last row's position, or empty when there is no second page.
+     */
+    public static Optional<StreamCursor> nextCursor(ResultSet firstPage) throws SQLException {
+        int n = 0;
+        StreamCursor last = null;
+        while (firstPage.next()) {
+            n++;
+            if (n == EVENTS_PAGE) {
+                last = new StreamCursor(firstPage.getLong("ts_us"), firstPage.getString("topic"),
+                        firstPage.getInt("kafka_partition"), firstPage.getLong("kafka_offset"));
+            }
+        }
+        return n > EVENTS_PAGE ? Optional.of(last) : Optional.empty();
+    }
+
+    /**
+     * The cursor after {@code c}'s first page on {@code conn} (any lake serving the data; the L0 statement, unmeasured):
+     * setup for {@link QueryKind#EVENTS_NEXT}.
+     */
+    public Optional<StreamCursor> cursorAfterFirstPage(Connection conn, BenchCase c, BuiltLake lake,
+                                                       Map<FilterKind, String> values) throws SQLException {
+        BenchCase first = c.withKind(QueryKind.EVENTS_FIRST).withLayout(Layout.L0);
+        Fields fields = Fields.of(lake.plan());
+        SqlQuery q = statement(first, lake, filter(c.filter(), values, fields), fields, c.window().from(lake.newest()),
+                c.window().to(lake.newest()), null, new StreamSql(), IndexRead.NONE);
+        try (PreparedStatement ps = conn.prepareStatement(q.sql())) {
+            q.bind(ps);
+            try (ResultSet rs = ps.executeQuery()) {
+                return nextCursor(rs);
+            }
+        }
+    }
+
+    // ---- statements ----
+
+    private static SqlQuery statement(BenchCase c, BuiltLake lake, Optional<StreamFilter> filter, Fields fields,
+                                      Instant from, Instant to, StreamCursor after, StreamSql sql, IndexRead ix) {
+        String topic = lake.topic();
+        List<StreamFilter> filters = filter.map(List::of).orElse(List.of());
+        String[] raw = filter.map(f -> new String[] {wire(f)}).orElse(new String[0]);
+        ResolvedSource src = source(topic, filter);
+        return switch (c.kind()) {
+            case DENSITY -> {
+                long step = densityStep(c.window().span());
+                StreamQuery q = StreamQuery.of(topic, null, null, null, null, raw, null, from, to);
+                yield sql.density(src, q, step, StreamService.floor(from, step), StreamService.ceil(to, step), ix);
+            }
+            case VALUES -> sql.values(src, fields.stringDim(), filters, null, VALUES_LIMIT, from, to, ix);
+            case EVENTS_FIRST, EVENTS_NEXT -> {
+                StreamQuery q = StreamQuery.of(topic, null, null, null, null, raw, null, from, to);
+                yield sql.events(src, q, after, EVENTS_PAGE + 1, null, routed(lake.plan()), true, ix);
+            }
+        };
+    }
+
+    private static ResolvedSource source(String topic, Optional<StreamFilter> filter) {
+        ResolvedSource src = ResolvedSource.ofTopics(List.of(topic), Map.of(topic, false));
+        if (filter.isPresent() && filter.get().key().kind() == StreamDimension.Kind.ENTITY) {
+            src = src.withFilterBuckets(Map.of(filter.get().key().arg(), BenchRouting.ENTITY_BUCKETS));
+        }
+        return src;
+    }
+
+    private static List<StreamSql.EntityTypeBuckets> routed(TopicIndexPlan plan) {
+        return plan.entityTypes().stream().map(t -> new StreamSql.EntityTypeBuckets(t, BenchRouting.ENTITY_BUCKETS)).toList();
+    }
+
+    private static IndexRead indexRead(BenchCase c, BuiltLake lake, Optional<StreamFilter> filter, Fields fields) {
+        Map<StreamDimension, String> members = new LinkedHashMap<>();
+        List<StreamDimension> dims = new ArrayList<>();
+        if (c.kind() == QueryKind.VALUES) dims.add(fields.stringDim());
+        filter.ifPresent(f -> dims.add(f.key()));
+        for (StreamDimension d : dims) {
+            IndexedFieldConfig f = fields.byDimension().get(d);
+            if (f != null) members.putIfAbsent(d, IndexRead.fieldMember(f.name()));
+        }
+        Set<String> longMembers = fields.longField() == null || !members.containsKey(fields.longDim())
+                ? Set.of() : Set.of(IndexRead.fieldMember(fields.longField().name()));
+        List<String> entityTypes = filter.filter(f -> f.key().kind() == StreamDimension.Kind.ENTITY)
+                .map(f -> List.of(f.key().arg())).orElse(List.of());
+        boolean events = c.kind() == QueryKind.EVENTS_FIRST || c.kind() == QueryKind.EVENTS_NEXT;
+        return new IndexRead(lake.stamps(), members, entityTypes, false, events && !lake.plan().entityTypes().isEmpty(),
+                longMembers);
+    }
+
+    private static Optional<StreamFilter> filter(FilterKind kind, Map<FilterKind, String> values, Fields fields) {
+        if (kind == FilterKind.NONE) return Optional.empty();
+        String value = values.get(kind.valueKind());
+        if (value == null) throw new IllegalArgumentException("no value picked for " + kind.valueKind());
+        String key = switch (kind) {
+            case ONLY_ENTITY -> "entity:" + fields.entityType();
+            case ONLY_STRING, HIDE_STRING -> fields.stringDim().wire();
+            case ONLY_LONG -> fields.longDim().wire();
+            case NONE -> throw new AssertionError();
+        };
+        return Optional.of(StreamFilter.parse((kind == FilterKind.HIDE_STRING ? "hide:" : "only:") + key + ":" + value));
+    }
+
+    private static String wire(StreamFilter f) {
+        return f.mode().name().toLowerCase(java.util.Locale.ROOT) + ":" + f.key().wire() + ":" + f.value();
+    }
+
+    /** The plan's indexed string and long fields and its entity type, as timeline dimensions. */
+    record Fields(String entityType, IndexedFieldConfig stringField, IndexedFieldConfig longField,
+                  Map<StreamDimension, IndexedFieldConfig> byDimension) {
+
+        static Fields of(TopicIndexPlan plan) {
+            IndexedFieldConfig s = null;
+            IndexedFieldConfig l = null;
+            Map<StreamDimension, IndexedFieldConfig> by = new LinkedHashMap<>();
+            for (IndexedFieldConfig f : plan.fields()) {
+                if (f.type() == IndexedFieldType.STRING && s == null) s = f;
+                if (f.type() == IndexedFieldType.LONG && l == null) l = f;
+                by.put(dimension(f), f);
+            }
+            if (s == null || l == null || plan.entityTypes().isEmpty()) {
+                throw new IllegalStateException("the plan needs a string field, a long field and an entity type: " + plan);
+            }
+            return new Fields(plan.entityTypes().getFirst(), s, l, by);
+        }
+
+        StreamDimension stringDim() {
+            return dimension(stringField);
+        }
+
+        StreamDimension longDim() {
+            return dimension(longField);
+        }
+
+        private static StreamDimension dimension(IndexedFieldConfig f) {
+            return StreamDimension.lane("json:" + f.expression(), "dim");
+        }
+    }
+}
