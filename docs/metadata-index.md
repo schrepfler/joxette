@@ -545,10 +545,12 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
   provides. Secrets never appear in `/config/runtime`, logs or `/health`.
 - **Snapshot restore:** `POST /cassettes/snapshots/{id}/restore` leaves the ledger tables (`entity_erasures`,
   `entity_truncations`, `known_entities_rebuilds`, `entity_erasure_ledger_info`, `node_capabilities`) as they are: they
-  are stripped from the snapshot before `IMPORT DATABASE`, so `installed_at` and every erasure recorded after the
+  are stripped from a staged copy of the snapshot that `IMPORT DATABASE` reads (the snapshot's own files are never
+  modified, so it keeps its ledger and can be restored again), so `installed_at` and every erasure recorded after the
   snapshot survive. The lake rows, however, come back as they were at the snapshot: **data erased after the snapshot is
-  restored with it**, and those erasures must be repeated. The ledger lists them (`entity_erasures.erased_at` later
-  than the snapshot) by digest only, never by id: the ids have to come from the requests' own records.
+  restored with it**, and those erasures must be repeated. The restore logs a WARN with their number ("N erasure(s)
+  recorded after snapshot …", a count only). The ledger lists them (`entity_erasures.erased_at` later than the
+  snapshot's `created_at`) by digest only, never by id: the ids have to come from the requests' own records.
 - **Scope:** the ledger lives in the config database of the process that served the erasure. On a single-process
   deployment an erased id is never re-created by the re-route job (P3); in a cluster the guarantee is best-effort per
   node until the shared coordination state (spec 19).

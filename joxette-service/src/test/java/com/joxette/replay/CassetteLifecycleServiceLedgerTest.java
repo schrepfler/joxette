@@ -228,6 +228,32 @@ class CassetteLifecycleServiceLedgerTest {
                 .isEqualTo(Instant.parse("2026-01-02T03:04:05Z"));
     }
 
+    /** The restore warns how many erasures are newer than the snapshot (their data is back), by count only. */
+    @Test
+    void aRestoreWarnsAboutErasuresNewerThanTheSnapshot_byCountOnly() throws Exception {
+        service.deleteEntityFromCassette(TYPE, "erased-before-1");
+        service.createSnapshot("with-later-erasures");
+        org.awaitility.Awaitility.await().until(() -> count(
+                "SELECT count(*) FROM snapshots WHERE name = 'with-later-erasures' AND created_at < now()") == 1);
+        service.deleteEntityFromCassette(TYPE, "erased-after-2");
+        service.deleteEntityFromCassette(TYPE, "erased-after-3");
+
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(CassetteLifecycleService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs = new ch.qos.logback.core.read.ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            service.restoreSnapshot("with-later-erasures");
+        } finally {
+            logger.detachAppender(logs);
+        }
+
+        assertThat(logs.list).filteredOn(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                .extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .anySatisfy(m -> assertThat(m).contains("2 erasure(s) recorded after snapshot 'with-later-erasures'"));
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("erased-"));
+    }
+
     Instant instant(String sql) throws Exception {
         try (Statement st = duckDB.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();

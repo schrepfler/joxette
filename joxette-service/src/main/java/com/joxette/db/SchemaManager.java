@@ -132,6 +132,8 @@ public class SchemaManager {
     /**
      * Matcher-editor spec 11.7/11.8 (P1): the deletion ledger. Plain DuckDB tables of the process's config database: the
      * guarantee is single-process until the shared coordination state of spec 19. Digests are keyed HMACs, never the id.
+     * Keep each column on one line, with no multi-line string defaults: the snapshot-restore stripper
+     * ({@code CassetteLifecycleService.excludeDeletionLedgerFromRestore}) drops these tables' CREATE/COPY line by line.
      */
     public static final List<String> ERASURE_LEDGER_DDL = List.of("""
             CREATE TABLE IF NOT EXISTS entity_erasures (

@@ -18,7 +18,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
+import java.util.stream.Stream;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -208,6 +214,55 @@ class CassetteLifecycleServiceRestoreResilienceTest {
         String expected = stripped ? other : null;
         assertThat(Files.readString(dir.resolve("schema.sql"))).isEqualTo(stripped ? expected : other + statement + "\n");
         assertThat(Files.readString(dir.resolve("load.sql"))).isEqualTo(stripped ? expected : statement + "\n" + other);
+    }
+
+    /** A restore reads its snapshot but never writes to it: it can be repeated, and the backup stays as it was taken. */
+    @Test
+    void theSameSnapshotRestoresTwice_andItsFilesAreUnchanged() throws Exception {
+        Path snapshotDir = tempDir.resolve("snapshots").resolve(SNAPSHOT_NAME);
+        Map<Path, String> before = hashes(snapshotDir);
+
+        service.restoreSnapshot(SNAPSHOT_NAME);
+        service.restoreSnapshot(SNAPSHOT_NAME);
+
+        assertThat(hashes(snapshotDir)).isEqualTo(before);
+        assertThat(countRows("general_seed_topic")).isEqualTo(1L);
+        // the staging copies are gone
+        Path staging = tempDir.resolve(CassetteLifecycleService.RESTORE_STAGING_DIR);
+        try (Stream<Path> left = Files.exists(staging) ? Files.list(staging) : Stream.empty()) {
+            assertThat(left).isEmpty();
+        }
+    }
+
+    @Test
+    void eachRestoreStagesItsOwnCopyOfTheTopLevelFiles() throws Exception {
+        Path snapshotDir = tempDir.resolve("snapshots").resolve(SNAPSHOT_NAME);
+        Path staging = tempDir.resolve("staging");
+        Path a = CassetteLifecycleService.stageSnapshotForImport(snapshotDir, staging);
+        Path b = CassetteLifecycleService.stageSnapshotForImport(snapshotDir, staging);
+        try {
+            assertThat(a).isNotEqualTo(b);
+            for (Path copy : List.of(a, b)) {
+                assertThat(copy.resolve("schema.sql")).exists();
+                assertThat(copy.resolve("load.sql")).exists();
+                assertThat(copy.resolve("lake")).doesNotExist();
+            }
+        } finally {
+            CassetteLifecycleService.deleteRecursively(a);
+            CassetteLifecycleService.deleteRecursively(b);
+        }
+        assertThat(a).doesNotExist();
+    }
+
+    private static Map<Path, String> hashes(Path dir) throws Exception {
+        Map<Path, String> out = new TreeMap<>();
+        try (Stream<Path> files = Files.walk(dir)) {
+            for (Path f : files.filter(Files::isRegularFile).toList()) {
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(f));
+                out.put(dir.relativize(f), HexFormat.of().formatHex(digest));
+            }
+        }
+        return out;
     }
 
     private long countRows(String table) throws SQLException {

@@ -765,15 +765,24 @@ public class CassetteLifecycleService {
         // and the finally block resumes nothing — the restore proceeds against whatever
         // recorders are actually live at that moment instead of pausing them first.
         Set<String> pausedTopics = recordingCoordinator.activeTopics();
+        // read before IMPORT DATABASE replaces the snapshots table
+        Optional<Instant> snapshotCreatedAt = snapshotCreatedAt(name);
         log.info("Restore '{}': pausing {} active recorder(s): {}", name, pausedTopics.size(), pausedTopics);
         try {
             recordingCoordinator.stopAll();
-            patchSchemaSqlForRestore(snapshotDir);
-            excludeDeletionLedgerFromRestore(snapshotDir);
-            synchronized (duckDB) {
-                try (Statement st = duckDB.createStatement()) {
-                    st.execute("IMPORT DATABASE '" + snapshotDir + "'");
+            Path staged = stageSnapshotForImport(snapshotDir, snapshotsBase.resolveSibling(RESTORE_STAGING_DIR));
+            try {
+                patchSchemaSqlForRestore(staged);
+                excludeDeletionLedgerFromRestore(staged);
+                synchronized (duckDB) {
+                    try (Statement st = duckDB.createStatement()) {
+                        st.execute("IMPORT DATABASE '" + staged + "'");
+                    }
                 }
+            } finally {
+                deleteRecursively(staged);
+            }
+            synchronized (duckDB) {
                 // A snapshot older than the running schema restores its config tables in their old shape: migrate them
                 // now, in startup order, rather than at the next restart (a legacy tagging-rules table breaks tagging).
                 com.joxette.db.SchemaManager.createConfigTables(duckDB);
@@ -783,6 +792,7 @@ public class CassetteLifecycleService {
                 verifyRestoredRowCounts(name, expectedRowCounts);
             }
             log.info("Snapshot '{}' restored", name);
+            warnAboutErasuresAfterSnapshot(name, snapshotCreatedAt);
         } finally {
             log.info("Restore '{}': resuming {} recorder(s)", name, pausedTopics.size());
             List<String> failedToResume = new ArrayList<>();
@@ -804,6 +814,46 @@ public class CassetteLifecycleService {
                 log.error("Restore '{}': {} of {} recorder(s) failed to resume automatically: {}",
                         name, failedToResume.size(), pausedTopics.size(), failedToResume);
             }
+        }
+    }
+
+    private Optional<Instant> snapshotCreatedAt(String name) throws SQLException {
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement("SELECT created_at FROM snapshots WHERE name = ?")) {
+                ps.setString(1, name);
+                try (ResultSet rs = ps.executeQuery()) {
+                    return rs.next() && rs.getObject(1) != null
+                            ? Optional.of(rs.getObject(1, OffsetDateTime.class).toInstant()) : Optional.empty();
+                }
+            }
+        }
+    }
+
+    /**
+     * The ledger survives a restore but the lake rows don't: data erased after the snapshot is back. Warns with the
+     * number of such erasures (never ids or digests) so they can be repeated.
+     */
+    private void warnAboutErasuresAfterSnapshot(String name, Optional<Instant> createdAt) {
+        if (createdAt.isEmpty()) {
+            log.debug("Restore '{}': no snapshot creation time recorded; erasures after it not counted", name);
+            return;
+        }
+        long erasures;
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement("SELECT count(*) FROM entity_erasures WHERE erased_at > ?")) {
+                ps.setObject(1, createdAt.get().atOffset(java.time.ZoneOffset.UTC));
+                try (ResultSet rs = ps.executeQuery()) {
+                    erasures = rs.next() ? rs.getLong(1) : 0L;
+                }
+            } catch (SQLException e) {
+                log.warn("Restore '{}': could not count the erasures recorded after the snapshot: {}", name, e.getMessage());
+                return;
+            }
+        }
+        if (erasures > 0) {
+            log.warn("Restore '{}': {} erasure(s) recorded after snapshot '{}' ({}) — the restored data includes what they "
+                    + "deleted; repeat those GDPR deletes (entity_erasures lists them by digest only)",
+                    name, erasures, name, createdAt.get());
         }
     }
 
@@ -856,7 +906,7 @@ public class CassetteLifecycleService {
     }
 
     /**
-     * Rewrites the {@code schema.sql} inside a snapshot directory so that
+     * Rewrites the {@code schema.sql} of a staged snapshot copy ({@link #stageSnapshotForImport}) so that
      * {@code IMPORT DATABASE} is idempotent when the Spring context has already
      * created the same sequences, tables, and views.
      *
@@ -874,11 +924,11 @@ public class CassetteLifecycleService {
         }
         try {
             String original = Files.readString(schemaSql);
-            // Sequences: use IF NOT EXISTS to keep the existing sequence (dropping one
+            // Sequences: use IF NOT EXISTS (a snapshot an older build patched in place already says so) to keep the existing sequence (dropping one
             // that a table depends on would require CASCADE and lose the counter).
             // Tables/views/types: use OR REPLACE so data is wiped and schema is refreshed.
             String patched = original
-                    .replace("CREATE SEQUENCE ", "CREATE SEQUENCE IF NOT EXISTS ")
+                    .replaceAll("CREATE SEQUENCE (?!IF NOT EXISTS )", "CREATE SEQUENCE IF NOT EXISTS ")
                     .replace("CREATE TABLE ", "CREATE OR REPLACE TABLE ")
                     .replace("CREATE VIEW ", "CREATE OR REPLACE VIEW ")
                     .replace("CREATE TYPE ", "CREATE OR REPLACE TYPE ")
@@ -891,6 +941,44 @@ public class CassetteLifecycleService {
         }
     }
 
+    /** Sibling of {@code snapshots/}: each restore's patched copy of a snapshot's top-level files, deleted afterwards. */
+    static final String RESTORE_STAGING_DIR = "restore-staging";
+
+    /**
+     * Copies the snapshot's top-level files ({@code schema.sql}, {@code load.sql}, the config tables' data files; not
+     * {@code lake/}) into a fresh directory under {@code stagingParent}, so the restore patches and imports the copy and
+     * never writes to the snapshot: the backup keeps the ledger, and a snapshot restores any number of times. DuckDB
+     * resolves {@code load.sql}'s paths against the directory being imported.
+     */
+    static Path stageSnapshotForImport(Path snapshotDir, Path stagingParent) {
+        Path staged = null;
+        try {
+            Files.createDirectories(stagingParent);
+            staged = Files.createTempDirectory(stagingParent, snapshotDir.getFileName() + "-");
+            try (Stream<Path> files = Files.list(snapshotDir)) {
+                for (Path f : files.filter(Files::isRegularFile).toList()) {
+                    Files.copy(f, staged.resolve(f.getFileName()));
+                }
+            }
+            return staged;
+        } catch (IOException e) {
+            if (staged != null) deleteRecursively(staged);
+            throw new UncheckedIOException("Failed to stage snapshot " + snapshotDir + " for restore", e);
+        }
+    }
+
+    /** Best effort: a staging copy left behind is only disk space, never read again. */
+    static void deleteRecursively(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (Stream<Path> walk = Files.walk(dir)) {
+            for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(p);
+            }
+        } catch (IOException e) {
+            log.warn("Could not delete the restore staging directory {}: {}", dir, e.getMessage());
+        }
+    }
+
     /** {@code CREATE [OR REPLACE] TABLE [IF NOT EXISTS] <name>(} / {@code CREATE [UNIQUE] INDEX … ON <name>(} / {@code COPY <name> FROM}. */
     private static final Pattern RESTORE_STATEMENT_TABLE = Pattern.compile(
             "^\\s*(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?"
@@ -900,7 +988,7 @@ public class CassetteLifecycleService {
 
     /**
      * Keeps the deletion ledger ({@link com.joxette.db.SchemaManager#DELETION_LEDGER_TABLES}) out of a restore: drops
-     * their {@code CREATE} / {@code COPY} statements from the snapshot's {@code schema.sql} and {@code load.sql}, so
+     * their {@code CREATE} / {@code COPY} statements from the staged copy's {@code schema.sql} and {@code load.sql}, so
      * {@code IMPORT DATABASE} neither replaces nor reloads them. Erasures, truncation watermarks, rebuild marks and
      * the ledger's {@code installed_at} recorded after the snapshot therefore survive it.
      *
