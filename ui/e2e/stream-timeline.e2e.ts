@@ -34,6 +34,10 @@ interface Mock {
   follow: URL[]
   range: URL[]
   headerKeys: URL[]
+  matchers: URL[]
+  /** `/config/runtime`'s `joxette.index.read-enabled` (the index is enabled) and the entity types /timeline/fields reports for topics. */
+  indexReads: boolean
+  routedTypes: string[]
   /** Requests that broke the documented server contract (the real server answers 400). */
   violations: string[]
 }
@@ -81,15 +85,19 @@ function parseQuery(u: URL, m: Mock): Query {
   }
   if (topics.length > MAX_TOPICS) m.violations.push(`too many topics: ${topics.length}`)
   for (const t of topics) if (ENTITY_ONLY.has(t)) m.violations.push(`entity_only topic as a topics source: ${t}`)
+  for (const d of [p.get('lanesBy'), p.get('colourBy'), ...p.getAll('filter'), ...p.getAll('dim')]) {
+    if (d?.includes('matcher:') && topics.length === 0) m.violations.push(`matcher dimension needs a topics source: ${u.search}`)
+  }
   const filters = p.getAll('filter').map(raw => {
     const [mode, key, ...rest] = raw.split(':')
     const value = rest.join(':')
+    if (raw.includes('matcher:') && !/^(dim|hide|only):matcher:[a-z][a-z0-9_]*:([0-9]{1,19}|\(none\))$/.test(raw)) m.violations.push(`bad matcher filter: ${raw}`)
     if (value === '') m.violations.push(`empty filter value: ${raw}`)
     return { mode, key, value }
   })
   if (filters.length > 20) m.violations.push('too many filters')
   const dims = p.getAll('dim').map(raw => {
-    const prefixed = /^(header|json|entity):/.test(raw)
+    const prefixed = /^(header|json|entity|matcher):/.test(raw)
     const keyEnd = raw.indexOf(':', prefixed ? raw.indexOf(':') + 1 : 0)
     if (keyEnd < 0 || keyEnd === raw.length - 1) m.violations.push(`bad dim: ${raw}`)
     return { key: raw.slice(0, keyEnd), value: raw.slice(keyEnd + 1) }
@@ -110,6 +118,7 @@ function lanesFor(q: Query): string[] {
   if (q.entityType) return q.lanesBy === `entity:${q.entityType}` ? ['o-1', 'o-2'] : ['orders', 'payments', 'refunds']
   if (q.entity) return q.lanesBy === 'topic' ? ['orders', 'payments'] : ['0']
   if (q.lanesBy === 'partition') return ['0', '1']
+  if (q.lanesBy.startsWith('matcher:')) return ['12', '13']
   if (q.lanesBy === 'topic') return q.topics
   return ['(none)']
 }
@@ -124,7 +133,7 @@ const fullValue = (n: number) => ({ order_id: entityIdOf(n), status: 'PAID', blo
 function rawEvent(q: Query, lane: string, n: number) {
   const t = n * SECOND
   const byPartition = q.lanesBy === 'partition'
-  const topic = q.entityType ? (lane.startsWith('o-') ? 'orders' : lane) : q.entity ? lane : byPartition ? q.topics[0] : lane
+  const topic = q.entityType ? (lane.startsWith('o-') ? 'orders' : lane) : q.entity ? lane : byPartition || q.lanesBy.startsWith('matcher:') ? q.topics[0] : lane
   const partition = byPartition ? Number(lane) : 0
   const routed = topic === 'orders' || topic === 'payments'
   return {
@@ -218,7 +227,7 @@ function mockEvents(q: Query, from: number, to: number, limit: number, start: nu
 }
 
 async function mockBackend(page: Page): Promise<Mock> {
-  const mock: Mock = { density: [], events: [], follow: [], range: [], headerKeys: [], violations: [] }
+  const mock: Mock = { density: [], events: [], follow: [], range: [], headerKeys: [], matchers: [], indexReads: false, routedTypes: [], violations: [] }
   await page.route(`${API}/**`, route => route.fulfill({ json: [] }))      // registered first, matches last
   await page.route(`${API}/v1/topics`, route => route.fulfill({ json: [
     { topic: 'orders', mode: 'both', paused: false, active: true },
@@ -329,11 +338,21 @@ async function mockBackend(page: Page): Promise<Mock> {
     const keys = HEADER_KEYS.filter(k => text === null || k.key.toLowerCase().includes(text.toLowerCase()))
     return route.fulfill({ json: { keys: keys.slice(0, limit), sampled: 2000 } })
   })
+  // The matcher dimension is offered only with index reads on; the labels of its ids (13 is not listed: shown as unknown).
+  await page.route(`${API}/v1/config/runtime`, route => route.fulfill({
+    json: { deployment: { index: { enabled: true, readEnabled: mock.indexReads } }, domain: {} } }))
+  await page.route(`${API}/v1/timeline/matchers**`, route => {
+    const u = new URL(route.request().url())
+    mock.matchers.push(u)
+    if (!u.searchParams.get('topics') || !u.searchParams.get('type')) mock.violations.push(`matchers: topics and type are required: ${u.search}`)
+    return route.fulfill({ json: { type: u.searchParams.get('type'), matchers: mock.indexReads
+      ? [{ id: 12, name: 'marketSet', ordinal: 0, label: 'marketSet' }] : [] } })
+  })
   // The first-visit lanes default and the lanes / colour pickers' entity options.
   await page.route(`${API}/v1/timeline/fields**`, route => {
     const entityType = new URL(route.request().url()).searchParams.get('entityType')
     return route.fulfill({ json: { paths: [{ path: '$.status', present: 1, distinct: 2, sampleValues: ['PAID', 'OPEN'] }],
-      entityTypes: entityType ? [entityType] : [], messageTypes: true, sampled: 10 } })
+      entityTypes: entityType ? [entityType] : entityType === null ? mock.routedTypes : [], messageTypes: true, sampled: 10 } })
   })
   return mock
 }
@@ -846,4 +865,49 @@ test('the topic header shows its first and last recorded message', async ({ page
   await page.goto('/topics/orders')
   await expect(page.getByTestId('topic-stat-first-message')).toContainText('2026-11-01 08:00:00 UTC')
   await expect(page.getByTestId('topic-stat-last-message')).toContainText('2026-12-10 14:30:05 UTC')
+})
+
+test.describe('matcher dimension (P4)', () => {
+  test('with index reads on the picker offers it, lanes and chips show matcher labels, unknown ids show as #?id', async ({ page }) => {
+    const mock = await mockBackend(page)
+    mock.indexReads = true
+    mock.routedTypes = ['order']
+    await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&${src('orders')}`)
+    await page.getByRole('button', { name: 'Lanes: Topic' }).click()
+    const box = page.getByRole('combobox', { name: 'Lanes', exact: true })
+    await box.fill('matcher')
+    await page.getByRole('option', { name: /Matcher · order/ }).click()
+    await expect.poll(() => new URL(page.url()).searchParams.get('p0.lanes')).toBe('matcher:order')
+    await expect.poll(() => lastDensityParam(mock, 'lanesBy')).toBe('matcher:order')
+    await expect(page.getByTestId('stream-lane-12')).toContainText('marketSet')
+    await expect(page.getByTestId('stream-lane-13')).toContainText('#?13')
+    expect(new URL(mock.matchers.at(-1)!).searchParams.get('topics')).toBe('orders')
+    expect(new URL(mock.matchers.at(-1)!).searchParams.get('type')).toBe('order')
+    // A chip keeps the id in the URL and the request, and shows the label.
+    const chip = page.getByTestId('stream-chip')
+    await page.getByRole('combobox', { name: 'Add filter' }).fill('matcher:order:12')
+    await page.keyboard.press('Enter')
+    await expect(chip.getByTestId('stream-chip-value')).toHaveText('marketSet')
+    await expect.poll(() => new URL(page.url()).searchParams.get('p0.f')).toBe('dim:matcher:order:12')
+    expect(mock.violations).toEqual([])
+  })
+
+  test('with index reads off the picker does not offer it, but a saved URL with it still loads', async ({ page }) => {
+    const mock = await mockBackend(page)
+    mock.routedTypes = ['order']
+    await page.goto(`/timeline?${windowQuery(FROM, FROM + HOUR)}&src=${encodeURIComponent('topics:orders')}&lanes=${encodeURIComponent('matcher:order')}`)
+    await expect(page.getByRole('button', { name: 'Lanes: Matcher · order' })).toBeVisible()
+    await expect(page.getByTestId('stream-lane-12')).toContainText('#?12')
+    expect(lastDensityParam(mock, 'lanesBy')).toBe('matcher:order')
+    await page.getByRole('button', { name: 'Lanes: Matcher · order' }).click()
+    await page.getByRole('combobox', { name: 'Lanes', exact: true }).fill('matcher')
+    // the dimension in use stays listed, as an entity one does; none is offered for another type
+    await expect(page.getByRole('option', { name: /Matcher · order/ })).toBeVisible()
+    await page.getByRole('combobox', { name: 'Lanes', exact: true }).fill('')
+    await page.getByRole('option', { name: 'Topic' }).click()
+    await page.getByRole('button', { name: 'Lanes: Topic' }).click()
+    await page.getByRole('combobox', { name: 'Lanes', exact: true }).fill('matcher')
+    await expect(page.getByRole('option', { name: /Matcher/ })).toHaveCount(0)
+    expect(mock.violations).toEqual([])
+  })
 })

@@ -26,6 +26,8 @@ export interface Mock {
   conflictOnce: boolean
   /** Status answers for the next preview requests, consumed in order (`undefined` or an absent entry = a normal answer). */
   previewFailures: ({ status: number; reason?: string; errorCode?: string; field?: string } | undefined)[]
+  /** `joxette.index.read-enabled` as `/config/runtime` reports it (the index is enabled); a test may change it before the page loads. */
+  indexReads: boolean
   /** Every API request no route claimed: a test fails when this is not empty. */
   unmocked: string[]
 }
@@ -76,7 +78,7 @@ const etag = (version: string) => ({ ETag: `"${version}"`, 'Access-Control-Expos
 export async function setup(page: Page, options: { conflictOnce?: boolean } = {}): Promise<Mock> {
   const mock: Mock = {
     previews: [], sessions: [], puts: [], version: 'v1', stored: structuredClone(STORED), conflictOnce: options.conflictOnce ?? false,
-    previewFailures: [], unmocked: [],
+    previewFailures: [], indexReads: false, unmocked: [],
   }
   // registered first, matches last: anything no other route claims is recorded and fails the test
   await page.route(`${API}/**`, (route: Route) => {
@@ -84,6 +86,9 @@ export async function setup(page: Page, options: { conflictOnce?: boolean } = {}
     return route.fulfill(problem(404))
   })
   await page.route(`${API}/v1/topics/feed`, route => route.fulfill({ json: { topic: 'feed', mode: 'both', paused: false, active: true } }))
+  await page.route(`${API}/v1/config/runtime`, route => route.fulfill({
+    json: { deployment: { index: { enabled: true, readEnabled: mock.indexReads } }, domain: {} },
+  }))
   await page.route(`${API}/v1/entities/fixture/sources/feed/matchers`, async route => {
     if (route.request().method() === 'PUT') {
       const body: PutEntry[] = route.request().postDataJSON()
@@ -194,6 +199,20 @@ test.describe('entity matcher editor', () => {
     await page.getByRole('button', { name: 'Close message 0:1' }).click()
     await expect(page.getByRole('tab', { name: '0:1' })).toHaveCount(0)
     await expect(page.getByRole('table', { name: 'Previewed messages' })).toBeVisible()
+  })
+
+  test('the hits & misses lanes link to the timeline by matcher only when index reads are on', async ({ page }) => {
+    const mock = await setup(page)
+    await page.goto('/topics/feed/matchers/fixture')
+    await first(mock)
+    await expect(page.getByRole('table', { name: 'Previewed messages' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Open in timeline by matcher' })).toHaveCount(0)
+
+    mock.indexReads = true
+    await page.reload()
+    const link = page.getByRole('link', { name: 'Open in timeline by matcher' })
+    await expect(link).toBeVisible()
+    await expect(link).toHaveAttribute('href', /\/timeline\?.*p0\.lanes=matcher%3Afixture/)
   })
 
   test('suggestions can be dismissed and accepted', async ({ page }) => {

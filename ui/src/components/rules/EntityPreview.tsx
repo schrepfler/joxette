@@ -10,6 +10,7 @@ import type { Draft } from '../../lib/ruleDraft'
 import type { RuleKind } from '../../lib/ruleKinds'
 import { CoverageTable } from './CoverageTable'
 import { entityLaneCaption, hitsLaneCaption, matcherLaneCaption, PreviewLanes } from './PreviewLanes'
+import { TimelineByMatcherLink } from './TimelineByMatcherLink'
 import { PreviewMessagesTable } from './PreviewMessagesTable'
 import type { PreviewContext } from './RuleEditor'
 
@@ -81,6 +82,7 @@ export function EntityPreview({ ctx, topic, type }: { ctx: PreviewContext; topic
         selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} markOf={markFor(views)} card={ctx.messageCard} fixedView={ctx.lanesView} onViewSettled={ctx.onViewSettled}
         marks={{ plain: `${type} id found`, hollow: `no ${type} id`, outline: 'matchers disagree on the id' }} legendLabel="deciding matcher"
         ariaLabel={byEntity ? 'By entity' : 'Hits and misses'} />
+      {!byEntity && <TimelineByMatcherLink topic={topic} type={type} />}
       {byEntity && lanes.some(l => l.entityId) && (
         <ul aria-label="Entity timelines" className="re-entity-links">
           {lanes.filter(l => l.entityId).map(l => (
