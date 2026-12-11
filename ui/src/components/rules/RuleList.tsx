@@ -273,7 +273,7 @@ function RuleRow({ rule, index, props: p, keysRef, editing, otherEditing, menuOp
 }
 
 /** ARIA menu button popup: focus moves to the first enabled item; ↑/↓ cycle, Escape closes back to the trigger, Tab or a click elsewhere closes. */
-function RowMenu({ label, items, trigger, onClose }: {
+export function RowMenu({ label, items, trigger, onClose }: {
   label: string
   items: { label: string; disabled: boolean; run(): void }[]
   trigger: React.RefObject<HTMLButtonElement | null>

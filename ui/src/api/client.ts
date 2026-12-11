@@ -1,5 +1,3 @@
-import type { TaggingRule } from './ruleEditor'
-
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
 
 /**
@@ -40,12 +38,6 @@ export interface CreateTopicRequest {
 export interface UpdateTopicRequest {
   mode: string
   brokerId?: string | null
-}
-
-export interface AddMatcherRequest {
-  messageType: string
-  idSource: string
-  idExpression: string
 }
 
 export interface EntityTypeConfig {
@@ -447,8 +439,6 @@ export const topicsApi = {
   delete: (topic: string) => request<void>(`/topics/${encodeURIComponent(topic)}`, { method: 'DELETE' }),
   pause: (topic: string) => request<TopicConfig>(`/topics/${encodeURIComponent(topic)}/pause`, { method: 'POST' }),
   resume: (topic: string) => request<TopicConfig>(`/topics/${encodeURIComponent(topic)}/resume`, { method: 'POST' }),
-  addMatcher: (topic: string, body: AddMatcherRequest) =>
-    request<TaggingRule>(`/topics/${encodeURIComponent(topic)}/matchers`, { method: 'POST', body: JSON.stringify(body) }),
 }
 
 // ---- Entities ----
@@ -1350,30 +1340,6 @@ export const brokersApi = {
     request<BrokerTopicInfo[]>(
       `/brokers/${encodeURIComponent(brokerId)}/topics${buildQuery(params ?? {})}`,
     ),
-}
-
-// ---- Matchers ----
-
-export interface MatcherPreviewRequest {
-  key: string | null
-  value: string | null
-  headers: Header[]
-  idSource: string
-  idExpression: string
-}
-
-export interface MatcherPreviewResponse {
-  matched: boolean
-  entityId: string | null
-  error: string | null
-}
-
-export const matchersApi = {
-  preview: (body: MatcherPreviewRequest) =>
-    request<MatcherPreviewResponse>('/matchers/preview', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
 }
 
 // ---- Catalog SQL console ----

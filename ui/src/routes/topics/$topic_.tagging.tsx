@@ -8,6 +8,8 @@ import { TimeWindowBar } from '../../components/TimeWindowBar'
 import { useEditorSearch } from '../../components/rules/editorSearch'
 import { EntityOnlyNote, useTopicRuleSources } from '../../components/rules/editorSources'
 import { useEditorWindow } from '../../components/rules/editorWindow'
+import { SuppliedMessageNotes } from '../../components/rules/SuppliedMessageNotes'
+import { useSuppliedMessage } from '../../components/rules/useSuppliedMessage'
 import { RuleEditor, type StoredList } from '../../components/rules/RuleEditor'
 import {
   TaggingPreview, taggingPick, taggingRuleFromSuggestion, taggingSaveSummary, taggingStats, taggingVerdict, taggingViews,
@@ -33,6 +35,7 @@ function TaggingEditorPage() {
   const sources = useTopicRuleSources(topic)
   const source = sources.recordSource
   const [search, setSearch] = useEditorSearch()
+  const handed = useSuppliedMessage()
   const [windowRefresh, setWindowRefresh] = useState(0)
   // the record source follows the topic's mode: the window waits for it, so it isn't resolved (and sampled) twice
   const win = useEditorWindow(source, search.data === 'window' && sources.ready, windowRefresh)
@@ -74,9 +77,14 @@ function TaggingEditorPage() {
         valuePaths={normaliseFieldSuggestions(sources.fieldPaths, 'jayway')}
         headerKeys={headerKeys}
         views={['hits']}
-        search={search} onSearch={setSearch} supplied={null} window={win} onRefreshWindow={() => setWindowRefresh(n => n + 1)}
+        search={search} onSearch={setSearch} supplied={handed.message} window={win} onRefreshWindow={() => setWindowRefresh(n => n + 1)}
         windowBar={<TimeWindowBar compact />}
-        banners={() => <EntityOnlyNote sources={sources} />}
+        banners={() => (
+          <>
+            <SuppliedMessageNotes data={search.data} handed={handed} />
+            <EntityOnlyNote sources={sources} />
+          </>
+        )}
         emptyText="No tagging rules: messages get no message type. Pick a field in a message or accept a suggestion."
         summary={({ draft, preview }) => taggingSaveSummary({ topic, resp: preview, count: draft.rules.length })}
         stats={(resp, draft) => taggingStats(resp, draft)}

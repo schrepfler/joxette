@@ -1,10 +1,11 @@
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import React, { useState, useEffect } from 'react'
-import { brokersApi, type PeekMessage } from '../../api/client'
+import { brokersApi, topicsApi, type PeekMessage } from '../../api/client'
 import { Layout } from '../../components/Layout'
 import { LoadingSpinner } from '../../components/LoadingSpinner'
 import { ErrorMessage } from '../../components/ErrorMessage'
+import { BuildRuleMenu } from '../../components/rules/BuildRuleMenu'
 
 export const Route = createFileRoute('/brokers/$brokerId_/topics/$topic')({
   component: TopicPeekPage,
@@ -26,7 +27,8 @@ function tryPrettyJson(value: string): string {
 
 function TopicPeekPage() {
   const { brokerId, topic } = Route.useParams()
-  const navigate = useNavigate()
+  // the editors need a recorded topic: the header link only shows for one (the per-message menu offers to record it)
+  const recorded = useQuery({ queryKey: ['topics', topic], queryFn: () => topicsApi.get(topic), retry: false })
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
 
@@ -63,15 +65,9 @@ function TopicPeekPage() {
             >
               {autoRefresh ? 'Auto-refresh: On' : 'Auto-refresh: Off'}
             </button>
-            <button
-              style={primaryBtnStyle}
-              onClick={() => void navigate({
-                to: '/brokers/$brokerId/topics/$topic/playground',
-                params: { brokerId, topic },
-              })}
-            >
-              Test Matcher
-            </button>
+            {recorded.isSuccess && (
+              <Link to="/topics/$topic/tagging" params={{ topic }} style={primaryBtnStyle}>Edit tagging rules</Link>
+            )}
           </div>
         </div>
       </div>
@@ -129,7 +125,7 @@ function TopicPeekPage() {
                     {expandedIdx === idx && (
                       <tr>
                         <td colSpan={6} style={{ ...tdStyle, background: '#f7fafc', padding: '0.75rem 1rem' }}>
-                          <ExpandedRow msg={msg} brokerId={brokerId} topic={topic} />
+                          <ExpandedRow msg={msg} topic={topic} />
                         </td>
                       </tr>
                     )}
@@ -144,9 +140,7 @@ function TopicPeekPage() {
   )
 }
 
-function ExpandedRow({ msg, brokerId, topic }: { msg: PeekMessage; brokerId: string; topic: string }) {
-  const navigate = useNavigate()
-
+function ExpandedRow({ msg, topic }: { msg: PeekMessage; topic: string }) {
   return (
     <div>
       {msg.valueEncoding === 'base64' && (
@@ -191,21 +185,7 @@ function ExpandedRow({ msg, brokerId, topic }: { msg: PeekMessage; brokerId: str
         <div style={{ marginBottom: '0.75rem', fontSize: 12, color: '#a0aec0', fontStyle: 'italic' }}>No headers</div>
       )}
 
-      <button
-        style={primaryBtnSmall}
-        onClick={() => void navigate({
-          to: '/brokers/$brokerId/topics/$topic/playground',
-          params: { brokerId, topic },
-          state: {
-            key: msg.key,
-            value: msg.value,
-            valueEncoding: msg.valueEncoding,
-            headers: msg.headers,
-          } as never,
-        })}
-      >
-        Test this message in playground
-      </button>
+      <BuildRuleMenu topic={topic} message={msg} />
     </div>
   )
 }

@@ -10,6 +10,8 @@ import { EntityPreview, entityRuleStats, entityVerdict } from '../../components/
 import { useEditorSearch } from '../../components/rules/editorSearch'
 import { fieldPathsQuery } from '../../components/rules/editorSources'
 import { useEditorWindow } from '../../components/rules/editorWindow'
+import { SuppliedMessageNotes } from '../../components/rules/SuppliedMessageNotes'
+import { useSuppliedMessage } from '../../components/rules/useSuppliedMessage'
 import { RuleEditor, type StoredList } from '../../components/rules/RuleEditor'
 import { saveSummary } from '../../lib/previewModel'
 import { draftStorageKey, isRenameOnly, renames } from '../../lib/ruleDraft'
@@ -39,6 +41,7 @@ function EntityMatcherEditorPage() {
   const recordSource: StreamSource = entityOnly ? { kind: 'entityType', type: entityType } : { kind: 'topics', topics: [topic] }
   const fieldsQ = useQuery({ ...fieldPathsQuery(entityOnly ? { entityType } : { topic }), enabled: topicQ.isFetched })
   const [search, setSearch] = useEditorSearch()
+  const handed = useSuppliedMessage()
   const [windowRefresh, setWindowRefresh] = useState(0)
   // the record source follows the topic's mode: the window waits for it, so it isn't resolved (and sampled) twice
   const win = useEditorWindow(recordSource, search.data === 'window' && topicQ.isFetched, windowRefresh)
@@ -55,6 +58,7 @@ function EntityMatcherEditorPage() {
 
   const banners = (resp: PreviewResponseBody | null) => (
     <>
+      <SuppliedMessageNotes data={search.data} handed={handed} />
       {resp?.warnings.some(w => w.field === 'entities') && <div className="re-banner warn">{GENERAL_MODE}</div>}
       {resp && !resp.indexEnabled && (
         <div className="re-banner">The metadata index is off: matchers still route entity rows; indexed fields are not written.</div>
@@ -92,7 +96,7 @@ function EntityMatcherEditorPage() {
         valuePaths={normaliseFieldSuggestions(fieldsQ.data ?? [], 'jayway')}
         headerKeys={headerKeys}
         views={['hits', 'entity']}
-        search={search} onSearch={setSearch} supplied={null} window={win} onRefreshWindow={() => setWindowRefresh(n => n + 1)}
+        search={search} onSearch={setSearch} supplied={handed.message} window={win} onRefreshWindow={() => setWindowRefresh(n => n + 1)}
         windowBar={<TimeWindowBar compact />}
         banners={banners}
         emptyText={`No matchers: ${entityType} ids can't be extracted from this topic. Pick a field in a message or accept a suggestion.`}
