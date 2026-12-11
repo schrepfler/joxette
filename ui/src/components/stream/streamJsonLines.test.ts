@@ -1,13 +1,38 @@
 import { describe, expect, it } from 'vitest'
 import type { FilterChip } from '../../api/streamTimeline'
 import {
-  ARRAY_LIMIT, chipActive, chipForHeader, jsonLines, microTime, pathId, previewValue, toggleValueChip,
+  ARRAY_LIMIT, chipActive, foldablePaths, chipForHeader, jsonLines, microTime, pathId, previewValue, toggleValueChip,
 } from './streamJsonLines'
 
-const render = (v: unknown, expanded?: Set<string>) =>
-  jsonLines(v, expanded).map(l => ' '.repeat(l.indent) + (l.key !== undefined ? `${JSON.stringify(l.key)}: ` : '') + l.text + l.suffix)
+const render = (v: unknown, expanded?: Set<string>, collapsed?: Set<string>) =>
+  jsonLines(v, expanded, collapsed).map(l => ' '.repeat(l.indent) + (l.key !== undefined ? `${JSON.stringify(l.key)}: ` : '') + l.text + l.suffix)
 
 describe('jsonLines', () => {
+  it('collapses an object or array to one line with its size, keeping the comma', () => {
+    const v = { a: { x: 1, y: 2 }, b: [1, 2, 3], c: 4 }
+    expect(render(v, undefined, new Set([pathId(['a']), pathId(['b'])]))).toEqual([
+      '{', '  "a": {…}  2 keys,', '  "b": […]  3 items,', '  "c": 4', '}',
+    ])
+  })
+
+  it.each([
+    [['a'], { id: pathId(['a']), size: 2, collapsed: false }],
+    [['b'], { id: pathId(['b']), size: 1, collapsed: false }],
+  ])('offers a fold toggle on the opening line of %j', (path, fold) => {
+    const lines = jsonLines({ a: { x: 1, y: 2 }, b: [{ z: 1 }] })
+    expect(lines.find(l => l.text !== '}' && l.text !== ']' && JSON.stringify(l.path) === JSON.stringify(path) && l.kind === 'p')?.fold).toEqual(fold)
+  })
+
+  it('never folds the root or an empty node', () => {
+    const lines = jsonLines({ a: {}, b: [] })
+    expect(lines.filter(l => l.fold)).toEqual([])
+  })
+
+  it('lists every foldable path, for collapse all', () => {
+    expect(foldablePaths({ a: { x: [1] }, b: [], c: [{ d: 1 }] })).toEqual(
+      [pathId(['a']), pathId(['a', 'x']), pathId(['c']), pathId(['c', 0])])
+  })
+
   it('gives the lines of JSON.stringify(v, null, 2) for nested objects and arrays', () => {
     const v = { a: 1, b: { c: 'x', d: [true, null, { e: 2.5 }] }, f: [], g: {} }
     expect(render(v).join('\n')).toBe(JSON.stringify(v, null, 2))

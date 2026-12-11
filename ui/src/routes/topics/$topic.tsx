@@ -40,6 +40,8 @@ import type { FragmentDefinition } from '../../transforms/types'
 import { SequenceQueryPanel } from '../../components/SequenceQueryPanel'
 import { OpenFullPageLink } from '../../components/OpenFullPageLink'
 import { openLive } from '../../stores/openLive'
+import { streamTimelineApi } from '../../api/streamTimeline'
+import { fmtUtcInstant } from '../../lib/utcInstant'
 import { TopicTimeline, InlineTimelineFrame } from '../../components/stream/DatasetTimelines'
 import { DatasetSummaryPanel, type DatasetSummarySelection } from '../../components/DatasetSummaryPanel'
 
@@ -147,6 +149,12 @@ function TopicDetailPage() {
   const statsQuery = useQuery({
     queryKey: ['cassettes', 'topics', topic, 'stats'],
     queryFn: () => cassettesApi.getTopicStats(topic),
+  })
+
+  // The recorded span: first and last Kafka timestamps (min/max over the table, like the timeline's Fit).
+  const rangeQuery = useQuery({
+    queryKey: ['timeline', 'range', 'topics', topic],
+    queryFn: ({ signal }) => streamTimelineApi.range({ kind: 'topics', topics: [topic] }, signal),
   })
 
   const recordsQuery = useQuery({
@@ -436,10 +444,14 @@ function TopicDetailPage() {
               {statsQuery.data && [
                 ['records', statsQuery.data.rowCount.toLocaleString()],
                 ['size', formatBytes(statsQuery.data.estimatedSizeBytes), sizeHint(statsQuery.data)],
+                ...(rangeQuery.data ? [
+                  ['first message', fmtUtcInstant(rangeQuery.data.from), 'Kafka timestamp of the oldest recorded message'],
+                  ['last message', fmtUtcInstant(rangeQuery.data.to), 'Kafka timestamp of the newest recorded message'],
+                ] : []),
                 ['table', statsQuery.data.tableName],
                 ['mode', topicQuery.data.mode],
               ].map(([k, v, hint]) => (
-                <div key={k} title={hint} data-testid={`topic-stat-${k}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <div key={k} title={hint} data-testid={`topic-stat-${k.replace(' ', '-')}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span
                     style={{
                       fontFamily: 'var(--font-body)',

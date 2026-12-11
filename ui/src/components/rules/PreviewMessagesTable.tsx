@@ -36,12 +36,14 @@ function utcTime(ts: string): string {
  * Spec 7.5: the accessible equivalent of the canvas (virtual rows, {@link VirtualRowsTable}). Each row's position is a button
  * (in tab order, `aria-pressed` when selected); a click anywhere on the row selects it too.
  */
-export function PreviewMessagesTable({ views, labels, show, messageType, selectedKey, onSelect, compareNote = null, onShow, onMessageType }: {
+export function PreviewMessagesTable({ views, labels, show, messageType, selectedKey, onSelect, onOpen = onSelect, compareNote = null, onShow, onMessageType }: {
   views: MessageView[]
   labels: string[]
   show: ShowFilter
   messageType: string | null
   selectedKey: string | null
+  /** The partition:offset button: selects and opens the message in its tab (defaults to onSelect). */
+  onOpen?(key: string): void
   onSelect(key: string): void
   /** Set when stored ids were not compared: why ("stored ids not compared — the window is too large"); cells show "—". */
   compareNote?: string | null
@@ -54,7 +56,7 @@ export function PreviewMessagesTable({ views, labels, show, messageType, selecte
   const compared = views.some(v => v.storedIds != null)
   const columns: RowColumn<MessageView>[] = [
     { id: 'time', header: 'Time', cell: v => utcTime(v.result.timestamp) },
-    { id: 'position', header: 'Partition:offset', cell: v => <SelectMessageButton messageKey={v.key} selected={selectedKey === v.key} onSelect={onSelect} /> },
+    { id: 'position', header: 'Partition:offset', cell: v => <SelectMessageButton messageKey={v.key} selected={selectedKey === v.key} onSelect={onOpen} /> },
     { id: 'messageType', header: 'Message type', cell: v => v.messageType ?? NO_TYPE },
     { id: 'draftId', header: 'Draft id', cell: v => v.draftId ?? '—' },
     { id: 'winner', header: 'Deciding matcher', cell: v => (v.winner == null ? '—' : matcherLabel(labels, v.winner)) },

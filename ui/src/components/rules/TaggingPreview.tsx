@@ -1,6 +1,6 @@
 import type { PreviewMessageResult, PreviewResponseBody, PreviewSuggestion } from '../../api/ruleEditor'
 import type { StreamEvent } from '../../api/streamTimeline'
-import { fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, plural, sampleLine, type PreviewLane } from '../../lib/previewModel'
+import { byTime, fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, plural, sampleLine, type PreviewLane } from '../../lib/previewModel'
 import type { Draft, NewRule } from '../../lib/ruleDraft'
 import { PreviewLanes } from './PreviewLanes'
 import type { ShowFilter } from './PreviewMessagesTable'
@@ -89,10 +89,10 @@ function lane(topic: string, key: string, label: string, vs: TaggingView[], extr
   return {
     key, label, total: vs.length, matched: vs.filter(v => v.draftType != null).length,
     uncovered: vs.filter(v => v.draftType == null).length, conflicts: 0, entityId: null, isOther: false, otherValues: 0,
-    events: vs.map((v): StreamEvent => ({
+    events: byTime(vs.map((v): StreamEvent => ({
       topic, partition: v.result.partition, offset: v.result.offset, timestamp: v.result.timestamp, recordedAt: v.result.timestamp,
       key: null, messageType: v.storedType, lane: key, colour: v.draftType ?? MISS, entity: null, preview: null,
-    })),
+    }))),
     ...extra,
   }
 }
@@ -184,8 +184,9 @@ export function TaggingPreview({ ctx, topic }: { ctx: PreviewContext; topic: str
         {entityNote ? " · stored types not compared (entity rows can carry their matcher's name)" : ''}
       </div>
       <PreviewLanes topic={topic} lanes={lanes} caption={l => `${l.label} · ${fmtCount(l.total)}`} selectedKey={ctx.selectedKey}
-        onSelect={ctx.onSelect} legendLabel="draft type" ariaLabel="Message types"
+        onSelect={ctx.onSelect} card={ctx.messageCard} fixedView={ctx.lanesView} onViewSettled={ctx.onViewSettled} marks={{ plain: 'type found', hollow: 'no type' }} legendLabel="draft type" ariaLabel="Message types"
         markOf={e => (byKey.get(`${e.partition}:${e.offset}`)?.draftType == null ? 'hollow' : null)} />
+      {ctx.messagesTabs(
       <div className="re-messages">
         <div className="re-toggles">
           <label className="rl-field">Show
@@ -199,9 +200,10 @@ export function TaggingPreview({ ctx, topic }: { ctx: PreviewContext; topic: str
             {views.length === 1 ? 'message' : 'messages'}
           </span>
         </div>
-        <VirtualRowsTable rows={rows} columns={taggingColumns(ctx.selectedKey, ctx.onSelect)} selectedKey={ctx.selectedKey}
+        <VirtualRowsTable rows={rows} columns={taggingColumns(ctx.selectedKey, ctx.onOpen)} selectedKey={ctx.selectedKey}
           onSelect={ctx.onSelect} ariaLabel="Previewed messages" />
       </div>
+      , 'Messages')}
     </>
   )
 }

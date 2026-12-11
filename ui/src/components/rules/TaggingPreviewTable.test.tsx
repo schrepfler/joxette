@@ -20,10 +20,10 @@ const resp = (messages: PreviewMessageResult[], extra: Partial<PreviewResponseBo
   compare: null, suggestions: [], suggestionsTruncated: false, suggestionsCapped: false, typeHits: [], ...extra,
 })
 
-function ctxOf(preview: PreviewResponseBody, search: Partial<EditorSearch> = {}, onSearch = vi.fn(), onSelect = vi.fn()): PreviewContext {
+function ctxOf(preview: PreviewResponseBody, search: Partial<EditorSearch> = {}, onSearch = vi.fn(), onSelect = vi.fn(), onOpen = vi.fn()): PreviewContext {
   return {
     preview, stale: false, draft: newDraft('v', []), labels: [], search: { view: 'hits', data: 'window', sel: null, show: 'all', ...search },
-    onSearch, selectedKey: '0:3', onSelect, mode: { data: 'window', from: 0, to: 1 }, requested: 2000,
+    onSearch, selectedKey: '0:3', onSelect, mode: { data: 'window', from: 0, to: 1 }, requested: 2000, onOpen, messageCard: () => null, messagesTabs: t => t, lanesView: null,
   }
 }
 
@@ -40,9 +40,9 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('TaggingPreview messages table', () => {
   it('renders a bounded window of virtual rows out of 2000, with the P1 table semantics', () => {
-    const onSelect = vi.fn()
+    const onOpen = vi.fn()
     const many = resp(Array.from({ length: 2000 }, (_, i) => msg(i, 'a', i % 2 ? 'a' : 'b')))
-    wrap(<TaggingPreview ctx={ctxOf(many, {}, vi.fn(), onSelect)} topic="feed" />)
+    wrap(<TaggingPreview ctx={ctxOf(many, {}, vi.fn(), vi.fn(), onOpen)} topic="feed" />)
     const table = screen.getByRole('table', { name: 'Previewed messages' })
     expect(table.getAttribute('aria-rowcount')).toBe('2001')
     expect(within(table).getAllByRole('columnheader').map(h => [h.textContent, h.getAttribute('scope')])).toEqual([
@@ -54,7 +54,7 @@ describe('TaggingPreview messages table', () => {
     expect(rows[0].getAttribute('aria-rowindex')).toBe('2')
     expect(within(table).getByRole('button', { name: 'Select message 0:3' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(within(table).getByRole('button', { name: 'Select message 0:4' }))
-    expect(onSelect).toHaveBeenLastCalledWith('0:4')
+    expect(onOpen).toHaveBeenLastCalledWith('0:4')
     expect(screen.getByText('2,000 messages')).toBeTruthy()
   })
 

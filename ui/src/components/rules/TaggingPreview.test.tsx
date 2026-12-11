@@ -38,6 +38,12 @@ describe('TaggingPreview model', () => {
     expect(lanes.map(l => [l.key, l.total])).toEqual([['(no type)', 1], ['marketSet', 1], ['resultSet', 1]])
   })
 
+  it('orders each lane\'s events by time (a newest-first sample still clicks on the canvas)', () => {
+    const at = (offset: number, second: number) => msg(offset, 'm', 'marketSet', 0, { timestamp: `2026-12-07T10:00:0${second}Z` })
+    const lanes = taggingLanes('feed', taggingViews(resp([at(3, 3), at(1, 1), at(2, 2)])))
+    expect(lanes[0].events.map(e => e.offset)).toEqual([1, 2, 3])
+  })
+
   it('verdict and save summary', () => {
     expect(taggingVerdict(taggingViews(r)[1])).toEqual(['type resultSet · stored x (would change)'])
     expect(mergeFieldPaths([['$.value.a', '$.value.b'], undefined, ['$.value.b', '$.value.c']])).toEqual(['$.value.a', '$.value.b', '$.value.c'])

@@ -6,8 +6,9 @@ import type { ReactNode } from 'react'
 import { ruleEditorApi, type PreviewSuggestion } from '../../api/ruleEditor'
 import { entityLanes, hitsLanes, matcherLabel, type MessageView } from '../../lib/previewModel'
 import { CoverageTable } from './CoverageTable'
-import { entityLaneCaption, hitsLaneCaption, PreviewLanes, sampleView, storedElsewhere } from './PreviewLanes'
+import { cardLeft, entityLaneCaption, hitsLaneCaption, MarkShapeKey, PreviewLanes, sampleView, storedElsewhere } from './PreviewLanes'
 import { filterViews, PreviewMessagesTable } from './PreviewMessagesTable'
+import { JsonValue } from './JsonValue'
 import { SelectedMessagePanel } from './SelectedMessagePanel'
 import { dismissedKey, SuggestionsPanel } from './SuggestionsPanel'
 
@@ -83,7 +84,7 @@ describe('SelectedMessagePanel', () => {
   it('read-only offers no picks', () => {
     wrap(<SelectedMessagePanel topic="feed" source={{ kind: 'topics', topics: ['feed'] }} view={null} supplied={supplied}
       verdict={[]} pick={{ mode: 'jayway', noun: 'matcher', takenNames: [] }} onPick={() => {}} readOnly />)
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(screen.queryAllByRole('button', { name: /^Use / })).toHaveLength(0)
   })
 
   it('a sampled message is fetched by position, from the entity type that holds it', async () => {
@@ -386,7 +387,7 @@ describe('PreviewLanes', () => {
       { x: 0, y: 0, left: 0, top: 0, width: 800, height: 300, right: 800, bottom: 300, toJSON: () => ({}) } as DOMRect)
     const lanes = hitsLanes('feed', views, ['marketSet'])
     wrap(<PreviewLanes topic="feed" lanes={lanes} caption={hitsLaneCaption} selectedKey={null} onSelect={() => {}}
-      markOf={() => null} legendLabel="deciding matcher" ariaLabel="Hits and misses" />)
+      markOf={() => null} marks={{ plain: "id found", hollow: "no id" }} legendLabel="deciding matcher" ariaLabel="Hits and misses" />)
     const region = screen.getByRole('region', { name: 'Hits and misses' })
     expect(within(region).getByTestId('stream-lane-marketSet').getAttribute('aria-label')).toBe('marketSet · 3 matched · 1 conflict')
     expect(screen.getByTestId('stream-canvas').closest('[aria-hidden="true"]')).toBeTruthy()
@@ -395,5 +396,51 @@ describe('PreviewLanes', () => {
     expect(screen.queryByTestId('stream-lane-coverage')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 hidden lane' }))
     return waitFor(() => expect(screen.getByTestId('stream-lane-coverage')).toBeTruthy())
+  })
+})
+
+describe('lane mark card and key', () => {
+  it.each([
+    [100, 1000, 112],
+    [0, 1000, 12],
+    [900, 1000, 560], // kept inside the lanes: 1000 - 440
+    [100, 300, 0], // narrower than the card: flush left
+  ])('cardLeft(%i, width %i) = %i', (x, width, left) => {
+    expect(cardLeft(x, width)).toBe(left)
+  })
+
+  it.each([
+    [{ plain: 'fixture id found', hollow: 'no fixture id', outline: 'matchers disagree on the id' }, ['fixture id found', 'no fixture id', 'matchers disagree on the id']],
+    [{ plain: 'type found', hollow: 'no type' }, ['type found', 'no type']],
+  ])('names each mark shape: %j', (marks, texts) => {
+    render(<MarkShapeKey marks={marks} />)
+    const key = screen.getByLabelText('Mark shapes')
+    expect([...key.querySelectorAll('span')].map(s => s.textContent)).toEqual(texts)
+  })
+})
+
+describe('JsonValue folding', () => {
+  const raw = '{"coverage":{"fixtureId":"14782025","live":true},"list":[1,2]}'
+  it('collapses and expands one node, and all of them', () => {
+    render(<JsonValue raw={raw} />)
+    const value = screen.getByRole('group', { name: 'Value' })
+    expect(value.textContent).toContain('"fixtureId"')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse "coverage"' }))
+    expect(value.textContent).not.toContain('"fixtureId"')
+    expect(value.textContent).toContain('{…}  2 keys')
+    expect(screen.getByRole('button', { name: 'Expand "coverage"' }).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand "coverage"' }))
+    expect(value.textContent).toContain('"fixtureId"')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }))
+    expect(value.textContent).toContain('[…]  2 items')
+    expect(value.textContent).not.toContain('"fixtureId"')
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }))
+    expect(value.textContent).toContain('"fixtureId"')
+  })
+
+  it('shows a non-JSON value as text, with no fold controls', () => {
+    render(<JsonValue raw="plain text" textNote={<div>not JSON</div>} />)
+    expect(screen.getByText('plain text')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Collapse all' })).toBeNull()
   })
 })

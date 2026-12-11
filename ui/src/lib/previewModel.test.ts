@@ -62,6 +62,19 @@ describe('previewModel', () => {
     expect(lanes[2].events.map(e => e.colour)).toEqual(['miss'])
   })
 
+  // The canvas hit test binary-searches a lane's events by time: a newest-first sample ("latest 500") must still click.
+  it.each([
+    ['matcherLanes', (v: ReturnType<typeof messageViews>) => matcherLanes('feed', v, labels, 'fixture')],
+    ['hitsLanes', (v: ReturnType<typeof messageViews>) => hitsLanes('feed', v, labels)],
+    ['entityLanes', (v: ReturnType<typeof messageViews>) => entityLanes('feed', v, labels, 'fixture')],
+  ] as const)('%s orders each lane\'s events by time, whatever the sample order', (_name, build) => {
+    const views = messageViews(resp([msg(5, 'm', '1', 0), msg(3, 'm', '1', 0), msg(4, 'm', null, null), msg(1, 'm', '1', 0), msg(2, 'm', null, null)]), 'fixture')
+    for (const l of build(views)) {
+      const times = l.events.map(e => Date.parse(e.timestamp))
+      expect(times).toEqual([...times].sort((a, b) => a - b))
+    }
+  })
+
   it.each([
     [[null, null], false],
     [[null, 'marketSet'], true],

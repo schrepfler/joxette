@@ -833,3 +833,17 @@ test('panning an inline timeline does not scroll the page back to the top', asyn
   expect(Math.abs((await page.evaluate(() => window.scrollY)) - before)).toBeLessThanOrEqual(2)
   expect(mock.violations).toEqual([])
 })
+
+test('the topic header shows its first and last recorded message', async ({ page }) => {
+  await mockBackend(page)
+  await page.route(`${API}/v1/topics/orders`, route => route.fulfill({ json: {
+    topic: 'orders', mode: 'both', paused: false, active: true, retentionDays: 90, startFrom: 'latest' } }))
+  await page.route(`${API}/v1/cassettes/topics/orders/stats`, route => route.fulfill({ json: {
+    tableName: 'general_orders', rowCount: 1000, estimatedSizeBytes: 123456, flushedSizeBytes: 100000, inlinedRows: 200 } }))
+  // Registered last, so it answers before the computed range mock.
+  await page.route(`${API}/v1/timeline/range**`, route => route.fulfill({ json: {
+    from: '2026-11-01T08:00:00.123456Z', to: '2026-12-10T15:30:05+01:00' } }))
+  await page.goto('/topics/orders')
+  await expect(page.getByTestId('topic-stat-first-message')).toContainText('2026-11-01 08:00:00 UTC')
+  await expect(page.getByTestId('topic-stat-last-message')).toContainText('2026-12-10 14:30:05 UTC')
+})

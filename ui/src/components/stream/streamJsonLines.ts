@@ -32,13 +32,19 @@ export interface JsonLine {
   chip?: FilterChip
   /** A fold toggle for the array at `path`: how many items it hides (0 once expanded). */
   more?: { id: string; hidden: number; expanded: boolean }
+  /** A collapse toggle on a non-empty, non-root object or array's opening (or collapsed) line: entries it holds. */
+  fold?: { id: string; size: number; collapsed: boolean }
 }
 
 /** The id of an array's fold state: its path, so a key "0" and an index 0 differ. */
 export const pathId = (path: (string | number)[]): string => JSON.stringify(path)
 
-/** The lines of JSON.stringify(value, null, 2), one per line, each scalar a possible filter. */
-export function jsonLines(value: unknown, expanded: ReadonlySet<string> = new Set()): JsonLine[] {
+/**
+ * The lines of JSON.stringify(value, null, 2), one per line, each scalar a possible filter. A path in `collapsed` (by
+ * {@link pathId}) shows as one line, `{…}  2 keys` / `[…]  3 items`.
+ */
+export function jsonLines(value: unknown, expanded: ReadonlySet<string> = new Set(),
+  collapsed: ReadonlySet<string> = new Set()): JsonLine[] {
   const lines: JsonLine[] = []
   const punct = (indent: number, text: string, path: (string | number)[], key?: string): JsonLine =>
     ({ indent, key, kind: 'p', text, suffix: '', path, jsonPath: toJsonPath(path), clickable: false })
@@ -50,8 +56,16 @@ export function jsonLines(value: unknown, expanded: ReadonlySet<string> = new Se
         lines.push({ ...punct(indent, list ? '[]' : '{}', path, key), suffix: comma })
         return
       }
-      lines.push(punct(indent, list ? '[' : '{', path, key))
       const id = pathId(path)
+      const foldable = path.length > 0
+      if (foldable && collapsed.has(id)) {
+        const size = `${entries.length} ${list ? (entries.length === 1 ? 'item' : 'items') : (entries.length === 1 ? 'key' : 'keys')}`
+        lines.push({ ...punct(indent, `${list ? '[…]' : '{…}'}  ${size}`, path, key), suffix: comma,
+          fold: { id, size: entries.length, collapsed: true } })
+        return
+      }
+      lines.push({ ...punct(indent, list ? '[' : '{', path, key),
+        ...(foldable ? { fold: { id, size: entries.length, collapsed: false } } : {}) })
       const open = expanded.has(id)
       const folded = list && entries.length > ARRAY_LIMIT && !open
       const shown = folded ? entries.slice(0, ARRAY_LIMIT) : entries
@@ -75,13 +89,28 @@ export function jsonLines(value: unknown, expanded: ReadonlySet<string> = new Se
   return lines
 }
 
+/** Every path {@link jsonLines} can collapse (non-empty objects and arrays below the root), for "Collapse all". */
+export function foldablePaths(value: unknown): string[] {
+  const out: string[] = []
+  const walk = (node: unknown, path: (string | number)[]) => {
+    if (node === null || typeof node !== 'object') return
+    const entries: [string | number, unknown][] = Array.isArray(node) ? node.map((item, i) => [i, item]) : Object.entries(node)
+    if (entries.length === 0) return
+    if (path.length > 0) out.push(pathId(path))
+    for (const [k, item] of entries) walk(item, [...path, k])
+  }
+  walk(value, [])
+  return out
+}
+
 export type ValuePreview = { kind: 'json'; value: unknown; lines: JsonLine[] } | { kind: 'text'; text: string }
 
 /** A record value: JSON (raw or base64) as lines; anything else (text, binary as base64) as one block. */
-export function previewValue(raw: string | null, expanded: ReadonlySet<string> = new Set()): ValuePreview | null {
+export function previewValue(raw: string | null, expanded: ReadonlySet<string> = new Set(),
+  collapsed: ReadonlySet<string> = new Set()): ValuePreview | null {
   if (raw === null) return null
   const parsed = tryParseValue(raw)
-  return parsed ? { kind: 'json', value: parsed.parsed, lines: jsonLines(parsed.parsed, expanded) } : { kind: 'text', text: raw }
+  return parsed ? { kind: 'json', value: parsed.parsed, lines: jsonLines(parsed.parsed, expanded, collapsed) } : { kind: 'text', text: raw }
 }
 
 /** The backend's HEADER_KEY allowlist (StreamLimits). */

@@ -1,4 +1,3 @@
-import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Header } from '../../api/client'
 import { ruleEditorApi, type SuppliedMessage } from '../../api/ruleEditor'
@@ -7,11 +6,15 @@ import type { MessageView } from '../../lib/previewModel'
 import type { NewRule } from '../../lib/ruleDraft'
 import { HEADER_NAME } from '../../lib/ruleKinds'
 import { fieldPathOf, jaywayPath, proposeFieldName, proposeFieldType } from '../../lib/rulePaths'
-import { previewValue, type JsonLine } from '../stream/streamJsonLines'
+import type { JsonLine } from '../stream/streamJsonLines'
+import { JsonValue } from './JsonValue'
 import './rules.css'
 
 /** What a pick becomes: a Jayway rule (entity matcher, tagging rule) or an indexed field (allowlisted path, name and type). */
 export interface PickTarget { mode: 'jayway' | 'field'; noun: string; takenNames: string[] }
+
+/** The panel's accessible name. */
+export const SELECTED_PANEL_LABEL = 'Selected message'
 
 const SCALAR = new Set(['s', 'n', 'b'])
 
@@ -20,6 +23,21 @@ function pickLine(line: JsonLine, pick: PickTarget): NewRule | null {
   const expression = fieldPathOf(line)
   if (!expression) return null
   return { name: proposeFieldName(line.path, pick.takenNames), source: 'value', expression, type: proposeFieldType(JSON.parse(line.text)) }
+}
+
+/**
+ * A sampled message's value and headers by position from /timeline/record (aborted when the selection changes); an
+ * entity-sampled message (entity_only topic) is read from the entity type that holds it (spec 6.1). Disabled for a
+ * supplied message. The panel and the lanes' message card share the query.
+ */
+export function useMessageRecord(topic: string, source: StreamSource, view: MessageView | null, supplied: SuppliedMessage | null) {
+  const recordSource: StreamSource = view?.result.storedIn ? { kind: 'entityType', type: view.result.storedIn } : source
+  return useQuery({
+    queryKey: ['preview-record', topic, JSON.stringify(recordSource), view?.key, view?.result.timestamp],
+    enabled: !supplied && view != null,
+    queryFn: ({ signal }) => ruleEditorApi.record(topic, recordSource,
+      { partition: view!.result.partition, offset: view!.result.offset, timestamp: view!.result.timestamp }, signal),
+  })
 }
 
 /**
@@ -38,25 +56,10 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
   onPick(rule: NewRule): void
   readOnly: boolean
 }) {
-  // an entity-sampled message (entity_only topic) is read from the entity type that holds it (spec 6.1)
-  const recordSource: StreamSource = view?.result.storedIn ? { kind: 'entityType', type: view.result.storedIn } : source
-  const record = useQuery({
-    queryKey: ['preview-record', topic, JSON.stringify(recordSource), view?.key, view?.result.timestamp],
-    enabled: !supplied && view != null,
-    queryFn: ({ signal }) => ruleEditorApi.record(topic, recordSource,
-      { partition: view!.result.partition, offset: view!.result.offset, timestamp: view!.result.timestamp }, signal),
-  })
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const toggle = (id: string) => setExpanded(prev => {
-    const next = new Set(prev)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    return next
-  })
+  const record = useMessageRecord(topic, source, view, supplied)
   const value = supplied ? supplied.value : record.data?.value ?? null
-  const preview = useMemo(() => previewValue(value, expanded), [value, expanded])
   if (!supplied && !view) {
-    return <section className="re-panel" aria-label="Selected message"><div>Select a message to see it here.</div></section>
+    return <section className="re-panel" aria-label={SELECTED_PANEL_LABEL}><div>Select a message to see it here.</div></section>
   }
   const gone = !supplied && record.isSuccess && record.data === null
   const headers: Header[] = supplied ? supplied.headers : record.data?.headers ?? []
@@ -71,7 +74,7 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
     ? { name: proposeFieldName(['key'], pick.takenNames), source: 'key', expression: null, type: 'string' }
     : { name: null, source: 'key', expression: null })
   return (
-    <section className="re-panel" aria-label="Selected message">
+    <section className="re-panel" aria-label={SELECTED_PANEL_LABEL}>
       {view && (
         <div>
           Partition {view.result.partition} · offset {view.result.offset} · {view.result.timestamp}
@@ -109,39 +112,21 @@ export function SelectedMessagePanel({ topic, source, view, supplied, verdict, p
               </ul>
             </>
           )}
-          {preview?.kind === 'text' && (
-            <>
-              <div className="rl-stat">value-source rules need a JSON value</div>
-              <pre className="re-json">{preview.text}</pre>
-            </>
-          )}
-          {preview?.kind === 'json' && field && !readOnly && (
-            <div id="sm-field-note" className="rl-stat">
-              Lines marked — are outside the indexed-field path subset (at most 6 steps, plain names) and cannot become fields.
-            </div>
-          )}
-          {preview?.kind === 'json' && (
-            <div className="re-json" role="group" aria-label="Value" aria-describedby={field ? 'sm-field-note' : undefined}>
-              {preview.lines.map((line, i) => {
-                const pickable = SCALAR.has(line.kind) && line.path.length > 0 && !readOnly
-                const offered = pickable ? pickLine(line, pick) : null
-                return (
-                  <div key={i} className="re-json-line" style={{ paddingLeft: line.indent * 7 }}>
-                    {line.key !== undefined && <span>{JSON.stringify(line.key)}: </span>}
-                    {line.more
-                      ? <button type="button" className="re-pick" aria-expanded={line.more.expanded} onClick={() => toggle(line.more!.id)}>{line.text}</button>
-                      : <><span>{line.text}</span>{line.suffix}</>}
-                    {offered?.expression && (
-                      <button type="button" className="re-pick" onClick={() => onPick(offered)}>Use as {pick.noun}: {offered.expression}</button>
-                    )}
-                    {pickable && !offered && field && (
-                      <span className="re-pick" title="outside the indexed-field path subset" aria-hidden="true">—</span>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
+          <JsonValue key={view?.key ?? 'supplied'} raw={value} describedBy={field ? 'sm-field-note' : undefined}
+            textNote={<div className="rl-stat">value-source rules need a JSON value</div>}
+            jsonNote={field && !readOnly ? (
+              <div id="sm-field-note" className="rl-stat">
+                Lines marked — are outside the indexed-field path subset (at most 6 steps, plain names) and cannot become fields.
+              </div>
+            ) : null}
+            extra={line => {
+              const pickable = SCALAR.has(line.kind) && line.path.length > 0 && !readOnly
+              const offered = pickable ? pickLine(line, pick) : null
+              if (offered?.expression) {
+                return <button type="button" className="re-pick" onClick={() => onPick(offered)}>Use as {pick.noun}: {offered.expression}</button>
+              }
+              return pickable && field ? <span className="re-pick" title="outside the indexed-field path subset" aria-hidden="true">—</span> : null
+            }} />
         </>
       )}
     </section>

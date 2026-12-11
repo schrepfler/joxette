@@ -82,11 +82,20 @@ export interface PreviewLane {
   otherValues: number
 }
 
+/**
+ * A lane's events in time order (then partition, offset): the canvas hit test binary-searches them by time, and a
+ * "latest N" sample comes newest first.
+ */
+export function byTime(events: StreamEvent[]): StreamEvent[] {
+  const at = new Map(events.map(e => [e, Date.parse(e.timestamp)]))
+  return events.sort((a, b) => at.get(a)! - at.get(b)! || a.partition - b.partition || a.offset - b.offset)
+}
+
 function lane(topic: string, key: string, label: string, views: MessageView[], labels: string[],
   extra: Partial<PreviewLane> = {}): PreviewLane {
   return {
     key, label,
-    events: views.map(v => eventOf(topic, v, key, colourOf(v, labels))),
+    events: byTime(views.map(v => eventOf(topic, v, key, colourOf(v, labels)))),
     total: views.length,
     matched: views.filter(v => v.winner != null).length,
     uncovered: views.filter(v => v.winner == null).length,

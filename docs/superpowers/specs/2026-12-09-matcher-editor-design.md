@@ -475,6 +475,24 @@ copy.
   every message would sit in one `(none)` lane), the lanes are instead one per deciding matcher, in list order, then
   "No <type> id" for the misses; captions "marketSet · 458 messages · 2 conflicts". A "Lanes by: deciding matcher /
   message type" switch above the lanes overrides the choice (local state, not in the URL).
+- **Message card and mark key:** clicking a mark selects it (as before) and floats a read-only card next to the click:
+  position, the draft's verdict lines and the value, with "Open in a tab". Esc, × or a press outside closes it; the
+  selection stays. Selecting from a table opens no card.
+- **Sample by panning:** panning or zooming the lanes samples the new view once the view has been still for 600 ms
+  (the last change wins): the app's time window becomes the view (as panning the stream timeline does) and the
+  preview switches to the Timeline window data (up to 2000 messages spread evenly, the existing window sample). A
+  window sample's lanes show its window, so the view doesn't jump when the sample arrives. A supplied message
+  (`data=message`) is never re-sampled. Going back to "Latest 500" uses the newest messages again.
+- **Message tabs:** below the lanes, the tables are the first tab ("Messages"); each opened message gets its own
+  closable tab (`partition:offset`, at most 10: opening another closes the oldest one not shown) holding the
+  selected-message panel and its "Use as …" picks. A message opens from the card's "Open in a tab" or a table row's
+  partition:offset button (which also selects it); a plain row click only selects. A supplied message (`data=message`)
+  has a fixed first tab, shown by default. A tab outlives a new sample (the snapshot, with a note when the sample no
+  longer holds it). Tabs are local state, not in the URL. Arrow keys / Home / End move between tabs, Delete closes one.
+- **JSON folding:** every non-empty object and array below the root folds (▾/▸, `{…}  2 keys`, `[…]  3 items`), plus
+  "Collapse all" / "Expand all", in the card and the tabs; a new message starts expanded. Under the legend a key names the mark shapes: solid line = id found, hollow = no id, outlined =
+  matchers disagree (tagging: type found / no type). Each lane's events are kept in time order (the canvas hit test
+  binary-searches them; a "latest N" sample arrives newest first).
 - **Renderer:** the stream timeline's `StreamCanvas` with `CanvasLane.mode = 'events'` and `StreamEvent`s synthesized
   from the preview messages (`lane` = message type, `colour` = the deciding matcher's label or `miss`), plus
   `StreamLanes` for the gutter (pin and hide are local state). `ColourLegend` shows the matcher labels (`matcherLabel`:

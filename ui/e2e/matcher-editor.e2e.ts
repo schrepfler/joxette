@@ -160,6 +160,42 @@ test.describe('entity matcher editor', () => {
     await expect.poll(async () => (await canvas.boundingBox())?.height ?? 0).toBeGreaterThan(200)
   })
 
+  test('clicking a lane mark floats its message (folding JSON); Esc closes it; Open in a tab gives it a tab', async ({ page }) => {
+    const mock = await setup(page)
+    await page.goto('/topics/feed/matchers/fixture')
+    await first(mock)
+    await expect(page.getByLabel('Mark shapes')).toContainText('no fixture id')
+    const canvas = page.getByTestId('stream-canvas').first()
+    await expect.poll(async () => (await canvas.boundingBox())?.height ?? 0).toBeGreaterThan(200)
+    const box = (await canvas.boundingBox())!
+    // The sample spans T+1s..T+2s, padded by 1 s each side: message 1 sits at a third of the width. Find its lane.
+    const card = page.getByRole('dialog', { name: 'Message' })
+    let lastY = 0
+    for (let y = 28 + 18; y < box.height && !(await card.isVisible()); y += 36) {
+      lastY = y
+      await canvas.click({ position: { x: box.width / 3, y } })
+    }
+    await expect(card).toContainText('Partition 0 · offset 1')
+    await expect(card.getByLabel('Value')).toContainText('"fixtureId": "14782025"')
+    await card.getByRole('button', { name: 'Collapse "coverage"' }).click()
+    await expect(card.getByLabel('Value')).toContainText('{…}  1 key')
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+    // Open in a tab: the tables stay one tab away, the message gets its own tab with its picks.
+    await canvas.click({ position: { x: box.width / 3, y: lastY } })
+    await card.getByRole('button', { name: 'Open in a tab' }).click()
+    await expect(card).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: '0:1' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('tabpanel')).toContainText('Partition 0 · offset 1')
+    await expect(page.getByRole('table', { name: 'Previewed messages' })).toHaveCount(0)
+    await page.getByRole('tab', { name: 'Messages' }).click()
+    await expect(page.getByRole('table', { name: 'Previewed messages' })).toBeVisible()
+    await page.getByRole('tab', { name: '0:1' }).click()
+    await page.getByRole('button', { name: 'Close message 0:1' }).click()
+    await expect(page.getByRole('tab', { name: '0:1' })).toHaveCount(0)
+    await expect(page.getByRole('table', { name: 'Previewed messages' })).toBeVisible()
+  })
+
   test('suggestions can be dismissed and accepted', async ({ page }) => {
     const mock = await setup(page)
     await page.goto('/topics/feed/matchers/fixture')
@@ -265,6 +301,32 @@ test.describe('entity matcher editor', () => {
     await expect.poll(() => mock.previews.length).toBe(before + 2)
     await expect(page.getByText('Waiting')).toHaveCount(0)
     expect(mock.previews).toHaveLength(before + 2)
+  })
+
+  test('panning the lanes into the past samples the new view once, when the panning stops', async ({ page }) => {
+    const mock = await setup(page)
+    await page.goto('/topics/feed/matchers/fixture')
+    await expect(page.getByText('1 of 2 messages get a fixture id')).toBeVisible()
+    const before = mock.previews.length
+    const canvas = page.getByTestId('stream-canvas').first()
+    await expect.poll(async () => (await canvas.boundingBox())?.height ?? 0).toBeGreaterThan(200)
+    const box = (await canvas.boundingBox())!
+    // two drags to the right (into the past) in quick succession: one sample, of where the view ended up
+    for (const dx of [150, 150]) {
+      await page.mouse.move(box.x + 200, box.y + 100)
+      await page.mouse.down()
+      await page.mouse.move(box.x + 200 + dx, box.y + 100, { steps: 5 })
+      await page.mouse.up()
+    }
+    await expect.poll(() => mock.previews.length).toBe(before + 1)
+    const sampled = mock.previews.at(-1)!
+    expect(sampled).toMatchObject({ sample: 2000, spread: 'even' })
+    // the sample spanned T+1s..T+2s padded to T..T+3s: 300 of the canvas' px back is about a third of that earlier
+    expect(Date.parse(sampled.from)).toBeLessThan(T)
+    expect(Date.parse(sampled.to)).toBeLessThan(T + 3000)
+    await expect(page).toHaveURL(/data=window/)
+    await page.waitForTimeout(1000)
+    expect(mock.previews).toHaveLength(before + 1)
   })
 
   test('Timeline window waits for the recorded range, then samples the window evenly once', async ({ page }) => {

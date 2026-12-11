@@ -15,6 +15,9 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { selectedKeyOf, type EditorSearch } from './editorSearch'
 import { RuleList } from './RuleList'
 import { SaveSummaryDialog } from './SaveSummaryDialog'
+import { setWindow, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
+import { MessageCard } from './MessageCard'
+import { afterClose, MESSAGES_TAB, MessageTabs, openTab } from './MessageTabs'
 import { SelectedMessagePanel, type PickTarget } from './SelectedMessagePanel'
 import { SuggestionsPanel } from './SuggestionsPanel'
 import { VersionConflictDialog } from './VersionConflictDialog'
@@ -34,6 +37,16 @@ export interface PreviewContext {
   onSelect(key: string | null): void
   mode: PreviewMode
   requested: number
+  /** Selects a message and opens it in its own tab below the lanes. */
+  onOpen(key: string): void
+  /** The floating card for a lane mark's message (`<partition>:<offset>`); null when the key is not in the preview. */
+  messageCard(key: string, onClose: () => void): ReactNode
+  /** The lanes' view for the current sample: a window sample's window; null for the sample's own span. */
+  lanesView: { t0: number; t1: number } | null
+  /** Panning or zooming the lanes settled on a view: sample it (a window sample of that range). Absent for a supplied message. */
+  onViewSettled?(view: { t0: number; t1: number }): void
+  /** The preview's tables as the first tab ("Messages"), followed by the opened messages' tabs. */
+  messagesTabs(tables: ReactNode, messagesLabel: string): ReactNode
 }
 
 export interface RuleEditorProps {
@@ -157,6 +170,9 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const [dialog, setDialog] = useState<null | 'summary' | 'discard'>(null)
   const [rebased, setRebased] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Opened message tabs (snapshots, so a tab outlives a new sample) and the shown tab; null: the default one.
+  const [openTabs, setOpenTabs] = useState<MessageView[]>([])
+  const [shownTab, setShownTab] = useState<string | null>(null)
   const savingRef = useRef(false)
   const idBase = useId()
   const [saveProblem, setSaveProblem] = useState<{ problem: ApiProblem; draft: Draft } | null>(null)
@@ -219,10 +235,26 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const hasErrors = issues.some(i => i.severity === 'error')
   const views = preview.data ? messageViews(preview.data, p.scope) : []
   const selectedKey = selectedKeyOf(p.search.sel) ?? (mode.data === 'message' ? views[0]?.key ?? null : null)
-  const selected = views.find(v => v.key === selectedKey) ?? null
   const onSelect = (key: string | null) => {
     const v = key ? views.find(x => x.key === key) : null
     p.onSearch({ sel: v ? `${v.key}@${Date.parse(v.result.timestamp)}` : null })
+  }
+  // A supplied message (data=message) has its own tab, first and not closable, shown by default.
+  const suppliedView = mode.data === 'message' ? views[0] ?? null : null
+  const tabs = suppliedView && !openTabs.some(t => t.key === suppliedView.key) ? [suppliedView, ...openTabs] : openTabs
+  const shown = shownTab !== null && (shownTab === MESSAGES_TAB || tabs.some(t => t.key === shownTab)) ? shownTab
+    : suppliedView?.key ?? MESSAGES_TAB
+  /** Selects a message and opens it in a tab (the card's "Open in a tab", a table's partition:offset button). */
+  const onOpen = (key: string) => {
+    const v = views.find(x => x.key === key)
+    if (!v) return
+    onSelect(key)
+    setOpenTabs(t => openTab(t, v, key))
+    setShownTab(key)
+  }
+  const onCloseTab = (key: string) => {
+    setShownTab(afterClose(tabs, key, shown))
+    setOpenTabs(t => t.filter(x => x.key !== key))
   }
 
   async function onSaveError(e: unknown, d: Draft) {
@@ -312,6 +344,38 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const ctx: PreviewContext = {
     preview: preview.data, stale: preview.stale, draft, labels, search: p.search, onSearch: p.onSearch, selectedKey, onSelect, mode,
     requested,
+    onOpen,
+    lanesView: mode.data === 'window' ? { t0: mode.from, t1: mode.to } : null,
+    onViewSettled: mode.data === 'message' ? undefined : view => {
+      // the app's window becomes the view (as panning the stream timeline does), and the preview samples it
+      setWindow(Math.round(view.t0), Math.round(view.t1), URL_SPAN_BOUNDS)
+      if (p.search.data !== 'window') p.onSearch({ data: 'window' })
+    },
+    messageCard: (key, onClose) => {
+      const view = views.find(v => v.key === key)
+      return view ? (
+        <MessageCard topic={p.topic} source={p.recordSource} view={view} supplied={mode.data === 'message' ? p.supplied : null}
+          verdict={p.verdict(view, preview.data, labels)} onClose={onClose} onOpen={() => { onClose(); onOpen(key) }} />
+      ) : null
+    },
+    messagesTabs: (tables, messagesLabel) => (
+      <MessageTabs messagesLabel={messagesLabel} tabs={tabs} shown={shown} closable={key => key !== suppliedView?.key}
+        onShow={setShownTab} onClose={onCloseTab} renderMessage={tab => {
+          // the current sample's copy when it still holds the message (fresh verdict), else the tab's snapshot
+          const current = views.find(v => v.key === tab.key)
+          return (
+            <>
+              {!current && <div className="re-banner">Not in the current sample: the draft's result is from when the tab was opened.</div>}
+              <SelectedMessagePanel key={tab.key} topic={p.topic} source={p.recordSource} view={current ?? tab}
+                supplied={tab.key === suppliedView?.key ? p.supplied : null} verdict={p.verdict(current ?? tab, current ? preview.data : null, labels)}
+                pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }}
+                onPick={rule => add(p.adaptPick ? p.adaptPick(rule) : rule)} readOnly={locked} />
+            </>
+          )
+        }}>
+        {tables}
+      </MessageTabs>
+    ),
   }
   const positioned = (r: DraftRule, rules: DraftRule[]) => {
     const i = rules.indexOf(r)
@@ -407,9 +471,6 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
               <div className="re-banner">Nothing recorded in this window: widen it in the window bar.</div>
             )}
             {p.renderPreview(ctx)}
-            <SelectedMessagePanel topic={p.topic} source={p.recordSource} view={selected}
-              supplied={mode.data === 'message' ? p.supplied : null} verdict={p.verdict(selected, preview.data, labels)}
-              pick={{ ...p.pick, takenNames: draft.rules.map(r => r.name ?? '').filter(Boolean) }} onPick={rule => add(p.adaptPick ? p.adaptPick(rule) : rule)} readOnly={locked} />
           </>
         )}
         </section>

@@ -123,7 +123,7 @@ describe('FieldsPreview', () => {
     const draft = newDraft('v', rules)
     return {
       preview, stale: false, draft, labels: rules.map(r => r.name ?? ''), search, onSearch: vi.fn(), selectedKey: null, onSelect: vi.fn(),
-      mode: { data: 'latest' }, requested: 500, ...extra,
+      mode: { data: 'latest' }, requested: 500, onOpen: vi.fn(), messageCard: () => null, messagesTabs: t => t, lanesView: null, ...extra,
     }
   }
 
@@ -153,6 +153,6 @@ describe('FieldsPreview', () => {
     render(<FieldsPreview ctx={c} />)
     expect(screen.getByText('3 of 4 messages')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Select message 0:2' }))
-    expect(c.onSelect).toHaveBeenCalledWith('0:2')
+    expect(c.onOpen).toHaveBeenCalledWith('0:2')
   })
 })

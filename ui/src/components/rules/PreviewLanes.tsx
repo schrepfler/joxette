@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { StreamEvent } from '../../api/streamTimeline'
 import { fmtCount, MISS, type MessageView, type PreviewLane } from '../../lib/previewModel'
 import { ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS } from '../../stores/timeWindow'
@@ -13,6 +13,10 @@ import './rules.css'
 
 const LANE_HEIGHT = 36
 const LIMITS = { minMs: ABS_MIN_SPAN_MS, maxMs: ABS_MAX_SPAN_MS }
+/** Quiet time after the last pan or zoom before the view is sampled. */
+export const SETTLE_MS = 600
+const CARD_W = 440
+const CARD_GAP = 12
 const plural = (n: number, one: string, many: string) => `${fmtCount(n)} ${n === 1 ? one : many}`
 
 /** The sample's own span (spec 7.5: the view is the sample, not the global window). */
@@ -71,7 +75,29 @@ export function entityLaneCaption(l: PreviewLane, views: MessageView[], compared
  * Spec 7.5/7.6: the stream timeline's canvas, gutter and legend over synthesized events. Pin and hide are local; the
  * canvas is aria-hidden (the coverage and messages tables are the accessible path).
  */
-export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, markOf, legendLabel, ariaLabel }: {
+/** What the mark shapes mean in this preview; `outline` only where conflicts exist. */
+export interface MarkKey { plain: string; hollow: string; outline?: string }
+
+/** The legend's key to the mark shapes, drawn like the canvas draws them (streamDraw drawLaneMarkers). */
+export function MarkShapeKey({ marks }: { marks: MarkKey }) {
+  const svg = (children: ReactNode) => <svg width="10" height="14" viewBox="0 0 10 14" aria-hidden="true">{children}</svg>
+  return (
+    <div className="re-mark-key" aria-label="Mark shapes">
+      <span>{svg(<rect x="4" y="2" width="2" height="10" fill="currentColor" />)}{marks.plain}</span>
+      <span>{svg(<rect x="3.5" y="2.5" width="3" height="9" fill="none" stroke="currentColor" />)}{marks.hollow}</span>
+      {marks.outline && (
+        <span>{svg(<><rect x="4" y="3" width="2" height="8" fill="currentColor" /><rect x="1.5" y="0.5" width="7" height="13" fill="none" stroke="currentColor" /></>)}{marks.outline}</span>
+      )}
+    </div>
+  )
+}
+
+/** Where the card goes: right of and below the click, kept inside the lanes' width. */
+export function cardLeft(x: number, width: number): number {
+  return Math.max(0, Math.min(x + CARD_GAP, width - CARD_W))
+}
+
+export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, markOf, marks, card, legendLabel, ariaLabel, fixedView = null, onViewSettled }: {
   topic: string
   lanes: PreviewLane[]
   caption(l: PreviewLane): string
@@ -79,11 +105,18 @@ export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, mar
   selectedKey: string | null
   onSelect(key: string | null): void
   markOf: (e: StreamEvent) => 'hollow' | 'outline' | null
+  marks: MarkKey
+  /** A clicked mark's floating message card (PreviewContext.messageCard). */
+  card?(key: string, onClose: () => void): ReactNode
   legendLabel: string
   ariaLabel: string
+  /** The view to show for this sample (a window sample: its window); null: the sample's own span. */
+  fixedView?: View | null
+  /** Called once panning or zooming has stopped for {@link SETTLE_MS}: the editor samples that view. */
+  onViewSettled?(view: View): void
 }) {
   const colors = useMemo(() => readStreamColors(), [])
-  const span = sampleView(lanes)
+  const span = fixedView ?? sampleView(lanes)
   const spanKey = `${span.t0}:${span.t1}`
   const [view, setView] = useState<View>(span)
   // A new sample resets the view (adjusted during render, not in an effect, so the old view is never drawn).
@@ -97,6 +130,41 @@ export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, mar
   const [hidden, setHidden] = useState<string[]>([])
   const [highlight, setHighlight] = useState<string | null>(null)
   const [hover, setHover] = useState<string | null>(null)
+  // Pan and zoom sample the new view once they stop (spec 7.5): the last change wins.
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const settled = useRef(onViewSettled)
+  settled.current = onViewSettled
+  useEffect(() => () => { if (settle.current) clearTimeout(settle.current) }, [])
+  const changeView = (v: View) => {
+    setView(v)
+    if (!settled.current) return
+    if (settle.current) clearTimeout(settle.current)
+    settle.current = setTimeout(() => { settle.current = null; settled.current?.(v) }, SETTLE_MS)
+  }
+  // The card opens only from a click on a mark (not from the tables); it stays where the mark was clicked.
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const pointer = useRef<{ x: number; y: number } | null>(null)
+  const [cardAt, setCardAt] = useState<{ key: string; x: number; y: number } | null>(null)
+  const openCard = cardAt && cardAt.key === selectedKey ? cardAt : null
+  useEffect(() => {
+    if (!openCard) return
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node
+      if (cardRef.current?.contains(t)) return
+      if (t instanceof HTMLCanvasElement && wrapRef.current?.contains(t)) return // a click on the canvas re-anchors or closes it
+      setCardAt(null)
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [openCard])
+  const select = (e: StreamEvent | null) => {
+    const key = e ? `${e.partition}:${e.offset}` : null
+    const at = pointer.current
+    pointer.current = null
+    setCardAt(key && at ? { key, ...at } : null)
+    onSelect(key)
+  }
   const shown = [...lanes.filter(l => pinned.includes(l.key)), ...lanes.filter(l => !pinned.includes(l.key))]
     .filter(l => !hidden.includes(l.key))
   const hiddenNow = hidden.filter(k => lanes.some(l => l.key === k)).length
@@ -111,6 +179,10 @@ export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, mar
   }))
   return (
     <section className="re-panel" aria-label={ariaLabel}>
+      <div className="re-lanes-wrap" ref={wrapRef} onPointerUpCapture={e => {
+        const r = wrapRef.current!.getBoundingClientRect()
+        pointer.current = { x: e.clientX - r.left, y: e.clientY - r.top }
+      }}>
       <div className="re-lanes">
         <StreamLanes lanes={gutter} laneHeight={LANE_HEIGHT} scrollTop={scrollTop} onScroll={setScrollTop} palette={colors.palette}
           onPin={k => setPinned(p => (p.includes(k) ? p.filter(x => x !== k) : [...p, k]))}
@@ -120,11 +192,18 @@ export function PreviewLanes({ topic, lanes, caption, selectedKey, onSelect, mar
           <StreamCanvas lanes={canvasLanes} view={view} live={false} stepSeconds={1} laneHeight={LANE_HEIGHT} scrollTop={scrollTop}
             limits={LIMITS} compact selectedKey={selectedKey ? `${topic}:${selectedKey}` : null} trace={[]} isDimmed={() => false}
             colourOfValue={colourOfValue} colourBy={legendLabel} highlight={highlight} onHoverColour={setHover} markOf={markOf}
-            onView={v => setView(v)} onSelect={e => onSelect(e ? `${e.partition}:${e.offset}` : null)} />
+            onView={changeView} onSelect={select} />
         </div>
+      </div>
+      {openCard && card && (
+        <div ref={cardRef} style={{ position: 'absolute', zIndex: 20, left: cardLeft(openCard.x, wrapRef.current?.clientWidth ?? CARD_W), top: openCard.y + CARD_GAP, width: CARD_W, maxWidth: '100%' }}>
+          {card(openCard.key, () => setCardAt(null))}
+        </div>
+      )}
       </div>
       <ColourLegend dimension={{ kind: 'preview', label: legendLabel }} entries={colourLegend(canvasLanes, view, 1)}
         current={hover} onHighlight={setHighlight} />
+      <MarkShapeKey marks={marks} />
       {hiddenNow > 0 && (
         <button type="button" onClick={() => setHidden([])}>Show {hiddenNow} hidden lane{hiddenNow === 1 ? '' : 's'}</button>
       )}

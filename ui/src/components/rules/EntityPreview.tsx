@@ -80,7 +80,8 @@ export function EntityPreview({ ctx, topic, type }: { ctx: PreviewContext; topic
         </div>
       )}
       <PreviewLanes topic={topic} lanes={lanes} caption={caption}
-        selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} markOf={markFor(views)} legendLabel="deciding matcher"
+        selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} markOf={markFor(views)} card={ctx.messageCard} fixedView={ctx.lanesView} onViewSettled={ctx.onViewSettled}
+        marks={{ plain: `${type} id found`, hollow: `no ${type} id`, outline: 'matchers disagree on the id' }} legendLabel="deciding matcher"
         ariaLabel={byEntity ? 'By entity' : 'Hits and misses'} />
       {byEntity && lanes.some(l => l.entityId) && (
         <ul aria-label="Entity timelines" className="re-entity-links">
@@ -93,7 +94,7 @@ export function EntityPreview({ ctx, topic, type }: { ctx: PreviewContext; topic
           ))}
         </ul>
       )}
-      <EntityTables ctx={ctx} views={views} note={note} />
+      {ctx.messagesTabs(<EntityTables ctx={ctx} views={views} note={note} />, 'Messages')}
     </>
   )
 }
@@ -105,7 +106,7 @@ function EntityTables({ ctx, views, note }: { ctx: PreviewContext; views: Messag
     <>
       <CoverageTable rows={coverageRows(views, ctx.labels)} selected={typeFilter} onSelect={setTypeFilter} />
       <PreviewMessagesTable views={views} labels={ctx.labels} show={ctx.search.show} messageType={typeFilter}
-        selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} compareNote={note}
+        selectedKey={ctx.selectedKey} onSelect={ctx.onSelect} onOpen={ctx.onOpen} compareNote={note}
         onShow={show => ctx.onSearch({ show })} onMessageType={setTypeFilter} />
     </>
   )

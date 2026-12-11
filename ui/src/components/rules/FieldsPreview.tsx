@@ -152,6 +152,7 @@ export function FieldsPreview({ ctx }: { ctx: PreviewContext }) {
           ))}
         </tbody>
       </table>
+      {ctx.messagesTabs(
       <div className="re-messages">
         <div className="re-toggles">
           <label className="rl-field">Show
@@ -165,9 +166,10 @@ export function FieldsPreview({ ctx }: { ctx: PreviewContext }) {
             {messages.length === 1 ? 'message' : 'messages'}
           </span>
         </div>
-        <VirtualRowsTable rows={shown} columns={fieldColumns(names.length, ctx.selectedKey, ctx.onSelect)} selectedKey={ctx.selectedKey}
+        <VirtualRowsTable rows={shown} columns={fieldColumns(names.length, ctx.selectedKey, ctx.onOpen)} selectedKey={ctx.selectedKey}
           onSelect={ctx.onSelect} ariaLabel="Previewed messages" />
       </div>
+      , 'Messages')}
     </>
   )
 }
