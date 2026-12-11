@@ -44,7 +44,20 @@ describe('TaggingPreview model', () => {
     expect(taggingSaveSummary({ topic: 'feed', resp: r, count: 2 }).lines).toEqual([
       'They apply to messages recorded from now on: new general rows (and new entity rows whose matcher is unnamed) get the new labels. Stored rows keep theirs.',
       '1 of the 3 previewed messages would get another message type than the stored one',
-      '1 messages stay without a type',
+      '1 message stays without a type',
+    ])
+  })
+
+  it('pluralises the save summary counts', () => {
+    const one = resp([msg(1, 'x', 'resultSet', 0)])
+    expect(taggingSaveSummary({ topic: 'feed', resp: one, count: 1 }).lines.slice(1)).toEqual([
+      '1 of the 1 previewed message would get another message type than the stored one',
+      '0 messages stay without a type',
+    ])
+    const two = resp([msg(1, null, null, null), msg(2, null, null, null)], { truncated: true })
+    expect(taggingSaveSummary({ topic: 'feed', resp: two, count: 1 }).lines.slice(1)).toEqual([
+      '0 of the 2 evaluated messages would get another message type than the stored one',
+      '2 messages stay without a type',
     ])
   })
 })
@@ -65,7 +78,7 @@ describe('TaggingPreview: entity_only topics', () => {
     expect(taggingSaveSummary({ topic: 'feed', resp: e, count: 1 }).lines).toEqual([
       'They apply to messages recorded from now on: new general rows (and new entity rows whose matcher is unnamed) get the new labels. Stored rows keep theirs.',
       'Stored types not compared: this topic records entity_only, and an entity row\'s type can be its matcher\'s name',
-      '1 messages stay without a type',
+      '1 message stays without a type',
     ])
   })
 })

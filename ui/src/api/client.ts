@@ -59,12 +59,6 @@ export interface MatcherConfig {
   idExpression: string
 }
 
-export interface PatchMatcherRequest {
-  messageType?: string
-  idSource?: string
-  idExpression?: string
-}
-
 export interface EntitySourceConfig {
   entityType: string
   topic: string
@@ -457,8 +451,6 @@ export const entitiesApi = {
     request<EntitySourceConfig>(`/entities/${encodeURIComponent(type)}/sources`, { method: 'POST', body: JSON.stringify(body) }),
   deleteSource: (type: string, topic: string) =>
     request<void>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}`, { method: 'DELETE' }),
-  updateMatcher: (type: string, topic: string, id: number, body: PatchMatcherRequest) =>
-    request<MatcherConfig>(`/entities/${encodeURIComponent(type)}/sources/${encodeURIComponent(topic)}/matchers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 }
 
 // ---- Cassettes ----

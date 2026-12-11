@@ -45,6 +45,21 @@ describe('TaggingRulesSummary', () => {
     expect(screen.getByRole('link', { name: 'Edit tagging rules' }).getAttribute('href')).toBe('/topics/feed/tagging')
   })
 
+  it('is a region named by its heading, with column headers', async () => {
+    api.getTaggingRules.mockResolvedValue({ version: 'v1', items: [
+      { topic: 'feed', id: 4, ordinal: 0, messageType: 'order', labelFrom: 'literal', idSource: 'value', idExpression: '$.order' },
+    ] })
+    renderIt()
+    const table = await screen.findByRole('table', { name: 'Tagging rules' })
+    const region = screen.getByRole('region', { name: 'Message tagging rules' })
+    const heading = within(region).getByRole('heading', { level: 3, name: 'Message tagging rules' })
+    expect(region.getAttribute('aria-labelledby')).toBe(heading.id)
+    expect(region.hasAttribute('aria-label')).toBe(false)
+    expect(within(table).getAllByRole('columnheader').map(th => [th.textContent, th.getAttribute('scope')])).toEqual([
+      ['#', 'col'], ['Label', 'col'], ['Source', 'col'], ['Expression', 'col'],
+    ])
+  })
+
   it('says so when there are none, and shows an error when they cannot be read', async () => {
     api.getTaggingRules.mockResolvedValueOnce({ version: 'v0', items: [] })
     renderIt()

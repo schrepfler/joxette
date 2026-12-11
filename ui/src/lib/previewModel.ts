@@ -10,7 +10,7 @@ export const MAX_TYPE_LANES = 12
 export const MAX_ENTITY_LANES = 20
 
 export const fmtCount = (n: number): string => n.toLocaleString('en-US')
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
+export const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
 
 /** One evaluated message as the views use it, for the editor's entity type. */
 export interface MessageView {

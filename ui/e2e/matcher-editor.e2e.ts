@@ -330,6 +330,47 @@ test.describe('entity matcher editor', () => {
     await expect.poll(() => mock.previews.at(-1)?.entities.fixture.at(-1)?.idExpression).toBe('$.coverage.fixtureId')
   })
 
+  test('with an unsaved draft, leaving the page asks; selecting a message or switching to the window does not', async ({ page }) => {
+    const mock = await setup(page)
+    await page.route(`${API}/v1/entities/fixture`, route => route.fulfill({ json: { entityType: 'fixture', buckets: 16 } }))
+    await page.route(`${API}/v1/entities/fixture/sources`, route => route.fulfill({
+      json: [{ entityType: 'fixture', topic: 'feed', mode: 'both', matchers: STORED, matchersVersion: 'v1' }],
+    }))
+    await page.route(/\/v1\/cassettes\/entities\/fixture(\?|$)/, route => route.fulfill({ json: { data: [], hasMore: false, cursor: null } }))
+    const dialogs: string[] = []
+    let leave = false
+    page.on('dialog', dialog => {
+      dialogs.push(dialog.message())
+      void (leave ? dialog.accept() : dialog.dismiss())
+    })
+    await page.goto('/topics/feed/matchers/fixture')
+    await first(mock)
+    await page.getByRole('listitem', { name: 'Matcher 1, marketSet' }).focus()
+    await page.keyboard.press('Alt+ArrowDown')
+    await expect(page.getByText(/unsaved change/)).toBeVisible()
+
+    // the editor's own search writes replace the URL in place: no confirm
+    await page.getByRole('table', { name: 'Previewed messages' }).getByRole('button', { name: 'Select message 0:2' }).click()
+    await expect(page).toHaveURL(/[?&]sel=/)
+    await page.getByRole('group', { name: 'Preview data' }).getByRole('button', { name: 'Timeline window' }).click()
+    await expect(page).toHaveURL(/[?&]data=window/)
+    await expect.poll(() => mock.previews.at(-1)?.spread).toBe('even')
+    expect(dialogs).toEqual([])
+
+    // the breadcrumb leaves the page: the confirm asks; dismissing it keeps the editor and the draft
+    const breadcrumb = page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'fixture' })
+    await breadcrumb.click()
+    await expect.poll(() => dialogs.length).toBe(1)
+    expect(dialogs[0]).toContain('Leave the matcher editor?')
+    await expect(page).toHaveURL(/\/topics\/feed\/matchers\/fixture/)
+    await expect(page.getByText(/unsaved change/)).toBeVisible()
+
+    leave = true
+    await breadcrumb.click()
+    await expect(page).toHaveURL(/\/entities\/fixture$/)
+    expect(dialogs).toHaveLength(2)
+  })
+
   test('the Sources card opens the editor', async ({ page }) => {
     const mock = await setup(page)
     await page.route(`${API}/v1/entities/fixture`, route => route.fulfill({ json: { entityType: 'fixture', buckets: 16 } }))

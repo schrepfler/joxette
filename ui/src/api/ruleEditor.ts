@@ -4,9 +4,10 @@ import { streamTimelineApi, type StreamRecord, type StreamSource } from './strea
 /** The preview supersede header; its value must be a UUID (the server answers 400 otherwise). */
 export const PREVIEW_SESSION_HEADER = 'X-Joxette-Preview-Session'
 
-/** A fresh preview session id (one per open editor). */
+/** The shape the server accepts for {@link PREVIEW_SESSION_HEADER}. */
 const SESSION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** A fresh preview session id (one per open editor). */
 export const newPreviewSession = (): string => crypto.randomUUID()
 
 /** An RFC 7807 problem body as `GlobalExceptionHandler` writes it (docs/error-handling.md). */

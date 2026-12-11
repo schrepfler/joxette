@@ -281,6 +281,22 @@ describe('RuleEditor fix round 1', () => {
     expect(props.save).not.toHaveBeenCalled()
   })
 
+  it('Keep mine on a restored draft the preview marked invalid says why nothing was saved', async () => {
+    // the preview's 400 names a rule: a server issue the client checks behind Keep mine don't see
+    vi.spyOn(ruleEditorApi, 'preview').mockRejectedValue(new ApiProblem(400, {
+      errorCode: 'ERR_VALIDATION', detail: 'invalid', errors: [{ field: 'entities.fixture[0].idExpression', message: 'bad path' }],
+    }))
+    const old = newDraft('v0', [stored(1, 'marketSet', '$.m')])
+    saveDraft(draftStorageKey('entity', 'feed', 'fixture'), { ...old, rules: [stored(1, 'renamed', '$.m')] })
+    const props = setup()
+    expect(await screen.findByText('bad path')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep mine' }))
+    const status = screen.getByRole('status', { name: 'Save status' })
+    await waitFor(() => expect(status.textContent?.trim()).toBe('Not saved — see the list'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(props.save).not.toHaveBeenCalled()
+  })
+
   it('Keep mine is disabled when the restored draft has errors', async () => {
     vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
     const old = newDraft('v0', [stored(1, 'marketSet', '$.m')])

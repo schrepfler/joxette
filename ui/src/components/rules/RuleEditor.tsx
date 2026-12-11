@@ -278,7 +278,16 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   }
 
   const startSave = () => {
-    if (savingRef.current || hasErrors || readOnly) return
+    if (savingRef.current) return
+    // Save is disabled in both cases, but Keep mine on a restored draft gets here without it: say why nothing happened
+    if (readOnly) {
+      setNotice({ tone: 'error', text: 'Not saved: changes need an API key on this deployment', retry: false })
+      return
+    }
+    if (hasErrors) {
+      setNotice({ tone: 'error', text: 'Not saved — see the list', retry: false })
+      return
+    }
     setToken(t => t + 1)   // a draft still in its debounce is previewed now: the summary waits for exactly this draft
     if (p.summary({ draft, preview: preview.data, labels })) setDialog('summary')
     else void doSave(draft)

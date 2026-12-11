@@ -1,6 +1,6 @@
 import type { PreviewMessageResult, PreviewResponseBody, PreviewSuggestion } from '../../api/ruleEditor'
 import type { StreamEvent } from '../../api/streamTimeline'
-import { fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, sampleLine, type PreviewLane } from '../../lib/previewModel'
+import { fmtCount, MAX_TYPE_LANES, MISS, OTHER_LANE, plural, sampleLine, type PreviewLane } from '../../lib/previewModel'
 import type { Draft, NewRule } from '../../lib/ruleDraft'
 import { PreviewLanes } from './PreviewLanes'
 import type { ShowFilter } from './PreviewMessagesTable'
@@ -125,12 +125,13 @@ export function taggingSaveSummary({ topic, resp, count }: { topic: string; resp
     const what = resp.truncated ? 'evaluated' : 'previewed'
     if (views.some(v => v.compared)) {
       const n = views.filter(v => v.compared).length
-      lines.push(`${fmtCount(views.filter(v => v.changed).length)} of the ${fmtCount(n)} ${what} messages would get another `
-        + 'message type than the stored one')
+      lines.push(`${fmtCount(views.filter(v => v.changed).length)} of the ${fmtCount(n)} ${what} ${plural(n, 'message', 'messages')} `
+        + 'would get another message type than the stored one')
     } else if (resp.sampledFrom === 'entity' && views.length > 0) {
       lines.push(ENTITY_NOT_COMPARED)
     }
-    lines.push(`${fmtCount(views.filter(v => v.draftType == null).length)} messages stay without a type`)
+    const untyped = views.filter(v => v.draftType == null).length
+    lines.push(`${fmtCount(untyped)} ${plural(untyped, 'message stays', 'messages stay')} without a type`)
   }
   return { title: `Save ${count} tagging ${count === 1 ? 'rule' : 'rules'} for ${topic}?`, lines, compareDetail: null }
 }

@@ -26,11 +26,6 @@ export function useDebouncedPair<T>(key: string, value: T, ms: number, immediate
   return out
 }
 
-/** `value` after `ms` without a change, or at once when `immediateToken` changes. */
-export function useDebouncedKey(value: string, ms: number, immediateToken: number): string {
-  return useDebouncedPair(value, value, ms, immediateToken).key
-}
-
 export interface IndexPreviewOptions {
   topic: string
   kind: string

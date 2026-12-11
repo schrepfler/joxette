@@ -27,14 +27,15 @@ export function latestTaggingPreview(qc: QueryClient, topic: string): PreviewRes
 
 /** Spec 3.1: the topic's tagging rules, read-only, with "Edit tagging rules" and the editor's last cached preview. */
 export function TaggingRulesSummary({ topic }: { topic: string }) {
+  const headingId = useId()
   const qc = useQueryClient()
   const kind = taggingKind()
   const rules = useQuery({ queryKey: taggingListKey(topic), queryFn: () => fetchTaggingList(topic) })
   const cached = latestTaggingPreview(qc, topic)
   const list = rules.data?.rules ?? []
   return (
-    <section aria-label="Message tagging rules">
-      <h3>Message tagging rules</h3>
+    <section aria-labelledby={headingId}>
+      <h3 id={headingId}>Message tagging rules</h3>
       <p>Rules run in order; the first one that yields a label sets the message type.</p>
       {rules.error ? (
         <ErrorMessage message={`Could not load the tagging rules: ${(rules.error as Error).message}`} />
@@ -44,7 +45,7 @@ export function TaggingRulesSummary({ topic }: { topic: string }) {
         <p>No tagging rules yet: messages get no message type.</p>
       ) : (
         <table className="re-table" aria-label="Tagging rules">
-          <thead><tr><th>#</th><th>Label</th><th>Source</th><th>Expression</th></tr></thead>
+          <thead><tr><th scope="col">#</th><th scope="col">Label</th><th scope="col">Source</th><th scope="col">Expression</th></tr></thead>
           <tbody>
             {list.map((r, i) => (
               <tr key={r.key}>
