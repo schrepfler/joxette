@@ -72,4 +72,26 @@ class NoiseRuleTest {
         NoiseRule.Outcome b = new NoiseRule.Outcome(true, (bLo + bHi) / 2, bLo, bHi, bHi);
         assertThat(NoiseRule.differ(a, b)).isEqualTo(differ);
     }
+
+    @ParameterizedTest(name = "n={0} median {1} [{2}, {3}] → {4}")
+    @CsvSource({
+            "5, 100, 95, 105, true",     // both ends exactly at ±5 %
+            "5, 100, 96, 104, true",
+            "5, 100, 92, 100, false",    // half-width 4 %, but the low end 8 % below
+            "5, 100, 100, 108, false",   // half-width 4 %, but the high end 8 % above
+            "5, 100, 94.9, 105, false",
+            "4, 100, 100, 100, false"})  // too few runs
+    void stableWhenTheWholeIntervalIsWithinFivePercentOfTheMedian(int n, double median, double lo, double hi, boolean stable) {
+        assertThat(NoiseRule.stable(n, median, lo, hi)).isEqualTo(stable);
+    }
+
+    @Test
+    void aLopsidedIntervalWithASmallHalfWidthIsNotStable() {
+        // the median sits at the interval's low end: half-width ~3.5 %, high end ~7 % above
+        NoiseRule.Outcome o = NoiseRule.evaluate(List.of(100.0, 100.0, 100.0, 100.0, 100.0, 107.0, 107.0, 107.0, 107.0));
+        assertThat(o.median()).isEqualTo(100.0);
+        assertThat(o.hi()).isGreaterThan(105.0);
+        assertThat((o.hi() - o.lo()) / 2).isLessThanOrEqualTo(0.05 * o.median());
+        assertThat(o.stable()).isFalse();
+    }
 }

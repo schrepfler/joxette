@@ -6,7 +6,8 @@ import java.util.SplittableRandom;
 
 /**
  * The warm-run noise rule (spec 6.5): the median's 95 % bootstrap interval ({@value #RESAMPLES} resamples, fixed seed),
- * stable when its half-width is within ±5 % of the median and at least {@value #MIN_RUNS} samples were taken. Two
+ * stable when the interval lies within ±5 % of the median (both ends, not the half-width: a lopsided interval can have a
+ * small half-width and one end outside) and at least {@value #MIN_RUNS} samples were taken. Two
  * layouts differ only when their intervals don't overlap.
  */
 public final class NoiseRule {
@@ -46,8 +47,12 @@ public final class NoiseRule {
         Arrays.sort(medians);
         double lo = percentile(medians, 0.025);
         double hi = percentile(medians, 0.975);
-        boolean stable = xs.length >= MIN_RUNS && (hi - lo) / 2 <= TOLERANCE * median;
-        return new Outcome(stable, median, lo, hi, p90);
+        return new Outcome(stable(xs.length, median, lo, hi), median, lo, hi, p90);
+    }
+
+    /** Spec 6.5: at least {@value #MIN_RUNS} samples and the whole interval within ±5 % of the median, on each side. */
+    static boolean stable(int n, double median, double lo, double hi) {
+        return n >= MIN_RUNS && lo >= (1 - TOLERANCE) * median && hi <= (1 + TOLERANCE) * median;
     }
 
     /** Whether two outcomes differ: their intervals don't overlap (touching counts as overlapping). */

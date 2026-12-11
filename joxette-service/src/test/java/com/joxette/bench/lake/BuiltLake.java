@@ -57,8 +57,13 @@ public record BuiltLake(Layout layout, String dataset, String state, Path catalo
 
     /** The ATTACH for a (copy of the) catalog file, alias {@code lake}, data path as production attaches it. */
     public String attachSql(Path catalog) {
+        return attachSql(catalog, false);
+    }
+
+    /** {@link #attachSql(Path)}, attached {@code READ_ONLY} when {@code readOnly} (a reader's catalog copy never changes). */
+    public String attachSql(Path catalog, boolean readOnly) {
         return "ATTACH 'ducklake:" + catalog.toString().replace("'", "''") + "' AS lake (DATA_PATH '" + dataPath
-                + "', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION FALSE)";
+                + "', OVERRIDE_DATA_PATH TRUE, AUTOMATIC_MIGRATION FALSE" + (readOnly ? ", READ_ONLY" : "") + ")";
     }
 
     static Path configFileOf(Path catalogFile) {

@@ -45,7 +45,7 @@ class IoCaptureTest {
 
         IoCapture.Io io = IoCapture.parse(lines);
 
-        assertThat(io).isEqualTo(new IoCapture.Io(150, 1000, 262144, 3, 1, 2, 1));
+        assertThat(io).isEqualTo(new IoCapture.Io(150, 1000, 262144, 3, 1, 2, 1, IoCapture.Io.NOT_MEASURED));
     }
 
     @Test
@@ -55,7 +55,7 @@ class IoCaptureTest {
                 fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE + "\",\"op\":\"READ\",\"bytes\":\"300\",\"pos\":\"0\"}"),
                 fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE.replace("-1", "-2") + "\",\"op\":\"READ\",\"bytes\":\"20\",\"pos\":\"5\"}"));
 
-        assertThat(IoCapture.parse(lines)).isEqualTo(new IoCapture.Io(300, 720, 0, 3, 2, 0, 0));
+        assertThat(IoCapture.parse(lines)).isEqualTo(new IoCapture.Io(300, 720, 0, 3, 2, 0, 0, IoCapture.Io.NOT_MEASURED));
     }
 
     @Test
@@ -66,6 +66,25 @@ class IoCaptureTest {
                 http("GET", "1000-1999", "1000-1999/2000"),
                 fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE + "\",\"op\":\"READ\",\"bytes\":\"1000\",\"pos\":\"1000\"}"));
 
-        assertThat(IoCapture.parse(lines)).isEqualTo(new IoCapture.Io(1000, 100, 0, 2, 1, 2, 0));
+        assertThat(IoCapture.parse(lines)).isEqualTo(new IoCapture.Io(1000, 100, 0, 2, 1, 2, 0, IoCapture.Io.NOT_MEASURED));
+    }
+
+    @Test
+    void aTailReadInTwoStepsIsAllFooterAndTheDataReadsAreKeptPerFile() {
+        List<IoCapture.LogLine> lines = List.of(
+                http("GET", "1992-1999", "1992-1999/2000"),
+                fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE + "\",\"op\":\"READ\",\"bytes\":\"8\",\"pos\":\"1992\"}"),
+                http("GET", "1800-1991", "1800-1991/2000"),
+                fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE + "\",\"op\":\"READ\",\"bytes\":\"192\",\"pos\":\"1800\"}"),
+                http("GET", "4-103", "4-103/2000"),
+                fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE + "\",\"op\":\"READ\",\"bytes\":\"100\",\"pos\":\"4\"}"),
+                // after a data read, a read that happens to end where the tail started is data
+                fs("{\"fs\":\"S3FileSystem\",\"path\":\"" + FILE + "\",\"op\":\"READ\",\"bytes\":\"50\",\"pos\":\"1750\"}"));
+
+        IoCapture.Capture c = IoCapture.parseDetail(lines);
+
+        assertThat(c.io()).isEqualTo(new IoCapture.Io(150, 200, 0, 4, 1, 3, 0, IoCapture.Io.NOT_MEASURED));
+        assertThat(c.footerBytesByFile()).containsExactly(java.util.Map.entry(FILE, 200L));
+        assertThat(c.dataReads().get(FILE)).containsExactly(new long[] {4, 104}, new long[] {1750, 1800});
     }
 }

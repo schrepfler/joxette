@@ -5,6 +5,7 @@ import com.joxette.bench.data.ShapeProfile;
 import com.joxette.bench.data.SyntheticGenerator;
 import com.joxette.bench.data.Tier;
 import com.joxette.compaction.CassetteCatalogStats;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.io.TempDir;
@@ -35,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * merge has several files per partition. S0 spans 2026-11-30 23:30 to 2026-12-01 00:30 UTC, across a day and a month
  * boundary, so recorded_at partitioning has two partitions to tell apart.
  */
+@Tag("benchmark")
 class LakeBuilderTest {
 
     static final Instant END = Instant.parse("2026-12-01T00:30:00Z");

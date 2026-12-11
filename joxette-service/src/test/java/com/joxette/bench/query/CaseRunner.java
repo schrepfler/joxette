@@ -36,7 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   <li><b>Warm</b>: one instance, one warm-up, then runs until {@link NoiseRule} is stable (at least
  *       {@value NoiseRule#MIN_RUNS}) or {@value NoiseRule#MAX_RUNS} runs.</li>
  *   <li><b>Measured</b>: resolving the statement (L3: its lookup read), executing it and reading every row out; not the
- *       fingerprint. I/O is the DuckDB log of the same span ({@link IoCapture}): the cold run, the warm phase's last run.</li>
+ *       fingerprint. I/O is the DuckDB log of the same span ({@link IoCapture}): the cold run, the warm phase's last run.
+ *       Row groups touched are mapped afterwards ({@link RowGroupMap}, footers read on a separate instance, untimed).</li>
  *   <li><b>L2P</b>: {@code disable_parquet_prefetching=true} under P0, {@code external_file_cache_remote_max_block_size=262144}
  *       under P1/P2 (with the cache off, cold P1/P2 runs read as L2 does).</li>
  *   <li><b>Profile</b>: the store's toxics are set to the case's profile before the run when they differ from the last
@@ -74,6 +75,7 @@ public final class CaseRunner implements AutoCloseable {
     }
 
     private final BenchStore store;
+    private final RowGroupMap rowGroups;
     private final Map<String, ResultCheck.Fingerprint> references = new HashMap<>();
     private final Map<String, Path> catalogCopies = new LinkedHashMap<>();
     private final AtomicInteger secrets = new AtomicInteger();
@@ -81,6 +83,7 @@ public final class CaseRunner implements AutoCloseable {
 
     public CaseRunner(BenchStore store) {
         this.store = store;
+        this.rowGroups = new RowGroupMap(store);
     }
 
     public CaseResult cold(BenchCase c, BuiltLake lake, SqlQuery q) throws SQLException {
@@ -146,6 +149,11 @@ public final class CaseRunner implements AutoCloseable {
     /** Deletes the catalog copies this runner made. */
     @Override
     public void close() {
+        try {
+            rowGroups.close();
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
         for (Path p : catalogCopies.values()) {
             try {
                 Files.deleteIfExists(p);
@@ -172,7 +180,7 @@ public final class CaseRunner implements AutoCloseable {
         }
     }
 
-    private static Run run(Connection conn, BenchQuery q) throws SQLException {
+    private Run run(Connection conn, BenchQuery q) throws SQLException {
         try (Statement st = conn.createStatement()) {
             st.execute(IoCapture.CLEAR);
         }
@@ -186,7 +194,8 @@ public final class CaseRunner implements AutoCloseable {
             }
         }
         double ms = (System.nanoTime() - t0) / 1e6;
-        return new Run(ms, rows, IoCapture.read(conn));
+        IoCapture.Capture io = IoCapture.capture(conn);
+        return new Run(ms, rows, io.io().withRowGroupsTouched(rowGroups.touched(io.dataReads())));
     }
 
     private String check(BenchCase c, ResultCheck.Fingerprint fp) {
@@ -213,8 +222,7 @@ public final class CaseRunner implements AutoCloseable {
             }
             st.execute(store.duckdbSecretSql("bench_read_" + secrets.incrementAndGet()));
             st.execute(IoCapture.ENABLE);
-            String attach = lake.attachSql(copy);
-            st.execute(attach.substring(0, attach.length() - 1) + ", READ_ONLY)");
+            st.execute(lake.attachSql(copy, true));
         } catch (SQLException | RuntimeException e) {
             conn.close();
             throw e;

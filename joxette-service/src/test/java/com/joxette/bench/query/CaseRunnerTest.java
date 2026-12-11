@@ -21,6 +21,7 @@ import com.joxette.timeline.StreamDimension;
 import com.joxette.timeline.StreamFilter;
 import com.joxette.timeline.StreamQuery;
 import com.joxette.timeline.StreamSql;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -47,6 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * recorded and the run goes on (Review Focus 5), every layout gives L0's answer for every query (L2's flat stamp, L3's
  * lookup restriction), and L2's arms are safe on an entity table.
  */
+@Tag("benchmark")
 class CaseRunnerTest {
 
     static final Instant END = Instant.parse("2026-12-01T00:30:00Z");
@@ -135,6 +138,8 @@ class CaseRunnerTest {
                 .isEqualTo(first.io().readRequests());
         assertThat(second.io().filesOpened()).isEqualTo(first.io().filesOpened());
         assertThat(second.io().httpGets()).isEqualTo(first.io().httpGets());
+        assertThat(first.io().rowGroupsTouched()).as("row groups touched").isPositive();
+        assertThat(second.io().rowGroupsTouched()).isEqualTo(first.io().rowGroupsTouched());
         assertThat(second.io().dataBytes() + second.io().footerBytes())
                 .isEqualTo(first.io().dataBytes() + first.io().footerBytes());
         if (filter == FilterKind.NONE) assertThat(first.fp().rows()).isEqualTo(QueryFactory.EVENTS_PAGE + 1);
@@ -214,6 +219,8 @@ class CaseRunnerTest {
         int empty = 0;
         int restricted = 0;
         List<String> mismatches = new ArrayList<>();
+        Map<QueryKind, Integer> l2Arms = new EnumMap<>(QueryKind.class);
+        List<String> l2WithoutIxStamp = new ArrayList<>();
         try {
             for (Layout l : List.of(Layout.L0, Layout.L1, Layout.L2, Layout.L2P, Layout.L3)) conns.put(l, runner.connect(LAKES.get(l)));
             for (QueryKind kind : QueryKind.values()) {
@@ -242,6 +249,11 @@ class CaseRunnerTest {
                             for (Layout l : List.of(Layout.L1, Layout.L2, Layout.L2P, Layout.L3)) {
                                 BenchQuery q = FACTORY.build(c0.withLayout(l), LAKES.get(l), v, after);
                                 if (q.readsLookup()) restricted++;
+                                if (l == Layout.L2 || l == Layout.L2P) {
+                                    String text = q.resolve(conns.get(l)).sql();
+                                    if (text.contains(QueryFactory.IX_STAMP_ARM_I)) l2Arms.merge(kind, 1, Integer::sum);
+                                    if (text.contains("metadata.skipped IS NULL")) l2WithoutIxStamp.add(l + " " + c0.referenceKey());
+                                }
                                 ResultCheck.Fingerprint fp = execute(conns.get(l), q);
                                 compared++;
                                 if (!fp.equals(ref)) mismatches.add(l + " " + c0.referenceKey() + ": " + ref + " vs " + fp);
@@ -256,6 +268,10 @@ class CaseRunnerTest {
         System.out.printf("[matrix] %d statements compared with L0, %d L3 statements read the lookup, %d cases without a "
                 + "value or second page, %d with an empty answer%n", compared, restricted, skipped, empty);
         assertThat(mismatches).isEmpty();
+        assertThat(l2WithoutIxStamp).as("L2 statements with METADATA's arms").isEmpty();
+        assertThat(l2Arms).as("L2/L2P statements with ix_stamp arms, by kind").containsOnlyKeys(QueryKind.values())
+                .allSatisfy((k, n) -> assertThat(n).as("%s", k).isPositive());
+        System.out.printf("[matrix] L2/L2P statements with ix_stamp arms: %s%n", l2Arms);
         assertThat(compared).isGreaterThan(200);
         assertThat(restricted).isGreaterThan(20);
     }
@@ -329,6 +345,70 @@ class CaseRunnerTest {
         SqlQuery sql = FACTORY.build(c, LAKES.get(Layout.L2), values(Frequency.MEDIUM, Window.H6)).resolve(null);
         assertThat(sql.sql()).contains("(g.ix_stamp IN (").contains(" AND (g.ix_stamp NOT IN (")
                 .doesNotContain("metadata.skipped IS NULL");
+    }
+
+    /** Controller fix 1: L2 statements whose arms are METADATA's (L1 under the L2 label) are refused, not measured. */
+    @Test
+    void anL2StatementWithMetadataArmsIsRefused() {
+        BuiltLake l2 = LAKES.get(Layout.L2);
+        QueryFactory.Fields fields = QueryFactory.Fields.of(l2.plan());
+        StreamDimension dim = fields.stringDim();
+        IndexRead ix = new IndexRead(l2.stamps(), Map.of(dim, IndexRead.fieldMember(fields.stringField().name())),
+                List.of(), false, false);
+        ResolvedSource src = ResolvedSource.ofTopics(List.of(l2.topic()), Map.of(l2.topic(), false));
+        Instant from = Window.H6.from(l2.newest());
+        Instant to = Window.H6.to(l2.newest());
+        SqlQuery l1Arms = new StreamSql().values(src, dim, List.of(), null, 50, from, to, ix);
+        SqlQuery l2Arms = new StreamSql().withArmPredicates(new IxStampPredicates()).values(src, dim, List.of(), null, 50,
+                from, to, ix);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> QueryFactory.checkIxStampArms(l1Arms, ix))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("ix_stamp");
+        assertThat(QueryFactory.checkIxStampArms(l2Arms, ix)).isSameAs(l2Arms);
+        assertThat(QueryFactory.checkIxStampArms(l1Arms, IndexRead.NONE)).as("no active read, no arms").isSameAs(l1Arms);
+    }
+
+    /**
+     * Controller fix 2: the footer bytes {@link IoCapture} counts per file equal what the catalog says the file's footer
+     * is ({@code ducklake_data_file.footer_size}), for every file a cold statement opened, on each lake.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Layout.class, names = {"L0", "L1", "L2"})
+    void footerBytesPerFileMatchTheCatalogsFooterSizes(Layout layout) throws Exception {
+        BuiltLake lake = LAKES.get(layout);
+        Map<String, long[]> catalog = new LinkedHashMap<>();   // file name → [footer_size, file_size_bytes]
+        int checked = 0;
+        for (BenchCase c : List.of(c(layout, QueryKind.EVENTS_FIRST, FilterKind.NONE, null, Window.H6),
+                c(layout, QueryKind.VALUES, FilterKind.ONLY_ENTITY, Frequency.RARE, Window.H6),
+                c(layout, QueryKind.DENSITY, FilterKind.ONLY_STRING, Frequency.MEDIUM, Window.M15))) {
+            try (Connection conn = runner.connect(lake); Statement st = conn.createStatement()) {
+                if (catalog.isEmpty()) {
+                    try (ResultSet rs = st.executeQuery("SELECT path, footer_size, file_size_bytes"
+                            + " FROM __ducklake_metadata_lake.ducklake_data_file")) {
+                        while (rs.next()) {
+                            String path = rs.getString(1);
+                            catalog.put(path.substring(path.lastIndexOf('/') + 1), new long[] {rs.getLong(2), rs.getLong(3)});
+                        }
+                    }
+                }
+                st.execute("SET enable_external_file_cache = false");
+                st.execute(IoCapture.CLEAR);
+                execute(conn, FACTORY.build(c, lake, values(c.frequency(), c.window())));
+                IoCapture.Capture cap = IoCapture.capture(conn);
+                assertThat(cap.footerBytesByFile()).as("%s %s", layout, c.kind()).isNotEmpty();
+                for (Map.Entry<String, Long> e : cap.footerBytesByFile().entrySet()) {
+                    String name = e.getKey().substring(e.getKey().lastIndexOf('/') + 1);
+                    long[] meta = catalog.get(name);
+                    assertThat(meta).as("catalog row of %s", name).isNotNull();
+                    System.out.printf("[footer] %s %s %s: counted %d, catalog footer_size %d (file %d bytes)%n", layout,
+                            c.kind(), name, e.getValue(), meta[0], meta[1]);
+                    assertThat(e.getValue()).as("footer bytes of %s", name).isEqualTo(meta[0] + 8);
+                    checked++;
+                }
+                assertThat(cap.footerBytesByFile().keySet()).as("every file read has its footer counted")
+                        .containsAll(cap.dataReads().keySet());
+            }
+        }
+        assertThat(checked).isPositive();
     }
 
     static ResultCheck.Fingerprint execute(Connection conn, BenchQuery q) throws Exception {

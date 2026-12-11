@@ -12,6 +12,7 @@ import com.joxette.index.TopicIndexPlan;
 import com.joxette.recording.CassetteBatchWriter;
 import com.joxette.replay.MessageRouter;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.io.TempDir;
@@ -46,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@link LakeBuilderTest}'s test-sized threshold flush (above 4 000 inlined rows a table), each lake also as a compacted
  * twin. L3 is the L0 lake plus the lookup: the orchestrator measures L0 and L3 on it.
  */
+@Tag("benchmark")
 class PrototypeLayoutsTest {
 
     @TempDir static Path dir;

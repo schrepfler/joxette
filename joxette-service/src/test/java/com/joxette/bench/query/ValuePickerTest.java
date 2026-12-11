@@ -10,6 +10,7 @@ import com.joxette.bench.query.BenchCase.FilterKind;
 import com.joxette.bench.query.BenchCase.Frequency;
 import com.joxette.bench.query.BenchCase.Window;
 import com.joxette.timeline.StreamSql;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * window holds about 2 500 rows, so its rarest possible share (one row, 0.04 %) is more than ×3 above the rare target
  * (0.01 %): every rare pick there is no value. The long field's top value is far below 20 %: no common long value.
  */
+@Tag("benchmark")
 class ValuePickerTest {
 
     static final Instant END = Instant.parse("2026-12-01T00:30:00Z");
