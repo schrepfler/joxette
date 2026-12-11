@@ -108,21 +108,24 @@ export function rowMarker(d: Draft, r: DraftRule): 'added' | 'edited' | 'moved' 
   return kept.indexOf(r.key) !== baseKept.indexOf(r.key) ? 'moved' : null
 }
 
-/** Indexed fields: stored fields still under their stored name keep their type locked (spec 10). */
+/** A field name as the backend compares it: trimmed, case-insensitive (`sportId` and `sportid` are one field). */
+const fieldName = (s: string | null | undefined): string | null => norm(s)?.toLowerCase() ?? null
+
+/** Indexed fields: stored fields still under their stored name (compared case-insensitively) keep their type locked (spec 10). */
 export function lockedFieldTypes(d: Draft): Set<string> {
   const out = new Set<string>()
   for (const r of d.rules) {
     const b = d.base.find(x => x.key === r.key)
-    if (r.origin === 'stored' && b && norm(b.name) === norm(r.name)) out.add(r.key)
+    if (r.origin === 'stored' && b && fieldName(b.name) === fieldName(r.name)) out.add(r.key)
   }
   return out
 }
 
-/** Indexed fields renamed in the draft: a rename is delete + add (readers see a new field). */
+/** Indexed fields renamed in the draft (a case-only change is not a rename): a rename is delete + add (readers see a new field). */
 export function renamedFields(d: Draft): DraftRule[] {
   return d.rules.filter(r => {
     const b = d.base.find(x => x.key === r.key)
-    return r.origin === 'stored' && b != null && norm(b.name) !== norm(r.name)
+    return r.origin === 'stored' && b != null && fieldName(b.name) !== fieldName(r.name)
   })
 }
 

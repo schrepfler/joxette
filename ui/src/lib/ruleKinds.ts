@@ -194,8 +194,17 @@ const fieldEntry = (r: DraftRule): PreviewFieldEntry => ({
   type: r.type ?? 'string',
 })
 
-/** Indexed fields of one topic (spec 10); identity is the name, order is display order only. */
-export function indexedFieldKind(maxFields: number): RuleKind {
+/**
+ * `joxette.index.max-members` and the entity types the topic feeds (IndexValidation: fields + entity types may not
+ * exceed it, each entity type counting one).
+ */
+export interface FieldMembers { maxMembers: number; entityTypes: number }
+
+/**
+ * Indexed fields of one topic (spec 10); identity is the name, order is display order only. With `members` the member
+ * cap is checked too (without it, the backend's 400 is the only check).
+ */
+export function indexedFieldKind(maxFields: number, members?: FieldMembers): RuleKind {
   return {
     id: 'fields',
     noun: 'field',
@@ -211,6 +220,10 @@ export function indexedFieldKind(maxFields: number): RuleKind {
     validate: rules => {
       const issues: RuleIssue[] = []
       if (rules.length > maxFields) issues.push({ key: '', field: 'list', message: `at most ${maxFields} fields`, severity: 'error' })
+      if (members && rules.length + members.entityTypes > members.maxMembers) {
+        issues.push({ key: '', field: 'list', severity: 'error', message: `entity types + fields may not exceed ${members.maxMembers} `
+          + `(this topic feeds ${members.entityTypes} entity ${members.entityTypes === 1 ? 'type' : 'types'})` })
+      }
       const names = new Map<string, number>()
       const values = new Map<string, number>()
       rules.forEach((r, i) => {

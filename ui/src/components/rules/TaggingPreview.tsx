@@ -215,7 +215,7 @@ function taggingColumns(selectedKey: string | null, onSelect: (key: string) => v
   ]
 }
 
-function utcTime(ts: string): string {
+export function utcTime(ts: string): string {
   const t = Date.parse(ts)
   return Number.isFinite(t) ? new Date(t).toISOString().slice(11, 23) : ts
 }

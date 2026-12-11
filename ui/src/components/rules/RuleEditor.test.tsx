@@ -9,7 +9,7 @@ import type { EditorSearch } from './editorSearch'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiProblem, ruleEditorApi, type PreviewResponseBody } from '../../api/ruleEditor'
 import { draftStorageKey, newDraft, saveDraft, type DraftRule } from '../../lib/ruleDraft'
-import { entityMatcherKind } from '../../lib/ruleKinds'
+import { entityMatcherKind, indexedFieldKind } from '../../lib/ruleKinds'
 import { messageViews, saveSummary } from '../../lib/previewModel'
 import { RuleEditor, serverIssues, type RuleEditorProps, type StoredList } from './RuleEditor'
 import { entityRuleStats, entityVerdict } from './EntityPreview'
@@ -383,5 +383,26 @@ describe('entityVerdict', () => {
   ] as const)('stored %j, draft %s', (s, id, winner, labels, line) => {
     const v = messageViews(resp(s ? [...s] : null, id, winner), 'fixture')[0]
     expect(entityVerdict(v, 'fixture', [...labels])[0]).toBe(line)
+  })
+})
+
+describe('RuleEditor for indexed fields', () => {
+  const fields = indexedFieldKind(16)
+  const field = (name: string): DraftRule => ({ key: `name:${name}`, name, source: 'value', expression: '$.a', type: 'long', origin: 'stored' })
+
+  it("locks a stored field's type while it keeps its name, and hands the draft to the banners", async () => {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    const banners = vi.fn((_resp: PreviewResponseBody | null, draft: { rules: DraftRule[] }) => <div>{draft.rules.length} in the draft</div>)
+    setup({
+      kind: fields, scope: '', storageKey: draftStorageKey('fields', 'feed'), stored: { version: 'f1', rules: [field('code')] },
+      suggest: undefined, views: ['hits'], banners, stats: () => ({ stats: new Map(), conflicts: new Map() }), verdict: () => [],
+    })
+    expect(screen.getByText('1 in the draft')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit field 1, code' }))
+    expect((screen.getByLabelText('Type') as HTMLSelectElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'codeV2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit field 1, codeV2' }))
+    expect((screen.getByLabelText('Type') as HTMLSelectElement).disabled).toBe(false)
   })
 })

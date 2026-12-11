@@ -1,10 +1,12 @@
 import { Link } from '@tanstack/react-router'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { ruleEditorApi, type PreviewResponseBody } from '../../api/ruleEditor'
+import type { PreviewResponseBody } from '../../api/ruleEditor'
+import { fetchIndexPlan, indexPlanKey, storedFieldList } from '../../lib/indexFieldsList'
 import { taggingKind } from '../../lib/ruleKinds'
 import { fetchTaggingList, taggingListKey } from '../../lib/taggingList'
 import { ErrorMessage } from '../ErrorMessage'
 import { LoadingSpinner } from '../LoadingSpinner'
+import { timelineHint } from './FieldsPreview'
 import { taggingSummary, taggingViews } from './TaggingPreview'
 
 /**
@@ -63,23 +65,38 @@ export function TaggingRulesSummary({ topic }: { topic: string }) {
   )
 }
 
-/**
- * Spec 3.1: the topic's indexed fields, read-only. P2-8 adds the editor and its "Edit indexed fields" link (the
- * `/topics/$topic/index-fields` route does not exist yet).
- */
+/** Spec 3.1: the topic's stored indexed fields, read-only, with their timeline hint and "Edit indexed fields". */
 export function IndexedFieldsSummary({ topic }: { topic: string }) {
-  const plan = useQuery({ queryKey: ['topics', topic, 'index'], queryFn: () => ruleEditorApi.getIndexPlan(topic) })
-  const fields = plan.data?.storedFields ?? plan.data?.fields ?? []
+  const plan = useQuery({ queryKey: indexPlanKey(topic), queryFn: () => fetchIndexPlan(topic) })
+  const fields = plan.data ? storedFieldList(plan.data).rules : []
   return (
     <section aria-label="Indexed fields">
       <h3>Indexed fields</h3>
+      <p>Typed values copied into each row's metadata.</p>
+      {plan.data && !plan.data.enabled && (
+        <p>Indexed fields are stored in the config but nothing is written until the metadata index is enabled.</p>
+      )}
       {plan.error ? (
         <ErrorMessage message={`Could not load the indexed fields: ${(plan.error as Error).message}`} />
       ) : plan.isLoading ? (
         <LoadingSpinner />
       ) : fields.length === 0 ? <p>No indexed fields.</p> : (
-        <ul>{fields.map(f => <li key={f.name}><code>{f.name}</code> · {f.type} · {f.source} {f.expression ?? ''}</li>)}</ul>
+        <table className="re-table" aria-label="Indexed fields">
+          <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Source</th><th scope="col">Expression</th><th scope="col">Timeline</th></tr></thead>
+          <tbody>
+            {fields.map(f => (
+              <tr key={f.key}>
+                <td><code>{f.name}</code></td>
+                <td>{f.type}</td>
+                <td>{f.source}</td>
+                <td><code>{f.expression ?? ''}</code></td>
+                <td>{timelineHint(f)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
+      <Link to="/topics/$topic/index-fields" params={{ topic }}>Edit indexed fields</Link>
     </section>
   )
 }

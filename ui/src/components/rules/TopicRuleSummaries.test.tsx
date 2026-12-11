@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PreviewResponseBody } from '../../api/ruleEditor'
-import { TaggingRulesSummary } from './TopicRuleSummaries'
+import { IndexedFieldsSummary, TaggingRulesSummary } from './TopicRuleSummaries'
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to, params }: { children: React.ReactNode; to: string; params: { topic: string } }) =>
@@ -72,5 +72,45 @@ describe('TaggingRulesSummary', () => {
     qc.setQueryData(['index-preview', 'session', 'feed', 'tagging', '', 'window', 0, 'k2'], preview(['a'], 900), { updatedAt: 3000 })
     renderIt(qc)
     expect((await screen.findByText(/^Preview/)).textContent).toContain('Preview of your last draft (timeline window): 1 types found')
+  })
+})
+
+describe('IndexedFieldsSummary', () => {
+  const plan = (extra: object = {}) => ({
+    enabled: true, stamp: 's', fields: [], entities: [], variantShredding: true, fieldsVersion: 'f1', storedFields: [
+      { name: 'status', source: 'value', expression: '$.status', type: 'string' },
+      { name: 'price', source: 'value', expression: '$.price', type: 'double' },
+      { name: 'origin', source: 'header', expression: 'x-origin', type: 'string' },
+    ], ...extra,
+  })
+  const renderFields = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <IndexedFieldsSummary topic="feed" /></QueryClientProvider>)
+
+  it('lists the stored fields read-only with their timeline hint and the editor link', async () => {
+    api.getIndexPlan.mockResolvedValue(plan())
+    renderFields()
+    const table = await screen.findByRole('table', { name: 'Indexed fields' })
+    const rows = within(table).getAllByRole('row').slice(1).map(r => Array.from(r.querySelectorAll('td')).map(td => td.textContent))
+    expect(rows).toEqual([
+      ['status', 'string', 'value', '$.status', 'can stand in for a timeline dimension'],
+      ['price', 'double', 'value', '$.price', 'stored for queries, but the timeline will keep decoding this path'],
+      ['origin', 'string', 'header', 'x-origin', 'can stand in for a timeline dimension'],
+    ])
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByRole('link', { name: 'Edit indexed fields' }).getAttribute('href')).toBe('/topics/feed/index-fields')
+  })
+
+  it('says when there are none, and when the index is off', async () => {
+    api.getIndexPlan.mockResolvedValue(plan({ enabled: false, storedFields: [] }))
+    renderFields()
+    expect(await screen.findByText('No indexed fields.')).toBeTruthy()
+    expect(screen.getByText('Indexed fields are stored in the config but nothing is written until the metadata index is enabled.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Edit indexed fields' })).toBeTruthy()
+  })
+
+  it('a plan without fieldsVersion (an older backend) is an error', async () => {
+    api.getIndexPlan.mockResolvedValue(plan({ fieldsVersion: undefined }))
+    renderFields()
+    expect((await screen.findByRole('alert')).textContent).toContain('fieldsVersion')
   })
 })

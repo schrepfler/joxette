@@ -110,4 +110,25 @@ describe('indexedFieldKind', () => {
     expect([...lockedFieldTypes(renamed)]).toEqual(['name:status'])
     expect(renamedFields(renamed).map(r => r.name)).toEqual(['codeV2'])
   })
+
+  it.each([
+    ['a case-only change', 'statusCode', true],
+    ['surrounding blanks', ' statuscode ', true],
+    ['a new name', 'statusCodeV2', false],
+  ])('%s keeps the type lock as the backend compares names case-insensitively', (_n, name, kept) => {
+    const d0 = newDraft('v', [f('name:statuscode', 'statuscode', 'value', '$.s', 'long')])
+    const d = draftReducer(d0, { type: 'edit', key: 'name:statuscode', patch: { name } })
+    expect(lockedFieldTypes(d).has('name:statuscode')).toBe(kept)
+    expect(renamedFields(d).length).toBe(kept ? 0 : 1)
+  })
+
+  it('caps entity types + fields at maxMembers when it is known', () => {
+    const rules = [f('a', 'one', 'value', '$.a'), f('b', 'two', 'value', '$.b')]
+    expect(indexedFieldKind(16, { maxMembers: 3, entityTypes: 1 }).validate(rules)).toEqual([])
+    expect(indexedFieldKind(16, { maxMembers: 3, entityTypes: 2 }).validate(rules)).toEqual([{
+      key: '', field: 'list', severity: 'error',
+      message: 'entity types + fields may not exceed 3 (this topic feeds 2 entity types)',
+    }])
+    expect(indexedFieldKind(16).validate(rules)).toEqual([])
+  })
 })

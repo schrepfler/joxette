@@ -7,7 +7,7 @@ import { useIndexPreview } from '../../hooks/useIndexPreview'
 import { messageViews, type MessageView } from '../../lib/previewModel'
 import { LATEST_SAMPLE, WINDOW_SAMPLE, type PreviewMode } from '../../lib/previewRequest'
 import {
-  changeCount, clearDraft, draftReducer, isDirty, loadDraft, newDraft, newKey, rebaseOnto, saveDraft,
+  changeCount, clearDraft, draftReducer, isDirty, loadDraft, lockedFieldTypes, newDraft, newKey, rebaseOnto, saveDraft,
   type Draft, type DraftAction, type DraftRule, type NewRule,
 } from '../../lib/ruleDraft'
 import type { RuleIssue, RuleKind } from '../../lib/ruleKinds'
@@ -62,7 +62,8 @@ export interface RuleEditorProps {
   /** Refresh sample in window mode: recompute the window (a live window moves to now). */
   onRefreshWindow?(): void
   windowBar?: ReactNode
-  banners?(preview: PreviewResponseBody | null): ReactNode
+  /** Banners above the columns; `draft` for counters that follow the draft (the indexed fields' caps). */
+  banners?(preview: PreviewResponseBody | null, draft: Draft): ReactNode
   emptyText: string
   /** The save dialog's content; null saves at once (no routing change worth a summary). */
   summary(ctx: { draft: Draft; preview: PreviewResponseBody | null; labels: string[] }):
@@ -78,7 +79,6 @@ export interface RuleEditorProps {
   blocking?(preview: PreviewResponseBody | null, draft: Draft): RuleIssue[]
   onSaved(result: StoredList): void
   onDirtyChange(dirty: boolean): void
-  lockedTypes?: Set<string>
 }
 
 const ROW_FIELDS: Record<string, RuleIssue['field']> = {
@@ -207,6 +207,8 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   useEffect(() => { if (preview.unauthorized) setReadOnly(true) }, [preview.unauthorized])
 
   const labels = draft.rules.map(r => (r.name ?? '').trim())
+  // indexed fields: a stored field's type is locked while it keeps its name (spec 10)
+  const lockedTypes = useMemo(() => (p.kind.id === 'fields' ? lockedFieldTypes(draft) : undefined), [p.kind.id, draft])
   // a preview 400 on the request itself (`from`, `sampleId`, …) is a preview error, not a row issue: it doesn't block Save
   const requestInvalid = preview.invalid && !isRuleField(preview.invalid.field) ? preview.invalid : null
   const issues = [
@@ -339,13 +341,13 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
         )}
       </div>
       {p.storedError && <div className="re-banner error" role="alert">Could not reload the stored {p.kind.nounPlural}: {p.storedError.message}</div>}
-      {p.banners?.(preview.data)}
+      {p.banners?.(preview.data, draft)}
       <div className="rule-editor-body">
         <section className="rl-column" aria-labelledby={`${idBase}-list`}>
           <h2 id={`${idBase}-list`} className="rl-sr-only">{cap(p.kind.nounPlural)}</h2>
           <RuleList kind={p.kind} draft={draft} dispatch={dispatch} issues={issues} stats={stats} conflicts={conflicts}
             readOnly={locked} form={{ valuePaths: p.valuePaths, headerKeys: p.headerKeys, scope: p.topic }} focusKey={focusKey}
-            emptyText={p.emptyText} lockedTypes={p.lockedTypes} addSeed={addSeed} />
+            emptyText={p.emptyText} lockedTypes={lockedTypes} addSeed={addSeed} />
           {p.suggest && !readOnly && (
             <SuggestionsPanel topic={p.topic} scope={p.scope || p.kind.id} suggestions={preview.data?.suggestions ?? []}
               truncated={preview.data?.suggestionsTruncated ?? false} capped={preview.data?.suggestionsCapped ?? false}
