@@ -2,6 +2,7 @@ package com.joxette.bench;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.sql.Connection;
@@ -68,6 +69,29 @@ class BenchStoreTest {
                 store.putObject(bucket, "o" + i, new byte[10 + i]);
             }
             assertThat(store.bucketBytes(bucket, 2)).isEqualTo(10 + 11 + 12 + 13 + 14);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/b/x.parquet, /b/x.parquet",
+            "/b/main/general_t/epoch_day=20433/ducklake-1.parquet, /b/main/general_t/epoch_day%3D20433/ducklake-1.parquet",
+            "/b/a b~c*d+e, /b/a%20b~c%2Ad%2Be"})
+    void encodesKeySegmentsForSigV4(String path, String encoded) {
+        assertThat(BenchStore.encodePath(path)).isEqualTo(encoded);
+    }
+
+    @Test
+    void copiesABucketWithPartitionStyleKeys() {
+        try (BenchStore store = BenchStore.start()) {
+            String from = store.createBucket("copy-from");
+            store.putObject(from, "main/t/bucket=3/epoch_month=671/f.parquet", new byte[]{1, 2, 3});
+            store.putObject(from, "top.bin", new byte[7]);
+            store.copyBucket(from, "copy-to");
+            assertThat(store.listKeys("copy-to"))
+                    .containsExactlyInAnyOrder("main/t/bucket=3/epoch_month=671/f.parquet", "top.bin");
+            assertThat(store.getObject("copy-to", "main/t/bucket=3/epoch_month=671/f.parquet")).containsExactly(1, 2, 3);
+            assertThat(store.bucketBytes("copy-to")).isEqualTo(10);
         }
     }
 

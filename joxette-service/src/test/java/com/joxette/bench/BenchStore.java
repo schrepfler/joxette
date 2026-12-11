@@ -179,6 +179,44 @@ public final class BenchStore implements AutoCloseable {
         return total;
     }
 
+    /** Every object key in the bucket, listed directly (not through the proxy). */
+    public List<String> listKeys(String bucket) {
+        List<String> keys = new java.util.ArrayList<>();
+        String token = null;
+        do {
+            String query = "list-type=2&max-keys=1000" + (token == null ? "" : "&continuation-token=" + enc(token));
+            HttpResponse<String> r = send("GET", directEndpoint(), "/" + bucket, query, new byte[0]);
+            if (r.statusCode() != 200) {
+                throw new IllegalStateException("list " + bucket + ": " + r.statusCode() + " " + r.body());
+            }
+            Matcher m = Pattern.compile("<Key>([^<]+)</Key>").matcher(r.body());
+            while (m.find()) {
+                keys.add(unescapeXml(m.group(1)));
+            }
+            Matcher t = Pattern.compile("<NextContinuationToken>([^<]+)</NextContinuationToken>").matcher(r.body());
+            token = t.find() ? unescapeXml(t.group(1)) : null;
+        } while (token != null);
+        return keys;
+    }
+
+    /** One object's bytes, read directly (not through the proxy). */
+    public byte[] getObject(String bucket, String key) {
+        HttpResponse<byte[]> r = send("GET", directEndpoint(), "/" + bucket + "/" + key, "", new byte[0],
+                BodyHandlers.ofByteArray());
+        if (r.statusCode() != 200) {
+            throw new IllegalStateException("get " + key + ": " + r.statusCode());
+        }
+        return r.body();
+    }
+
+    /** Copies every object of {@code from} into {@code to} (created if missing), directly, under the same keys. */
+    public void copyBucket(String from, String to) {
+        createBucket(to);
+        for (String key : listKeys(from)) {
+            putObject(to, key, getObject(from, key));
+        }
+    }
+
     /** Endpoint as {@code host:port}, for DuckDB's S3 secret (no scheme). */
     public String s3HostPort() {
         return toxiproxy.getHost() + ":" + toxiproxy.getMappedPort(PROXY_PORT);
@@ -211,8 +249,14 @@ public final class BenchStore implements AutoCloseable {
     // ---- minimal SigV4 (path style) ----
 
     private HttpResponse<String> send(String method, String endpoint, String path, String query, byte[] body) {
+        return send(method, endpoint, path, query, body, BodyHandlers.ofString());
+    }
+
+    private <T> HttpResponse<T> send(String method, String endpoint, String path, String query, byte[] body,
+                                     HttpResponse.BodyHandler<T> handler) {
         try {
             query = canonicalQuery(query);
+            path = encodePath(path);
             URI uri = URI.create(endpoint + path + (query.isEmpty() ? "" : "?" + query));
             String amzDate = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").format(ZonedDateTime.now(ZoneOffset.UTC));
             String day = amzDate.substring(0, 8);
@@ -236,7 +280,7 @@ public final class BenchStore implements AutoCloseable {
                             + ", SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=" + signature)
                     .timeout(Duration.ofSeconds(60))
                     .build();
-            return http.send(req, BodyHandlers.ofString());
+            return http.send(req, handler);
         } catch (IOException e) {
             throw new IllegalStateException(e);
         } catch (InterruptedException e) {
@@ -251,6 +295,18 @@ public final class BenchStore implements AutoCloseable {
             return query;
         }
         return java.util.Arrays.stream(query.split("&")).sorted().collect(java.util.stream.Collectors.joining("&"));
+    }
+
+    /** SigV4 canonical URI: each path segment URI-encoded (keys such as {@code epoch_day=1/x.parquet}). */
+    static String encodePath(String path) {
+        return java.util.Arrays.stream(path.split("/", -1))
+                .map(seg -> enc(seg).replace("%7E", "~").replace("*", "%2A"))
+                .collect(java.util.stream.Collectors.joining("/"));
+    }
+
+    private static String unescapeXml(String s) {
+        return s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
+                .replace("&amp;", "&");
     }
 
     private static String enc(String s) {
