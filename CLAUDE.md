@@ -481,9 +481,12 @@ replaces the container's async default (Tomcat 30 s), which used to cut long NDJ
 replays mid-body. `StreamingResponseInterceptor` (registered in `WebConfig`) applies it
 and binds the response so each NDJSON line is flushed (Spring 7 hands
 `StreamingResponseBody` a non-flushing stream; see `StreamingResponseContext`). An NDJSON
-stream the server ends early (failure, stream timeout, interrupt of its thread) ends with
-a `{"_error":{…}}` line (`ERR_STREAM_INTERRUPTED`, 503, for the timeout/interrupt); a
-failing SSE stream ends with `event: error`. SSE emitters are created with
+stream the server ends early (failure, stream timeout, interrupt of its thread) ends, best
+effort (a call stuck > 5 s past the timeout gets none), with a `{"_error":{…}}` line
+(`ERR_STREAM_INTERRUPTED`, 503, for the timeout/interrupt). Timeout and client-gone are
+signalled through `StreamCancellation`, checked before every record/heartbeat, not the
+thread interrupt (Spring's async response lock swallows it). The interceptor applies to
+every `Callable`/`WebAsyncTask`, not only NDJSON. A failing SSE stream ends with `event: error`. SSE emitters are created with
 `new SseEmitter(0L)` (no timeout). Test: `StreamingReplayTimeoutTest` (real Tomcat).
 
 **General cassettes:**

@@ -20,7 +20,7 @@ class WebConfigCorsTest {
     @Test
     void patchIsAllowedAndTheETagIsExposed() {
         Probe registry = new Probe();
-        new WebConfig(List.of("http://localhost:5173"), java.time.Duration.ZERO).addCorsMappings(registry);
+        new WebConfig(List.of("http://localhost:5173"), new JoxetteProperties()).addCorsMappings(registry);
         CorsConfiguration c = registry.configs().get("/**");
         assertThat(c.getAllowedMethods()).contains("PATCH", "PUT", "DELETE");
         assertThat(c.getExposedHeaders()).contains("ETag");

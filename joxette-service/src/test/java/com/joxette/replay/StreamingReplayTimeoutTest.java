@@ -1,5 +1,6 @@
 package com.joxette.replay;
 
+import com.joxette.config.JoxetteProperties;
 import com.joxette.config.WebConfig;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.tomcat.autoconfigure.servlet.TomcatServletWebServerAutoConfiguration;
 import org.springframework.boot.webmvc.autoconfigure.DispatcherServletAutoConfiguration;
 import org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration;
@@ -131,16 +133,25 @@ class StreamingReplayTimeoutTest {
 
         @LocalServerPort int port;
 
-        @Test
-        void streamCutByTheConfiguredTimeoutEndsWithAnErrorFrame() throws Exception {
+        /**
+         * {@code ndjson-slow-write} spends its time serialising records (inside the write
+         * path) instead of between them, so the interrupt Spring sends on timeout lands
+         * there and is swallowed by the next write (Spring's response lock ignores
+         * interrupts); the stream must stop on the timeout anyway.
+         */
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({"ndjson", "ndjson-follow", "ndjson-slow-write"})
+        void streamCutByTheConfiguredTimeoutEndsWithAnErrorFrame(String path) throws Exception {
             HttpResponse<String> response = HTTP.send(
-                    request(port, "ndjson?n=" + RECORDS, "application/x-ndjson"),
+                    request(port, path + "?n=" + RECORDS, "application/x-ndjson"),
                     HttpResponse.BodyHandlers.ofString());
 
             String body = response.body();
             assertThat(body).endsWith("\n");
             List<String> lines = body.lines().toList();
-            assertThat(lines).hasSizeLessThan(RECORDS + 1);
+            // Stopped well before the end (timeout check granularity is ~1 s; the
+            // stream would take ~2.4 s), then one terminal line.
+            assertThat(lines).hasSizeLessThan(RECORDS);
             for (String line : lines) {
                 JSON.readTree(line); // every line is complete JSON, none cut mid-line
             }
@@ -148,6 +159,7 @@ class StreamingReplayTimeoutTest {
             assertThat(last.has("_error")).as("terminal line: %s", lines.getLast()).isTrue();
             assertThat(last.get("_error").get("errorCode").asString()).isEqualTo("ERR_STREAM_INTERRUPTED");
             assertThat(last.get("_error").get("status").asInt()).isEqualTo(503);
+            assertThat(last.get("_error").get("detail").asString()).contains("joxette.replay.stream-timeout");
         }
     }
 
@@ -182,6 +194,7 @@ class StreamingReplayTimeoutTest {
             HttpMessageConvertersAutoConfiguration.class,
             JacksonAutoConfiguration.class,
     })
+    @EnableConfigurationProperties(JoxetteProperties.class)
     @Import({WebConfig.class, SseReplayHandler.class, TestStreamController.class})
     static class StreamingTestApp {
     }
@@ -244,6 +257,30 @@ class StreamingReplayTimeoutTest {
                         hooks.onHistoricalEnd();
                         emit(n, sink);
                     });
+        }
+
+        /** Serialising each record takes {@link #RECORD_PAUSE_MS}; nothing pauses between records. */
+        public static final class SlowToWrite {
+            private final int seq;
+
+            SlowToWrite(int seq) {
+                this.seq = seq;
+            }
+
+            public int getSeq() {
+                pause();
+                return seq;
+            }
+        }
+
+        @GetMapping(value = "/ndjson-slow-write", produces = "application/x-ndjson")
+        ResponseEntity<StreamingResponseBody> ndjsonSlowWrite(@RequestParam int n) {
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/x-ndjson"))
+                    .body(handler.<SlowToWrite>streamNdjson(sink -> {
+                        for (int i = 0; i < n; i++) {
+                            sink.accept(new SlowToWrite(i));
+                        }
+                    }));
         }
 
         @GetMapping(value = "/endless-ndjson", produces = "application/x-ndjson")

@@ -961,6 +961,16 @@ public class JoxetteProperties {
          */
         private int maxTransformSteps = 50;
 
+        /**
+         * Cap on NDJSON replay streams ({@code StreamingResponseBody}). {@code 0} (default)
+         * means none: a stream runs until it finishes or the client disconnects. Replaces
+         * {@code spring.mvc.async.request-timeout} and the container default (Tomcat: 30 s)
+         * for these streams. A stream cut by it ends, best effort, with an {@code _error}
+         * frame ({@code ERR_STREAM_INTERRUPTED}). Applies to every {@code Callable} /
+         * {@code WebAsyncTask} handler; SSE streams have no timeout.
+         */
+        private Duration streamTimeout = Duration.ZERO;
+
         private Follow follow = new Follow();
 
         public boolean isEnabled() { return enabled; }
@@ -971,6 +981,9 @@ public class JoxetteProperties {
 
         public int getMaxTransformSteps() { return maxTransformSteps; }
         public void setMaxTransformSteps(int maxTransformSteps) { this.maxTransformSteps = maxTransformSteps; }
+
+        public Duration getStreamTimeout() { return streamTimeout; }
+        public void setStreamTimeout(Duration streamTimeout) { this.streamTimeout = streamTimeout; }
 
         public Follow getFollow() { return follow; }
         public void setFollow(Follow follow) { this.follow = follow; }

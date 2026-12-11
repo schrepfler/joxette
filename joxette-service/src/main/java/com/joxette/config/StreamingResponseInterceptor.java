@@ -1,5 +1,6 @@
 package com.joxette.config;
 
+import com.joxette.replay.StreamCancellation;
 import com.joxette.replay.StreamingResponseContext;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -15,8 +16,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Async handling of {@code Callable}-based requests — in Joxette, the
- * {@code StreamingResponseBody} (NDJSON) replay streams.
+ * Async handling of {@code Callable}-based requests: every {@code Callable},
+ * {@code WebAsyncTask} and {@code StreamingResponseBody} handler. Today only the
+ * NDJSON replay streams ({@code StreamingResponseBody}) use them; a future
+ * {@code Callable} endpoint would get the same timeout.
  *
  * <p><b>Timeout.</b> Sets the async timeout of {@code Callable}-based async requests — in Joxette, the
  * {@code StreamingResponseBody} (NDJSON) replay streams — to
@@ -27,10 +30,14 @@ import java.util.concurrent.TimeUnit;
  * finishes or the client disconnects. SSE streams set their own timeout
  * ({@code new SseEmitter(0L)}) and are not affected.
  *
- * <p>When a positive timeout does fire, Spring interrupts the streaming thread and
- * then completes the response. {@link #handleTimeout} holds the completion back
- * (up to {@code frameGrace}) until the streaming thread has returned, so the
- * stream can write its terminal {@code {"_error":…}} line first.
+ * <p>The stream normally stops itself at the deadline ({@link StreamCancellation}).
+ * When the container's timeout fires, Spring interrupts the streaming thread and
+ * then completes the response; {@link #handleTimeout} marks the stream timed out
+ * and holds the completion back (up to {@code frameGrace}) until the streaming
+ * thread has returned, so the stream can write its terminal {@code {"_error":…}}
+ * line first. Best effort: a stream stuck in one long call past the grace is
+ * completed without it. {@link #handleError} (client gone) marks the stream so it
+ * stops at its next record.
  *
  * <p><b>Flushing.</b> Binds the request's response to the streaming thread as
  * {@link StreamingResponseContext} so the stream can flush each line to the client
@@ -40,6 +47,8 @@ public final class StreamingResponseInterceptor implements CallableProcessingInt
 
     private static final Logger log = LoggerFactory.getLogger(StreamingResponseInterceptor.class);
     private static final String DONE_ATTRIBUTE = StreamingResponseInterceptor.class.getName() + ".done";
+    private static final String CANCELLATION_ATTRIBUTE =
+            StreamingResponseInterceptor.class.getName() + ".cancellation";
 
     private final long timeoutMillis;
     private final Duration frameGrace;
@@ -56,16 +65,15 @@ public final class StreamingResponseInterceptor implements CallableProcessingInt
             asyncRequest.setTimeout(timeoutMillis);
         }
         request.setAttribute(DONE_ATTRIBUTE, new CountDownLatch(1), RequestAttributes.SCOPE_REQUEST);
+        request.setAttribute(CANCELLATION_ATTRIBUTE, StreamCancellation.start(timeoutMillis),
+                RequestAttributes.SCOPE_REQUEST);
     }
 
     @Override
     public <T> void preProcess(NativeWebRequest request, Callable<T> task) {
         // Runs on the streaming thread just before the stream body. The native response
         // is Spring's async lifecycle wrapper, safe to use until the request completes.
-        HttpServletResponse response = request.getNativeResponse(HttpServletResponse.class);
-        if (response != null) {
-            StreamingResponseContext.bind(response);
-        }
+        StreamingResponseContext.bind(request.getNativeResponse(HttpServletResponse.class), cancellation(request));
     }
 
     @Override
@@ -79,8 +87,13 @@ public final class StreamingResponseInterceptor implements CallableProcessingInt
 
     @Override
     public <T> Object handleTimeout(NativeWebRequest request, Callable<T> task) {
-        // The streaming thread has just been interrupted; give it time to write its
-        // terminal error frame before Spring completes the response.
+        // The streaming thread has just been interrupted (an interrupt it may lose, see
+        // StreamCancellation); mark it timed out and give it time to write its terminal
+        // error frame before Spring completes the response.
+        StreamCancellation cancellation = cancellation(request);
+        if (cancellation != null) {
+            cancellation.cancel(StreamCancellation.Reason.TIMEOUT);
+        }
         if (request.getAttribute(DONE_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST) instanceof CountDownLatch done) {
             try {
                 if (!done.await(frameGrace.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -91,5 +104,19 @@ public final class StreamingResponseInterceptor implements CallableProcessingInt
             }
         }
         return RESULT_NONE;
+    }
+
+    @Override
+    public <T> Object handleError(NativeWebRequest request, Callable<T> task, Throwable t) {
+        StreamCancellation cancellation = cancellation(request);
+        if (cancellation != null) {
+            cancellation.cancel(StreamCancellation.Reason.CONTAINER_ERROR);
+        }
+        return RESULT_NONE;
+    }
+
+    private static StreamCancellation cancellation(NativeWebRequest request) {
+        return request.getAttribute(CANCELLATION_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST)
+                instanceof StreamCancellation c ? c : null;
     }
 }

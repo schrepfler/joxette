@@ -42,17 +42,17 @@ public class WebConfig implements WebMvcConfigurer {
     private static final Duration STREAM_TIMEOUT_FRAME_GRACE = Duration.ofSeconds(5);
 
     /**
-     * @param streamTimeout {@code joxette.replay.stream-timeout}: async timeout of NDJSON
-     *                      ({@code StreamingResponseBody}) streams; 0 (default) = none,
-     *                      see {@link StreamingResponseInterceptor}
+     * @param properties supplies {@code joxette.replay.stream-timeout}, the async timeout
+     *                   of NDJSON ({@code StreamingResponseBody}) streams; see
+     *                   {@link StreamingResponseInterceptor}
      */
     public WebConfig(
             @Value("${joxette.cors.allowed-origins:http://localhost:5173,http://localhost:4173}")
             List<String> allowedOrigins,
-            @Value("${joxette.replay.stream-timeout:0s}") Duration streamTimeout) {
+            JoxetteProperties properties) {
         this.allowedOrigins = allowedOrigins;
-        this.streamingResponseInterceptor =
-                new StreamingResponseInterceptor(streamTimeout, STREAM_TIMEOUT_FRAME_GRACE);
+        this.streamingResponseInterceptor = new StreamingResponseInterceptor(
+                properties.getReplay().getStreamTimeout(), STREAM_TIMEOUT_FRAME_GRACE);
     }
 
     @Override

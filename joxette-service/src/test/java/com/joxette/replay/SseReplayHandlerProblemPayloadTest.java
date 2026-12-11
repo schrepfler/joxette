@@ -50,7 +50,7 @@ class SseReplayHandlerProblemPayloadTest {
                 new InterruptedException(),
                 new RuntimeException(new InterruptedException()),
                 new java.nio.channels.ClosedByInterruptException(),
-                new com.joxette.api.error.StreamInterruptedException());
+                com.joxette.api.error.StreamInterruptedException.interrupted());
     }
 
     @ParameterizedTest

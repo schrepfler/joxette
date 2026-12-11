@@ -184,9 +184,8 @@ public class SseReplayHandler implements SmartLifecycle {
      */
     public <T> StreamingResponseBody streamNdjson(String preambleLine, RecordStreamer<T> streamer) {
         return rawOutputStream -> {
-            LineTrackingOutputStream outputStream = new LineTrackingOutputStream(
-                    StreamingResponseContext.flushingOutputStream(rawOutputStream));
-            AtomicBoolean errorFrameWritten = new AtomicBoolean();
+            NdjsonTermination termination = new NdjsonTermination(rawOutputStream);
+            LineTrackingOutputStream outputStream = termination.out;
             // preambleLine arrives pre-serialised (built by the caller via
             // objectMapper.writeValueAsString already) -- write it directly rather
             // than round-tripping it back through Jackson.
@@ -200,34 +199,31 @@ public class SseReplayHandler implements SmartLifecycle {
                     Flow<NdjsonLine> flow = Flows.usingEmit(emit -> {
                         try {
                             streamer.stream(record -> {
+                                termination.checkCancelled();
                                 try {
-                                    stopIfInterrupted();
                                     emit.apply(new NdjsonLine.RecordLine<>(record));
-                                } catch (StreamInterruptedException e) {
-                                    throw e;
                                 } catch (Exception e) {
                                     if (e instanceof InterruptedException) Thread.currentThread().interrupt();
                                     throw new RuntimeException(e);
                                 }
                             });
                         } catch (SQLException | RuntimeException e) {
-                            emitErrorFrame(emit, e, errorFrameWritten);
+                            termination.emitErrorFrame(emit, e);
                         }
                     });
                     renderAndWrite(outputStream, flow);
                     return null;
                 });
             } catch (InterruptedException e) {
-                // Interrupted from outside: the stream timeout fired (Spring cancels the
-                // task) or the server is shutting down.
-                endAbnormally(outputStream, errorFrameWritten, new StreamInterruptedException());
+                // Interrupted from outside, e.g. Spring cancelling the task on timeout.
+                termination.endAbnormally(e);
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
                 // The error frame itself failed to reach the client (e.g. broken pipe
                 // surfaced only once we tried to write it) or the Flow machinery hit
                 // an unexpected failure.
                 log.debug("NDJSON stream terminated abnormally: {}", e.getMessage());
-                endAbnormally(outputStream, errorFrameWritten, e);
+                termination.endAbnormally(e);
             }
         };
     }
@@ -342,9 +338,8 @@ public class SseReplayHandler implements SmartLifecycle {
             Runnable onClose,
             FollowRecordStreamer<T> streamer) {
         return rawOutputStream -> {
-            LineTrackingOutputStream outputStream = new LineTrackingOutputStream(
-                    StreamingResponseContext.flushingOutputStream(rawOutputStream));
-            AtomicBoolean errorFrameWritten = new AtomicBoolean();
+            NdjsonTermination termination = new NdjsonTermination(rawOutputStream);
+            LineTrackingOutputStream outputStream = termination.out;
             java.util.concurrent.atomic.AtomicBoolean cleanedUp =
                     new java.util.concurrent.atomic.AtomicBoolean();
             Runnable cleanup = () -> {
@@ -364,7 +359,7 @@ public class SseReplayHandler implements SmartLifecycle {
                                     } catch (Exception e) { throw new RuntimeException(e); }
                                 }
                                 @Override public void onHeartbeat() {
-                                    stopIfInterrupted();
+                                    termination.checkCancelled();
                                     try {
                                         emit.apply(new NdjsonLine.ControlEvent(orderedMap(
                                                 "event", "heartbeat", "ts", Instant.now().toString())));
@@ -379,29 +374,27 @@ public class SseReplayHandler implements SmartLifecycle {
                             };
                             try {
                                 streamer.stream(record -> {
+                                    termination.checkCancelled();
                                     try {
-                                        stopIfInterrupted();
                                         emit.apply(new NdjsonLine.RecordLine<>(record));
-                                    } catch (StreamInterruptedException e) {
-                                        throw e;
                                     } catch (Exception e) {
                                         if (e instanceof InterruptedException) Thread.currentThread().interrupt();
                                         throw new RuntimeException(e);
                                     }
                                 }, hooks);
                             } catch (SQLException | RuntimeException e) {
-                                emitErrorFrame(emit, e, errorFrameWritten);
+                                termination.emitErrorFrame(emit, e);
                             }
                         });
                         renderAndWrite(outputStream, flow);
                         return null;
                     });
                 } catch (InterruptedException e) {
-                    endAbnormally(outputStream, errorFrameWritten, new StreamInterruptedException());
+                    termination.endAbnormally(e);
                     Thread.currentThread().interrupt();
                 } catch (Exception e) {
                     log.debug("NDJSON follow stream terminated abnormally: {}", e.getMessage());
-                    endAbnormally(outputStream, errorFrameWritten, e);
+                    termination.endAbnormally(e);
                 }
             } finally {
                 cleanup.run();
@@ -526,9 +519,8 @@ public class SseReplayHandler implements SmartLifecycle {
             ScheduledReplayService schedService,
             RecordStreamer<T> streamer) {
         return rawOutputStream -> {
-            LineTrackingOutputStream outputStream = new LineTrackingOutputStream(
-                    StreamingResponseContext.flushingOutputStream(rawOutputStream));
-            AtomicBoolean errorFrameWritten = new AtomicBoolean();
+            NdjsonTermination termination = new NdjsonTermination(rawOutputStream);
+            LineTrackingOutputStream outputStream = termination.out;
             try {
                 Scopes.<Void>supervised(scope -> {
                     Flow<NdjsonLine> flow = Flows.usingEmit(emit -> {
@@ -542,8 +534,7 @@ public class SseReplayHandler implements SmartLifecycle {
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             schedService.markFailed(id);
-                            emit.apply(new NdjsonLine.ErrorFrame(Map.of("_error", problemPayload(e))));
-                            errorFrameWritten.set(true);
+                            termination.emitErrorFrame(emit, e);
                             return;
                         }
                         if (!proceed) {
@@ -554,11 +545,9 @@ public class SseReplayHandler implements SmartLifecycle {
                         schedService.markStreaming(id);
                         try {
                             streamer.stream(record -> {
+                                termination.checkCancelled();
                                 try {
-                                    stopIfInterrupted();
                                     emit.apply(new NdjsonLine.RecordLine<>(record));
-                                } catch (StreamInterruptedException e) {
-                                    throw e;
                                 } catch (Exception e) {
                                     if (e instanceof InterruptedException) Thread.currentThread().interrupt();
                                     throw new RuntimeException(e);
@@ -567,18 +556,18 @@ public class SseReplayHandler implements SmartLifecycle {
                             schedService.markCompleted(id);
                         } catch (SQLException | RuntimeException e) {
                             schedService.markFailed(id);
-                            emitErrorFrame(emit, e, errorFrameWritten);
+                            termination.emitErrorFrame(emit, e);
                         }
                     });
                     renderAndWrite(outputStream, flow);
                     return null;
                 });
             } catch (InterruptedException e) {
-                endAbnormally(outputStream, errorFrameWritten, new StreamInterruptedException());
+                termination.endAbnormally(e);
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
                 log.debug("NDJSON scheduled stream terminated abnormally: {}", e.getMessage());
-                endAbnormally(outputStream, errorFrameWritten, e);
+                termination.endAbnormally(e);
             }
         };
     }
@@ -659,7 +648,7 @@ public class SseReplayHandler implements SmartLifecycle {
      */
     static Map<String, Object> problemPayload(Throwable t) {
         if (!(t instanceof JoxetteException) && isInterruption(t)) {
-            t = new StreamInterruptedException();
+            t = StreamInterruptedException.interrupted();
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         if (t instanceof JoxetteException je) {
@@ -701,7 +690,7 @@ public class SseReplayHandler implements SmartLifecycle {
     /** {@link #isClientDisconnect} for {@code t} or any of its causes. */
     private static boolean causedByClientDisconnect(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
-            if (isClientDisconnect(c)) return true;
+            if (c instanceof ClientGoneException || isClientDisconnect(c)) return true;
             if (c.getCause() == c) break;
         }
         return false;
@@ -723,72 +712,112 @@ public class SseReplayHandler implements SmartLifecycle {
         return false;
     }
 
-    /**
-     * Mid-stream failure inside an NDJSON flow: emits the terminal {@code _error} frame
-     * and records that it was written. A client disconnect emits nothing (nobody would
-     * read it) and is logged at DEBUG only.
-     */
-    private void emitErrorFrame(FlowEmit<NdjsonLine> emit, Throwable e, AtomicBoolean errorFrameWritten)
-            throws Exception {
-        if (causedByClientDisconnect(e)) {
-            log.debug("NDJSON client disconnected mid-stream: {}", e.getMessage());
-            return;
-        }
-        if (isInterruption(e)) {
-            log.warn("NDJSON stream interrupted before it finished (stream timeout or shutdown)");
-        } else {
-            logStreamFailure("Mid-stream NDJSON replay failure", e);
-        }
-        // A pending interrupt must not abort the frame write; restore it afterwards.
-        boolean interrupted = Thread.interrupted();
-        try {
-            emit.apply(new NdjsonLine.ErrorFrame(Map.of("_error", problemPayload(e))));
-            errorFrameWritten.set(true);
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
+    /** Thrown into a stream whose async request the container reported as failed. */
+    private static final class ClientGoneException extends RuntimeException {
+        ClientGoneException() {
+            super("async request failed (client gone)", null, false, false);
         }
     }
 
     /**
-     * Stops the stream when its thread was interrupted (stream timeout, shutdown). Record
-     * sources rarely block interruptibly, so without this check an interrupted stream
-     * would run on to its end.
+     * How one NDJSON stream ends early: checks {@link StreamCancellation} between
+     * records, and writes the terminal {@code _error} frame at most once, logging the
+     * cause once.
      */
-    private static void stopIfInterrupted() {
-        if (Thread.currentThread().isInterrupted()) {
-            throw new StreamInterruptedException();
-        }
-    }
+    private final class NdjsonTermination {
+        final LineTrackingOutputStream out;
+        private final StreamCancellation cancellation;
+        private final AtomicBoolean frameWritten = new AtomicBoolean();
+        private final AtomicBoolean reported = new AtomicBoolean();
 
-    /**
-     * An NDJSON stream ended abnormally outside the flow's own error handling (interrupted
-     * by the stream timeout or shutdown, or the flow machinery failed). Writes the
-     * terminal {@code _error} frame unless one was already written or the client is gone.
-     * A pending interrupt is cleared for the write and restored afterwards; if the last
-     * line was cut short, a newline is written first so the frame is a line of its own.
-     */
-    private void endAbnormally(LineTrackingOutputStream out, AtomicBoolean errorFrameWritten, Throwable cause) {
-        if (errorFrameWritten.get() || causedByClientDisconnect(cause)) {
-            return;
+        /** Must run on the streaming thread, where {@link StreamingResponseContext} is bound. */
+        NdjsonTermination(java.io.OutputStream rawOutputStream) throws IOException {
+            this.out = new LineTrackingOutputStream(StreamingResponseContext.flushingOutputStream(rawOutputStream));
+            this.cancellation = StreamingResponseContext.cancellation();
         }
-        if (isInterruption(cause)) {
-            log.warn("NDJSON stream interrupted before it finished (stream timeout or shutdown)");
-        } else {
-            logStreamFailure("NDJSON stream terminated abnormally", cause);
+
+        /**
+         * Stops the stream if it timed out, its request failed, or its thread was
+         * interrupted. Called before every record and heartbeat: record sources rarely
+         * block interruptibly, and an interrupt may already have been swallowed by a
+         * write (see {@link StreamCancellation}).
+         */
+        void checkCancelled() {
+            if (cancellation.timedOut()) throw StreamInterruptedException.timeout();
+            if (cancellation.containerError()) throw new ClientGoneException();
+            if (Thread.currentThread().isInterrupted()) throw StreamInterruptedException.interrupted();
         }
-        boolean interrupted = Thread.interrupted();
-        try {
-            if (!out.atLineStart()) {
-                out.write('\n');
+
+        /**
+         * What the terminal frame reports for {@code e}, or {@code null} when the client
+         * is gone (nobody would read it).
+         */
+        private Throwable frameCause(Throwable e) {
+            if (e instanceof StreamInterruptedException) return e;
+            boolean interrupted = isInterruption(e);
+            if (cancellation.timedOut() && (interrupted || causedByClientDisconnect(e))) {
+                return StreamInterruptedException.timeout();
             }
-            out.write(objectMapper.writeValueAsBytes(Map.of("_error", problemPayload(cause))));
-            out.write('\n');
-            out.flush();
-            errorFrameWritten.set(true);
-        } catch (Exception e) {
-            log.debug("Could not write the terminal NDJSON error frame: {}", e.getMessage());
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
+            if (cancellation.containerError() || causedByClientDisconnect(e)) return null;
+            if (interrupted) return StreamInterruptedException.interrupted();
+            return e;
+        }
+
+        private void report(Throwable cause) {
+            if (!reported.compareAndSet(false, true)) return;
+            if (cause instanceof StreamInterruptedException sie) {
+                log.warn("NDJSON stream ended early: {}", sie.detail());
+            } else {
+                logStreamFailure("Mid-stream NDJSON replay failure", cause);
+            }
+        }
+
+        /** Mid-stream failure inside the flow: emits the terminal frame through it. */
+        void emitErrorFrame(FlowEmit<NdjsonLine> emit, Throwable e) throws Exception {
+            Throwable cause = frameCause(e);
+            if (cause == null) {
+                log.debug("NDJSON client disconnected mid-stream: {}", e.getMessage());
+                return;
+            }
+            report(cause);
+            // A pending interrupt must not abort the frame write; restore it afterwards.
+            boolean interrupted = Thread.interrupted();
+            try {
+                emit.apply(new NdjsonLine.ErrorFrame(Map.of("_error", problemPayload(cause))));
+                frameWritten.set(true);
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+
+        /**
+         * The stream ended abnormally outside the flow's own error handling (interrupted,
+         * or the flow or the in-flow frame write failed). Writes the terminal frame
+         * directly unless one was written or the client is gone; if the last line was
+         * cut short, a newline goes first so the frame is a line of its own.
+         */
+        void endAbnormally(Throwable e) {
+            if (frameWritten.get()) return;
+            Throwable cause = frameCause(e);
+            if (cause == null) {
+                log.debug("NDJSON client disconnected, stream terminated: {}", e.getMessage());
+                return;
+            }
+            report(cause);
+            boolean interrupted = Thread.interrupted();
+            try {
+                if (!out.atLineStart()) {
+                    out.write('\n');
+                }
+                out.write(objectMapper.writeValueAsBytes(Map.of("_error", problemPayload(cause))));
+                out.write('\n');
+                out.flush();
+                frameWritten.set(true);
+            } catch (Exception writeFailure) {
+                log.debug("Could not write the terminal NDJSON error frame: {}", writeFailure.getMessage());
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
         }
     }
 

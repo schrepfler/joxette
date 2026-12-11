@@ -266,8 +266,9 @@ joxette:
     max-scheduled: 50
     # stream-timeout: 0s   # cap on NDJSON replay streams; 0s (default) = none, streams run until done
     #                      # or the client disconnects. Overrides spring.mvc.async.request-timeout and
-    #                      # Tomcat's 30 s default for them. A stream cut by it ends with an _error frame
-    #                      # (ERR_STREAM_INTERRUPTED). SSE streams have no timeout.
+    #                      # Tomcat's 30 s default for them (and any other Callable handler). A stream cut
+    #                      # by it ends, best effort, with an _error frame (ERR_STREAM_INTERRUPTED).
+    #                      # SSE streams have no timeout.
 
   cors:
     allowed-origins:

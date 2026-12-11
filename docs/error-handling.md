@@ -84,7 +84,7 @@ Content-Type: application/problem+json
 | `ERR_UNAUTHORIZED`         | `https://joxette.dev/problems/unauthorized`              | 401   | Mutating request (POST/PUT/DELETE/PATCH) missing or with an incorrect `X-API-Key` header. |
 | `ERR_UPSTREAM_UNAVAILABLE` | `https://joxette.dev/problems/upstream-unavailable`      | 503   | A downstream dependency (broker, object store, DuckDB) is unreachable. |
 | `ERR_SNAPSHOT_VERIFICATION_FAILED` | `https://joxette.dev/problems/snapshot-verification-failed` | 409 | Snapshot restore completed but restored row counts did not match `snapshots.row_counts`; the catalog was already overwritten (no rollback) — backing Parquet file(s) may be corrupted or truncated. |
-| `ERR_STREAM_INTERRUPTED`   | `https://joxette.dev/problems/stream-interrupted`        | 503   | Streaming frames only: the server ended a stream before it finished (`joxette.replay.stream-timeout` elapsed, or the streaming thread was interrupted, e.g. at shutdown). Records already received are valid; resume after the last one. |
+| `ERR_STREAM_INTERRUPTED`   | `https://joxette.dev/problems/stream-interrupted`        | 503   | Streaming frames only: the server ended a stream before it finished (`joxette.replay.stream-timeout` elapsed, or the streaming thread was interrupted). The `detail` says which. Records already received are valid; resume after the last one. |
 | `ERR_INTERNAL`             | `https://joxette.dev/problems/internal`                  | 500   | Uncaught exception; the cause is logged, not returned.             |
 
 ---
@@ -123,16 +123,22 @@ Data lines never contain an `_error` key, so the distinction is unambiguous.
 
 ### When a stream ends early
 
-Every early end the server controls produces the terminal frame: a query or
-transform failure, and for NDJSON also the optional stream timeout
-(`joxette.replay.stream-timeout`, default none) or an interrupt of the streaming
-thread (`ERR_STREAM_INTERRUPTED`). SSE streams have no timeout. Each NDJSON line is flushed as written, so the frame
-follows a complete line; if a write was cut part-way, a newline is written first
-so the frame is a line of its own. A stream without a frame that ends before its
-data is complete was cut outside Joxette (client, proxy or network): retry from
-the last complete record. A client disconnect cancels the server-side stream at
-its next write (record or follow heartbeat); nothing is written to a client that
-is gone.
+The server writes the terminal frame, **best effort**, when it ends a stream
+early: a query or transform failure, and for NDJSON also the optional stream
+timeout (`joxette.replay.stream-timeout`, default none) or an interrupt of the
+streaming thread (`ERR_STREAM_INTERRUPTED`). SSE streams have no timeout. A
+timed-out NDJSON stream stops at its next record or heartbeat and writes the
+frame; the response is held open for up to 5 s for it. A stream stuck in a
+single long call past that, such as a DuckDB page query still running more
+than 5 s after the timeout, is completed without a frame. Each NDJSON line is
+flushed as written, so the frame follows a complete line; if a write was cut
+part-way, a newline is written first so the frame is a line of its own.
+
+A stream without a frame that ends before its data is complete was cut
+without one: outside Joxette (client, proxy or network) or in the best-effort
+case above. Retry from the last complete record. A client disconnect cancels
+the server-side stream at its next record or heartbeat; nothing is written to a
+client that is gone.
 
 ---
 
