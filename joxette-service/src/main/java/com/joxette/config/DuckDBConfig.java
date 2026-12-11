@@ -11,11 +11,13 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.util.unit.DataSize;
 
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 
 /**
  * Provides the single shared DuckDB {@link Connection} bean.
@@ -83,7 +85,7 @@ public class DuckDBConfig {
         // Special case: in-memory DuckDB (unit tests / ephemeral mode).
         if (":memory:".equals(catalogPath)) {
             log.debug("Opening in-memory DuckDB connection (catalog path is ':memory:')");
-            return DriverManager.getConnection("jdbc:duckdb:");
+            return withMemoryLimit(DriverManager.getConnection("jdbc:duckdb:"), properties);
         }
 
         CatalogBackend backend = CatalogBackend.detect(catalogPath);
@@ -97,7 +99,33 @@ public class DuckDBConfig {
             parent.toFile().mkdirs();
         }
 
-        return DriverManager.getConnection("jdbc:duckdb:" + mainDbPath);
+        return withMemoryLimit(DriverManager.getConnection("jdbc:duckdb:" + mainDbPath), properties);
+    }
+
+    /**
+     * Applies {@code joxette.catalog.memory-limit} as DuckDB's {@code memory_limit}. The setting
+     * is global to the database instance, so every {@code duplicate()} of this connection shares
+     * it. Unset leaves DuckDB's default (80 % of RAM, in addition to the JVM heap).
+     */
+    static Connection withMemoryLimit(Connection connection, JoxetteProperties properties) throws SQLException {
+        DataSize limit = properties.getCatalog().getMemoryLimit();
+        if (limit == null) {
+            return connection;
+        }
+        long megabytes = limit.toMegabytes();
+        if (megabytes < 1) {
+            connection.close();
+            throw new IllegalArgumentException(
+                    "joxette.catalog.memory-limit must be at least 1MB, got " + limit);
+        }
+        try (Statement st = connection.createStatement()) {
+            st.execute("SET memory_limit = '" + megabytes + "MiB'");
+        } catch (SQLException e) {
+            connection.close();
+            throw e;
+        }
+        log.info("DuckDB memory_limit set to {} MiB (joxette.catalog.memory-limit)", megabytes);
+        return connection;
     }
 
     /**

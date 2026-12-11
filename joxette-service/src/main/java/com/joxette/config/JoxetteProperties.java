@@ -1,6 +1,7 @@
 package com.joxette.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.util.unit.DataSize;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -147,6 +148,16 @@ public class JoxetteProperties {
         private Integer inliningRowLimit = DEFAULT_INLINING_ROW_LIMIT;
 
         public static final int DEFAULT_INLINING_ROW_LIMIT = 2000;
+        /**
+         * DuckDB's {@code memory_limit} for the process's database instance (the shared connection
+         * and every {@code duplicate()} of it), applied with {@code SET memory_limit} right after
+         * the connection opens. Unset keeps DuckDB's default of 80 % of the machine's (or the
+         * container's) RAM, which is on top of the JVM heap, so a process left unbounded on both
+         * can take most of the host. At least 1 MB. Env: {@code JOXETTE_CATALOG_MEMORYLIMIT}
+         * (e.g. {@code 8GB}).
+         */
+        private DataSize memoryLimit;
+
         /** Optional S3-compatible storage credentials and endpoint. */
         private S3 s3 = new S3();
 
@@ -170,6 +181,8 @@ public class JoxetteProperties {
         public void setMetadataQueryLogging(boolean metadataQueryLogging) { this.metadataQueryLogging = metadataQueryLogging; }
 
         public Integer getInliningRowLimit() { return inliningRowLimit; }
+        public DataSize getMemoryLimit() { return memoryLimit; }
+        public void setMemoryLimit(DataSize memoryLimit) { this.memoryLimit = memoryLimit; }
         public void setInliningRowLimit(Integer inliningRowLimit) { this.inliningRowLimit = inliningRowLimit; }
 
         public S3 getS3() { return s3; }

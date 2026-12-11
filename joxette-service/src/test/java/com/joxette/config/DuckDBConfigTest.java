@@ -1,6 +1,9 @@
 package com.joxette.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.util.unit.DataSize;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -10,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Regression tests for compaction's dedicated DuckDB connection.
@@ -103,5 +107,66 @@ class DuckDBConfigTest {
             compaction.close();
             main.close();
         }
+    }
+
+    private static long memoryLimitBytes(Connection connection) throws SQLException {
+        try (Statement st = connection.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT current_setting('memory_limit')")) {
+            rs.next();
+            return parseDuckDbSize(rs.getString(1));
+        }
+    }
+
+    /** DuckDB reports e.g. "8.0 GiB" / "512.0 MiB". */
+    private static long parseDuckDbSize(String value) {
+        String[] parts = value.trim().split("\\s+");
+        double n = Double.parseDouble(parts[0]);
+        long unit = switch (parts[1]) {
+            case "KiB" -> 1L << 10;
+            case "MiB" -> 1L << 20;
+            case "GiB" -> 1L << 30;
+            case "TiB" -> 1L << 40;
+            default -> throw new IllegalArgumentException(value);
+        };
+        return Math.round(n * unit);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"8GB, 8589934592", "512MB, 536870912"})
+    void memoryLimit_isAppliedToTheDatabaseInstance_andSeenByDuplicates(String limit, long expectedBytes)
+            throws SQLException {
+        JoxetteProperties props = inMemoryProperties();
+        props.getCatalog().setMemoryLimit(DataSize.parse(limit));
+        Connection main = config.duckDbConnection(props);
+        Connection duplicate = config.compactionDuckDbConnection(main);
+        try {
+            assertThat(memoryLimitBytes(main)).isEqualTo(expectedBytes);
+            assertThat(memoryLimitBytes(duplicate)).isEqualTo(expectedBytes);
+        } finally {
+            duplicate.close();
+            main.close();
+        }
+    }
+
+    @Test
+    void memoryLimit_unset_keepsDuckDbsDefault() throws SQLException {
+        Connection reference = java.sql.DriverManager.getConnection("jdbc:duckdb:");
+        Connection main = config.duckDbConnection(inMemoryProperties());
+        try {
+            assertThat(memoryLimitBytes(main)).isEqualTo(memoryLimitBytes(reference));
+        } finally {
+            main.close();
+            reference.close();
+        }
+    }
+
+    @Test
+    void memoryLimit_belowOneMegabyte_isRejected() {
+        JoxetteProperties props = inMemoryProperties();
+        props.getCatalog().setMemoryLimit(DataSize.ofKilobytes(512));
+        assertThatThrownBy(() -> config.duckDbConnection(props))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("joxette.catalog.memory-limit");
     }
 }

@@ -152,6 +152,11 @@ joxette:
     # (bucket, month) partition it touches. 0 = disable inlining; unset/null = keep the
     # catalog's value. Env: JOXETTE_CATALOG_INLININGROWLIMIT
     inlining-row-limit: 2000
+    # DuckDB memory_limit for this process's database instance (shared connection and all its
+    # duplicate()s). Unset = DuckDB's default of 80 % of RAM, ON TOP of the JVM heap, so leaving
+    # both unbounded can exhaust the host. Set it, and cap the heap (-Xmx), together.
+    # Env: JOXETTE_CATALOG_MEMORYLIMIT (e.g. 8GB)
+    # memory-limit: 8GB
     #   Records per-query elapsed times for ATTACH, ducklake_migrate(), and schema setup.
     #   Entries are drained to SLF4J after startup (and after compaction runs) via:
     #     logging:
