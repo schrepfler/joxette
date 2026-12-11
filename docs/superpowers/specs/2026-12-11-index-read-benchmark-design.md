@@ -103,8 +103,8 @@ Built by `StreamSql` exactly as the timeline issues them (same parameters, same 
 
 ### 6.3 Datasets
 
-- **Index plan (all datasets):** the 7 `fixture` matchers committed in
-  `joxette-service/src/main/resources/application-local.yml` (topic `feed.betgenius.fixture.v1`), plus two indexed
+- **Index plan (all datasets):** the 7 `fixture` matchers (topic `feed.betgenius.fixture.v1`), copied from the
+  gitignored local profile into the committed `joxette-service/src/test/resources/bench/fixture-index.yml`, plus two indexed
   fields, picked by the builder from the topic's paths with these criteria (my call): one `string` field with 10–1000
   distinct values a day (a status-like field), one `long` field with high cardinality (an id-like field other than the
   fixture id). The manifest records the paths and their measured cardinalities.
