@@ -199,6 +199,42 @@ class CassetteLifecycleServiceLedgerTest {
         assertThat(logs.list).isNotEmpty().noneMatch(e -> e.getFormattedMessage().contains("secret-id-77"));
     }
 
+    /**
+     * A restore brings back the lake rows of the snapshot, but never the deletion ledger: an erasure, a truncation, a
+     * rebuild and a capability recorded after the snapshot survive it, and the ledger's install row is the live one.
+     */
+    @Test
+    void aRestoreKeepsTheLiveDeletionLedger() throws Exception {
+        Instant installedAt = instant("SELECT installed_at FROM entity_erasure_ledger_info");
+        service.createSnapshot("before-erasure");
+
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("UPDATE entity_erasure_ledger_info SET complete_from = TIMESTAMPTZ '2026-01-02 03:04:05+00'");
+            st.execute("INSERT INTO node_capabilities VALUES ('node-1', ['deletion-ledger'], now())");
+        }
+        service.deleteEntityFromCassette(TYPE, "42");
+        service.truncateEntityCassette(TYPE);
+        service.rebuildKnownEntities();
+
+        service.restoreSnapshot("before-erasure");
+
+        assertThat(ledger.isErased(TYPE, "42")).isTrue();
+        assertThat(ledger.latestTruncation(TYPE)).isPresent();
+        assertThat(count("SELECT count(*) FROM known_entities_rebuilds")).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM node_capabilities WHERE node = 'node-1'")).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM entity_erasure_ledger_info")).isEqualTo(1);
+        assertThat(instant("SELECT installed_at FROM entity_erasure_ledger_info")).isEqualTo(installedAt);
+        assertThat(instant("SELECT complete_from FROM entity_erasure_ledger_info"))
+                .isEqualTo(Instant.parse("2026-01-02T03:04:05Z"));
+    }
+
+    Instant instant(String sql) throws Exception {
+        try (Statement st = duckDB.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            rs.next();
+            return rs.getObject(1, java.time.OffsetDateTime.class).toInstant();
+        }
+    }
+
     long count(String sql) throws Exception {
         try (Statement st = duckDB.createStatement(); ResultSet rs = st.executeQuery(sql)) {
             rs.next();

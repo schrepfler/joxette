@@ -62,6 +62,7 @@ class CassetteLifecycleServiceRestoreResilienceTest {
     private Connection duckDB;
     private RecordingCoordinator recordingCoordinator;
     private CassetteLifecycleService service;
+    private ConfigRepository configRepo;
 
     @BeforeEach
     void setUp() throws SQLException {
@@ -73,7 +74,7 @@ class CassetteLifecycleServiceRestoreResilienceTest {
         JoxetteProperties properties = new JoxetteProperties();
         properties.getCatalog().setPath(tempDir.resolve("joxette.ducklake").toString());
 
-        ConfigRepository configRepo = new ConfigRepository(duckDB, properties);
+        configRepo = new ConfigRepository(duckDB, properties);
         recordingCoordinator = mock(RecordingCoordinator.class);
         when(recordingCoordinator.activeTopics()).thenReturn(PAUSED_TOPICS);
 
@@ -155,6 +156,58 @@ class CassetteLifecycleServiceRestoreResilienceTest {
         for (String topic : PAUSED_TOPICS) {
             verify(recordingCoordinator, times(1)).restartTopic(topic);
         }
+    }
+
+    /**
+     * A snapshot taken before the tagging-rules rebuild (spec 9.1) holds the legacy {@code topic_message_type_matchers};
+     * the restore migrates it at once, so tagging keeps working without a restart.
+     */
+    @Test
+    void restoringASnapshotWithLegacyTaggingRulesMigratesThem() throws Exception {
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("DROP TABLE topic_message_type_matchers");
+            st.execute("""
+                    CREATE TABLE topic_message_type_matchers (
+                        topic VARCHAR NOT NULL, message_type VARCHAR NOT NULL, id_source VARCHAR NOT NULL,
+                        id_expression VARCHAR NOT NULL, PRIMARY KEY (topic, message_type))""");
+            st.execute("INSERT INTO topic_message_type_matchers VALUES ('a', 'Second', 'value', '$.s')");
+            st.execute("INSERT INTO topic_message_type_matchers VALUES ('a', 'First', 'header', 'x-type')");
+        }
+        service.createSnapshot("legacy-tagging");
+        com.joxette.db.SchemaManager.createConfigTables(duckDB);   // the live database is on the new shape again
+
+        service.restoreSnapshot("legacy-tagging");
+
+        assertThat(configRepo.listTopicMatchers("a"))
+                .extracting(m -> m.messageType(), m -> m.ordinal(), m -> m.labelFrom(), m -> m.idExpression())
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("Second", 0, com.joxette.management.LabelFrom.LITERAL, "$.s"),
+                        org.assertj.core.groups.Tuple.tuple("First", 1, com.joxette.management.LabelFrom.LITERAL, "x-type"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest(name = "[{index}] {0} -> stripped={1}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "CREATE TABLE entity_erasures(entity_type VARCHAR);|true",
+            "CREATE OR REPLACE TABLE main.node_capabilities(node VARCHAR);|true",
+            "CREATE TABLE \"main\".\"entity_truncations\" (entity_type VARCHAR);|true",
+            "CREATE INDEX ix ON known_entities_rebuilds(started_at);|true",
+            "COPY entity_erasure_ledger_info FROM '/s/entity_erasure_ledger_info.csv' (FORMAT 'csv');|true",
+            "COPY \"main\".\"entity_erasures\" FROM '/s/entity_erasures.csv' (FORMAT 'csv');|true",
+            "CREATE TABLE entity_erasures_archive(x INTEGER);|false",
+            "CREATE OR REPLACE TABLE topic_configs(topic VARCHAR);|false",
+            "COPY snapshots FROM '/s/entity_erasures.csv' (FORMAT 'csv');|false",
+            "CREATE SEQUENCE IF NOT EXISTS seq_entity_erasures START 1;|false"})
+    void theDeletionLedgerIsStrippedFromTheSnapshotSql(String statement, boolean stripped) throws Exception {
+        Path dir = Files.createDirectories(tempDir.resolve("strip"));
+        String other = "CREATE TABLE kept(x INTEGER);\n";
+        Files.writeString(dir.resolve("schema.sql"), other + statement + "\n");
+        Files.writeString(dir.resolve("load.sql"), statement + "\n" + other);
+
+        CassetteLifecycleService.excludeDeletionLedgerFromRestore(dir);
+
+        String expected = stripped ? other : null;
+        assertThat(Files.readString(dir.resolve("schema.sql"))).isEqualTo(stripped ? expected : other + statement + "\n");
+        assertThat(Files.readString(dir.resolve("load.sql"))).isEqualTo(stripped ? expected : statement + "\n" + other);
     }
 
     private long countRows(String table) throws SQLException {

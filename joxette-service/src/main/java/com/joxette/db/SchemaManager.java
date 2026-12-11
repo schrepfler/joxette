@@ -160,6 +160,15 @@ public class SchemaManager {
                 finished_at TIMESTAMPTZ
             )""");
 
+    /**
+     * The deletion-ledger tables of {@link #ERASURE_LEDGER_DDL}. A snapshot restore leaves them as they are (they are
+     * stripped from the snapshot's {@code schema.sql} / {@code load.sql}): the ledger records what happened after the
+     * snapshot too, which is exactly what a restore must not roll back.
+     */
+    public static final java.util.Set<String> DELETION_LEDGER_TABLES = java.util.Set.of(
+            "entity_erasures", "entity_erasure_ledger_info", "node_capabilities", "entity_truncations",
+            "known_entities_rebuilds");
+
     private final DuckLakeManager duckLakeManager;
     private final JoxetteProperties properties;
 
@@ -394,7 +403,12 @@ public class SchemaManager {
     // Config tables (plain DuckDB, main schema)
     // -------------------------------------------------------------------------
 
-    private void createConfigTables(Connection conn) throws SQLException {
+    /**
+     * Creates the config tables and runs their migrations, in startup order. Idempotent: a snapshot restore runs it
+     * again after {@code IMPORT DATABASE}, so restored tables of an older shape are migrated before anything reads them.
+     * Callers on the shared connection hold its monitor.
+     */
+    public static void createConfigTables(Connection conn) throws SQLException {
         try (Statement stmt = conn.createStatement()) {
 
             stmt.execute("""
@@ -993,7 +1007,7 @@ public class SchemaManager {
      * Each ALTER TABLE is attempted individually; failures are swallowed so a
      * column that already exists does not abort startup.
      */
-    private void migrateCompactionHistory(Connection conn) {
+    private static void migrateCompactionHistory(Connection conn) {
         String[][] migrations = {
             { "triggered_by",    "ALTER TABLE compaction_history ADD COLUMN IF NOT EXISTS triggered_by VARCHAR DEFAULT 'unknown'" },
             { "targets",         "ALTER TABLE compaction_history ADD COLUMN IF NOT EXISTS targets VARCHAR[]" },
@@ -1031,7 +1045,7 @@ public class SchemaManager {
      * Idempotent migration: adds {@code message_count}, {@code source_topics},
      * and {@code last_message_type} to {@code known_entities}.
      */
-    private void migrateKnownEntities(Connection conn) {
+    private static void migrateKnownEntities(Connection conn) {
         // DuckDB does not support NOT NULL or DEFAULT [] on ADD COLUMN for existing tables.
         // Nulls are handled defensively in KnownEntitiesRepository and mapEntityInfo.
         String[][] migrations = {
@@ -1052,7 +1066,7 @@ public class SchemaManager {
         }
     }
 
-    private void migrateJoxetteInstances(Connection conn) {
+    private static void migrateJoxetteInstances(Connection conn) {
         // Replace the old roles VARCHAR[] column with two boolean capability flags.
         String[][] migrations = {
             { "drop_roles",
@@ -1089,7 +1103,7 @@ public class SchemaManager {
      * this a no-op in that case. This migration exists solely to backfill the column on
      * existing installs whose {@code snapshots} table predates {@code row_counts}.
      */
-    private void migrateSnapshots(Connection conn) {
+    private static void migrateSnapshots(Connection conn) {
         try (Statement st = conn.createStatement()) {
             st.execute("ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS row_counts JSON");
             log.debug("snapshots migration applied: row_counts");

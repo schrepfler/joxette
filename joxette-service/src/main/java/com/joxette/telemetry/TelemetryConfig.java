@@ -17,6 +17,12 @@ public class TelemetryConfig {
         return new CardinalityGuardMeterFilter(MAX_TAG_SETS_PER_METER);
     }
 
+    /** Boot applies every {@code ObservationFilter} bean to the registry: the erased id of a GDPR delete stays out of spans. */
+    @Bean
+    ErasedEntityIdObservationFilter erasedEntityIdObservationFilter() {
+        return new ErasedEntityIdObservationFilter();
+    }
+
     static final String SHUTDOWN_FLUSH_BEAN = "telemetryShutdownFlush";
 
     /**

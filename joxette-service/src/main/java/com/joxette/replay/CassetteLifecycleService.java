@@ -687,7 +687,9 @@ public class CassetteLifecycleService {
 
     /**
      * Restores the database from a named snapshot via {@code IMPORT DATABASE}.
-     * All existing tables in the export are replaced.
+     * All existing tables in the export are replaced, except the deletion ledger
+     * (see {@link #excludeDeletionLedgerFromRestore(Path)}); restored config tables are
+     * then migrated to the running schema.
      *
      * <p>The set of currently-active topics is captured <em>before</em> anything
      * is stopped, and every topic in that set is resumed in a {@code finally}
@@ -767,10 +769,14 @@ public class CassetteLifecycleService {
         try {
             recordingCoordinator.stopAll();
             patchSchemaSqlForRestore(snapshotDir);
+            excludeDeletionLedgerFromRestore(snapshotDir);
             synchronized (duckDB) {
                 try (Statement st = duckDB.createStatement()) {
                     st.execute("IMPORT DATABASE '" + snapshotDir + "'");
                 }
+                // A snapshot older than the running schema restores its config tables in their old shape: migrate them
+                // now, in startup order, rather than at the next restart (a legacy tagging-rules table breaks tagging).
+                com.joxette.db.SchemaManager.createConfigTables(duckDB);
                 // Restore lake (DuckLake) cassette tables from the Parquet files exported
                 // alongside the main snapshot.
                 restoreLakeTables(snapshotDir);
@@ -882,6 +888,46 @@ public class CassetteLifecycleService {
             }
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to patch schema.sql for restore in " + snapshotDir, e);
+        }
+    }
+
+    /** {@code CREATE [OR REPLACE] TABLE [IF NOT EXISTS] <name>(} / {@code CREATE [UNIQUE] INDEX … ON <name>(} / {@code COPY <name> FROM}. */
+    private static final Pattern RESTORE_STATEMENT_TABLE = Pattern.compile(
+            "^\\s*(?:CREATE\\s+(?:OR\\s+REPLACE\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?"
+            + "|CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?\\S+\\s+ON\\s+|COPY\\s+)"
+            + "((?:\"?\\w+\"?\\.)*)\"?(\\w+)\"?\\s*(?:\\(|FROM\\b)",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Keeps the deletion ledger ({@link com.joxette.db.SchemaManager#DELETION_LEDGER_TABLES}) out of a restore: drops
+     * their {@code CREATE} / {@code COPY} statements from the snapshot's {@code schema.sql} and {@code load.sql}, so
+     * {@code IMPORT DATABASE} neither replaces nor reloads them. Erasures, truncation watermarks, rebuild marks and
+     * the ledger's {@code installed_at} recorded after the snapshot therefore survive it.
+     *
+     * <p>Stripping rather than saving the live rows and re-inserting them afterwards: the live tables are never
+     * dropped, so there is no window in which a failed or interrupted restore loses ledger rows, and nothing depends
+     * on the snapshot's copy of the tables having today's columns. A snapshot without the tables is left unchanged.
+     */
+    static void excludeDeletionLedgerFromRestore(Path snapshotDir) {
+        for (String file : List.of("schema.sql", "load.sql")) {
+            Path sql = snapshotDir.resolve(file);
+            if (!Files.exists(sql)) continue;
+            try {
+                String original = Files.readString(sql);
+                StringBuilder kept = new StringBuilder(original.length());
+                for (String line : original.split("(?<=\n)")) {
+                    var m = RESTORE_STATEMENT_TABLE.matcher(line);
+                    boolean ledgerTable = m.find()
+                            && (m.group(1).isEmpty() || m.group(1).replace("\"", "").toLowerCase(java.util.Locale.ROOT).endsWith("main."))
+                            && com.joxette.db.SchemaManager.DELETION_LEDGER_TABLES.contains(m.group(2).toLowerCase(java.util.Locale.ROOT));
+                    if (!ledgerTable) kept.append(line);
+                }
+                if (kept.length() != original.length()) {
+                    Files.writeString(sql, kept.toString());
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("Failed to exclude the deletion ledger from the restore in " + snapshotDir, e);
+            }
         }
     }
 
