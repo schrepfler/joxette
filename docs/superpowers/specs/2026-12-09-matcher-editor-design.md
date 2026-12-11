@@ -303,10 +303,13 @@ optimistic version to every rule list:
 
 `POST`/`PUT`/`PATCH`/`DELETE` need `X-API-Key` when `joxette.security.api-key` is set (`SecurityConfig`); that includes
 `POST …/index/preview` and the re-route job. The UI does not hold an API key today (a deployment that sets one fronts the
-UI with a proxy that adds it). The editor therefore treats `401 ERR_UNAUTHORIZED` as a mode, not an error toast:
-"Changes need an API key on this deployment"; the draft and the list stay usable, Save and the preview are disabled with
-that explanation, and the stored list is still shown (GETs are open). The preview keeps requiring the key (settled,
-§18): it writes nothing, but it costs up to 10 s on the shared timeline pool and returns per-message results.
+UI with a proxy that adds it). The editor therefore treats `401 ERR_UNAUTHORIZED` (or `403`) from a save or a preview as
+a mode, not an error toast: "Changes need an API key on this deployment". The stored list is still shown (GETs are open)
+and the editor locks: the list can't be changed (no add, edit, delete, reorder or pick), Save and the preview are
+disabled with that explanation, and the preview panel says it needs the key. Discard stays enabled, so a draft restored
+from the session can be thrown away. The preview keeps requiring the key (settled, §18): it writes nothing, but it
+costs up to 10 s on the shared timeline pool and returns per-message results. This is not a permission level: Joxette
+has one optional shared API key and no users or roles (settled, §18).
 
 ## 6. Authoring
 
@@ -1444,6 +1447,9 @@ Settled after review (2026-12-09 and 2026-12-10):
     leases start `pause-notice` in the future, and `pekko-management` mode adds a cluster event (§11.5). `ConfigEventBus`
     is process-local in `catalog` mode and the reconcile poll is 30 s.
 14. **Pause set cap:** at most `max-paused-topics` (default 20) affected topics per pause (§11.5).
+15. **Without the API key the editor locks:** a `401`/`403` shows the stored list read-only, with Save and the preview
+    disabled (§5.7). Keeping the draft editable was dropped: a draft that can be neither previewed nor saved is of little
+    use, and there is no permission model behind it, only one optional shared key the UI cannot send.
 
 Open questions:
 
