@@ -30,7 +30,10 @@ class BloomProbeTest {
 
         System.out.println("[bench-bloom] written=" + outcome.written() + " usedForSkipping=" + outcome.usedForSkipping()
                 + "\n" + outcome.evidence());
-        assertThat(outcome.evidence()).contains("DuckDB v").contains("parquet_metadata").contains("row groups touched");
+        assertThat(outcome.evidence()).contains("DuckDB v").contains("parquet_metadata").contains("row groups touched")
+                .contains("validity: ok").contains("10 row groups of 2048 rows")
+                .contains("CAST(v.k AS VARCHAR) IN").contains("TRY_CAST(v.n AS BIGINT)").contains("plain column: s =")
+                .contains("conclusion:");
         if (outcome.usedForSkipping()) assertThat(outcome.written()).isTrue();
     }
 }

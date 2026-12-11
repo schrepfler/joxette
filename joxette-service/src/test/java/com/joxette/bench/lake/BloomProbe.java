@@ -51,6 +51,23 @@ final class BloomProbe {
     static final List<String> OPTION_ATTEMPTS = List.of("parquet_bloom_filter", "write_bloom_filter",
             "parquet_write_bloom_filter", "bloom_filter_false_positive_ratio");
 
+    /** The long member's values: even numbers by the same layout, absent odd one inside every range. */
+    static final String ABSENT_N = "107";
+    static final String PRESENT_N = "106";
+    /** Rows holding the present value: one row group, value j=5 of the 50 per group, in 2048 rows (5, 55, ... 2005). */
+    static final int EXPECTED_PRESENT_ROWS = 41;
+
+    /** One equality filter: {@code template} has {@code {}} for the value (twice for the long form). */
+    private record Form(String label, String template, String absent, String present, boolean variant, boolean guard) {
+        String name() {
+            return label.replace("{}", absent);
+        }
+
+        String where(String value) {
+            return template.replace("{}", value);
+        }
+    }
+
     private BloomProbe() {
     }
 
@@ -79,17 +96,19 @@ final class BloomProbe {
                     ev.add("attempt lake.set_option('" + option + "', true): " + attempt(st,
                             "CALL lake.set_option('" + option + "', true)"));
                 }
-                st.execute("CREATE TABLE lake.main.t (id INTEGER, v VARIANT)");
-                st.execute("INSERT INTO lake.main.t SELECT i, ('{\"k\":\"k' || printf('%04d', 2 * (((i % " + ROW_GROUP
-                        + ") % 50) * 10 + (i // " + ROW_GROUP + "))) || '\"}')::JSON::VARIANT FROM range(" + ROWS + ") r(i)");
+                // k: string member (even numbers as text), n: long member, s: the same text as a plain column (positive control)
+                st.execute("CREATE TABLE lake.main.t (id INTEGER, v VARIANT, s VARCHAR)");
+                String evenNo = "2 * (((i % " + ROW_GROUP + ") % 50) * 10 + (i // " + ROW_GROUP + "))";
+                st.execute("INSERT INTO lake.main.t SELECT i, ('{\"k\":\"k' || printf('%04d', " + evenNo + ") || '\",\"n\":' || "
+                        + evenNo + " || '}')::JSON::VARIANT, 'k' || printf('%04d', " + evenNo + ") FROM range(" + ROWS + ") r(i)");
                 String file = scalar(st, "SELECT data_file FROM ducklake_list_files('lake', 't')");
                 ev.add("DuckLake default write (no bloom option set): " + file);
 
                 String on = "s3://" + bucket + "/control/bloom-on.parquet";
                 String off = "s3://" + bucket + "/control/bloom-off.parquet";
-                st.execute("COPY (SELECT id, v FROM lake.main.t) TO '" + on + "' (FORMAT parquet, ROW_GROUP_SIZE " + ROW_GROUP
+                st.execute("COPY (SELECT id, v, s FROM lake.main.t) TO '" + on + "' (FORMAT parquet, ROW_GROUP_SIZE " + ROW_GROUP
                         + ", WRITE_BLOOM_FILTER true)");
-                st.execute("COPY (SELECT id, v FROM lake.main.t) TO '" + off + "' (FORMAT parquet, ROW_GROUP_SIZE " + ROW_GROUP
+                st.execute("COPY (SELECT id, v, s FROM lake.main.t) TO '" + off + "' (FORMAT parquet, ROW_GROUP_SIZE " + ROW_GROUP
                         + ", WRITE_BLOOM_FILTER false)");
                 ev.add("control files: COPY ... (FORMAT parquet, ROW_GROUP_SIZE " + ROW_GROUP
                         + ", WRITE_BLOOM_FILTER true|false) to " + on + " and " + off);
@@ -107,45 +126,73 @@ final class BloomProbe {
                         + " name is not accepted): " + attempt(st, "SELECT count(*) FILTER (bloom_filter_excludes) || ' of '"
                         + " || count(*) || ' row groups excluded' FROM parquet_bloom_probe('" + file + "', 'v', '" + ABSENT
                         + "')"));
+                try (Statement q = c.createStatement(); ResultSet rs = q.executeQuery("SELECT path_in_schema, encodings, count(*) FILTER"
+                        + " (bloom_filter_offset IS NOT NULL) FROM parquet_metadata('" + file + "') WHERE path_in_schema IN ('v, typed_value, n,"
+                        + " typed_value', 's') GROUP BY ALL ORDER BY 1")) {
+                    while (rs.next()) {
+                        ev.add("parquet_metadata(DuckLake file): column '" + rs.getString(1) + "' encodings " + rs.getString(2)
+                                + ", bloom filters in " + rs.getInt(3) + " row groups");
+                    }
+                }
                 boolean written = lakeMeta[0] > 0;
 
                 st.execute("SET enable_external_file_cache = false");
                 st.execute(IoCapture.ENABLE);
-                String fileQuery = "SELECT count(*) FROM read_parquet('%s') WHERE variant_extract(v, 'k')::VARCHAR = '%s'";
-                // the DuckLake scan, each way of writing the equality filter on the member
-                List<String> forms = List.of("variant_extract(v, 'k')::VARCHAR = '%s'", "v.k::VARCHAR = '%s'",
-                        "variant_extract(v, 'k') = '%s'::VARIANT");
-                int bestLakeAbsent = Integer.MAX_VALUE;
-                int[] lakeAbsent = null;
-                for (String form : forms) {
-                    String sql = "SELECT count(*) FROM lake.main.t WHERE " + form;
-                    int[] absent = measure(c, rowGroups, sql.formatted(ABSENT));
-                    int[] present = measure(c, rowGroups, sql.formatted(PRESENT));
-                    ev.add(touchedLine("DuckLake scan, WHERE " + form.replace("%s", "<value>"), absent, present));
-                    if (absent[0] < bestLakeAbsent) {
-                        bestLakeAbsent = absent[0];
-                        lakeAbsent = absent;
+                // filter forms; {} is the value. The first three are the production arm I forms (StreamSql#pushdown)
+                // for the string member, the long member (text test plus typed test), then other spellings, then the
+                // plain-column positive control
+                List<Form> forms = List.of(
+                        new Form("production string: CAST(v.k AS VARCHAR) IN ('{}')", "CAST(v.k AS VARCHAR) IN ('{}')", ABSENT, PRESENT, true, true),
+                        new Form("production long: CAST(v.n AS VARCHAR) IN ('{}') AND TRY_CAST(v.n AS BIGINT) = {}",
+                                "CAST(v.n AS VARCHAR) IN ('{}') AND TRY_CAST(v.n AS BIGINT) = {}", ABSENT_N, PRESENT_N, true, false),
+                        new Form("variant_extract(v, 'k')::VARCHAR = '{}'", "variant_extract(v, 'k')::VARCHAR = '{}'", ABSENT, PRESENT, true, false),
+                        new Form("v.k::VARCHAR = '{}'", "v.k::VARCHAR = '{}'", ABSENT, PRESENT, true, false),
+                        new Form("variant_extract(v, 'k') = '{}'::VARIANT", "variant_extract(v, 'k') = '{}'::VARIANT", ABSENT, PRESENT, true, false),
+                        new Form("plain column: s = '{}'", "s = '{}'", ABSENT, PRESENT, false, true),
+                        new Form("plain column: CAST(s AS VARCHAR) IN ('{}')", "CAST(s AS VARCHAR) IN ('{}')", ABSENT, PRESENT, false, true));
+                boolean used = false;
+                boolean plainUsed = false;
+                boolean valid = true;
+                List<String> invalid = new ArrayList<>();
+                for (Form f : forms) {
+                    int[] lakeA = measure(c, rowGroups, "SELECT count(*) FROM lake.main.t WHERE " + f.where(f.absent()));
+                    int[] lakeP = measure(c, rowGroups, "SELECT count(*) FROM lake.main.t WHERE " + f.where(f.present()));
+                    String fileSql = "SELECT count(*) FROM read_parquet('%s') WHERE " + f.template();
+                    int[] offA = measure(c, rowGroups, fileSql.formatted(off).replace("{}", f.absent()));
+                    int[] onA = measure(c, rowGroups, fileSql.formatted(on).replace("{}", f.absent()));
+                    int[] onP = measure(c, rowGroups, fileSql.formatted(on).replace("{}", f.present()));
+                    ev.add(f.name() + ":");
+                    ev.add("    " + touchedLine("DuckLake scan", lakeA, lakeP, f));
+                    ev.add("    " + touchedLine("read_parquet() bloom on control", onA, onP, f));
+                    ev.add("    absent value, read_parquet() bloom off control: " + offA[0] + " row groups touched");
+                    boolean skips = lakeA[1] == 0 && lakeA[0] < offA[0];
+                    if (f.variant()) used |= skips; else plainUsed |= skips;
+                    if (lakeP[1] != EXPECTED_PRESENT_ROWS || lakeA[1] != 0) {
+                        valid = false;
+                        invalid.add(f.name() + " counted " + lakeA[1] + "/" + lakeP[1] + " rows");
+                    }
+                    if (f.guard() && !(onA[0] < offA[0])) {
+                        valid = false;
+                        invalid.add(f.name() + " bloom-on control touched " + onA[0] + " not fewer than bloom-off " + offA[0]);
                     }
                 }
-                int[] fileAbsent = measure(c, rowGroups, fileQuery.formatted(file, ABSENT));
-                ev.add(touchedLine("read_parquet() on the DuckLake file", fileAbsent,
-                        measure(c, rowGroups, fileQuery.formatted(file, PRESENT))));
-                int[] onAbsent = measure(c, rowGroups, fileQuery.formatted(on, ABSENT));
-                ev.add(touchedLine("read_parquet() on control, bloom on", onAbsent,
-                        measure(c, rowGroups, fileQuery.formatted(on, PRESENT))));
-                int[] offAbsent = measure(c, rowGroups, fileQuery.formatted(off, ABSENT));
-                ev.add(touchedLine("read_parquet() on control, bloom off", offAbsent,
-                        measure(c, rowGroups, fileQuery.formatted(off, PRESENT))));
-
-                // used: through the DuckLake scan, the way production reads, fewer row groups than the no-bloom control
-                boolean used = written && lakeAbsent[1] == 0 && lakeAbsent[0] < offAbsent[0];
+                used &= written;
+                int groups = lakeMeta[1];
+                ev.add("validity: " + (valid ? "ok" : "FAILED " + invalid) + "; " + groups + " row groups of " + ROW_GROUP
+                        + " rows (" + ROWS + " rows), present value counts " + EXPECTED_PRESENT_ROWS + " rows, absent 0, "
+                        + "bloom-on control touches fewer row groups than bloom-off for the guard forms (production string, plain column)");
                 ev.add("setting: " + (!written ? "n/a, no bloom filter written"
                         : "none needed to write them, the DuckLake write path writes the member's bloom filters by default"
                           + " (DuckDB Parquet writer default write_bloom_filter=true; no DuckLake option changes it)"
                           + (used ? "; reads use them with no setting" : "; no setting found that makes the DuckLake scan use them")));
-                ev.add("usedForSkipping = written && absent-value row groups touched through the DuckLake scan (best form: "
-                        + lakeAbsent[0] + ") < on the no-bloom control (" + offAbsent[0] + "); read_parquet() on the same bytes"
-                        + " touches " + fileAbsent[0]);
+                ev.add("conclusion: " + (used ? "DuckLake scans skip row groups on the VARIANT member via bloom filters"
+                        : plainUsed ? "DuckLake scans use bloom filters on a plain VARCHAR column but NOT on the VARIANT member"
+                                + " (the member filter is not pushed into the Parquet reader through the DuckLake scan)"
+                        : "DuckLake scans do not use bloom filters at all (not even on a plain VARCHAR column), although"
+                                + " read_parquet() on the same file does"));
+                ev.add("usedForSkipping = written && some VARIANT-member form touches fewer row groups through the DuckLake scan"
+                        + " than read_parquet() on the no-bloom control");
+                if (!valid) throw new IllegalStateException("bloom probe invalid: " + invalid + "\n" + String.join("\n", ev));
                 return new Outcome(written, used, String.join("\n", ev));
             }
         } catch (SQLException | IOException e) {
@@ -155,9 +202,9 @@ final class BloomProbe {
         }
     }
 
-    private static String touchedLine(String label, int[] absent, int[] present) {
-        return "row groups touched, " + label + ": absent value " + ABSENT + " " + absent[0] + " (" + absent[1] + " rows), "
-                + "present value " + PRESENT + " " + present[0] + " (" + present[1] + " rows)";
+    private static String touchedLine(String label, int[] absent, int[] present, Form f) {
+        return "row groups touched, " + label + ": absent value " + f.absent() + " " + absent[0] + " (" + absent[1] + " rows), "
+                + "present value " + f.present() + " " + present[0] + " (" + present[1] + " rows)";
     }
 
     /** {row groups touched, rows counted} of a one-count query, from the FileSystem log of that run alone. */
