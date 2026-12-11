@@ -1,0 +1,2708 @@
+{
+  "types" : [ {
+    "messageType" : "marketSet",
+    "share" : 0.856402,
+    "skeleton" : {
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string",
+        "messageFixtureOrder" : "long"
+      },
+      "marketSet" : {
+        "fixtureId" : "long",
+        "markets" : {
+          "market" : [ {
+            "expiryUtc" : "string",
+            "id" : "long",
+            "inPlay" : "bool",
+            "marketType" : {
+              "id" : "long",
+              "isHandicap" : "bool",
+              "name" : "string"
+            },
+            "name" : "string",
+            "selections" : {
+              "selection" : [ {
+                "competitorId" : "long",
+                "decimal" : "double",
+                "denominator" : "long",
+                "id" : "long",
+                "name" : "string",
+                "numerator" : "long",
+                "outcome" : {
+                  "id" : "long",
+                  "name" : "string"
+                },
+                "tradingStatus" : "string",
+                "range" : {
+                  "high" : "double",
+                  "low" : "double"
+                }
+              } ]
+            },
+            "tradingStatus" : "string",
+            "handicap" : "double",
+            "sequence" : "long"
+          } ]
+        }
+      }
+    },
+    "valueSizePercentiles" : [ 657, 863, 2166, 5662, 10324, 19062, 49178, 74896 ],
+    "entityIdPath" : "$.marketSet.fixtureId"
+  }, {
+    "messageType" : "resultSet",
+    "share" : 0.079073,
+    "skeleton" : {
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      },
+      "resultSet" : {
+        "fixtureId" : "long",
+        "results" : {
+          "marketResult" : [ {
+            "marketId" : "long",
+            "results" : {
+              "selectionResult" : [ {
+                "resultStatus" : "string",
+                "selectionId" : "long"
+              } ]
+            },
+            "marketResultScore" : {
+              "first" : "long",
+              "second" : "long"
+            },
+            "marketSequence" : "long"
+          } ]
+        }
+      }
+    },
+    "valueSizePercentiles" : [ 332, 335, 335, 335, 383, 431, 2255, 8003 ],
+    "entityIdPath" : "$.resultSet.fixtureId"
+  }, {
+    "messageType" : "fixture",
+    "share" : 0.026659,
+    "skeleton" : {
+      "fixture" : {
+        "competition" : {
+          "id" : "long",
+          "name" : "string",
+          "region" : {
+            "id" : "long",
+            "name" : "string"
+          }
+        },
+        "competitors" : {
+          "competitor" : [ {
+            "competitorType" : "string",
+            "competitors" : {
+              "competitor" : [ {
+                "competitorType" : "string",
+                "firstName" : "string",
+                "gender" : "string",
+                "homeAway" : "string",
+                "id" : "long",
+                "lastName" : "string",
+                "name" : "string",
+                "squadNumber" : "string",
+                "position" : "string",
+                "competitors" : {
+                  "competitor" : [ ]
+                }
+              } ]
+            },
+            "gender" : "string",
+            "homeAway" : "string",
+            "id" : "long",
+            "name" : "string",
+            "firstName" : "string",
+            "lastName" : "string",
+            "ageCategory" : "string"
+          } ]
+        },
+        "fixtureType" : "string",
+        "id" : "long",
+        "name" : "string",
+        "round" : {
+          "id" : "long",
+          "name" : "string"
+        },
+        "season" : {
+          "id" : "long",
+          "name" : "string"
+        },
+        "sport" : {
+          "id" : "long",
+          "name" : "string"
+        },
+        "startTimeUtc" : "string",
+        "status" : "string",
+        "venue" : {
+          "id" : "long",
+          "name" : "string",
+          "region" : {
+            "id" : "long",
+            "name" : "string"
+          },
+          "capacity" : "long",
+          "latitude" : "double",
+          "longitude" : "double"
+        }
+      },
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      }
+    },
+    "valueSizePercentiles" : [ 675, 788, 806, 866, 1549, 3164, 17332, 43723 ],
+    "entityIdPath" : "$.fixture.id"
+  }, {
+    "messageType" : "multiSportMatchState",
+    "share" : 0.013094,
+    "skeleton" : {
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      },
+      "multiSportMatchState" : {
+        "awayScore" : "string",
+        "betgeniusFixtureId" : "long",
+        "bookmakerId" : "long",
+        "homeScore" : "string",
+        "isReliable" : "bool",
+        "matchPhase" : "string",
+        "matchStatus" : "string",
+        "messageTimestampUtc" : "string"
+      }
+    },
+    "valueSizePercentiles" : [ 336, 338, 339, 339, 339, 339, 345, 346 ],
+    "entityIdPath" : "$.multiSportMatchState.betgeniusFixtureId"
+  }, {
+    "messageType" : "footballMatchSummary",
+    "share" : 0.010465,
+    "skeleton" : {
+      "footballMatchSummary" : {
+        "blockedShots" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "canGoStraightToPenaltiesAfterNormalTime" : "bool",
+        "canGoToExtraTime" : "bool",
+        "canGoToPenalties" : "bool",
+        "clock" : {
+          "isClockRunning" : "bool",
+          "timeElapsedInPhase" : "string",
+          "timestampUtc" : "string"
+        },
+        "corners" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "currentBookingState" : "string",
+        "currentDangerState" : "string",
+        "currentPenaltyRiskState" : "string",
+        "currentPhase" : "string",
+        "currentVarState" : "string",
+        "customerId" : "long",
+        "extraTimeHalfDuration" : "string",
+        "fixtureId" : "string",
+        "fouls" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "goalKicks" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "goals" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "isSecondLeg" : "bool",
+        "kickOffs" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "messageTimestampUtc" : "string",
+        "missedPenalties" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "normalTimeHalfDuration" : "string",
+        "offsides" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "penaltiesAwarded" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "savedPenalties" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "secondYellowCards" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "shotsOffTarget" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "shotsOffWoodwork" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "shotsOnTarget" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "startTimes" : {
+          "firstHalf" : "string",
+          "secondHalf" : "string"
+        },
+        "stoppageTimes" : {
+          "firstHalf" : "string"
+        },
+        "straightRedCards" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "substitutions" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "throwIns" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "varOutcome" : "string",
+        "varReason" : "string",
+        "yellowCards" : {
+          "isCollected" : "bool",
+          "isReliable" : "bool",
+          "score" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "varOutcomeV2" : "string",
+        "varReasonV2" : "string"
+      },
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      }
+    },
+    "valueSizePercentiles" : [ 2141, 2258, 2331, 2343, 2383, 2397, 2412, 2427 ],
+    "entityIdPath" : "$.footballMatchSummary.fixtureId"
+  }, {
+    "messageType" : "footballMatchDetails",
+    "share" : 0.010445,
+    "skeleton" : {
+      "footballMatchDetails" : {
+        "awayTeam" : {
+          "id" : "string",
+          "name" : "string",
+          "strip" : {
+            "jerseyDesign" : "string",
+            "color1" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            },
+            "color2" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            }
+          }
+        },
+        "canGoStraightToPenaltiesAfterNormalTime" : "bool",
+        "canGoToExtraTime" : "bool",
+        "canGoToPenalties" : "bool",
+        "currentVarState" : "string",
+        "customerId" : "long",
+        "extraTimeHalfDuration" : "string",
+        "fixtureId" : "string",
+        "homeTeam" : {
+          "id" : "string",
+          "name" : "string",
+          "strip" : {
+            "jerseyDesign" : "string",
+            "color1" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            },
+            "color2" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            }
+          }
+        },
+        "isSecondLeg" : "bool",
+        "matchActions" : {
+          "blockedShots" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "blockedShot" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "bookingStateChanges" : {
+            "bookingStateChanges" : {
+              "bookingStateChange" : [ {
+                "bookingState" : "string",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            },
+            "isCollected" : "bool",
+            "isReliable" : "bool"
+          },
+          "clockActions" : {
+            "clockActions" : {
+              "clockActivity" : [ {
+                "activityType" : "string",
+                "isClockRunning" : "bool",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            },
+            "isCollected" : "bool",
+            "isReliable" : "bool"
+          },
+          "corners" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "awardedTimeElapsedInPhase" : "string",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "dangerStateChanges" : {
+            "dangerStateChanges" : {
+              "dangerStateChange" : [ {
+                "dangerState" : "string",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            },
+            "isCollected" : "bool",
+            "isReliable" : "bool"
+          },
+          "fouls" : {
+            "fouls" : {
+              "foul" : [ {
+                "foulingTeam" : "string",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            },
+            "isCollected" : "bool",
+            "isReliable" : "bool"
+          },
+          "goalKicks" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "goals" : {
+            "goals" : {
+              "goal" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "isOwnGoal" : "bool",
+                "wasScoredFromPenalty" : "bool",
+                "assistByPlayerId" : "long",
+                "scoredByPlayerId" : "long"
+              } ]
+            },
+            "isCollected" : "bool",
+            "isReliable" : "bool"
+          },
+          "kickOffs" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "timestampUtc" : "string"
+              } ]
+            }
+          },
+          "lineupUpdates" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "updates" : {
+              "lineupUpdated" : [ {
+                "isConfirmed" : "bool",
+                "newLineup" : {
+                  "startingBench" : {
+                    "player" : [ {
+                      "id" : "long",
+                      "name" : "string",
+                      "shirtNumber" : "long"
+                    } ]
+                  },
+                  "startingOnPitch" : {
+                    "player" : [ {
+                      "id" : "long",
+                      "name" : "string",
+                      "shirtNumber" : "long"
+                    } ]
+                  }
+                },
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "missedPenalties" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "playerId" : "long"
+              } ]
+            }
+          },
+          "offsides" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "penaltiesAwarded" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "playerId" : "long"
+              } ]
+            }
+          },
+          "phaseChanges" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "phaseChanges" : {
+              "phaseChange" : [ {
+                "currentPhase" : "string",
+                "currentPhaseStartTime" : "string",
+                "isConfirmed" : "bool",
+                "previousPhase" : "string"
+              } ]
+            }
+          },
+          "secondYellowCards" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ ]
+            }
+          },
+          "shotsOffTarget" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "shotOffTarget" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "shotsOffWoodwork" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "shotsOffWoodwork" : {
+              "shotOffWoodwork" : [ ]
+            }
+          },
+          "shotsOnTarget" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "shotOnTarget" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "savedByGoalkeeper" : "bool",
+                "playerId" : "long"
+              } ]
+            }
+          },
+          "stoppageTimeAnnouncements" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "stoppageTimeAnnouncements" : {
+              "stoppageTimeAnnouncement" : [ {
+                "addedMinutes" : "long",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "straightRedCards" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ ]
+            }
+          },
+          "substitutions" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "substitutions" : {
+              "substitution" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "offPlayerId" : "long",
+                "onPlayerId" : "long"
+              } ]
+            }
+          },
+          "systemMessages" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "systemMessages" : {
+              "systemMessage" : [ {
+                "message" : "string",
+                "messageId" : "long",
+                "phase" : "string",
+                "sequenceId" : "long",
+                "timeElapsedInPhase" : "string",
+                "timestamp" : "string"
+              } ]
+            }
+          },
+          "throwIns" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string"
+              } ]
+            }
+          },
+          "yellowCards" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "matchActions" : {
+              "matchAction" : [ {
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "playerId" : "long"
+              } ]
+            }
+          },
+          "penalties" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "penalties" : {
+              "penalty" : [ {
+                "id" : "long",
+                "isConfirmed" : "bool",
+                "penaltyOutcome" : {
+                  "isConfirmed" : "bool",
+                  "outcome" : "string"
+                },
+                "phase" : "string",
+                "sequenceId" : "long",
+                "team" : "string",
+                "timeElapsedInPhase" : "string",
+                "timestampUtc" : "string",
+                "playerInternalId" : "string"
+              } ]
+            }
+          },
+          "penaltyRiskStateChanges" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "penaltyRiskChanges" : {
+              "penaltyRiskChange" : [ ]
+            }
+          },
+          "varStateChanges" : {
+            "isCollected" : "bool",
+            "isReliable" : "bool",
+            "varStateChanges" : {
+              "varStateChange" : [ {
+                "id" : "long",
+                "isConfirmed" : "bool",
+                "phase" : "string",
+                "sequenceId" : "long",
+                "timeElapsedInPhase" : "string",
+                "timestampUtc" : "string",
+                "varOutcome" : "string",
+                "varOutcomeV2" : "string",
+                "varReason" : "string",
+                "varReasonV2" : "string",
+                "varState" : "string"
+              } ]
+            }
+          }
+        },
+        "messageTimestampUtc" : "string",
+        "normalTimeHalfDuration" : "string",
+        "sequence" : "long",
+        "varOutcome" : "string",
+        "varReason" : "string",
+        "varOutcomeV2" : "string",
+        "varReasonV2" : "string"
+      },
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      }
+    },
+    "valueSizePercentiles" : [ 2859, 10467, 23590, 44903, 66695, 79929, 87478, 88348 ],
+    "entityIdPath" : "$.footballMatchDetails.fixtureId"
+  }, {
+    "messageType" : "coverage",
+    "share" : 0.003742,
+    "skeleton" : {
+      "coverage" : {
+        "availableFeeds" : {
+          "feed" : [ {
+            "isLicensed" : "bool",
+            "type" : "string"
+          } ]
+        },
+        "fixtureId" : "long",
+        "isBooked" : "bool"
+      },
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      }
+    },
+    "valueSizePercentiles" : [ 200, 241, 281, 282, 283, 283, 283, 283 ],
+    "entityIdPath" : "$.coverage.fixtureId"
+  }, {
+    "messageType" : "unmatched",
+    "share" : 1.2E-4,
+    "skeleton" : {
+      "basketballMatchSummary" : {
+        "currentPhase" : "string",
+        "customerId" : "long",
+        "fixtureId" : "long",
+        "foulCount" : {
+          "away" : "long",
+          "home" : "long"
+        },
+        "isClockRunning" : "bool",
+        "isReliable" : "bool",
+        "matchTipOffWinner" : "string",
+        "messageTimestampUtc" : "string",
+        "numberOfFreeThrowsRemaining" : "long",
+        "overtimeCount" : "long",
+        "possession" : "string",
+        "possessionArrowDirection" : "string",
+        "scores" : {
+          "currentScore" : {
+            "away" : "long",
+            "home" : "long"
+          }
+        },
+        "timeRemainingInPhaseAtTimestamp" : {
+          "timeRemainingInPhaseMilliseconds" : "long",
+          "timeStampUtc" : "string"
+        }
+      },
+      "header" : {
+        "messageGuid" : "string",
+        "retry" : "long",
+        "timeStampUtc" : "string"
+      },
+      "volleyballMatchSummaryV2" : {
+        "customerId" : "long",
+        "fixtureId" : "string",
+        "isReliable" : "bool",
+        "matchScore" : {
+          "scoreInSets" : {
+            "teamA" : "long",
+            "teamB" : "long"
+          }
+        },
+        "matchStatus" : "string",
+        "messageTimestampUtc" : "string",
+        "sanctionStatus" : "string",
+        "teamA" : {
+          "id" : "string",
+          "jersey" : {
+            "jerseyDesign" : "string",
+            "color1" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            },
+            "color2" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            }
+          },
+          "name" : "string"
+        },
+        "teamB" : {
+          "id" : "string",
+          "jersey" : {
+            "jerseyDesign" : "string",
+            "color1" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            },
+            "color2" : {
+              "b" : "long",
+              "g" : "long",
+              "r" : "long"
+            }
+          },
+          "name" : "string"
+        }
+      }
+    },
+    "valueSizePercentiles" : [ 545, 546, 546, 591, 638, 671, 672, 672 ],
+    "entityIdPath" : null
+  } ],
+  "partitions" : 3,
+  "entityBurstMean" : 1.248,
+  "entityBurstStdDev" : 6.079,
+  "burstSizeShares" : [ 0.918832, 0.056316, 0.016276, 0.004958, 0.001815, 0.001427, 6.3E-5, 8.8E-5, 1.5E-4, 5.0E-5, 1.3E-5, 1.3E-5 ],
+  "entitiesPerDay" : 1818,
+  "messagesPerDay" : 99669.2,
+  "activeEntitiesPerMinute" : 56.817,
+  "keyIsEntityIdShare" : 1.0,
+  "headers" : [ {
+    "key" : "__TypeId__",
+    "valueType" : "string",
+    "share" : 1.0
+  }, {
+    "key" : "baggage",
+    "valueType" : "string",
+    "share" : 1.0
+  }, {
+    "key" : "traceparent",
+    "valueType" : "string",
+    "share" : 1.0
+  }, {
+    "key" : "x-original-offset",
+    "valueType" : "long",
+    "share" : 1.0
+  }, {
+    "key" : "x-original-partition",
+    "valueType" : "long",
+    "share" : 1.0
+  }, {
+    "key" : "x-original-timestamp",
+    "valueType" : "string",
+    "share" : 1.0
+  }, {
+    "key" : "x-original-topic",
+    "valueType" : "string",
+    "share" : 1.0
+  }, {
+    "key" : "x-replay-id",
+    "valueType" : "string",
+    "share" : 1.0
+  }, {
+    "key" : "x-replayed-at",
+    "valueType" : "string",
+    "share" : 1.0
+  } ],
+  "indexedString" : {
+    "path" : "$.marketSet.markets.market[0].marketType.name",
+    "type" : "string",
+    "presentShare" : 0.856402,
+    "distinctPerDay" : 150,
+    "topShares" : [ 0.172011, 0.148228, 0.129928, 0.086943, 0.038768, 0.033132, 0.027872, 0.02178, 0.021393, 0.018183, 0.013801, 0.013403, 0.013169, 0.012981, 0.011212, 0.011048, 0.010685, 0.01004, 0.009982, 0.009724, 0.008014, 0.007873, 0.007393, 0.007041, 0.006631, 0.006397, 0.006245, 0.006116, 0.006022, 0.005928, 0.00587, 0.005096, 0.004675, 0.004628, 0.004241, 0.003679, 0.003386, 0.003304, 0.00307, 0.002952, 0.002906, 0.002859, 0.002741, 0.002695, 0.002636, 0.002566, 0.002519, 0.00246, 0.002203, 0.002179, 0.002167, 0.002156, 0.002132, 0.002132, 0.001898, 0.001839, 0.001664, 0.001652, 0.001558, 0.001535, 0.001488, 0.001277, 0.001242, 0.00123, 0.001207, 0.001195, 0.001172, 0.001148, 0.001113, 0.001019, 8.32E-4, 7.85E-4, 7.62E-4, 7.15E-4, 6.68E-4, 6.56E-4, 6.56E-4, 6.44E-4, 5.98E-4, 5.62E-4, 5.51E-4, 5.27E-4, 5.04E-4, 5.04E-4, 4.8E-4, 4.8E-4, 4.69E-4, 4.45E-4, 4.22E-4, 3.98E-4, 3.87E-4, 3.75E-4, 3.63E-4, 3.63E-4, 3.51E-4, 3.28E-4, 3.16E-4, 3.16E-4, 3.05E-4, 3.05E-4, 3.05E-4, 2.93E-4, 2.81E-4, 2.58E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.11E-4, 1.87E-4, 1.76E-4, 1.76E-4, 1.76E-4, 1.64E-4, 1.64E-4, 1.64E-4, 1.64E-4, 1.64E-4, 1.52E-4, 1.52E-4, 1.52E-4, 1.41E-4, 1.29E-4, 1.29E-4, 9.4E-5, 9.4E-5, 9.4E-5, 8.2E-5, 7.0E-5, 5.9E-5, 5.9E-5, 4.7E-5, 4.7E-5, 4.7E-5, 4.7E-5, 3.5E-5, 3.5E-5, 3.5E-5, 3.5E-5, 2.3E-5, 2.3E-5, 2.3E-5, 2.3E-5, 1.2E-5, 1.2E-5, 1.2E-5, 1.2E-5, 1.2E-5, 1.2E-5, 1.2E-5, 1.2E-5 ]
+  },
+  "indexedLong" : {
+    "path" : "$.marketSet.markets.market[0].id",
+    "type" : "long",
+    "presentShare" : 0.856402,
+    "distinctPerDay" : 13871,
+    "topShares" : [ 0.002613, 0.00246, 0.001898, 0.001769, 0.001746, 0.001464, 0.001464, 0.001464, 0.001453, 0.001418, 0.001359, 0.001347, 0.001312, 0.0013, 0.0013, 0.001265, 0.001183, 0.001172, 0.00116, 0.001101, 0.001101, 0.001066, 0.001054, 0.001054, 0.001043, 0.001019, 0.001008, 0.001008, 0.001008, 9.84E-4, 9.72E-4, 9.72E-4, 9.61E-4, 9.61E-4, 9.61E-4, 9.61E-4, 9.61E-4, 9.61E-4, 9.49E-4, 9.49E-4, 9.49E-4, 9.37E-4, 9.37E-4, 9.26E-4, 9.26E-4, 9.26E-4, 9.26E-4, 9.26E-4, 9.02E-4, 9.02E-4, 8.9E-4, 8.9E-4, 8.9E-4, 8.79E-4, 8.79E-4, 8.79E-4, 8.79E-4, 8.79E-4, 8.79E-4, 8.67E-4, 8.67E-4, 8.67E-4, 8.67E-4, 8.55E-4, 8.44E-4, 8.44E-4, 8.32E-4, 8.2E-4, 8.2E-4, 8.2E-4, 8.2E-4, 8.08E-4, 7.97E-4, 7.97E-4, 7.97E-4, 7.97E-4, 7.97E-4, 7.85E-4, 7.85E-4, 7.73E-4, 7.73E-4, 7.73E-4, 7.73E-4, 7.73E-4, 7.62E-4, 7.62E-4, 7.62E-4, 7.5E-4, 7.5E-4, 7.5E-4, 7.38E-4, 7.38E-4, 7.38E-4, 7.38E-4, 7.38E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.26E-4, 7.15E-4, 7.15E-4, 7.15E-4, 7.15E-4, 7.15E-4, 7.03E-4, 7.03E-4, 7.03E-4, 7.03E-4, 7.03E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.91E-4, 6.8E-4, 6.8E-4, 6.8E-4, 6.8E-4, 6.8E-4, 6.68E-4, 6.68E-4, 6.68E-4, 6.68E-4, 6.68E-4, 6.68E-4, 6.68E-4, 6.56E-4, 6.56E-4, 6.56E-4, 6.56E-4, 6.56E-4, 6.56E-4, 6.56E-4, 6.44E-4, 6.44E-4, 6.44E-4, 6.44E-4, 6.44E-4, 6.44E-4, 6.44E-4, 6.44E-4, 6.33E-4, 6.33E-4, 6.33E-4, 6.33E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.21E-4, 6.09E-4, 6.09E-4, 6.09E-4, 6.09E-4, 6.09E-4, 6.09E-4, 6.09E-4, 6.09E-4, 6.09E-4, 5.98E-4, 5.98E-4, 5.98E-4, 5.98E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.86E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.74E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.62E-4, 5.51E-4, 5.51E-4, 5.51E-4, 5.51E-4, 5.51E-4, 5.51E-4, 5.51E-4, 5.51E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.39E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.27E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.15E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 5.04E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.92E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.8E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.69E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.57E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.45E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.33E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.22E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 4.1E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.98E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.87E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.75E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.63E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.51E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.4E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.28E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.16E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 3.05E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.93E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.81E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.69E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.58E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.46E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.34E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4, 2.23E-4 ]
+  },
+  "leaves" : {
+    "$.basketballMatchSummary.currentPhase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 8
+    },
+    "$.basketballMatchSummary.customerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.fixtureId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.foulCount.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.foulCount.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.isClockRunning" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.matchTipOffWinner" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.basketballMatchSummary.messageTimestampUtc" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 23
+    },
+    "$.basketballMatchSummary.numberOfFreeThrowsRemaining" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.overtimeCount" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.possession" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.basketballMatchSummary.possessionArrowDirection" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.basketballMatchSummary.scores.currentScore.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.scores.currentScore.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.timeRemainingInPhaseAtTimestamp.timeRemainingInPhaseMilliseconds" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.basketballMatchSummary.timeRemainingInPhaseAtTimestamp.timeStampUtc" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 24
+    },
+    "$.coverage.availableFeeds.feed[*].isLicensed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.coverage.availableFeeds.feed[*].type" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 11
+    },
+    "$.coverage.fixtureId" : {
+      "distinctPerDay" : 229,
+      "avgLength" : 0
+    },
+    "$.coverage.isBooked" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.fixture.competition.id" : {
+      "distinctPerDay" : 235,
+      "avgLength" : 0
+    },
+    "$.fixture.competition.name" : {
+      "distinctPerDay" : 215,
+      "avgLength" : 20
+    },
+    "$.fixture.competition.region.id" : {
+      "distinctPerDay" : 72,
+      "avgLength" : 0
+    },
+    "$.fixture.competition.region.name" : {
+      "distinctPerDay" : 72,
+      "avgLength" : 10
+    },
+    "$.fixture.competitors.competitor[*].ageCategory" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 6
+    },
+    "$.fixture.competitors.competitor[*].competitorType" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 10
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].competitorType" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 6
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].firstName" : {
+      "distinctPerDay" : 5021,
+      "avgLength" : 6
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].gender" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].homeAway" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].id" : {
+      "distinctPerDay" : 10887,
+      "avgLength" : 0
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].lastName" : {
+      "distinctPerDay" : 8542,
+      "avgLength" : 8
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].name" : {
+      "distinctPerDay" : 10652,
+      "avgLength" : 15
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].position" : {
+      "distinctPerDay" : 47,
+      "avgLength" : 9
+    },
+    "$.fixture.competitors.competitor[*].competitors.competitor[*].squadNumber" : {
+      "distinctPerDay" : 114,
+      "avgLength" : 1
+    },
+    "$.fixture.competitors.competitor[*].firstName" : {
+      "distinctPerDay" : 505,
+      "avgLength" : 6
+    },
+    "$.fixture.competitors.competitor[*].gender" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 5
+    },
+    "$.fixture.competitors.competitor[*].homeAway" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.fixture.competitors.competitor[*].id" : {
+      "distinctPerDay" : 1794,
+      "avgLength" : 0
+    },
+    "$.fixture.competitors.competitor[*].lastName" : {
+      "distinctPerDay" : 598,
+      "avgLength" : 7
+    },
+    "$.fixture.competitors.competitor[*].name" : {
+      "distinctPerDay" : 1787,
+      "avgLength" : 20
+    },
+    "$.fixture.fixtureType" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 5
+    },
+    "$.fixture.id" : {
+      "distinctPerDay" : 964,
+      "avgLength" : 0
+    },
+    "$.fixture.name" : {
+      "distinctPerDay" : 981,
+      "avgLength" : 46
+    },
+    "$.fixture.round.id" : {
+      "distinctPerDay" : 292,
+      "avgLength" : 0
+    },
+    "$.fixture.round.name" : {
+      "distinctPerDay" : 42,
+      "avgLength" : 12
+    },
+    "$.fixture.season.id" : {
+      "distinctPerDay" : 235,
+      "avgLength" : 0
+    },
+    "$.fixture.season.name" : {
+      "distinctPerDay" : 220,
+      "avgLength" : 29
+    },
+    "$.fixture.sport.id" : {
+      "distinctPerDay" : 12,
+      "avgLength" : 0
+    },
+    "$.fixture.sport.name" : {
+      "distinctPerDay" : 12,
+      "avgLength" : 7
+    },
+    "$.fixture.startTimeUtc" : {
+      "distinctPerDay" : 1234,
+      "avgLength" : 20
+    },
+    "$.fixture.status" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 9
+    },
+    "$.fixture.venue.capacity" : {
+      "distinctPerDay" : 95,
+      "avgLength" : 0
+    },
+    "$.fixture.venue.id" : {
+      "distinctPerDay" : 219,
+      "avgLength" : 0
+    },
+    "$.fixture.venue.latitude" : {
+      "distinctPerDay" : 124,
+      "avgLength" : 0
+    },
+    "$.fixture.venue.longitude" : {
+      "distinctPerDay" : 124,
+      "avgLength" : 0
+    },
+    "$.fixture.venue.name" : {
+      "distinctPerDay" : 219,
+      "avgLength" : 18
+    },
+    "$.fixture.venue.region.id" : {
+      "distinctPerDay" : 40,
+      "avgLength" : 0
+    },
+    "$.fixture.venue.region.name" : {
+      "distinctPerDay" : 40,
+      "avgLength" : 11
+    },
+    "$.footballMatchDetails.awayTeam.id" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 6
+    },
+    "$.footballMatchDetails.awayTeam.name" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 15
+    },
+    "$.footballMatchDetails.awayTeam.strip.color1.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.awayTeam.strip.color1.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.awayTeam.strip.color1.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.awayTeam.strip.color2.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.awayTeam.strip.color2.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.awayTeam.strip.color2.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.awayTeam.strip.jerseyDesign" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.canGoStraightToPenaltiesAfterNormalTime" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.canGoToExtraTime" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.canGoToPenalties" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.currentVarState" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.customerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.extraTimeHalfDuration" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 5
+    },
+    "$.footballMatchDetails.fixtureId" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.homeTeam.id" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.homeTeam.name" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 15
+    },
+    "$.footballMatchDetails.homeTeam.strip.color1.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.homeTeam.strip.color1.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.homeTeam.strip.color1.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.homeTeam.strip.color2.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.homeTeam.strip.color2.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.homeTeam.strip.color2.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.homeTeam.strip.jerseyDesign" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.isSecondLeg" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.blockedShots.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.blockedShots.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.blockedShots.matchActions.blockedShot[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.blockedShots.matchActions.blockedShot[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.blockedShots.matchActions.blockedShot[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.blockedShots.matchActions.blockedShot[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 7,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.bookingStateChanges.bookingStateChanges.bookingStateChange[*].bookingState" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 11
+    },
+    "$.footballMatchDetails.matchActions.bookingStateChanges.bookingStateChanges.bookingStateChange[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.bookingStateChanges.bookingStateChanges.bookingStateChange[*].phase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 11
+    },
+    "$.footballMatchDetails.matchActions.bookingStateChanges.bookingStateChanges.bookingStateChange[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.bookingStateChanges.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.bookingStateChanges.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.clockActions.clockActions.clockActivity[*].activityType" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 5
+    },
+    "$.footballMatchDetails.matchActions.clockActions.clockActions.clockActivity[*].isClockRunning" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.clockActions.clockActions.clockActivity[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.clockActions.clockActions.clockActivity[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.clockActions.clockActions.clockActivity[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 5
+    },
+    "$.footballMatchDetails.matchActions.clockActions.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.clockActions.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.corners.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.corners.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.corners.matchActions.matchAction[*].awardedTimeElapsedInPhase" : {
+      "distinctPerDay" : 24,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.corners.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.corners.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.corners.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.corners.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 47,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.dangerStateChanges.dangerStateChanges.dangerStateChange[*].dangerState" : {
+      "distinctPerDay" : 18,
+      "avgLength" : 13
+    },
+    "$.footballMatchDetails.matchActions.dangerStateChanges.dangerStateChanges.dangerStateChange[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.dangerStateChanges.dangerStateChanges.dangerStateChange[*].phase" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.dangerStateChanges.dangerStateChanges.dangerStateChange[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 493,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.dangerStateChanges.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.dangerStateChanges.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.fouls.fouls.foul[*].foulingTeam" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.fouls.fouls.foul[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.fouls.fouls.foul[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.fouls.fouls.foul[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 24,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.fouls.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.fouls.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goalKicks.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goalKicks.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goalKicks.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goalKicks.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.goalKicks.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.goalKicks.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 24,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].assistByPlayerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].isOwnGoal" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].scoredByPlayerId" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.goals.goals.goal[*].wasScoredFromPenalty" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goals.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.goals.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.isCollected" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 5
+    },
+    "$.footballMatchDetails.matchActions.kickOffs.matchActions.matchAction[*].timestampUtc" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 24
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.isCollected" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].newLineup.startingBench.player[*].id" : {
+      "distinctPerDay" : 76,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].newLineup.startingBench.player[*].name" : {
+      "distinctPerDay" : 94,
+      "avgLength" : 16
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].newLineup.startingBench.player[*].shirtNumber" : {
+      "distinctPerDay" : 45,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].newLineup.startingOnPitch.player[*].id" : {
+      "distinctPerDay" : 88,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].newLineup.startingOnPitch.player[*].name" : {
+      "distinctPerDay" : 106,
+      "avgLength" : 15
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].newLineup.startingOnPitch.player[*].shirtNumber" : {
+      "distinctPerDay" : 41,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].phase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 9
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.lineupUpdates.updates.lineupUpdated[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.matchActions.matchAction[*].playerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.missedPenalties.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.offsides.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.offsides.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.offsides.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.offsides.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 11
+    },
+    "$.footballMatchDetails.matchActions.offsides.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.offsides.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.penalties.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penalties.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].id" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].penaltyOutcome.isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].penaltyOutcome.outcome" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 6
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].playerInternalId" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 6
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].sequenceId" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].team" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.penalties.penalties.penalty[*].timestampUtc" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 24
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.matchActions.matchAction[*].playerId" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.penaltiesAwarded.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.penaltyRiskStateChanges.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.penaltyRiskStateChanges.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.phaseChanges.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.phaseChanges.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.phaseChanges.phaseChanges.phaseChange[*].currentPhase" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.phaseChanges.phaseChanges.phaseChange[*].currentPhaseStartTime" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 24
+    },
+    "$.footballMatchDetails.matchActions.phaseChanges.phaseChanges.phaseChange[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.phaseChanges.phaseChanges.phaseChange[*].previousPhase" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 9
+    },
+    "$.footballMatchDetails.matchActions.secondYellowCards.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.secondYellowCards.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOffTarget.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOffTarget.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOffTarget.matchActions.shotOffTarget[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOffTarget.matchActions.shotOffTarget[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.shotsOffTarget.matchActions.shotOffTarget[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.shotsOffTarget.matchActions.shotOffTarget[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 9,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.shotsOffWoodwork.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOffWoodwork.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.matchActions.shotOnTarget[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.matchActions.shotOnTarget[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.matchActions.shotOnTarget[*].playerId" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.matchActions.shotOnTarget[*].savedByGoalkeeper" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.matchActions.shotOnTarget[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.shotsOnTarget.matchActions.shotOnTarget[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 13,
+      "avgLength" : 8
+    },
+    "$.footballMatchDetails.matchActions.stoppageTimeAnnouncements.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.stoppageTimeAnnouncements.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.stoppageTimeAnnouncements.stoppageTimeAnnouncements.stoppageTimeAnnouncement[*].addedMinutes" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.stoppageTimeAnnouncements.stoppageTimeAnnouncements.stoppageTimeAnnouncement[*].isConfirmed" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.stoppageTimeAnnouncements.stoppageTimeAnnouncements.stoppageTimeAnnouncement[*].phase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.stoppageTimeAnnouncements.stoppageTimeAnnouncements.stoppageTimeAnnouncement[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.straightRedCards.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.straightRedCards.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.substitutions.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.substitutions.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.substitutions.substitutions.substitution[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.substitutions.substitutions.substitution[*].offPlayerId" : {
+      "distinctPerDay" : 7,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.substitutions.substitutions.substitution[*].onPlayerId" : {
+      "distinctPerDay" : 7,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.substitutions.substitutions.substitution[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.substitutions.substitutions.substitution[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.substitutions.substitutions.substitution[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 8,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.isCollected" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.systemMessages.systemMessage[*].message" : {
+      "distinctPerDay" : 23,
+      "avgLength" : 37
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.systemMessages.systemMessage[*].messageId" : {
+      "distinctPerDay" : 12,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.systemMessages.systemMessage[*].phase" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.systemMessages.systemMessage[*].sequenceId" : {
+      "distinctPerDay" : 41,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.systemMessages.systemMessage[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 16,
+      "avgLength" : 6
+    },
+    "$.footballMatchDetails.matchActions.systemMessages.systemMessages.systemMessage[*].timestamp" : {
+      "distinctPerDay" : 52,
+      "avgLength" : 24
+    },
+    "$.footballMatchDetails.matchActions.throwIns.isCollected" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.throwIns.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.throwIns.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.throwIns.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.throwIns.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.throwIns.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 28,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].id" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].phase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].sequenceId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 11,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].timestampUtc" : {
+      "distinctPerDay" : 11,
+      "avgLength" : 24
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].varOutcome" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].varOutcomeV2" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 10
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].varReason" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 9
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].varReasonV2" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 9
+    },
+    "$.footballMatchDetails.matchActions.varStateChanges.varStateChanges.varStateChange[*].varState" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 6
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.matchActions.matchAction[*].isConfirmed" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.matchActions.matchAction[*].phase" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 11
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.matchActions.matchAction[*].playerId" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.matchActions.matchAction[*].team" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchDetails.matchActions.yellowCards.matchActions.matchAction[*].timeElapsedInPhase" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.messageTimestampUtc" : {
+      "distinctPerDay" : 871,
+      "avgLength" : 24
+    },
+    "$.footballMatchDetails.normalTimeHalfDuration" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 5
+    },
+    "$.footballMatchDetails.sequence" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchDetails.varOutcome" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 15
+    },
+    "$.footballMatchDetails.varOutcomeV2" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 16
+    },
+    "$.footballMatchDetails.varReason" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 7
+    },
+    "$.footballMatchDetails.varReasonV2" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 7
+    },
+    "$.footballMatchSummary.blockedShots.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.blockedShots.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.blockedShots.score.away" : {
+      "distinctPerDay" : 7,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.blockedShots.score.home" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.canGoStraightToPenaltiesAfterNormalTime" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.canGoToExtraTime" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.canGoToPenalties" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.clock.isClockRunning" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.clock.timeElapsedInPhase" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchSummary.clock.timestampUtc" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 24
+    },
+    "$.footballMatchSummary.corners.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.corners.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.corners.score.away" : {
+      "distinctPerDay" : 22,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.corners.score.home" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.currentBookingState" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 4
+    },
+    "$.footballMatchSummary.currentDangerState" : {
+      "distinctPerDay" : 18,
+      "avgLength" : 13
+    },
+    "$.footballMatchSummary.currentPenaltyRiskState" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchSummary.currentPhase" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 10
+    },
+    "$.footballMatchSummary.currentVarState" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 4
+    },
+    "$.footballMatchSummary.customerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.extraTimeHalfDuration" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 5
+    },
+    "$.footballMatchSummary.fixtureId" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 8
+    },
+    "$.footballMatchSummary.fouls.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.fouls.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.fouls.score.away" : {
+      "distinctPerDay" : 13,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.fouls.score.home" : {
+      "distinctPerDay" : 10,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goalKicks.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goalKicks.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goalKicks.score.away" : {
+      "distinctPerDay" : 6,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goalKicks.score.home" : {
+      "distinctPerDay" : 18,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goals.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goals.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goals.score.away" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.goals.score.home" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.isSecondLeg" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.kickOffs.isCollected" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.kickOffs.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.kickOffs.score.away" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.kickOffs.score.home" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.messageTimestampUtc" : {
+      "distinctPerDay" : 872,
+      "avgLength" : 24
+    },
+    "$.footballMatchSummary.missedPenalties.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.missedPenalties.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.missedPenalties.score.away" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.missedPenalties.score.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.normalTimeHalfDuration" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 5
+    },
+    "$.footballMatchSummary.offsides.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.offsides.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.offsides.score.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.offsides.score.home" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.penaltiesAwarded.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.penaltiesAwarded.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.penaltiesAwarded.score.away" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.penaltiesAwarded.score.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.savedPenalties.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.savedPenalties.isReliable" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.savedPenalties.score.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.savedPenalties.score.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.secondYellowCards.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.secondYellowCards.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.secondYellowCards.score.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.secondYellowCards.score.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffTarget.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffTarget.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffTarget.score.away" : {
+      "distinctPerDay" : 8,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffTarget.score.home" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffWoodwork.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffWoodwork.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffWoodwork.score.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOffWoodwork.score.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOnTarget.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOnTarget.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOnTarget.score.away" : {
+      "distinctPerDay" : 13,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.shotsOnTarget.score.home" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.startTimes.firstHalf" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 24
+    },
+    "$.footballMatchSummary.startTimes.secondHalf" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 24
+    },
+    "$.footballMatchSummary.stoppageTimes.firstHalf" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.footballMatchSummary.straightRedCards.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.straightRedCards.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.straightRedCards.score.away" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.straightRedCards.score.home" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.substitutions.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.substitutions.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.substitutions.score.away" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.substitutions.score.home" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.throwIns.isCollected" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.throwIns.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.throwIns.score.away" : {
+      "distinctPerDay" : 19,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.throwIns.score.home" : {
+      "distinctPerDay" : 9,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.varOutcome" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 15
+    },
+    "$.footballMatchSummary.varOutcomeV2" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 16
+    },
+    "$.footballMatchSummary.varReason" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 7
+    },
+    "$.footballMatchSummary.varReasonV2" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 7
+    },
+    "$.footballMatchSummary.yellowCards.isCollected" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.yellowCards.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.yellowCards.score.away" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 0
+    },
+    "$.footballMatchSummary.yellowCards.score.home" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.header.messageFixtureOrder" : {
+      "distinctPerDay" : 908,
+      "avgLength" : 0
+    },
+    "$.header.messageGuid" : {
+      "distinctPerDay" : 99669,
+      "avgLength" : 36
+    },
+    "$.header.retry" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.header.timeStampUtc" : {
+      "distinctPerDay" : 99618,
+      "avgLength" : 28
+    },
+    "$.marketSet.fixtureId" : {
+      "distinctPerDay" : 1765,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].expiryUtc" : {
+      "distinctPerDay" : 1200,
+      "avgLength" : 20
+    },
+    "$.marketSet.markets.market[*].handicap" : {
+      "distinctPerDay" : 393,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].id" : {
+      "distinctPerDay" : 32903,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].inPlay" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].marketType.id" : {
+      "distinctPerDay" : 253,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].marketType.isHandicap" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].marketType.name" : {
+      "distinctPerDay" : 234,
+      "avgLength" : 25
+    },
+    "$.marketSet.markets.market[*].name" : {
+      "distinctPerDay" : 1953,
+      "avgLength" : 28
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].competitorId" : {
+      "distinctPerDay" : 10596,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].decimal" : {
+      "distinctPerDay" : 254,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].denominator" : {
+      "distinctPerDay" : 39,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].id" : {
+      "distinctPerDay" : 146638,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].name" : {
+      "distinctPerDay" : 36083,
+      "avgLength" : 14
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].numerator" : {
+      "distinctPerDay" : 105,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].outcome.id" : {
+      "distinctPerDay" : 49,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].outcome.name" : {
+      "distinctPerDay" : 51,
+      "avgLength" : 6
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].range.high" : {
+      "distinctPerDay" : 32,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].range.low" : {
+      "distinctPerDay" : 32,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].selections.selection[*].tradingStatus" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 7
+    },
+    "$.marketSet.markets.market[*].sequence" : {
+      "distinctPerDay" : 52,
+      "avgLength" : 0
+    },
+    "$.marketSet.markets.market[*].tradingStatus" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 6
+    },
+    "$.multiSportMatchState.awayScore" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 1
+    },
+    "$.multiSportMatchState.betgeniusFixtureId" : {
+      "distinctPerDay" : 6,
+      "avgLength" : 0
+    },
+    "$.multiSportMatchState.bookmakerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.multiSportMatchState.homeScore" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 1
+    },
+    "$.multiSportMatchState.isReliable" : {
+      "distinctPerDay" : 2,
+      "avgLength" : 0
+    },
+    "$.multiSportMatchState.matchPhase" : {
+      "distinctPerDay" : 4,
+      "avgLength" : 7
+    },
+    "$.multiSportMatchState.matchStatus" : {
+      "distinctPerDay" : 5,
+      "avgLength" : 5
+    },
+    "$.multiSportMatchState.messageTimestampUtc" : {
+      "distinctPerDay" : 1305,
+      "avgLength" : 24
+    },
+    "$.resultSet.fixtureId" : {
+      "distinctPerDay" : 394,
+      "avgLength" : 0
+    },
+    "$.resultSet.results.marketResult[*].marketId" : {
+      "distinctPerDay" : 7881,
+      "avgLength" : 0
+    },
+    "$.resultSet.results.marketResult[*].marketResultScore.first" : {
+      "distinctPerDay" : 6,
+      "avgLength" : 0
+    },
+    "$.resultSet.results.marketResult[*].marketResultScore.second" : {
+      "distinctPerDay" : 6,
+      "avgLength" : 0
+    },
+    "$.resultSet.results.marketResult[*].marketSequence" : {
+      "distinctPerDay" : 52,
+      "avgLength" : 0
+    },
+    "$.resultSet.results.marketResult[*].results.selectionResult[*].resultStatus" : {
+      "distinctPerDay" : 3,
+      "avgLength" : 5
+    },
+    "$.resultSet.results.marketResult[*].results.selectionResult[*].selectionId" : {
+      "distinctPerDay" : 26436,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.customerId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.fixtureId" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 8
+    },
+    "$.volleyballMatchSummaryV2.isReliable" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.matchScore.scoreInSets.teamA" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.matchScore.scoreInSets.teamB" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.matchStatus" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 11
+    },
+    "$.volleyballMatchSummaryV2.messageTimestampUtc" : {
+      "distinctPerDay" : 9,
+      "avgLength" : 24
+    },
+    "$.volleyballMatchSummaryV2.sanctionStatus" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 4
+    },
+    "$.volleyballMatchSummaryV2.teamA.id" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 6
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.color1.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.color1.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.color1.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.color2.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.color2.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.color2.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamA.jersey.jerseyDesign" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.volleyballMatchSummaryV2.teamA.name" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 23
+    },
+    "$.volleyballMatchSummaryV2.teamB.id" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 6
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.color1.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.color1.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.color1.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.color2.b" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.color2.g" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.color2.r" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 0
+    },
+    "$.volleyballMatchSummaryV2.teamB.jersey.jerseyDesign" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 7
+    },
+    "$.volleyballMatchSummaryV2.teamB.name" : {
+      "distinctPerDay" : 1,
+      "avgLength" : 22
+    }
+  },
+  "note" : "Derived by ShapeProfiler from 99667 messages over 1.0 days. Rows of this topic have NULL message_type: a message's type is the label of the first matcher (bench/fixture-index.yml) whose JSON path is present, 'unmatched' if none. Skeletons hold type names only; arrays hold one merged element skeleton."
+}
