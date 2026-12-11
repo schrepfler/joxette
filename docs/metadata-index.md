@@ -630,6 +630,20 @@ Collected per message inside the evaluation like id suggestions (same budget, `s
 at most 1,024 candidates are tracked (first seen) and each keeps at most 50 distinct labels with a count per stored
 type, dropping them once it can't qualify; a dropped candidate sets `suggestionsCapped: true`. No extra reads.
 
+### Editors
+
+Three UI editors share one shell (draft in the tab's `sessionStorage`, preview on POST …/index/preview, Save with
+`If-Match`): `/topics/{topic}/matchers/{type}` (entity matchers of one pair), `/topics/{topic}/tagging` (tagging rules;
+accepting a discriminator suggestion adds a `value` or `firstKey` rule at once) and `/topics/{topic}/index-fields`
+(indexed fields). The topic page shows read-only summaries with "Edit tagging rules" / "Edit indexed fields".
+
+The fields editor saves with the plan's `fieldsVersion` and refuses to open without it. A stored field's type is locked
+while it keeps its name (renaming is delete + add: readers see a new field, and renaming back restores the stored type).
+A preview warning for `fields.<name>` (a type the write would refuse with `409`) blocks Save on that row. Its counter
+shows fields and members (each entity type the topic feeds counts one) against `joxette.index.max-fields-per-topic` and
+`max-members` from `/config/runtime`; without them the editor uses the default field cap and leaves the member cap to the
+backend's `400`. With the index off it says nothing is written until it is enabled.
+
 ### Building a rule from a peeked message
 
-The playground is retired (its URL redirects to the tagging editor); the broker topic page's "Build a rule from this message…" hands the peeked message to the tagging or entity matcher editor (`data=message`) in that browser history entry's state (session only, kept by in-place URL writes): message contents are never put in the URL, so a link opened elsewhere previews the latest messages instead.
+The playground is retired (its URL redirects to the tagging editor); the broker topic page's "Build a rule from this message…" hands the peeked message to the tagging or entity matcher editor (`data=message`) in that browser history entry's state (session only, kept by in-place URL writes): message contents are never put in the URL, so a link opened elsewhere previews the latest messages instead. A base64 value is decoded when it is UTF-8; a binary one can only be tested by key and header rules. The old playground route is kept one release as that redirect; `POST /v1/matchers/preview` stays for single-expression checks, unused by the UI.
