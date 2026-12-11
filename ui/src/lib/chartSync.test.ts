@@ -6,13 +6,11 @@ class FakeMember implements SyncMember {
   set = vi.fn((r: TimeRange) => { this.range = r })
   shown: number[] = []
   hidden = 0
-  scrolled = 0
   constructor(range: TimeRange | null = null) { this.range = range }
   getRange() { return this.range }
   setRange(r: TimeRange) { this.set(r) }
   showCrosshairAt(t: number) { this.shown.push(t) }
   hideCrosshair() { this.hidden++ }
-  scrollToRealTime() { this.scrolled++ }
 }
 
 const R = { from: 1000, to: 4600 }
@@ -81,18 +79,17 @@ describe('ChartSyncGroup', () => {
     expect(b.hidden).toBe(1)
   })
 
-  it('scrolls every chart to real time and stops syncing unregistered charts', () => {
+  it('stops syncing unregistered charts', () => {
     const g = new ChartSyncGroup(() => {})
-    const a = new FakeMember(), b = new FakeMember()
+    const a = new FakeMember(), b = new FakeMember(), c = new FakeMember()
     g.register('a', a)
+    g.register('c', c)
     const unregister = g.register('b', b)
     unregister()
 
-    g.scrollToRealTime()
     g.rangeChanged('a', R)
 
-    expect(a.scrolled).toBe(1)
-    expect(b.scrolled).toBe(0)
+    expect(c.set).toHaveBeenCalledWith(R)
     expect(b.set).not.toHaveBeenCalled()
   })
 

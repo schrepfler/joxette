@@ -10,7 +10,6 @@ export interface SyncMember {
   setRange(r: TimeRange): void
   showCrosshairAt(time: number): void
   hideCrosshair(): void
-  scrollToRealTime(): void
 }
 
 export function near(a: TimeRange, b: TimeRange, tolerance: number): boolean {
@@ -92,9 +91,5 @@ export class ChartSyncGroup {
     } finally {
       this.dispatchingCrosshair = false
     }
-  }
-
-  scrollToRealTime(): void {
-    for (const m of this.members.values()) m.scrollToRealTime()
   }
 }

@@ -134,7 +134,6 @@ export function MetricChart({ def, spec, step, chunks, nowSec, live, group }: Pr
         else chart.clearCrosshairPosition()
       },
       hideCrosshair: () => chart.clearCrosshairPosition(),
-      scrollToRealTime: () => chart.timeScale().scrollToRealTime(),
     }
     // Test/diagnostic hook: the canvas cannot be inspected, so the visible range and step are mirrored on the container.
     const publish = () => {

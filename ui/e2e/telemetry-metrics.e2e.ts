@@ -4,6 +4,22 @@ const API = 'http://localhost:8080'
 const MAX_POINTS = 2000
 const DAY_MS = 86_400_000
 
+/** The browser's clock minus the real one (page.clock); the mock and the assertions read the browser's now. */
+let clockOffsetMs = 0
+const pageNow = () => Date.now() + clockOffsetMs
+test.beforeEach(() => { clockOffsetMs = 0 })
+
+/** Chunks are step x 500 s; at the default step (10 s) 5000 s. */
+const CHUNK_MS = 10 * 500 * 1000
+
+/** Starts the browser's clock (still running) the given seconds after a chunk boundary, so the tests don't depend on the time of day. */
+async function startClockIntoChunk(page: Page, secondsIntoChunk: number) {
+  const real = Date.now()
+  const time = Math.floor(real / CHUNK_MS) * CHUNK_MS + secondsIntoChunk * 1000
+  await page.clock.install({ time })
+  clockOffsetMs = time - real
+}
+
 interface Mock {
   /** Every GET /metrics/series URL. */
   series: URL[]
@@ -80,7 +96,7 @@ async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStre
         continue
       }
       const step = Number(parts[2])
-      const t = Math.floor(Date.now() / 1000 / step) * step
+      const t = Math.floor(pageNow() / 1000 / step) * step
       body += `event: bucket\ndata: ${JSON.stringify({ series: key, t: new Date(t * 1000).toISOString(), value: 55, min: null, max: null })}\n\n`
     }
     return route.fulfill(sse(body))
@@ -100,7 +116,7 @@ async function mockTelemetry(page: Page, opts: { unavailable?: boolean; flowStre
     const toMs = Date.parse(u.searchParams.get('to') ?? '')
     const agg = u.searchParams.get('agg')
     // the newest chunk (reaching now) arrives late, so a zoom's step change applies before it is loaded
-    if (opts.delayNewestMs && toMs > Date.now() - 15_000) await new Promise(r => setTimeout(r, opts.delayNewestMs))
+    if (opts.delayNewestMs && toMs > pageNow() - 15_000) await new Promise(r => setTimeout(r, opts.delayNewestMs))
     if (!(step >= 10) || step > 86_400 || Number.isNaN(fromMs) || Number.isNaN(toMs) || (toMs - fromMs) / 1000 / step > MAX_POINTS
       || (agg !== null && !['sum', 'avg', 'max'].includes(agg))) {
       mock.violations.push(`series ${u.search}`)
@@ -174,7 +190,7 @@ async function wheelOut(page: Page, times = 20) {
   for (let i = 0; i < times; i++) await page.mouse.wheel(0, 400)   // wheel down zooms out
 }
 
-const nowSec = () => Math.floor(Date.now() / 1000)
+const nowSec = () => Math.floor(pageNow() / 1000)
 
 /** Every chart's right edge is within a minute of now (the live pin, including the 2-bar margin). */
 async function allPinnedToNow(page: Page, minSpan = 0) {
@@ -232,20 +248,29 @@ test('after a wheel zoom every chart shows the same visible range', async ({ pag
 })
 
 test('panning loads the adjacent chunk', async ({ page }) => {
+  // 3000 s into a chunk the 15 min view sits mid-chunk: the previous chunk is not loaded yet
+  await startClockIntoChunk(page, 3000)
   const mock = await mockTelemetry(page)
   await page.goto('/metrics')
   await expect.poll(() => mock.series.length).toBeGreaterThan(0)
+  await expect(page.getByTestId('metric-canvas-written')).toHaveAttribute('data-visible-from', /.+/)
   const earliest = () => Math.min(...mock.series.map(u => Date.parse(u.searchParams.get('from')!)))
   const before = earliest()
+  const visibleFromMs = async () => Number(await page.getByTestId('metric-canvas-written').getAttribute('data-visible-from')) * 1000
 
-  await dragRight(page, 4)   // drag right = back in time
+  // drag right (back in time) until the view starts before the earliest loaded chunk
+  for (let i = 0; i < 10 && await visibleFromMs() >= before; i++) await dragRight(page, 1)
+  expect(await visibleFromMs()).toBeLessThan(before)
 
   await expect.poll(earliest, { timeout: 15_000 }).toBeLessThan(before)
   await expect(page).toHaveURL(/from=/)
   expect(mock.violations).toEqual([])
 })
 
-test('Live re-pins the window', async ({ page }) => {
+// Several places in a chunk: Live used to start lightweight-charts' animated scroll, whose frames raced
+// the re-pin and unpinned the window again, depending on where now fell.
+for (const secondsIntoChunk of [30, 1000, 4000, 4900]) test(`Live re-pins the window (${secondsIntoChunk} s into a chunk)`, async ({ page }) => {
+  await startClockIntoChunk(page, secondsIntoChunk)
   const mock = await mockTelemetry(page)
   await page.goto('/metrics')
   await expect(canvasOf(page)).toBeVisible()
@@ -256,7 +281,11 @@ test('Live re-pins the window', async ({ page }) => {
   await expect(page).toHaveURL(/to=/)
   await expect(page.getByTestId('time-window-live')).toBeEnabled()
 
+  // Frames and timers after the click run on the paused clock, in a fixed order.
+  await page.clock.pauseAt(pageNow() + 1000)
   await page.getByTestId('time-window-live').click()
+  await page.clock.runFor(2000)
+  await page.clock.resume()
   await expect(page).not.toHaveURL(/from=/)
   await expect(page).not.toHaveURL(/to=/)
   await expect(page.getByTestId('time-window-bar')).toContainText('Live')

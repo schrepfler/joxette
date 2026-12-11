@@ -90,6 +90,9 @@ function TelemetryMetricsPage() {
   useEffect(() => { group.setTolerance(step) }, [group, step])
 
   // Window store (URL, presets, Live) → charts.
+  // Live pins by setting the range, never with lightweight-charts' scrollToRealTime(): that one animates
+  // from the chart's current (not yet applied) offset over 400 ms, overriding this setRange, and its frames
+  // reach the group as user moves, which stops the other charts' animations and unpins the window again.
   const storeKey = win.live ? `live:${win.spanMs}` : `${win.from}-${win.to}`
   useEffect(() => {
     const now = Date.now()
@@ -100,8 +103,8 @@ function TelemetryMetricsPage() {
     const tol = stepRef.current
     if (cur && Math.abs(cur.from - next.from) <= tol && Math.abs(cur.to - next.to) <= tol) return
     setVisible(next)
-    group.setRange(next)
-    if (win.live) group.scrollToRealTime()
+    // the live pin keeps the usual 2-bar right margin, as MetricChart's re-pin after setData does
+    group.setRange(win.live ? { from: next.from, to: next.to + 2 * tol } : next)
   // storeKey summarises the window
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeKey, group])
@@ -124,7 +127,7 @@ function TelemetryMetricsPage() {
           Instant view (Prometheus)
         </Link>
       </div>
-      <TimeWindowBar onLive={() => group.scrollToRealTime()} />
+      <TimeWindowBar />
       <TelemetryUnavailableBanner />
       <MetricsStreamProvider live={win.live}>
         <div ref={gridRef} style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 16 }}>
