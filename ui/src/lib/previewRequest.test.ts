@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildPreviewRequest, sampleSpec } from './previewRequest'
 
 const candidate = { entities: { fixture: [{ idSource: 'value' as const, idExpression: '$.a' }] } }
@@ -43,5 +43,20 @@ describe('buildPreviewRequest', () => {
     expect(big.length).toBeLessThan(32)
     expect(sampleSpec(message('{"a":1}'))).toBe(sampleSpec(message('{"a":1}')))
     expect(sampleSpec(message('{"a":1}'))).not.toBe(sampleSpec(message('{"a":2}')))
+  })
+})
+
+describe('sampleSpec of a supplied message', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('stringifies and hashes one message object once, however often it renders', () => {
+    const message = { key: null, value: 'x'.repeat(1 << 20), headers: [] }
+    const stringify = vi.spyOn(JSON, 'stringify')
+    const first = sampleSpec({ data: 'message', message })
+    expect(sampleSpec({ data: 'message', message })).toBe(first)
+    expect(sampleSpec({ data: 'message', message })).toBe(first)
+    expect(stringify).toHaveBeenCalledTimes(1)
+    // an equal message in another object (a new handover) has the same spec
+    expect(sampleSpec({ data: 'message', message: { ...message } })).toBe(first)
   })
 })

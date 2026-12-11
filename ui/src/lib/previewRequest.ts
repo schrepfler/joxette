@@ -10,12 +10,22 @@ export const LATEST_SAMPLE = 500
 export const WINDOW_SAMPLE = 2000
 export const PREVIEW_DEBOUNCE_MS = 400
 
+/** Spec of a supplied message by object identity: a message of up to 1 MiB isn't stringified and hashed every render. */
+const messageSpecs = new WeakMap<SuppliedMessage, string>()
+
 /** What a sample depends on: a new spec samples again; the same spec reuses its `sampleId`. */
 export function sampleSpec(mode: PreviewMode): string {
   switch (mode.data) {
     case 'latest': return `latest:${LATEST_SAMPLE}`
     case 'window': return `window:${mode.from}:${mode.to}:${WINDOW_SAMPLE}`
-    case 'message': return `message:${hash53(JSON.stringify(mode.message))}`
+    case 'message': {
+      let spec = messageSpecs.get(mode.message)
+      if (spec === undefined) {
+        spec = `message:${hash53(JSON.stringify(mode.message))}`
+        messageSpecs.set(mode.message, spec)
+      }
+      return spec
+    }
   }
 }
 

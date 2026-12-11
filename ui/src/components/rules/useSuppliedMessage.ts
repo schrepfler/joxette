@@ -37,10 +37,16 @@ export function suppliedFromState(state: unknown): { message: SuppliedMessage | 
   }
 }
 
-/** The message handed over to this editor page, if the router state still has it. */
+/**
+ * The message handed over to this editor page, if the router state still has it. Memoised on the handed-over object, not
+ * the whole state: in-place URL writes give the state new router keys but keep that object (decoded once, and the
+ * preview's spec of it is cached by identity).
+ */
 export function useSuppliedMessage(): { message: SuppliedMessage | null; binary: boolean } {
-  const state = useRouterState({ select: s => s.location.state })
-  return useMemo(() => suppliedFromState(state), [state])
+  const handed = useRouterState({
+    select: s => (s.location.state as unknown as Record<string, unknown> | undefined)?.[HANDOVER_STATE_KEY],
+  })
+  return useMemo(() => suppliedFromState(handed === undefined ? undefined : { [HANDOVER_STATE_KEY]: handed }), [handed])
 }
 
 /**

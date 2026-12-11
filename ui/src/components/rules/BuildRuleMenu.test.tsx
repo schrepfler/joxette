@@ -6,7 +6,10 @@ import type { PeekMessage } from '../../api/client'
 
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
-vi.mock('../AddTopicModal', () => ({ AddTopicModal: ({ defaultTopic }: { defaultTopic: string }) => <div>add {defaultTopic}</div> }))
+vi.mock('../AddTopicModal', () => ({
+  AddTopicModal: ({ defaultTopic, defaultBrokerId }: { defaultTopic: string; defaultBrokerId?: string }) =>
+    <div data-testid="add-topic" data-broker={defaultBrokerId ?? ''}>add {defaultTopic}</div>,
+}))
 const api = vi.hoisted(() => ({
   topicsApi: { get: vi.fn() },
   entitiesApi: { list: vi.fn(), getSources: vi.fn() },
@@ -17,8 +20,8 @@ import { BuildRuleMenu } from './BuildRuleMenu'
 import { MAX_SUPPLIED_VALUE_CHARS } from './useSuppliedMessage'
 
 const message = { partition: 0, offset: 5, timestamp: 't', key: 'k', value: '{"a":1}', valueEncoding: 'utf8' as const, headers: [] }
-const wrap = (m: PeekMessage = message) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-  <BuildRuleMenu topic="feed" message={m} /></QueryClientProvider>)
+const wrap = (m: PeekMessage = message, brokerId?: string) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+  <BuildRuleMenu topic="feed" message={m} brokerId={brokerId} /></QueryClientProvider>)
 
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -45,9 +48,10 @@ describe('BuildRuleMenu', () => {
     wrap()
     fireEvent.click(await screen.findByRole('button', { name: 'Build a rule from this message…' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Entity matchers · fix ture' }))
-    const arg = navigate.mock.calls[0][0] as { href: string }
-    expect(arg.href).toBe('/topics/feed/matchers/fix%20ture?data=message')
-    expect(arg.href).not.toContain('a%22')
+    expect(navigate).toHaveBeenCalledWith({
+      href: '/topics/feed/matchers/fix%20ture?data=message',
+      state: { joxetteMessage: { key: 'k', value: '{"a":1}', valueEncoding: 'utf8', headers: [] } },
+    })
   })
 
   it('a topic Joxette does not record offers to record it', async () => {
@@ -56,6 +60,27 @@ describe('BuildRuleMenu', () => {
     wrap()
     fireEvent.click(await screen.findByRole('button', { name: 'Record this topic to build rules' }))
     expect(screen.getByText('add feed')).toBeTruthy()
+  })
+
+  it('recording it preselects the broker the topic was peeked on', async () => {
+    api.topicsApi.get.mockRejectedValue(new Error('HTTP 404 Not Found: '))
+    api.entitiesApi.list.mockResolvedValue([])
+    wrap(message, 'eu-west')
+    fireEvent.click(await screen.findByRole('button', { name: 'Record this topic to build rules' }))
+    expect(screen.getByTestId('add-topic').getAttribute('data-broker')).toBe('eu-west')
+  })
+
+  it('another error checking the topic is shown and leads nowhere', async () => {
+    api.topicsApi.get.mockRejectedValue(new Error('HTTP 503 Service Unavailable: '))
+    api.entitiesApi.list.mockResolvedValue([])
+    wrap()
+    expect(await screen.findByText(/Couldn't check whether Joxette records this topic/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Record this topic to build rules' })).toBeNull()
+    const button = screen.getByRole('button', { name: 'Build a rule from this message…' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    fireEvent.click(button)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('a value over the preview limit is not handed over', async () => {

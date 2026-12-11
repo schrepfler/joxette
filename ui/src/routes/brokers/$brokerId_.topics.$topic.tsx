@@ -125,7 +125,7 @@ function TopicPeekPage() {
                     {expandedIdx === idx && (
                       <tr>
                         <td colSpan={6} style={{ ...tdStyle, background: '#f7fafc', padding: '0.75rem 1rem' }}>
-                          <ExpandedRow msg={msg} topic={topic} />
+                          <ExpandedRow msg={msg} brokerId={brokerId} topic={topic} />
                         </td>
                       </tr>
                     )}
@@ -140,7 +140,7 @@ function TopicPeekPage() {
   )
 }
 
-function ExpandedRow({ msg, topic }: { msg: PeekMessage; topic: string }) {
+function ExpandedRow({ msg, brokerId, topic }: { msg: PeekMessage; brokerId: string; topic: string }) {
   return (
     <div>
       {msg.valueEncoding === 'base64' && (
@@ -185,7 +185,7 @@ function ExpandedRow({ msg, topic }: { msg: PeekMessage; topic: string }) {
         <div style={{ marginBottom: '0.75rem', fontSize: 12, color: '#a0aec0', fontStyle: 'italic' }}>No headers</div>
       )}
 
-      <BuildRuleMenu topic={topic} message={msg} />
+      <BuildRuleMenu topic={topic} message={msg} brokerId={brokerId} />
     </div>
   )
 }

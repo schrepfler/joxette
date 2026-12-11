@@ -1,26 +1,25 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router'
+import { waitFor } from '@testing-library/react'
+import { createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
+import { Route as PlaygroundRoute } from '../../routes/brokers/$brokerId_.topics.$topic_.playground'
 import { replaceUrlInPlace } from '../../hooks/replaceUrlInPlace'
-import { HANDOVER_STATE_KEY, playgroundRedirect, suppliedFromState } from './useSuppliedMessage'
+import { HANDOVER_STATE_KEY, suppliedFromState } from './useSuppliedMessage'
+
+const playgroundBeforeLoad = PlaygroundRoute.options.beforeLoad as unknown as (ctx: unknown) => void
 
 /** The handover through a real router: the message rides in history state, the URL carries only data=message. */
 function setup() {
   const root = createRootRoute()
   const tagging = createRoute({ getParentRoute: () => root, path: '/topics/$topic/tagging' })
-  // the same beforeLoad as routes/brokers/$brokerId_.topics.$topic_.playground.tsx
+  // the real playground route's beforeLoad, on a code-based route of the same path
   const playground = createRoute({
     getParentRoute: () => root, path: '/brokers/$brokerId/topics/$topic/playground',
-    beforeLoad: ({ params, location }) => {
-      const to = playgroundRedirect(params.topic, location.state)
-      throw redirect({ href: to.href, state: to.state as never, replace: true })
-    },
+    beforeLoad: ctx => playgroundBeforeLoad(ctx),
   })
   const history = createMemoryHistory({ initialEntries: ['/'] })
   return { history, router: createRouter({ routeTree: root.addChildren([tagging, playground]), history }) }
 }
-
-const settled = () => new Promise(r => setTimeout(r, 20))
 
 describe('message handover through the router', () => {
   it('an editor href keeps the message in state, out of the URL, with the topic decoded', async () => {
@@ -38,8 +37,7 @@ describe('message handover through the router', () => {
     await router.load()
     await router.navigate({ to: '/brokers/$brokerId/topics/$topic/playground', params: { brokerId: 'b', topic: 'feed' },
       state: { key: 'm', value: '{"a":1}', valueEncoding: 'utf8', headers: [{ key: 'h', value: 'v' }] } as never })
-    await settled()
-    expect(router.state.location.href).toBe('/topics/feed/tagging?data=message')
+    await waitFor(() => expect(router.state.location.href).toBe('/topics/feed/tagging?data=message'))
     expect(history.length).toBe(2)
     expect(suppliedFromState(router.state.location.state).message).toEqual({ key: null, value: '{"a":1}', headers: [{ key: 'h', value: 'v' }] })
   })
@@ -47,8 +45,7 @@ describe('message handover through the router', () => {
   it('a bare playground URL lands on the tagging editor without data=message', async () => {
     const { router } = setup()
     await router.navigate({ to: '/brokers/$brokerId/topics/$topic/playground', params: { brokerId: 'b', topic: 'feed' } })
-    await settled()
-    expect(router.state.location.href).toBe('/topics/feed/tagging')
+    await waitFor(() => expect(router.state.location.href).toBe('/topics/feed/tagging'))
     expect(suppliedFromState(router.state.location.state)).toEqual({ message: null, binary: false })
   })
 

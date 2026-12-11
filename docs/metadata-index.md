@@ -629,3 +629,7 @@ at least half the evaluated messages are single-key objects, a kept `firstKey` s
 Collected per message inside the evaluation like id suggestions (same budget, `suggestionsTruncated` and cancel token);
 at most 1,024 candidates are tracked (first seen) and each keeps at most 50 distinct labels with a count per stored
 type, dropping them once it can't qualify; a dropped candidate sets `suggestionsCapped: true`. No extra reads.
+
+### Building a rule from a peeked message
+
+The playground is retired (its URL redirects to the tagging editor); the broker topic page's "Build a rule from this message…" hands the peeked message to the tagging or entity matcher editor (`data=message`) in that browser history entry's state (session only, kept by in-place URL writes): message contents are never put in the URL, so a link opened elsewhere previews the latest messages instead.
