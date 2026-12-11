@@ -44,6 +44,14 @@
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
         <maven-install-plugin.version>3.2.0</maven-install-plugin.version>
         <spring-boot-dependencies.version>4.2.0</spring-boot-dependencies.version>
+        <!-- `mvn spring-boot:run` memory defaults (local dev only; images and Helm size memory
+             their own way). Without them the JVM takes up to 1/4 of RAM for the heap and DuckDB
+             up to 80 % of RAM on top of it. Override any of them with -D, e.g.
+             -Djoxette.run.max-heap=8g -Djoxette.run.duckdb-memory-limit=16GB, and add any other
+             JVM flags with -Dspring-boot.run.jvmArguments="...". -->
+        <joxette.run.max-heap>4g</joxette.run.max-heap>
+        <joxette.run.duckdb-memory-limit>8GB</joxette.run.duckdb-memory-limit>
+        <spring-boot.run.jvmArguments></spring-boot.run.jvmArguments>
         <plantuml.version>1.2026.6</plantuml.version>
         <swagger-annotations.version>2.2.56</swagger-annotations.version>
         <!-- Kubernetes operator (joxette-operator module). The JOSDK Spring Boot
@@ -221,7 +229,10 @@
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <version>${spring-boot-dependencies.version}</version>
                     <configuration>
-                        <jvmArguments>--enable-preview --add-opens java.base/jdk.internal.misc=ALL-UNNAMED</jvmArguments>
+                        <!-- Explicit configuration would replace -Dspring-boot.run.jvmArguments; interpolating
+                             the properties appends the memory defaults and any extra flags to the
+                             flags Joxette always needs. -->
+                        <jvmArguments>--enable-preview --add-opens java.base/jdk.internal.misc=ALL-UNNAMED -Xmx${joxette.run.max-heap} -Djoxette.catalog.memory-limit=${joxette.run.duckdb-memory-limit} ${spring-boot.run.jvmArguments}</jvmArguments>
                         <!-- `mvn spring-boot:build-image` builds an OCI image via Cloud
                              Native Buildpacks (Paketo) — no Dockerfile, no docker daemon
                              access beyond the build. JDK 25 is selected via BP_JVM_VERSION;
