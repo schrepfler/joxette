@@ -770,26 +770,34 @@ public class CassetteLifecycleService {
         log.info("Restore '{}': pausing {} active recorder(s): {}", name, pausedTopics.size(), pausedTopics);
         try {
             recordingCoordinator.stopAll();
-            Path staged = stageSnapshotForImport(snapshotDir, snapshotsBase.resolveSibling(RESTORE_STAGING_DIR));
+            clearRestoreStaging();
+            Path staged = stageSnapshotForImport(snapshotDir, restoreStagingDir());   // a partial copy is removed on failure
+            stagingInUse.add(staged);
             try {
                 patchSchemaSqlForRestore(staged);
                 excludeDeletionLedgerFromRestore(staged);
+                // One monitor hold from IMPORT to the migrations: nothing on the shared connection sees restored config
+                // tables of an older shape in between.
                 synchronized (duckDB) {
                     try (Statement st = duckDB.createStatement()) {
                         st.execute("IMPORT DATABASE '" + staged + "'");
                     }
+                    // A snapshot older than the running schema restores its config tables in their old shape: migrate
+                    // them now, in startup order, rather than at the next restart (a legacy tagging-rules table breaks
+                    // tagging).
+                    com.joxette.db.SchemaManager.createConfigTables(duckDB);
+                    // Restore lake (DuckLake) cassette tables from the Parquet files exported
+                    // alongside the main snapshot.
+                    restoreLakeTables(snapshotDir);
+                    verifyRestoredRowCounts(name, expectedRowCounts);
                 }
             } finally {
-                deleteRecursively(staged);
-            }
-            synchronized (duckDB) {
-                // A snapshot older than the running schema restores its config tables in their old shape: migrate them
-                // now, in startup order, rather than at the next restart (a legacy tagging-rules table breaks tagging).
-                com.joxette.db.SchemaManager.createConfigTables(duckDB);
-                // Restore lake (DuckLake) cassette tables from the Parquet files exported
-                // alongside the main snapshot.
-                restoreLakeTables(snapshotDir);
-                verifyRestoredRowCounts(name, expectedRowCounts);
+                // after the monitor is released: file I/O never holds the shared connection
+                try {
+                    deleteRecursively(staged);
+                } finally {
+                    stagingInUse.remove(staged);
+                }
             }
             log.info("Snapshot '{}' restored", name);
             warnAboutErasuresAfterSnapshot(name, snapshotCreatedAt);
@@ -851,8 +859,9 @@ public class CassetteLifecycleService {
             }
         }
         if (erasures > 0) {
-            log.warn("Restore '{}': {} erasure(s) recorded after snapshot '{}' ({}) — the restored data includes what they "
-                    + "deleted; repeat those GDPR deletes (entity_erasures lists them by digest only)",
+            log.warn("Restore '{}': at least {} erasure(s) recorded after snapshot '{}' ({}) — the restored data includes "
+                    + "what they deleted; repeat those GDPR deletes (entity_erasures lists them by digest only). A lower "
+                    + "bound: a delete committed while the snapshot was being exported is not counted.",
                     name, erasures, name, createdAt.get());
         }
     }
@@ -966,6 +975,34 @@ public class CassetteLifecycleService {
             throw new UncheckedIOException("Failed to stage snapshot " + snapshotDir + " for restore", e);
         }
     }
+
+    /**
+     * Removes staging copies a crashed restore left in {@code restore-staging/} (they hold config rows: broker
+     * credentials, the deletion ledger). Runs at startup and before each restore; a copy an in-flight restore of this
+     * process is importing is kept.
+     */
+    @jakarta.annotation.PostConstruct
+    public void clearRestoreStaging() {
+        Path staging = restoreStagingDir();
+        if (!Files.isDirectory(staging)) return;
+        try (Stream<Path> entries = Files.list(staging)) {
+            for (Path leftover : entries.toList()) {
+                if (stagingInUse.contains(leftover)) continue;
+                log.info("Removing restore staging copy left behind: {}", leftover.getFileName());
+                deleteRecursively(leftover);
+            }
+        } catch (IOException e) {
+            log.warn("Could not list the restore staging directory {}: {}", staging, e.getMessage());
+        }
+    }
+
+    private Path restoreStagingDir() {
+        return snapshotsBase.resolveSibling(RESTORE_STAGING_DIR);
+    }
+
+    /** Staging copies of restores running now (concurrent restores of tables-less lakes take no compaction lock). */
+    private final Set<Path> stagingInUse = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
 
     /** Best effort: a staging copy left behind is only disk space, never read again. */
     static void deleteRecursively(Path dir) {

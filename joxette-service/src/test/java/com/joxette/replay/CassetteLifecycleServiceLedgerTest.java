@@ -250,7 +250,7 @@ class CassetteLifecycleServiceLedgerTest {
 
         assertThat(logs.list).filteredOn(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
                 .extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
-                .anySatisfy(m -> assertThat(m).contains("2 erasure(s) recorded after snapshot 'with-later-erasures'"));
+                .anySatisfy(m -> assertThat(m).contains("at least 2 erasure(s) recorded after snapshot 'with-later-erasures'"));
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("erased-"));
     }
 

@@ -254,6 +254,55 @@ class CassetteLifecycleServiceRestoreResilienceTest {
         assertThat(a).doesNotExist();
     }
 
+    /** A copy a crashed restore left behind holds config rows (broker passwords, the ledger): startup and restores remove it. */
+    @Test
+    void leftoverStagingCopiesAreRemovedAtStartupAndBeforeARestore() throws Exception {
+        Path staging = tempDir.resolve(CassetteLifecycleService.RESTORE_STAGING_DIR);
+        Path leftover = Files.createDirectories(staging.resolve("crashed-123"));
+        Files.writeString(leftover.resolve("broker_configs.csv"), "secret");
+
+        service.clearRestoreStaging();
+        assertThat(leftover).doesNotExist();
+
+        Files.createDirectories(leftover);
+        Files.writeString(leftover.resolve("broker_configs.csv"), "secret");
+        service.restoreSnapshot(SNAPSHOT_NAME);
+        try (Stream<Path> left = Files.list(staging)) {
+            assertThat(left).isEmpty();
+        }
+    }
+
+    @Test
+    void aCopyThatFailsHalfwayIsRemoved() throws Exception {
+        Path snapshotDir = Files.createDirectories(tempDir.resolve("half"));
+        Files.writeString(snapshotDir.resolve("a.sql"), "x");
+        Path unreadable = Files.writeString(snapshotDir.resolve("b.csv"), "y");
+        assertThat(unreadable.toFile().setReadable(false)).isTrue();
+        Path staging = tempDir.resolve("staging-half");
+        try {
+            assertThatThrownBy(() -> CassetteLifecycleService.stageSnapshotForImport(snapshotDir, staging))
+                    .isInstanceOf(java.io.UncheckedIOException.class);
+        } finally {
+            unreadable.toFile().setReadable(true);
+        }
+        try (Stream<Path> left = Files.list(staging)) {
+            assertThat(left).isEmpty();
+        }
+    }
+
+    @Test
+    void aStagingFailureStillResumesEveryPausedTopic() throws Exception {
+        // the staging parent is a file: the copy can't be made
+        Files.writeString(tempDir.resolve(CassetteLifecycleService.RESTORE_STAGING_DIR), "not a directory");
+
+        assertThatThrownBy(() -> service.restoreSnapshot(SNAPSHOT_NAME)).isInstanceOf(java.io.UncheckedIOException.class);
+
+        for (String topic : PAUSED_TOPICS) {
+            verify(recordingCoordinator, times(1)).restartTopic(topic);
+        }
+        assertThat(countRows("general_seed_topic")).isEqualTo(1L);
+    }
+
     private static Map<Path, String> hashes(Path dir) throws Exception {
         Map<Path, String> out = new TreeMap<>();
         try (Stream<Path> files = Files.walk(dir)) {
