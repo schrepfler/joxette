@@ -64,7 +64,7 @@ export function draftReducer(d: Draft, a: DraftAction): Draft {
       return { ...d, rules }
     }
     case 'edit':
-      return { ...d, rules: d.rules.map(r => (r.key === a.key ? { ...r, ...a.patch } : r)) }
+      return { ...d, rules: d.rules.map(r => (r.key === a.key ? lockType(d, { ...r, ...a.patch }) : r)) }
     case 'delete':
       return { ...d, rules: d.rules.filter(r => r.key !== a.key) }
     case 'undoDelete': {
@@ -110,6 +110,16 @@ export function rowMarker(d: Draft, r: DraftRule): 'added' | 'edited' | 'moved' 
 
 /** A field name as the backend compares it: trimmed, case-insensitive (`sportId` and `sportid` are one field). */
 const fieldName = (s: string | null | undefined): string | null => norm(s)?.toLowerCase() ?? null
+
+/**
+ * Indexed fields: a stored field under its stored name (again, e.g. renamed back after a retype) has its stored type,
+ * so a locked row never carries a type the user can't change back. Other kinds have no type: unchanged.
+ */
+function lockType(d: Draft, r: DraftRule): DraftRule {
+  const b = d.base.find(x => x.key === r.key)
+  if (r.origin !== 'stored' || !b || b.type === undefined || fieldName(b.name) !== fieldName(r.name) || r.type === b.type) return r
+  return { ...r, type: b.type }
+}
 
 /** Indexed fields: stored fields still under their stored name (compared case-insensitively) keep their type locked (spec 10). */
 export function lockedFieldTypes(d: Draft): Set<string> {

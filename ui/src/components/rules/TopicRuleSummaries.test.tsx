@@ -89,7 +89,8 @@ describe('IndexedFieldsSummary', () => {
   it('lists the stored fields read-only with their timeline hint and the editor link', async () => {
     api.getIndexPlan.mockResolvedValue(plan())
     renderFields()
-    const table = await screen.findByRole('table', { name: 'Indexed fields' })
+    const table = await screen.findByRole('table', { name: 'Stored indexed fields' })
+    expect(screen.getByRole('region', { name: 'Indexed fields' })).toBeTruthy()
     const rows = within(table).getAllByRole('row').slice(1).map(r => Array.from(r.querySelectorAll('td')).map(td => td.textContent))
     expect(rows).toEqual([
       ['status', 'string', 'value', '$.status', 'can stand in for a timeline dimension'],

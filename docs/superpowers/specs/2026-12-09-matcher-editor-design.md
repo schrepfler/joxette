@@ -660,7 +660,7 @@ CREATE TABLE topic_message_type_matchers (
   hint of `/timeline/fields` confirms it per path. With `joxette.index.enabled=false` (`/config/runtime`), a banner says
   "Indexed fields are stored in the config but nothing is written until the metadata index is enabled".
 - Caps from `/config/runtime` (`joxette.index.max-fields-per-topic`, `max-members`); the counter "7 of 16 fields · 9 of
-  32 members (2 entity types count 2 each)" follows index spec §5.7.
+  32 members (2 entity types count one each)" follows index spec §5.7.
 - Save: `PUT …/index/fields` with `If-Match`; "Save, then re-index a window…" opens the re-route dialog with the `index`
   scope (§11.2), which rewrites the window's metadata, on `general` topics too. On a topic with entity rules it also
   re-routes ids where they differ from today's matchers; the dialog says so (§11.14).

@@ -28,7 +28,8 @@ const DEFAULT_MAX_FIELDS = 16
 function IndexedFieldsEditorPage() {
   const { topic } = Route.useParams()
   const qc = useQueryClient()
-  const runtime = useQuery({ queryKey: ['config', 'runtime'], queryFn: configApi.getRuntime })
+  // one retry: a failing runtime must not hold the editor on "Loading…" for the default 3 retries' backoff
+  const runtime = useQuery({ queryKey: ['config', 'runtime'], queryFn: configApi.getRuntime, retry: 1 })
   const indexCfg = runtime.data?.deployment.index
   const planKey = indexPlanKey(topic)
   const planQ = useQuery({ queryKey: planKey, queryFn: () => fetchIndexPlan(topic) })

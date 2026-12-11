@@ -122,6 +122,24 @@ describe('indexedFieldKind', () => {
     expect(renamedFields(d).length).toBe(kept ? 0 : 1)
   })
 
+  it('rename, retype, rename back: the row is locked again with its stored type, so nothing blocks it', () => {
+    const d0 = newDraft('v', [f('name:code', 'code', 'value', '$.code', 'long')])
+    let d = draftReducer(d0, { type: 'edit', key: 'name:code', patch: { name: 'codeV2' } })
+    d = draftReducer(d, { type: 'edit', key: 'name:code', patch: { type: 'double' } })
+    expect(d.rules[0].type).toBe('double')
+    // the edit form submits every field: the type it showed (double) comes back with the old name
+    d = draftReducer(d, { type: 'edit', key: 'name:code', patch: { name: 'Code', source: 'value', expression: '$.code', type: 'double' } })
+    expect(lockedFieldTypes(d).has('name:code')).toBe(true)
+    expect(d.rules[0]).toMatchObject({ name: 'Code', type: 'long' })
+    expect(renamedFields(d)).toEqual([])
+  })
+
+  it('a locked row keeps its stored type whatever an edit sends', () => {
+    const d0 = newDraft('v', [f('name:code', 'code', 'value', '$.code', 'long')])
+    const d = draftReducer(d0, { type: 'edit', key: 'name:code', patch: { type: 'string', expression: '$.c2' } })
+    expect(d.rules[0]).toMatchObject({ type: 'long', expression: '$.c2' })
+  })
+
   it('caps entity types + fields at maxMembers when it is known', () => {
     const rules = [f('a', 'one', 'value', '$.a'), f('b', 'two', 'value', '$.b')]
     expect(indexedFieldKind(16, { maxMembers: 3, entityTypes: 1 }).validate(rules)).toEqual([])

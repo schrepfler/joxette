@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { useId } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { PreviewResponseBody } from '../../api/ruleEditor'
 import { fetchIndexPlan, indexPlanKey, storedFieldList } from '../../lib/indexFieldsList'
@@ -67,11 +68,12 @@ export function TaggingRulesSummary({ topic }: { topic: string }) {
 
 /** Spec 3.1: the topic's stored indexed fields, read-only, with their timeline hint and "Edit indexed fields". */
 export function IndexedFieldsSummary({ topic }: { topic: string }) {
+  const headingId = useId()
   const plan = useQuery({ queryKey: indexPlanKey(topic), queryFn: () => fetchIndexPlan(topic) })
   const fields = plan.data ? storedFieldList(plan.data).rules : []
   return (
-    <section aria-label="Indexed fields">
-      <h3>Indexed fields</h3>
+    <section aria-labelledby={headingId}>
+      <h3 id={headingId}>Indexed fields</h3>
       <p>Typed values copied into each row's metadata.</p>
       {plan.data && !plan.data.enabled && (
         <p>Indexed fields are stored in the config but nothing is written until the metadata index is enabled.</p>
@@ -81,7 +83,7 @@ export function IndexedFieldsSummary({ topic }: { topic: string }) {
       ) : plan.isLoading ? (
         <LoadingSpinner />
       ) : fields.length === 0 ? <p>No indexed fields.</p> : (
-        <table className="re-table" aria-label="Indexed fields">
+        <table className="re-table" aria-label="Stored indexed fields">
           <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Source</th><th scope="col">Expression</th><th scope="col">Timeline</th></tr></thead>
           <tbody>
             {fields.map(f => (

@@ -66,6 +66,15 @@ describe('FieldsPreview model', () => {
     ])
   })
 
+  it('rename, retype and rename back leaves nothing to block', () => {
+    let d = newDraft('v', [f('code', 'value', '$.code', 'long')])
+    d = draftReducer(d, { type: 'edit', key: 'name:code', patch: { name: 'codeV2' } })
+    d = draftReducer(d, { type: 'edit', key: 'name:code', patch: { type: 'double' } })
+    d = draftReducer(d, { type: 'edit', key: 'name:code', patch: { name: 'code', type: 'double' } })
+    expect(d.rules[0].type).toBe('long')
+    expect(fieldBlocking(resp([]), d)).toEqual([])
+  })
+
   it('a refusal finds its row case-insensitively (the backend compares names so); other warnings are not rows', () => {
     const d = newDraft('v', [f('sportId', 'value', '$.s', 'long')])
     const issues = fieldBlocking(resp([], [{ field: 'fields.sportid', reason: 'was declared string' }, { field: 'entities', reason: 'mode' }]), d)
@@ -92,16 +101,19 @@ describe('FieldsPreview model', () => {
 
 describe('FieldsCounter', () => {
   it.each([
-    [{ fields: 7, maxFields: 16, maxMembers: 32, entityTypes: 2 }, '7 of 16 fields · 9 of 32 members (2 entity types count one each)', false],
-    [{ fields: 1, maxFields: 16, maxMembers: 32, entityTypes: 1 }, '1 of 16 fields · 2 of 32 members (1 entity type counts one)', false],
-    [{ fields: 3, maxFields: 16, maxMembers: 32, entityTypes: 0 }, '3 of 16 fields · 3 of 32 members', false],
-    [{ fields: 3, maxFields: 16, maxMembers: null, entityTypes: 2 }, '3 of 16 fields', false],
-    [{ fields: 31, maxFields: 40, maxMembers: 32, entityTypes: 2 }, '31 of 40 fields · 33 of 32 members (2 entity types count one each)', true],
+    [{ fields: 7, maxFields: 16, maxMembers: 32, entityTypes: 2 }, '7 of 16 fields · 9 of 32 members (2 entity types count one each)', null],
+    [{ fields: 1, maxFields: 16, maxMembers: 32, entityTypes: 1 }, '1 of 16 fields · 2 of 32 members (1 entity type counts one)', null],
+    [{ fields: 3, maxFields: 16, maxMembers: 32, entityTypes: 0 }, '3 of 16 fields · 3 of 32 members', null],
+    [{ fields: 3, maxFields: 16, maxMembers: null, entityTypes: 2 }, '3 of 16 fields', null],
+    [{ fields: 31, maxFields: 40, maxMembers: 32, entityTypes: 2 }, '31 of 40 fields · 33 of 32 members (2 entity types count one each)',
+      'Over the cap: remove 1 field to save'],
+    [{ fields: 18, maxFields: 16, maxMembers: null, entityTypes: 0 }, '18 of 16 fields', 'Over the cap: remove 2 fields to save'],
   ])('%o', (p, text, over) => {
-    render(<FieldsCounter {...p} />)
-    const el = screen.getByRole('status', { name: 'Field count' })
-    expect(el.textContent).toBe(text)
-    expect(el.className.includes('warn')).toBe(over)
+    const { container } = render(<FieldsCounter {...p} />)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(container.querySelector('[data-testid="fields-counter"]')!.textContent).toBe(text)
+    const alert = container.querySelector('[aria-live="polite"]')
+    expect(alert?.textContent || null).toBe(over)
   })
 })
 
@@ -135,11 +147,11 @@ describe('FieldsPreview', () => {
     expect(c.onSearch).toHaveBeenCalledWith({ show: 'misses' })
   })
 
-  it('the misses filter keeps messages missing or skipping a field', () => {
-    const c = ctx(resp([msg({ status: 'LIVE' }), msg({}, { status: 'invalid' }), msg({})]), [f('status', 'value', '$.status', 'string')],
-      { search: { ...search, show: 'misses' } })
+  it('the misses filter keeps messages missing, skipping or coercing a field', () => {
+    const c = ctx(resp([msg({ status: 'LIVE' }), msg({}, { status: 'invalid' }), msg({}), msg({ status: '1' }, { status: 'coerced' })]),
+      [f('status', 'value', '$.status', 'string')], { search: { ...search, show: 'misses' } })
     render(<FieldsPreview ctx={c} />)
-    expect(screen.getByText('2 of 3 messages')).toBeTruthy()
+    expect(screen.getByText('3 of 4 messages')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Select message 0:2' }))
     expect(c.onSelect).toHaveBeenCalledWith('0:2')
   })

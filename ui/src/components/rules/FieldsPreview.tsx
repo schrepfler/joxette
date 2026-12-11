@@ -105,8 +105,16 @@ export function FieldsCounter({ fields, maxFields, maxMembers, entityTypes }: {
     if (entityTypes === 1) text += ' (1 entity type counts one)'
     else if (entityTypes > 1) text += ` (${fmtCount(entityTypes)} entity types count one each)`
   }
-  const over = fields > maxFields || (maxMembers != null && members > maxMembers)
-  return <div role="status" aria-label="Field count" className={`re-banner${over ? ' warn' : ''}`}>{text}</div>
+  const excess = Math.max(fields - maxFields, maxMembers == null ? 0 : members - maxMembers, 0)
+  return (
+    <>
+      <div data-testid="fields-counter" className={`re-banner${excess > 0 ? ' warn' : ''}`}>{text}</div>
+      {/* The count itself is not live (it changes with every add); only going over a cap is announced, once. */}
+      <div aria-live="polite" className="rl-sr-only">
+        {excess > 0 ? `Over the cap: remove ${excess} ${excess === 1 ? 'field' : 'fields'} to save` : ''}
+      </div>
+    </>
+  )
 }
 
 interface FieldMessage { key: string; result: PreviewMessageResult; present: number; missing: boolean }
@@ -122,7 +130,7 @@ export function FieldsPreview({ ctx }: { ctx: PreviewContext }) {
   const names = ctx.draft.rules.map(sentName)
   const messages: FieldMessage[] = ctx.preview.messages.map(m => {
     const present = names.filter(n => m.fields[n] != null).length
-    return { key: `${m.partition}:${m.offset}`, result: m, present, missing: present < names.length }
+    return { key: `${m.partition}:${m.offset}`, result: m, present, missing: present < names.length || Object.keys(m.fieldIssues ?? {}).length > 0 }
   })
   const show = ctx.search.show === 'misses' ? 'misses' : 'all'
   const shown = show === 'misses' ? messages.filter(m => m.missing) : messages
