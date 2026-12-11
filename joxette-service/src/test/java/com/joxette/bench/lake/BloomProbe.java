@@ -30,11 +30,11 @@ import java.util.stream.Stream;
  * written with {@code write_bloom_filter false} (same data, same dictionary, no bloom), per the FileSystem log
  * ({@link IoCapture} + {@link RowGroupMap}). The control isolates the bloom filter from dictionary or statistics pruning.
  */
-final class BloomProbe {
+public final class BloomProbe {
 
     /** @param evidence the DuckDB version, each attempt and the function results {@code written}/{@code usedForSkipping} rest on */
-    record Outcome(boolean written, boolean usedForSkipping, String evidence) {
-        Outcome {
+    public record Outcome(boolean written, boolean usedForSkipping, String evidence) {
+        public Outcome {
             if (usedForSkipping && !written) throw new IllegalArgumentException("used for skipping but not written");
         }
     }
@@ -71,7 +71,7 @@ final class BloomProbe {
     private BloomProbe() {
     }
 
-    static Outcome run(BenchStore store) {
+    public static Outcome run(BenchStore store) {
         List<String> ev = new ArrayList<>();
         Path dir = null;
         try {

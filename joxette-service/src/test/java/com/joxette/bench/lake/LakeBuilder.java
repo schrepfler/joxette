@@ -536,7 +536,7 @@ public final class LakeBuilder {
     }
 
     /** {@code <dataset>-<layout>-<state>}, lowercased, S3 bucket-name safe. */
-    static String lakeName(String dataset, Layout layout, String state) {
+    public static String lakeName(String dataset, Layout layout, String state) {
         String name = (dataset + "-" + layout + "-" + state).toLowerCase().replaceAll("[^a-z0-9-]", "-");
         if (name.length() > 63) throw new IllegalArgumentException("lake name too long: " + name);
         return name;

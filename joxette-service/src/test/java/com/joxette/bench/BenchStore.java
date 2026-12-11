@@ -217,6 +217,38 @@ public final class BenchStore implements AutoCloseable {
         }
     }
 
+    /** Deletes every object of the bucket, then the bucket, directly (not through the proxy). A missing bucket is fine. */
+    public void deleteBucket(String name) {
+        HttpResponse<String> head = send("HEAD", directEndpoint(), "/" + name, "", new byte[0]);
+        if (head.statusCode() == 404) return;
+        for (String key : listKeys(name)) {
+            HttpResponse<String> r = send("DELETE", directEndpoint(), "/" + name + "/" + key, "", new byte[0]);
+            if (r.statusCode() != 204 && r.statusCode() != 200 && r.statusCode() != 404) {
+                throw new IllegalStateException("delete " + name + "/" + key + ": " + r.statusCode() + " " + r.body());
+            }
+        }
+        HttpResponse<String> r = send("DELETE", directEndpoint(), "/" + name, "", new byte[0]);
+        if (r.statusCode() != 204 && r.statusCode() != 200 && r.statusCode() != 404) {
+            throw new IllegalStateException("delete bucket " + name + ": " + r.statusCode() + " " + r.body());
+        }
+    }
+
+    /** Free bytes on the filesystem rustfs stores its objects on ({@code df} of {@code /data} in its container). */
+    public long storeFreeBytes() {
+        try {
+            var r = rustfs.execInContainer("df", "-Pk", "/data");
+            if (r.getExitCode() != 0) throw new IllegalStateException("df /data: " + r.getStderr());
+            String[] lines = r.getStdout().strip().split("\n");
+            String[] cols = lines[lines.length - 1].trim().split("\\s+");
+            return Long.parseLong(cols[3]) * 1024;
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Endpoint as {@code host:port}, for DuckDB's S3 secret (no scheme). */
     public String s3HostPort() {
         return toxiproxy.getHost() + ":" + toxiproxy.getMappedPort(PROXY_PORT);

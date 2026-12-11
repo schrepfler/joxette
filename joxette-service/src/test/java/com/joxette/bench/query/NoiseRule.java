@@ -51,7 +51,7 @@ public final class NoiseRule {
     }
 
     /** Spec 6.5: at least {@value #MIN_RUNS} samples and the whole interval within ±5 % of the median, on each side. */
-    static boolean stable(int n, double median, double lo, double hi) {
+    public static boolean stable(int n, double median, double lo, double hi) {
         return n >= MIN_RUNS && lo >= (1 - TOLERANCE) * median && hi <= (1 + TOLERANCE) * median;
     }
 
