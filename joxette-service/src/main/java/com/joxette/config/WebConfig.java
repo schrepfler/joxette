@@ -11,10 +11,12 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.format.FormatterRegistry;
 import org.springframework.web.method.HandlerTypePredicate;
+import org.springframework.web.servlet.config.annotation.AsyncSupportConfigurer;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.PathMatchConfigurer;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -34,11 +36,28 @@ import java.util.List;
 public class WebConfig implements WebMvcConfigurer {
 
     private final List<String> allowedOrigins;
+    private final StreamingResponseInterceptor streamingResponseInterceptor;
 
+    /** How long a timed-out stream may take to write its terminal {@code _error} frame. */
+    private static final Duration STREAM_TIMEOUT_FRAME_GRACE = Duration.ofSeconds(5);
+
+    /**
+     * @param streamTimeout {@code joxette.replay.stream-timeout}: async timeout of NDJSON
+     *                      ({@code StreamingResponseBody}) streams; 0 (default) = none,
+     *                      see {@link StreamingResponseInterceptor}
+     */
     public WebConfig(
             @Value("${joxette.cors.allowed-origins:http://localhost:5173,http://localhost:4173}")
-            List<String> allowedOrigins) {
+            List<String> allowedOrigins,
+            @Value("${joxette.replay.stream-timeout:0s}") Duration streamTimeout) {
         this.allowedOrigins = allowedOrigins;
+        this.streamingResponseInterceptor =
+                new StreamingResponseInterceptor(streamTimeout, STREAM_TIMEOUT_FRAME_GRACE);
+    }
+
+    @Override
+    public void configureAsyncSupport(AsyncSupportConfigurer configurer) {
+        configurer.registerCallableInterceptors(streamingResponseInterceptor);
     }
 
     @Override

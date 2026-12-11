@@ -1,0 +1,260 @@
+package com.joxette.replay;
+
+import com.joxette.config.WebConfig;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.http.converter.autoconfigure.HttpMessageConvertersAutoConfiguration;
+import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.tomcat.autoconfigure.servlet.TomcatServletWebServerAutoConfiguration;
+import org.springframework.boot.webmvc.autoconfigure.DispatcherServletAutoConfiguration;
+import org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * Long streaming replay responses against a real Tomcat.
+ *
+ * <p>Regression: {@code StreamingResponseBody} (NDJSON) responses inherited the
+ * container's default async timeout (Tomcat: 30 s). When it fired, Spring
+ * interrupted the stream and completed the response, so a long NDJSON replay
+ * ended mid-body without the {@code _error} frame. Here
+ * {@code spring.mvc.async.request-timeout} stands in for that default at a
+ * value small enough for a unit test; every stream runs for well past it.
+ *
+ * <p>The streams come from a test controller driving {@link SseReplayHandler},
+ * the same handler and return types the cassette endpoints use, so the test
+ * needs no DuckDB or Kafka.
+ */
+class StreamingReplayTimeoutTest {
+
+    /** Records per stream; with {@link #RECORD_PAUSE_MS} a stream runs for ~2.4 s. */
+    static final int RECORDS = 40;
+    static final long RECORD_PAUSE_MS = 60;
+
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+
+    @Nested
+    @SpringBootTest(classes = StreamingTestApp.class,
+            webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+            properties = "spring.mvc.async.request-timeout=300ms")
+    class DefaultStreamTimeout {
+
+        @LocalServerPort int port;
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "ndjson,        application/x-ndjson",
+                "ndjson-follow, application/x-ndjson",
+                "sse,           text/event-stream",
+                "sse-follow,    text/event-stream",
+        })
+        void longStreamIsDeliveredCompletely(String path, String accept) throws Exception {
+            HttpResponse<String> response = HTTP.send(
+                    request(port, path + "?n=" + RECORDS, accept),
+                    HttpResponse.BodyHandlers.ofString());
+
+            assertThat(response.statusCode()).isEqualTo(200);
+            String body = response.body();
+            assertThat(body).endsWith("\n");
+            assertThat(body).doesNotContain("_error").doesNotContain("event:error");
+            List<Integer> seqs = dataLines(body, accept).stream()
+                    .map(line -> JSON.readTree(line))
+                    .filter(node -> node.has("seq"))
+                    .map(node -> node.get("seq").asInt())
+                    .toList();
+            assertThat(seqs).hasSize(RECORDS);
+            assertThat(seqs.getLast()).isEqualTo(RECORDS - 1);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({
+                "endless-ndjson, application/x-ndjson",
+                "endless-sse,    text/event-stream",
+        })
+        void linesArriveAsWrittenAndClientDisconnectStopsTheStream(String path, String accept) throws Exception {
+            TestStreamController.endlessStopped.set(false);
+            HttpResponse<InputStream> response = HTTP.send(
+                    request(port, path, accept), HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream in = response.body();
+                 var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                for (int i = 0; i < 3; i++) {
+                    assertThat(reader.readLine()).isNotNull();
+                }
+                // The lines arrived while the stream was still running: each was flushed
+                // as written, not held in the response buffer until the stream ended.
+                assertThat(TestStreamController.endlessStopped).isFalse();
+            }
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertThat(TestStreamController.endlessStopped).isTrue());
+        }
+    }
+
+    @Nested
+    @SpringBootTest(classes = StreamingTestApp.class,
+            webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+            properties = "joxette.replay.stream-timeout=300ms")
+    class ConfiguredStreamTimeout {
+
+        @LocalServerPort int port;
+
+        @Test
+        void streamCutByTheConfiguredTimeoutEndsWithAnErrorFrame() throws Exception {
+            HttpResponse<String> response = HTTP.send(
+                    request(port, "ndjson?n=" + RECORDS, "application/x-ndjson"),
+                    HttpResponse.BodyHandlers.ofString());
+
+            String body = response.body();
+            assertThat(body).endsWith("\n");
+            List<String> lines = body.lines().toList();
+            assertThat(lines).hasSizeLessThan(RECORDS + 1);
+            for (String line : lines) {
+                JSON.readTree(line); // every line is complete JSON, none cut mid-line
+            }
+            JsonNode last = JSON.readTree(lines.getLast());
+            assertThat(last.has("_error")).as("terminal line: %s", lines.getLast()).isTrue();
+            assertThat(last.get("_error").get("errorCode").asString()).isEqualTo("ERR_STREAM_INTERRUPTED");
+            assertThat(last.get("_error").get("status").asInt()).isEqualTo(503);
+        }
+    }
+
+    private static HttpRequest request(int port, String pathAndQuery, String accept) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v1/streaming-test/" + pathAndQuery))
+                .header("Accept", accept)
+                .timeout(Duration.ofSeconds(30))
+                .GET()
+                .build();
+    }
+
+    /** NDJSON: every line. SSE: the payload of every {@code data:} line. */
+    private static List<String> dataLines(String body, String accept) {
+        if (accept.contains("ndjson")) {
+            return body.lines().toList();
+        }
+        return body.lines()
+                .filter(line -> line.startsWith("data:"))
+                .map(line -> line.substring("data:".length()))
+                .toList();
+    }
+
+    private static void pause() {
+        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(RECORD_PAUSE_MS));
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ImportAutoConfiguration({
+            TomcatServletWebServerAutoConfiguration.class,
+            DispatcherServletAutoConfiguration.class,
+            WebMvcAutoConfiguration.class,
+            HttpMessageConvertersAutoConfiguration.class,
+            JacksonAutoConfiguration.class,
+    })
+    @Import({WebConfig.class, SseReplayHandler.class, TestStreamController.class})
+    static class StreamingTestApp {
+    }
+
+    @RestController
+    @org.springframework.web.bind.annotation.RequestMapping("/streaming-test")
+    static class TestStreamController {
+
+        static final AtomicBoolean endlessStopped = new AtomicBoolean();
+
+        private final SseReplayHandler handler;
+
+        TestStreamController(SseReplayHandler handler) {
+            this.handler = handler;
+        }
+
+        private static void emit(int n, java.util.function.Consumer<Map<String, Object>> sink) {
+            for (int i = 0; i < n; i++) {
+                sink.accept(Map.of("seq", i));
+                pause();
+            }
+        }
+
+        private static void endless(java.util.function.Consumer<Map<String, Object>> sink) {
+            try {
+                for (int i = 0; ; i++) {
+                    sink.accept(Map.of("seq", i));
+                    pause();
+                }
+            } finally {
+                endlessStopped.set(true);
+            }
+        }
+
+        @GetMapping(value = "/ndjson", produces = "application/x-ndjson")
+        ResponseEntity<StreamingResponseBody> ndjson(@RequestParam int n) {
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/x-ndjson"))
+                    .body(handler.<Map<String, Object>>streamNdjson(sink -> emit(n, sink)));
+        }
+
+        @GetMapping(value = "/ndjson-follow", produces = "application/x-ndjson")
+        ResponseEntity<StreamingResponseBody> ndjsonFollow(@RequestParam int n) {
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/x-ndjson"))
+                    .body(handler.<Map<String, Object>>streamNdjsonFollow(Duration.ofSeconds(1), () -> { },
+                            (sink, hooks) -> {
+                                hooks.onHistoricalEnd();
+                                emit(n, sink);
+                            }));
+        }
+
+        @GetMapping(value = "/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+        SseEmitter sse(@RequestParam int n) {
+            return handler.<Map<String, Object>>streamSse(sink -> emit(n, sink));
+        }
+
+        @GetMapping(value = "/sse-follow", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+        SseEmitter sseFollow(@RequestParam int n) {
+            return handler.<Map<String, Object>>streamSseFollow(Duration.ofSeconds(1), () -> { },
+                    (sink, hooks) -> {
+                        hooks.onHistoricalEnd();
+                        emit(n, sink);
+                    });
+        }
+
+        @GetMapping(value = "/endless-ndjson", produces = "application/x-ndjson")
+        ResponseEntity<StreamingResponseBody> endlessNdjson() {
+            return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/x-ndjson"))
+                    .body(handler.<Map<String, Object>>streamNdjson(TestStreamController::endless));
+        }
+
+        @GetMapping(value = "/endless-sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+        SseEmitter endlessSse() {
+            return handler.<Map<String, Object>>streamSse(TestStreamController::endless);
+        }
+    }
+}

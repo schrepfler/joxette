@@ -264,6 +264,10 @@ joxette:
     # enabled: true   # set false to disable /cassettes/** endpoints on pure write-only nodes
     #                 # independent of the 'replay' role in joxette.roles — both must allow replay
     max-scheduled: 50
+    # stream-timeout: 0s   # cap on NDJSON replay streams; 0s (default) = none, streams run until done
+    #                      # or the client disconnects. Overrides spring.mvc.async.request-timeout and
+    #                      # Tomcat's 30 s default for them. A stream cut by it ends with an _error frame
+    #                      # (ERR_STREAM_INTERRUPTED). SSE streams have no timeout.
 
   cors:
     allowed-origins:

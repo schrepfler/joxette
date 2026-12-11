@@ -20,6 +20,7 @@ public final class ErrorTypes {
     public static final URI UNAUTHORIZED         = URI.create("https://joxette.dev/problems/unauthorized");
     public static final URI SNAPSHOT_VERIFICATION_FAILED =
             URI.create("https://joxette.dev/problems/snapshot-verification-failed");
+    public static final URI STREAM_INTERRUPTED   = URI.create("https://joxette.dev/problems/stream-interrupted");
 
     private ErrorTypes() {}
 }

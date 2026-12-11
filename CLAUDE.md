@@ -473,6 +473,19 @@ history drain; SSE/NDJSON; incompatible with `to`/`offset_to`),
 `transform`/`transform_preset` (apply a transform pipeline on read), and
 `start_at`/`start_delay_ms` (delayed start).
 
+Streams (SSE/NDJSON) have no server-side time limit by default: they run until the
+replay ends or the client disconnects (a disconnect is noticed at the next write —
+record or follow heartbeat — and cancels the query). `joxette.replay.stream-timeout`
+(Duration, default `0s` = none) caps NDJSON (`StreamingResponseBody`) streams; it
+replaces the container's async default (Tomcat 30 s), which used to cut long NDJSON
+replays mid-body. `StreamingResponseInterceptor` (registered in `WebConfig`) applies it
+and binds the response so each NDJSON line is flushed (Spring 7 hands
+`StreamingResponseBody` a non-flushing stream; see `StreamingResponseContext`). An NDJSON
+stream the server ends early (failure, stream timeout, interrupt of its thread) ends with
+a `{"_error":{…}}` line (`ERR_STREAM_INTERRUPTED`, 503, for the timeout/interrupt); a
+failing SSE stream ends with `event: error`. SSE emitters are created with
+`new SseEmitter(0L)` (no timeout). Test: `StreamingReplayTimeoutTest` (real Tomcat).
+
 **General cassettes:**
 
 | Method | Path | Query Params | Description |

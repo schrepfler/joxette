@@ -4,6 +4,8 @@ import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.PreconditionFailedException;
 import com.joxette.api.error.ValidationException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
 import java.util.Map;
@@ -41,5 +43,22 @@ class SseReplayHandlerProblemPayloadTest {
     void plainThrowablesStayGeneric() {
         assertThat(SseReplayHandler.problemPayload(new RuntimeException("secret")))
                 .containsEntry("status", 500).doesNotContainKeys("reason", "errors");
+    }
+
+    static List<Throwable> interruptions() {
+        return List.of(
+                new InterruptedException(),
+                new RuntimeException(new InterruptedException()),
+                new java.nio.channels.ClosedByInterruptException(),
+                new com.joxette.api.error.StreamInterruptedException());
+    }
+
+    @ParameterizedTest
+    @MethodSource("interruptions")
+    void interruptionsAreReportedAsStreamInterrupted(Throwable t) {
+        assertThat(SseReplayHandler.problemPayload(t))
+                .containsEntry("status", 503)
+                .containsEntry("errorCode", "ERR_STREAM_INTERRUPTED")
+                .containsEntry("type", "https://joxette.dev/problems/stream-interrupted");
     }
 }
