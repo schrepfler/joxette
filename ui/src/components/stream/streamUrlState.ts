@@ -34,6 +34,8 @@ const ENTITY_DIMENSION_TYPE = /^[a-z][a-z0-9_]{0,63}$/
 const ENTITY_SOURCE_TYPE = /^[a-z][a-z0-9_]*$/
 const HEX6 = /^[0-9a-fA-F]{6}$/
 const UINT = /^\d{1,15}$/
+/** A `matcher:<type>` filter value: a matcher id (the server's StreamFilter.MATCHER_ID) or `(none)`. */
+const MATCHER_ID = /^[0-9]{1,19}$/
 
 export function parseDimension(raw: string | null): LaneDimension | null {
   if (raw === null) return null
@@ -41,6 +43,7 @@ export function parseDimension(raw: string | null): LaneDimension | null {
   if (raw.startsWith('header:') && HEADER_KEY.test(raw.slice(7))) return raw as LaneDimension
   if (raw.startsWith('json:') && JSON_PATH.test(raw.slice(5))) return raw as LaneDimension
   if (raw.startsWith('entity:') && ENTITY_DIMENSION_TYPE.test(raw.slice(7))) return raw as LaneDimension
+  if (raw.startsWith('matcher:') && ENTITY_DIMENSION_TYPE.test(raw.slice(8))) return raw as LaneDimension
   return null
 }
 
@@ -58,7 +61,7 @@ export function parseFilter(raw: string): FilterChip | null {
   const mode = raw.slice(0, first)
   if (mode !== 'dim' && mode !== 'hide' && mode !== 'only') return null
   const rest = raw.slice(first + 1)
-  const keyEnd = rest.startsWith('header:') || rest.startsWith('json:') || rest.startsWith('entity:')
+  const keyEnd = rest.startsWith('header:') || rest.startsWith('json:') || rest.startsWith('entity:') || rest.startsWith('matcher:')
     ? rest.indexOf(':', rest.indexOf(':') + 1) : rest.indexOf(':')
   if (keyEnd < 0) return null
   const key = parseFilterKey(rest.slice(0, keyEnd))
@@ -66,6 +69,7 @@ export function parseFilter(raw: string): FilterChip | null {
   if (!key || value === '' || value.length > MAX_FILTER_VALUE) return null
   // The server rejects a non-integer partition filter (400), which would fail every query on the page.
   if (key === 'partition' && !/^\d{1,10}$/.test(value)) return null
+  if (key.startsWith('matcher:') && value !== '(none)' && !MATCHER_ID.test(value)) return null
   return { mode, key, value }
 }
 

@@ -66,6 +66,37 @@ describe('dimensionOptions', () => {
   })
 })
 
+describe('matcher dimensions', () => {
+  const withMatchers: DimensionChoices = { ...lanes, matcherTypes: ['order', 'payment'] }
+
+  it('lists a Matcher group after Entity, one option per matcher type', () => {
+    expect(grouped(dimensionOptions(withMatchers, 'matcher'))).toEqual(['Matcher:Matcher · order', 'Matcher:Matcher · payment'])
+    expect(dimensionOptions(withMatchers, 'pay').map(o => o.value)).toEqual(['matcher:payment'])
+  })
+
+  it('lists none without matcher types (reads off, or not a topics source), but keeps the current one', () => {
+    expect(grouped(dimensionOptions(lanes, 'matcher'))).toEqual([])
+    expect(grouped(dimensionOptions({ ...lanes, current: 'matcher:order' }, 'matcher'))).toEqual(['Matcher:Matcher · order'])
+  })
+
+  it('labels the dimension', () => expect(dimensionLabel('matcher:order')).toBe('Matcher · order'))
+
+  it.each([
+    ['matcher:order', true], ['Matcher:order', true], ['Matcher · payment', true], ['matcher:customer', false],
+  ])('commits %j: %s', (text, ok) =>
+    expect(parseDimensionText(text, withMatchers).ok).toBe(ok))
+
+  it('does not commit a matcher dimension when none is offered, except the current one', () => {
+    expect(parseDimensionText('matcher:order', lanes)).toEqual({ ok: false })
+    expect(parseDimensionText('matcher:order', { ...lanes, current: 'matcher:order' })).toEqual({ ok: true, value: 'matcher:order' })
+  })
+
+  it('does not take a matcher text for a header key search', () => {
+    expect(headerQuery('matcher:order')).toBeNull()
+    expect(headerQuery('Matcher · order')).toBeNull()
+  })
+})
+
 describe('parseDimensionText', () => {
   it.each([
     ['header:x-trace', 'header:x-trace'], ['$.a.b', 'json:$.a.b'], ['json:$.a[0]', 'json:$.a[0]'], ['partition', 'partition'],

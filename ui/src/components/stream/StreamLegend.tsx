@@ -6,6 +6,7 @@ import { NONE_LANE, type FilterChip, type LaneDimension, type StreamSource } fro
 import { short, swatchCss } from './streamDraw'
 import { legendDragData, renderLegendPreview } from './streamSplit'
 import type { LegendEntry } from './streamView'
+import { useDisplayValue } from './matcherLabels'
 
 /** Entries shown before "+N more". */
 export const LEGEND_MAX = 12
@@ -67,6 +68,7 @@ function LegendEntryButton({
   const dragStartRef = useRef(onDragStart)
   dragStartRef.current = onDragStart
   const draggableOn = drag !== null
+  const display = useDisplayValue()
   const dimensionKey = dimensionLabel(dimension)
   useEffect(() => {
     const el = ref.current
@@ -109,7 +111,7 @@ function LegendEntryButton({
         onContextAction(entry.value, e.currentTarget)
       }}>
       <span className="sv-swatch" aria-hidden="true" data-none={none ? 'true' : undefined} style={swatchCss(entry.value)} />
-      <span className="v">{entry.value}</span>
+      <span className="v">{typeof dimension === 'string' ? display(dimension, entry.value) : entry.value}</span>
       <span className="n" aria-hidden="true">{short(entry.count)}</span>
     </span>
   )
@@ -144,7 +146,11 @@ export function ColourLegend({
     return () => document.removeEventListener('pointerdown', onPointer)
   }, [menu])
   const lower = needle.trim().toLowerCase()
-  const shown = expanded ? entries.filter(e => e.value.toLowerCase().includes(lower)) : entries.slice(0, LEGEND_MAX)
+  const display = useDisplayValue()
+  const shown = expanded
+    ? entries.filter(e => e.value.toLowerCase().includes(lower)
+      || (typeof dimension === 'string' && display(dimension, e.value).toLowerCase().includes(lower)))
+    : entries.slice(0, LEGEND_MAX)
   const rest = Math.max(0, entries.length - LEGEND_MAX)
   const pinned = (value: string) => (filters ?? []).some(c => c.mode === 'dim' && c.key === dimension && c.value === value)
   const hover = useRef<string | null>(null)

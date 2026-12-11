@@ -11,6 +11,8 @@ export interface DimensionPickerProps {
   optional: boolean
   /** Entity types offered as `entity:<type>` (Colour: only the lanes' type while lanes are an entity). */
   entityTypes: string[]
+  /** Entity types offered as `matcher:<type>` (topics sources with index reads on); none by default. */
+  matcherTypes?: string[]
   /** The source's sampled fields (/timeline/fields), null until it answers. */
   fields: FieldsResponse | null
   /** Header keys of this panel's source and window; none offered without it. */
@@ -26,11 +28,11 @@ export interface DimensionPickerProps {
  * Enter on free text that {@link parseDimensionText} accepts, commits; other text is marked invalid, and Escape or
  * leaving the box shows the dimension again.
  */
-export function DimensionPicker({ label, value, optional, entityTypes, fields, headerKeys, onChange, clearTo = null }: DimensionPickerProps) {
+export function DimensionPicker({ label, value, optional, entityTypes, matcherTypes, fields, headerKeys, onChange, clearTo = null }: DimensionPickerProps) {
   const shown = dimensionLabel(value)
   // M7: the URL value can change under the picker (back navigation, a pasted link): useDraftValue follows it.
   const { draft, invalid, edit, restore, markInvalid } = useDraftValue(value)
-  const choices = { optional, entityTypes, current: value, fields }
+  const choices = { optional, entityTypes, matcherTypes, current: value, fields }
   const commit = (text: string) => {
     const parsed = parseDimensionText(text, choices)
     if (!parsed.ok) {

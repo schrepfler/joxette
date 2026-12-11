@@ -8,7 +8,7 @@ import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter
 import { Debouncer } from '@tanstack/pacer'
 import './stream.css'
 import {
-  encodeFilter, entityTypeOf, isServerFilter, streamQueryId, streamTimelineApi, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
+  encodeFilter, entityTypeOf, matcherTypeOf, isServerFilter, streamQueryId, streamTimelineApi, type FilterChip, type FilterKey, type LaneDimension, type StreamEvent, type StreamSource, type StreamQueryParams,
 } from '../../api/streamTimeline'
 import {
   ABS_MAX_SPAN_MS, ABS_MIN_SPAN_MS, goLive, resolveWindow, setWindow, URL_SPAN_BOUNDS, useTimeWindowState,
@@ -41,6 +41,7 @@ import {
   toggleLegendChip, traceWindow, centredTraceWindow, type DimSupport, type TraceFetch,
 } from './streamView'
 import { useMergedBuckets } from './useMergedBuckets'
+import { DisplayValueProvider, useIndexReads, useMatcherLabels } from './matcherLabels'
 
 export interface StreamTimelineProps {
   initialSource: StreamSource | null
@@ -175,6 +176,12 @@ export function StreamTimeline({
   const entityTypes = useMemo(() => (source?.kind === 'topics' ? fields?.entityTypes ?? []
     : source?.kind === 'entityType' ? [source.type] : []), [source, fields])
 
+  // `matcher:<type>` is offered for topics sources only, and only with index reads on (a saved URL with it still loads).
+  const indexReads = useIndexReads()
+  const matcherTypes = useMemo(() => (source?.kind === 'topics' && indexReads ? fields?.entityTypes ?? [] : []), [source, indexReads, fields])
+  // Ids stay in URLs and requests; lane captions, legend entries, chips and the side panel show the matcher's label.
+  const display = useMatcherLabels(source, [lanesBy, colourBy, ...url.filters.map(f => f.key)])
+
   const mainRef = useRef<HTMLDivElement>(null)
   const mainWidth = useElementWidth(mainRef) ?? 0
   const stageRef = useRef<HTMLDivElement>(null)
@@ -224,7 +231,7 @@ export function StreamTimeline({
     const l = byLane.get(key)
     const status = l?.status
     return {
-      key, label: key, colour: laneColour(key), mode: l?.mode ?? 'density', buckets: l?.buckets ?? [], events: l?.events ?? [],
+      key, label: display(lanesBy, key), colour: laneColour(key), mode: l?.mode ?? 'density', buckets: l?.buckets ?? [], events: l?.events ?? [],
       // The recorder state wins: "not recording" explains a gap better than a load error does.
       message: status === 'paused' ? 'not recording' : status === 'removed' ? 'removed' : failedInView ? 'some data could not be loaded' : null,
       messageTone: status === 'paused' || status === 'removed' || !failedInView ? 'warn' : 'error',
@@ -380,7 +387,10 @@ export function StreamTimeline({
     enabled: !!selected?.entity && traceSettled,
     queryFn: async ({ signal }) => {
       const entity = selected!.entity!
-      const q: StreamQueryParams = { source: { kind: 'entity', type: entity.type, id: entity.id }, lanesBy, colourBy, hide: [], pinned: [] }
+      // matcher:<type> reads the general tables' index: a 400 on an entity source, so the trace is laned by topic.
+      const q: StreamQueryParams = { source: { kind: 'entity', type: entity.type, id: entity.id },
+        lanesBy: matcherTypeOf(lanesBy) === null ? lanesBy : 'topic', colourBy: colourBy && matcherTypeOf(colourBy) !== null ? null : colourBy,
+        hide: [], pinned: [] }
       const got: TraceFetch = await fetchTrace((from, to) => streamTimelineApi.events(q, from, to, { limit: 2000 }, signal), selT, busyRadius)
       const result: TraceData = { steps: buildTrace(got.events), truncated: got.truncated }
       if (got.radius !== busyRadius && got.radius !== null) {
@@ -502,8 +512,11 @@ export function StreamTimeline({
   const suggestValues = useMemo<ValueSuggest>(() => Object.assign(async (dim: FilterKey, prefix: string, signal: AbortSignal) => {
     if (!source) return []
     const values = await streamTimelineApi.values(source, suggestHide, dim, view.t0, view.t1, { prefix, limit: 20 }, signal)
-    return values.map(v => ({ value: v.value, hint: short(v.count) }))
-  }, { scope: suggestScope }), [source, suggestHide, suggestScope, view.t0, view.t1])
+    return values.map(v => {
+      const shown = display(dim, v.value)
+      return { value: v.value, ...(shown !== v.value ? { label: shown } : {}), hint: short(v.count) }
+    })
+  }, { scope: suggestScope }), [source, suggestHide, suggestScope, view.t0, view.t1, display])
   // Header keys for the Lanes / Colour boxes: this panel's source and window. The scope holds the window to the minute,
   // so a live window (moving every tick) refetches at most once a minute; header keys do not depend on hide chips.
   // The source part alone lets the last keys stay shown while the next minute's load (never across sources).
@@ -572,6 +585,7 @@ export function StreamTimeline({
   const dataError = data.error && !failed ? data.error.message : data.error && failed && canvasLanes.length === 0 ? data.error.message : null
 
   return (
+    <DisplayValueProvider display={display}>
     <div className="sv-root" data-testid="stream-timeline" ref={rootRef}>
       {header}
       <StreamToolbar
@@ -590,7 +604,7 @@ export function StreamTimeline({
           setUrlNow(u => ({ ...u, lanesBy, colourBy: d }))
           rememberGrouping({ lanesBy, colourBy: d })
         }}
-        entityTypes={entityTypes} colourEntityTypes={colourEntityTypes(entityTypes, lanesBy)} fields={fields}
+        entityTypes={entityTypes} matcherTypes={matcherTypes} colourEntityTypes={colourEntityTypes(entityTypes, lanesBy)} fields={fields}
         filters={url.filters} onFilters={setFilters}
         hidden={url.hidden} onUnhide={l => setUrlNow(u => ({ ...u, hidden: u.hidden.filter(x => x !== l) }))}
         onFind={find => void onFind(find)} findResults={findResults} findError={findError}
@@ -651,7 +665,7 @@ export function StreamTimeline({
           <StreamSidePanel
             event={selected} source={source} trace={trace} traceLoading={traceLoading} traceTruncated={traceTruncated}
             width={shownPanelWidth} onWidth={setPanelWidth} onClose={close} focusOnOpen={overlayPanel}
-            filters={url.filters}
+            filters={url.filters} lanesBy={lanesBy} colourBy={colourBy}
             onAddChip={chip => setFilters([...url.filters.filter(c => !(c.key === chip.key && c.value === chip.value)), chip])}
             onToggleChip={chip => setFilters(toggleValueChip(url.filters, chip))}
             onSelect={showEvent}
@@ -670,5 +684,6 @@ export function StreamTimeline({
           {' '}<kbd>click</kbd> inspect <kbd>←</kbd><kbd>→</kbd> events <kbd>↑</kbd><kbd>↓</kbd> lanes <kbd>Esc</kbd> close</span>
       </footer>
     </div>
+    </DisplayValueProvider>
   )
 }

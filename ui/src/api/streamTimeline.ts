@@ -4,10 +4,13 @@ import { markStreamAvailable, markStreamUnavailable } from '../stores/streamStat
 /** The lane of a NULL dimension value; the backend uses the same literal. */
 export const NONE_LANE = '(none)'
 
-export type LaneDimension = 'topic' | 'partition' | 'messageType' | `header:${string}` | `json:${string}` | `entity:${string}`
+export type LaneDimension = 'topic' | 'partition' | 'messageType' | `header:${string}` | `json:${string}` | `entity:${string}` | `matcher:${string}`
 
 /** `entity:<type>` → `<type>`, else null. */
 export const entityTypeOf = (d: string): string | null => (d.startsWith('entity:') ? d.slice(7) : null)
+
+/** `matcher:<type>` → `<type>`, else null. */
+export const matcherTypeOf = (d: string): string | null => (d.startsWith('matcher:') ? d.slice(8) : null)
 
 /** A path with at most this many distinct values in the sample makes a good lane. */
 export const LOW_CARDINALITY = 50
@@ -50,6 +53,9 @@ export interface DensityResponse {
 }
 export interface FieldPath { path: string; present: number; distinct: number; sampleValues: string[] }
 export interface FieldsResponse { paths: FieldPath[]; entityTypes: string[]; messageTypes: boolean; sampled: number }
+/** One value of a `matcher:<type>` dimension: the matcher's id, and `label` to show (its name, or `#<ordinal + 1>`). */
+export interface MatcherLabel { id: number; name: string | null; ordinal: number; label: string }
+export interface MatchersResponse { type: string; matchers: MatcherLabel[] }
 export interface ValueCount { value: string; count: number }
 export interface HeaderKey { key: string; present: number; distinct: number; sampleValues: string[] }
 export interface HeaderKeysResponse { keys: HeaderKey[]; sampled: number }
@@ -216,6 +222,11 @@ export const streamTimelineApi = {
   fields(source: StreamSource, fromMs: number, toMs: number, sample: number, signal?: AbortSignal): Promise<FieldsResponse> {
     return getJson(url('/timeline/fields', [...sourceParams(source), ['from', iso(fromMs)], ['to', iso(toMs)], ['sample', String(sample)]]),
       signal, { quiet: true })
+  },
+
+  /** `GET /timeline/matchers`: names for a `matcher:<type>` dimension's ids (empty unless index reads are on). Quiet: a label read. */
+  matchers(topics: string[], type: string, signal?: AbortSignal): Promise<MatchersResponse> {
+    return getJson(url('/timeline/matchers', [['topics', topics.join(',')], ['type', type]]), signal, { quiet: true })
   },
 
   async values(source: StreamSource, hide: FilterChip[], dim: FilterKey, fromMs: number, toMs: number,

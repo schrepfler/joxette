@@ -104,6 +104,37 @@ describe('streamUrlState', () => {
     expect(parseSource(`entity:${t65}:1`)).toEqual({ kind: 'entity', type: t65, id: '1' })
   })
 
+  it.each([
+    ['matcher:fixture', 'matcher:fixture'],
+    ['matcher:order_v2', 'matcher:order_v2'],
+    ['matcher:Fixture', null],
+    ['matcher:', null],
+    ['matcher:a-b', null],
+    [`matcher:${'a'.repeat(65)}`, null],
+  ])('parses the matcher dimension %s', (raw, expected) => {
+    expect(parseDimension(raw)).toBe(expected)
+  })
+
+  it.each([
+    ['only:matcher:fixture:12', { mode: 'only', key: 'matcher:fixture', value: '12' }],
+    ['hide:matcher:fixture:(none)', { mode: 'hide', key: 'matcher:fixture', value: '(none)' }],
+    ['dim:matcher:fixture:9007199254740993', { mode: 'dim', key: 'matcher:fixture', value: '9007199254740993' }],
+    ['only:matcher:fixture:abc', null],
+    ['only:matcher:fixture:1:2', null],
+    ['only:matcher:fixture:-1', null],
+    ['only:matcher:fixture:12345678901234567890', null],
+    ['only:matcher:Fixture:1', null],
+  ])('parses the matcher filter %s', (raw, expected) => {
+    expect(parseFilter(raw)).toEqual(expected)
+  })
+
+  it('keeps a matcher dimension and chip through the URL', () => {
+    const s = { ...emptyStreamState(), lanesBy: 'matcher:fixture' as const, filters: [{ mode: 'only' as const, key: 'matcher:fixture' as const, value: '12' }] }
+    const search = applyStreamToSearch('', s)
+    expect(search).toBe('?p0.lanes=matcher%3Afixture&p0.f=only%3Amatcher%3Afixture%3A12')
+    expect(parseStreamSearch(search)).toMatchObject({ lanesBy: 'matcher:fixture', filters: [{ key: 'matcher:fixture', value: '12' }] })
+  })
+
   it('parses an entity filter whose id has colons', () => {
     expect(parseFilter('hide:entity:fixture:12:34')).toEqual({ mode: 'hide', key: 'entity:fixture', value: '12:34' })
   })

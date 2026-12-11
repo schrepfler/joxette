@@ -34,9 +34,11 @@ export const NONE_LABEL = 'None'
 const DETECTED = 'Detected fields'
 const GROUP_BASIC = 'Basic'
 const GROUP_ENTITY = 'Entity'
+const GROUP_MATCHER = 'Matcher'
 const GROUP_JSON = 'JSON paths'
 const GROUP_HEADERS = 'Headers'
 const ENTITY_PREFIX = 'Entity · '
+const MATCHER_PREFIX = 'Matcher · '
 const HEADER_PREFIX = 'Header · '
 const JSON_PREFIX = 'JSON · '
 
@@ -74,6 +76,7 @@ export function dimensionLabel(d: LaneDimension | null): string {
   const basic = BASIC_DIMENSIONS.find(b => b.value === d)
   if (basic) return basic.label
   if (d.startsWith('entity:')) return `${ENTITY_PREFIX}${d.slice(7)}`
+  if (d.startsWith('matcher:')) return `${MATCHER_PREFIX}${d.slice(8)}`
   if (d.startsWith('header:')) return `${HEADER_PREFIX}${d.slice(7)}`
   return `${JSON_PREFIX}${d.slice(5)}`
 }
@@ -84,7 +87,9 @@ export interface DimensionChoices {
   optional: boolean
   /** Entity types offered as `entity:<type>` (Colour: only the lanes' type while lanes are an entity). */
   entityTypes: readonly string[]
-  /** The dimension in use; an entity one stays offered even when `entityTypes` does not (yet) list it. */
+  /** Entity types offered as `matcher:<type>`: empty unless the source is topics and index reads are on. Default none. */
+  matcherTypes?: readonly string[]
+  /** The dimension in use; an entity or matcher one stays offered even when the types do not (yet) list it. */
   current: LaneDimension | null
   fields: Pick<FieldsResponse, 'paths'> | null
 }
@@ -105,11 +110,13 @@ export function dimensionOptions(c: DimensionChoices, text: string): ComboOption
   ]
   const entityValues = [...new Set([...c.entityTypes.map(t => `entity:${t}`), ...(c.current?.startsWith('entity:') ? [c.current] : [])])]
   const entity = entityValues.map(v => ({ value: v, label: `${ENTITY_PREFIX}${v.slice(7)}`, group: GROUP_ENTITY }))
+  const matcherValues = [...new Set([...(c.matcherTypes ?? []).map(t => `matcher:${t}`), ...(c.current?.startsWith('matcher:') ? [c.current] : [])])]
+  const matcher = matcherValues.map(v => ({ value: v, label: `${MATCHER_PREFIX}${v.slice(8)}`, group: GROUP_MATCHER }))
   const json = pathOptions(c.fields, '').map(o => ({ ...o, value: `json:${o.value}`, label: o.value, group: GROUP_JSON }))
-  return [...basic, ...entity, ...json].filter(containing(text))
+  return [...basic, ...entity, ...matcher, ...json].filter(containing(text))
 }
 
-const DIMENSION_PREFIXES = ['header:', 'json:', 'entity:'] as const
+const DIMENSION_PREFIXES = ['header:', 'json:', 'entity:', 'matcher:'] as const
 /** `Header:x-id` → `header:x-id`: the prefix in any case, the key, path or type after it as typed. */
 const withLowerCasePrefix = (t: string) => {
   const prefix = DIMENSION_PREFIXES.find(p => t.toLowerCase().startsWith(p))
@@ -124,7 +131,7 @@ export type ParsedDimension = { ok: true; value: LaneDimension | null } | { ok: 
  * The `header:` / `json:` / `entity:` prefixes are taken in any case; what follows them keeps its case.
  * Validated by {@link parseDimension}; anything else is `{ ok: false }`.
  */
-export function parseDimensionText(text: string, c: Pick<DimensionChoices, 'optional' | 'entityTypes' | 'current'>): ParsedDimension {
+export function parseDimensionText(text: string, c: Pick<DimensionChoices, 'optional' | 'entityTypes' | 'matcherTypes' | 'current'>): ParsedDimension {
   const t = text.trim()
   const lower = t.toLowerCase()
   if (c.optional && (t === '' || lower === NONE_LABEL.toLowerCase())) return { ok: true, value: null }
@@ -134,10 +141,12 @@ export function parseDimensionText(text: string, c: Pick<DimensionChoices, 'opti
     : t.startsWith(HEADER_PREFIX) ? `header:${t.slice(HEADER_PREFIX.length)}`
     : t.startsWith(JSON_PREFIX) ? `json:${t.slice(JSON_PREFIX.length)}`
     : t.startsWith(ENTITY_PREFIX) ? `entity:${t.slice(ENTITY_PREFIX.length)}`
+    : t.startsWith(MATCHER_PREFIX) ? `matcher:${t.slice(MATCHER_PREFIX.length)}`
     : withLowerCasePrefix(t)
   const d = parseDimension(raw)
   if (d === null) return { ok: false }
   if (d.startsWith('entity:') && d !== c.current && !c.entityTypes.includes(d.slice(7))) return { ok: false }
+  if (d.startsWith('matcher:') && d !== c.current && !(c.matcherTypes ?? []).includes(d.slice(8))) return { ok: false }
   return { ok: true, value: d }
 }
 
@@ -149,7 +158,7 @@ export function headerKeyOptions(keys: readonly HeaderKey[]): ComboOption[] {
 }
 
 /** The texts that name something other than a header: a JSON path or entity, typed or shown, and the basic labels. */
-const NOT_HEADER_PREFIXES = ['$', 'json:', 'entity:', JSON_PREFIX.toLowerCase(), ENTITY_PREFIX.toLowerCase()]
+const NOT_HEADER_PREFIXES = ['$', 'json:', 'entity:', 'matcher:', JSON_PREFIX.toLowerCase(), ENTITY_PREFIX.toLowerCase(), MATCHER_PREFIX.toLowerCase()]
 const NOT_HEADER_LABELS = new Set([NONE_LABEL, ...BASIC_DIMENSIONS.map(b => b.label)])
 /** The characters a header key in a dimension may hold (`parseDimension`). */
 const HEADER_KEY_CHARS = /^[A-Za-z0-9._-]*$/

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { StreamSource } from '../../api/streamTimeline'
+import { DisplayValueProvider } from './matcherLabels'
 import { ColourLegend, LEGEND_MAX, type ColourLegendProps } from './StreamLegend'
 
 type DragCfg = { element: HTMLElement; getInitialData(a: unknown): Record<string, unknown> }
@@ -21,6 +22,25 @@ function renderLegend(extra: Partial<ColourLegendProps> = {}): ColourLegendProps
 }
 
 afterEach(() => { cleanup(); dnd.drags.length = 0 })
+
+describe('ColourLegend with matcher labels', () => {
+  const display = (d: string, v: string) => (d === 'matcher:fixture' && v !== '(none)' ? (v === '12' ? 'marketSet' : `#?${v}`) : v)
+
+  it('shows each id by its label, keeps the id in the highlight and the pin, and filters by label', () => {
+    const onHighlight = vi.fn()
+    const onToggleDim = vi.fn()
+    render(
+      <DisplayValueProvider display={display}>
+        <ColourLegend dimension="matcher:fixture" entries={[{ value: '12', count: 5 }, { value: '99', count: 3 }, { value: '(none)', count: 1 }]}
+          filters={[]} current={null} onHighlight={onHighlight} onToggleDim={onToggleDim} />
+      </DisplayValueProvider>)
+    expect(screen.getAllByTestId('stream-legend-entry').map(b => b.querySelector('.v')!.textContent)).toEqual(['marketSet', '#?99', '(none)'])
+    fireEvent.pointerEnter(screen.getAllByTestId('stream-legend-entry')[0])
+    fireEvent.click(screen.getAllByTestId('stream-legend-entry')[0])
+    expect(onHighlight).toHaveBeenCalledWith('12')
+    expect(onToggleDim).toHaveBeenCalledWith('12')
+  })
+})
 
 describe('ColourLegend', () => {
   it('is a group of entry buttons labelled by the dimension, sorted as given, without the count in their names', () => {

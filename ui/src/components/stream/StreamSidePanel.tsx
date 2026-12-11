@@ -3,13 +3,14 @@
 // Modified for Joxette: React; StreamView's JSON preview (StreamJson); Kafka meta and headers; trace from the entity cassette; "filter by this key".
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { streamTimelineApi, type FilterChip, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
+import { matcherTypeOf, streamTimelineApi, type FilterChip, type StreamEvent, type StreamSource } from '../../api/streamTimeline'
 import { useDebounce } from '../../hooks/useDebounce'
 import { tryParseValue } from '../../lib/encoding'
 import { clock, duration } from './streamDraw'
 import { copyText, StreamHeaders, StreamJson, useFlash } from './StreamJson'
 import { microTime } from './streamJsonLines'
 import { eventKey, type TraceStep } from './streamLayout'
+import { useDisplayValue } from './matcherLabels'
 
 export type PanelTab = 'message' | 'trace'
 
@@ -26,6 +27,9 @@ export interface StreamSidePanelProps {
   traceLoading: boolean
   /** The trace window still had more events than one page: the trace shows those around this event. */
   traceTruncated?: boolean
+  /** The panel's lane and colour dimensions: a `matcher:<type>` one adds the event's matcher, by label, to the message tab. */
+  lanesBy?: string
+  colourBy?: string | null
   width: number
   onWidth(width: number): void
   onClose(): void
@@ -170,6 +174,12 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
     <div><dt>{name}</dt><dd>{v === null || v === '' ? <span className="sv-none">none</span> : v}</dd></div>
   )
   const rec = record.data ?? null
+  // The matcher dimensions in use: the id each carries for this event, shown by label.
+  const display = useDisplayValue()
+  const matcherCells: [string, string | null][] = [
+    ...(p.lanesBy && matcherTypeOf(p.lanesBy) !== null ? [[p.lanesBy, e.lane] as [string, string | null]] : []),
+    ...(p.colourBy && matcherTypeOf(p.colourBy) !== null && p.colourBy !== p.lanesBy ? [[p.colourBy, e.colour] as [string, string | null]] : []),
+  ]
 
   // index.html 1734-1741: the record as JSON, the value parsed when it is JSON.
   const copyRecord = async () => {
@@ -232,6 +242,7 @@ export function StreamSidePanel(p: StreamSidePanelProps) {
                 {cell('Key', e.key)}
                 {cell('Message type', e.messageType)}
                 {cell('Entity', e.entity ? `${e.entity.type} / ${e.entity.id}` : null)}
+                {matcherCells.map(([dimension, value]) => cell(`Matcher · ${matcherTypeOf(dimension)}`, value === null ? null : display(dimension, value)))}
               </dl>
 
               {!e.entity && (

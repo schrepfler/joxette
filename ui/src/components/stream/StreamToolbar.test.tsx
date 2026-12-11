@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cassettesApi, entitiesApi, topicsApi } from '../../api/client'
-import { StreamToolbar, type StreamToolbarProps } from './StreamToolbar'
+import { DisplayValueProvider } from './matcherLabels'
+import { splitFilterText, StreamToolbar, type StreamToolbarProps } from './StreamToolbar'
 
 function renderToolbar(extra: Partial<StreamToolbarProps> = {}): StreamToolbarProps {
   const props: StreamToolbarProps = {
@@ -266,4 +267,30 @@ describe('StreamToolbar new filter mode', () => {
     fireEvent.click(button)
     expect(p.onFilters).toHaveBeenCalledWith([{ ...chip, mode: next }])
   })
+})
+
+describe('StreamToolbar matcher chips', () => {
+  it('shows a matcher chip by its label, keeps the id in its names, and edits by id', () => {
+    const display = (d: string, v: string) => (d === 'matcher:order' && v === '12' ? 'marketSet' : v)
+    const props: StreamToolbarProps = {
+      source: { kind: 'topics', topics: ['orders'] }, lockSource: false, onSource: vi.fn(),
+      lanesBy: 'topic', colourBy: null, onLanesBy: vi.fn(), onColourBy: vi.fn(),
+      filters: [{ mode: 'only', key: 'matcher:order', value: '12' }], onFilters: vi.fn(), hidden: [], onUnhide: vi.fn(),
+      onFind: vi.fn(), findResults: null, findError: null, onPickFind: vi.fn(), onClearFind: vi.fn(), error: null,
+    }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <DisplayValueProvider display={display}><StreamToolbar {...props} /></DisplayValueProvider>
+      </QueryClientProvider>)
+    expect(screen.getByTestId('stream-chip-value').textContent).toBe('marketSet')
+    expect(screen.getByRole('button', { name: 'Remove matcher:order:12' })).toBeTruthy()
+    fireEvent.click(screen.getByTestId('stream-chip-value'))
+    expect((screen.getByRole('combobox', { name: 'New value for matcher:order filter' }) as HTMLInputElement).value).toBe('12')
+  })
+
+  it.each([
+    ['matcher:order:12', { keyPart: 'matcher:order', key: 'matcher:order', rest: '12' }],
+    ['matcher:order', null],
+    ['matcher:Order:1', null],
+  ])('splits the add-filter text %j', (text, expected) => expect(splitFilterText(text)).toEqual(expected))
 })

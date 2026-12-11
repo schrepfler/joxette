@@ -12,6 +12,7 @@ import { DimensionPicker } from './StreamDimensionPicker'
 import { ChoiceCombobox } from './StreamChoiceCombobox'
 import { entityOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { eventKey } from './streamLayout'
+import { useDisplayValue } from './matcherLabels'
 import type { DimSupport } from './streamView'
 
 export interface StreamToolbarProps {
@@ -39,6 +40,8 @@ export interface StreamToolbarProps {
   dimSupport?(chip: FilterChip): DimSupport | null
   /** Entity types routed from the source's topics (/timeline/fields): offered as `entity:<type>` lanes and colours. */
   entityTypes?: string[]
+  /** Entity types offered as `matcher:<type>` lanes and colours: topics sources with index reads on. */
+  matcherTypes?: string[]
   /** The entity types offered as colours: with entity lanes only the lanes' own type. Defaults to `entityTypes`. */
   colourEntityTypes?: string[]
   /** The source's sampled fields (/timeline/fields), null until it answers. */
@@ -260,6 +263,7 @@ function FilterChipView({ chip: c, support, suggestValues, onReplace, onRemove }
   const setDraft = (d: string | null) => { draftRef.current = d; setDraftState(d) }
   const [invalid, setInvalid] = useState(false)
   const note = dimNote(support)
+  const display = useDisplayValue()
   /** Applies `value` (Enter, a picked suggestion or leaving the field); nothing once the editor has closed. */
   const commitValue = (value: string, keepOpenIfInvalid: boolean) => {
     if (draftRef.current === null) return
@@ -283,7 +287,7 @@ function FilterChipView({ chip: c, support, suggestValues, onReplace, onRemove }
       {draft === null ? (
         <button type="button" className="v" data-testid="stream-chip-value"
           aria-label={`Change value of ${c.key} filter, now ${c.value}`} title="Click to change the value"
-          onClick={() => { setDraft(c.value); setInvalid(false) }}>{c.value}</button>
+          onClick={() => { setDraft(c.value); setInvalid(false) }}>{display(c.key, c.value)}</button>
       ) : (
         <StreamCombobox className="v" testId="stream-chip-value-input" label={`New value for ${c.key} filter`}
           invalid={invalid} autoFocus selectOnFocus value={draft} size={Math.max(4, Math.min(40, draft.length + 1))}
@@ -316,7 +320,7 @@ function FilterChipView({ chip: c, support, suggestValues, onReplace, onRemove }
  * typed; else null.
  */
 export function splitFilterText(text: string): { keyPart: string; key: FilterKey; rest: string } | null {
-  const keyEnd = text.startsWith('header:') || text.startsWith('json:') || text.startsWith('entity:')
+  const keyEnd = text.startsWith('header:') || text.startsWith('json:') || text.startsWith('entity:') || text.startsWith('matcher:')
     ? text.indexOf(':', text.indexOf(':') + 1) : text.indexOf(':')
   if (keyEnd < 0) return null
   const keyPart = text.slice(0, keyEnd)
@@ -350,10 +354,10 @@ export function StreamToolbar(p: StreamToolbarProps) {
   return (
     <div className="sv-toolbar" data-testid="stream-toolbar">
       {!p.lockSource && <SourcePicker source={p.source} onSource={p.onSource} />}
-      <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} entityTypes={p.entityTypes ?? []} fields={p.fields ?? null}
+      <DimensionPicker label="Lanes" value={p.lanesBy} optional={false} entityTypes={p.entityTypes ?? []} matcherTypes={p.matcherTypes} fields={p.fields ?? null}
         headerKeys={p.suggestHeaderKeys} onChange={d => d && p.onLanesBy(d)} clearTo="topic" />
       <DimensionPicker label="Colour" value={p.colourBy} optional entityTypes={p.colourEntityTypes ?? p.entityTypes ?? []}
-        fields={p.fields ?? null} headerKeys={p.suggestHeaderKeys} onChange={p.onColourBy} />
+        matcherTypes={p.matcherTypes} fields={p.fields ?? null} headerKeys={p.suggestHeaderKeys} onChange={p.onColourBy} />
 
       <div className="sv-search" role="group" aria-label="Filters">
         {p.filters.map(c => (

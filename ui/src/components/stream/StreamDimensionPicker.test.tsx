@@ -21,14 +21,14 @@ function headerKeys(scope: string) {
   return Object.assign(fn, { scope, sourceScope: scope })
 }
 
-function Picker({ label, initial, optional = false, entityTypes = ['order'], suggest, onChange }: {
-  label: string; initial: LaneDimension | null; optional?: boolean; entityTypes?: string[]
+function Picker({ label, initial, optional = false, entityTypes = ['order'], matcherTypes, suggest, onChange }: {
+  label: string; initial: LaneDimension | null; optional?: boolean; entityTypes?: string[]; matcherTypes?: string[]
   suggest: ReturnType<typeof headerKeys>; onChange(d: LaneDimension | null): void
 }) {
   const [value, setValue] = useState<LaneDimension | null>(initial)
   return (
     <>
-      <DimensionPicker label={label} value={value} optional={optional} entityTypes={entityTypes} fields={FIELDS}
+      <DimensionPicker label={label} value={value} optional={optional} entityTypes={entityTypes} matcherTypes={matcherTypes} fields={FIELDS}
         headerKeys={suggest} clearTo={optional ? null : 'topic'} onChange={d => { onChange(d); setValue(d) }} />
       <button type="button" onClick={() => setValue('partition')}>{`${label} elsewhere`}</button>
     </>
@@ -60,6 +60,32 @@ const type = (label: string, text: string) => {
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
 describe('DimensionPicker', () => {
+  it('offers a Matcher group, one option per matcher type, only when matcher types are given, and commits it', async () => {
+    vi.useFakeTimers()
+    const onChange = vi.fn()
+    mount(<Picker label="Lanes" initial="topic" matcherTypes={['order']} suggest={headerKeys('a')} onChange={onChange} />)
+    fireEvent.focus(box('Lanes'))
+    await settle()
+    expect(groups()).toEqual(['Basic', 'Entity', 'Matcher', 'JSON paths', 'Headers'])
+    fireEvent.mouseDown(screen.getByRole('option', { name: /Matcher · order/ }))
+    expect(onChange).toHaveBeenCalledWith('matcher:order')
+    expect(pillText('Lanes')).toBe('Matcher · order')
+  })
+
+  it('has no Matcher group without matcher types, yet a matcher dimension already in use is shown and stays offered', async () => {
+    vi.useFakeTimers()
+    mount(<Picker label="Lanes" initial="matcher:order" suggest={headerKeys('a')} onChange={vi.fn()} />)
+    expect(pillText('Lanes')).toBe('Matcher · order')
+    fireEvent.focus(box('Lanes'))
+    await settle()
+    expect(groups()).toEqual(['Basic', 'Entity', 'Matcher', 'JSON paths', 'Headers'])
+    cleanup()
+    mount(<Picker label="Lanes" initial="topic" suggest={headerKeys('a')} onChange={vi.fn()} />)
+    fireEvent.focus(box('Lanes'))
+    await settle()
+    expect(groups()).not.toContain('Matcher')
+  })
+
   it('shows the current dimension and lists Basic, Entity, JSON path and Headers options on focus', async () => {
     vi.useFakeTimers()
     const suggest = headerKeys('a')
