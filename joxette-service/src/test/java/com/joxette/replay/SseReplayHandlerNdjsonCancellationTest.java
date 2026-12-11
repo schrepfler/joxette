@@ -55,11 +55,28 @@ class SseReplayHandlerNdjsonCancellationTest {
         assertThat(out).isEmpty();
     }
 
+    /**
+     * Spring interrupts the task before it reports the container error, so the stream can
+     * stop with {@code StreamInterruptedException.interrupted()} just before the error is
+     * recorded; it is still a disconnect.
+     */
+    @Test
+    void interruptFollowedByContainerErrorIsADisconnect() throws Exception {
+        StreamCancellation cancellation = StreamCancellation.start(0);
+        StreamingResponseContext.bind(null, cancellation);
+
+        String out = render(handler.<String>streamNdjson(sink -> {
+            cancellation.cancel(StreamCancellation.Reason.CONTAINER_ERROR);
+            throw com.joxette.api.error.StreamInterruptedException.interrupted();
+        }));
+
+        assertThat(out).isEmpty();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"Broken pipe", "Connection reset by peer"})
     void disconnectAfterTheDeadlineBeforeTheContainerTimeoutGetsNoFrame(String message) throws Exception {
-        StreamCancellation cancellation = StreamCancellation.start(60_000);
-        StreamingResponseContext.bind(null, cancellation);
+        StreamingResponseContext.bind(null, expired()); // deadline passed, container timeout not fired
 
         String out = render(handler.<String>streamNdjson(sink -> {
             throw new UncheckedIOException(new IOException(message));

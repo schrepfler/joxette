@@ -762,9 +762,11 @@ public class SseReplayHandler implements SmartLifecycle {
          * is gone (nobody would read it).
          */
         private Throwable frameCause(Throwable e) {
-            if (e instanceof StreamInterruptedException) return e;
-            // A client that is gone stays gone, deadline or not: no frame, no WARN.
+            // A client that is gone stays gone, deadline or not: no frame, no WARN. Checked
+            // first: Spring interrupts the task before reporting the error, so the stream
+            // may already have stopped with StreamInterruptedException.interrupted().
             if (cancellation.containerError() || causedByClientGone(e)) return null;
+            if (e instanceof StreamInterruptedException) return e;
             boolean interrupted = isInterruption(e);
             boolean disconnect = causedByClientDisconnect(e);
             // After the container's timeout fired, Spring may already have completed the
