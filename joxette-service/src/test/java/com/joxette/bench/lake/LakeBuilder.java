@@ -48,13 +48,21 @@ import java.util.stream.Stream;
  * records are cut into batches of {@value #BATCH_SIZE}, each batch is routed through one {@code router.snapshot()} and
  * written with {@link CassetteBatchWriter#writeBatch(List, List, List, String)} and {@link EntityCassetteBatchWriter}, as
  * {@code TopicRecorder.buildWriteBatch} does; tables come from {@link SchemaManager}'s DDL (VARIANT metadata), the
- * catalog's {@code data_inlining_row_limit} is {@value #INLINING_ROW_LIMIT}, and the build ends with
- * {@code ducklake_flush_inlined_data}, after which no table holds an inlined row (checked).
+ * catalog's {@code data_inlining_row_limit} is {@value #INLINING_ROW_LIMIT}.
+ *
+ * <p>Fresh-state realism: batches are no larger than the inlining limit, so they stay inlined as a low-rate recorder's
+ * batches do; after a batch, every table holding more than the production threshold
+ * ({@code joxette.compaction.threshold.inlined-flush-rows}, 50 000) is flushed with the threshold run's per-table
+ * flush; the build ends with {@code ducklake_flush_inlined_data('lake')}, after which no table holds an inlined row
+ * (checked). Each row's {@code recorded_at} is its {@code kafka_timestamp} plus a deterministic 50–499 ms delay (the
+ * writers' recorded-at seam), the same for the general and the entity copy of a message, so partitions by
+ * {@code epoch_day/epoch_month(recorded_at)} follow the data's time span as they would in production.
  *
  * <p>Each lake is one directory under the work dir ({@code catalog.ducklake} plus the {@code config.duckdb} it was written
  * with) and one bucket, {@code <dataset>-<layout>-<state>}, written through the proxy with {@link LatencyProfile#P0}.
  *
- * <p>{@link #compactedTwin} never touches the fresh lake: it copies the catalog directory and the bucket's objects,
+ * <p>{@link #compactInPlace} compacts a measured fresh lake itself (how runs go: fresh, then compacted). {@link #compactedTwin}
+ * keeps both states side by side (for tests): it never touches the fresh lake: it copies the catalog directory and the bucket's objects,
  * re-points the copy at the new bucket (the stored {@code data_path}, and the production attach's
  * {@code OVERRIDE_DATA_PATH}), checks that every live file of the copy resolves into the new bucket, and only then runs
  * the production {@code ducklake_merge_adjacent_files} call (bounded batches until nothing is left to merge), snapshot
@@ -66,10 +74,12 @@ public final class LakeBuilder {
 
     private static final Logger log = LoggerFactory.getLogger(LakeBuilder.class);
 
-    /** Production {@code joxette.recording.batch-size}. */
-    public static final int BATCH_SIZE = 10_000;
     /** Production {@code joxette.catalog.inlining-row-limit}. */
     public static final int INLINING_ROW_LIMIT = 2_000;
+    /** Rows per write batch: at most the inlining limit, so batches inline as a real low-rate recorder's do. */
+    public static final int BATCH_SIZE = INLINING_ROW_LIMIT;
+    /** Seed of the recorded_at delay. */
+    static final long DELAY_SEED = 0x5EEDL;
 
     static final String CATALOG_FILE = "catalog.ducklake";
     private static final String SECRET = "bench_s3";
@@ -78,6 +88,7 @@ public final class LakeBuilder {
     private final Path workDir;
     private final ShapeProfile profile;
     private int batchSize = BATCH_SIZE;
+    private long flushRows = BenchCompactionAccess.inlinedFlushRows();
     /** Inlined rows (all tables) seen just before each fresh lake's flush, by catalog file. */
     private final Map<Path, Long> inlinedBeforeFlush = new ConcurrentHashMap<>();
 
@@ -92,11 +103,30 @@ public final class LakeBuilder {
         this.profile = profile;
     }
 
-    /** Test seam: a smaller batch so a small dataset spans several batches. Production uses {@value #BATCH_SIZE}. */
+    /** Test seam: rows per write batch (default {@value #BATCH_SIZE}). */
     LakeBuilder withBatchSize(int batchSize) {
         if (batchSize <= 0) throw new IllegalArgumentException("batch size " + batchSize);
         this.batchSize = batchSize;
         return this;
+    }
+
+    /** Test seam: a table is flushed once it holds more inlined rows than this (default: the production threshold). */
+    LakeBuilder withFlushRows(long flushRows) {
+        if (flushRows <= 0) throw new IllegalArgumentException("flush rows " + flushRows);
+        this.flushRows = flushRows;
+        return this;
+    }
+
+    /** A message's recorded_at: its kafka_timestamp plus a deterministic delay of 50–499 ms. */
+    static Instant recordedAt(long timestampMs, int partition, long offset) {
+        long h = mix(DELAY_SEED ^ mix(((long) partition << 48) ^ offset));
+        return Instant.ofEpochMilli(timestampMs + 50 + Math.floorMod(h, 450L));
+    }
+
+    private static long mix(long z) {
+        z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
+        z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
+        return z ^ (z >>> 31);
     }
 
     /** The committed {@code bench/fixture-shape.json}. */
@@ -150,8 +180,11 @@ public final class LakeBuilder {
             Set<String> stamps = new LinkedHashSet<>();
             long newest = Long.MIN_VALUE;
             long rows = 0;
-            try (CassetteBatchWriter general = new CassetteBatchWriter(topic, conn);
-                 EntityCassetteBatchWriter entities = new EntityCassetteBatchWriter(conn);
+            int thresholdFlushes = 0;
+            try (CassetteBatchWriter general = new CassetteBatchWriter(topic, conn,
+                         r -> recordedAt(r.timestamp(), r.partition(), r.offset()));
+                 EntityCassetteBatchWriter entities = new EntityCassetteBatchWriter(conn,
+                         m -> recordedAt(m.timestampMs(), m.partition(), m.offset()));
                  Stream<ConsumerRecord<String, byte[]>> stream = records.get()) {
                 Iterator<ConsumerRecord<String, byte[]>> it = stream.iterator();
                 List<ConsumerRecord<String, byte[]>> batch = new ArrayList<>(batchSize);
@@ -166,6 +199,7 @@ public final class LakeBuilder {
                         write(router, topic, batch, general, entities, stamps);
                         rows += batch.size();
                         batch.clear();
+                        thresholdFlushes += thresholdFlush(conn);
                     }
                 }
                 if (!batch.isEmpty()) {
@@ -178,13 +212,28 @@ public final class LakeBuilder {
             inlinedBeforeFlush.put(catalog, inlined);
             flushAndCheck(conn, name);
             TopicIndexPlan plan = router.snapshot().plan(topic);
-            log.info("Built {} ({} rows, {} inlined before the flush) in {} ms", name, rows, inlined,
-                    (System.nanoTime() - started) / 1_000_000);
+            log.info("Built {} ({} rows, {} threshold flushes, {} inlined before the final flush) in {} ms", name, rows,
+                    thresholdFlushes, inlined, (System.nanoTime() - started) / 1_000_000);
             return new BuiltLake(layout, dataset, "fresh", catalog, dataPath, topic, List.copyOf(stamps), plan,
                     Instant.ofEpochMilli(newest));
         } catch (SQLException e) {
             throw new IllegalStateException("building " + name + " failed", e);
         }
+    }
+
+    /** Flushes, as a threshold run does, every table holding more than {@code flushRows} inlined rows; returns how many. */
+    private int thresholdFlush(Connection conn) throws SQLException {
+        int flushed = 0;
+        for (Map.Entry<String, Long> e : CassetteCatalogStats.inlinedRowCounts(conn).entrySet()) {
+            if (e.getValue() > flushRows) {
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery(BenchCompactionAccess.flushSql(e.getKey()))) {
+                    while (rs.next()) { /* rows_flushed */ }
+                }
+                flushed++;
+            }
+        }
+        return flushed;
     }
 
     /** One batch through one routing snapshot, as {@code TopicRecorder.buildWriteBatch} and the writer drain do. */
@@ -235,24 +284,47 @@ public final class LakeBuilder {
             repointStoredDataPath(catalog, dataPath);
             try (Connection conn = connect(catalog, dataPath)) {
                 requireAllFilesUnder(conn, dataPath, name);
-                long before = liveDataFiles(conn);
-                long processed = 0;
-                for (String table : SchemaManager.listCassetteTableNames(conn)) {
-                    processed += merge(conn, table);
-                }
-                try (Statement st = conn.createStatement()) {
-                    st.execute("CALL ducklake_expire_snapshots('lake', older_than => now())");
-                    st.execute("CALL ducklake_cleanup_old_files('lake', cleanup_all => true)");
-                }
-                flushAndCheck(conn, name);
-                log.info("Compacted {}: {} -> {} live data files ({} merged) in {} ms", name, before, liveDataFiles(conn),
-                        processed, (System.nanoTime() - started) / 1_000_000);
+                compact(conn, name, started);
             }
         } catch (SQLException e) {
             throw new IllegalStateException("compacting " + name + " failed", e);
         }
         return new BuiltLake(fresh.layout(), fresh.dataset(), "compacted", catalog, dataPath, fresh.topic(),
                 fresh.stamps(), fresh.plan(), fresh.newest());
+    }
+
+    /**
+     * Compacts {@code fresh} itself with the production merge (then snapshot expiry and cleanup, which delete the merged
+     * files from its bucket) and returns it as state {@code compacted}: same catalog file, same bucket. The fresh state
+     * is gone afterwards; measure it first.
+     */
+    public BuiltLake compactInPlace(BuiltLake fresh) {
+        if (!fresh.state().equals("fresh")) throw new IllegalArgumentException("not a fresh lake: " + fresh.state());
+        String name = lakeName(fresh.dataset(), fresh.layout(), "fresh") + " (in place)";
+        store.apply(LatencyProfile.P0);
+        try (Connection conn = connect(fresh.catalogFile(), fresh.dataPath())) {
+            compact(conn, name, System.nanoTime());
+        } catch (SQLException e) {
+            throw new IllegalStateException("compacting " + name + " failed", e);
+        }
+        return new BuiltLake(fresh.layout(), fresh.dataset(), "compacted", fresh.catalogFile(), fresh.dataPath(),
+                fresh.topic(), fresh.stamps(), fresh.plan(), fresh.newest());
+    }
+
+    /** Production merge of every cassette table, snapshot expiry, cleanup, and the no-inlined-rows check. */
+    private static void compact(Connection conn, String name, long started) throws SQLException {
+        long before = liveDataFiles(conn);
+        long processed = 0;
+        for (String table : SchemaManager.listCassetteTableNames(conn)) {
+            processed += merge(conn, table);
+        }
+        try (Statement st = conn.createStatement()) {
+            st.execute("CALL ducklake_expire_snapshots('lake', older_than => now())");
+            st.execute("CALL ducklake_cleanup_old_files('lake', cleanup_all => true)");
+        }
+        flushAndCheck(conn, name);
+        log.info("Compacted {}: {} -> {} live data files ({} merged) in {} ms", name, before, liveDataFiles(conn),
+                processed, (System.nanoTime() - started) / 1_000_000);
     }
 
     /** Bounded production merge batches until nothing is left to merge (or the production cap), as CompactionService does. */

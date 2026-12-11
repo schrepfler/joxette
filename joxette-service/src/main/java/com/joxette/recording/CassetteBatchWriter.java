@@ -46,6 +46,8 @@ public class CassetteBatchWriter implements AutoCloseable {
     private final Map<String, Long> fallbackWarnings = MetadataColumn.newWarnMap();
     /** Runs each INSERT; a test seam for injecting failures. */
     private final Execution execution;
+    /** Per-row recorded_at; null = the batch's {@code Instant.now()}. */
+    private final java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAtOf;
 
     /** Executes one prepared INSERT. */
     @FunctionalInterface
@@ -54,11 +56,29 @@ public class CassetteBatchWriter implements AutoCloseable {
     }
 
     public CassetteBatchWriter(String topic, Connection sharedDuckDbConnection) throws SQLException {
-        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate);
+        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate, null);
+    }
+
+    /**
+     * As {@link #CassetteBatchWriter(String, Connection)} with each row's {@code recorded_at} taken from
+     * {@code recordedAt} instead of one {@code Instant.now()} per batch (a benchmark seam: lakes built faster than
+     * real time keep production's {@code epoch_day(recorded_at)} partitioning). {@code null} keeps the default.
+     */
+    public CassetteBatchWriter(String topic, Connection sharedDuckDbConnection,
+                               java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt)
+            throws SQLException {
+        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate, recordedAt);
     }
 
     CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution) throws SQLException {
+        this(topic, sharedDuckDbConnection, execution, null);
+    }
+
+    private CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution,
+                                java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt)
+            throws SQLException {
         this.execution = execution;
+        this.recordedAtOf = recordedAt;
         this.topic = topic;
         this.qualifiedTable = "lake.main.general_" + normalizeTopicName(topic);
         // Duplicate the connection — each writer runs on its own virtual thread.
@@ -164,7 +184,7 @@ public class CassetteBatchWriter implements AutoCloseable {
             int idx = 1;
             for (int i = 0; i < batch.size(); i++) {
                 ConsumerRecord<String, byte[]> record = batch.get(i);
-                ps.setTimestamp(idx++, now);
+                ps.setTimestamp(idx++, recordedAtOf == null ? now : Timestamp.from(recordedAtOf.apply(record)));
                 ps.setLong(idx++, record.offset());
                 ps.setInt(idx++, record.partition());
                 ps.setTimestamp(idx++, new Timestamp(record.timestamp()));
