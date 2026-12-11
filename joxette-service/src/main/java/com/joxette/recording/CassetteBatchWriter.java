@@ -48,6 +48,18 @@ public class CassetteBatchWriter implements AutoCloseable {
     private final Execution execution;
     /** Per-row recorded_at; null = the batch's {@code Instant.now()}. */
     private final java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAtOf;
+    /** One extra bound VARCHAR column per row; null = none (production). */
+    private final ExtraColumn extraColumn;
+
+    /**
+     * A benchmark seam: one more VARCHAR column in the same INSERT, its value derived from the metadata the row is
+     * stored with ({@code null} when the row's metadata is NULL, including the NULL-metadata retry).
+     */
+    record ExtraColumn(String name, java.util.function.Function<IndexedMetadata, String> value) {
+        ExtraColumn {
+            if (!name.matches("[a-z][a-z0-9_]*")) throw new IllegalArgumentException("column name " + name);
+        }
+    }
 
     /** Executes one prepared INSERT. */
     @FunctionalInterface
@@ -77,7 +89,15 @@ public class CassetteBatchWriter implements AutoCloseable {
     private CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution,
                                 java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt)
             throws SQLException {
+        this(topic, sharedDuckDbConnection, execution, recordedAt, null);
+    }
+
+    /** Benchmark seam: as the public constructors, plus an {@link ExtraColumn} (null = none, the production SQL). */
+    CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution,
+                        java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt,
+                        ExtraColumn extraColumn) throws SQLException {
         this.execution = execution;
+        this.extraColumn = extraColumn;
         this.recordedAtOf = recordedAt;
         this.topic = topic;
         this.qualifiedTable = "lake.main.general_" + normalizeTopicName(topic);
@@ -158,11 +178,13 @@ public class CassetteBatchWriter implements AutoCloseable {
         StringBuilder sql = new StringBuilder(
                 "INSERT INTO " + qualifiedTable +
                 " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp," +
-                "  kafka_key, kafka_value, metadata, headers, message_type) ");
+                "  kafka_key, kafka_value, metadata, headers, message_type" +
+                (extraColumn == null ? "" : ", " + extraColumn.name()) + ") ");
         if (metadata != null) {
             // The metadata expression (with its schema literal) appears once, over the VALUES rows' bound text
             sql.append("SELECT recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, ")
-               .append(slot).append(", headers, message_type FROM (VALUES ");
+               .append(slot).append(", headers, message_type")
+               .append(extraColumn == null ? "" : ", " + extraColumn.name()).append(" FROM (VALUES ");
         } else {
             sql.append("VALUES ");
         }
@@ -172,11 +194,11 @@ public class CassetteBatchWriter implements AutoCloseable {
             if (i > 0) sql.append(',');
             sql.append("(?, ?, ?, ?, ?, ?, ").append(metadata != null ? "?" : "NULL").append(", ")
                .append(headersToStructLiteral(batch.get(i)))
-               .append(", ?)");
+               .append(extraColumn == null ? ", ?)" : ", ?, ?)");
         }
         if (metadata != null) {
             sql.append(") AS v(recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value,"
-                    + " md, headers, message_type)");
+                    + " md, headers, message_type").append(extraColumn == null ? "" : ", " + extraColumn.name()).append(')');
         }
 
         IndexRowCounts written = new IndexRowCounts();
@@ -190,14 +212,21 @@ public class CassetteBatchWriter implements AutoCloseable {
                 ps.setTimestamp(idx++, new Timestamp(record.timestamp()));
                 ps.setBytes(idx++, keyBytes(record.key()));
                 ps.setBytes(idx++, record.value());
+                IndexedMetadata stored = null;
                 if (metadata != null) {
                     IndexedMetadata bound = bindMetadata(ps, idx++, metadata.get(i));
                     written.stored(bound, 1);
                     if (bound != null) written.generalRowStored(i);
+                    stored = bound;
                 } else {
                     written.none(1);
                 }
                 ps.setString(idx++, messageTypes.get(i));
+                if (extraColumn != null) {
+                    String extra = extraColumn.value().apply(stored);
+                    if (extra == null) ps.setNull(idx++, Types.VARCHAR);
+                    else ps.setString(idx++, extra);
+                }
             }
             execution.execute(ps);
         } catch (SQLException e) {

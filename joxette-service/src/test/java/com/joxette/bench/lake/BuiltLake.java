@@ -11,6 +11,7 @@ import java.util.List;
  * store. Everything is flushed (no inlined rows). The plain-DuckDB config database the lake was written with (topic,
  * entity and index config, {@code metadata_index_stamps}) sits next to the catalog, see {@link #configFile()}.
  *
+ * @param layout  the layout it was built as; see {@link #serves} for the layouts measured on it
  * @param state   {@code fresh} (as written and flushed) or {@code compacted} (a merged twin, see
  *                {@link LakeBuilder#compactedTwin})
  * @param dataPath the catalog's data path, {@code s3://<bucket>/}; attach with {@code OVERRIDE_DATA_PATH TRUE} as
@@ -24,6 +25,19 @@ public record BuiltLake(Layout layout, String dataset, String state, Path catalo
 
     public BuiltLake {
         stamps = List.copyOf(stamps);
+    }
+
+    /**
+     * Whether this lake is the one {@code measured}'s cases read: an L2 lake serves L2 and L2P (L2P only changes the read
+     * connection's settings), an L3 lake serves L0 and L3 (L3 is the L0 lake plus {@code ix_lookup}; L0's queries never
+     * read the lookup), every other lake its own layout.
+     */
+    public boolean serves(Layout measured) {
+        return switch (layout) {
+            case L2 -> measured == Layout.L2 || measured == Layout.L2P;
+            case L3 -> measured == Layout.L0 || measured == Layout.L3;
+            default -> measured == layout;
+        };
     }
 
     /** The config database written alongside the catalog. */

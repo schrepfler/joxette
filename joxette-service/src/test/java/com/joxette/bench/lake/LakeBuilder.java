@@ -8,6 +8,7 @@ import com.joxette.compaction.CassetteCatalogStats;
 import com.joxette.db.SchemaManager;
 import com.joxette.index.IndexedMetadata;
 import com.joxette.index.TopicIndexPlan;
+import com.joxette.recording.BenchWriterAccess;
 import com.joxette.recording.CassetteBatchWriter;
 import com.joxette.recording.EntityCassetteBatchWriter;
 import com.joxette.recording.WriteBatch;
@@ -57,6 +58,11 @@ import java.util.stream.Stream;
  * (checked). Each row's {@code recorded_at} is its {@code kafka_timestamp} plus a deterministic 50–499 ms delay (the
  * writers' recorded-at seam), the same for the general and the entity copy of a message, so partitions by
  * {@code epoch_day/epoch_month(recorded_at)} follow the data's time span as they would in production.
+ *
+ * <p>L2 and L3 (see {@link #build}) keep L1's and L0's batches, flush points and merges: {@code ix_stamp} is one more
+ * bound column of the same general INSERT ({@link IxStampWriter}), and {@code ix_lookup} rows go in that INSERT's
+ * transaction ({@link IxLookupWriter}). {@code ix_lookup} is treated as a cassette table by the threshold flush, the final
+ * flush and no-inlined-rows check, and the merge ({@code general} merge settings).
  *
  * <p>Each lake is one directory under the work dir ({@code catalog.ducklake} plus the {@code config.duckdb} it was written
  * with) and one bucket, {@code <dataset>-<layout>-<state>}, written through the proxy with {@link LatencyProfile#P0}.
@@ -150,13 +156,23 @@ public final class LakeBuilder {
     }
 
     /**
-     * Writes {@code records} (in order) into a new fresh lake of {@code layout}: L0 with {@code joxette.index.enabled}
-     * off (metadata NULL), L1 with it on. Other layouts are built elsewhere.
+     * Writes {@code records} (in order) into a new fresh lake of {@code layout}:
+     * <ul>
+     *   <li>L0: {@code joxette.index.enabled} off (metadata NULL);</li>
+     *   <li>L1: on (VARIANT metadata);</li>
+     *   <li>L2: L1 with {@code ix_stamp} in the general table and its INSERT ({@link IxStampWriter}); also measured as
+     *       L2P;</li>
+     *   <li>L3: L0 plus {@code lake.main.ix_lookup}, written in each general INSERT's transaction ({@link IxLookupWriter});
+     *       also measured as L0 (see {@link BuiltLake#serves}), so a run needs no separate L0 lake.</li>
+     * </ul>
+     * L2P and L4 are not built here.
      */
     public BuiltLake build(Layout layout, String dataset, Supplier<Stream<ConsumerRecord<String, byte[]>>> records) {
-        if (layout != Layout.L0 && layout != Layout.L1) {
-            throw new UnsupportedOperationException("LakeBuilder builds L0 and L1, not " + layout);
+        if (layout != Layout.L0 && layout != Layout.L1 && layout != Layout.L2 && layout != Layout.L3) {
+            throw new UnsupportedOperationException("LakeBuilder builds L0, L1, L2 and L3, not " + layout
+                    + (layout == Layout.L2P ? " (L2P is measured on the L2 lake)" : ""));
         }
+        boolean indexed = layout == Layout.L1 || layout == Layout.L2;
         String name = lakeName(dataset, layout, "fresh");
         String bucket = emptyBucket(name);
         String dataPath = "s3://" + bucket + "/";
@@ -169,20 +185,25 @@ public final class LakeBuilder {
             }
             SchemaManager.createConfigTables(conn);
             HeadersHelper.registerMacros(conn);
-            MessageRouter router = BenchRouting.router(conn, layout == Layout.L1, profile);
+            MessageRouter router = BenchRouting.router(conn, indexed, profile);
             String topic = com.joxette.bench.data.FixtureIndex.load().topic();
+            String generalTable = "general_" + SchemaManager.normalize(topic);
             try (Statement st = conn.createStatement()) {
-                st.execute(SchemaManager.generalCassetteDdl("lake", "general_" + SchemaManager.normalize(topic), "VARIANT"));
+                st.execute(layout == Layout.L2 ? IxStampWriter.ddl(generalTable)
+                        : SchemaManager.generalCassetteDdl("lake", generalTable, "VARIANT"));
                 for (String type : router.routedEntityTypes(topic)) {
                     st.execute(SchemaManager.entityCassetteDdl("lake", "entity_" + type, "VARIANT"));
                 }
+                if (layout == Layout.L3) st.execute(IxLookupWriter.ddl());
             }
+            java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> generalRecordedAt =
+                    r -> recordedAt(r.timestamp(), r.partition(), r.offset());
+            IxLookupWriter lookup = layout == Layout.L3 ? new IxLookupWriter(generalRecordedAt) : null;
             Set<String> stamps = new LinkedHashSet<>();
             long newest = Long.MIN_VALUE;
             long rows = 0;
             int thresholdFlushes = 0;
-            try (CassetteBatchWriter general = new CassetteBatchWriter(topic, conn,
-                         r -> recordedAt(r.timestamp(), r.partition(), r.offset()));
+            try (CassetteBatchWriter general = generalWriter(layout, topic, conn, generalRecordedAt, lookup);
                  EntityCassetteBatchWriter entities = new EntityCassetteBatchWriter(conn,
                          m -> recordedAt(m.timestampMs(), m.partition(), m.offset()));
                  Stream<ConsumerRecord<String, byte[]>> stream = records.get()) {
@@ -196,19 +217,19 @@ public final class LakeBuilder {
                     newest = Math.max(newest, r.timestamp());
                     batch.add(r);
                     if (batch.size() == batchSize) {
-                        write(router, topic, batch, general, entities, stamps);
+                        write(router, topic, batch, general, entities, lookup, stamps);
                         rows += batch.size();
                         batch.clear();
                         thresholdFlushes += thresholdFlush(conn);
                     }
                 }
                 if (!batch.isEmpty()) {
-                    write(router, topic, batch, general, entities, stamps);
+                    write(router, topic, batch, general, entities, lookup, stamps);
                     rows += batch.size();
                 }
             }
             if (rows == 0) throw new IllegalArgumentException("no records for " + name);
-            long inlined = CassetteCatalogStats.inlinedRowCounts(conn).values().stream().mapToLong(Long::longValue).sum();
+            long inlined = inlinedRows(conn).values().stream().mapToLong(Long::longValue).sum();
             inlinedBeforeFlush.put(catalog, inlined);
             flushAndCheck(conn, name);
             TopicIndexPlan plan = router.snapshot().plan(topic);
@@ -221,10 +242,24 @@ public final class LakeBuilder {
         }
     }
 
-    /** Flushes, as a threshold run does, every table holding more than {@code flushRows} inlined rows; returns how many. */
+    /** The general writer of {@code layout}: production's, with {@code ix_stamp} (L2), or with the lookup rows (L3). */
+    private static CassetteBatchWriter generalWriter(Layout layout, String topic, Connection conn,
+                                                     java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt,
+                                                     IxLookupWriter lookup) throws SQLException {
+        return switch (layout) {
+            case L2 -> IxStampWriter.writer(topic, conn, recordedAt);
+            case L3 -> BenchWriterAccess.generalWriter(topic, conn, recordedAt, null, null, lookup.aroundInsert());
+            default -> new CassetteBatchWriter(topic, conn, recordedAt);
+        };
+    }
+
+    /**
+     * Flushes, as a threshold run does, every table holding more than {@code flushRows} inlined rows; returns how many.
+     * {@code ix_lookup} is flushed by the same rule as a cassette table.
+     */
     private int thresholdFlush(Connection conn) throws SQLException {
         int flushed = 0;
-        for (Map.Entry<String, Long> e : CassetteCatalogStats.inlinedRowCounts(conn).entrySet()) {
+        for (Map.Entry<String, Long> e : inlinedRows(conn).entrySet()) {
             if (e.getValue() > flushRows) {
                 try (Statement st = conn.createStatement();
                      ResultSet rs = st.executeQuery(BenchCompactionAccess.flushSql(e.getKey()))) {
@@ -238,8 +273,8 @@ public final class LakeBuilder {
 
     /** One batch through one routing snapshot, as {@code TopicRecorder.buildWriteBatch} and the writer drain do. */
     private static void write(MessageRouter router, String topic, List<ConsumerRecord<String, byte[]>> batch,
-                              CassetteBatchWriter general, EntityCassetteBatchWriter entities, Set<String> stamps)
-            throws SQLException {
+                              CassetteBatchWriter general, EntityCassetteBatchWriter entities, IxLookupWriter lookup,
+                              Set<String> stamps) throws SQLException {
         MessageRouter.RoutingSnapshot routing = router.snapshot();
         TopicIndexPlan plan = routing.plan(topic);
         boolean indexing = router.indexEnabled() && !plan.isEmpty();
@@ -247,6 +282,7 @@ public final class LakeBuilder {
         List<String> types = new ArrayList<>(batch.size());
         List<IndexedMetadata> metadata = new ArrayList<>(batch.size());
         List<WriteBatch.EntityWriteItem> items = new ArrayList<>(batch.size());
+        List<KafkaMessage> generalMessages = new ArrayList<>(batch.size());
         for (ConsumerRecord<String, byte[]> record : batch) {
             List<KafkaMessage.Header> headers = new ArrayList<>();
             record.headers().forEach(h -> headers.add(new KafkaMessage.Header(h.key(), h.value())));
@@ -255,6 +291,7 @@ public final class LakeBuilder {
             RouteDecision d = routing.route(msg);
             if (d.generalRoute() != null) {
                 generalRows.add(record);
+                generalMessages.add(msg);
                 types.add(d.generalRoute().messageType());
                 metadata.add(d.metadata());
             }
@@ -262,6 +299,9 @@ public final class LakeBuilder {
         }
         String schema = indexing ? plan.schema() : null;
         if (indexing) stamps.add(plan.stamp());
+        if (lookup != null && !generalRows.isEmpty()) {
+            lookup.stage(topic, generalRows, lookup.index(generalMessages, plan), plan);
+        }
         general.writeBatch(generalRows, types, indexing ? metadata : null, schema);
         entities.writeBatch(items, schema);
     }
@@ -315,7 +355,7 @@ public final class LakeBuilder {
     private static void compact(Connection conn, String name, long started) throws SQLException {
         long before = liveDataFiles(conn);
         long processed = 0;
-        for (String table : SchemaManager.listCassetteTableNames(conn)) {
+        for (String table : lakeTables(conn)) {
             processed += merge(conn, table);
         }
         try (Statement st = conn.createStatement()) {
@@ -361,6 +401,32 @@ public final class LakeBuilder {
         return n;
     }
 
+    /**
+     * Inlined, not yet flushed rows per table of the lake, every table (the cassette tables and {@code ix_lookup}); a
+     * table without an inlined-data table is absent. Reads the embedded catalog's {@code __ducklake_metadata_lake} as
+     * {@code CassetteCatalogStats} does, without its cassette-table filter.
+     */
+    static Map<String, Long> inlinedRows(Connection conn) throws SQLException {
+        String meta = "__ducklake_metadata_lake";
+        List<String[]> inlinedTables = new ArrayList<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT t.table_name, it.table_name FROM " + meta
+                     + ".ducklake_inlined_data_tables it JOIN " + meta + ".ducklake_table t "
+                     + "ON t.table_id = it.table_id AND t.end_snapshot IS NULL")) {
+            while (rs.next()) inlinedTables.add(new String[] {rs.getString(1), rs.getString(2)});
+        }
+        Map<String, Long> out = new java.util.TreeMap<>();
+        for (String[] pair : inlinedTables) {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT count(*) FROM " + meta + ".\"" + pair[1].replace("\"", "\"\"")
+                         + "\" WHERE _ducklake_end_snapshot IS NULL")) {
+                rs.next();
+                out.merge(pair[0], rs.getLong(1), Long::sum);
+            }
+        }
+        return out;
+    }
+
     // ---- helpers ----
 
     private Connection connect(Path catalog, String dataPath) throws SQLException {
@@ -380,12 +446,24 @@ public final class LakeBuilder {
         return conn;
     }
 
-    /** Flushes every table's inlined rows to Parquet and fails if any table still holds one. */
+    /** The cassette tables, then {@code ix_lookup} when the lake has it. */
+    private static List<String> lakeTables(Connection conn) throws SQLException {
+        List<String> tables = new ArrayList<>(SchemaManager.listCassetteTableNames(conn));
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake' "
+                     + "AND schema_name = 'main' AND table_name = '" + IxLookupWriter.TABLE + "'")) {
+            rs.next();
+            if (rs.getLong(1) > 0) tables.add(IxLookupWriter.TABLE);
+        }
+        return tables;
+    }
+
+    /** Flushes every table's inlined rows to Parquet and fails if any table (ix_lookup included) still holds one. */
     private static void flushAndCheck(Connection conn, String name) throws SQLException {
         try (Statement st = conn.createStatement()) {
             st.execute("CALL ducklake_flush_inlined_data('lake')");
         }
-        Map<String, Long> left = CassetteCatalogStats.inlinedRowCounts(conn);
+        Map<String, Long> left = inlinedRows(conn);
         if (left.values().stream().anyMatch(n -> n > 0)) {
             throw new IllegalStateException(name + ": rows still inlined after the flush: " + left);
         }
@@ -409,7 +487,7 @@ public final class LakeBuilder {
 
     /** The re-pointing guard: every live data file must resolve under {@code dataPath} before anything is merged or deleted. */
     private static void requireAllFilesUnder(Connection conn, String dataPath, String name) throws SQLException {
-        for (String table : SchemaManager.listCassetteTableNames(conn)) {
+        for (String table : lakeTables(conn)) {
             try (PreparedStatement ps = conn.prepareStatement("SELECT data_file FROM ducklake_list_files('lake', ?)")) {
                 ps.setString(1, table);
                 try (ResultSet rs = ps.executeQuery()) {
