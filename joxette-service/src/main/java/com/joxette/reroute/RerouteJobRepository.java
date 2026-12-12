@@ -101,6 +101,26 @@ public class RerouteJobRepository {
         }
     }
 
+    /**
+     * Changes {@code status} (and {@code finished_at} when {@code finishedAt} is non-null) only while the row is still
+     * in one of {@code from}; a concurrent claim by the runner therefore wins and nothing else is touched.
+     *
+     * @return whether a row changed
+     */
+    public boolean transition(String id, java.util.Set<RerouteStatus> from, RerouteStatus to, Instant finishedAt)
+            throws SQLException {
+        String in = from.stream().map(x -> "'" + x.name() + "'").collect(java.util.stream.Collectors.joining(",", "(", ")"));
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET status = ?, finished_at = coalesce(?, finished_at) "
+                    + "WHERE id = ? AND status IN " + in)) {
+                ps.setString(1, to.name());
+                ps.setObject(2, odt(finishedAt));
+                ps.setString(3, id);
+                return ps.executeUpdate() == 1;
+            }
+        }
+    }
+
     public void requestCancel(String id) throws SQLException {
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET cancel_requested = TRUE WHERE id = ?")) {

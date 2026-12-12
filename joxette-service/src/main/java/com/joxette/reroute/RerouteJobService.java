@@ -15,6 +15,8 @@ import com.joxette.management.RuleListVersion;
 import com.joxette.management.TopicConfig;
 import com.joxette.management.TopicMode;
 import com.joxette.replay.MessageRouter;
+import com.joxette.timeline.StreamService;
+import com.joxette.timeline.StreamSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -35,10 +37,8 @@ import java.util.UUID;
  * Validates and stores re-route jobs and hands them to the {@link RerouteRunner} (spec 11.12, 5.1, 5.2, 5.7). The
  * rule pin is not taken here: the runner captures it when it claims the job, so {@code pinnedJson} stays null.
  *
- * <p>A {@code wholeTopic} job always needs {@code confirmPreLedgerErasures}: its window starts at the oldest row, and
- * finding that row would need the lake; erasures before the ledger was installed are not in it, so the request
- * assumes the oldest row predates it. An explicit window needs it only when {@code from} is before
- * {@code installed_at} (or the ledger has none).
+ * <p>{@code confirmPreLedgerErasures} is needed when the window starts before the ledger's {@code installed_at} (or the
+ * ledger has none); for {@code wholeTopic} the start is the source's oldest row (an empty source needs nothing).
  */
 @Service
 public class RerouteJobService {
@@ -53,12 +53,14 @@ public class RerouteJobService {
     private final CompactionNodeAvailability availability;
     private final JoxetteProperties props;
     private final RerouteRunner runner;
+    private final StreamService streams;
     private final Object submitLock = new Object();
 
     @Autowired
     public RerouteJobService(RerouteJobRepository jobs, ConfigRepository config, IndexConfigRepository index,
                              MessageRouter router, ErasureLedger ledger, CompactionNodeAvailability availability,
-                             JoxetteProperties props, RerouteRunner runner) {
+                             JoxetteProperties props, RerouteRunner runner, StreamService streams) {
+        this.streams = streams;
         this.jobs = jobs;
         this.config = config;
         this.index = index;
@@ -84,7 +86,7 @@ public class RerouteJobService {
         if (!sourceTypes.isEmpty() && mode != TopicMode.ENTITY_ONLY) {
             throw ValidationException.field("sourceTypes", "is only allowed on an entity_only topic");
         }
-        checkPreLedger(req);
+        checkPreLedger(req, mode, routed);
 
         if (CatalogBackend.detect(props.getCatalog().getPath()) != CatalogBackend.EMBEDDED_DUCKDB) {
             throw new ConflictException("Re-route jobs need the embedded catalog (a single process); this deployment "
@@ -138,13 +140,9 @@ public class RerouteJobService {
                         .withReason("job-finished");
             }
             jobs.requestCancel(id);
-            RerouteStatus s = job.status();
-            if (s == RerouteStatus.PENDING || s == RerouteStatus.WAITING_CONFIG || s == RerouteStatus.INTERRUPTED) {
-                jobs.update(new RerouteJob(job.id(), job.topic(), job.from(), job.to(), job.wholeTopic(), job.scope(),
-                        job.sourceTypes(), RerouteStatus.CANCELLED, job.node(), job.createdAt(), job.startedAt(),
-                        Instant.now(), job.pinnedJson(), job.progress(), job.counts(), job.knownEntitiesApproximate(),
-                        job.knownEntitiesStale(), job.confirmPreLedgerErasures(), true, job.error()));
-            }
+            // Conditional: a runner that claimed the job meanwhile wins and its row stays as it wrote it.
+            jobs.transition(id, Set.of(RerouteStatus.PENDING, RerouteStatus.WAITING_CONFIG, RerouteStatus.INTERRUPTED),
+                    RerouteStatus.CANCELLED, Instant.now());
             return get(id);
         }
     }
@@ -162,7 +160,11 @@ public class RerouteJobService {
                 throw new ConflictException("The rules this job pinned are no longer current; start a new job")
                         .withReason("superseded-rules");
             }
-            jobs.update(job.withStatus(RerouteStatus.PENDING));
+            if (!jobs.transition(id, Set.of(RerouteStatus.INTERRUPTED), RerouteStatus.PENDING, null)) {
+                RerouteJob now = get(id);
+                throw new ConflictException("Job " + id + " is " + now.status() + " now; it can't be resumed")
+                        .withReason("not-interrupted");
+            }
             runner.start(id);
             return get(id);
         }
@@ -201,19 +203,42 @@ public class RerouteJobService {
         return new LinkedHashSet<>(requested);
     }
 
-    private void checkPreLedger(RerouteRequest req) throws SQLException {
+    private void checkPreLedger(RerouteRequest req, TopicMode mode, List<String> routed) throws SQLException {
         if (req.confirmPreLedgerErasures()) return;
-        boolean before;
+        Optional<Instant> installed = ledger.installedAt();
+        Instant start;
         if (req.wholeTopic()) {
-            before = true;
+            start = oldestRow(req, mode, routed);
+            if (start == null) return;   // an empty source has nothing an erasure could be undone for
         } else {
-            Optional<Instant> installed = ledger.installedAt();
-            before = installed.isEmpty() || req.from().isBefore(installed.get());
+            start = req.from();
         }
-        if (before) {
+        if (installed.isEmpty() || start.isBefore(installed.get())) {
             throw ValidationException.field("confirmPreLedgerErasures",
                     "must be true: the window starts before the erasure ledger was installed, so earlier erasures may be undone");
         }
+    }
+
+    /**
+     * The oldest kafka_timestamp of the job's source through the timeline's range query: the general table, or for an
+     * entity_only topic the routed and sourceTypes entity tables (whole tables, so rows of other topics can only make
+     * it earlier, i.e. ask for the confirmation more often). Null when the source is empty.
+     */
+    private Instant oldestRow(RerouteRequest req, TopicMode mode, List<String> routed) {
+        List<StreamSource> sources = new ArrayList<>();
+        if (mode == TopicMode.ENTITY_ONLY) {
+            Set<String> types = new java.util.TreeSet<>(routed);
+            if (req.sourceTypes() != null) types.addAll(req.sourceTypes());
+            for (String t : types) sources.add(new StreamSource.EntityType(t));
+        } else {
+            sources.add(new StreamSource.Topics(List.of(req.topic())));
+        }
+        Instant oldest = null;
+        for (StreamSource src : sources) {
+            Instant first = streams.range(src).from();
+            if (first != null && (oldest == null || first.isBefore(oldest))) oldest = first;
+        }
+        return oldest;
     }
 
     private void checkExpected(RerouteRequest.Expected expected, String topic, List<String> routed) throws SQLException {

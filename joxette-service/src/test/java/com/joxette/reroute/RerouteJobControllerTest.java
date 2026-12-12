@@ -62,6 +62,8 @@ class RerouteJobControllerTest {
     ErasureLedgerKeys keys;
     CompactionNodeAvailability availability;
     RerouteRunner runner;
+    com.joxette.timeline.StreamService streams;
+    RerouteJobRepository jobsForService;
     MockMvc mvc;
 
     @BeforeEach
@@ -85,7 +87,10 @@ class RerouteJobControllerTest {
         when(ledger.installedAt()).thenReturn(Optional.of(INSTALLED));
         availability = mock(CompactionNodeAvailability.class);
         runner = mock(RerouteRunner.class);
-        RerouteJobService service = new RerouteJobService(jobs, config, index, router, ledger, availability, props, runner);
+        streams = mock(com.joxette.timeline.StreamService.class);
+        when(streams.range(org.mockito.ArgumentMatchers.any())).thenReturn(new com.joxette.timeline.StreamRange(INSTALLED.minusSeconds(86400), null));
+        jobsForService = jobs;
+        RerouteJobService service = new RerouteJobService(jobsForService, config, index, router, ledger, availability, props, runner, streams);
         mvc = MockMvcBuilders.standaloneSetup(new RerouteJobController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
@@ -243,5 +248,59 @@ class RerouteJobControllerTest {
                 .andExpect(jsonPath("$[0].id").value("a"));
         mvc.perform(get("/reroute-jobs/a")).andExpect(status().isOk()).andExpect(jsonPath("$.topic").value("feed.v1"));
         mvc.perform(get("/reroute-jobs/missing")).andExpect(status().isNotFound());
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"2026-06-01T00:00:00Z,202", "2025-06-01T00:00:00Z,400", ",202"})
+    void wholeTopicNeedsConfirmationOnlyForRowsOlderThanTheLedger(String oldest, int expected) throws Exception {
+        when(streams.range(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new com.joxette.timeline.StreamRange(oldest == null ? null : Instant.parse(oldest), null));
+        ResultActions res = submit("{\"topic\":\"feed.v1\",\"wholeTopic\":true}").andExpect(status().is(expected));
+        if (expected == 400) res.andExpect(jsonPath("$.errors[0].field").value("confirmPreLedgerErasures"));
+    }
+
+    @Test
+    void entityOnlyWholeTopicAsksTheRoutedAndSourceTypeTables() throws Exception {
+        config.upsertEntityType("order", 16);
+        config.upsertSource("order", "eo", "entity_only", List.of(new MatcherConfig(null, IdSource.VALUE, "$.id")));
+        submit("{\"topic\":\"eo\",\"wholeTopic\":true,\"sourceTypes\":[\"fixture\"]}").andExpect(status().isBadRequest());
+        verify(streams).range(new com.joxette.timeline.StreamSource.EntityType("order"));
+        verify(streams).range(new com.joxette.timeline.StreamSource.EntityType("fixture"));
+    }
+
+    /** The runner claims the job after the service read it: the claim must survive a cancel and a resume. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"PENDING,cancel", "INTERRUPTED,resume"})
+    void lostRaceKeepsTheClaimedRow(RerouteStatus initial, String op) throws Exception {
+        jobs.insert(job("j1", initial));
+        RerouteJobRepository racing = new RerouteJobRepository(conn) {
+            @Override
+            public java.util.Optional<RerouteJob> find(String id) throws java.sql.SQLException {
+                java.util.Optional<RerouteJob> seen = super.find(id);
+                if (!claimed) {   // after the service's first read, the runner claims it
+                    claimed = true;
+                    RerouteJob j = seen.orElseThrow();
+                    update(new RerouteJob(j.id(), j.topic(), j.from(), j.to(), false, j.scope(), j.sourceTypes(),
+                            RerouteStatus.RUNNING, "node-9", j.createdAt(), INSTALLED, null, "{\"pin\":1}",
+                            new RerouteProgress(3, 10, 5, null, null, null), j.counts(), false, false, false, false, null));
+                }
+                return seen;
+            }
+            boolean claimed;
+        };
+        RerouteJobService svc = new RerouteJobService(racing, config, index, router, ledger, availability, props, runner, streams);
+        if (op.equals("cancel")) {
+            RerouteJob out = svc.cancel("j1");
+            assertThat(out.status()).isEqualTo(RerouteStatus.RUNNING);
+            assertThat(out.cancelRequested()).isTrue();
+        } else {
+            assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> svc.resume("j1")))
+                    .isInstanceOf(com.joxette.api.error.ConflictException.class);
+        }
+        RerouteJob stored = jobs.find("j1").orElseThrow();
+        assertThat(stored.status()).isEqualTo(RerouteStatus.RUNNING);
+        assertThat(stored.node()).isEqualTo("node-9");
+        assertThat(stored.pinnedJson()).isEqualTo("{\"pin\":1}");
+        assertThat(stored.progress().chunksDone()).isEqualTo(3);
     }
 }
