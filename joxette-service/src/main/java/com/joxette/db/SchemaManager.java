@@ -1141,12 +1141,15 @@ public class SchemaManager {
             try (Statement stmt = conn.createStatement()) {
                 stmt.execute("ALTER TABLE " + catalog + ".main." + tableName +
                              " ADD COLUMN IF NOT EXISTS message_type VARCHAR");
-                stmt.execute("ALTER TABLE " + catalog + ".main." + tableName +
-                             " ADD COLUMN IF NOT EXISTS " + IX_STAMP_COLUMN + " VARCHAR");
-                log.debug("Migrated general cassette table {}.main.{}: added message_type, {}", catalog, tableName,
-                        IX_STAMP_COLUMN);
+                log.debug("Migrated general cassette table {}.main.{}: added message_type", catalog, tableName);
             } catch (SQLException e) {
                 log.debug("Migration skipped for {}.main.{} ({})", catalog, tableName, e.getMessage());
+            }
+            try (Statement stmt = conn.createStatement()) {
+                stmt.execute("ALTER TABLE " + catalog + ".main." + tableName +
+                             " ADD COLUMN IF NOT EXISTS " + IX_STAMP_COLUMN + " VARCHAR");
+            } catch (SQLException e) {
+                log.warn("Could not add {} to {}.main.{}: {}", IX_STAMP_COLUMN, catalog, tableName, e.getMessage());
             }
             dropColumnIfExists(conn, catalog + ".main." + tableName, "kafka_value_str");
         }

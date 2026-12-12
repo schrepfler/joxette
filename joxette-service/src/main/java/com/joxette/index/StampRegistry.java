@@ -29,7 +29,8 @@ public final class StampRegistry {
      * @param stampsByTopic topic → its stamps, newest first
      * @param currentFields topic → today's indexed fields
      * @param variantTables cassette table names (no schema) whose metadata column is VARIANT
-     * @param ixStampTables cassette table names (no schema) whose columns include the flat {@code ix_stamp}
+     * @param ixStampTables cassette table names (no schema) whose columns include the flat
+     *                      {@code ix_stamp}
      * @param matcherNames  matcher id → its current name (label), from {@code entity_source_matchers}: labels aren't hashed
      *                      (spec 7.1), so they come from the config table, refreshed with the registry (a matcher write
      *                      reloads the router, whose reload listener invalidates the registry). Unnamed and deleted

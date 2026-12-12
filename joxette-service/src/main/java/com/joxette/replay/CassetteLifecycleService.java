@@ -1136,7 +1136,8 @@ public class CassetteLifecycleService {
      * {@link #exportLakeTables(Path)} during snapshot creation.
      *
      * <p>Each {@code lake/<table>.parquet} file found in the snapshot is loaded via
-     * {@code DELETE FROM} + {@code INSERT INTO … SELECT * FROM read_parquet(…)} in a
+     * {@code DELETE FROM} + {@code INSERT INTO … BY NAME SELECT * FROM read_parquet(…)} (columns added since the
+     * backup, e.g. {@code ix_stamp}, come back NULL) in a
      * single transaction per table, which replaces the table contents atomically
      * without dropping the table (preserving the DuckLake schema metadata).
      *
@@ -1180,7 +1181,7 @@ public class CassetteLifecycleService {
                 try (Statement st = conn.createStatement()) {
                     st.execute("DELETE FROM lake.main." + tableName);
                     st.execute("INSERT INTO lake.main." + tableName +
-                               " SELECT * FROM read_parquet('" + parquet + "')");
+                               " BY NAME SELECT * FROM read_parquet('" + parquet + "')");
                 }
             });
             log.debug("Restore: reloaded lake table {} from {}", tableName, parquet);

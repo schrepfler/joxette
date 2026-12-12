@@ -42,6 +42,7 @@ class StampRegistryLoaderTest {
             }
         }
     }
+
     @Test
     void snapshotListsTablesWithIxStamp() throws Exception {
         try (Connection conn = DuckDBTestSupport.newConnection()) {

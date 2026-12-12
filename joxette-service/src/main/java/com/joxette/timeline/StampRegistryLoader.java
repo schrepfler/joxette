@@ -20,7 +20,8 @@ import java.util.Set;
 /**
  * Loads a {@link StampRegistry.Snapshot} through the timeline's duplicate connections (never the shared monitor). Any
  * query failure (UpstreamUnavailableException, incl. timeout) propagates; {@link StampRegistry} then keeps serving its
- * last good snapshot. {@code ixStampTables} lists tables with the flat {@code ix_stamp} column; {@code variantTables} lists only tables whose {@code metadata} column is VARIANT: JSON-typed tables
+ * last good snapshot. {@code ixStampTables} lists tables with the flat {@code ix_stamp} column;
+ * {@code variantTables} lists only tables whose {@code metadata} column is VARIANT: JSON-typed tables
  * keep NULL metadata (release B), so readers must never use the index there.
  */
 public final class StampRegistryLoader implements StampRegistry.Loader {

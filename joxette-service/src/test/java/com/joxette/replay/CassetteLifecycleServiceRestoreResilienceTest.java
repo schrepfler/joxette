@@ -144,6 +144,24 @@ class CassetteLifecycleServiceRestoreResilienceTest {
     }
 
     @Test
+    void restoreSnapshot_ofABackupWithoutIxStamp_restoresIntoAMigratedTableWithNullIxStamp() throws Exception {
+        // the snapshot of setUp() predates ix_stamp; the live table has since been migrated
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("ALTER TABLE lake.main.general_seed_topic ADD COLUMN ix_stamp VARCHAR");
+            st.execute("UPDATE lake.main.general_seed_topic SET ix_stamp = 'live'");
+        }
+
+        service.restoreSnapshot(SNAPSHOT_NAME);
+
+        assertThat(countRows("general_seed_topic")).isEqualTo(1L);
+        try (Statement st = duckDB.createStatement();
+             ResultSet rs = st.executeQuery("SELECT ix_stamp FROM lake.main.general_seed_topic")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isNull();
+        }
+    }
+
+    @Test
     void restoreSnapshot_whenResumeFailsAfterVerificationFailure_originalExceptionSurvives() throws SQLException {
         // Corrupt the stored row_counts so verifyRestoredRowCounts() detects a
         // mismatch and throws SnapshotVerificationException from the try block.
