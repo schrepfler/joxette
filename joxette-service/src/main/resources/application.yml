@@ -265,6 +265,9 @@ joxette:
     #                 # independent of the 'replay' role in joxette.roles — both must allow replay
     max-scheduled: 50
 
+  timeline:
+    # server-timing: false   # true adds Server-Timing: wait, query, build, serialize to the JSON timeline reads (docs/stream-timeline.md)
+
   cors:
     allowed-origins:
       - http://localhost:5173

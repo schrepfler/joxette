@@ -508,6 +508,8 @@ Filters: repeatable `filter=<dim|hide|only>:<key>:<value>` on density, events, v
 
 All of them run on per-query `duplicate()`s of `streamsDuckDbConnection` (10 s timeout including queue wait, 503 on timeout), never on the shared connection: density, events, `/fields`, `/values`, `/range` and follow probes share 8 platform threads; `/record` has its own 2.
 
+With `joxette.timeline.server-timing=true` (default off) the JSON reads (density, events, values, range, fields, header-keys; not follow/record) add `Server-Timing: wait, query, build, serialize` (`RequestTiming`, see the docs).
+
 Entity replay shaping params:
 - `output` = `events` (default) \| `state` (fold to current-state JSON; `state_fold` = `merge_patch` \| `last_value` \| `last_per_topic`) \| `diff` (per-event field deltas)
 - `response_format` = `events` (default) \| `timeline` (bucketed by `timeline_bucket` = `MINUTE`/`HOUR`/`DAY`, auto) \| `portrait` (compact summary) — JSON only

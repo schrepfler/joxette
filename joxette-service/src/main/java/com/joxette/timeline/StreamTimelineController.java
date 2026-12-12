@@ -12,7 +12,12 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import com.joxette.config.JoxetteProperties;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,7 +25,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.function.Supplier;
 
 @Tag(name = "Stream Timeline", description = "Density, events and live follow over recorded topics or one entity, "
         + "for the unified stream timeline. Reads the cassettes on a duplicated connection with a 10 s timeout.")
@@ -32,10 +39,40 @@ public class StreamTimelineController {
     private final StreamFollowService follow;
     private final BackgroundTaskRegistry tasks;
 
+    private final JoxetteProperties properties;
+    private final ObjectMapper json;
+
+    /** Server-Timing off. */
     public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks) {
+        this(service, follow, tasks, new JoxetteProperties(), null);
+    }
+
+    @Autowired
+    public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks,
+                                    JoxetteProperties properties, ObjectMapper json) {
         this.service = service;
         this.follow = follow;
         this.tasks = tasks;
+        this.properties = properties;
+        this.json = json;
+    }
+
+    /**
+     * Flag off: the DTO as ever (Spring serializes it). Flag on: runs the call under a {@link RequestTiming}, serializes the
+     * body itself with the application mapper (same bytes Spring would write) and adds {@code Server-Timing}. Errors
+     * propagate untouched.
+     */
+    private <T> ResponseEntity<?> respond(Supplier<T> call) {
+        if (!properties.getTimeline().isServerTiming() || json == null) return ResponseEntity.ok(call.get());
+        RequestTiming timing = new RequestTiming();
+        T body = RequestTiming.measure(timing, call);
+        long t0 = System.nanoTime();
+        byte[] bytes = json.writeValueAsBytes(body);
+        timing.setSerialize(Duration.ofNanos(System.nanoTime() - t0));
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .header("Server-Timing", timing.header())
+                .body(bytes);
     }
 
     @Operation(summary = "Event counts per lane, colour and bucket",
@@ -49,7 +86,8 @@ public class StreamTimelineController {
                     array = @ArraySchema(schema = @Schema(type = "string")))
     })
     @GetMapping("/density")
-    public DensityResponse density(
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = DensityResponse.class)))
+    public ResponseEntity<?> density(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
@@ -62,7 +100,7 @@ public class StreamTimelineController {
             HttpServletRequest request) {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy,
                 request.getParameterValues("filter"), request.getParameterValues("pinned"), from, to);
-        return service.density(q, step);
+        return respond(() -> service.density(q, step));
     }
 
     @Operation(summary = "Events in time order, paged",
@@ -76,7 +114,8 @@ public class StreamTimelineController {
                     array = @ArraySchema(schema = @Schema(type = "string")))
     })
     @GetMapping("/events")
-    public StreamEventPage events(
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = StreamEventPage.class)))
+    public ResponseEntity<?> events(
             @RequestParam(required = false) String topics,
             @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
@@ -90,7 +129,7 @@ public class StreamTimelineController {
             HttpServletRequest request) {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null,
                 request.getParameterValues("dim"), from, to);
-        return service.events(q, limit, cursor, StreamFind.parse(find));
+        return respond(() -> service.events(q, limit, cursor, StreamFind.parse(find)));
     }
 
     @Operation(summary = "JSON paths detected in recent values",
@@ -98,7 +137,8 @@ public class StreamTimelineController {
                     + "only the $.a.b[0] subset; arrays by their first element. Also returns the entity types routed from the source "
                     + "topics and whether any sampled row has a message type (the UI's default grouping).")
     @GetMapping("/fields")
-    public FieldsResponse fields(
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = FieldsResponse.class)))
+    public ResponseEntity<?> fields(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
@@ -106,7 +146,7 @@ public class StreamTimelineController {
             @RequestParam Instant to,
             @Parameter(description = "Rows to sample, newest first (1-5000)")
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample) {
-        return service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample);
+        return respond(() -> service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample));
     }
 
     @Operation(summary = "Most common values of one dimension",
@@ -117,7 +157,8 @@ public class StreamTimelineController {
                     + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
             array = @ArraySchema(schema = @Schema(type = "string")))
     @GetMapping("/values")
-    public ValuesResponse values(
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = ValuesResponse.class)))
+    public ResponseEntity<?> values(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
@@ -129,7 +170,7 @@ public class StreamTimelineController {
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_VALUES) int limit,
             HttpServletRequest request) {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, null, null, request.getParameterValues("filter"), null, from, to);
-        return service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to);
+        return respond(() -> service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to));
     }
 
     @Operation(summary = "Header keys in a source's rows",
@@ -138,7 +179,8 @@ public class StreamTimelineController {
                     + "by rows carrying them, then key, with the share of rows read carrying each, its distinct values "
                     + "(capped at 1000) and up to 5 values of at most 128 characters.")
     @GetMapping("/header-keys")
-    public HeaderKeysResponse headerKeys(
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = HeaderKeysResponse.class)))
+    public ResponseEntity<?> headerKeys(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType,
@@ -148,7 +190,7 @@ public class StreamTimelineController {
             @RequestParam(required = false) String q,
             @Parameter(description = "Keys to return (1-50)")
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit) {
-        return service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit);
+        return respond(() -> service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit));
     }
 
     @Operation(summary = "Names for a matcher:<type> dimension",
@@ -169,11 +211,12 @@ public class StreamTimelineController {
             description = "First and last Kafka timestamps of the source's recorded rows, for fitting the view; "
                     + "both null when it has none. Same source params and checks as the other timeline reads.")
     @GetMapping("/range")
-    public StreamRange range(
+    @ApiResponse(responseCode = "200", content = @Content(schema = @Schema(implementation = StreamRange.class)))
+    public ResponseEntity<?> range(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType) {
-        return service.range(StreamSource.parse(topics, entity, entityType));
+        return respond(() -> service.range(StreamSource.parse(topics, entity, entityType)));
     }
 
     @Operation(summary = "One event's full value and headers",

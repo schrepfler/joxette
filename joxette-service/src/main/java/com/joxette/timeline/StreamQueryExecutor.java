@@ -140,14 +140,19 @@ public final class StreamQueryExecutor implements AutoCloseable {
         Run run = new Run();
         live.add(run);
         Future<T> future;
+        RequestTiming timing = RequestTiming.current();   // the pool thread cannot see the caller's ScopedValue binding
+        long submittedNs = System.nanoTime();
         try {
             future = executor.submit(() -> {
+                long startedNs = System.nanoTime();
+                if (timing != null) timing.addWait(Duration.ofNanos(startedNs - submittedNs));
                 if (run.cancelled.get() || System.nanoTime() - deadlineNs >= 0) throw new TimeoutException("queued");
                 run.running.set(true);
                 active.incrementAndGet();
                 try {
                     return execute(q, mapper, run, httpTimeoutFromRemaining ? deadline.remaining() : budget);
                 } finally {
+                    if (timing != null) timing.addQuery(Duration.ofNanos(System.nanoTime() - startedNs));
                     active.decrementAndGet();
                     run.finished.set(true);
                     run.closeConnection();

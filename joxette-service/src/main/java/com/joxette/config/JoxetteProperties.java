@@ -28,6 +28,7 @@ public class JoxetteProperties {
     private Security security = new Security();
     private Telemetry telemetry = new Telemetry();
     private Index index = new Index();
+    private Timeline timeline = new Timeline();
 
     /**
      * This node's roles ({@code JOXETTE_ROLES}, comma-separated). Unset, empty or {@code all}
@@ -1521,8 +1522,23 @@ public class JoxetteProperties {
                 || compactionScheduled();
     }
 
+    /** Stream timeline options ({@code joxette.timeline.*}). */
+    public static class Timeline {
+        /**
+         * Adds a {@code Server-Timing: wait, query, build, serialize} header to the JSON timeline responses (density, events,
+         * values, range, fields, header-keys), for reading the server/transport split in browser devtools. Default off.
+         */
+        private boolean serverTiming = false;
+
+        public boolean isServerTiming() { return serverTiming; }
+        public void setServerTiming(boolean serverTiming) { this.serverTiming = serverTiming; }
+    }
+
     public Telemetry getTelemetry() { return telemetry; }
     public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }
+
+    public Timeline getTimeline() { return timeline; }
+    public void setTimeline(Timeline timeline) { this.timeline = timeline == null ? new Timeline() : timeline; }
 
     public Index getIndex() { return index; }
     public void setIndex(Index index) { this.index = index == null ? new Index() : index; }

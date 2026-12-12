@@ -339,6 +339,8 @@ Toxiproxy, Jackson 3 (`tools.jackson`), Maven.
 
 ### Task 10: `Server-Timing` on timeline responses (product code)
 
+> Moved: implemented as Task 9 of the flat-index-stamp plan (docs/superpowers/plans/2026-12-11-flat-index-stamp.md).
+
 **Files:**
 - Modify: `joxette-service/src/main/java/com/joxette/config/JoxetteProperties.java` (`timeline.serverTiming`, default false),
   `joxette-service/src/main/java/com/joxette/timeline/StreamTimelineController.java` and the service methods behind

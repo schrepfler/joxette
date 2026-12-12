@@ -21,6 +21,18 @@ not from DuckDB.
   SQL and paths are never returned to the client. The executor logs them at WARN; the global exception handler also
   logs each 503 at ERROR with its cause chain.
 
+### Server-Timing
+
+With `joxette.timeline.server-timing=true` (default off), the JSON responses of `/density`, `/events`, `/values`, `/range`,
+`/fields` and `/header-keys` carry `Server-Timing: wait;dur=…, query;dur=…, build;dur=…, serialize;dur=…` (milliseconds).
+`wait` is the time the request's statements queued for a pool thread; `query` is their on-thread time, execution plus
+fetching and mapping rows (value decoding is inside it); `build` is the service's remaining work (lanes, `other`, cursors);
+`serialize` is writing the response body. Not sent on `/follow`, `/record`, `/matchers` or errors. With the flag on the
+controller serializes the body itself (same bytes as without it). Read it in browser devtools: Network, select the request,
+Timing tab (Server Timing section); the rest of the request's total (queueing, stalled, waiting, content download) is browser
+and transport. If `wait` + `query` + `build` + `serialize` is at least 90 % of the request's total on a realistic deployment,
+a WebSocket transport would not help.
+
 ## Endpoints
 
 | Endpoint | Notes |
