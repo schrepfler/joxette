@@ -1383,6 +1383,12 @@ public class CassetteLifecycleService {
      * swap them in, in one transaction: delete the types' rows and insert the scratch rows. A missing table is skipped
      * (its type ends with no rows). No orphaned-file recovery and no {@code CHECKPOINT}.
      *
+     * <p>Deletes that commit between the scan and the swap: an id erased since the scan started (entity_erasures) is
+     * left out of the swap; a type truncated since then (a watermark of its incarnation) or deleted or re-created
+     * meanwhile is not swapped at all, its rows stay as they were. Retention deletes in that window are not detected:
+     * the swap may restore registry rows for ids retention just removed, or bounds older than their rows (stale
+     * entries only, no data comes back).
+     *
      * <p>The result is <b>always approximate</b> when a type was rebuilt: ingest increments of those types whose lake
      * rows commit after the scan's snapshot and whose upserts land before the swap are lost by it, and upserts still
      * pending at the swap for rows the scan already counted are added twice. Telling these apart would need the
@@ -1437,8 +1443,23 @@ public class CassetteLifecycleService {
     }
 
     private long rebuildTypesUnrecorded(List<String> types, Connection rerouteConn) throws SQLException {
+        // Taken before the scan: erasures, truncations and type deletes from here on may be missing from its snapshot
+        Instant scanStart = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        Map<String, OffsetDateTime> incarnations = new java.util.HashMap<>();
         // 1. Lake work on the reroute connection only
         synchronized (rerouteConn) {
+            try (PreparedStatement ps = rerouteConn.prepareStatement(
+                    "SELECT created_at FROM entity_type_configs WHERE entity_type = ?")) {
+                for (String type : types) {
+                    ps.setString(1, type);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) incarnations.put(type, rs.getObject(1, OffsetDateTime.class));
+                    }
+                }
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: incarnations");
+                throw e;
+            }
             try (Statement st = rerouteConn.createStatement()) {
                 st.execute("CREATE OR REPLACE TABLE " + REBUILD_SCRATCH + " (entity_type VARCHAR, entity_id VARCHAR, "
                         + "first_seen TIMESTAMPTZ, last_seen TIMESTAMPTZ, message_count BIGINT, source_topics VARCHAR[], "
@@ -1479,14 +1500,21 @@ public class CassetteLifecycleService {
             synchronized (duckDB) {
                 try (Statement st = duckDB.createStatement()) {
                     st.execute("BEGIN TRANSACTION");
-                    try (PreparedStatement ps = duckDB.prepareStatement("DELETE FROM known_entities WHERE entity_type = ?")) {
-                        for (String type : types) {
+                    rows = 0;
+                    for (String type : types) {
+                        if (!swappable(type, incarnations.get(type), scanStart)) continue;
+                        dropErasedSince(type, scanStart);
+                        try (PreparedStatement ps = duckDB.prepareStatement("DELETE FROM known_entities WHERE entity_type = ?")) {
                             ps.setString(1, type);
                             ps.executeUpdate();
                         }
+                        try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO known_entities (entity_type, "
+                                + "entity_id, first_seen, last_seen, message_count, source_topics, last_message_type) "
+                                + "SELECT * FROM " + REBUILD_SCRATCH + " WHERE entity_type = ?")) {
+                            ps.setString(1, type);
+                            rows += ps.executeUpdate();
+                        }
                     }
-                    rows = st.executeUpdate("INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen, "
-                            + "message_count, source_topics, last_message_type) SELECT * FROM " + REBUILD_SCRATCH);
                     st.execute("COMMIT");
                 } catch (SQLException e) {
                     DuckDbSession.rollbackQuietly(duckDB, "rebuildKnownEntities: swap");
@@ -1505,6 +1533,69 @@ public class CassetteLifecycleService {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the swap may replace {@code type}'s rows: the type still has the incarnation it had before the scan (not
+     * deleted, not deleted and re-created) and no truncation watermark of that incarnation was written since the scan
+     * started. Otherwise the scan may hold rows that are gone, and the type's registry rows are left as they are.
+     * Must be called inside {@code synchronized(duckDB)}.
+     */
+    private boolean swappable(String type, OffsetDateTime incarnation, Instant scanStart) throws SQLException {
+        OffsetDateTime now;
+        try (PreparedStatement ps = duckDB.prepareStatement(
+                "SELECT created_at FROM entity_type_configs WHERE entity_type = ?")) {
+            ps.setString(1, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                now = rs.next() ? rs.getObject(1, OffsetDateTime.class) : null;
+            }
+        }
+        if (incarnation == null || now == null || !now.toInstant().equals(incarnation.toInstant())) {
+            log.warn("rebuildKnownEntities: entity type '{}' was deleted or re-created during the rebuild; its rows "
+                    + "are left as they are", type);
+            return false;
+        }
+        Optional<Instant> truncated = com.joxette.erasure.ErasureLedger.latestTruncation(duckDB, type);
+        if (truncated.isPresent() && !truncated.get().isBefore(scanStart)) {
+            log.warn("rebuildKnownEntities: entity type '{}' was truncated during the rebuild; its rows are left as "
+                    + "they are", type);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Removes from the scratch table the ids of {@code type} erased since the scan started, so the swap can't bring an
+     * erased id back. An erasure writes its ledger row before it deletes anything, so one whose registry row is already
+     * gone is in the ledger by now. Candidates are the scratch ids the registry no longer has (an erased id still in
+     * the registry is removed by the erasure's own registry delete after the swap), digested only when the ledger has
+     * an erasure of the type since the scan. Must be called inside {@code synchronized(duckDB)}.
+     */
+    private void dropErasedSince(String type, Instant scanStart) throws SQLException {
+        if (erasureLedger == null) return;
+        Set<String> erased = erasureLedger.erasedSince(duckDB, type, scanStart, () -> {
+            List<String> ids = new ArrayList<>();
+            try (PreparedStatement ps = duckDB.prepareStatement("SELECT s.entity_id FROM " + REBUILD_SCRATCH + " s "
+                    + "WHERE s.entity_type = ? AND NOT EXISTS (SELECT 1 FROM known_entities k "
+                    + "WHERE k.entity_type = s.entity_type AND k.entity_id = s.entity_id)")) {
+                ps.setString(1, type);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) ids.add(rs.getString(1));
+                }
+            }
+            return ids;
+        });
+        if (erased.isEmpty()) return;
+        try (PreparedStatement ps = duckDB.prepareStatement(
+                "DELETE FROM " + REBUILD_SCRATCH + " WHERE entity_type = ? AND entity_id = ?")) {
+            for (String id : erased) {
+                ps.setString(1, type);
+                ps.setString(2, id);
+                ps.executeUpdate();
+            }
+        }
+        log.info("rebuildKnownEntities: {} id(s) of entity type '{}' erased during the rebuild were left out",
+                erased.size(), type);
     }
 
     private long rebuildKnownEntitiesUnrecorded(boolean recoverOrphanedFiles) throws SQLException {

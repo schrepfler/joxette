@@ -19,6 +19,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
@@ -61,6 +63,7 @@ class CassetteLifecycleServiceRebuildTest {
     DuckLakeWriteChannel writeChannel;
     CassetteLifecycleService service;
     KnownEntitiesRepository repo;
+    ErasureLedger ledger;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -81,7 +84,7 @@ class CassetteLifecycleServiceRebuildTest {
         writeChannel.start();
         service = new CassetteLifecycleService(duckDB, props, config, Optional.empty(), coordinator, new ObjectMapper(),
                 locks, writeChannel, new EntityIndexScrubService(duckDB, locks));
-        ErasureLedger ledger = new ErasureLedger(duckDB, props);
+        ledger = new ErasureLedger(duckDB, props);
         ledger.initialize();
         service.setErasureLedger(ledger);
         repo = new KnownEntitiesRepository(DSL.using(duckDB, SQLDialect.DUCKDB));
@@ -135,6 +138,68 @@ class CassetteLifecycleServiceRebuildTest {
 
         assertThat(count(TYPE, "o1")).isEqualTo(9);
         assertThat(scalar("SELECT count(*) FROM known_entities_rebuilds")).isZero();
+    }
+
+    /**
+     * A GDPR erasure (the real path: ledger row, lake delete, registry delete) between the scan and the swap: the erased
+     * id stays out of the registry; the type's other ids are rebuilt. Also when the id had been erased before the
+     * rebuild (re-recorded since), so its ledger row predates the scan until the new erasure refreshes it.
+     */
+    @ParameterizedTest(name = "erased before the rebuild too: {0}")
+    @ValueSource(booleans = {false, true})
+    void anErasureBetweenTheScanAndTheSwapIsNotUndone(boolean erasedBefore) throws Exception {
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, "m", TOPIC, 0, 1, T0, T0, null, new byte[0]);
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o2", 2, "m", TOPIC, 0, 2, T0, T0, null, new byte[0]);
+        seed(TYPE, "o2", 1);
+        if (erasedBefore) {
+            ledger.recordErasure(TYPE, "o2");
+            try (Statement st = duckDB.createStatement()) {
+                st.execute("UPDATE entity_erasures SET erased_at = TIMESTAMPTZ '2020-01-01 00:00:00+00'");
+            }
+        }
+        service.afterRebuildScan(() -> {
+            try {
+                service.deleteEntityFromCassette(TYPE, "o2");
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        RebuildResult result = service.rebuildKnownEntities(Set.of(TYPE), rerouteConn);
+
+        assertThat(exists(TYPE, "o2")).as("the erased id").isFalse();
+        assertThat(count(TYPE, "o1")).isEqualTo(1);
+        assertThat(result).isEqualTo(new RebuildResult(1, true));
+    }
+
+    /** A type truncated, or deleted and re-created, between the scan and the swap keeps its registry rows as they are. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"truncated", "re-created"})
+    void aTypeChangedBetweenTheScanAndTheSwapIsNotSwapped(String change) throws Exception {
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, "m", TOPIC, 0, 1, T0, T0, null, new byte[0]);
+        DuckDBTestSupport.insertEntityRow(duckDB, OTHER, "p1", 2, "m", TOPIC, 0, 2, T0, T0, null, new byte[0]);
+        seed(TYPE, "o1", 99);
+        seed(TYPE, "stale", 7);
+        seed(OTHER, "p1", 42);
+        service.afterRebuildScan(() -> {
+            try (Statement st = duckDB.createStatement()) {
+                if (change.equals("truncated")) {
+                    ledger.recordTruncation(TYPE, Instant.now());
+                } else {
+                    st.execute("UPDATE entity_type_configs SET created_at = now() + INTERVAL 1 SECOND "
+                            + "WHERE entity_type = '" + TYPE + "'");
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        RebuildResult result = service.rebuildKnownEntities(Set.of(TYPE, OTHER), rerouteConn);
+
+        assertThat(count(TYPE, "o1")).isEqualTo(99);
+        assertThat(count(TYPE, "stale")).isEqualTo(7);
+        assertThat(count(OTHER, "p1")).as("the other type is rebuilt").isEqualTo(1);
+        assertThat(result).isEqualTo(new RebuildResult(1, true));
     }
 
     /** While the scan holds the reroute connection, ingest's upsert on the shared connection still completes. */
