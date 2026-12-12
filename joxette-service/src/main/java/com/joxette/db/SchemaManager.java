@@ -185,6 +185,9 @@ public class SchemaManager {
     private static final String PROBE_SCHEMA =
             "{\"entities\":{\"e\":\"VARCHAR\"},\"fields\":{\"n\":\"BIGINT\",\"s\":\"VARCHAR\"},\"stamp\":\"VARCHAR\"}";
 
+    /** Flat copy of the row's metadata stamp (general tables only); see docs/metadata-index.md. */
+    public static final String IX_STAMP_COLUMN = "ix_stamp";
+
     public SchemaManager(DuckLakeManager duckLakeManager, JoxetteProperties properties) {
         this.duckLakeManager = duckLakeManager;
         this.properties      = properties;
@@ -776,6 +779,7 @@ public class SchemaManager {
                 kafka_key       BLOB,
                 kafka_value     BLOB,
                 metadata        %s,
+                ix_stamp        VARCHAR,
                 headers         STRUCT(key VARCHAR, value VARCHAR)[],
                 message_type    VARCHAR
             )
@@ -1137,7 +1141,10 @@ public class SchemaManager {
             try (Statement stmt = conn.createStatement()) {
                 stmt.execute("ALTER TABLE " + catalog + ".main." + tableName +
                              " ADD COLUMN IF NOT EXISTS message_type VARCHAR");
-                log.debug("Migrated general cassette table {}.main.{}: added message_type", catalog, tableName);
+                stmt.execute("ALTER TABLE " + catalog + ".main." + tableName +
+                             " ADD COLUMN IF NOT EXISTS " + IX_STAMP_COLUMN + " VARCHAR");
+                log.debug("Migrated general cassette table {}.main.{}: added message_type, {}", catalog, tableName,
+                        IX_STAMP_COLUMN);
             } catch (SQLException e) {
                 log.debug("Migration skipped for {}.main.{} ({})", catalog, tableName, e.getMessage());
             }

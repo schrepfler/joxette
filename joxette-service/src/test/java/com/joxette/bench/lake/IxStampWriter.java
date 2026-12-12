@@ -31,6 +31,7 @@ public final class IxStampWriter {
     /** {@link SchemaManager#generalCassetteDdl} (VARIANT metadata) with {@code ix_stamp VARCHAR} after {@code metadata}. */
     public static String ddl(String table) {
         String ddl = SchemaManager.generalCassetteDdl("lake", table, "VARIANT");
+        if (ddl.contains(COLUMN)) return ddl; // production's DDL carries ix_stamp itself since the schema task
         Matcher m = METADATA_COLUMN.matcher(ddl);
         if (!m.find()) throw new IllegalStateException("no metadata VARIANT column in the general DDL:\n" + ddl);
         String out = m.replaceFirst("$0\n$1" + COLUMN + "$2VARCHAR,");

@@ -43,6 +43,24 @@ class StampRegistryLoaderTest {
         }
     }
     @Test
+    void snapshotListsTablesWithIxStamp() throws Exception {
+        try (Connection conn = DuckDBTestSupport.newConnection()) {
+            DuckDBTestSupport.createGeneralCassetteTable(conn, "stamped");
+            DuckDBTestSupport.createGeneralCassetteTable(conn, "bare");
+            try (java.sql.Statement st = conn.createStatement()) {
+                st.execute("ALTER TABLE lake.main.general_stamped ADD COLUMN ix_stamp VARCHAR");
+            }
+
+            try (Connection base = ((DuckDBConnection) conn).duplicate();
+                 StreamQueryExecutor executor = new StreamQueryExecutor(base, Duration.ofSeconds(5), 1)) {
+                StampRegistry.Snapshot s = new StampRegistryLoader(executor).load();
+
+                assertThat(s.ixStampTables()).containsExactly("general_stamped");
+            }
+        }
+    }
+
+    @Test
     void ordersStampsNewestFirst_andSkipsACorruptStampRow_whichThenCountsAsUnknown() throws Exception {
         try (Connection conn = DuckDBTestSupport.newConnection()) {
             IndexedFieldConfig status = new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING);
