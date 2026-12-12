@@ -1345,10 +1345,30 @@ public class CassetteLifecycleService {
      * @throws SQLException if any DB operation fails
      */
     public long rebuildKnownEntities(boolean recoverOrphanedFiles) throws SQLException {
+        return rebuildRecorded(recoverOrphanedFiles, null);
+    }
+
+    /**
+     * Rebuilds the {@code known_entities} rows of {@code entityTypes} only, from their {@code lake.main.entity_<type>}
+     * tables, as {@link #rebuildKnownEntities(boolean)} does for every type (without orphaned-file recovery): the rows
+     * of these types are replaced, every other type's rows are left as they are. Recorded in
+     * {@code known_entities_rebuilds} like the full rebuild. A whole-topic re-route job ends with it for its routed
+     * types (spec 11.9, rebuild delta 5.3/5.7), which settles the bounds, {@code source_topics} and
+     * {@code last_message_type} its deltas never shrink.
+     *
+     * @return number of entity rows written
+     */
+    public long rebuildKnownEntities(Set<String> entityTypes) throws SQLException {
+        entityTypes.forEach(com.joxette.db.SchemaManager::validateEntityType);
+        return rebuildRecorded(false, new java.util.TreeSet<>(entityTypes));
+    }
+
+    /** {@code onlyTypes} null: every configured type, and the whole registry is replaced. */
+    private long rebuildRecorded(boolean recoverOrphanedFiles, Set<String> onlyTypes) throws SQLException {
         // Spec 11.7: known_entities_rebuilds marks the run (start, then end even when it fails)
         Instant started = erasureLedger == null ? null : erasureLedger.recordRebuildStart();
         try {
-            return rebuildKnownEntitiesUnrecorded(recoverOrphanedFiles);
+            return rebuildKnownEntitiesUnrecorded(recoverOrphanedFiles, onlyTypes);
         } finally {
             if (started != null) {
                 try {
@@ -1360,17 +1380,20 @@ public class CassetteLifecycleService {
         }
     }
 
-    private long rebuildKnownEntitiesUnrecorded(boolean recoverOrphanedFiles) throws SQLException {
-        List<String> entityTypes = configRepo.listEntityTypes().stream()
+    private long rebuildKnownEntitiesUnrecorded(boolean recoverOrphanedFiles, Set<String> onlyTypes) throws SQLException {
+        List<String> entityTypes = onlyTypes != null ? List.copyOf(onlyTypes) : configRepo.listEntityTypes().stream()
                 .map(etc -> etc.entityType())
                 .toList();
 
         long total = 0;
         synchronized (duckDB) {
             // Flush any DuckLake inline-buffer data to Parquet so the entity-cassette
-            // tables are fully readable before we scan them.
-            try (Statement st = duckDB.createStatement()) {
-                st.execute("CALL ducklake_flush_inlined_data('lake')");
+            // tables are fully readable before we scan them (only their tables for a per-type rebuild).
+            List<String> flushes = onlyTypes == null ? List.of("CALL ducklake_flush_inlined_data('lake')")
+                    : entityTypes.stream().map(t -> "CALL ducklake_flush_inlined_data('lake', table_name => 'entity_"
+                            + t + "')").toList();
+            for (String flush : flushes) try (Statement st = duckDB.createStatement()) {
+                st.execute(flush);
             } catch (SQLException e) {
                 // Non-fatal: inline data is still queryable even without a flush.
                 // Log and continue so the rebuild proceeds with whatever is visible.
@@ -1388,9 +1411,19 @@ public class CassetteLifecycleService {
                 throw e;
             }
 
-            // Wipe the registry first so stale (deleted) entries are removed
-            try (Statement st = duckDB.createStatement()) {
-                st.execute("DELETE FROM known_entities");
+            // Wipe the registry first (only the rebuilt types' rows for a per-type rebuild) so stale (deleted)
+            // entries are removed
+            if (onlyTypes == null) {
+                try (Statement st = duckDB.createStatement()) {
+                    st.execute("DELETE FROM known_entities");
+                }
+            } else {
+                try (PreparedStatement ps = duckDB.prepareStatement("DELETE FROM known_entities WHERE entity_type = ?")) {
+                    for (String entityType : entityTypes) {
+                        ps.setString(1, entityType);
+                        ps.executeUpdate();
+                    }
+                }
             }
 
             for (String entityType : entityTypes) {
@@ -1427,16 +1460,23 @@ public class CassetteLifecycleService {
                 // A bound ? in the SELECT list of INSERT...SELECT...GROUP BY confuses DuckDB's
                 // query planner (especially when the source is read_parquet), causing it to
                 // collapse all rows into a single group instead of grouping by entity_id.
+                // message_count counts rows (copies included, as ingest and the re-route deltas do);
+                // last_message_type is the newest row's, as ingest's last write leaves it.
                 String sql = """
-                        INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen)
-                        SELECT '%s', entity_id, MIN(recorded_at), MAX(recorded_at)
+                        INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen,
+                                                    message_count, source_topics, last_message_type)
+                        SELECT '%s', entity_id, MIN(recorded_at), MAX(recorded_at), COUNT(*),
+                               list_sort(list_distinct(list(topic))), arg_max_null(message_type, recorded_at)
                         FROM %s
                         WHERE entity_id IS NOT NULL AND recorded_at IS NOT NULL
                         GROUP BY entity_id
                         ON CONFLICT (entity_type, entity_id)
                         DO UPDATE SET
-                            first_seen = LEAST(known_entities.first_seen, excluded.first_seen),
-                            last_seen  = GREATEST(known_entities.last_seen, excluded.last_seen)
+                            first_seen        = LEAST(known_entities.first_seen, excluded.first_seen),
+                            last_seen         = GREATEST(known_entities.last_seen, excluded.last_seen),
+                            message_count     = excluded.message_count,
+                            source_topics     = excluded.source_topics,
+                            last_message_type = excluded.last_message_type
                         """.formatted(entityType, dataSource);
 
                 try (Statement st = duckDB.createStatement()) {
