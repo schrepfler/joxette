@@ -199,6 +199,27 @@ public class DuckDBConfig {
     }
 
     /**
+     * Re-route jobs' connection (planning, reading chunks, computing desired rows): their scans of whole windows reach
+     * object storage and their temporary tables ({@code rr_positions}, {@code rr_stored_<type>}) live per connection,
+     * so they run here, synchronized on this connection, never on the shared monitor. {@code http_timeout} = 30 s
+     * (per connection) so a wedged object-storage call gives up instead of holding the job.
+     */
+    @Bean(destroyMethod = "close")
+    public Connection rerouteDuckDbConnection(Connection duckDbConnection) throws SQLException {
+        Connection connection = ((DuckDBConnection) duckDbConnection).duplicate();
+        try (Statement st = connection.createStatement()) {
+            st.execute("SET http_timeout = " + REROUTE_HTTP_TIMEOUT_SECONDS);
+        } catch (SQLException e) {
+            connection.close();
+            throw e;
+        }
+        return connection;
+    }
+
+    /** {@code http_timeout} (seconds) of {@link #rerouteDuckDbConnection}. */
+    static final int REROUTE_HTTP_TIMEOUT_SECONDS = 30;
+
+    /**
      * jOOQ {@link DSLContext} backed by the shared DuckDB connection.
      *
      * <p>{@link SQLDialect#DUCKDB} enables DuckDB-specific SQL rendering

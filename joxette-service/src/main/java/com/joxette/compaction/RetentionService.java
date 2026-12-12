@@ -403,6 +403,24 @@ public class RetentionService {
     }
 
     /**
+     * The cutoff entity retention applies to {@code type} at {@code now} (rows with {@code recorded_at} before it are
+     * deleted), read from {@code entity_type_configs.retention_days} on the caller's connection; empty when the type
+     * has no retention or is unknown. A re-route apply reads it inside its transaction (spec 11.8).
+     */
+    public static java.util.Optional<Instant> entityRetentionCutoff(Connection conn, String type, Instant now)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT retention_days FROM entity_type_configs WHERE entity_type = ?")) {
+            ps.setString(1, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return java.util.Optional.empty();
+                int days = rs.getInt(1);
+                return rs.wasNull() ? java.util.Optional.empty() : java.util.Optional.of(cutoff(now, days).toInstant());
+            }
+        }
+    }
+
+    /**
      * Spec 8.3 (metadata index): topics whose general rows outlive the entity rows this run deletes, i.e. the topics of
      * the expiring entity rows whose general table exists, unless this run's topic retention already deleted those
      * general rows: it ran for the topic ({@code topicsRetained}: configured, not entity_only, not skipped for a lock or

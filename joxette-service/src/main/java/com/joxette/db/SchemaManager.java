@@ -133,7 +133,7 @@ public class SchemaManager {
      * Matcher-editor spec 11.7/11.8 (P1): the deletion ledger. Plain DuckDB tables of the process's config database: the
      * guarantee is single-process until the shared coordination state of spec 19. Digests are keyed HMACs, never the id.
      * Keep each column on one line, with no multi-line string defaults: the snapshot-restore stripper
-     * ({@code CassetteLifecycleService.excludeDeletionLedgerFromRestore}) drops these tables' CREATE/COPY line by line.
+     * ({@code CassetteLifecycleService.excludePreservedTablesFromRestore}) drops these tables' CREATE/COPY line by line.
      */
     public static final List<String> ERASURE_LEDGER_DDL = List.of("""
             CREATE TABLE IF NOT EXISTS entity_erasures (
@@ -163,6 +163,36 @@ public class SchemaManager {
             )""");
 
     /**
+     * Re-route jobs (spec 11.12): a plain config table of the process's database. {@code scope}, {@code source_types},
+     * {@code pinned}, {@code progress}, {@code counts} and {@code error} are JSON; {@code from_ts}/{@code to_ts} are NULL
+     * for a whole-topic job. A snapshot restore leaves it as it is ({@link #RESTORE_PRESERVED_TABLES}): keep each column
+     * on one line, as for {@link #ERASURE_LEDGER_DDL}.
+     */
+    public static final String REROUTE_JOBS_DDL = """
+            CREATE TABLE IF NOT EXISTS reroute_jobs (
+                id                          VARCHAR PRIMARY KEY,
+                topic                       VARCHAR NOT NULL,
+                from_ts                     TIMESTAMPTZ,
+                to_ts                       TIMESTAMPTZ,
+                whole_topic                 BOOLEAN NOT NULL DEFAULT FALSE,
+                scope                       JSON NOT NULL,
+                source_types                JSON NOT NULL,
+                status                      VARCHAR NOT NULL,
+                node                        VARCHAR,
+                created_at                  TIMESTAMPTZ NOT NULL,
+                started_at                  TIMESTAMPTZ,
+                finished_at                 TIMESTAMPTZ,
+                pinned                      JSON,
+                progress                    JSON,
+                counts                      JSON,
+                known_entities_approximate  BOOLEAN NOT NULL DEFAULT FALSE,
+                known_entities_stale        BOOLEAN NOT NULL DEFAULT FALSE,
+                confirm_pre_ledger_erasures BOOLEAN NOT NULL DEFAULT FALSE,
+                cancel_requested            BOOLEAN NOT NULL DEFAULT FALSE,
+                error                       JSON
+            )""";
+
+    /**
      * The deletion-ledger tables of {@link #ERASURE_LEDGER_DDL}. A snapshot restore leaves them as they are (they are
      * stripped from the snapshot's {@code schema.sql} / {@code load.sql}): the ledger records what happened after the
      * snapshot too, which is exactly what a restore must not roll back.
@@ -170,6 +200,20 @@ public class SchemaManager {
     public static final java.util.Set<String> DELETION_LEDGER_TABLES = java.util.Set.of(
             "entity_erasures", "entity_erasure_ledger_info", "node_capabilities", "entity_truncations",
             "known_entities_rebuilds");
+
+    /**
+     * The plain tables a snapshot restore leaves as they are: the deletion ledger ({@link #DELETION_LEDGER_TABLES}) and
+     * {@code reroute_jobs}. Job rows describe this process's runs: a restore must neither drop jobs that ran after the
+     * snapshot nor bring back a job that was active in it with no runner behind it (which would block new jobs on its
+     * topic with {@code 409 active-job}).
+     */
+    public static final java.util.Set<String> RESTORE_PRESERVED_TABLES;
+
+    static {
+        java.util.Set<String> preserved = new java.util.TreeSet<>(DELETION_LEDGER_TABLES);
+        preserved.add("reroute_jobs");
+        RESTORE_PRESERVED_TABLES = java.util.Set.copyOf(preserved);
+    }
 
     private final DuckLakeManager duckLakeManager;
     private final JoxetteProperties properties;
@@ -607,6 +651,8 @@ public class SchemaManager {
                     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
                 """);
+
+            stmt.execute(REROUTE_JOBS_DDL);
 
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS export_jobs (

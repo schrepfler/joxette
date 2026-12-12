@@ -18,6 +18,9 @@
     "name" : "Metadata index",
     "description" : "Indexed fields, the effective index plan and the stamp history of a topic"
   }, {
+    "name" : "Reroute",
+    "description" : "Rebuild a topic's entity rows, message types and metadata under the rules saved now."
+  }, {
     "name" : "Configuration",
     "description" : "Effective runtime configuration and live domain summary for operator diagnostics."
   }, {
@@ -1332,6 +1335,101 @@
               "application/json" : {
                 "schema" : {
                   "type" : "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reroute-jobs" : {
+      "get" : {
+        "tags" : [ "Reroute" ],
+        "summary" : "Jobs, newest first",
+        "operationId" : "listRerouteJobs",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/JobView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "Reroute" ],
+        "summary" : "Submit a re-route job",
+        "description" : "202 with the PENDING job. 400 on an invalid window, scope or topic, or a missing confirmPreLedgerErasures; 409 (reason multi-process-catalog, active-job, erasure-ledger-key-unset, erasure-ledger-key-missing); 412 when `expected` versions are stale; 503 without a compaction role.",
+        "operationId" : "submitRerouteJob",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/RerouteRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/JobView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reroute-jobs/{id}/resume" : {
+      "post" : {
+        "tags" : [ "Reroute" ],
+        "summary" : "Resume an INTERRUPTED job",
+        "description" : "Back to PENDING. 409 when the job isn't INTERRUPTED or its pinned rules are no longer current.",
+        "operationId" : "resumeRerouteJob",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/JobView"
                 }
               }
             }
@@ -4319,6 +4417,283 @@
               "text/event-stream" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/SseEmitter"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/sse" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "sse",
+        "parameters" : [ {
+          "name" : "n",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SseEmitter"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/sse-follow" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "sseFollow",
+        "parameters" : [ {
+          "name" : "n",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SseEmitter"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/ndjson" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "ndjson",
+        "parameters" : [ {
+          "name" : "n",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamingResponseBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/ndjson-slow-write" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "ndjsonSlowWrite",
+        "parameters" : [ {
+          "name" : "n",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamingResponseBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/ndjson-scheduled" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "ndjsonScheduled",
+        "parameters" : [ {
+          "name" : "delayMs",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamingResponseBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/ndjson-follow" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "ndjsonFollow",
+        "parameters" : [ {
+          "name" : "n",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamingResponseBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/ndjson-blocked" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "ndjsonBlocked",
+        "parameters" : [ {
+          "name" : "until",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamingResponseBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/endless-sse" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "endlessSse",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SseEmitter"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streaming-test/endless-ndjson" : {
+      "get" : {
+        "tags" : [ "test-stream-controller" ],
+        "operationId" : "endlessNdjson",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/x-ndjson" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StreamingResponseBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reroute-jobs/{id}" : {
+      "get" : {
+        "tags" : [ "Reroute" ],
+        "summary" : "One job",
+        "operationId" : "getRerouteJob",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/JobView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "Reroute" ],
+        "summary" : "Cancel a job",
+        "description" : "PENDING, WAITING_CONFIG and INTERRUPTED jobs are CANCELLED at once; a running one is cancelled by its runner. A terminal job is a 409.",
+        "operationId" : "cancelRerouteJob",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/JobView"
                 }
               }
             }
@@ -8757,6 +9132,305 @@
         },
         "required" : [ "entityType", "id", "name" ]
       },
+      "Expected" : {
+        "type" : "object",
+        "properties" : {
+          "matchersVersions" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "rulesVersion" : {
+            "type" : "string"
+          },
+          "fieldsVersion" : {
+            "type" : "string"
+          }
+        }
+      },
+      "RerouteRequest" : {
+        "type" : "object",
+        "properties" : {
+          "topic" : {
+            "type" : "string"
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "wholeTopic" : {
+            "type" : "boolean"
+          },
+          "scope" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            },
+            "uniqueItems" : true
+          },
+          "sourceTypes" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "expected" : {
+            "$ref" : "#/components/schemas/Expected"
+          },
+          "confirmPreLedgerErasures" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "Chunk" : {
+        "type" : "object",
+        "properties" : {
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "JobView" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "topic" : {
+            "type" : "string"
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "wholeTopic" : {
+            "type" : "boolean"
+          },
+          "scope" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            },
+            "uniqueItems" : true
+          },
+          "sourceTypes" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "PENDING", "WAITING_CONFIG", "RUNNING", "WAITING_LOCK", "WAITING_SINK", "REBUILDING_KNOWN_ENTITIES", "CANCELLING", "CANCELLED", "SUCCEEDED", "FAILED", "SUPERSEDED", "INTERRUPTED" ]
+          },
+          "node" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "startedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "finishedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "pinned" : {
+            "$ref" : "#/components/schemas/Pinned"
+          },
+          "progress" : {
+            "$ref" : "#/components/schemas/RerouteProgress"
+          },
+          "counts" : {
+            "$ref" : "#/components/schemas/RerouteCounts"
+          },
+          "knownEntitiesApproximate" : {
+            "type" : "boolean"
+          },
+          "knownEntitiesStale" : {
+            "type" : "boolean"
+          },
+          "confirmPreLedgerErasures" : {
+            "type" : "boolean"
+          },
+          "cancelRequested" : {
+            "type" : "boolean"
+          },
+          "error" : {
+            "$ref" : "#/components/schemas/RerouteError"
+          }
+        }
+      },
+      "Pinned" : {
+        "type" : "object",
+        "properties" : {
+          "stamp" : {
+            "type" : "string"
+          },
+          "versions" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            }
+          },
+          "mode" : {
+            "type" : "string"
+          }
+        }
+      },
+      "RerouteCounts" : {
+        "type" : "object",
+        "properties" : {
+          "messagesRead" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "entityRowsDeleted" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "entityRowsInserted" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "entityRowsUpdated" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "idsChanged" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "generalRowsUpdated" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "messageTypesChanged" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "metadataNulled" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "skippedErased" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "skippedExpired" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "skippedTruncated" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "keptUnmatched" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "noSource" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "conflictRetries" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "replans" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "pauses" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "pauseFailures" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "pausedMillis" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "RerouteError" : {
+        "type" : "object",
+        "properties" : {
+          "reason" : {
+            "type" : "string"
+          },
+          "message" : {
+            "type" : "string"
+          }
+        }
+      },
+      "RerouteProgress" : {
+        "type" : "object",
+        "properties" : {
+          "chunksDone" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "messagesTotal" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "messagesDone" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "currentChunk" : {
+            "$ref" : "#/components/schemas/Chunk"
+          },
+          "segment" : {
+            "$ref" : "#/components/schemas/Segment"
+          },
+          "etaSeconds" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "Segment" : {
+        "type" : "object",
+        "properties" : {
+          "index" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
       "HeaderDto" : {
         "type" : "object",
         "properties" : {
@@ -11293,6 +11967,7 @@
           }
         }
       },
+      "StreamingResponseBody" : { },
       "InstanceRecord" : {
         "type" : "object",
         "properties" : {

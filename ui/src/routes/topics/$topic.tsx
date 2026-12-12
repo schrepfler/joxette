@@ -32,6 +32,9 @@ import { ViewModeBar } from '../../components/ViewModeBar'
 import { SequenceBarcodeView, BarcodeLegend, BarcodeXModeToggle, type BarcodeRow, type BarcodeXMode } from '../../components/SequenceBarcodeView'
 import { StreamStatusBadge, type StreamStatus } from '../../components/StreamStatusBadge'
 import { useToast } from '../../components/Toast'
+import { ActiveRerouteJob, RerouteHistory } from '../../components/rules/RerouteProgress'
+import { RerouteDialog } from '../../components/rules/RerouteDialog'
+import { useRerouteJobs } from '../../lib/rerouteJobs'
 import { TopicEntitySources } from '../../components/rules/TopicEntitySources'
 import { IndexedFieldsSummary, TaggingRulesSummary } from '../../components/rules/TopicRuleSummaries'
 import { useDebounce } from '../../hooks/useDebounce'
@@ -140,6 +143,9 @@ function TopicDetailPage() {
   const partition = useDebounce(partitionRaw, 300)
   const offsetFrom = useDebounce(offsetFromRaw, 300)
   const offsetTo = useDebounce(offsetToRaw, 300)
+
+  const rerouteJobs = useRerouteJobs(topic)
+  const [rerouteOpen, setRerouteOpen] = useState(false)
 
   const topicQuery = useQuery({
     queryKey: ['topics', topic],
@@ -534,6 +540,17 @@ function TopicDetailPage() {
 
           {activeTab === 'settings' && (
           <>
+            {rerouteJobs.isSuccess && rerouteJobs.supported && (
+              <section style={sectionStyle} aria-label="Re-route jobs">
+                <SectionTitle kicker="Rebuild" title="Re-route jobs" />
+                <div style={{ marginBottom: 12 }}>
+                  <Button size="sm" onClick={() => setRerouteOpen(true)}>Re-route a window…</Button>
+                </div>
+                <ActiveRerouteJob jobs={rerouteJobs.data} />
+                <RerouteHistory jobs={rerouteJobs.data ?? []} />
+                {rerouteOpen && <RerouteDialog topic={topic} onClose={() => setRerouteOpen(false)} />}
+              </section>
+            )}
             {/* ── Config ──────────────────────────────────────────────── */}
             <section style={sectionStyle}>
               <SectionTitle kicker="Configuration" title="Recording settings" />

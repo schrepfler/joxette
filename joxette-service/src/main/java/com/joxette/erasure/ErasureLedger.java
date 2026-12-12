@@ -75,12 +75,17 @@ public class ErasureLedger {
         return keys;
     }
 
-    /** Records that {@code (type, id)} was erased, under the current key; idempotent. */
+    /**
+     * Records that {@code (type, id)} was erased, under the current key; idempotent. A repeated erasure moves
+     * {@code erased_at} to now, never back ({@code GREATEST}, against a clock going backwards): it is the newest
+     * erasure, which is what readers comparing it with a point in time (a snapshot's creation) need.
+     */
     public void recordErasure(String entityType, String entityId) throws SQLException {
         byte[] digest = keys.digest(keys.current(), entityType, entityId);   // outside the shared monitor
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO entity_erasures (entity_type, key_id, id_digest, "
-                    + "erased_at) VALUES (?, ?, ?, now()) ON CONFLICT DO NOTHING")) {
+                    + "erased_at) VALUES (?, ?, ?, now()) ON CONFLICT (entity_type, key_id, id_digest) "
+                    + "DO UPDATE SET erased_at = GREATEST(entity_erasures.erased_at, excluded.erased_at)")) {
                 ps.setString(1, entityType);
                 ps.setString(2, keys.current().id());
                 ps.setBytes(3, digest);
@@ -113,6 +118,44 @@ public class ErasureLedger {
         }
     }
 
+    /**
+     * The ids among {@code ids} that were erased under any known key, looked up on {@code conn} (the caller's
+     * transaction: a re-route apply reads the ledger on the drain connection after taking its locks, spec 11.7 "Order
+     * and proof"). Digests are computed here for every key; the ledger is queried by (key id, digest), never loaded.
+     */
+    public Set<String> erasedAmong(Connection conn, String entityType, Set<String> ids) throws SQLException {
+        Set<String> erased = new TreeSet<>();
+        List<String> all = new ArrayList<>(new TreeSet<>(ids));
+        List<ErasureLedgerKeys.Key> known = keys.all();
+        for (int from = 0; from < all.size(); from += ERASED_AMONG_PAGE) {
+            List<String> page = all.subList(from, Math.min(all.size(), from + ERASED_AMONG_PAGE));
+            StringJoiner values = new StringJoiner(", ");
+            for (int i = 0; i < page.size() * known.size(); i++) {
+                values.add("(CAST(? AS INTEGER), CAST(? AS VARCHAR), CAST(? AS BLOB))");
+            }
+            try (PreparedStatement ps = conn.prepareStatement("SELECT DISTINCT c.i FROM (VALUES " + values
+                    + ") AS c(i, key_id, id_digest) JOIN entity_erasures e ON e.entity_type = ?"
+                    + " AND e.key_id = c.key_id AND e.id_digest = c.id_digest")) {
+                int p = 1;
+                for (int i = 0; i < page.size(); i++) {
+                    for (ErasureLedgerKeys.Key k : known) {
+                        ps.setInt(p++, i);
+                        ps.setString(p++, k.id());
+                        ps.setBytes(p++, keys.digest(k, entityType, page.get(i)));
+                    }
+                }
+                ps.setString(p, entityType);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) erased.add(page.get(rs.getInt(1)));
+                }
+            }
+        }
+        return erased;
+    }
+
+    /** Candidate ids per {@link #erasedAmong} query. */
+    private static final int ERASED_AMONG_PAGE = 1_000;
+
     /** A truncation watermark of the type's current incarnation ({@code created_at}); 0 rows when the type is unknown. */
     public int recordTruncation(String entityType, Instant truncatedAt) throws SQLException {
         synchronized (duckDB) {
@@ -128,14 +171,19 @@ public class ErasureLedger {
     /** The newest truncation of the type's current incarnation. */
     public Optional<Instant> latestTruncation(String entityType) throws SQLException {
         synchronized (duckDB) {
-            try (PreparedStatement ps = duckDB.prepareStatement("SELECT max(t.truncated_at) FROM entity_truncations t "
-                    + "JOIN entity_type_configs c ON c.entity_type = t.entity_type AND c.created_at = t.incarnation "
-                    + "WHERE t.entity_type = ?")) {
-                ps.setString(1, entityType);
-                try (ResultSet rs = ps.executeQuery()) {
-                    OffsetDateTime ts = rs.next() ? rs.getObject(1, OffsetDateTime.class) : null;
-                    return Optional.ofNullable(ts).map(OffsetDateTime::toInstant);
-                }
+            return latestTruncation(duckDB, entityType);
+        }
+    }
+
+    /** As {@link #latestTruncation(String)}, on the caller's connection (and its transaction); the caller serializes it. */
+    public static Optional<Instant> latestTruncation(Connection conn, String entityType) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT max(t.truncated_at) FROM entity_truncations t "
+                + "JOIN entity_type_configs c ON c.entity_type = t.entity_type AND c.created_at = t.incarnation "
+                + "WHERE t.entity_type = ?")) {
+            ps.setString(1, entityType);
+            try (ResultSet rs = ps.executeQuery()) {
+                OffsetDateTime ts = rs.next() ? rs.getObject(1, OffsetDateTime.class) : null;
+                return Optional.ofNullable(ts).map(OffsetDateTime::toInstant);
             }
         }
     }

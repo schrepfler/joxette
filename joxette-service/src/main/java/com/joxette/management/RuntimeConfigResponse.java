@@ -73,7 +73,10 @@ public record RuntimeConfigResponse(
                     example = "20000")
             int compactionGeneralMaxFiles,
             @Schema(description = "Metadata index settings (joxette.index.*)")
-            IndexSettings index) {}
+            IndexSettings index,
+            @Schema(description = "Catalog backend detected from the catalog path: embedded | quack | postgresql; "
+                    + "re-route jobs run only on embedded", example = "embedded")
+            String catalogBackend) {}
 
     @Schema(description = "Metadata index settings (joxette.index.*), immutable at runtime")
     public record IndexSettings(

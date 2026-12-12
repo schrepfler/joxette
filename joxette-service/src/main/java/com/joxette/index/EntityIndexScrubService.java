@@ -90,8 +90,19 @@ public class EntityIndexScrubService {
      * @return entity rows deleted
      */
     public long truncateEntityCassette(String type, Collection<String> mappedTopics) throws SQLException {
+        return truncateEntityCassette(type, mappedTopics, null);
+    }
+
+    /**
+     * {@link #truncateEntityCassette(String, Collection)}, then {@code afterDelete} (null: nothing) once the delete
+     * committed, while the locks are still held: the truncation watermark is written there, so no re-route chunk can
+     * take the locks between the delete and the watermark (and miss it). An exception from {@code afterDelete}
+     * propagates after the locks are released; the delete stays committed.
+     */
+    public long truncateEntityCassette(String type, Collection<String> mappedTopics, SqlAction afterDelete)
+            throws SQLException {
         SchemaManager.validateEntityType(type);
-        long[] counts = run(type, mappedTopics, true, false, null);
+        long[] counts = run(type, mappedTopics, true, false, afterDelete);
         log.info("Truncated entity cassette for type '{}': {} rows deleted, index metadata cleared on {} general row(s)",
                 type, counts[1], counts[0]);
         return counts[1];

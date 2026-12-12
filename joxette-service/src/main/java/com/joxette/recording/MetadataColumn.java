@@ -28,13 +28,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * Execute indexed statements only from a shallow stack — the write channel's drain virtual thread — never from deep
  * inside framework code (a JUnit method measured ~2x slower for the same statement).
  */
-enum MetadataColumn {
+public enum MetadataColumn {
     VARIANT, OTHER;
 
     private static final long WARN_INTERVAL_NANOS = Duration.ofMinutes(10).toNanos();
 
     /** The metadata expression over the VALUES column {@code md}, or the {@code NULL} literal (nothing to bind). */
-    static String slotSql(MetadataColumn column, String schema) {
+    public static String slotSql(MetadataColumn column, String schema) {
         if (column != VARIANT || schema == null) return "NULL";
         return "from_json(md, " + CassetteBatchWriter.varcharLiteral(schema) + ")::VARIANT";
     }
@@ -53,13 +53,25 @@ enum MetadataColumn {
     }
 
     /** The type of {@code lake.main.<table>.metadata}; null when the table is not visible (yet). */
-    static MetadataColumn of(Connection conn, String table) throws SQLException {
+    public static MetadataColumn of(Connection conn, String table) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("SELECT data_type FROM duckdb_columns()"
                 + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ? AND column_name = 'metadata'")) {
             ps.setString(1, table);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return null;
                 return "VARIANT".equalsIgnoreCase(rs.getString(1)) ? VARIANT : OTHER;
+            }
+        }
+    }
+
+    /** Whether {@code lake.main.<table>} has {@code column} (e.g. {@code ix_stamp}). */
+    public static boolean hasColumn(Connection conn, String table, String column) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM duckdb_columns()"
+                + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ? AND column_name = ?")) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
             }
         }
     }

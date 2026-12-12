@@ -315,7 +315,8 @@ public class CassetteLifecycleService {
      * conflicting).
      *
      * <p>Spec 11.8: the truncation watermark (taken before the delete) is written to the deletion ledger after the delete
-     * succeeded; if that write fails the request answers 503 {@code reason: "truncation-not-recorded"} and is repeated.
+     * committed, while the truncate still holds its locks, so a re-route chunk can't take them in between and miss the
+     * watermark; if that write fails the request answers 503 {@code reason: "truncation-not-recorded"} and is repeated.
      *
      * @return number of rows deleted
      */
@@ -326,19 +327,25 @@ public class CassetteLifecycleService {
                 .map(com.joxette.management.EntitySourceConfig::topic).toList();
         // taken BEFORE the delete: rows recorded while it runs survive it and must stay above the watermark
         Instant truncatedAt = Instant.now();
-        long deleted = indexScrub.truncateEntityCassette(entityType, mappedTopics);
-        // Spec 11.8: the watermark is written after the delete succeeded; a repeat deletes nothing more and writes it.
-        if (erasureLedger != null) {
+        Exception[] notRecorded = {null};
+        // Spec 11.8: the watermark is written after the delete committed, still under the truncate's locks (a re-route
+        // chunk taking them in between would miss it and re-insert truncated rows); a repeat deletes nothing more and
+        // writes it.
+        long deleted = indexScrub.truncateEntityCassette(entityType, mappedTopics, () -> {
+            if (erasureLedger == null) return;
             try {
                 if (erasureLedger.recordTruncation(entityType, truncatedAt) == 0) {
                     log.warn("Entity cassette '{}' was truncated but has no entity_type_configs row: no truncation "
                             + "watermark was written", entityType);
                 }
             } catch (SQLException | RuntimeException e) {
-                throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
-                        + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
-                        + "repeat the truncate", e).withReason("truncation-not-recorded");
+                notRecorded[0] = e;   // reported below, with the deleted row count
             }
+        });
+        if (notRecorded[0] != null) {
+            throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
+                    + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
+                    + "repeat the truncate", notRecorded[0]).withReason("truncation-not-recorded");
         }
         return deleted;
     }
@@ -721,8 +728,8 @@ public class CassetteLifecycleService {
 
     /**
      * Restores the database from a named snapshot via {@code IMPORT DATABASE}.
-     * All existing tables in the export are replaced, except the deletion ledger
-     * (see {@link #excludeDeletionLedgerFromRestore(Path)}); restored config tables are
+     * All existing tables in the export are replaced, except the deletion ledger and the re-route jobs
+     * (see {@link #excludePreservedTablesFromRestore(Path)}); restored config tables are
      * then migrated to the running schema.
      *
      * <p>The set of currently-active topics is captured <em>before</em> anything
@@ -809,7 +816,7 @@ public class CassetteLifecycleService {
             stagingInUse.add(staged);
             try {
                 patchSchemaSqlForRestore(staged);
-                excludeDeletionLedgerFromRestore(staged);
+                excludePreservedTablesFromRestore(staged);
                 // One monitor hold from IMPORT to the migrations: nothing on the shared connection sees restored config
                 // tables of an older shape in between.
                 synchronized (duckDB) {
@@ -1058,16 +1065,17 @@ public class CassetteLifecycleService {
             Pattern.CASE_INSENSITIVE);
 
     /**
-     * Keeps the deletion ledger ({@link com.joxette.db.SchemaManager#DELETION_LEDGER_TABLES}) out of a restore: drops
-     * their {@code CREATE} / {@code COPY} statements from the staged copy's {@code schema.sql} and {@code load.sql}, so
-     * {@code IMPORT DATABASE} neither replaces nor reloads them. Erasures, truncation watermarks, rebuild marks and
-     * the ledger's {@code installed_at} recorded after the snapshot therefore survive it.
+     * Keeps the deletion ledger and the re-route jobs ({@link com.joxette.db.SchemaManager#RESTORE_PRESERVED_TABLES})
+     * out of a restore: drops their {@code CREATE} / {@code COPY} statements from the staged copy's {@code schema.sql}
+     * and {@code load.sql}, so {@code IMPORT DATABASE} neither replaces nor reloads them. Erasures, truncation
+     * watermarks, rebuild marks, the ledger's {@code installed_at} and the job rows recorded after the snapshot therefore
+     * survive it, and no job row comes back active without a runner.
      *
      * <p>Stripping rather than saving the live rows and re-inserting them afterwards: the live tables are never
      * dropped, so there is no window in which a failed or interrupted restore loses ledger rows, and nothing depends
      * on the snapshot's copy of the tables having today's columns. A snapshot without the tables is left unchanged.
      */
-    static void excludeDeletionLedgerFromRestore(Path snapshotDir) {
+    static void excludePreservedTablesFromRestore(Path snapshotDir) {
         for (String file : List.of("schema.sql", "load.sql")) {
             Path sql = snapshotDir.resolve(file);
             if (!Files.exists(sql)) continue;
@@ -1078,14 +1086,14 @@ public class CassetteLifecycleService {
                     var m = RESTORE_STATEMENT_TABLE.matcher(line);
                     boolean ledgerTable = m.find()
                             && (m.group(1).isEmpty() || m.group(1).replace("\"", "").toLowerCase(java.util.Locale.ROOT).endsWith("main."))
-                            && com.joxette.db.SchemaManager.DELETION_LEDGER_TABLES.contains(m.group(2).toLowerCase(java.util.Locale.ROOT));
+                            && com.joxette.db.SchemaManager.RESTORE_PRESERVED_TABLES.contains(m.group(2).toLowerCase(java.util.Locale.ROOT));
                     if (!ledgerTable) kept.append(line);
                 }
                 if (kept.length() != original.length()) {
                     Files.writeString(sql, kept.toString());
                 }
             } catch (IOException e) {
-                throw new UncheckedIOException("Failed to exclude the deletion ledger from the restore in " + snapshotDir, e);
+                throw new UncheckedIOException("Failed to exclude the preserved tables from the restore in " + snapshotDir, e);
             }
         }
     }
@@ -1345,10 +1353,75 @@ public class CassetteLifecycleService {
      * @throws SQLException if any DB operation fails
      */
     public long rebuildKnownEntities(boolean recoverOrphanedFiles) throws SQLException {
+        return recordedRebuild(() -> rebuildKnownEntitiesUnrecorded(recoverOrphanedFiles));
+    }
+
+    /**
+     * What {@link #rebuildKnownEntities(Set, Connection)} did.
+     *
+     * @param entities    {@code known_entities} rows written for the rebuilt types
+     * @param approximate the rows may miss or double-count ingest that wrote while the rebuild ran (always true when a
+     *                    type was rebuilt, see the method)
+     */
+    public record RebuildResult(long entities, boolean approximate) {}
+
+    /** Scratch table of the per-type rebuild, in the config database's {@code main}; one rebuild at a time uses it. */
+    static final String REBUILD_SCRATCH = "known_entities_rebuild_scratch";
+    private static final Object PER_TYPE_REBUILD = new Object();
+    /** Test seam: runs on the reroute connection right after the scan, before the swap (shared monitor not held). */
+    private volatile Runnable afterRebuildScan = () -> {};
+
+    void afterRebuildScan(Runnable hook) {
+        this.afterRebuildScan = hook;
+    }
+
+    /**
+     * Rebuilds the {@code known_entities} rows of {@code entityTypes} only, from their {@code lake.main.entity_<type>}
+     * tables; every other type's rows are left as they are. A whole-topic re-route job ends with it for its routed
+     * types (spec 11.9, rebuild delta 5.3/5.7), which settles the bounds, {@code source_topics} and
+     * {@code last_message_type} its deltas never shrink. Recorded in {@code known_entities_rebuilds} like the full
+     * rebuild; an empty set does nothing (no rebuild row).
+     *
+     * <p>Lake and object-storage work never holds the shared monitor. On {@code rerouteConn} (synchronized on itself;
+     * {@code rerouteDuckDbConnection}, {@code http_timeout=30}): each type's inlined rows are flushed, then one
+     * {@code GROUP BY entity_id} scan per type writes the per-(type, id) aggregates to the plain scratch table
+     * {@value #REBUILD_SCRATCH} in the config database (a {@code duplicate()} shares it with the shared connection).
+     * Memory: the aggregates are never held in Java; the scratch table holds one small row per id (id, bounds, count,
+     * topics, message type) and DuckDB spills it to disk like any table. Only then does {@code synchronized(duckDB)}
+     * swap them in, in one transaction: delete the types' rows and insert the scratch rows. A missing table is skipped
+     * (its type ends with no rows). No orphaned-file recovery and no {@code CHECKPOINT}.
+     *
+     * <p>Deletes that commit between the scan and the swap: an erased id (in entity_erasures, any time) the registry
+     * no longer has is left out of the swap; a type truncated since then (a watermark of its incarnation) or deleted or re-created
+     * meanwhile is not swapped at all, its rows stay as they were. Retention deletes in that window are not detected:
+     * the swap may restore registry rows for ids retention just removed, or bounds older than their rows (stale
+     * entries only, no data comes back).
+     *
+     * <p>The result is <b>always approximate</b> when a type was rebuilt: ingest increments of those types whose lake
+     * rows commit after the scan's snapshot and whose upserts land before the swap are lost by it, and upserts still
+     * pending at the swap for rows the scan already counted are added twice. Telling these apart would need the
+     * recorders' in-flight state; the job reports {@code knownEntitiesApproximate} instead.
+     */
+    public RebuildResult rebuildKnownEntities(Set<String> entityTypes, Connection rerouteConn) throws SQLException {
+        if (entityTypes.isEmpty()) return new RebuildResult(0, false);
+        List<String> types = List.copyOf(new java.util.TreeSet<>(entityTypes));
+        types.forEach(com.joxette.db.SchemaManager::validateEntityType);
+        synchronized (PER_TYPE_REBUILD) {
+            long rows = recordedRebuild(() -> rebuildTypesUnrecorded(types, rerouteConn));
+            return new RebuildResult(rows, true);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Rebuild {
+        long run() throws SQLException;
+    }
+
+    private long recordedRebuild(Rebuild rebuild) throws SQLException {
         // Spec 11.7: known_entities_rebuilds marks the run (start, then end even when it fails)
         Instant started = erasureLedger == null ? null : erasureLedger.recordRebuildStart();
         try {
-            return rebuildKnownEntitiesUnrecorded(recoverOrphanedFiles);
+            return rebuild.run();
         } finally {
             if (started != null) {
                 try {
@@ -1358,6 +1431,184 @@ public class CassetteLifecycleService {
                 }
             }
         }
+    }
+
+    /**
+     * Per-(type, id) aggregates over an entity table's rows: message_count counts rows (copies included, as ingest
+     * and the re-route deltas do); last_message_type is the newest row's, as ingest's last write leaves it: ingest stamps
+     * one recorded_at per batch, so ties are broken by (topic, kafka_partition, kafka_offset), which is ingest's order
+     * within a partition (across partitions of one batch it is a deterministic guess). The type
+     * is validated against {@code [a-z][a-z0-9_]*} and inlined (a bound ? in the SELECT list of
+     * INSERT...SELECT...GROUP BY confuses DuckDB's planner, especially over read_parquet).
+     */
+    private static String knownEntityAggregates(String entityType, String source) {
+        return """
+                SELECT '%s' AS entity_type, entity_id, MIN(recorded_at) AS first_seen, MAX(recorded_at) AS last_seen,
+                       COUNT(*) AS message_count, list(DISTINCT topic ORDER BY topic) AS source_topics,
+                       arg_max_null(message_type, (recorded_at, topic, kafka_partition, kafka_offset))
+                           AS last_message_type
+                FROM %s
+                WHERE entity_id IS NOT NULL AND recorded_at IS NOT NULL
+                GROUP BY entity_id
+                """.formatted(entityType, source);
+    }
+
+    private long rebuildTypesUnrecorded(List<String> types, Connection rerouteConn) throws SQLException {
+        // Taken before the scan: erasures, truncations and type deletes from here on may be missing from its snapshot
+        Instant scanStart = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        Map<String, OffsetDateTime> incarnations = new java.util.HashMap<>();
+        // 1. Lake work on the reroute connection only
+        synchronized (rerouteConn) {
+            try (PreparedStatement ps = rerouteConn.prepareStatement(
+                    "SELECT created_at FROM entity_type_configs WHERE entity_type = ?")) {
+                for (String type : types) {
+                    ps.setString(1, type);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) incarnations.put(type, rs.getObject(1, OffsetDateTime.class));
+                    }
+                }
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: incarnations");
+                throw e;
+            }
+            try (Statement st = rerouteConn.createStatement()) {
+                st.execute("CREATE OR REPLACE TABLE " + REBUILD_SCRATCH + " (entity_type VARCHAR, entity_id VARCHAR, "
+                        + "first_seen TIMESTAMPTZ, last_seen TIMESTAMPTZ, message_count BIGINT, source_topics VARCHAR[], "
+                        + "last_message_type VARCHAR)");
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: scratch table");
+                throw e;
+            }
+        }
+        try {
+            synchronized (rerouteConn) {
+                for (String type : types) {
+                    String table = "entity_" + type;
+                    if (!lakeTableExists(rerouteConn, table)) {
+                        log.warn("rebuildKnownEntities: table lake.main.{} not found, skipping", table);
+                        continue;
+                    }
+                    try (Statement st = rerouteConn.createStatement()) {
+                        st.execute("CALL ducklake_flush_inlined_data('lake', table_name => '" + table + "')");
+                    } catch (SQLException e) {
+                        // Non-fatal: inlined rows are read by the scan anyway
+                        log.warn("rebuildKnownEntities: flushing {} failed ({}); proceeding", table, e.getMessage());
+                        DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: ducklake_flush_inlined_data");
+                    }
+                    try (Statement st = rerouteConn.createStatement()) {
+                        st.execute("INSERT INTO " + REBUILD_SCRATCH + " "
+                                + knownEntityAggregates(type, "lake.main." + table));
+                    } catch (SQLException e) {
+                        DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: scan");
+                        throw e;
+                    }
+                }
+                afterRebuildScan.run();
+            }
+
+            // 2. The swap, one transaction on the shared connection
+            long rows;
+            synchronized (duckDB) {
+                try (Statement st = duckDB.createStatement()) {
+                    st.execute("BEGIN TRANSACTION");
+                    rows = 0;
+                    for (String type : types) {
+                        if (!swappable(type, incarnations.get(type), scanStart)) continue;
+                        dropErased(type);
+                        try (PreparedStatement ps = duckDB.prepareStatement("DELETE FROM known_entities WHERE entity_type = ?")) {
+                            ps.setString(1, type);
+                            ps.executeUpdate();
+                        }
+                        try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO known_entities (entity_type, "
+                                + "entity_id, first_seen, last_seen, message_count, source_topics, last_message_type) "
+                                + "SELECT * FROM " + REBUILD_SCRATCH + " WHERE entity_type = ?")) {
+                            ps.setString(1, type);
+                            rows += ps.executeUpdate();
+                        }
+                    }
+                    st.execute("COMMIT");
+                } catch (SQLException e) {
+                    DuckDbSession.rollbackQuietly(duckDB, "rebuildKnownEntities: swap");
+                    throw e;
+                }
+            }
+            log.info("rebuildKnownEntities: {} rows written for entity type(s) {}", rows, types);
+            return rows;
+        } finally {
+            synchronized (rerouteConn) {
+                try (Statement st = rerouteConn.createStatement()) {
+                    st.execute("DROP TABLE IF EXISTS " + REBUILD_SCRATCH);
+                } catch (SQLException e) {
+                    DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: drop scratch");
+                    log.warn("rebuildKnownEntities: dropping {} failed: {}", REBUILD_SCRATCH, e.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether the swap may replace {@code type}'s rows: the type still has the incarnation it had before the scan (not
+     * deleted, re-created or newly created; a type without a config row before and after is fine) and no truncation watermark of that incarnation was written since the scan
+     * started. Otherwise the scan may hold rows that are gone, and the type's registry rows are left as they are.
+     * Must be called inside {@code synchronized(duckDB)}.
+     */
+    private boolean swappable(String type, OffsetDateTime incarnation, Instant scanStart) throws SQLException {
+        OffsetDateTime now;
+        try (PreparedStatement ps = duckDB.prepareStatement(
+                "SELECT created_at FROM entity_type_configs WHERE entity_type = ?")) {
+            ps.setString(1, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                now = rs.next() ? rs.getObject(1, OffsetDateTime.class) : null;
+            }
+        }
+        boolean same = incarnation == null ? now == null
+                : now != null && now.toInstant().equals(incarnation.toInstant());
+        if (!same) {
+            log.warn("rebuildKnownEntities: the config of entity type '{}' was created, deleted or re-created during "
+                    + "the rebuild; its rows are left as they are", type);
+            return false;
+        }
+        Optional<Instant> truncated = com.joxette.erasure.ErasureLedger.latestTruncation(duckDB, type);
+        if (truncated.isPresent() && !truncated.get().isBefore(scanStart)) {
+            log.warn("rebuildKnownEntities: entity type '{}' was truncated during the rebuild; its rows are left as "
+                    + "they are", type);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Removes from the scratch table the ids of {@code type} in the erasure ledger, so the swap can't bring an erased
+     * id back. Candidates are the scratch ids the registry no longer has: an erasure deletes the registry row last, so
+     * an erased id still in the registry is removed by that delete after the swap. They are checked against the
+     * ledger under every known key with no time bound: an erasure records its ledger row before its locks and lake
+     * delete, so one whose row predates the scan can still delete the rows the scan saw. Must be called inside
+     * {@code synchronized(duckDB)}.
+     */
+    private void dropErased(String type) throws SQLException {
+        if (erasureLedger == null) return;
+        Set<String> candidates = new HashSet<>();
+        try (PreparedStatement ps = duckDB.prepareStatement("SELECT s.entity_id FROM " + REBUILD_SCRATCH + " s "
+                + "WHERE s.entity_type = ? AND NOT EXISTS (SELECT 1 FROM known_entities k "
+                + "WHERE k.entity_type = s.entity_type AND k.entity_id = s.entity_id)")) {
+            ps.setString(1, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) candidates.add(rs.getString(1));
+            }
+        }
+        if (candidates.isEmpty()) return;
+        Set<String> erased = erasureLedger.erasedAmong(duckDB, type, candidates);
+        if (erased.isEmpty()) return;
+        try (PreparedStatement ps = duckDB.prepareStatement(
+                "DELETE FROM " + REBUILD_SCRATCH + " WHERE entity_type = ? AND entity_id = ?")) {
+            for (String id : erased) {
+                ps.setString(1, type);
+                ps.setString(2, id);
+                ps.executeUpdate();
+            }
+        }
+        log.info("rebuildKnownEntities: {} erased id(s) of entity type '{}' were left out",
+                erased.size(), type);
     }
 
     private long rebuildKnownEntitiesUnrecorded(boolean recoverOrphanedFiles) throws SQLException {
@@ -1427,17 +1678,17 @@ public class CassetteLifecycleService {
                 // A bound ? in the SELECT list of INSERT...SELECT...GROUP BY confuses DuckDB's
                 // query planner (especially when the source is read_parquet), causing it to
                 // collapse all rows into a single group instead of grouping by entity_id.
-                String sql = """
-                        INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen)
-                        SELECT '%s', entity_id, MIN(recorded_at), MAX(recorded_at)
-                        FROM %s
-                        WHERE entity_id IS NOT NULL AND recorded_at IS NOT NULL
-                        GROUP BY entity_id
+                String sql = "INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen, "
+                        + "message_count, source_topics, last_message_type) "
+                        + knownEntityAggregates(entityType, dataSource) + """
                         ON CONFLICT (entity_type, entity_id)
                         DO UPDATE SET
-                            first_seen = LEAST(known_entities.first_seen, excluded.first_seen),
-                            last_seen  = GREATEST(known_entities.last_seen, excluded.last_seen)
-                        """.formatted(entityType, dataSource);
+                            first_seen        = LEAST(known_entities.first_seen, excluded.first_seen),
+                            last_seen         = GREATEST(known_entities.last_seen, excluded.last_seen),
+                            message_count     = excluded.message_count,
+                            source_topics     = excluded.source_topics,
+                            last_message_type = excluded.last_message_type
+                        """;
 
                 try (Statement st = duckDB.createStatement()) {
                     st.execute(sql);

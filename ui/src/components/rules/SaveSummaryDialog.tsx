@@ -2,7 +2,7 @@ import { ModalDialog } from '../ModalDialog'
 import { Button } from '../../design/primitives'
 
 /** Spec 8: what the draft would change, from the current preview, before saving forward-only. */
-export function SaveSummaryDialog({ title, lines, compareDetail, waiting, previewFailed, saving, onCancel, onSave }: {
+export function SaveSummaryDialog({ title, lines, compareDetail, waiting, previewFailed, saving, onCancel, onSave, onSaveAndReroute }: {
   title: string
   lines: string[]
   compareDetail: string | null
@@ -11,6 +11,8 @@ export function SaveSummaryDialog({ title, lines, compareDetail, waiting, previe
   saving: boolean
   onCancel(): void
   onSave(): void
+  /** Offered when the server supports re-route jobs: save, then open the re-route dialog. */
+  onSaveAndReroute?(): void
 }) {
   return (
     <ModalDialog title={title} onClose={() => { if (!saving) onCancel() }}>
@@ -20,6 +22,9 @@ export function SaveSummaryDialog({ title, lines, compareDetail, waiting, previe
       {compareDetail != null && <div className="rl-stat">{compareDetail}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <Button variant="ghost" size="sm" disabled={saving} onClick={onCancel}>Cancel</Button>
+        {onSaveAndReroute && (
+          <Button variant="secondary" size="sm" disabled={saving || waiting} onClick={onSaveAndReroute}>Save, then re-route a window…</Button>
+        )}
         <Button variant="primary" size="sm" disabled={saving || waiting} onClick={onSave}>{saving ? 'Saving…' : 'Save'}</Button>
       </div>
     </ModalDialog>

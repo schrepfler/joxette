@@ -233,21 +233,56 @@ class CassetteLifecycleServiceRestoreResilienceTest {
             "CREATE INDEX ix ON known_entities_rebuilds(started_at);|true",
             "COPY entity_erasure_ledger_info FROM '/s/entity_erasure_ledger_info.csv' (FORMAT 'csv');|true",
             "COPY \"main\".\"entity_erasures\" FROM '/s/entity_erasures.csv' (FORMAT 'csv');|true",
+            "CREATE OR REPLACE TABLE reroute_jobs(id VARCHAR PRIMARY KEY);|true",
+            "COPY \"main\".\"reroute_jobs\" FROM '/s/reroute_jobs.csv' (FORMAT 'csv');|true",
+            "CREATE TABLE reroute_jobs_old(id VARCHAR);|false",
             "CREATE TABLE entity_erasures_archive(x INTEGER);|false",
             "CREATE OR REPLACE TABLE topic_configs(topic VARCHAR);|false",
             "COPY snapshots FROM '/s/entity_erasures.csv' (FORMAT 'csv');|false",
             "CREATE SEQUENCE IF NOT EXISTS seq_entity_erasures START 1;|false"})
-    void theDeletionLedgerIsStrippedFromTheSnapshotSql(String statement, boolean stripped) throws Exception {
+    void thePreservedTablesAreStrippedFromTheSnapshotSql(String statement, boolean stripped) throws Exception {
         Path dir = Files.createDirectories(tempDir.resolve("strip"));
         String other = "CREATE TABLE kept(x INTEGER);\n";
         Files.writeString(dir.resolve("schema.sql"), other + statement + "\n");
         Files.writeString(dir.resolve("load.sql"), statement + "\n" + other);
 
-        CassetteLifecycleService.excludeDeletionLedgerFromRestore(dir);
+        CassetteLifecycleService.excludePreservedTablesFromRestore(dir);
 
         String expected = stripped ? other : null;
         assertThat(Files.readString(dir.resolve("schema.sql"))).isEqualTo(stripped ? expected : other + statement + "\n");
         assertThat(Files.readString(dir.resolve("load.sql"))).isEqualTo(stripped ? expected : statement + "\n" + other);
+    }
+
+    /**
+     * Review S5: a restore leaves {@code reroute_jobs} as it is. A job that was active in the snapshot doesn't come back
+     * active (it would have no runner and block its topic with 409 active-job), and jobs created after the snapshot stay.
+     */
+    @Test
+    void aRestoreLeavesTheRerouteJobsAsTheyAre() throws Exception {
+        insertJob("j1", "RUNNING");
+        service.createSnapshot("with-jobs");
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("UPDATE reroute_jobs SET status = 'SUCCEEDED' WHERE id = 'j1'");
+        }
+        insertJob("j2", "PENDING");
+
+        service.restoreSnapshot("with-jobs");
+
+        Map<String, String> jobs = new TreeMap<>();
+        try (Statement st = duckDB.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id, status FROM reroute_jobs ORDER BY id")) {
+            while (rs.next()) jobs.put(rs.getString(1), rs.getString(2));
+        }
+        assertThat(jobs).isEqualTo(Map.of("j1", "SUCCEEDED", "j2", "PENDING"));
+    }
+
+    private void insertJob(String id, String status) throws SQLException {
+        try (java.sql.PreparedStatement ps = duckDB.prepareStatement("INSERT INTO reroute_jobs (id, topic, scope, "
+                + "source_types, status, created_at) VALUES (?, 'feed', '[\"messageTypes\"]', '[]', ?, now())")) {
+            ps.setString(1, id);
+            ps.setString(2, status);
+            ps.executeUpdate();
+        }
     }
 
     /** A restore reads its snapshot but never writes to it: it can be repeated, and the backup stays as it was taken. */

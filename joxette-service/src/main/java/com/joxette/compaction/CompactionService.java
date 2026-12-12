@@ -924,21 +924,46 @@ public class CompactionService {
      * Flushes the inlined rows of just these tables ({@code ducklake_flush_inlined_data} with
      * {@code table_name =>}), one Parquet file per partition touched. A failing table is logged
      * and skipped; its rows stay inlined (and readable) until the next flush.
+     *
+     * <p>Each table is flushed under its compaction lock and skipped while someone else holds it: a
+     * flush rewrites the table's delete files in place and removes the old ones, so a transaction
+     * holding the lock (a re-route chunk apply, a GDPR delete, a truncate) that still reads its
+     * older snapshot would find a delete file gone ("Cannot open file …-delete.parquet").
      */
     private void flushInlinedData(List<String> tableNames) {
-        synchronized (duckDB) {
-            for (String table : tableNames) {
-                try (Statement st = duckDB.createStatement();
-                     ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake', table_name => '"
-                             + table.replace("'", "''") + "')")) {
-                    long rows = 0;
-                    while (rs.next()) rows += rs.getLong("rows_flushed");
-                    log.debug("Flushed {} inlined rows of {} to Parquet", rows, table);
-                } catch (SQLException e) {
-                    log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush",
-                            table, e.getMessage());
-                    DuckDbSession.rollbackQuietly(duckDB, "ducklake_flush_inlined_data for " + table);
+        for (String table : tableNames) {
+            String lockTarget = CompactionLockManager.targetForLakeTable(table).orElse(null);
+            try {
+                if (lockTarget != null && !lockManager.tryAcquireExclusive(lockTarget)) {
+                    log.info("Compaction lock '{}' held by another operation — not flushing {} this run", lockTarget,
+                            table);
+                    continue;
                 }
+            } catch (SQLException e) {
+                log.warn("Could not acquire compaction lock '{}' ({}); not flushing {} this run", lockTarget,
+                        e.getMessage(), table);
+                continue;
+            }
+            try {
+                flushInlinedData(table);
+            } finally {
+                if (lockTarget != null) lockManager.releaseExclusive(lockTarget);
+            }
+        }
+    }
+
+    private void flushInlinedData(String table) {
+        synchronized (duckDB) {
+            try (Statement st = duckDB.createStatement();
+                 ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake', table_name => '"
+                         + table.replace("'", "''") + "')")) {
+                long rows = 0;
+                while (rs.next()) rows += rs.getLong("rows_flushed");
+                log.debug("Flushed {} inlined rows of {} to Parquet", rows, table);
+            } catch (SQLException e) {
+                log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush",
+                        table, e.getMessage());
+                DuckDbSession.rollbackQuietly(duckDB, "ducklake_flush_inlined_data for " + table);
             }
         }
     }

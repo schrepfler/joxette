@@ -117,8 +117,8 @@ stream timeline's pool (per-query `duplicate()`s of `streamsDuckDbConnection`), 
 Header matchers and header fields on sampled messages see the stored header text, not the bytes ingest saw. A value that
 wasn't UTF-8 is stored base64, and ingest decodes it the same way (UTF-8 if valid, else base64; see "Header entity ids
 use the stored header text" below), so preview and ingest agree on binary values. A null value is stored as `""`: ingest
-fails that header matcher (counted as an extraction failure), while the preview sees `""`, so they can differ only for
-null header values. Keys are the stored text too (UTF-8, or base64).
+fails that header matcher (counted as an extraction failure), the preview sees `""`, which is no id either (blank header
+text is no id, below), so both fall through to the next matcher. Keys are the stored text too (UTF-8, or base64).
 `POST …/matchers/preview` stays for single-expression checks.
 
 ### Deprecated (removed in the release after A)
@@ -235,7 +235,8 @@ first lake read, so a batch the snapshot sees has its stamp visible too.
   because they can be large. They take compaction's lock for the entity type and each general table they rewrite
   (409 when busy) and retry commit conflicts, then answer 409 with nothing changed (`EntityIndexScrubService`).
 - **Only these four paths scrub, and only general rows:** GDPR delete, entity retention, entity truncate,
-  entity-type delete. Deleting general rows (topic retention, topic truncate) leaves the entity rows' metadata as it
+  entity-type delete (a fifth path, the re-route job, removes entity rows too and keeps the invariant itself; see
+  "Rebuild (re-route jobs)"). Deleting general rows (topic retention, topic truncate) leaves the entity rows' metadata as it
   is. Entity lanes don't read the index (deferred; see below), so this is harmless.
 - **Deferred: entity lanes / `unattributed` from the general tables** (spec 8.3, C4). They need general and entity
   rows to always carry the same stamp, which isn't guaranteed. The code is kept switched off; the production
@@ -347,8 +348,9 @@ hints are computed once per request from one registry snapshot.
   nothing from the index for a source including that table until the column exists); a binder error re-checks once,
   and `ix_stamp` never fails or quarantines a batch. GDPR delete, entity truncate, entity-type delete and entity
   retention clear `ix_stamp` together with `metadata` on the general rows they scrub.
-- **No backfill.** Rows written before `ix_stamp` existed keep it NULL and are decoded through arm F, even if their
-  `metadata` is indexed; they fall out of the window or retention in time.
+- **Backfill: re-route jobs.** Rows written before `ix_stamp` existed keep it NULL and are decoded through arm F, even
+  if their `metadata` is indexed, until a re-route job rewrites them (see "Rebuild (re-route jobs)" below); otherwise they
+  fall out of the window or retention in time.
 - **Rolling upgrade: scrubs by older nodes.** A node that predates `ix_stamp` scrubs with `SET metadata = NULL` only:
   a GDPR delete, entity truncate or entity-type delete it serves while newer nodes already write `ix_stamp` (also
   after a rollback and a second upgrade) leaves rows with `ix_stamp` set and `metadata` NULL, which arm I would read as
@@ -430,14 +432,63 @@ header text (timeline, replay) and the preview use `decodeHeaderValue`: UTF-8 if
   (`U+FFFD`, e.g. bytes `C3 28` → `"\uFFFD("`), and now gives its base64 text (`"wyg="`). Messages with such headers
   recorded after the upgrade land under the new id (and its bucket); entity rows recorded before keep the old id. To
   follow one entity across the upgrade, query both ids.
-- **Unchanged:** valid UTF-8 values (ASCII, multibyte), the empty value (`""`), and a null value, which is still a failed
-  extraction (`joxette.recording.entity_extraction_failures`) so the next matcher runs.
+- **Unchanged:** valid UTF-8 values (ASCII, multibyte), and a null value, which is still a failed extraction
+  (`joxette.recording.entity_extraction_failures`) so the next matcher runs.
+- **Changed later (re-route jobs):** an empty or blank header value is no id (as for keys; not a failure), so the next
+  matcher runs, and a header-sourced `literal` tagging rule doesn't label it. It used to give the id `""`. A null value is
+  stored as `""`, so a message rebuilt from stored rows (preview, re-route jobs) now routes and labels exactly as ingest
+  did.
+- Rows recorded before this change with the id `""` keep it until a re-route job rebuilds them (the job routes their
+  messages like ingest, so they then get the next matcher's id or none). The stamp algorithm (`ALGO`) is unchanged.
 - Base64 ids may contain `/` and `+`. `GET /cassettes/entities/{type}/{id}` with an encoded `/` (`%2F`) in the id may be
   rejected by Tomcat; value-field ids could already contain `/`. Use the entity listing/search or the timeline for such
   ids.
 - No stamp or algorithm change: header fields already used `decodeHeaderValue`, so no indexed field value changes, and
   an indexed row's `metadata.entities.<type>` was written by the same evaluation as its entity row (old rows: old id in
   both places, new rows: new id in both), which is all entity reads rely on (spec 7.4).
+
+## Rebuild (re-route jobs)
+
+`POST /v1/reroute-jobs` rebuilds a topic's recorded rows under the rules saved now (matcher-editor spec §11, as
+changed by `docs/superpowers/specs/2026-12-12-rebuild-single-process-design.md`): entity rows' ids, buckets and
+`message_type`, the general rows' `metadata`, `ix_stamp` and `message_type`, and `known_entities`. It runs in place, in
+chunks, and readers see old and new rules mixed while it runs. It is the way to backfill the index and tagging for rows
+recorded earlier.
+
+- **Single process only.** Allowed with the embedded DuckDB catalog; Quack or PostgreSQL catalogs answer
+  `409 multi-process-catalog`. The cluster version waits for shared coordination state (spec §19).
+- **Scope.** A window (`from`/`to`, at most `joxette.reroute.max-window`, 31 days, with `scope` `index` and/or
+  `messageTypes`) or `wholeTopic: true` (no window, no `scope`: every scope the topic supports; planned in segments of
+  at most `max-window-messages` positions). Topics with a raw stream rebuild from the general table; `entity_only`
+  topics from what was matched into their entity tables.
+- **Pause.** Each chunk's apply is one maintenance task on the write channel's drain, so recording of all topics waits
+  during it: at most `pause-max` (2 s) per chunk, at most once per `pause-min-gap` (10 s).
+- **Metadata invariant (spec §11.6).** Per chunk, in the same transaction as the entity changes, a general row gets new
+  metadata only when the topic's stamp has `written_from` set and every routed type's entity rows equal what the rules
+  produce for it; otherwise `metadata` and `ix_stamp` are set NULL (the same effect as the erasure scrub). On a topic
+  without a written stamp the job neither reads nor nulls metadata.
+- **Erasures are not undone.** Entity ids and windows are checked against the deletion ledger, retention cutoffs and
+  truncation watermarks; the job needs the erasure-ledger key. A window starting before the ledger's `installed_at`
+  needs `confirmPreLedgerErasures: true`.
+- **`written_from` is a flag, not a time bound.** After a job, rows recorded before `written_from` carry the stamp.
+  Nothing reads `written_from` as a time; the scrub gate only tests that it is set.
+- **`known_entities`.** The job applies count deltas per chunk and a whole-topic job ends with the known-entities
+  rebuild for its routed types. The deltas run after the chunk's locks are released, so at their end the ids they
+  inserted or updated are checked against the erasure ledger (one `synchronized(duckDB)` block) and the registry rows of
+  ids erased meanwhile are deleted: an erased id is never registered again. Results are approximate
+  (`knownEntitiesApproximate`), and `knownEntitiesStale` is set when the final rebuild failed (the job still ends
+  `SUCCEEDED`) or when a chunk apply outlived its watchdog (`INTERRUPTED apply-unfinished`: if it commits later, its
+  deltas are never written).
+- Re-routed rows are history: they are not published on the live recording bus.
+- Job model, statuses and `error.reason` codes: CLAUDE.md "Rebuild / re-route jobs"; benchmark:
+  `docs/benchmarks/2026-12-12-rebuild.md`.
+
+### `rebuild-known-entities`
+
+`POST /cassettes/entities/rebuild-known-entities` now sets `message_count`, `source_topics` and `last_message_type`
+(before, it did not). The result is always approximate: ingest running during the rebuild can be missed or counted
+twice. `last_message_type` is the newest row's; ties break on `recorded_at`, `topic`, `kafka_partition`, `kafka_offset`,
+which across partitions is best-effort.
 
 ## Matcher editor (P1)
 
@@ -588,16 +639,19 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
 ### Deletion ledger (P1)
 
 - A GDPR delete (`DELETE /v1/cassettes/entities/{type}/{id}`) first inserts `(entity_type, key_id,
-  HMAC-SHA-256(key, type || 0x00 || id))` into `entity_erasures` (`ON CONFLICT DO NOTHING`, shared connection), then
+  HMAC-SHA-256(key, type || 0x00 || id))` into `entity_erasures` (shared connection; a repeat erasure refreshes
+  `erased_at` to the newer time, `GREATEST`, so it never moves back), then
   takes its compaction locks and deletes. The id itself is never stored. A ledger row can therefore exist while the
   entity's data remains, when the delete then failed (`409`/`503`); repeating the request completes it.
 - An entity truncate writes `entity_truncations (entity_type, incarnation = entity_type_configs.created_at,
-  truncated_at)` after its delete; if that write fails it answers `503` with `reason: "truncation-not-recorded"` and is
+  truncated_at)` after its delete, while it still holds its compaction locks (a re-route chunk can't take them in
+  between and miss the watermark); if that write fails it answers `503` with `reason: "truncation-not-recorded"` and is
   repeated (it deletes nothing more and writes the watermark). Entity-type delete writes no watermark: it ends the
   incarnation.
 - `rebuild-known-entities` records its start and end in `known_entities_rebuilds`; every node writes its
   `node_capabilities` row (`['deletion-ledger', 'tagging-rules-v2']`) at startup and with each heartbeat; `entity_erasure_ledger_info`
-  holds `installed_at` (`complete_from` comes with P3).
+  holds `installed_at`, which re-route jobs read as `complete_from` (the first start of the build that has the ledger):
+  a job whose window starts earlier needs `confirmPreLedgerErasures`.
 - Keys: `joxette.security.erasure-ledger-key` (`<keyId>:<base64 secret ≥ 32 bytes>`) and
   `joxette.security.erasure-ledger-previous-keys`. Without a key a fixed derived key is used (WARN at startup):
   erasures are never blocked. A configured key that is malformed fails startup (the message names the property and the
@@ -615,6 +669,8 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
   config rows, broker credentials included) are deleted after each restore, and leftovers of a crash at startup and
   before the next restore. The ledger lists them (`entity_erasures.erased_at` later than the
   snapshot's `created_at`) by digest only, never by id: the ids have to come from the requests' own records.
+  `reroute_jobs` is left alone the same way: jobs that ran after the snapshot stay in the history, and a job that was
+  active in the snapshot never comes back active without a runner (which would block its topic with `409 active-job`).
 - **Scope:** the ledger lives in the config database of the process that served the erasure. On a single-process
   deployment an erased id is never re-created by the re-route job (P3); in a cluster the guarantee is best-effort per
   node until the shared coordination state (spec 19).

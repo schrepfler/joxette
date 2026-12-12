@@ -142,6 +142,7 @@ public final class DuckDBTestSupport {
             st.execute(com.joxette.db.SchemaManager.ENTITY_SOURCE_MATCHERS_DDL.formatted("entity_source_matchers"));
             for (String ddl : com.joxette.db.SchemaManager.INDEX_CONFIG_DDL) st.execute(ddl);
             for (String ddl : com.joxette.db.SchemaManager.ERASURE_LEDGER_DDL) st.execute(ddl);
+            st.execute(com.joxette.db.SchemaManager.REROUTE_JOBS_DDL);
 
             // Known-entities registry: plain DuckDB in main so ON CONFLICT is enforced
             st.execute("""

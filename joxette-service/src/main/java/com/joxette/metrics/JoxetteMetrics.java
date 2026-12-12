@@ -538,6 +538,54 @@ public class JoxetteMetrics {
     }
 
     // =========================================================================
+    // Re-route jobs (spec 11.13; never ids, offsets or job ids as tags)
+    // =========================================================================
+
+    /** {@code joxette.reroute.rows{topic, outcome}}: rows a re-route job changed or skipped, by outcome. */
+    public Counter rerouteRows(String topic, String outcome) {
+        return Counter.builder("joxette.reroute.rows")
+                .description("Rows re-route jobs changed or skipped")
+                .tag("topic", topic)
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    /** {@code joxette.reroute.chunk{topic}}: one chunk from reading its sources to its known_entities deltas. */
+    public Timer rerouteChunk(String topic) {
+        return Timer.builder("joxette.reroute.chunk")
+                .description("Re-route chunk duration (read, desired rows, locks, apply, deltas)")
+                .tag("topic", topic)
+                .register(registry);
+    }
+
+    /** {@code joxette.reroute.pause{topic, phase}}: how long recording waited on a chunk's maintenance task. */
+    public Timer reroutePause(String topic, String phase) {
+        return Timer.builder("joxette.reroute.pause")
+                .description("Re-route recording pause per chunk apply")
+                .tag("topic", topic)
+                .tag("phase", phase)
+                .register(registry);
+    }
+
+    /** {@code joxette.reroute.conflicts{topic}}: chunk applies that lost a DuckLake commit conflict. */
+    public Counter rerouteConflicts(String topic) {
+        return Counter.builder("joxette.reroute.conflicts")
+                .description("Re-route chunk applies rolled back by a commit conflict")
+                .tag("topic", topic)
+                .register(registry);
+    }
+
+    /** Gauge {@code joxette.reroute.active}: re-route jobs running on this node. */
+    public void registerRerouteActiveGauge(Supplier<Integer> supplier) {
+        if (registeredGaugeIds.add("reroute:active")) {
+            retainedGaugeState.add(supplier);
+            Gauge.builder("joxette.reroute.active", supplier, Supplier::get)
+                    .description("Re-route jobs running on this node")
+                    .register(registry);
+        }
+    }
+
+    // =========================================================================
     // Catalog sizes
     // =========================================================================
 

@@ -7,6 +7,7 @@ import type { FC } from 'react'
 import { InlineTimelineFrame } from '../components/stream/DatasetTimelines'
 import { routeTree } from '../routeTree.gen'
 import { ToastProvider } from '../components/Toast'
+import { rerouteApi } from '../lib/rerouteJobs'
 
 // The timeline itself is covered by StreamTimeline tests; here only whether the page mounts it.
 vi.mock('../components/stream/StreamTimeline', () => ({
@@ -30,7 +31,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => new Response(JSON.stringify(/\/(sources|brokers|topics|entities)(\?|$)/.test(String(url)) ? [] : BODY),
     { status: 200, headers: { 'Content-Type': 'application/json' } })))
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 function mount(path: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -129,6 +130,22 @@ describe('topic page Settings tab', () => {
     expect(screen.getByText('Message tagging rules')).toBeTruthy()
     expect(screen.queryByTestId('page-summary')).toBeNull()
     await waitFor(() => expect(screen.queryByTestId('stream-timeline')).toBeNull())
+  })
+
+  it('shows the active re-route job above the history', async () => {
+    const job = { id: 'j1', topic: 'orders', from: null, to: null, wholeTopic: true, scope: [], sourceTypes: [], status: 'RUNNING',
+      node: null, createdAt: '2026-12-12T10:00:00Z', startedAt: null, finishedAt: null,
+      progress: { chunksDone: 0, messagesTotal: 10, messagesDone: 5, currentChunk: null, segment: null, etaSeconds: null },
+      counts: { pauses: 0, pausedMillis: 0 }, knownEntitiesApproximate: false, knownEntitiesStale: false,
+      confirmPreLedgerErasures: false, cancelRequested: false, error: null }
+    vi.spyOn(rerouteApi, 'list').mockResolvedValue([job] as never)
+    vi.spyOn(rerouteApi, 'get').mockResolvedValue(job as never)
+    mount('/topics/orders')
+    await screen.findByTestId('stream-timeline', {}, FIND)
+    fireEvent.click(screen.getByRole('tab', { name: /Settings/ }))
+    const panel = await screen.findByRole('region', { name: 'Re-route progress' }, FIND)
+    expect(panel.textContent).toContain('5 of 10 messages')
+    expect(screen.getByRole('list', { name: 'Re-route history' })).toBeTruthy()
   })
 
   it('has no Settings tab on the entity page', async () => {

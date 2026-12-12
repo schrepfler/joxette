@@ -898,6 +898,35 @@ class CompactionServiceTest {
         assertThat(svc.getRunById(run.id()).status()).isEqualTo(RunStatus.COMPLETED);
     }
 
+    /**
+     * A flush rewrites a table's delete files in place and removes the old ones, so a transaction that holds the
+     * table's lock (a re-route chunk apply, a GDPR delete) and still reads the older snapshot would find a file gone.
+     * A threshold run therefore flushes only the tables whose lock it gets.
+     */
+    @Test
+    void thresholdRun_skipsTheFlushOfATableWhoseLockIsHeld() throws Exception {
+        SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
+        CompactionLockManager locks = newLockManager();
+        CompactionService svc = new CompactionService(conn.connection(), testProperties(), configRepo,
+                TEST_METRICS, locks);
+        List<String> targets = List.of(CompactionService.FLUSH_ONLY_PREFIX + ENTITY_TYPE,
+                CompactionService.FLUSH_ONLY_PREFIX + CompactionService.GENERAL_TARGET_PREFIX + "orders.events");
+        String held = "topic:general_orders_events";
+        assertThat(locks.tryAcquireExclusive(held)).isTrue();
+        try {
+            CompactionRun run = svc.beginRun(TriggerSource.THRESHOLD, targets);
+            svc.executeRun(run.id(), targets, TriggerSource.THRESHOLD);
+        } finally {
+            locks.releaseExclusive(held);
+        }
+
+        assertThat(conn.sql())
+                .contains("CALL ducklake_flush_inlined_data('lake', table_name => 'entity_order')")
+                .noneMatch(sql -> sql.contains("table_name => 'general_orders_events'"));
+        assertThat(locks.tryAcquireExclusive("entity:" + ENTITY_TYPE)).as("the flush released its lock").isTrue();
+        locks.releaseExclusive("entity:" + ENTITY_TYPE);
+    }
+
     @Test
     void thresholdRun_mixedTargets_mergeOnlyTheFileCountOnes() throws Exception {
         SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);

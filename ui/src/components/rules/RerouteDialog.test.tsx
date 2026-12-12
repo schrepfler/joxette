@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { configApi, topicsApi } from '../../api/client'
+import { streamTimelineApi } from '../../api/streamTimeline'
+import { RerouteDialog } from './RerouteDialog'
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+const job = (over: object = {}) => ({
+  id: 'j1', topic: 'feed.fixture', from: null, to: null, wholeTopic: true, scope: ['index', 'messageTypes'], sourceTypes: [],
+  status: 'PENDING', node: null, createdAt: '2026-12-12T10:00:00Z', startedAt: null, finishedAt: null,
+  progress: { chunksDone: 0, messagesTotal: 0, messagesDone: 0, currentChunk: null, segment: null, etaSeconds: null },
+  counts: {}, knownEntitiesApproximate: false, knownEntitiesStale: false, confirmPreLedgerErasures: false,
+  cancelRequested: false, error: null, ...over,
+})
+
+const problem = (status: number, body: object) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/problem+json' } })
+
+function setup(opts: { backend?: string; fetchImpl?: (url: string, init?: RequestInit) => Promise<Response> } = {}) {
+  vi.spyOn(configApi, 'getRuntime').mockResolvedValue({ deployment: { catalogBackend: opts.backend ?? 'embedded' }, domain: {} } as never)
+  vi.spyOn(topicsApi, 'get').mockResolvedValue({ topic: 'feed.fixture', mode: 'both', paused: false, active: true })
+  vi.spyOn(streamTimelineApi, 'range').mockResolvedValue({ from: '2026-01-01T00:00:00Z', to: '2026-12-01T00:00:00Z' })
+  const fetchMock = vi.fn(opts.fetchImpl ?? (async () => new Response(JSON.stringify(job()), { status: 202 })))
+  vi.stubGlobal('fetch', fetchMock)
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RerouteDialog topic="feed.fixture" from="2026-12-01T00:00:00Z" to="2026-12-08T00:00:00Z" onClose={() => {}} />
+    </QueryClientProvider>)
+  return fetchMock
+}
+
+const startButton = () => screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement
+const posted = (f: ReturnType<typeof vi.fn>) => JSON.parse((f.mock.calls.find(c => (c[1] as RequestInit | undefined)?.method === 'POST')![1] as RequestInit).body as string)
+
+describe('RerouteDialog', () => {
+  it('wholeTopicHidesScopeAndSendsFlag', async () => {
+    const f = setup()
+    expect(screen.getByText('Entity ids and metadata index')).toBeTruthy()
+    expect(screen.getByText(/recording pauses for up to 2 s at a time, at most every 10 s/)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('radio', { name: /All recorded history \(from 2026-01-01 00:00:00 UTC to now\)/ }))
+    expect(screen.queryByText('Entity ids and metadata index')).toBeNull()
+    await waitFor(() => expect(startButton().disabled).toBe(false))
+    fireEvent.click(startButton())
+    await waitFor(() => expect(f).toHaveBeenCalled())
+    const body = posted(f)
+    expect(body.wholeTopic).toBe(true)
+    expect(body.scope).toBeUndefined()
+    expect(body.from).toBeUndefined()
+  })
+
+  it('preLedgerCheckboxRequired', async () => {
+    let n = 0
+    const f = setup({
+      fetchImpl: async () => (n++ === 0
+        ? problem(400, { detail: 'Validation failed', errors: [{ field: 'confirmPreLedgerErasures',
+          message: 'must be true: the window starts before the erasure ledger was installed (complete_from 2026-12-10T08:00:00Z), so earlier erasures may be undone' }] })
+        : new Response(JSON.stringify(job({ confirmPreLedgerErasures: true })), { status: 202 })),
+    })
+    await waitFor(() => expect(startButton().disabled).toBe(false))
+    fireEvent.click(startButton())
+    const box = await screen.findByRole('checkbox', { name: 'I have repeated those erasure requests or accept the risk.' })
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Erasures and truncations made before 2026-12-10 08:00:00 UTC are not recorded: re-routing this window can re-create entities that were erased or truncated then.')
+    await waitFor(() => expect(startButton().disabled).toBe(true))
+    fireEvent.click(box)
+    await waitFor(() => expect(startButton().disabled).toBe(false))
+    fireEvent.click(startButton())
+    const posts = () => f.mock.calls.filter(c => (c[1] as RequestInit | undefined)?.method === 'POST')
+    await waitFor(() => expect(posts()).toHaveLength(2))
+    expect(JSON.parse((posts()[0][1] as RequestInit).body as string).confirmPreLedgerErasures).toBeUndefined()
+    expect(JSON.parse((posts()[1][1] as RequestInit).body as string).confirmPreLedgerErasures).toBe(true)
+  })
+
+  it('disabledOnNonEmbeddedCatalog', async () => {
+    setup({ backend: 'postgresql' })
+    expect(await screen.findByText('Rebuilds run only with the embedded catalog for now')).toBeTruthy()
+    expect(startButton().disabled).toBe(true)
+  })
+
+  it('shows the reason of a 409', async () => {
+    setup({ fetchImpl: async () => problem(409, { detail: 'A job is already active for this topic', reason: 'active-job', errorCode: 'ERR_CONFLICT' }) })
+    await waitFor(() => expect(startButton().disabled).toBe(false))
+    fireEvent.click(startButton())
+    expect((await screen.findByRole('alert')).textContent).toContain('A job is already active for this topic (active-job)')
+  })
+})

@@ -61,6 +61,19 @@ class TaggingLabelsTest {
         assertThat(label(m, fromHeader, FALLBACK).label()).isEqualTo(expected);
     }
 
+    /** A header literal rule labels only a non-blank header (spec 7.9): null, empty and blank values fall through alike. */
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', nullValues = "NULL", value = {
+            "x|hdr",
+            "NULL|fallback",
+            "''|fallback",
+            "'  '|fallback"})
+    void headerLiteralRulesNeedANonBlankHeader(String header, String expected) {
+        TopicMatcherConfig literal = new TopicMatcherConfig("feed", 6, 0, "hdr", LabelFrom.LITERAL, IdSource.HEADER, "h");
+        KafkaMessage m = msg("{}", new KafkaMessage.Header("h", header == null ? null : header.getBytes(StandardCharsets.UTF_8)));
+        assertThat(label(m, literal, FALLBACK).label()).isEqualTo(expected);
+    }
+
     @Test
     void aValueLabelLongerThan128CharactersFallsThrough() {
         TopicMatcherConfig fromValue = new TopicMatcherConfig("feed", 3, 0, null, LabelFrom.VALUE, IdSource.VALUE, "$.t");

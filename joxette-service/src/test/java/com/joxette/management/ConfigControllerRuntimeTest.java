@@ -26,4 +26,18 @@ class ConfigControllerRuntimeTest {
                     .noneMatch(name -> name.startsWith("inline"));
         }
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "./data/joxette.ducklake,embedded",
+            "quack://host:9999/cat,quack",
+            "postgresql://pg:5432/cat?user=u,postgresql"})
+    void runtime_reportsTheCatalogBackend(String path, String backend) throws Exception {
+        var props = new JoxetteProperties();
+        props.getCatalog().setPath(path);
+        try (Connection conn = DuckDBTestSupport.newConnection()) {
+            var d = new ConfigController(props, new ConfigRepository(conn, props)).getRuntime().deployment();
+            assertThat(d.catalogBackend()).isEqualTo(backend);
+        }
+    }
 }

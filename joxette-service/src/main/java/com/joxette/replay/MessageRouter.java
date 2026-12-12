@@ -1,6 +1,7 @@
 package com.joxette.replay;
 
 import com.joxette.config.JoxetteProperties;
+import com.joxette.management.RuleListVersion;
 import com.joxette.index.ConflictReporter;
 import com.joxette.index.IndexConfigRepository;
 import com.joxette.index.IndexedFieldConfig;
@@ -27,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -215,13 +217,22 @@ public class MessageRouter {
             plans.put(topic, plan);
         }
 
+        Set<String> pinTopics = new TreeSet<>(planTopics);
+        pinTopics.addAll(topicMatchers.keySet());
+        Map<String, TopicPin> pins = new HashMap<>();
+        for (String topic : pinTopics) {
+            pins.put(topic, buildPin(topic, topicModes, entityBuckets, topicSourceEntries, topicMatchers, fields, plans));
+        }
+
         this.tables = new RoutingTables(
                 Map.copyOf(topicModes),
                 Map.copyOf(entityBuckets),
                 Map.copyOf(topicSourceEntries),
                 Map.copyOf(topicMatchers),
                 Map.copyOf(routing),
-                Map.copyOf(plans));
+                Map.copyOf(plans),
+                Map.copyOf(pins),
+                (this.tables == null ? 0L : this.tables.generation()) + 1);
         for (Runnable listener : reloadListeners) {
             // a throwing listener must not escape reload(): the config watcher actors calling it would stop
             try {
@@ -236,6 +247,38 @@ public class MessageRouter {
                 topicSourceEntries.values().stream().mapToInt(List::size).sum(),
                 topicMatchers.values().stream().mapToInt(List::size).sum(),
                 plans.values().stream().filter(p -> !p.isEmpty()).count());
+    }
+
+    /** A topic's routing inputs as of one routing generation (see {@link RoutingSnapshot#pinnable}). */
+    /** A {@link RouteDecision} plus the entity types whose winning matcher is unnamed (inherits the general label). */
+    public record DetailedRoute(RouteDecision decision, Set<String> unnamedWinners) {}
+
+    public record TopicPin(long generation, String mode, String stamp, Map<String, Integer> bucketCounts,
+                           Map<String, String> versions) {}
+
+    private TopicPin buildPin(String topic, Map<String, TopicMode> modes, Map<String, Integer> buckets,
+                              Map<String, List<EntitySourceEntry>> sources, Map<String, List<TopicMatcherConfig>> tagging,
+                              Map<String, List<IndexedFieldConfig>> fields, Map<String, TopicIndexPlan> plans) {
+        return buildPin(topic, modes, buckets, sources, tagging, fields, plans,
+                this.tables == null ? 1L : this.tables.generation() + 1);
+    }
+
+    private static TopicPin buildPin(String topic, Map<String, TopicMode> modes, Map<String, Integer> buckets,
+                                     Map<String, List<EntitySourceEntry>> sources,
+                                     Map<String, List<TopicMatcherConfig>> tagging,
+                                     Map<String, List<IndexedFieldConfig>> fields, Map<String, TopicIndexPlan> plans,
+                                     long generation) {
+        Map<String, Integer> bucketCounts = new TreeMap<>();
+        Map<String, String> versions = new TreeMap<>();
+        for (EntitySourceEntry e : sources.getOrDefault(topic, List.of())) {
+            bucketCounts.put(e.entityType(), buckets.getOrDefault(e.entityType(), 0));
+            versions.put("entity:" + e.entityType(), RuleListVersion.entityMatchers(e.matchers()));
+        }
+        versions.put("tagging", RuleListVersion.taggingRules(tagging.getOrDefault(topic, List.of())));
+        versions.put("index", RuleListVersion.indexedFields(fields.getOrDefault(topic, List.of())));
+        TopicIndexPlan plan = plans.get(topic);
+        return new TopicPin(generation, modes.getOrDefault(topic, TopicMode.GENERAL).getValue(),
+                plan == null || plan.isEmpty() ? null : plan.stamp(), Map.copyOf(bucketCounts), Map.copyOf(versions));
     }
 
     /**
@@ -269,6 +312,14 @@ public class MessageRouter {
         return due[0];
     }
 
+    /**
+     * The generation of the published routing tables: 0 before the first reload, +1 per successful {@link #reload()}.
+     * Compared as a lower bound (a batch routed under generation g saw at least the rules of reload g).
+     */
+    public long generation() {
+        return tables.generation();
+    }
+
     /** The current routing tables, fixed for one batch (spec 5.1): a reload never splits a batch across two configs. */
     public RoutingSnapshot snapshot() {
         return new RoutingSnapshot(tables);
@@ -283,8 +334,35 @@ public class MessageRouter {
             this.t = t;
         }
 
+        /** The routing generation this snapshot was taken at. */
+        public long generation() {
+            return t.generation();
+        }
+
+        /**
+         * What the tables of this snapshot route {@code topic} by, consistent with {@link #generation()}: the topic's
+         * mode, current stamp, bucket counts of the entity types it feeds and the rule-list versions
+         * ({@code entity:<type>}, {@code tagging}, {@code index}). A topic without any config yields the empty values.
+         */
+        public TopicPin pinnable(String topic) {
+            TopicPin pin = t.pins().get(topic);
+            if (pin != null) return pin;
+            return buildPin(topic, t.topicModes(), t.entityBuckets(), t.topicSourceEntries(), t.topicMatchers(),
+                    Map.of(), t.plans(), t.generation());
+        }
+
         public RouteDecision route(KafkaMessage message) {
             return route(message, new ParsedValue(message.value()));
+        }
+
+        /**
+         * As {@link #route(KafkaMessage)}, also naming the entity types whose winning matcher has no label (their
+         * {@code message_type} is the general row's label): re-route jobs need it for the scope rules (spec 11.2).
+         */
+        public DetailedRoute routeDetailed(KafkaMessage message) {
+            Set<String> unnamed = new java.util.HashSet<>();
+            RouteDecision d = MessageRouter.this.route(t, message, new ParsedValue(message.value()), this, unnamed);
+            return new DetailedRoute(d, Set.copyOf(unnamed));
         }
 
         /** As {@link #route(KafkaMessage)} on a caller-supplied parse (tests use it to prove parse-once). */
@@ -324,6 +402,11 @@ public class MessageRouter {
     }
 
     private RouteDecision route(RoutingTables t, KafkaMessage message, ParsedValue parsed, RoutingSnapshot snapshot) {
+        return route(t, message, parsed, snapshot, null);
+    }
+
+    private RouteDecision route(RoutingTables t, KafkaMessage message, ParsedValue parsed, RoutingSnapshot snapshot,
+                                Set<String> unnamedWinners) {
         TopicMode topicMode = t.topicModes().getOrDefault(message.topic(), TopicMode.GENERAL);
         boolean routeToGeneral = topicMode.writesGeneral();
         if (topicMode.writesEntities()) {
@@ -350,7 +433,7 @@ public class MessageRouter {
         }
 
         Label label = new Label(t, message, parsed, true);
-        List<EntityRoute> entityRoutes = ev == null ? List.of() : routes(t, rules, ev, message, label);
+        List<EntityRoute> entityRoutes = ev == null ? List.of() : routes(t, rules, ev, message, label, unnamedWinners);
         GeneralRoute generalRoute = routeToGeneral ? new GeneralRoute(label.get()) : null;
         if (generalRoute == null && entityRoutes.isEmpty()) {
             log.trace("No route for message topic='{}' partition={} offset={}",
@@ -393,17 +476,19 @@ public class MessageRouter {
         ParsedValue parsed = new ParsedValue(message.value());
         MessageIndexer.Evaluation ev = indexer.evaluate(message, parsed, rules, JoxetteProperties.Index.ConflictCheck.OFF,
                 1, false, null);
-        return routes(t, rules, ev, message, new Label(t, message, parsed, false));
+        return routes(t, rules, ev, message, new Label(t, message, parsed, false), null);
     }
 
+    /** @param unnamedWinners when non-null, collects the types whose winning matcher has no label */
     private static List<EntityRoute> routes(RoutingTables t, TopicIndexPlan rules, MessageIndexer.Evaluation ev,
-                                            KafkaMessage message, Label label) {
+                                            KafkaMessage message, Label label, Set<String> unnamedWinners) {
         List<EntityRoute> routes = new ArrayList<>();
         for (TopicIndexPlan.EntityRule rule : rules.entities()) {
             MessageIndexer.Winner w = ev.winners().get(rule.entityType());
             if (w == null) continue;
             // a matcher without a label (possible since matchers are keyed by id) takes the general row's label
             String messageType = w.matcher().messageType() != null ? w.matcher().messageType() : label.get();
+            if (unnamedWinners != null && w.matcher().messageType() == null) unnamedWinners.add(rule.entityType());
             int bucketCount = t.entityBuckets().getOrDefault(rule.entityType(), 256);
             routes.add(new EntityRoute(rule.entityType(), w.id(), computeBucket(rule.entityType(), w.id(), bucketCount),
                     messageType, message.topic()));
@@ -469,8 +554,11 @@ public class MessageRouter {
             Map<String, List<EntitySourceEntry>> topicSourceEntries,
             Map<String, List<TopicMatcherConfig>> topicMatchers,
             Map<String, TopicIndexPlan> routing,
-            Map<String, TopicIndexPlan> plans) {
+            Map<String, TopicIndexPlan> plans,
+            Map<String, TopicPin> pins,
+            long generation) {
 
-        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), 0L);
     }
 }

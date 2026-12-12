@@ -270,7 +270,7 @@ public class EntityIdExtractor {
      * UTF-8 if valid, else base64), so the id is what header fields, the timeline and the preview see. Until this
      * change a value that is not UTF-8 was decoded with {@code new String(bytes, UTF_8)}, i.e. replacement characters.
      * A first match with a null value (Kafka allows it) is a failed extraction, never an exception: it used to throw
-     * from {@code new String(null)} and fail the whole batch.
+     * from {@code new String(null)} and fail the whole batch. An empty or blank value is no id (not a failure).
      */
     private Extraction extractFromHeaders(KafkaMessage message, String headerName, boolean logFailures) {
         List<KafkaMessage.Header> headers = message.headers();
@@ -286,7 +286,9 @@ public class EntityIdExtractor {
                 }
                 return Extraction.failure(reason);
             }
-            return Extraction.of(Optional.of(CassetteBatchWriter.decodeHeaderValue(h.value())));
+            // Blank text is no id (spec 7.9, as for keys): a null value is stored as "", so a message rebuilt from stored
+            // rows (index preview, re-route jobs) must route like the original, which failed this matcher.
+            return Extraction.of(Optional.of(CassetteBatchWriter.decodeHeaderValue(h.value())).filter(v -> !v.isBlank()));
         }
         return Extraction.of(Optional.empty());
     }
