@@ -173,9 +173,38 @@ function url(path: string, params: [string, string][]): string {
   return u.toString()
 }
 
-/** `quiet`: a suggestion read, whose success or failure says nothing about the stream's availability. */
+/** Names a timeline read so the server can stop it when the browser abandons it (`DELETE /timeline/requests/{id}`). */
+export const REQUEST_ID_HEADER = 'X-Joxette-Request-Id'
+
+/** Tells the server to stop request `id`; best effort, `keepalive` so it outlives a page being left. */
+function cancelOnServer(id: string): void {
+  try {
+    fetch(`${API_V1_BASE}/timeline/requests/${id}`, { method: 'DELETE', keepalive: true }).catch(() => {})
+  } catch {
+    // never let a cancel fail the caller
+  }
+}
+
+/**
+ * `quiet`: a suggestion read, whose success or failure says nothing about the stream's availability. With a `signal`
+ * the request carries an id, and aborting it before the response arrives cancels the query on the server too.
+ */
 async function getJson<T>(href: string, signal?: AbortSignal, opts: { quiet?: boolean } = {}): Promise<T> {
-  const res = await fetch(href, { headers: { Accept: 'application/json' }, signal })
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  let onAbort: (() => void) | null = null
+  if (signal) {
+    const id = crypto.randomUUID()
+    headers[REQUEST_ID_HEADER] = id
+    onAbort = () => cancelOnServer(id)
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+  let res: Response
+  try {
+    res = await fetch(href, { headers, signal })
+  } finally {
+    // the response (or a failure) has arrived: the server is done with the query, nothing left to cancel
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  }
   if (res.ok) {
     if (!opts.quiet) markStreamAvailable()
     return res.json() as Promise<T>

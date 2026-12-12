@@ -266,6 +266,17 @@ public class JoxetteMetrics {
     }
 
     /**
+     * Counter of timeline reads the client cancelled ({@code DELETE /timeline/requests/{id}}); {@code endpoint} is the
+     * path's last segment ({@code density}, {@code events}, ...), never an id.
+     */
+    public Counter timelineRequestsCancelled(String endpoint) {
+        return Counter.builder("joxette.timeline.requests.cancelled")
+                .description("Timeline reads ended because the client cancelled them")
+                .tag("endpoint", endpoint)
+                .register(registry);
+    }
+
+    /**
      * Counter incremented when {@link com.joxette.recording.DuckLakeWriteChannel}
      * gives up retrying a deterministically-failing (non-retryable) batch and
      * commits past it so the topic can keep making progress. See

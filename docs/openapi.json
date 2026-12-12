@@ -3361,6 +3361,14 @@
             "format" : "date-time"
           }
         }, {
+          "name" : "X-Joxette-Request-Id",
+          "in" : "header",
+          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "limit",
           "in" : "query",
           "required" : false,
@@ -3495,6 +3503,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "X-Joxette-Request-Id",
+          "in" : "header",
+          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "entityType",
           "in" : "query",
           "description" : "<entityType>: every entity of one type",
@@ -3617,6 +3633,14 @@
             "type" : "integer",
             "format" : "int32",
             "default" : 20
+          }
+        }, {
+          "name" : "X-Joxette-Request-Id",
+          "in" : "header",
+          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
           }
         } ],
         "responses" : {
@@ -3766,6 +3790,14 @@
             "format" : "int32",
             "default" : 2000
           }
+        }, {
+          "name" : "X-Joxette-Request-Id",
+          "in" : "header",
+          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "responses" : {
           "200" : {
@@ -3851,6 +3883,14 @@
         }, {
           "name" : "cursor",
           "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "X-Joxette-Request-Id",
+          "in" : "header",
+          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3958,6 +3998,14 @@
           "schema" : {
             "type" : "string",
             "format" : "date-time"
+          }
+        }, {
+          "name" : "X-Joxette-Request-Id",
+          "in" : "header",
+          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
           }
         }, {
           "name" : "step",
@@ -6277,6 +6325,27 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/timeline/requests/{id}" : {
+      "delete" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Cancel a timeline read",
+        "description" : "Cancels the running density, events, values, range, fields or header-keys request sent with X-Joxette-Request-Id: {id}; it then ends with 503 ERR_REQUEST_CANCELLED. Always 204: unknown, finished and malformed ids are ignored.",
+        "operationId" : "cancelRequest",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "Always, whether or not a request was cancelled"
           }
         }
       }

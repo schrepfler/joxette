@@ -1,6 +1,9 @@
 package com.joxette.timeline;
 
+import com.joxette.api.error.RequestCancelledException;
 import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.api.error.ValidationException;
+import com.joxette.metrics.JoxetteMetrics;
 import com.joxette.api.sse.SseEventWriter;
 import com.joxette.lifecycle.BackgroundTaskRegistry;
 import io.swagger.v3.oas.annotations.Operation;
@@ -19,7 +22,10 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,6 +33,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 @Tag(name = "Stream Timeline", description = "Density, events and live follow over recorded topics or one entity, "
@@ -41,20 +48,64 @@ public class StreamTimelineController {
 
     private final JoxetteProperties properties;
     private final ObjectMapper json;
+    private final TimelineRequests requests;
+    /** Null: cancellations are not counted (tests). */
+    private final JoxetteMetrics metrics;
+
+    /** The request id header of the cancellable reads. */
+    public static final String REQUEST_ID_HEADER = "X-Joxette-Request-Id";
+    private static final String REQUEST_ID_DESCRIPTION = "Optional UUID naming this request, so the client can cancel it "
+            + "with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.";
 
     /** Server-Timing off. */
     public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks) {
         this(service, follow, tasks, new JoxetteProperties(), null);
     }
 
-    @Autowired
     public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks,
                                     JoxetteProperties properties, ObjectMapper json) {
+        this(service, follow, tasks, properties, json, new TimelineRequests(), null);
+    }
+
+    @Autowired
+    public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks,
+                                    JoxetteProperties properties, ObjectMapper json, TimelineRequests requests,
+                                    JoxetteMetrics metrics) {
         this.service = service;
         this.follow = follow;
         this.tasks = tasks;
         this.properties = properties;
         this.json = json;
+        this.requests = requests;
+        this.metrics = metrics;
+    }
+
+    /**
+     * {@link #timed} under the request's cancel token when the client named the request ({@code requestId}): registered
+     * for the call, bound for {@link StreamQueryExecutor}, independent of Server-Timing. A cancelled request ends as
+     * {@link RequestCancelledException} (503) and is counted per {@code endpoint}.
+     */
+    private <T> ResponseEntity<?> respond(String endpoint, String requestId, Supplier<T> call)
+            throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+        UUID id = parseRequestId(requestId);
+        try {
+            return requests.run(id, () -> timed(call));
+        } catch (RequestCancelledException e) {
+            if (metrics != null) metrics.timelineRequestsCancelled(endpoint).increment();
+            throw e;
+        }
+    }
+
+    /** Null when absent; a UUID that round-trips through {@link UUID#fromString}, else 400. */
+    static UUID parseRequestId(String value) {
+        if (value == null) return null;
+        try {
+            UUID id = UUID.fromString(value);
+            if (id.toString().equalsIgnoreCase(value)) return id;
+        } catch (IllegalArgumentException ignored) {
+            // falls through to the 400
+        }
+        throw ValidationException.field(REQUEST_ID_HEADER, "must be a UUID");
     }
 
     /**
@@ -62,7 +113,7 @@ public class StreamTimelineController {
      * body itself with the application mapper (same bytes Spring would write) and adds {@code Server-Timing}. Errors
      * propagate untouched.
      */
-    private <T> ResponseEntity<?> respond(Supplier<T> call) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+    private <T> ResponseEntity<?> timed(Supplier<T> call) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         // json == null: the 3-argument constructor (no mapper), which never times.
         if (!properties.getTimeline().isServerTiming() || json == null) return ResponseEntity.ok(call.get());
         requireJsonAcceptable();
@@ -110,11 +161,12 @@ public class StreamTimelineController {
             @Parameter(description = "Same dimensions as lanesBy, entity:<type> and matcher:<type> included; optional") @RequestParam(required = false) String colourBy,
             @RequestParam Instant from,
             @RequestParam Instant to,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
             @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy,
                 request.getParameterValues("filter"), request.getParameterValues("pinned"), from, to);
-        return respond(() -> service.density(q, step));
+        return respond("density", requestId, () -> service.density(q, step));
     }
 
     @Operation(summary = "Events in time order, paged",
@@ -139,11 +191,12 @@ public class StreamTimelineController {
             @RequestParam Instant to,
             @RequestParam(defaultValue = "2000") int limit,
             @RequestParam(required = false) String cursor,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
             @RequestParam(required = false) String find,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null,
                 request.getParameterValues("dim"), from, to);
-        return respond(() -> service.events(q, limit, cursor, StreamFind.parse(find)));
+        return respond("events", requestId, () -> service.events(q, limit, cursor, StreamFind.parse(find)));
     }
 
     @Operation(summary = "JSON paths detected in recent values",
@@ -159,8 +212,9 @@ public class StreamTimelineController {
             @RequestParam Instant from,
             @RequestParam Instant to,
             @Parameter(description = "Rows to sample, newest first (1-5000)")
-            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
-        return respond(() -> service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample));
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+        return respond("fields", requestId, () -> service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample));
     }
 
     @Operation(summary = "Most common values of one dimension",
@@ -181,10 +235,11 @@ public class StreamTimelineController {
             @RequestParam(required = false) String prefix,
             @RequestParam Instant from,
             @RequestParam Instant to,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_VALUES) int limit,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, null, null, request.getParameterValues("filter"), null, from, to);
-        return respond(() -> service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to));
+        return respond("values", requestId, () -> service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to));
     }
 
     @Operation(summary = "Header keys in a source's rows",
@@ -203,8 +258,9 @@ public class StreamTimelineController {
             @Parameter(description = "Case-insensitive substring of the key, at most 128 characters; scans every row of the window")
             @RequestParam(required = false) String q,
             @Parameter(description = "Keys to return (1-50)")
-            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
-        return respond(() -> service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit));
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+        return respond("header-keys", requestId, () -> service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit));
     }
 
     @Operation(summary = "Names for a matcher:<type> dimension",
@@ -229,8 +285,9 @@ public class StreamTimelineController {
     public ResponseEntity<?> range(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
-        return respond(() -> service.range(StreamSource.parse(topics, entity, entityType)));
+        return respond("range", requestId, () -> service.range(StreamSource.parse(topics, entity, entityType)));
     }
 
     @Operation(summary = "One event's full value and headers",
@@ -247,6 +304,23 @@ public class StreamTimelineController {
             @RequestParam long offset,
             @Parameter(description = "The event's Kafka timestamp (ISO-8601)") @RequestParam Instant at) {
         return service.record(StreamSource.parse(topics, entity, entityType), topic, partition, offset, at);
+    }
+
+    @Operation(summary = "Cancel a timeline read",
+            description = "Cancels the running density, events, values, range, fields or header-keys request sent with "
+                    + "X-Joxette-Request-Id: {id}; it then ends with 503 ERR_REQUEST_CANCELLED. Always 204: unknown, "
+                    + "finished and malformed ids are ignored.")
+    @ApiResponse(responseCode = "204", description = "Always, whether or not a request was cancelled")
+    @DeleteMapping("/requests/{id}")
+    public ResponseEntity<Void> cancelRequest(@PathVariable String id) {
+        UUID parsed;
+        try {
+            parsed = parseRequestId(id);
+        } catch (ValidationException malformed) {
+            return ResponseEntity.noContent().build();
+        }
+        requests.cancel(parsed);
+        return ResponseEntity.noContent().build();
     }
 
     @Operation(summary = "Live events for every lane of a source (SSE)",

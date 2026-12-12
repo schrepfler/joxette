@@ -52,6 +52,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             } else {
                 log.warn("Telemetry unavailable [{}]: {}", ex.errorCode(), ex.detail());
             }
+        } else if (ex instanceof RequestCancelledException) {
+            // the client asked for it and has gone: not a server fault
+            log.debug("Request cancelled by the client [{}]: {}", ex.errorCode(), request.getRequestURI());
         } else if (ex.status().is5xxServerError()) {
             log.error("Joxette server error [{}]: {}", ex.errorCode(), ex.detail(), ex);
         } else {

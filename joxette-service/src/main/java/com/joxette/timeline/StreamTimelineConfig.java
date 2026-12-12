@@ -31,6 +31,12 @@ public class StreamTimelineConfig {
         return new StreamQueryExecutor(base, StreamLimits.QUERY_TIMEOUT, StreamLimits.MAX_CONCURRENT_LOOKUPS);
     }
 
+    /** Timeline reads the browser can cancel by request id. */
+    @Bean
+    public TimelineRequests timelineRequests() {
+        return new TimelineRequests();
+    }
+
     @Bean
     public StreamCatalog streamCatalog(@Qualifier("streamQueryExecutor") StreamQueryExecutor executor, StreamSql sql) {
         return new StreamCatalog(executor, sql);

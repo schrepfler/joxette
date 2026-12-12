@@ -215,4 +215,75 @@ class StreamQueryExecutorTest {
         assertThatThrownBy(() -> executor.query(new SqlQuery("SELECT 1", List.of()), rs -> rs.next()))
                 .isInstanceOf(UpstreamUnavailableException.class);
     }
+
+    @Test
+    void boundTokenCancelsTheRunningStatement() throws Exception {
+        try (var executor = new StreamQueryExecutor(base, Duration.ofSeconds(30), 2)) {
+            CancelToken token = new CancelToken();
+            long start = System.nanoTime();
+            CompletableFuture<Throwable> running = CompletableFuture.supplyAsync(() -> {
+                try {
+                    TimelineRequests.bind(token, () -> executor.query(SLOW, rs -> rs.next()));
+                    return null;
+                } catch (Throwable t) {
+                    return t;
+                }
+            });
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.activeQueries() == 1);
+            token.cancel();
+            assertThat(running.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.activeQueries() == 0);
+        }
+    }
+
+    @Test
+    void cancelBeforeStartSkipsTheStatement() throws Exception {
+        try (var executor = new StreamQueryExecutor(base, Duration.ofSeconds(30), 1)) {
+            CancelToken blockerToken = new CancelToken();
+            CompletableFuture<Throwable> blocker = CompletableFuture.supplyAsync(() -> {
+                try {
+                    TimelineRequests.bind(blockerToken, () -> executor.query(SLOW, rs -> rs.next()));
+                    return null;
+                } catch (Throwable t) {
+                    return t;
+                }
+            });
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.activeQueries() == 1);
+
+            CancelToken token = new CancelToken();
+            java.util.concurrent.atomic.AtomicBoolean ran = new java.util.concurrent.atomic.AtomicBoolean();
+            CompletableFuture<Throwable> queued = CompletableFuture.supplyAsync(() -> {
+                try {
+                    TimelineRequests.bind(token, () -> executor.query(new SqlQuery("SELECT 1", List.of()), rs -> {
+                        ran.set(true);
+                        return rs.next();
+                    }));
+                    return null;
+                } catch (Throwable t) {
+                    return t;
+                }
+            });
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.queuedQueries() == 1);
+            token.cancel();
+            assertThat(queued.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+
+            blockerToken.cancel();
+            assertThat(blocker.get(5, TimeUnit.SECONDS)).isInstanceOf(QueryCancelledException.class);
+            await().atMost(Duration.ofSeconds(5)).until(() -> executor.activeQueries() == 0 && executor.queuedQueries() == 0);
+            assertThat(ran).isFalse();
+        }
+    }
+
+    @Test
+    void withoutABindingAnUnrelatedCancelDoesNotReachTheQuery() throws Exception {
+        try (var executor = new StreamQueryExecutor(base, Duration.ofMillis(300), 2)) {
+            CancelToken elsewhere = new CancelToken();
+            elsewhere.cancel();
+            // unbound: a fresh token per query, as before; the SLOW query runs into the executor's own timeout
+            assertThat((Boolean) executor.query(new SqlQuery("SELECT 1", List.of()), rs -> rs.next())).isTrue();
+            assertThatThrownBy(() -> executor.query(SLOW, rs -> rs.next()))
+                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("timed out after 300 ms");
+        }
+    }
 }

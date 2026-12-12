@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link DuckDBConnection#duplicate()} of {@code base} (same database instance, its own native
  * handle and settings), runs on a platform-thread pool (JNI pins virtual-thread carriers), and is abandoned after {@code timeout},
  * or after the caller's {@link Deadline} (which several queries of one request may share), or when the caller's
- * {@link CancelToken} is cancelled ({@link QueryCancelledException}). At most {@code maxConcurrent} run at once (the pool
+ * {@link CancelToken} (explicit, or the one {@link TimelineRequests} bound for the request) is cancelled
+ * ({@link QueryCancelledException}). At most {@code maxConcurrent} run at once (the pool
  * size); waiting for a slot counts towards the timeout.
  *
  * <p>{@code SET http_timeout} bounds a wedged object-storage read inside DuckDB, which
@@ -115,8 +116,14 @@ public final class StreamQueryExecutor implements AutoCloseable {
                 Thread.ofPlatform().daemon().name("stream-query-", 0).factory());
     }
 
+    /**
+     * Runs {@code q} within the executor's timeout. Stops it when the calling request is cancelled: the token
+     * {@link TimelineRequests} bound on this thread, read here (the pool thread cannot see the binding); none bound, a
+     * fresh token as before.
+     */
     public <T> T query(SqlQuery q, RowMapper<T> mapper) {
-        return runQuery(q, mapper, Deadline.in(timeout), new CancelToken(), false);
+        CancelToken bound = TimelineRequests.current();
+        return runQuery(q, mapper, Deadline.in(timeout), bound != null ? bound : new CancelToken(), false);
     }
 
     /**

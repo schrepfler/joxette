@@ -21,6 +21,21 @@ not from DuckDB.
   SQL and paths are never returned to the client. The executor logs them at WARN; the global exception handler also
   logs each 503 at ERROR with its cause chain.
 
+### Cancelling abandoned reads
+
+The JSON reads are synchronous, and Tomcat only notices a closed connection when it writes the response, i.e. after the
+query; a proxy may even keep its upstream connection open. So the browser says so: `/density`, `/events`, `/values`,
+`/range`, `/fields` and `/header-keys` take an optional `X-Joxette-Request-Id: <uuid>` header (anything but a UUID that
+round-trips is 400; an id still in use is 409, so one request can never cancel another), and
+`DELETE /v1/timeline/requests/{id}` cancels that request: a statement still queued is skipped, a running one gets
+`Statement.cancel()`. The request then ends with 503 `ERR_REQUEST_CANCELLED` (Joxette has no 499; the client has gone, so
+the body is best effort), logged at DEBUG, and `joxette.timeline.requests.cancelled{endpoint}` counts it. The UI's
+`getJson` sends a fresh `crypto.randomUUID()` whenever it is given an `AbortSignal`, and on an abort before the response
+arrives sends the DELETE with `keepalive: true`, ignoring its outcome. Without the header nothing changes. At most 1024
+requests are cancellable at once; past that a request runs uncancellable and a WARN is logged (at most once a minute).
+Not covered: a non-browser client that just drops the connection still runs to the 10 s timeout. The stamp registry load a
+request may trigger is detached from its cancel (it serves every request).
+
 ### Server-Timing
 
 With `joxette.timeline.server-timing=true` (default off), the JSON responses of `/density`, `/events`, `/values`, `/range`,
@@ -45,6 +60,7 @@ a WebSocket transport would not help.
 | `GET /v1/timeline/header-keys` | Header keys in the window, for the Lanes and Colour box: `{keys: [{key, present, distinct, sampleValues}], sampled}`. Without `q` the newest 2000 rows of the window are read (the `/fields` sample and order); with `q` (at most 128 characters, else 400; a case-insensitive substring of the key, `\`, `%` and `_` matched literally, bound) every row of the window is scanned. Top `limit` (default 20, 1 to 50) keys by the rows carrying them, then key. `present` is the share of the rows read carrying the key (a key repeated in one row counts once), `distinct` its distinct values over every occurrence, capped at 1000, and `sampleValues` up to 5 distinct values (sorted) of at most 128 characters; `sampled` is the number of rows read. Same source params and checks as the other reads (400/404, `entity_only` topics only via their entity type). Runs on the density/events pool. |
 | `GET /v1/timeline/range` | The source's recorded span, `{from, to}`: its first and last Kafka timestamps (ISO instants), both `null` when it has no rows. Same source params (`topics=`, `entity=` or `entityType=`) and checks as the other reads (400/404, `entity_only` topics only via their entity type); unbounded in time, an entity source still prunes by its bucket. Runs on the density/events pool. Fit uses it. |
 | `GET /v1/timeline/matchers` | Names for a `matcher:<type>` dimension's ids: `topics=` (a topics source) and `type=<entity type>`, `{type, matchers: [{id, name, ordinal, label}]}` (see Matcher dimension). Empty unless index reads are on. |
+| `DELETE /v1/timeline/requests/{id}` | Cancels the read sent with `X-Joxette-Request-Id: {id}` (see Cancelling abandoned reads); that read then ends with 503 `ERR_REQUEST_CANCELLED`. Always 204: unknown, finished and malformed ids alike (no oracle). Same auth as the other `/v1` endpoints. |
 | `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=`, `entity=` or `entityType=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:

@@ -274,3 +274,85 @@ describe('headerKeys', () => {
     expect(streamStatusStore.state.available).toBe(true)
   })
 })
+
+describe('cancelling abandoned reads', () => {
+  const REQUEST_ID = 'X-Joxette-Request-Id'
+  const src: StreamSource = { kind: 'topics', topics: ['a'] }
+
+  /** GETs stay pending until their signal aborts (or `respond` is called); DELETEs answer `deleteResult`. */
+  function pendingFetch(deleteResult: () => Promise<Response> = async () => new Response(null, { status: 204 })) {
+    let respond: (body: unknown) => void = () => {}
+    const fn = vi.fn((_href: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return deleteResult()
+      return new Promise<Response>((resolve, reject) => {
+        respond = (body) => resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    })
+    vi.stubGlobal('fetch', fn)
+    return { fn, respond: (body: unknown) => respond(body) }
+  }
+
+  const headerOf = (init: RequestInit | undefined) => new Headers(init?.headers).get(REQUEST_ID)
+  const deletes = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'DELETE')
+
+  it('sendsARequestIdWithASignal', async () => {
+    const { fn, respond } = pendingFetch()
+    const pending = streamTimelineApi.range(src, new AbortController().signal)
+    respond({ from: null, to: null })
+    await pending
+    const id = headerOf(fn.mock.calls[0][1] as RequestInit)
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  })
+
+  it('abortSendsOneKeepaliveDelete', async () => {
+    const { fn } = pendingFetch()
+    const ctrl = new AbortController()
+    const pending = streamTimelineApi.density(q, 0, 60_000, 60, ctrl.signal)
+    const id = headerOf(fn.mock.calls[0][1] as RequestInit)
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+    const sent = deletes(fn)
+    expect(sent).toHaveLength(1)
+    const [href, init] = sent[0] as [string, RequestInit]
+    expect(new URL(href).pathname).toBe(`/v1/timeline/requests/${id}`)
+    expect(init.method).toBe('DELETE')
+    expect(init.keepalive).toBe(true)
+  })
+
+  it('noDeleteAfterTheResponse', async () => {
+    const { fn, respond } = pendingFetch()
+    const ctrl = new AbortController()
+    const pending = streamTimelineApi.range(src, ctrl.signal)
+    respond({ from: null, to: null })
+    await expect(pending).resolves.toEqual({ from: null, to: null })
+    ctrl.abort()
+    expect(deletes(fn)).toHaveLength(0)
+  })
+
+  it('noHeaderWithoutASignal', async () => {
+    const { fn, respond } = pendingFetch()
+    const pending = streamTimelineApi.range(src)
+    respond({ from: null, to: null })
+    await pending
+    expect(headerOf(fn.mock.calls[0][1] as RequestInit)).toBeNull()
+    expect(deletes(fn)).toHaveLength(0)
+  })
+
+  it('swallows a failing DELETE', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const { fn } = pendingFetch(() => Promise.reject(new TypeError('network down')))
+      const ctrl = new AbortController()
+      const pending = streamTimelineApi.values(src, [], 'partition', 0, 1, {}, ctrl.signal)
+      ctrl.abort()
+      await expect(pending).rejects.toThrow()
+      expect(deletes(fn)).toHaveLength(1)
+      await new Promise((r) => setTimeout(r, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+})

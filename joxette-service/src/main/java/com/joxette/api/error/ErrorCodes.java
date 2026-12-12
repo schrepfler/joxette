@@ -19,6 +19,7 @@ public final class ErrorCodes {
     public static final String INTERNAL             = "ERR_INTERNAL";
     public static final String FORBIDDEN            = "ERR_FORBIDDEN";
     public static final String UNAUTHORIZED         = "ERR_UNAUTHORIZED";
+    public static final String REQUEST_CANCELLED    = "ERR_REQUEST_CANCELLED";
     public static final String SNAPSHOT_VERIFICATION_FAILED = "ERR_SNAPSHOT_VERIFICATION_FAILED";
 
     private ErrorCodes() {}

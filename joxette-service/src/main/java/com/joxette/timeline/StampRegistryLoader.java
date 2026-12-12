@@ -32,8 +32,13 @@ public final class StampRegistryLoader implements StampRegistry.Loader {
         this.executor = executor;
     }
 
+    /** Detached from the calling request's cancel token: the snapshot serves every request (see {@link TimelineRequests#detached}). */
     @Override
     public StampRegistry.Snapshot load() {
+        return TimelineRequests.detached(this::loadNow);
+    }
+
+    private StampRegistry.Snapshot loadNow() {
         Map<String, TopicIndexPlan.CanonicalConfig> byStamp = new HashMap<>();
         Map<String, List<String>> byTopic = new LinkedHashMap<>();
         executor.query(new SqlQuery("SELECT stamp, topic, CAST(config AS VARCHAR) AS config FROM metadata_index_stamps"
