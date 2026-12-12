@@ -18,11 +18,28 @@ public final class BenchQuery {
     private final SqlQuery fixed;
     private final LookupRestriction.Request lookup;
     private final Function<LookupRestriction, SqlQuery> restricted;
+    private final EventAttribution attribution;
 
-    private BenchQuery(SqlQuery fixed, LookupRestriction.Request lookup, Function<LookupRestriction, SqlQuery> restricted) {
+    private BenchQuery(SqlQuery fixed, LookupRestriction.Request lookup, Function<LookupRestriction, SqlQuery> restricted,
+                       EventAttribution attribution) {
         this.fixed = fixed;
         this.lookup = lookup;
         this.restricted = restricted;
+        this.attribution = attribution;
+    }
+
+    private BenchQuery(SqlQuery fixed, LookupRestriction.Request lookup, Function<LookupRestriction, SqlQuery> restricted) {
+        this(fixed, lookup, restricted, null);
+    }
+
+    /** This query with production's per-row events attribution run on its rows (measured, and fingerprinted). */
+    public BenchQuery withAttribution(EventAttribution a) {
+        return new BenchQuery(fixed, lookup, restricted, a);
+    }
+
+    /** A fresh row hook for one run, or null (no attribution). */
+    public EventAttribution.RowHook rowHook() {
+        return attribution == null ? null : attribution.hook();
     }
 
     public static BenchQuery of(SqlQuery sql) {
@@ -46,6 +63,7 @@ public final class BenchQuery {
 
     /** This query with {@code f} applied to the statement it resolves to (tests: a tampered statement). */
     public BenchQuery map(UnaryOperator<SqlQuery> f) {
-        return lookup == null ? of(f.apply(fixed)) : withLookup(lookup, restricted.andThen(f));
+        BenchQuery mapped = lookup == null ? of(f.apply(fixed)) : withLookup(lookup, restricted.andThen(f));
+        return attribution == null ? mapped : mapped.withAttribution(attribution);
     }
 }

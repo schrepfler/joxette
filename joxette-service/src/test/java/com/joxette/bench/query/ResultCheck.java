@@ -57,6 +57,14 @@ public final class ResultCheck {
 
     /** Reads every row of {@code rs} into its canonical bytes. */
     public static Rows capture(ResultSet rs) throws SQLException {
+        return capture(rs, null);
+    }
+
+    /**
+     * {@link #capture(ResultSet)}, with {@code hook}'s bytes for each row (an events row's entity attribution,
+     * {@link EventAttribution}) appended to the row's bytes when a hook is given.
+     */
+    public static Rows capture(ResultSet rs, EventAttribution.RowHook hook) throws SQLException {
         ResultSetMetaData md = rs.getMetaData();
         List<Integer> columns = new ArrayList<>();
         for (int i = 1; i <= md.getColumnCount(); i++) {
@@ -79,6 +87,7 @@ public final class ResultCheck {
                     row.writeBytes(cell);
                 }
             }
+            if (hook != null) row.writeBytes(hook.row(rs));
             rows.add(row.toByteArray());
         }
         return new Rows(rows);

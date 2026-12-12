@@ -186,11 +186,12 @@ public final class CaseRunner implements AutoCloseable {
         }
         long t0 = System.nanoTime();
         SqlQuery sql = q.resolve(conn);
+        EventAttribution.RowHook hook = q.rowHook();   // production's per-row events attribution, timed
         ResultCheck.Rows rows;
         try (PreparedStatement ps = conn.prepareStatement(sql.sql())) {
             sql.bind(ps);
             try (ResultSet rs = ps.executeQuery()) {
-                rows = ResultCheck.capture(rs);
+                rows = ResultCheck.capture(rs, hook);
             }
         }
         double ms = (System.nanoTime() - t0) / 1e6;

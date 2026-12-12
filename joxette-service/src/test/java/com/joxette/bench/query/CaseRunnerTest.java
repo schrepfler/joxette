@@ -289,6 +289,47 @@ class CaseRunnerTest {
         assertThat(restricted).isGreaterThan(20);
     }
 
+    /**
+     * On the production writer's lake, L0 (every row through the router) and L2 (ingest-time routes from
+     * {@code ix_entities} where the stamp is trusted) attribute every events row to the same entity, as
+     * {@code StreamService.toEvent} would; L2 really answers from the index.
+     */
+    @ParameterizedTest
+    @EnumSource(value = FilterKind.class, names = {"NONE", "ONLY_STRING", "ONLY_ENTITY"})
+    void l0AndL2AttributeEveryEventRowAlike(FilterKind filter) throws Exception {
+        BuiltLake lake = LAKES.get(Layout.L1);
+        Frequency f = filter == FilterKind.NONE ? null : Frequency.MEDIUM;
+        Map<FilterKind, String> v = values(f, Window.H6);
+        BenchCase c0 = c(Layout.L0, QueryKind.EVENTS_FIRST, filter, f, Window.H6);
+        Map<String, String> l0 = attributions(lake, FACTORY.build(c0, lake, v), new EventAttribution(lake, false));
+        EventAttribution fromIndex = new EventAttribution(lake, true);
+        assertThat(fromIndex.resolve().byStamp()).as("trusted stamps").containsOnlyKeys(lake.stamps());
+        Map<String, String> l2 = attributions(lake, FACTORY.build(c0.withLayout(Layout.L2), lake, v), fromIndex);
+        assertThat(l0).isNotEmpty();
+        assertThat(l0.values()).as("attributed rows").anyMatch(e -> !e.equals("-"));
+        assertThat(l2).isEqualTo(l0);
+    }
+
+    /** position → {@code type:id} (or "-") of every row of {@code q}, attributed by {@code a}. */
+    static Map<String, String> attributions(BuiltLake lake, BenchQuery q, EventAttribution a) throws Exception {
+        Map<String, String> out = new LinkedHashMap<>();
+        try (Connection conn = runner.connect(lake)) {
+            SqlQuery sql = q.resolve(conn);
+            com.joxette.timeline.IndexReadResolver.Attribution resolved = a.resolve();
+            try (PreparedStatement ps = conn.prepareStatement(sql.sql())) {
+                sql.bind(ps);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        com.joxette.timeline.StreamEntityRef e = a.entity(rs, resolved);
+                        out.put(rs.getInt("kafka_partition") + "/" + rs.getLong("kafka_offset"),
+                                e == null ? "-" : e.type() + ":" + e.id());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     @Test
     void theLookupRestrictsTheScanAndAValueItDoesNotHoldReadsNothing() throws Exception {
         BuiltLake l3 = LAKES.get(Layout.L3);

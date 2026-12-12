@@ -46,7 +46,8 @@ import java.util.Set;
  *   <li><b>values:</b> top {@value #VALUES_LIMIT} of the indexed string field, no prefix.</li>
  *   <li><b>events:</b> a page of {@value #EVENTS_PAGE} (the statement asks for one more, as the service does), raw columns
  *       selected (the topic routes {@code fixture}, so the service attributes), no find; the next page after
- *       {@link #nextCursor}.</li>
+ *       {@link #nextCursor}. Each row is then attributed as the service does ({@link EventAttribution}), inside the
+ *       measured run.</li>
  *   <li><b>Index read:</b> none for L0 and L3. L1 keeps the pre-change routing, built by hand as
  *       {@code MetadataIndexReadExactnessTest} did (production no longer offers it): every kind arms, S = the lake's
  *       stamps; members = the statement's json dimensions that are indexed fields (the values dimension, the filter key);
@@ -96,15 +97,20 @@ public final class QueryFactory {
         Optional<StreamFilter> filter = filter(c.filter(), values, fields);
         Instant from = c.window().from(lake.newest());
         Instant to = c.window().to(lake.newest());
-        return switch (c.layout()) {
+        boolean[] fromIndex = {false};
+        BenchQuery built = switch (c.layout()) {
             case L0 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), Routing.NONE));
-            case L1 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after,
-                    new StreamSql().withArmPredicates(IndexArmPredicates.METADATA),
-                    Routing.preChange(indexRead(c, lake, filter, fields))));
+            case L1 -> {
+                IndexRead ix = indexRead(c, lake, filter, fields);
+                fromIndex[0] = ix.withMetadata();
+                yield BenchQuery.of(statement(c, lake, filter, fields, from, to, after,
+                        new StreamSql().withArmPredicates(IndexArmPredicates.METADATA), Routing.preChange(ix)));
+            }
             case L2, L2P -> {
                 IndexRead[] used = new IndexRead[1];
                 SqlQuery q = statement(c, lake, filter, fields, from, to, after, new StreamSql(),
                         Routing.recording(Routing.production(lake), used));
+                fromIndex[0] = used[0].withMetadata();
                 yield BenchQuery.of(checkIxStampArms(q, used[0]));
             }
             case L3 -> {
@@ -120,6 +126,9 @@ public final class QueryFactory {
             }
             case L4 -> throw new UnsupportedOperationException("L4 is probed, not measured here");
         };
+        // events: production attributes every page row after the statement (StreamService.toEvent); measured with it
+        boolean events = c.kind() == QueryKind.EVENTS_FIRST || c.kind() == QueryKind.EVENTS_NEXT;
+        return events ? built.withAttribution(new EventAttribution(lake, fromIndex[0])) : built;
     }
 
     static final String IX_STAMP_ARM_I = "(g.ix_stamp IN (";

@@ -86,7 +86,7 @@ import static org.assertj.core.api.Assertions.fail;
  * (see {@code docs/benchmarks/README.md}). Modes ({@code -Dbench.mode}): {@code full} (default), {@code smoke},
  * {@code routing} (production's routing against the pre-change one, on the production writer's lake; see
  * {@link Matrix#of}) and {@code routing-gate} (the part of {@code routing} that decides the read switch; H6 only,
- * without D7's minute-long event pages). Only {@code full} writes the report under {@code docs/benchmarks/}; the others stay under {@code target/}.
+ * without D7's minute-long event pages) and {@code routing-events} (its event pages, L0 against L2). Only {@code full} writes the report under {@code docs/benchmarks/}; the others stay under {@code target/}.
  */
 @Tag("benchmark")
 public class IndexReadBenchmark {
@@ -129,7 +129,8 @@ public class IndexReadBenchmark {
          * {@code routing}: the L1 lake only (production's writer, index on), read as L0 (reads off), L1 (pre-change arms
          * and routing) and L2 (production's {@code StreamSql} and resolver); every kind; no filter and the rare entity,
          * string-only and string-hide filters; H6 and D7. {@code routing-gate}: H6 only, L1 for entity-filtered density
-         * only (the entity routing comparison), everything else for L0 and L2.
+         * only (the entity routing comparison), everything else for L0 and L2. {@code routing-events}: routing-gate's
+         * events pages only, L0 and L2.
          */
         static Matrix of(String mode) {
             List<QueryKind> kinds = List.of(QueryKind.values());
@@ -138,7 +139,7 @@ public class IndexReadBenchmark {
                         List.of(new FilterSpec(FilterKind.NONE, null), new FilterSpec(FilterKind.ONLY_ENTITY, Frequency.RARE)),
                         List.of(Window.H6));
             }
-            if (mode.equals("routing") || mode.equals("routing-gate")) {
+            if (mode.equals("routing") || mode.equals("routing-gate") || mode.equals("routing-events")) {
                 List<FilterSpec> filters = List.of(new FilterSpec(FilterKind.NONE, null),
                         new FilterSpec(FilterKind.ONLY_ENTITY, Frequency.RARE),
                         new FilterSpec(FilterKind.ONLY_STRING, Frequency.RARE),
@@ -146,6 +147,10 @@ public class IndexReadBenchmark {
                 List<Layout> layouts = List.of(Layout.L0, Layout.L1, Layout.L2);
                 if (mode.equals("routing")) {
                     return new Matrix(List.of(Layout.L1), layouts, kinds, filters, List.of(Window.H6, Window.D7));
+                }
+                if (mode.equals("routing-events")) {
+                    return new Matrix(List.of(Layout.L1), List.of(Layout.L0, Layout.L2),
+                            List.of(QueryKind.EVENTS_FIRST, QueryKind.EVENTS_NEXT), filters, List.of(Window.H6));
                 }
                 return new Matrix(List.of(Layout.L1), layouts, kinds, filters, List.of(Window.H6),
                         c -> c.layout() != Layout.L1 || (c.kind() == QueryKind.DENSITY && c.filter() == FilterKind.ONLY_ENTITY));
