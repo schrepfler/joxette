@@ -36,6 +36,18 @@ public final class IndexedTopics {
         return topics;
     }
 
+    /** Whether {@code stamp} is registered with {@code written_from} set (spec 11.6: re-routed rows may carry it). */
+    public static boolean stampWritten(Connection conn, String stamp) throws SQLException {
+        if (stamp == null) return false;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM metadata_index_stamps"
+                + " WHERE stamp = ? AND written_from IS NOT NULL")) {
+            ps.setString(1, stamp);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
+            }
+        }
+    }
+
     /** {@code general_<normalized topic>} of every topic with a written stamp. */
     public static Set<String> stampedGeneralTables(Connection conn) throws SQLException {
         Set<String> tables = new LinkedHashSet<>();

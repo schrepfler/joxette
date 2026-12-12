@@ -111,14 +111,7 @@ public class CassetteBatchWriter implements AutoCloseable {
     }
 
     private boolean hasColumn(String column) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM duckdb_columns()"
-                + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ? AND column_name = ?")) {
-            ps.setString(1, qualifiedTable.substring(qualifiedTable.lastIndexOf('.') + 1));
-            ps.setString(2, column);
-            try (java.sql.ResultSet rs = ps.executeQuery()) {
-                return rs.next() && rs.getLong(1) > 0;
-            }
-        }
+        return MetadataColumn.hasColumn(conn, qualifiedTable.substring(qualifiedTable.lastIndexOf('.') + 1), column);
     }
 
     private static boolean ixStampBinderError(SQLException e) {
@@ -361,7 +354,7 @@ public class CassetteBatchWriter implements AutoCloseable {
      * with {@code setString} instead is a VARCHAR -> BLOB cast that decodes {@code \xHH} escapes, so a key with a
      * backslash was mangled and a non-ASCII key or a dangling backslash failed the whole batch.
      */
-    static byte[] keyBytes(String key) {
+    public static byte[] keyBytes(String key) {
         return key == null ? null : key.getBytes(StandardCharsets.UTF_8);
     }
 
@@ -400,7 +393,7 @@ public class CassetteBatchWriter implements AutoCloseable {
      * <p>Header values are decoded as UTF-8. Values that are not valid UTF-8
      * (binary payloads) are base64-encoded so no data is lost.
      */
-    static String headersToStructLiteral(List<com.joxette.replay.KafkaMessage.Header> headers) {
+    public static String headersToStructLiteral(List<com.joxette.replay.KafkaMessage.Header> headers) {
         StringBuilder sb = new StringBuilder("[");
         boolean first = true;
         for (com.joxette.replay.KafkaMessage.Header h : headers) {

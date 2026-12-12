@@ -13,4 +13,9 @@ public final class RecorderAccess {
     public static WriteBatch buildWriteBatch(TopicRecorder recorder, List<ConsumerRecord<String, byte[]>> records) {
         return recorder.buildWriteBatch(records);
     }
+
+    /** Submits a batch built by {@link #buildWriteBatch} as the recorder does: write channel, then known_entities. */
+    public static void submitWriteBatch(TopicRecorder recorder, WriteBatch batch) throws Exception {
+        recorder.submitWriteBatch(batch);
+    }
 }

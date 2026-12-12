@@ -91,6 +91,22 @@ class ErasureLedgerTest {
     }
 
     @Test
+    void erasedAmongFindsIdsUnderEveryKnownKey_acrossPages_onTheGivenConnection() throws Exception {
+        ledger("", List.of()).recordErasure("order", "id-7");                          // derived
+        ledger(ErasureLedgerKeysTest.K0, List.of()).recordErasure("order", "id-1203");  // retired key
+        ErasureLedger l = ledger(ErasureLedgerKeysTest.K1, List.of(ErasureLedgerKeysTest.K0));
+        l.recordErasure("order", "id-999");
+        l.recordErasure("payment", "id-8");   // another type
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (int i = 0; i < 2_500; i++) ids.add("id-" + i);   // more than one lookup page
+
+        try (Connection other = ((org.duckdb.DuckDBConnection) conn).duplicate()) {
+            assertThat(l.erasedAmong(other, "order", ids)).containsExactlyInAnyOrder("id-7", "id-999", "id-1203");
+            assertThat(l.erasedAmong(other, "order", java.util.Set.of())).isEmpty();
+        }
+    }
+
+    @Test
     void withoutAKeyErasuresStillWork_andAWarnSaysSo() throws Exception {
         ErasureLedger l = ledger("", List.of());
         l.recordErasure("order", "42");
