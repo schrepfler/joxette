@@ -728,8 +728,8 @@ public class CassetteLifecycleService {
 
     /**
      * Restores the database from a named snapshot via {@code IMPORT DATABASE}.
-     * All existing tables in the export are replaced, except the deletion ledger
-     * (see {@link #excludeDeletionLedgerFromRestore(Path)}); restored config tables are
+     * All existing tables in the export are replaced, except the deletion ledger and the re-route jobs
+     * (see {@link #excludePreservedTablesFromRestore(Path)}); restored config tables are
      * then migrated to the running schema.
      *
      * <p>The set of currently-active topics is captured <em>before</em> anything
@@ -816,7 +816,7 @@ public class CassetteLifecycleService {
             stagingInUse.add(staged);
             try {
                 patchSchemaSqlForRestore(staged);
-                excludeDeletionLedgerFromRestore(staged);
+                excludePreservedTablesFromRestore(staged);
                 // One monitor hold from IMPORT to the migrations: nothing on the shared connection sees restored config
                 // tables of an older shape in between.
                 synchronized (duckDB) {
@@ -1065,16 +1065,17 @@ public class CassetteLifecycleService {
             Pattern.CASE_INSENSITIVE);
 
     /**
-     * Keeps the deletion ledger ({@link com.joxette.db.SchemaManager#DELETION_LEDGER_TABLES}) out of a restore: drops
-     * their {@code CREATE} / {@code COPY} statements from the staged copy's {@code schema.sql} and {@code load.sql}, so
-     * {@code IMPORT DATABASE} neither replaces nor reloads them. Erasures, truncation watermarks, rebuild marks and
-     * the ledger's {@code installed_at} recorded after the snapshot therefore survive it.
+     * Keeps the deletion ledger and the re-route jobs ({@link com.joxette.db.SchemaManager#RESTORE_PRESERVED_TABLES})
+     * out of a restore: drops their {@code CREATE} / {@code COPY} statements from the staged copy's {@code schema.sql}
+     * and {@code load.sql}, so {@code IMPORT DATABASE} neither replaces nor reloads them. Erasures, truncation
+     * watermarks, rebuild marks, the ledger's {@code installed_at} and the job rows recorded after the snapshot therefore
+     * survive it, and no job row comes back active without a runner.
      *
      * <p>Stripping rather than saving the live rows and re-inserting them afterwards: the live tables are never
      * dropped, so there is no window in which a failed or interrupted restore loses ledger rows, and nothing depends
      * on the snapshot's copy of the tables having today's columns. A snapshot without the tables is left unchanged.
      */
-    static void excludeDeletionLedgerFromRestore(Path snapshotDir) {
+    static void excludePreservedTablesFromRestore(Path snapshotDir) {
         for (String file : List.of("schema.sql", "load.sql")) {
             Path sql = snapshotDir.resolve(file);
             if (!Files.exists(sql)) continue;
@@ -1085,14 +1086,14 @@ public class CassetteLifecycleService {
                     var m = RESTORE_STATEMENT_TABLE.matcher(line);
                     boolean ledgerTable = m.find()
                             && (m.group(1).isEmpty() || m.group(1).replace("\"", "").toLowerCase(java.util.Locale.ROOT).endsWith("main."))
-                            && com.joxette.db.SchemaManager.DELETION_LEDGER_TABLES.contains(m.group(2).toLowerCase(java.util.Locale.ROOT));
+                            && com.joxette.db.SchemaManager.RESTORE_PRESERVED_TABLES.contains(m.group(2).toLowerCase(java.util.Locale.ROOT));
                     if (!ledgerTable) kept.append(line);
                 }
                 if (kept.length() != original.length()) {
                     Files.writeString(sql, kept.toString());
                 }
             } catch (IOException e) {
-                throw new UncheckedIOException("Failed to exclude the deletion ledger from the restore in " + snapshotDir, e);
+                throw new UncheckedIOException("Failed to exclude the preserved tables from the restore in " + snapshotDir, e);
             }
         }
     }

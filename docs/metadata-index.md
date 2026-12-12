@@ -669,6 +669,8 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
   config rows, broker credentials included) are deleted after each restore, and leftovers of a crash at startup and
   before the next restore. The ledger lists them (`entity_erasures.erased_at` later than the
   snapshot's `created_at`) by digest only, never by id: the ids have to come from the requests' own records.
+  `reroute_jobs` is left alone the same way: jobs that ran after the snapshot stay in the history, and a job that was
+  active in the snapshot never comes back active without a runner (which would block its topic with `409 active-job`).
 - **Scope:** the ledger lives in the config database of the process that served the erasure. On a single-process
   deployment an erased id is never re-created by the re-route job (P3); in a cluster the guarantee is best-effort per
   node until the shared coordination state (spec 19).
