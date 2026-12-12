@@ -261,7 +261,8 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
  * (`input.shownLanes`, minus pinned: `keepFor`) become the keep set of this (density query, step): every chunk of the
  * view is fetched once more with `keep=`, and chunks loaded later (pans) use it too. While it applies, only pinned, kept
  * and hidden lanes are lanes: a lane a chunk returns in a kept lane's free slot is folded into `other` client-side, so a
- * lane is a lane in every chunk or in none. It is never recomputed from the kept answers; a new query or step starts
+ * lane is a lane in every chunk or in none. It is never recomputed from the kept answers. A hide or unhide recomputes it
+ * once from the first pass's cached chunks (one round of requests; none when it is unchanged); a new query or step starts
  * without it. Without a fold no `keep` is sent and keys are as before. The first pass stays drawn until the kept chunks
  * answer (P3).
  */
@@ -274,7 +275,8 @@ export function useStreamData({ query, view, live, widthPx, nowMs, shownLanes, h
   const step = chooseStreamStep(view.t1 - view.t0, widthPx)
   /** The density query without keep; the keep set belongs to it and to the step. */
   const foldId = query ? streamQueryId(query, true) : ''
-  const [keepState, setKeepState] = useState<{ foldId: string; step: number; keep: string[] } | null>(null)
+  const hiddenKey = JSON.stringify([...(hiddenLanes ?? [])].sort())
+  const [keepState, setKeepState] = useState<{ foldId: string; step: number; hiddenKey: string; keep: string[] } | null>(null)
   const keep = keepState && keepState.foldId === foldId && keepState.step === step ? keepState.keep : null
   const densityId = query ? streamQueryId(query, true, keep ?? []) : ''
   const chunkStarts = query ? streamChunks(view.t0, view.t1, step, nowMs) : []
@@ -317,17 +319,31 @@ export function useStreamData({ query, view, live, widthPx, nowMs, shownLanes, h
   const densityLoaded = densityResults.length > 0 && densityResults.every(r => r.data || r.error)
 
   // Keep: once every chunk of the view answered and one folded lanes into `other`, fix the keep set (see above).
+  const keepFromFirstPass = (chunks: DensityChunk[]): string[] => {
+    const first = mergeDensity(chunks, [], step, false)
+    const totals = [...first.lanes].map(([lane, l]) => ({ lane, total: totalInView(l.buckets, view, step) }))
+    return keepFor((shownLanes ?? defaultShownLanes(query!.pinned))(totals), query!.pinned)
+  }
   let foldKeep: string[] | null = null
   if (query && keep === null && densityLoaded && [...densityByStart.values()].some(c => c.response.other)) {
-    const first = mergeDensity([...densityByStart.values()], [], step, false)
-    const totals = [...first.lanes].map(([lane, l]) => ({ lane, total: totalInView(l.buckets, view, step) }))
-    foldKeep = keepFor((shownLanes ?? defaultShownLanes(query.pinned))(totals), query.pinned)
+    foldKeep = keepFromFirstPass([...densityByStart.values()])
   }
   const foldKeepKey = foldKeep ? JSON.stringify(foldKeep) : ''
   useEffect(() => {
-    if (foldKeep) setKeepState({ foldId, step, keep: foldKeep })
+    if (foldKeep) setKeepState({ foldId, step, hiddenKey, keep: foldKeep })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [foldKeepKey, foldId, step])
+  // A hide or unhide changes the lanes shown, so the keep set is computed once more, from the first pass's chunks (still
+  // cached under the key without keep). When one of them is gone (a chunk loaded by a pan under keep, or evicted), the
+  // keep set is dropped and the view starts again from a first pass.
+  const hiddenChanged = query !== null && keep !== null && keepState!.hiddenKey !== hiddenKey
+  useEffect(() => {
+    if (!hiddenChanged) return
+    const first = chunkStarts.map(st => qc.getQueryData<DensityChunk>(densityChunkKey(foldId, step, st)))
+    if (first.every(c => c !== undefined)) setKeepState({ foldId, step, hiddenKey, keep: keepFromFirstPass(first as DensityChunk[]) })
+    else setKeepState(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiddenChanged, hiddenKey])
 
   // P3: a new step (a zoom), or the keep set's refetch, keeps drawing the last complete density of the same query,
   // at its own step, until every chunk has answered; the two are never merged. The view and the live

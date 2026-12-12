@@ -86,7 +86,8 @@ Common parameters:
   a lane in one chunk and fold into `other` in the next (a gap over that chunk, a low total). Once a chunk of the view
   returns `other`, the UI fixes the lanes it shows (pins, hidden lanes, manual and automatic order and the 50-lane cap
   applied; minus the pinned ones) as the view's keep set and refetches every chunk once with it; later chunks (pans) use
-  the same set, and a new query or step starts without one. While the set applies, the UI draws only pinned and kept lanes:
+  the same set; hiding or unhiding a lane recomputes it once (from the first pass), and a new query or step starts
+  without one. While the set applies, the UI draws only pinned and kept lanes:
   a lane the server returns in a kept lane's free slot (a kept lane with no events in that chunk) goes to `other` in the
   browser, so a lane is a lane in every chunk or in none. Views that never fold a lane send no `keep`.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
