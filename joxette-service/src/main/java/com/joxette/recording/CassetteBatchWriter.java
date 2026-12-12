@@ -53,7 +53,7 @@ public class CassetteBatchWriter implements AutoCloseable {
      * The row's {@code ix_stamp}: the stored metadata's stamp when it is non-NULL and nothing in it is skipped, else NULL
      * (index off, NULL-metadata retry, skipped fields).
      */
-    static String ixStampOf(IndexedMetadata stored) {
+    public static String ixStampOf(IndexedMetadata stored) {
         return stored != null && stored.issues().isEmpty() ? stored.stamp() : null;
     }
 

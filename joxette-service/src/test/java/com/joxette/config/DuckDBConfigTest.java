@@ -61,6 +61,31 @@ class DuckDBConfigTest {
         }
     }
 
+    /** Re-route jobs' connection: a duplicate of the same instance whose http_timeout (per connection) is 30 s. */
+    @Test
+    void rerouteConnection_isADuplicate_withItsOwnHttpTimeout() throws SQLException {
+        Connection main = config.duckDbConnection(inMemoryProperties());
+        Connection reroute = config.rerouteDuckDbConnection(main);
+        try {
+            assertThat(reroute).isNotSameAs(main);
+            try (Statement st = main.createStatement()) {
+                st.execute("CREATE TABLE probe (id INTEGER)");
+            }
+            assertThat(scalar(reroute, "SELECT count(*) FROM probe")).isEqualTo("0");
+            assertThat(scalar(reroute, "SELECT current_setting('http_timeout')")).isEqualTo("30");
+        } finally {
+            reroute.close();
+            main.close();
+        }
+    }
+
+    private static String scalar(Connection c, String sql) throws SQLException {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            rs.next();
+            return rs.getString(1);
+        }
+    }
+
     /**
      * The actual property that matters: everything outside compaction synchronizes on
      * the main connection object, and {@link com.joxette.compaction.CompactionService}
