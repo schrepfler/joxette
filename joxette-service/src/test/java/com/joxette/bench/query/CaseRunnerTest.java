@@ -292,7 +292,9 @@ class CaseRunnerTest {
     /**
      * On the production writer's lake, L0 (every row through the router) and L2 (ingest-time routes from
      * {@code ix_entities} where the stamp is trusted) attribute every events row to the same entity, as
-     * {@code StreamService.toEvent} would; L2 really answers from the index.
+     * {@code StreamService.toEvent} would. Each side uses the attribution its query was built with, whose index flag is
+     * the resolver's {@code withMetadata}: L2 answers from the index unfiltered, but an {@code only} filter takes the
+     * reads-off statement and the router.
      */
     @ParameterizedTest
     @EnumSource(value = FilterKind.class, names = {"NONE", "ONLY_STRING", "ONLY_ENTITY"})
@@ -301,10 +303,17 @@ class CaseRunnerTest {
         Frequency f = filter == FilterKind.NONE ? null : Frequency.MEDIUM;
         Map<FilterKind, String> v = values(f, Window.H6);
         BenchCase c0 = c(Layout.L0, QueryKind.EVENTS_FIRST, filter, f, Window.H6);
-        Map<String, String> l0 = attributions(lake, FACTORY.build(c0, lake, v), new EventAttribution(lake, false));
-        EventAttribution fromIndex = new EventAttribution(lake, true);
-        assertThat(fromIndex.resolve().byStamp()).as("trusted stamps").containsOnlyKeys(lake.stamps());
-        Map<String, String> l2 = attributions(lake, FACTORY.build(c0.withLayout(Layout.L2), lake, v), fromIndex);
+        BenchQuery q0 = FACTORY.build(c0, lake, v);
+        BenchQuery q2 = FACTORY.build(c0.withLayout(Layout.L2), lake, v);
+        assertThat(q0.attribution().fromIndex()).as("L0 reads off").isFalse();
+        EventAttribution a2 = q2.attribution();
+        boolean onlyFilter = filter != FilterKind.NONE;
+        assertThat(a2.fromIndex()).as("L2 withMetadata").isEqualTo(!onlyFilter);
+        if (a2.fromIndex()) {
+            assertThat(a2.resolve().byStamp()).as("trusted stamps").containsOnlyKeys(lake.stamps());
+        }
+        Map<String, String> l0 = attributions(lake, q0, q0.attribution());
+        Map<String, String> l2 = attributions(lake, q2, a2);
         assertThat(l0).isNotEmpty();
         assertThat(l0.values()).as("attributed rows").anyMatch(e -> !e.equals("-"));
         assertThat(l2).isEqualTo(l0);

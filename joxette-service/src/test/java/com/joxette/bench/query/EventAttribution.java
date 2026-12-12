@@ -65,6 +65,11 @@ public final class EventAttribution {
         this.attributor = new EntityAttributor(router);
     }
 
+    /** Whether the statement selects {@code ix_stamp, ix_entities}, i.e. rows may answer from the index. */
+    public boolean fromIndex() {
+        return fromIndex;
+    }
+
     /** The router of {@code lake}: production's, with the bench's config and {@code joxette.index.enabled} on. */
     public static MessageRouter router(BuiltLake lake) {
         return ROUTERS.computeIfAbsent(lake.catalogFile().toString(), k -> {

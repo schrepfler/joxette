@@ -37,6 +37,11 @@ public final class BenchQuery {
         return new BenchQuery(fixed, lookup, restricted, a);
     }
 
+    /** The events attribution this query runs on its rows, or null (not an events query). */
+    public EventAttribution attribution() {
+        return attribution;
+    }
+
     /** A fresh row hook for one run, or null (no attribution). */
     public EventAttribution.RowHook rowHook() {
         return attribution == null ? null : attribution.hook();
