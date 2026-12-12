@@ -87,6 +87,8 @@ public class KnownEntityDeltas {
 
     private final Connection duckDB;
     private final Instant processStart;
+    /** Test seam: runs after the delete-at-zero {@code EXISTS}, before the correction, holding no monitor. */
+    private volatile Runnable afterExists = () -> {};
 
     @Autowired
     public KnownEntityDeltas(Connection duckDB) {
@@ -96,6 +98,10 @@ public class KnownEntityDeltas {
     KnownEntityDeltas(Connection duckDB, Instant processStart) {
         this.duckDB = duckDB;
         this.processStart = processStart;
+    }
+
+    void afterExists(Runnable hook) {
+        this.afterExists = hook;
     }
 
     /** Per (type, id): what the chunk did to it. */
@@ -151,6 +157,7 @@ public class KnownEntityDeltas {
                     stale = true;
                     continue;
                 }
+                afterExists.run();
                 try {
                     if (hasRows) {
                         settleAtOne(key);

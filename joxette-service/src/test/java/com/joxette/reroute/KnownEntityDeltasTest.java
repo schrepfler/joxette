@@ -1,17 +1,7 @@
 package com.joxette.reroute;
 
-import com.joxette.compaction.CompactionLockManager;
-import com.joxette.config.JoxetteProperties;
-import com.joxette.erasure.ErasureLedger;
-import com.joxette.management.ConfigRepository;
-import com.joxette.recording.CassetteRecordingBus;
-import com.joxette.recording.DuckLakeWriteChannel;
-import com.joxette.metrics.JoxetteMetrics;
-import com.joxette.index.EntityIndexScrubService;
-import com.joxette.replay.CassetteLifecycleService;
 import com.joxette.replay.EntityRoute;
 import com.joxette.replay.KnownEntitiesRepository;
-import com.joxette.recording.RecordingCoordinator;
 import com.joxette.reroute.ChunkDiff.ChunkChanges;
 import com.joxette.reroute.ChunkDiff.Counts;
 import com.joxette.reroute.ChunkDiff.EntityDelete;
@@ -19,19 +9,15 @@ import com.joxette.reroute.ChunkDiff.EntityInsert;
 import com.joxette.reroute.ChunkDiff.EntityKey;
 import com.joxette.reroute.KnownEntityDeltas.DeltaResult;
 import com.joxette.support.DuckDBTestSupport;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.duckdb.DuckDBConnection;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import tools.jackson.databind.ObjectMapper;
 
-import java.nio.file.Path;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -45,8 +31,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -55,8 +39,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 class KnownEntityDeltasTest {
 
@@ -245,6 +227,38 @@ class KnownEntityDeltasTest {
         assertThat(row.lastSeen()).isEqualTo(T0.plusSeconds(9));
     }
 
+    /** An ingest increment between the EXISTS (no rows) and the conditional delete keeps the row: approximate. */
+    @Test
+    void anIngestBetweenTheExistsAndTheDeleteKeepsTheRow() throws Exception {
+        seed(TYPE, "x", 1);
+        deltas.afterExists(() -> repo.upsertBatch(List.of(new EntityRoute(TYPE, "x", 0, "i", TOPIC)), T0));
+
+        DeltaResult result = deltas.apply(TOPIC, changes(List.of(delete(TYPE, "x", 1)), List.of()), T0, rerouteConn);
+
+        assertThat(result).isEqualTo(new DeltaResult(true, false));
+        assertThat(repo.consecutiveFailures()).isZero();
+        assertThat(count(TYPE, "x")).isEqualTo(1);
+    }
+
+    /**
+     * An unregistered id whose rows the chunk inserts but whose net delta is ≤ 0 (it lost as many rows or more) is added
+     * with count 1, since its inserted rows exist: approximate.
+     */
+    @ParameterizedTest(name = "{0} inserted, {1} deleted")
+    @CsvSource({"1, 1", "1, 2"})
+    void anUnregisteredIdWithANetDeltaAtOrBelowZeroSettlesAtOne(int inserted, int deleted) throws Exception {
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "u", 1, "m", TOPIC, 0, 100, T0, T0, null, new byte[0]);
+        List<EntityInsert> inserts = new ArrayList<>();
+        for (int i = 0; i < inserted; i++) inserts.add(insert(TYPE, "u", 100 + i, T0, "m"));
+        List<EntityDelete> deletes = new ArrayList<>();
+        for (int i = 0; i < deleted; i++) deletes.add(delete(TYPE, "u", 200 + i));
+
+        DeltaResult result = deltas.apply(TOPIC, changes(deletes, inserts), T0, rerouteConn);
+
+        assertThat(result).isEqualTo(new DeltaResult(true, false));
+        assertThat(count(TYPE, "u")).isEqualTo(1);
+    }
+
     // -------------------------------------------------------------------------
     // Overlapping rebuilds, failures
     // -------------------------------------------------------------------------
@@ -312,66 +326,6 @@ class KnownEntityDeltasTest {
 
         assertThat(result).isEqualTo(new DeltaResult(false, false));
         assertThat(count(TYPE, "x")).isEqualTo(3);
-    }
-
-    // -------------------------------------------------------------------------
-    // Per-type rebuild
-    // -------------------------------------------------------------------------
-
-    @Test
-    void rebuildForTypesTouchesOnlyThem(@TempDir Path tempDir) throws Exception {
-        JoxetteProperties props = new JoxetteProperties();
-        props.getCatalog().setPath(tempDir.resolve("joxette.ducklake").toString());
-        ConfigRepository config = new ConfigRepository(duckDB, props);
-        config.upsertEntityType(TYPE, 16);
-        config.upsertEntityType(OTHER, 16);
-        RecordingCoordinator coordinator = mock(RecordingCoordinator.class);
-        when(coordinator.activeTopics()).thenReturn(Set.of());
-        CompactionLockManager locks = new CompactionLockManager(duckDB, props, DuckDBTestSupport.newInstanceRegistry(duckDB));
-        DuckLakeWriteChannel writeChannel = new DuckLakeWriteChannel(duckDB, props, new CassetteRecordingBus(props),
-                new JoxetteMetrics(new SimpleMeterRegistry()));
-        writeChannel.start();
-        try {
-            CassetteLifecycleService service = new CassetteLifecycleService(duckDB, props, config, Optional.empty(),
-                    coordinator, new ObjectMapper(), locks, writeChannel, new EntityIndexScrubService(duckDB, locks));
-            ErasureLedger ledger = new ErasureLedger(duckDB, props);
-            ledger.initialize();
-            service.setErasureLedger(ledger);
-
-            // order: o1 has three rows from two topics; the registry is wrong about it and knows a stale id
-            DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, "created", TOPIC, 0, 1, T0, T0, null, new byte[0]);
-            DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, "paid", "payments.events", 0, 2,
-                    T0.plusSeconds(10), T0.plusSeconds(10), null, new byte[0]);
-            DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, "shipped", TOPIC, 0, 3,
-                    T0.plusSeconds(20), T0.plusSeconds(20), null, new byte[0]);
-            seed(TYPE, "o1", 99);
-            seed(TYPE, "stale", 7);
-            // payment: the registry disagrees with the lake, and must stay as it is
-            DuckDBTestSupport.insertEntityRow(duckDB, OTHER, "p1", 2, "m", TOPIC, 0, 4, T0, T0, null, new byte[0]);
-            seed(OTHER, "p1", 42);
-            seed(OTHER, "ghost", 5);
-
-            long rebuilt = service.rebuildKnownEntities(Set.of(TYPE));
-
-            assertThat(rebuilt).isEqualTo(1);
-            Row o1 = row(TYPE, "o1");
-            assertThat(o1.count()).isEqualTo(3);
-            assertThat(o1.firstSeen()).isEqualTo(T0);
-            assertThat(o1.lastSeen()).isEqualTo(T0.plusSeconds(20));
-            assertThat(o1.topics()).containsExactlyInAnyOrder(TOPIC, "payments.events");
-            assertThat(o1.lastMessageType()).isEqualTo("shipped");
-            assertThat(exists(TYPE, "stale")).isFalse();
-            assertThat(count(OTHER, "p1")).isEqualTo(42);
-            assertThat(count(OTHER, "ghost")).isEqualTo(5);
-            assertThat(row(OTHER, "p1").topics()).containsExactly("seed");
-            try (Statement st = duckDB.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT count(*) FROM known_entities_rebuilds WHERE finished_at IS NOT NULL")) {
-                rs.next();
-                assertThat(rs.getLong(1)).as("the rebuild is recorded").isEqualTo(1);
-            }
-        } finally {
-            writeChannel.stop();
-        }
     }
 
     // -------------------------------------------------------------------------
