@@ -18,7 +18,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -78,15 +77,15 @@ public class ErasureLedger {
 
     /**
      * Records that {@code (type, id)} was erased, under the current key; idempotent. A repeated erasure moves
-     * {@code erased_at} to now: it is the newest erasure, which is what readers comparing it with a point in time
-     * (a snapshot's creation, a rebuild's scan start) need.
+     * {@code erased_at} to now, never back ({@code GREATEST}, against a clock going backwards): it is the newest
+     * erasure, which is what readers comparing it with a point in time (a snapshot's creation) need.
      */
     public void recordErasure(String entityType, String entityId) throws SQLException {
         byte[] digest = keys.digest(keys.current(), entityType, entityId);   // outside the shared monitor
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("INSERT INTO entity_erasures (entity_type, key_id, id_digest, "
                     + "erased_at) VALUES (?, ?, ?, now()) ON CONFLICT (entity_type, key_id, id_digest) "
-                    + "DO UPDATE SET erased_at = excluded.erased_at")) {
+                    + "DO UPDATE SET erased_at = GREATEST(entity_erasures.erased_at, excluded.erased_at)")) {
                 ps.setString(1, entityType);
                 ps.setString(2, keys.current().id());
                 ps.setBytes(3, digest);
@@ -148,41 +147,6 @@ public class ErasureLedger {
                 ps.setString(p, entityType);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) erased.add(page.get(rs.getInt(1)));
-                }
-            }
-        }
-        return erased;
-    }
-
-    /** Supplies candidate ids; called only when needed. */
-    @FunctionalInterface
-    public interface Candidates {
-        Collection<String> get() throws SQLException;
-    }
-
-    /**
-     * The candidate ids erased under any known key at or after {@code since}, on {@code conn} (the caller's
-     * transaction; the caller serializes it). Reads only the type's ledger rows of that period, and asks for (and
-     * digests) the candidates only when there are any, so the common case is one small query.
-     */
-    public Set<String> erasedSince(Connection conn, String entityType, Instant since, Candidates candidates)
-            throws SQLException {
-        Set<String> recent = new java.util.HashSet<>();
-        try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT key_id, id_digest FROM entity_erasures WHERE entity_type = ? AND erased_at >= ?")) {
-            ps.setString(1, entityType);
-            ps.setObject(2, OffsetDateTime.ofInstant(since, ZoneOffset.UTC));
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) recent.add(rs.getString(1) + ":" + java.util.HexFormat.of().formatHex(rs.getBytes(2)));
-            }
-        }
-        if (recent.isEmpty()) return Set.of();
-        Set<String> erased = new TreeSet<>();
-        for (String id : candidates.get()) {
-            for (ErasureLedgerKeys.Key k : keys.all()) {
-                if (recent.contains(k.id() + ":" + java.util.HexFormat.of().formatHex(keys.digest(k, entityType, id)))) {
-                    erased.add(id);
-                    break;
                 }
             }
         }

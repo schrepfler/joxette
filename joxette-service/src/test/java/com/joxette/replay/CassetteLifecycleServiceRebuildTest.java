@@ -172,6 +172,47 @@ class CassetteLifecycleServiceRebuildTest {
         assertThat(result).isEqualTo(new RebuildResult(1, true));
     }
 
+    /**
+     * An erasure whose ledger row was written before the rebuild started, and whose lake and registry deletes land
+     * between the scan and the swap (its locks and drain wait can take seconds): the erased id stays out.
+     */
+    @Test
+    void anErasureRecordedBeforeTheScanAndDeletingAfterItIsNotUndone() throws Exception {
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, "m", TOPIC, 0, 1, T0, T0, null, new byte[0]);
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o2", 2, "m", TOPIC, 0, 2, T0, T0, null, new byte[0]);
+        seed(TYPE, "o2", 1);
+        ledger.recordErasure(TYPE, "o2");
+        service.afterRebuildScan(() -> {
+            try (Statement st = duckDB.createStatement()) {
+                st.execute("DELETE FROM lake.main.entity_" + TYPE + " WHERE entity_id = 'o2'");
+                st.execute("DELETE FROM known_entities WHERE entity_type = '" + TYPE + "' AND entity_id = 'o2'");
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        RebuildResult result = service.rebuildKnownEntities(Set.of(TYPE), rerouteConn);
+
+        assertThat(exists(TYPE, "o2")).as("the erased id").isFalse();
+        assertThat(count(TYPE, "o1")).isEqualTo(1);
+        assertThat(result).isEqualTo(new RebuildResult(1, true));
+    }
+
+    /** A type with no entity_type_configs row, before and after the scan, is rebuilt. */
+    @Test
+    void aTypeWithoutAConfigRowIsRebuilt() throws Exception {
+        DuckDBTestSupport.createEntityTable(duckDB, "misc");
+        DuckDBTestSupport.insertEntityRow(duckDB, "misc", "m1", 1, "m", TOPIC, 0, 1, T0, T0, null, new byte[0]);
+        seed("misc", "m1", 50);
+        seed("misc", "gone", 3);
+
+        RebuildResult result = service.rebuildKnownEntities(Set.of("misc"), rerouteConn);
+
+        assertThat(result).isEqualTo(new RebuildResult(1, true));
+        assertThat(count("misc", "m1")).isEqualTo(1);
+        assertThat(exists("misc", "gone")).isFalse();
+    }
+
     /** A type truncated, or deleted and re-created, between the scan and the swap keeps its registry rows as they are. */
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"truncated", "re-created"})

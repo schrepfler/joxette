@@ -1383,8 +1383,8 @@ public class CassetteLifecycleService {
      * swap them in, in one transaction: delete the types' rows and insert the scratch rows. A missing table is skipped
      * (its type ends with no rows). No orphaned-file recovery and no {@code CHECKPOINT}.
      *
-     * <p>Deletes that commit between the scan and the swap: an id erased since the scan started (entity_erasures) is
-     * left out of the swap; a type truncated since then (a watermark of its incarnation) or deleted or re-created
+     * <p>Deletes that commit between the scan and the swap: an erased id (in entity_erasures, any time) the registry
+     * no longer has is left out of the swap; a type truncated since then (a watermark of its incarnation) or deleted or re-created
      * meanwhile is not swapped at all, its rows stay as they were. Retention deletes in that window are not detected:
      * the swap may restore registry rows for ids retention just removed, or bounds older than their rows (stale
      * entries only, no data comes back).
@@ -1503,7 +1503,7 @@ public class CassetteLifecycleService {
                     rows = 0;
                     for (String type : types) {
                         if (!swappable(type, incarnations.get(type), scanStart)) continue;
-                        dropErasedSince(type, scanStart);
+                        dropErased(type);
                         try (PreparedStatement ps = duckDB.prepareStatement("DELETE FROM known_entities WHERE entity_type = ?")) {
                             ps.setString(1, type);
                             ps.executeUpdate();
@@ -1537,7 +1537,7 @@ public class CassetteLifecycleService {
 
     /**
      * Whether the swap may replace {@code type}'s rows: the type still has the incarnation it had before the scan (not
-     * deleted, not deleted and re-created) and no truncation watermark of that incarnation was written since the scan
+     * deleted, re-created or newly created; a type without a config row before and after is fine) and no truncation watermark of that incarnation was written since the scan
      * started. Otherwise the scan may hold rows that are gone, and the type's registry rows are left as they are.
      * Must be called inside {@code synchronized(duckDB)}.
      */
@@ -1550,9 +1550,11 @@ public class CassetteLifecycleService {
                 now = rs.next() ? rs.getObject(1, OffsetDateTime.class) : null;
             }
         }
-        if (incarnation == null || now == null || !now.toInstant().equals(incarnation.toInstant())) {
-            log.warn("rebuildKnownEntities: entity type '{}' was deleted or re-created during the rebuild; its rows "
-                    + "are left as they are", type);
+        boolean same = incarnation == null ? now == null
+                : now != null && now.toInstant().equals(incarnation.toInstant());
+        if (!same) {
+            log.warn("rebuildKnownEntities: the config of entity type '{}' was created, deleted or re-created during "
+                    + "the rebuild; its rows are left as they are", type);
             return false;
         }
         Optional<Instant> truncated = com.joxette.erasure.ErasureLedger.latestTruncation(duckDB, type);
@@ -1565,26 +1567,26 @@ public class CassetteLifecycleService {
     }
 
     /**
-     * Removes from the scratch table the ids of {@code type} erased since the scan started, so the swap can't bring an
-     * erased id back. An erasure writes its ledger row before it deletes anything, so one whose registry row is already
-     * gone is in the ledger by now. Candidates are the scratch ids the registry no longer has (an erased id still in
-     * the registry is removed by the erasure's own registry delete after the swap), digested only when the ledger has
-     * an erasure of the type since the scan. Must be called inside {@code synchronized(duckDB)}.
+     * Removes from the scratch table the ids of {@code type} in the erasure ledger, so the swap can't bring an erased
+     * id back. Candidates are the scratch ids the registry no longer has: an erasure deletes the registry row last, so
+     * an erased id still in the registry is removed by that delete after the swap. They are checked against the
+     * ledger under every known key with no time bound: an erasure records its ledger row before its locks and lake
+     * delete, so one whose row predates the scan can still delete the rows the scan saw. Must be called inside
+     * {@code synchronized(duckDB)}.
      */
-    private void dropErasedSince(String type, Instant scanStart) throws SQLException {
+    private void dropErased(String type) throws SQLException {
         if (erasureLedger == null) return;
-        Set<String> erased = erasureLedger.erasedSince(duckDB, type, scanStart, () -> {
-            List<String> ids = new ArrayList<>();
-            try (PreparedStatement ps = duckDB.prepareStatement("SELECT s.entity_id FROM " + REBUILD_SCRATCH + " s "
-                    + "WHERE s.entity_type = ? AND NOT EXISTS (SELECT 1 FROM known_entities k "
-                    + "WHERE k.entity_type = s.entity_type AND k.entity_id = s.entity_id)")) {
-                ps.setString(1, type);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) ids.add(rs.getString(1));
-                }
+        Set<String> candidates = new HashSet<>();
+        try (PreparedStatement ps = duckDB.prepareStatement("SELECT s.entity_id FROM " + REBUILD_SCRATCH + " s "
+                + "WHERE s.entity_type = ? AND NOT EXISTS (SELECT 1 FROM known_entities k "
+                + "WHERE k.entity_type = s.entity_type AND k.entity_id = s.entity_id)")) {
+            ps.setString(1, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) candidates.add(rs.getString(1));
             }
-            return ids;
-        });
+        }
+        if (candidates.isEmpty()) return;
+        Set<String> erased = erasureLedger.erasedAmong(duckDB, type, candidates);
         if (erased.isEmpty()) return;
         try (PreparedStatement ps = duckDB.prepareStatement(
                 "DELETE FROM " + REBUILD_SCRATCH + " WHERE entity_type = ? AND entity_id = ?")) {
@@ -1594,7 +1596,7 @@ public class CassetteLifecycleService {
                 ps.executeUpdate();
             }
         }
-        log.info("rebuildKnownEntities: {} id(s) of entity type '{}' erased during the rebuild were left out",
+        log.info("rebuildKnownEntities: {} erased id(s) of entity type '{}' were left out",
                 erased.size(), type);
     }
 

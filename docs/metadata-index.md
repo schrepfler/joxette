@@ -592,7 +592,8 @@ of a field is rejected while parsing and keeps `source`/`type`. An error naming 
 ### Deletion ledger (P1)
 
 - A GDPR delete (`DELETE /v1/cassettes/entities/{type}/{id}`) first inserts `(entity_type, key_id,
-  HMAC-SHA-256(key, type || 0x00 || id))` into `entity_erasures` (`ON CONFLICT DO NOTHING`, shared connection), then
+  HMAC-SHA-256(key, type || 0x00 || id))` into `entity_erasures` (shared connection; a repeat erasure refreshes
+  `erased_at` to the newer time, `GREATEST`, so it never moves back), then
   takes its compaction locks and deletes. The id itself is never stored. A ledger row can therefore exist while the
   entity's data remains, when the delete then failed (`409`/`503`); repeating the request completes it.
 - An entity truncate writes `entity_truncations (entity_type, incarnation = entity_type_configs.created_at,
