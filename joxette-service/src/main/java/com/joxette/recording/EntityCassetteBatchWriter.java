@@ -47,8 +47,21 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
     /** entity type → its table's metadata column type. Drain VT only. */
     private final Map<String, MetadataColumn> metadataColumns = new HashMap<>();
     private final Map<String, Long> fallbackWarnings = MetadataColumn.newWarnMap();
+    /** Per-row recorded_at; null = the batch's {@code Instant.now()}. */
+    private final java.util.function.Function<KafkaMessage, Instant> recordedAtOf;
 
     public EntityCassetteBatchWriter(Connection sharedDuckDbConnection) throws SQLException {
+        this(sharedDuckDbConnection, null);
+    }
+
+    /**
+     * As {@link #EntityCassetteBatchWriter(Connection)} with each row's {@code recorded_at} taken from
+     * {@code recordedAt} instead of one {@code Instant.now()} per batch (a benchmark seam: lakes built faster than
+     * real time keep production's {@code recorded_at} partitioning). {@code null} keeps the default.
+     */
+    public EntityCassetteBatchWriter(Connection sharedDuckDbConnection,
+                                     java.util.function.Function<KafkaMessage, Instant> recordedAt) throws SQLException {
+        this.recordedAtOf = recordedAt;
         DuckDBConnection duckConn = sharedDuckDbConnection.unwrap(DuckDBConnection.class);
         this.conn = duckConn.duplicate();
         log.info("EntityCassetteBatchWriter ready");
@@ -156,7 +169,7 @@ public class EntityCassetteBatchWriter implements AutoCloseable {
             int idx = 1;
             for (RouteWithMessage rwm : rows) {
                 KafkaMessage msg = rwm.message();
-                ps.setTimestamp(idx++, recordedAt);
+                ps.setTimestamp(idx++, recordedAtOf == null ? recordedAt : Timestamp.from(recordedAtOf.apply(msg)));
                 ps.setString(idx++, rwm.route().entityId());
                 ps.setInt(idx++, rwm.route().entityBucket());
                 ps.setString(idx++, rwm.route().messageType());

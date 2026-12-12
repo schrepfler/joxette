@@ -121,6 +121,22 @@ class StreamServiceTest {
         assertThat(d.lanes().get(0).buckets().get(0).byColour()).isEmpty();
     }
 
+    @Test
+    void keptLanesAreReturnedUnpinnedAndKeptLanesWithoutEventsAreNot() throws Exception {
+        long offset = 0;
+        for (int type = 0; type < 55; type++) {
+            for (int copy = 0; copy <= 55 - type; copy++) row("orders.events", 0, offset++, (int) (offset % 3000), "t" + type, "{}");
+        }
+        DensityResponse d = service.density(StreamQuery.of("orders.events", null, null, "messageType", null, null,
+                new String[]{"p"}, new String[]{"t53", "ghost"}, null, T0, T1), 3600);
+
+        assertThat(d.lanes()).hasSize(50).extracting(DensityLane::lane).contains("p", "t53", "t47").doesNotContain("ghost", "t48");
+        DensityLane kept = d.lanes().stream().filter(l -> l.lane().equals("t53")).findFirst().orElseThrow();
+        assertThat(kept.pinned()).isFalse();
+        assertThat(kept.total()).isEqualTo(3);
+        assertThat(d.other().values()).isEqualTo(6);
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "2026-12-06T10:00:30Z | 2026-12-06T10:59:10Z | 60 | 2026-12-06T10:00:00Z | 2026-12-06T11:00:00Z",

@@ -144,9 +144,10 @@ export function serverDimmed(e: StreamEvent, dimKey: string): boolean | undefine
  * Stable identity of what the server is asked, independent of the order of topics, pinned
  * values and hide chips. Dim chips are not part of it (see `streamEventsQueryId`). `pinned` is read only by /density,
  * so it is included only on request (`withPinned`): pinning a lane must not invalidate
- * the events or follow caches.
+ * the events or follow caches. `keep` (density's kept lanes, see `useStreamData`) joins the density id, sorted, only
+ * when non-empty, so a view that never folds a lane keeps today's key.
  */
-export function streamQueryId(q: StreamQueryParams, withPinned = false): string {
+export function streamQueryId(q: StreamQueryParams, withPinned = false, keep: readonly string[] = []): string {
   const source = q.source.kind === 'topics'
     ? { kind: 'topics', topics: [...q.source.topics].sort() }
     : q.source
@@ -154,6 +155,7 @@ export function streamQueryId(q: StreamQueryParams, withPinned = false): string 
   return JSON.stringify({
     source, lanesBy: q.lanesBy, colourBy: q.colourBy, hide,
     ...(withPinned ? { pinned: [...q.pinned].sort() } : {}),
+    ...(withPinned && keep.length > 0 ? { keep: [...keep].sort() } : {}),
   })
 }
 
@@ -173,9 +175,48 @@ function url(path: string, params: [string, string][]): string {
   return u.toString()
 }
 
-/** `quiet`: a suggestion read, whose success or failure says nothing about the stream's availability. */
-async function getJson<T>(href: string, signal?: AbortSignal, opts: { quiet?: boolean } = {}): Promise<T> {
-  const res = await fetch(href, { headers: { Accept: 'application/json' }, signal })
+/**
+ * Names a timeline read so the server can stop it when the browser abandons it (`POST /timeline/requests/{id}/cancel`).
+ * A query parameter, not a header: a custom header would make every cross-origin GET preflighted. Added to the URL here,
+ * after any cache key was derived, so it never reaches query keys.
+ */
+export const REQUEST_ID_PARAM = 'requestId'
+
+/**
+ * Tells the server to stop request `id`; best effort. A CORS-simple POST (no body, no headers, so no preflight and no
+ * API key needed), `keepalive` so it outlives a page being left.
+ */
+function cancelOnServer(id: string): void {
+  try {
+    fetch(`${API_V1_BASE}/timeline/requests/${id}/cancel`, { method: 'POST', keepalive: true }).catch(() => {})
+  } catch {
+    // never let a cancel fail the caller
+  }
+}
+
+/**
+ * `quiet`: a suggestion read, whose success or failure says nothing about the stream's availability. `cancellable`:
+ * one of the six reads the server can cancel (density, events, values, range, fields, header-keys); with a `signal` the
+ * request then carries an id, and aborting it before the response arrives cancels the query on the server too. Other
+ * reads (/matchers, /record) never send an id or a cancel.
+ */
+async function getJson<T>(href: string, signal?: AbortSignal, opts: { quiet?: boolean; cancellable?: boolean } = {}): Promise<T> {
+  let onAbort: (() => void) | null = null
+  if (signal && opts.cancellable) {
+    const id = crypto.randomUUID()
+    const u = new URL(href)
+    u.searchParams.set(REQUEST_ID_PARAM, id)
+    href = u.toString()
+    onAbort = () => cancelOnServer(id)
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+  let res: Response
+  try {
+    res = await fetch(href, { headers: { Accept: 'application/json' }, signal })
+  } finally {
+    // the response (or a failure) has arrived: the server is done with the query, nothing left to cancel
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  }
   if (res.ok) {
     if (!opts.quiet) markStreamAvailable()
     return res.json() as Promise<T>
@@ -204,8 +245,12 @@ export class NotFoundError extends Error {}
 const iso = (ms: number) => new Date(ms).toISOString()
 
 export const streamTimelineApi = {
-  density(q: StreamQueryParams, fromMs: number, toMs: number, stepSeconds: number, signal?: AbortSignal): Promise<DensityResponse> {
-    return getJson(url('/timeline/density', [...queryParams(q, true), ['from', iso(fromMs)], ['to', iso(toMs)], ['step', String(stepSeconds)]]), signal)
+  /** `keep`: lanes ranked ahead of the other unpinned ones when they have events, sent sorted (see `useStreamData`). */
+  density(q: StreamQueryParams, fromMs: number, toMs: number, stepSeconds: number, signal?: AbortSignal,
+    keep: readonly string[] = []): Promise<DensityResponse> {
+    const p: [string, string][] = [...queryParams(q, true), ...[...keep].sort().map(k => ['keep', k] as [string, string]),
+      ['from', iso(fromMs)], ['to', iso(toMs)], ['step', String(stepSeconds)]]
+    return getJson(url('/timeline/density', p), signal, { cancellable: true })
   },
 
   async events(q: StreamQueryParams, fromMs: number, toMs: number,
@@ -214,14 +259,14 @@ export const streamTimelineApi = {
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
     if (opts.cursor) p.push(['cursor', opts.cursor])
     if (opts.find) p.push(['find', opts.find])
-    const page = await getJson<StreamEventPage>(url('/timeline/events', p), signal)
+    const page = await getJson<StreamEventPage>(url('/timeline/events', p), signal, { cancellable: true })
     markJudged(page.events, dimKeyOf(q.hide))
     return page
   },
 
   fields(source: StreamSource, fromMs: number, toMs: number, sample: number, signal?: AbortSignal): Promise<FieldsResponse> {
     return getJson(url('/timeline/fields', [...sourceParams(source), ['from', iso(fromMs)], ['to', iso(toMs)], ['sample', String(sample)]]),
-      signal, { quiet: true })
+      signal, { quiet: true, cancellable: true })
   },
 
   /** `GET /timeline/matchers`: names for a `matcher:<type>` dimension's ids (empty unless index reads are on). Quiet: a label read. */
@@ -235,7 +280,7 @@ export const streamTimelineApi = {
     if (opts.prefix) p.push(['prefix', opts.prefix])
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
     for (const c of hide) if (isServerFilter(c)) p.push(['filter', encodeFilter(c)])
-    return (await getJson<{ values: ValueCount[] }>(url('/timeline/values', p), signal, { quiet: true })).values
+    return (await getJson<{ values: ValueCount[] }>(url('/timeline/values', p), signal, { quiet: true, cancellable: true })).values
   },
   /**
    * `GET /timeline/header-keys`: the source's header keys in the window, the most common first. Without `q` the server
@@ -246,7 +291,7 @@ export const streamTimelineApi = {
     const p: [string, string][] = [...sourceParams(source), ['from', iso(fromMs)], ['to', iso(toMs)]]
     if (opts.q) p.push(['q', opts.q])
     if (opts.limit !== undefined) p.push(['limit', String(opts.limit)])
-    return getJson(url('/timeline/header-keys', p), signal, { quiet: true })
+    return getJson(url('/timeline/header-keys', p), signal, { quiet: true, cancellable: true })
   },
 
   /**
@@ -254,7 +299,7 @@ export const streamTimelineApi = {
    * rows. Not quiet: Fit reports a 503 as recordings being unavailable.
    */
   range(source: StreamSource, signal?: AbortSignal): Promise<StreamRange> {
-    return getJson(url('/timeline/range', sourceParams(source)), signal)
+    return getJson(url('/timeline/range', sourceParams(source)), signal, { cancellable: true })
   },
 
   followUrl(q: StreamQueryParams): string {

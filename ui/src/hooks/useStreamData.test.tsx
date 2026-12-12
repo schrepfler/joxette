@@ -8,7 +8,7 @@ import {
   type DensityResponse, type FilterChip, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
 import { densityChunkKey, LIVE_BUFFER_MAX, mergeDensity, totalInView, useStreamData, type StreamDataInput } from './useStreamData'
-import { chunkStartFor, chunkWidthMs } from '../components/stream/streamLayout'
+import { chunkStartFor, chunkWidthMs, shownLanes, type LaneTotal } from '../components/stream/streamLayout'
 import { FakeEventSource } from '../test/fakeEventSource'
 import { markStreamAvailable, markStreamUnavailable, streamStatusStore } from '../stores/streamStatus'
 
@@ -476,5 +476,266 @@ describe('useStreamData: boundaries, mode and races (fake timers)', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(40) })
     expect(renders - before).toBeLessThanOrEqual(3)
     expect(sum(result, 'b')).toBe(100)
+  })
+})
+
+describe('useStreamData: density keep', () => {
+  const CS = chunkStartFor(NOW, STEP)                         // the newest chunk; the view straddles its start
+  const A = CS - W, B = CS
+  const TWO_CHUNKS = { t0: CS - 1_800_000, t1: CS + 1_800_000 }
+  const L = 'L'
+  const base = Array.from({ length: 59 }, (_, i) => `v${String(i).padStart(2, '0')}`)
+  const withL = (at: number) => [...base.slice(0, at), L, ...base.slice(at)]
+  /** Each chunk's one bucket: the last minute of an older chunk (inside the views below), the start of the newest. */
+  const bucketT = (from: number) => (from < CS ? from + W - 60_000 : from)
+  /** Lane counts per chunk start: index i of the order has 100 - i events. L is 48th in A and 53rd in B. */
+  const orders = new Map<number, string[]>([[A, withL(47)], [B, withL(52)], [A - W, withL(10)]])
+
+  /** /density as the server answers it: pinned, then kept lanes with events, then by count, 50 lanes. */
+  function serve(q: StreamQueryParams, from: number, step: number, keep: readonly string[] = []): DensityResponse {
+    const order = orders.get(from) ?? []
+    const count = (lane: string) => 100 - order.indexOf(lane)
+    const kept = new Set(keep)
+    const ranked = [...order].sort((a, b) => Number(kept.has(b)) - Number(kept.has(a)) || count(b) - count(a) || a.localeCompare(b))
+    const slots = 50 - q.pinned.length
+    const lanes = ranked.slice(0, slots)
+    const folded = ranked.slice(slots)
+    const bucket = (n: number) => [{ t: bucketT(from), count: n, byColour: { '0': n } }]
+    return {
+      from: '', to: '', stepSeconds: step, lanesBy: 'topic', colourBy: 'partition',
+      lanes: lanes.map(lane => ({ lane, pinned: false, total: count(lane), buckets: bucket(count(lane)) })),
+      other: folded.length === 0 ? null
+        : { total: folded.reduce((n, l) => n + count(l), 0), values: folded.length, buckets: bucket(folded.reduce((n, l) => n + count(l), 0)) },
+    }
+  }
+
+  /** `serve` on another fixture. */
+  function serveFrom(fixture: Map<number, string[]>, from: number, keep: readonly string[]): DensityResponse {
+    const saved = orders.get(from)
+    orders.set(from, fixture.get(from)!)
+    try { return serve(Q, from, STEP, keep) } finally { if (saved) orders.set(from, saved) }
+  }
+
+  function mockServer(source: (from: number) => string[] | undefined = from => orders.get(from)) {
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [], cursor: null, hasMore: false })
+    return vi.spyOn(streamTimelineApi, 'density').mockImplementation(async (q, from, _to, step, _signal, keep) => {
+      const saved = orders.get(from)
+      const o = source(from)
+      if (o) orders.set(from, o)
+      try { return serve(q, from, step, keep) } finally { if (saved) orders.set(from, saved) }
+    })
+  }
+
+  const keepOf = (call: unknown[]) => (call[5] as string[] | undefined) ?? []
+  const startOf = (call: unknown[]) => call[1] as number
+  /** Flushes effects and waits until nothing is fetching, three times: a request an effect would start has started. */
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {})
+      await waitFor(() => expect(qc.isFetching()).toBe(0))
+    }
+  }
+
+  it('refetchesOnceWithKeepWhenAChunkFolds', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(4)
+    const [first, second, ...refetched] = d.mock.calls
+    expect([keepOf(first), keepOf(second)]).toEqual([[], []])
+    expect(refetched.map(startOf).sort()).toEqual([A, B])
+    for (const c of refetched) {
+      expect(keepOf(c)).toContain(L)
+      expect(keepOf(c)).toHaveLength(50)
+      expect(keepOf(c)).not.toContain('v49')
+    }
+    expect(keepOf(refetched[0])).toEqual(keepOf(refetched[1]))
+  })
+
+  it('laneHasNoGapAfterKeep', async () => {
+    mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(result.current.lanes.find(l => l.lane === L)?.buckets.length).toBe(2))
+    const lane = result.current.lanes.find(l => l.lane === L)!
+    expect(lane.buckets.map(b => [b.t, b.count])).toEqual([[bucketT(A), 53], [B, 48]])
+    expect(result.current.lanes).toHaveLength(50)
+    expect(result.current.lanes.map(l => l.lane)).not.toContain('v49')
+  })
+
+  it('keeps showing the first pass while the keep refetch loads', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const releases: (() => void)[] = []
+    const real = d.getMockImplementation()!
+    d.mockImplementation(async (...args) => {
+      if (keepOf(args).length > 0) await new Promise<void>(r => { releases.push(r) })
+      return real(...args)
+    })
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(releases.length).toBe(2))
+    // the first pass, not blank, already cut to the keep set (the union's 51st lane is in `other`)
+    expect(result.current.lanes).toHaveLength(50)
+    expect(result.current.lanes.find(l => l.lane === L)!.buckets).toHaveLength(1)
+    expect(result.current.other).not.toBeNull()
+    expect(result.current.stale).toBe(true)
+    await act(async () => { releases.forEach(r => r()) })
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    expect(result.current.lanes).toHaveLength(50)
+  })
+
+  it('noKeepWithoutOther', async () => {
+    const few = (from: number) => orders.get(from)?.slice(0, 10)
+    const d = mockServer(few)
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(2)
+    expect(d.mock.calls.map(keepOf)).toEqual([[], []])
+    expect(qc.getQueryData(densityChunkKey(streamQueryId(Q, true), STEP, A))).toBeDefined()
+  })
+
+  it('panUsesTheSameKeep', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    const keep = keepOf(d.mock.calls[3])
+    rerender({ ...input, view: { t0: A - 1_800_000, t1: A + 1_800_000 } })   // loads A - W, A is cached
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(5))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(5)
+    expect(startOf(d.mock.calls[4])).toBe(A - W)
+    expect(keepOf(d.mock.calls[4])).toEqual(keep)
+  })
+
+  it('stepChangeResetsKeep', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    rerender({ ...input, widthPx: 500 })                                       // a coarser step
+    await waitFor(() => expect(result.current.step).not.toBe(STEP))
+    await waitFor(() => expect(d.mock.calls.length).toBeGreaterThan(4))
+    const newStep = result.current.step
+    const atNewStep = d.mock.calls.slice(4).filter(c => c[3] === newStep)
+    expect(atNewStep.length).toBeGreaterThan(0)
+    expect(keepOf(atNewStep[0])).toEqual([])
+    await settle()                                   // the new step's own keep refetch must not leak into the next test
+  })
+
+  /** A: v48 and v49 have no events (fillers take their slots after keep); B: L is 53rd. */
+  const gappy = new Map<number, string[]>([[A, withL(47).filter(l => l !== 'v48' && l !== 'v49')], [B, withL(52)]])
+  const page = (hidden: string[], previousAuto: string[] = []) => (totals: LaneTotal[]) =>
+    shownLanes(totals, { pinned: [], hidden, order: [] }, previousAuto)
+
+  it('hiddenLaneLeavesNoGapAndTheFillerGoesToOther', async () => {
+    const d = mockServer(from => gappy.get(from))
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW,
+      shownLanes: page(['v00']), hiddenLanes: ['v00'] }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(4)
+    const keep = keepOf(d.mock.calls[3])
+    expect(keep).not.toContain('v00')                       // hidden: not shown, so not kept
+    expect(keep).toContain(L)
+    expect(keep).toHaveLength(50)
+    const lanes = result.current.lanes.map(l => l.lane)
+    expect(lanes).not.toContain('v50')                      // the filler of A, folded by the server in B
+    for (const k of keep) expect(lanes).toContain(k)
+    expect(result.current.lanes.find(l => l.lane === L)!.buckets.map(b => [b.t, b.count])).toEqual([[bucketT(A), 53], [B, 48]])
+    const otherAt = new Map(result.current.other!.buckets.map(b => [b.t, b.count]))
+    const served = serveFrom(gappy, A, keep)
+    expect(served.lanes.map(l => l.lane)).toContain('v50')  // the fake server did fill the slot with v50
+    expect(otherAt.get(bucketT(A))).toBe(served.other!.total + served.lanes.filter(l => !keep.includes(l.lane) && l.lane !== 'v00')
+      .reduce((n, l) => n + l.total, 0))
+    // what the page shows: the kept lanes, and v50 only in `other`
+    expect(shownLanes(result.current.lanes, { pinned: [], hidden: ['v00'], order: [] }, []).sort()).toEqual([...keep].sort())
+  })
+
+  it('aFillerOutsideTheKeepSetGoesToOtherWhateverTheAutoOrder', async () => {
+    const d = mockServer(from => gappy.get(from))
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW, shownLanes: page([]) }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(4)
+    const keep = keepOf(d.mock.calls[3])
+    expect(keep).not.toContain('v50')
+    expect(serveFrom(gappy, A, keep).lanes.map(l => l.lane)).toContain('v50')
+    expect(result.current.lanes.map(l => l.lane)).not.toContain('v50')
+    // P6: an auto order that ranks v50 first (from an earlier window) cannot show it: it is not a lane
+    expect(shownLanes(result.current.lanes, { pinned: [], hidden: [], order: [] }, ['v50'])).not.toContain('v50')
+    expect(result.current.lanes.map(l => l.lane).sort()).toEqual([...keep].sort())
+  })
+
+  it('unhideRecomputesTheKeepSetOnceAndShowsTheLaneWithNoGap', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW,
+      shownLanes: page(['v00']), hiddenLanes: ['v00'] }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await settle()
+    expect(keepOf(d.mock.calls[3])).not.toContain('v00')
+    rerender({ ...input, shownLanes: page([]), hiddenLanes: [] })            // unhide v00
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(6))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(6)                                       // one round, no loop
+    for (const c of d.mock.calls.slice(4)) expect(keepOf(c)).toContain('v00')
+    expect(d.mock.calls.slice(4).map(startOf).sort()).toEqual([A, B])
+    const v00 = result.current.lanes.find(l => l.lane === 'v00')!
+    expect(v00.buckets.map(b => [b.t, b.count])).toEqual([[bucketT(A), 100], [B, 100]])
+    expect(shownLanes(result.current.lanes, { pinned: [], hidden: [], order: [] }, [])).toContain('v00')
+  })
+
+  it('hideRecomputesTheKeepSetOnceAndStillShows50Lanes', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW,
+      shownLanes: page([]), hiddenLanes: [] }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await settle()
+    expect(keepOf(d.mock.calls[3])).not.toContain('v49')
+    rerender({ ...input, shownLanes: page(['v48']), hiddenLanes: ['v48'] })  // hide v48
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(6))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(6)
+    for (const c of d.mock.calls.slice(4)) {
+      expect(keepOf(c)).toContain('v49')
+      expect(keepOf(c)).not.toContain('v48')
+    }
+    const shown = shownLanes(result.current.lanes, { pinned: [], hidden: ['v48'], order: [] }, [])
+    expect(shown).toHaveLength(50)
+    expect(result.current.lanes.find(l => l.lane === 'v49')!.buckets).toHaveLength(2)
+  })
+
+  it('aHideAfterAPanStartsAgainFromAFirstPassWhenOneIsMissingAndSettles', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW,
+      shownLanes: page([]), hiddenLanes: [] }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    const panned = { ...input, view: { t0: A - 1_800_000, t1: A + 1_800_000 } }
+    rerender(panned)                                                       // A - W is loaded with keep only
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(5))
+    await settle()
+    rerender({ ...panned, shownLanes: page(['v00']), hiddenLanes: ['v00'] })
+    await settle()
+    const after = d.mock.calls.slice(5)
+    // A - W's first pass (A's is cached), then both chunks once with the new keep
+    expect(after.map(c => [startOf(c), keepOf(c).length > 0]).sort((x, y) => Number(x[0]) - Number(y[0]) || Number(x[1]) - Number(y[1])))
+      .toEqual([[A - W, false], [A - W, true], [A, true]])
+    expect(keepOf(after[1])).toEqual(keepOf(after[2]))
+    for (const c of after.filter(c => keepOf(c).length > 0)) expect(keepOf(c)).not.toContain('v00')
+    expect(result.current.stale).toBe(false)
   })
 })

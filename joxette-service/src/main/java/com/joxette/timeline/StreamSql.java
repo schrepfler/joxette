@@ -33,17 +33,31 @@ public final class StreamSql {
      */
     private final boolean lanesFromGeneralEnabled;
 
+    /** The arm I / arm F conditions and the base-scan restriction; {@link IndexArmPredicates#IX_STAMP} in production. */
+    private final IndexArmPredicates predicates;
+
     public StreamSql() {
-        this(false);
+        this(false, IndexArmPredicates.IX_STAMP);
     }
 
-    private StreamSql(boolean lanesFromGeneralEnabled) {
+    private StreamSql(boolean lanesFromGeneralEnabled, IndexArmPredicates predicates) {
         this.lanesFromGeneralEnabled = lanesFromGeneralEnabled;
+        this.predicates = java.util.Objects.requireNonNull(predicates, "predicates");
     }
 
     /** Tests only: an instance that acts on the deferred {@link IndexRead#lanesFromGeneral()}. */
     static StreamSql withDeferredLanesFromGeneral() {
-        return new StreamSql(true);
+        return new StreamSql(true, IndexArmPredicates.IX_STAMP);
+    }
+
+    /**
+     * Benchmarks and tests: a new instance writing the index arms and base-scan restriction with {@code p} (the index
+     * read-cost benchmark runs these statements against other physical layouts). Production uses {@code new StreamSql()}
+     * ({@link IndexArmPredicates#IX_STAMP}); {@link IndexArmPredicates#METADATA} gives the statements as they were before
+     * general tables had {@code ix_stamp}.
+     */
+    public StreamSql withArmPredicates(IndexArmPredicates p) {
+        return new StreamSql(lanesFromGeneralEnabled, p);
     }
 
     // ------------------------------------------------------------------ config tables
@@ -88,7 +102,7 @@ public final class StreamSql {
     /** {@link #density(ResolvedSource, StreamQuery, long, Instant, Instant)} reading the metadata index per {@code index}. */
     public SqlQuery density(ResolvedSource src, StreamQuery q, long stepSeconds, Instant alignedFrom, Instant alignedTo,
                             IndexRead index) {
-        Sql s = new Sql(index);
+        Sql s = sql(index);
         s.armFilters = q.serverFilters();
         s.entityFilters(src, alignedFrom, alignedTo);
         s.generalLanes = lanesFromGeneralEnabled && generalLanes(s, src, q.serverFilters(), q.lanesBy(), q.colourBy());
@@ -113,9 +127,20 @@ public final class StreamSql {
             }
             s.text("))");
         }
-        s.text(" AS is_pinned FROM counted GROUP BY lane)");
+        s.text(" AS is_pinned");
+        if (!q.keep().isEmpty()) {
+            // kept values that have events rank ahead of the other unpinned lanes; without events they have no row here
+            s.text(", (lane IN (");
+            for (int i = 0; i < q.keep().size(); i++) {
+                if (i > 0) s.text(", ");
+                s.param("CAST(? AS VARCHAR)", q.keep().get(i));
+            }
+            s.text(")) AS is_kept");
+        }
+        s.text(" FROM counted GROUP BY lane)");
         s.text(", ranked AS (SELECT lane, total, is_pinned,"
-                + " row_number() OVER (PARTITION BY is_pinned ORDER BY total DESC, lane) AS rnk FROM totals)");
+                + " row_number() OVER (PARTITION BY is_pinned ORDER BY "
+                + (q.keep().isEmpty() ? "" : "is_kept DESC, ") + "total DESC, lane) AS rnk FROM totals)");
         // pinned values take their slots even when they have no events, so the rest share what is left
         s.text(", kept AS (SELECT lane, total, is_pinned OR rnk <= ")
          .param("CAST(? AS INTEGER)", StreamLimits.MAX_LANES - q.pinned().size()).text(" AS keep FROM ranked)");
@@ -130,7 +155,7 @@ public final class StreamSql {
      * Source-topic events in [from, to) with no row in {@code src.entityLanes()}'s table. Hide filters are not applied.
      */
     public SqlQuery unattributed(ResolvedSource src, Instant from, Instant to) {
-        Sql s = new Sql();
+        Sql s = sql();
         s.text("WITH src AS (");
         source(s, src.withEntityLanes(null), from, to);
         s.text(") SELECT count(*) AS n FROM src WHERE NOT EXISTS (SELECT 1 FROM " + src.entityLanes().table()
@@ -151,14 +176,14 @@ public final class StreamSql {
             return unattributed(src, from, to);
         }
         String member = IndexRead.entityMember(src.entityLanes().type());
-        Sql s = new Sql(index);
+        Sql s = sql(index);
         s.text("WITH src AS (");
         List<ResolvedSource.TopicTable> topics = src.topics();
         for (int i = 0; i < topics.size(); i++) {
             if (i > 0) s.text(" UNION ALL ");
             s.text("SELECT ").param("CAST(? AS VARCHAR)", topics.get(i).topic())
              .text(" AS topic, kafka_partition, kafka_offset, COALESCE(");
-            armCondition(s);
+            armCondition(s, null);
             s.text(", FALSE) AS ix_arm, " + member + " IS NULL AS ix_unrouted FROM " + topics.get(i).table() + " WHERE TRUE");
             window(s, from, to);
         }
@@ -209,7 +234,7 @@ public final class StreamSql {
     /** {@link #events(ResolvedSource, StreamQuery, StreamCursor, int, StreamFind, List, boolean)} reading the index per {@code index}. */
     public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
                            List<EntityTypeBuckets> findEntityTypes, boolean withRaw, IndexRead index) {
-        Sql s = new Sql(index);
+        Sql s = sql(index);
         s.armFilters = q.serverFilters();
         // the row's stamp and entities, for attribution (spec 8.3): from both arms, or from the one scan without arms
         s.attribution = selectsAttribution(src, s.index);
@@ -286,7 +311,7 @@ public final class StreamSql {
      * {@code src} must hold only the record's topic.
      */
     public SqlQuery record(ResolvedSource src, String topic, int partition, long offset, Instant from, Instant to) {
-        Sql s = new Sql();
+        Sql s = sql();
         s.metadataColumn = true;
         s.text("SELECT kafka_value, headers, CAST(metadata AS JSON) AS metadata_json FROM (");
         source(s, src, from, to);
@@ -302,7 +327,7 @@ public final class StreamSql {
      * both NULL when it has no rows. Unbounded in time; an entity source still prunes by its bucket.
      */
     public SqlQuery range(ResolvedSource src) {
-        Sql s = new Sql();
+        Sql s = sql();
         s.text("WITH src AS (");
         source(s, src, null, null);
         s.text(") SELECT epoch_us(min(kafka_timestamp)) AS from_us, epoch_us(max(kafka_timestamp)) AS to_us FROM src");
@@ -311,7 +336,7 @@ public final class StreamSql {
 
     /** The newest {@code sample} values in the window (text, or NULL when not UTF-8 or too large) and their message types. */
     public SqlQuery fieldsSample(ResolvedSource src, Instant from, Instant to, int sample) {
-        Sql s = new Sql();
+        Sql s = sql();
         s.text("WITH src AS (");
         source(s, src, from, to);
         s.text(") SELECT CASE WHEN octet_length(kafka_value) <= " + StreamLimits.MAX_FIELDS_VALUE_BYTES + " THEN " + VALUE_TEXT
@@ -331,7 +356,7 @@ public final class StreamSql {
     /** {@link #values(ResolvedSource, StreamDimension, List, String, int, Instant, Instant)} reading the index per {@code index}. */
     public SqlQuery values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters, String prefix, int limit,
                            Instant from, Instant to, IndexRead index) {
-        Sql s = new Sql(index);
+        Sql s = sql(index);
         s.armFilters = filters;
         s.entityFilters(src, from, to);
         s.generalLanes = lanesFromGeneralEnabled && generalLanes(s, src, filters, dim, null);
@@ -355,7 +380,7 @@ public final class StreamSql {
      * (capped) and {@code sample_values} (sorted, short values only), all NULL on the single row of an empty result.
      */
     public SqlQuery headerKeys(ResolvedSource src, Instant from, Instant to, String search, int limit) {
-        Sql s = new Sql();
+        Sql s = sql();
         s.text("WITH src AS (");
         source(s, src, from, to);
         s.text("), rows_read AS MATERIALIZED (SELECT row_number() OVER () AS rid, headers FROM (SELECT headers FROM src");
@@ -458,7 +483,7 @@ public final class StreamSql {
             s.text(" FROM " + t.table() + " g WHERE TRUE");
             window(s, from, to);
             s.text(" AND ");
-            armCondition(s);
+            armCondition(s, null);
             s.text(" AND " + member + " IS NOT NULL");
             pushdown(s);
             s.text(" UNION ALL ");
@@ -473,9 +498,7 @@ public final class StreamSql {
         }
         s.text(")");
         window(s, from, to);
-        s.text(" AND NOT COALESCE(");
-        armCondition(s);
-        s.text(", FALSE)");
+        armF(s, null);
     }
 
     /**
@@ -499,6 +522,7 @@ public final class StreamSql {
             s.text(" FROM " + table + " WHERE ");
             where.write(s);
             window(s, from, to);
+            s.predicates.baseRestriction(s.arm(), topic);
             matcherPushdown(s);
             return;
         }
@@ -507,8 +531,9 @@ public final class StreamSql {
         s.text(" FROM " + table + " g WHERE ");
         where.write(s);
         window(s, from, to);
+        s.predicates.baseRestriction(s.arm(), topic);
         s.text(" AND ");
-        armCondition(s);
+        armCondition(s, topic);
         pushdown(s);
         matcherPushdown(s);
         entityArm(s, true, topic);
@@ -518,10 +543,9 @@ public final class StreamSql {
         s.text(" FROM " + table + " g WHERE ");
         where.write(s);
         window(s, from, to);
+        s.predicates.baseRestriction(s.arm(), topic);
         // a NULL condition (NULL metadata, NULL stamp) is not arm I, so it is arm F: every row lands in exactly one arm
-        s.text(" AND NOT COALESCE(");
-        armCondition(s);
-        s.text(", FALSE)");
+        armF(s, topic);
         matcherPushdown(s);
         entityArm(s, false, topic);
     }
@@ -661,15 +685,18 @@ public final class StreamSql {
         }
     }
 
-    /** {@code (stamp IN (S) AND nothing skipped)}: arm I's condition; arm F is {@code NOT COALESCE(…, FALSE)}. */
-    private static void armCondition(Sql s) {
-        List<String> stamps = s.index.stamps();
-        s.text("(CAST(metadata.stamp AS VARCHAR) IN (");
-        for (int i = 0; i < stamps.size(); i++) {
-            if (i > 0) s.text(", ");
-            s.param("CAST(? AS VARCHAR)", stamps.get(i));
-        }
-        s.text(") AND metadata.skipped IS NULL)");
+    /**
+     * Arm I's condition per the instance's {@link IndexArmPredicates} (by default {@code (g.ix_stamp IN (S))} on a general
+     * table, {@code (stamp IN (S) AND nothing skipped)} on an entity table); {@link #armF} is its complement. {@code topic}
+     * is the scanned general table's literal topic, null for an entity table.
+     */
+    private static void armCondition(Sql s, String topic) {
+        s.predicates.armI(s.arm(), s.index.stamps(), topic);
+    }
+
+    /** Arm F's condition with its leading {@code " AND "}: the complement of {@link #armCondition} for {@code topic}. */
+    private static void armF(Sql s, String topic) {
+        s.predicates.armF(s.arm(), s.index.stamps(), topic);
     }
 
     /**
@@ -993,6 +1020,16 @@ public final class StreamSql {
         return Math.addExact(Math.multiplyExact(t.getEpochSecond(), 1_000_000L), t.getNano() / 1_000L);
     }
 
+    private Sql sql() {
+        return sql(IndexRead.NONE);
+    }
+
+    private Sql sql(IndexRead index) {
+        Sql s = new Sql(index);
+        s.predicates = predicates;
+        return s;
+    }
+
     private static String placeholders(int n) {
         return String.join(", ", java.util.Collections.nCopies(n, "?"));
     }
@@ -1003,6 +1040,21 @@ public final class StreamSql {
         private final List<Object> params = new ArrayList<>();
         /** The request's index read; {@link IndexRead#NONE} (or one without stamps) keeps every statement as before. */
         final IndexRead index;
+        /** The arm conditions and base-scan restriction ({@link StreamSql#predicates}). */
+        IndexArmPredicates predicates = IndexArmPredicates.IX_STAMP;
+        /** This statement as {@link IndexArmPredicates} writes to it. */
+        private final ArmSql arm = new ArmSql() {
+            @Override
+            public void text(String sql) {
+                Sql.this.text(sql);
+            }
+
+            @Override
+            public void param(String placeholder, Object value) {
+                Sql.this.param(placeholder, value);
+            }
+        };
+
         /** The statement's hide/only filters: arm I pushes the substituted only-filters into its scan. */
         List<StreamFilter> armFilters = List.of();
 
@@ -1043,10 +1095,6 @@ public final class StreamSql {
             return topicSource && index.active() && index.entityTypes().contains(type);
         }
 
-        Sql() {
-            this(IndexRead.NONE);
-        }
-
         Sql(IndexRead index) {
             this.index = index == null ? IndexRead.NONE : index;
         }
@@ -1060,6 +1108,10 @@ public final class StreamSql {
                 k++;
             }
             return null;
+        }
+
+        ArmSql arm() {
+            return arm;
         }
 
         String metadataColumn() {

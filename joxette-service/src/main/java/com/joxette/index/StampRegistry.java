@@ -29,6 +29,8 @@ public final class StampRegistry {
      * @param stampsByTopic topic → its stamps, newest first
      * @param currentFields topic → today's indexed fields
      * @param variantTables cassette table names (no schema) whose metadata column is VARIANT
+     * @param ixStampTables cassette table names (no schema) whose columns include the flat
+     *                      {@code ix_stamp}
      * @param matcherNames  matcher id → its current name (label), from {@code entity_source_matchers}: labels aren't hashed
      *                      (spec 7.1), so they come from the config table, refreshed with the registry (a matcher write
      *                      reloads the router, whose reload listener invalidates the registry). Unnamed and deleted
@@ -36,8 +38,8 @@ public final class StampRegistry {
      */
     public record Snapshot(Map<String, TopicIndexPlan.CanonicalConfig> byStamp, Map<String, List<String>> stampsByTopic,
                            Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables,
-                           Map<Long, String> matcherNames) {
-        public static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of(), Map.of(), Set.of(), Map.of());
+                           Map<Long, String> matcherNames, Set<String> ixStampTables) {
+        public static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of(), Map.of(), Set.of(), Map.of(), Set.of());
 
         public Snapshot {
             byStamp = Map.copyOf(byStamp);
@@ -45,6 +47,14 @@ public final class StampRegistry {
             currentFields = Map.copyOf(currentFields);
             variantTables = Set.copyOf(variantTables);
             matcherNames = Map.copyOf(matcherNames);
+            ixStampTables = Set.copyOf(ixStampTables);
+        }
+
+        /** Without {@code ixStampTables}. */
+        public Snapshot(Map<String, TopicIndexPlan.CanonicalConfig> byStamp, Map<String, List<String>> stampsByTopic,
+                        Map<String, List<IndexedFieldConfig>> currentFields, Set<String> variantTables,
+                        Map<Long, String> matcherNames) {
+            this(byStamp, stampsByTopic, currentFields, variantTables, matcherNames, Set.of());
         }
 
         /** Without matcher names. */

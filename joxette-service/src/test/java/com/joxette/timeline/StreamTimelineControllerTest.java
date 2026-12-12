@@ -118,6 +118,43 @@ class StreamTimelineControllerTest {
     }
 
     @Test
+    void densityKeepReachesTheQuery() throws Exception {
+        when(service.density(any(), eq(60L))).thenReturn(new DensityResponse(T0, T0.plusSeconds(3600), 60, "topic", null,
+                List.of(), null));
+        mvc.perform(get("/timeline/density").param("topics", "orders").param("lanesBy", "messageType")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z").param("step", "60")
+                        .param("pinned", "p").param("keep", "b").param("keep", "a,c"))
+           .andExpect(status().isOk());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).density(q.capture(), eq(60L));
+        assertThat(q.getValue().pinned()).containsExactly("p");
+        assertThat(q.getValue().keep()).containsExactly("b", "a,c");
+    }
+
+    @Test
+    void densityRejectsTooManyPinnedAndKeptLanesOnKeep() throws Exception {
+        var req = get("/timeline/density").param("topics", "orders")
+                .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z").param("step", "60");
+        for (int i = 0; i < 30; i++) req.param("pinned", "p" + i);
+        for (int i = 0; i < 21; i++) req.param("keep", "k" + i);
+        mvc.perform(req)
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.errors[0].field").value("keep"));
+    }
+
+    @Test
+    void eventsIgnoreKeepAndPinned() throws Exception {
+        when(service.events(any(), anyInt(), any(), any())).thenReturn(new StreamEventPage(List.of(), null, false));
+        mvc.perform(get("/timeline/events").param("topics", "orders").param("keep", "x".repeat(600)).param("pinned", "y")
+                        .param("from", "2026-12-06T10:00:00Z").param("to", "2026-12-06T11:00:00Z"))
+           .andExpect(status().isOk());
+        ArgumentCaptor<StreamQuery> q = ArgumentCaptor.forClass(StreamQuery.class);
+        verify(service).events(q.capture(), anyInt(), any(), any());
+        assertThat(q.getValue().keep()).isEmpty();
+        assertThat(q.getValue().pinned()).isEmpty();
+    }
+
+    @Test
     void eventsReturnsAPageWithExplicitNulls() throws Exception {
         when(service.events(any(), eq(2000), eq(null), eq(null))).thenReturn(new StreamEventPage(List.of(
                 new StreamEvent("orders", 1, 42, T0, T0.plusMillis(5), "k", null, "1", null, null, "{}")), null, false));

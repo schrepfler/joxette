@@ -156,6 +156,30 @@ class ApiKeyAuthenticationIT {
         }
     }
 
+    /**
+     * {@code POST /v1/timeline/requests/{id}/cancel} is the one mutation allowed without a key (a keepalive fetch from
+     * the browser carries none); the exemption is exactly that path and verb.
+     */
+    @Test
+    void timelineCancelNeedsNoApiKey() {
+        String path = "/timeline/requests/" + java.util.UUID.randomUUID() + "/cancel";
+        ResponseEntity<String> response = nonThrowingRestClient().post().uri(url(path)).retrieve().toEntity(String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "POST /entities",
+            "POST /timeline/requests/123e4567-e89b-12d3-a456-426614174000/cancel/extra",
+            "POST /timeline/requests/a/b/cancel",
+            "DELETE /timeline/requests/123e4567-e89b-12d3-a456-426614174000/cancel",
+            "PUT /timeline/requests/123e4567-e89b-12d3-a456-426614174000/cancel"})
+    void everyOtherMutationStillNeedsTheKey(String request) throws Exception {
+        String[] parts = request.split(" ", 2);
+        String body = parts[1].equals("/entities") ? "{\"type\":\"nokey\",\"buckets\":256}" : null;
+        assertRejected(mutate(HttpMethod.valueOf(parts[0]), parts[1], null, body), parts[1]);
+    }
+
     private void createEntityType(String type) {
         String body = "{\"type\":\"" + type + "\",\"buckets\":256}";
         ResponseEntity<String> response = mutate(HttpMethod.POST, "/entities", API_KEY, body);

@@ -194,6 +194,44 @@ class RetentionScrubTest {
         assertThat(generalMetadata()).isEqualTo(after);
     }
 
+    @Test
+    void scrubClearsIxStamp_onlyOnTheScrubbedRows() throws Exception {
+        open(2000, 7, 30);
+        fixture();
+        try (Statement st = conn.createStatement()) {
+            st.execute("UPDATE lake.main.general_shop_orders SET ix_stamp = 's1' WHERE metadata IS NOT NULL");
+        }
+
+        runRetention();
+
+        Map<Long, String> stamps = new LinkedHashMap<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT kafka_offset, ix_stamp FROM lake.main.general_shop_orders")) {
+            while (rs.next()) stamps.put(rs.getLong(1), rs.getString(2));
+        }
+        assertThat(stamps.get(1L)).isNull();
+        assertThat(stamps.get(2L)).isNull();
+        assertThat(stamps.get(3L)).isEqualTo("s1");
+        assertThat(stamps.get(4L)).isEqualTo("s1");
+        assertThat(stamps.get(5L)).isEqualTo("s1");
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders"
+                + " WHERE ix_stamp IS NOT NULL AND metadata IS NULL")).isZero();
+    }
+
+    @Test
+    void retentionScrubOnATableWithoutIxStamp_stillClearsMetadata() throws Exception {
+        open(2000, 7, 30);
+        fixture();
+        try (Statement st = conn.createStatement()) {
+            st.execute("ALTER TABLE lake.main.general_shop_orders DROP COLUMN ix_stamp");
+        }
+
+        runRetention();
+
+        assertThat(generalMetadata()).containsEntry(1L, null).containsEntry(2L, null);
+        assertThat(generalMetadata().get(4L)).contains("o-1");
+    }
+
     @ParameterizedTest(name = "order retention {0}, topic retention {1}")
     @CsvSource({"7, 7", "30, 7", "30, 30", "60, 30"})
     void equalOrLongerEntityRetention_scrubsNothing(int orderDays, int topicDays) throws Exception {

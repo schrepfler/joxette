@@ -16,6 +16,15 @@ installs a Spring Security filter chain that:
   (the default) — a startup `WARN` log flags this so it doesn't go unnoticed
   outside local development.
 
+One mutation is exempt: `POST /v1/timeline/requests/{id}/cancel` (exactly that verb and
+pattern, `{id}` one path segment; `SecurityConfig.TIMELINE_CANCEL_PATH`). It only aborts a
+running timeline read, and `{id}` is a random UUID the browser generated for that read
+and sent only with it, so only its requester knows it; an unknown id is a 204 no-op, so
+the endpoint reveals nothing. The browser sends it as a `keepalive` fetch on abort (when a
+view moves on or the page is left), which must stay a CORS-simple request and cannot carry
+a key the browser does not hold. Every other mutation, including other verbs on that path,
+still requires the key (`ApiKeyAuthenticationIT`).
+
 A missing/incorrect key on a mutating request gets a `401` RFC 7807
 `application/problem+json` body with `errorCode: ERR_UNAUTHORIZED` (see
 [`docs/error-handling.md`](error-handling.md)).

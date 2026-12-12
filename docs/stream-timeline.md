@@ -21,11 +21,46 @@ not from DuckDB.
   SQL and paths are never returned to the client. The executor logs them at WARN; the global exception handler also
   logs each 503 at ERROR with its cause chain.
 
+### Cancelling abandoned reads
+
+The JSON reads are synchronous, and Tomcat only notices a closed connection when it writes the response, i.e. after the
+query; a proxy may even keep its upstream connection open. So the browser says so: `/density`, `/events`, `/values`,
+`/range`, `/fields` and `/header-keys` take an optional `requestId=<uuid>` query parameter (anything but a UUID that
+round-trips is 400 on field `requestId`; an id still in use is 409, so one request can never cancel another), and
+`POST /v1/timeline/requests/{id}/cancel` (no body) cancels that request: a statement still queued is skipped, a running one gets
+`Statement.cancel()`. The request then ends with 503 `ERR_REQUEST_CANCELLED` (Joxette has no 499; the client has gone, so
+the body is best effort), logged at DEBUG, and `joxette.timeline.requests.cancelled{endpoint}` counts it: the counter counts requests that
+ended cancelled, so a cancel that arrives after the request's last statement (the read then answers normally) leaves no
+trace, nor does one for an unknown id. The UI's
+`getJson` adds a fresh `crypto.randomUUID()` to the URL of these six reads (`cancellable`) whenever it is given an
+`AbortSignal`, after any cache key was derived (the id never enters TanStack Query keys or `streamQueryId`); `/matchers`
+and `/record` never carry an id or send a cancel. On an abort before the response arrives it sends the cancel POST with `keepalive: true` and no headers or body, ignoring its outcome. Both are CORS-simple requests: a
+custom header would have made every cross-origin timeline GET preflighted (the preflight cache is per URL). The cancel
+needs no `X-API-Key` (see [security.md](security.md)). Without `requestId` nothing changes. At most 1024
+requests are cancellable at once; past that a request runs uncancellable and a WARN is logged (at most once a minute).
+Cancellation is per node: the registry of cancellable requests is in memory, so the cancel POST must reach the replica
+that runs the read. With several replicas behind a load balancer that needs session affinity (sticky sessions) for
+`/v1/timeline/*`; otherwise a cancel that lands on another replica is a no-op (still 204) and the query runs to its
+10 s timeout. Not covered: a non-browser client that just drops the connection still runs to the 10 s timeout. The stamp registry load a
+request may trigger is detached from its cancel (it serves every request).
+
+### Server-Timing
+
+With `joxette.timeline.server-timing=true` (default off), the JSON responses of `/density`, `/events`, `/values`, `/range`,
+`/fields` and `/header-keys` carry `Server-Timing: wait;dur=…, query;dur=…, build;dur=…, serialize;dur=…` (milliseconds).
+`wait` is the time the request's statements queued for a pool thread; `query` is their on-thread time, execution plus
+fetching and mapping rows (value decoding is inside it); `build` is the service's remaining work (lanes, `other`, cursors);
+`serialize` is writing the response body. Not sent on `/follow`, `/record`, `/matchers` or errors. With the flag on the
+controller serializes the body itself (same bytes as without it). Read it in browser devtools: Network, select the request,
+Timing tab (Server Timing section); the rest of the request's total (queueing, stalled, waiting, content download) is browser
+and transport. If `wait` + `query` + `build` + `serialize` is at least 90 % of the request's total on a realistic deployment,
+a WebSocket transport would not help.
+
 ## Endpoints
 
 | Endpoint | Notes |
 |---|---|
-| `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
+| `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then kept lanes (`keep`) that have events, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`; a kept lane without events takes none and is not returned); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
 | `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`, plus `entity_id` for row-per-entity sources (an entity type source, or `entity:<type>` lanes), so a message routed to two entities shows once per entity. `preview` is the first 256 chars of the value. Optional `find`. With `dim` chips each event also carries `dimmed` (see Dim chips). |
 | `GET /v1/timeline/follow` | SSE, see below. Takes `dim` chips like `/events`. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
@@ -33,6 +68,7 @@ not from DuckDB.
 | `GET /v1/timeline/header-keys` | Header keys in the window, for the Lanes and Colour box: `{keys: [{key, present, distinct, sampleValues}], sampled}`. Without `q` the newest 2000 rows of the window are read (the `/fields` sample and order); with `q` (at most 128 characters, else 400; a case-insensitive substring of the key, `\`, `%` and `_` matched literally, bound) every row of the window is scanned. Top `limit` (default 20, 1 to 50) keys by the rows carrying them, then key. `present` is the share of the rows read carrying the key (a key repeated in one row counts once), `distinct` its distinct values over every occurrence, capped at 1000, and `sampleValues` up to 5 distinct values (sorted) of at most 128 characters; `sampled` is the number of rows read. Same source params and checks as the other reads (400/404, `entity_only` topics only via their entity type). Runs on the density/events pool. |
 | `GET /v1/timeline/range` | The source's recorded span, `{from, to}`: its first and last Kafka timestamps (ISO instants), both `null` when it has no rows. Same source params (`topics=`, `entity=` or `entityType=`) and checks as the other reads (400/404, `entity_only` topics only via their entity type); unbounded in time, an entity source still prunes by its bucket. Runs on the density/events pool. Fit uses it. |
 | `GET /v1/timeline/matchers` | Names for a `matcher:<type>` dimension's ids: `topics=` (a topics source) and `type=<entity type>`, `{type, matchers: [{id, name, ordinal, label}]}` (see Matcher dimension). Empty unless index reads are on. |
+| `POST /v1/timeline/requests/{id}/cancel` | No body. Cancels the read sent with `requestId={id}` (see Cancelling abandoned reads); that read then ends with 503 `ERR_REQUEST_CANCELLED`. Always 204: unknown, finished and malformed ids alike (no oracle). Needs no `X-API-Key` (see [security.md](security.md)). |
 | `GET /v1/timeline/record` | One event's full value (base64url) and headers by `topic`, `partition`, `offset`, looked up within 1 s of its Kafka timestamp `at` in the source's table (`topics=`, `entity=` or `entityType=`). `topic` must be a source topic for a topics source. 404 when not there. |
 
 Common parameters:
@@ -47,6 +83,16 @@ Common parameters:
 - `dim` (`/events` and `/follow` only), repeatable (at most 20): `<key>:<value>`, a dim chip with the filters' keys, value
   rules and limits (400 on the `dim` field). Dim chips select nothing; see Dim chips.
 - `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
+- `keep` (`/density` only), repeatable (each at most 512 chars; distinct `pinned` and `keep` values at most 50, else 400 on `keep`):
+  lane values ranked ahead of the other unpinned lanes when they have events in the window; returned with `pinned: false`.
+  The browser requests a view as several 500-bucket chunks and each chunk ranks its own lanes, so a lane near 50th could be
+  a lane in one chunk and fold into `other` in the next (a gap over that chunk, a low total). Once a chunk of the view
+  returns `other`, the UI fixes the lanes it shows (pins, hidden lanes, manual and automatic order and the 50-lane cap
+  applied; minus the pinned ones) as the view's keep set and refetches every chunk once with it; later chunks (pans) use
+  the same set; hiding or unhiding a lane recomputes it once (from the first pass), and a new query or step starts
+  without one. While the set applies, the UI draws only pinned and kept lanes:
+  a lane the server returns in a kept lane's free slot (a kept lane with no events in that chunk) goes to `other` in the
+  browser, so a lane is a lane in every chunk or in none. Views that never fold a lane send no `keep`.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
 - A NULL dimension value is the lane `(none)`.
 
@@ -148,8 +194,8 @@ curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lane
 
 ## Metadata index
 
-With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default false in this
-release: see Known limits) both on,
+With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default true: see
+Known limits) both on,
 read per request, and indexed rows present (see `docs/metadata-index.md`), each request resolves S: the config stamps
 whose rows the index can answer for every substituted dimension (json/header/key dimensions whose field has today's
 definition and a string/long/boolean type; entity types the stamp routes). Every source select of the `src` CTE becomes
@@ -186,8 +232,8 @@ under any stamp that routed the type). Rows recorded without the index, under a 
 with no matching matcher are `(none)`; there is no decode fallback. With entity lanes the entity table's rows are read,
 which carry the same metadata.
 
-**It needs both `joxette.index.enabled` and `joxette.index.read-enabled`** (the latter defaults to false in this
-release). With reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
+**It needs both `joxette.index.enabled` (default false) and `joxette.index.read-enabled`** (default true). With
+reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
 column, no error), so a saved view keeps working. The check is strict: every general table of the source topics must
 have VARIANT `metadata` too, even with entity lanes, which read only the entity table (live `/follow` carries general
 rows). An `only` filter on an id also carries
@@ -223,11 +269,11 @@ with its attribution set (registry generation or TTL), never per record.
   `metadata.entities.<type> IS NULL`.
 - An `only` filter on an indexed `boolean` field compares text only (`CAST(x AS VARCHAR) IN (?)`), so arm I can't skip
   row groups by it; `string` and `long` fields (a typed `CAST(x AS BIGINT) = ?` per canonical value) and entities can.
-- The metadata index can read **more** than the all-decode read, so `read-enabled` defaults to false: arm F's
-  `NOT COALESCE(stamp IN S …, FALSE)` can't be pruned (no VARIANT predicate prunes NULL or not-indexed rows, and DuckLake
-  doesn't skip files by variant stats), so every row group's metadata in the window is read whatever arm I skips; and
-  with Parquet prefetching any nested column (`metadata`, `headers`) costs about 1 MB per row group. Measured: 107–287 %
-  of the all-decode bytes locally, 100 % on S3 with small files. Follow-up: plan task C10 (wall time, flat `ix_stamp`
-  column; spec section 14 q10).
+- The metadata index is used per query kind: density and values split general tables on the flat `ix_stamp` column
+  (filtered: about ×0.2 warm, about 1 % of the bytes; unfiltered density at parity), entity filters stay entity-table
+  probes, events never arm and skip index attribution under an `only` filter. After that `only` fix (only-filtered
+  events run the reads-off statement) no measured query is more than 10 % slower, so `read-enabled` defaults to true (`docs/benchmarks/2026-12-11-index-read-cost.md`, "Routing check"; the
+  D7 window and network profiles weren't re-measured). Rows written before `ix_stamp` aren't backfilled: they decode.
+  Entity tables still split on `metadata` (`NOT COALESCE(stamp IN S …, FALSE)`), whose arm F can't be pruned.
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
   wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

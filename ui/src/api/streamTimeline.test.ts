@@ -58,6 +58,24 @@ describe('streamTimeline api', () => {
     expect(url.searchParams.getAll('pinned')).toEqual(['ghost'])
   })
 
+  it('sends keep, sorted, on density only, and puts it in the density query id', async () => {
+    const fetchFn = mockFetch(200, { from: '', to: '', stepSeconds: 60, lanesBy: 'topic', colourBy: null, lanes: [], other: null })
+    await streamTimelineApi.density(q, 0, 60_000, 60, undefined, ['b', 'a,c', 'a'])
+    expect(new URL(String(fetchFn.mock.calls[0][0])).searchParams.getAll('keep')).toEqual(['a', 'a,c', 'b'])
+    await streamTimelineApi.density(q, 0, 60_000, 60)
+    expect(new URL(String(fetchFn.mock.calls[1][0])).searchParams.has('keep')).toBe(false)
+    mockFetch(200, { events: [], cursor: null, hasMore: false })
+    await streamTimelineApi.events(q, 0, 1000, {})
+    expect(new URL(String((fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0])).searchParams.has('keep')).toBe(false)
+
+    expect(streamQueryId(q, true, [])).toBe(streamQueryId(q, true))
+    expect(streamQueryId(q, true, ['b', 'a'])).toBe(streamQueryId(q, true, ['a', 'b']))
+    expect(streamQueryId(q, true, ['a'])).not.toBe(streamQueryId(q, true))
+    expect(JSON.parse(streamQueryId(q, true, ['b', 'a'])).keep).toEqual(['a', 'b'])
+    expect(streamQueryId(q, false, ['a'])).toBe(streamQueryId(q))   // events and follow never carry keep
+    expect(streamEventsQueryId(q)).not.toContain('keep')
+  })
+
   it('turns a 503 ERR_UPSTREAM_UNAVAILABLE into StreamUnavailableError and marks the store', async () => {
     mockFetch(503, { status: 503, errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'Database unavailable: stream query timed out after 10000 ms' })
     await expect(streamTimelineApi.events(q, 0, 1000, {})).rejects.toBeInstanceOf(StreamUnavailableError)
@@ -272,5 +290,130 @@ describe('headerKeys', () => {
     mockFetch(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'timed out' })
     await expect(streamTimelineApi.headerKeys({ kind: 'topics', topics: ['a'] }, 0, 1, {})).rejects.toThrow(StreamUnavailableError)
     expect(streamStatusStore.state.available).toBe(true)
+  })
+})
+
+describe('cancelling abandoned reads', () => {
+  const src: StreamSource = { kind: 'topics', topics: ['a'] }
+
+  /** GETs stay pending until their signal aborts (or `respond` is called); cancel POSTs answer `cancelResult`. */
+  function pendingFetch(cancelResult: () => Promise<Response> = async () => new Response(null, { status: 204 })) {
+    let respond: (body: unknown) => void = () => {}
+    const fn = vi.fn((_href: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return cancelResult()
+      return new Promise<Response>((resolve, reject) => {
+        respond = (body) => resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      })
+    })
+    vi.stubGlobal('fetch', fn)
+    return { fn, respond: (body: unknown) => respond(body) }
+  }
+
+  const requestIdOf = (href: string) => new URL(href).searchParams.get('requestId')
+  const cancels = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+
+  it('sendsARequestIdWithASignal, as a query parameter and no custom header', async () => {
+    const { fn, respond } = pendingFetch()
+    const pending = streamTimelineApi.range(src, new AbortController().signal)
+    respond({ from: null, to: null })
+    await pending
+    const [href, init] = fn.mock.calls[0] as [string, RequestInit]
+    expect(requestIdOf(href)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect([...new Headers(init.headers).keys()]).toEqual(['accept'])
+  })
+
+  it('abortSendsOneKeepaliveCancelPost', async () => {
+    const { fn } = pendingFetch()
+    const ctrl = new AbortController()
+    const pending = streamTimelineApi.density(q, 0, 60_000, 60, ctrl.signal)
+    const id = requestIdOf(fn.mock.calls[0][0] as string)
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+    const sent = cancels(fn)
+    expect(sent).toHaveLength(1)
+    const [href, init] = sent[0] as [string, RequestInit]
+    expect(new URL(href).pathname).toBe(`/v1/timeline/requests/${id}/cancel`)
+    expect(init.method).toBe('POST')
+    expect(init.keepalive).toBe(true)
+    expect(init.body).toBeUndefined()
+    expect(init.headers).toBeUndefined()
+  })
+
+  it('noCancelAfterTheResponse', async () => {
+    const { fn, respond } = pendingFetch()
+    const ctrl = new AbortController()
+    const pending = streamTimelineApi.range(src, ctrl.signal)
+    respond({ from: null, to: null })
+    await expect(pending).resolves.toEqual({ from: null, to: null })
+    ctrl.abort()
+    expect(cancels(fn)).toHaveLength(0)
+  })
+
+  it('noRequestIdWithoutASignal', async () => {
+    const { fn, respond } = pendingFetch()
+    const pending = streamTimelineApi.range(src)
+    respond({ from: null, to: null })
+    await pending
+    expect(requestIdOf(fn.mock.calls[0][0] as string)).toBeNull()
+    expect(cancels(fn)).toHaveLength(0)
+  })
+
+  it('the request id never changes the query id', () => {
+    expect(streamQueryId(q)).toBe(streamQueryId({ ...q }))
+    expect(streamQueryId(q)).not.toContain('requestId')
+  })
+
+  it('an aborted /record or /matchers read sends no requestId and posts no cancel', async () => {
+    const ev = {
+      topic: 'orders', partition: 1, offset: 7, timestamp: '2026-12-06T10:00:00Z', recordedAt: '', key: null,
+      messageType: null, lane: 'orders', colour: null, entity: null, preview: null,
+    }
+    const { fn } = pendingFetch()
+    const recordCtrl = new AbortController()
+    const record = streamTimelineApi.eventRecord(ev, src, recordCtrl.signal)
+    const matchersCtrl = new AbortController()
+    const matchers = streamTimelineApi.matchers(['a'], 'order', matchersCtrl.signal)
+    expect(requestIdOf(fn.mock.calls[0][0] as string)).toBeNull()
+    expect(requestIdOf(fn.mock.calls[1][0] as string)).toBeNull()
+    recordCtrl.abort()
+    matchersCtrl.abort()
+    await expect(record).rejects.toThrow()
+    await expect(matchers).rejects.toThrow()
+    expect(cancels(fn)).toHaveLength(0)
+  })
+
+  it.each([
+    ['density', (s: AbortSignal) => streamTimelineApi.density(q, 0, 60_000, 60, s)],
+    ['events', (s: AbortSignal) => streamTimelineApi.events(q, 0, 1, {}, s)],
+    ['values', (s: AbortSignal) => streamTimelineApi.values(src, [], 'partition', 0, 1, {}, s)],
+    ['range', (s: AbortSignal) => streamTimelineApi.range(src, s)],
+    ['fields', (s: AbortSignal) => streamTimelineApi.fields(src, 0, 1, 10, s)],
+    ['header-keys', (s: AbortSignal) => streamTimelineApi.headerKeys(src, 0, 1, {}, s)],
+  ])('%s is cancellable', async (_name, read) => {
+    const { fn } = pendingFetch()
+    const ctrl = new AbortController()
+    const pending = read(ctrl.signal)
+    expect(requestIdOf(fn.mock.calls[0][0] as string)).not.toBeNull()
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+    expect(cancels(fn)).toHaveLength(1)
+  })
+
+  it('swallows a failing cancel', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const { fn } = pendingFetch(() => Promise.reject(new TypeError('network down')))
+      const ctrl = new AbortController()
+      const pending = streamTimelineApi.values(src, [], 'partition', 0, 1, {}, ctrl.signal)
+      ctrl.abort()
+      await expect(pending).rejects.toThrow()
+      expect(cancels(fn)).toHaveLength(1)
+      await new Promise((r) => setTimeout(r, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 })

@@ -215,6 +215,43 @@ class StreamQueryTest {
         assertThat(q.pinned()).containsExactly("b", "a", "c");
     }
 
+    private static StreamQuery withKeep(String[] pinned, String[] keep) {
+        return StreamQuery.of("a", null, null, "messageType", null, null, pinned, keep, null, FROM, TO);
+    }
+
+    @Test
+    void keepRoundTripsDistinctInOrderAndDefaultsToEmpty() {
+        assertThat(withKeep(new String[]{"p"}, new String[]{"b", "a", "b"}).keep()).containsExactly("b", "a");
+        assertThat(withKeep(null, null).keep()).isEmpty();
+        assertThat(topics("a", null, null).keep()).isEmpty();
+        assertThat(new StreamQuery(null, StreamDimension.TOPIC, null, List.of(), List.of(), FROM, TO).keep()).isEmpty();
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> badKeeps() {
+        String[] fifty = IntStream.range(0, 50).mapToObj(i -> "p" + i).toArray(String[]::new);
+        String[] twentyFive = IntStream.range(0, 25).mapToObj(i -> "v" + i).toArray(String[]::new);
+        String[] twentySix = IntStream.range(0, 26).mapToObj(i -> "k" + i).toArray(String[]::new);
+        return java.util.stream.Stream.of(
+                org.junit.jupiter.params.provider.Arguments.of("null value", null, new String[]{"x", null}),
+                org.junit.jupiter.params.provider.Arguments.of("over-long value", null, new String[]{"x".repeat(StreamLimits.MAX_LANE_VALUE_CHARS + 1)}),
+                org.junit.jupiter.params.provider.Arguments.of("51 keep", null, IntStream.range(0, 51).mapToObj(i -> "k" + i).toArray(String[]::new)),
+                org.junit.jupiter.params.provider.Arguments.of("50 pinned + 1 keep", fifty, new String[]{"k"}),
+                org.junit.jupiter.params.provider.Arguments.of("25 pinned + 26 keep", twentyFive, twentySix));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.MethodSource("badKeeps")
+    void rejectsBadKeepsOnTheKeepField(String name, String[] pinned, String[] keep) {
+        assertThatThrownBy(() -> withKeep(pinned, keep))
+                .isInstanceOfSatisfying(ValidationException.class, e -> assertThat(e.errors()).extracting(m -> m.get("field")).containsExactly("keep"));
+    }
+
+    @Test
+    void keepValuesThatArePinnedCountOnceTowardsTheLaneLimit() {
+        String[] fifty = IntStream.range(0, 50).mapToObj(i -> "v" + i).toArray(String[]::new);
+        assertThatCode(() -> withKeep(fifty, fifty)).doesNotThrowAnyException();
+    }
+
     @ParameterizedTest
     @CsvSource({
             "entity:fixture, fixture",

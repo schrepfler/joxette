@@ -156,6 +156,50 @@ class StreamSqlTest {
         assertThat(folded).isEqualTo(expectedFolded);
     }
 
+    /** 60 message types on orders.events: t0 is the busiest (61 events), t59 the quietest (2). */
+    void sixtyLaneValues() throws SQLException {
+        long offset = 0;
+        for (int type = 0; type < 60; type++) {
+            for (int copy = 0; copy <= 60 - type; copy++) {
+                general("orders.events", 0, offset++, (int) (offset % 3000), null, "{}", "t" + type, null, null);
+            }
+        }
+    }
+
+    List<String> lanes(String[] pinned, String[] keep) throws SQLException {
+        StreamQuery q = StreamQuery.of("orders.events,payments.events", null, null, "messageType", null, null, pinned, keep, null, T0, T1);
+        var rows = run(sql.density(both(), q, 3600, T0, T1));
+        return rows.stream().map(r -> (String) r.get("lane")).filter(java.util.Objects::nonNull).distinct().toList();
+    }
+
+    @Test
+    void keptLanesWinOverBusierOnes() throws Exception {
+        sixtyLaneValues();
+        assertThat(lanes(null, new String[]{"t54"})).hasSize(50).contains("t54", "t0", "t48").doesNotContain("t49");
+    }
+
+    @Test
+    void keptLaneWithoutEventsTakesNoSlot() throws Exception {
+        sixtyLaneValues();
+        assertThat(lanes(null, new String[]{"ghost", "t54"})).hasSize(50).contains("t54", "t48").doesNotContain("ghost", "t49");
+    }
+
+    @Test
+    void pinnedStillTakeSlotsWithKeep() throws Exception {
+        sixtyLaneValues();
+        assertThat(lanes(new String[]{"t59", "ghost"}, new String[]{"t54", "t59"}))
+                .hasSize(49).contains("t59", "t54", "t0", "t46").doesNotContain("t47", "ghost");
+    }
+
+    @Test
+    void withoutKeepTheStatementIsTodays() {
+        StreamQuery plain = query("orders.events,payments.events", "messageType", null, null, new String[]{"t1"});
+        StreamQuery empty = StreamQuery.of("orders.events,payments.events", null, null, "messageType", null, null,
+                new String[]{"t1"}, new String[0], null, T0, T1);
+        SqlQuery a = sql.density(both(), plain, 3600, T0, T1), b = sql.density(both(), empty, 3600, T0, T1);
+        assertThat(b.sql()).isEqualTo(a.sql()).doesNotContain("is_kept");
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
             "hide:messageType:OrderCreated    | 2",

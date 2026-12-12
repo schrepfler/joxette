@@ -26,16 +26,22 @@ import java.util.function.Function;
  * <ul>
  *   <li>Nothing is read from the index unless every table the source reads has a VARIANT {@code metadata} column
  *       (bare-name match against the snapshot's {@code variantTables}); JSON-typed columns never are.</li>
- *   <li>json/header/key dimensions (lanes, colour, hide/only filter keys, the values dimension, {@code find=json:} and
- *       {@code find=key:}) substitute when a source topic has a substitutable current field for them. Dim chips always
- *       decode (judged on the page's rows only, so the index would save little).</li>
- *   <li>On topics sources without entity lanes, entity filter types and {@code find=entity:}'s routed types (all or
- *       none) read {@code metadata.entities}.</li>
+ *   <li>Arms on a general table split on its flat {@code ix_stamp} column: a topics source (without entity lanes) any of
+ *       whose general tables lacks it (not in the snapshot's {@code ixStampTables}: a table the startup migration could
+ *       not alter) reads nothing from the index ({@link IndexRead#NONE}; attribution and matcher columns as usual, they
+ *       read {@code metadata}). Entity tables have no {@code ix_stamp} and need none.</li>
+ *   <li>Only density and values arm (docs/benchmarks/2026-12-11-index-read-cost.md): their json/header/key dimensions
+ *       (lanes, colour, hide/only filter keys, the values dimension) substitute when a source topic has a substitutable
+ *       current field for them. Dim chips always decode (judged on the page's rows only, so the index would save
+ *       little).</li>
+ *   <li>Entity hide/only filters never read {@code metadata.entities}: the bucket-pruned entity-table probes are faster.</li>
+ *   <li>Events never arm (every {@code kafka_value} chunk is read for the page anyway): no stamps, no members, no entity
+ *       types; only attribution ({@code withMetadata}, not with an {@code only} filter) and the matcher columns.</li>
  *   <li>One members map per request: S is narrowed greedily, candidate by candidate, to the stamps that have every
  *       substituted member under the same name (renames aren't followed, v1); a candidate that would empty S is left to
  *       decode.</li>
  *   <li>Entity lanes never come from the general tables (deferred, spec 8.3): {@code lanesFromGeneral} is always false.</li>
- *   <li>An index read is active (has stamps) only when it substitutes something; event attribution alone
+ *   <li>An index read is active (has stamps) only when it substitutes something; event attribution
  *       ({@code withMetadata}) needs no arms.</li>
  *   <li>Event attribution ({@link #attribution}) trusts a row's {@code metadata.entities} only when its stamp routes
  *       exactly the entity types the live router routes for the topic today; resolved once per request.</li>
@@ -172,37 +178,44 @@ public final class IndexReadResolver {
         return hints(src).apply(d);
     }
 
+    /** Entity filters stay entity-table probes: no entity types reach the arms. */
     public IndexRead density(ResolvedSource src, StreamQuery q) {
         if (!on()) return IndexRead.NONE;
         List<StreamDimension> dims = dims(q.lanesBy(), q.colourBy(), q.serverFilters());
-        return withMatchers(resolve(src, dims, q.entityFilterTypes(), List.of(), false), src, matcherTypes(dims));
+        return withMatchers(resolve(src, dims), src, matcherTypes(dims));
     }
 
+    /** As {@link #density}: entity filters stay entity-table probes. */
     public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) {
         if (!on()) return IndexRead.NONE;
-        List<String> types = filters.stream().filter(f -> f.mode() != StreamFilter.Mode.DIM)
-                .map(StreamFilter::key).filter(k -> k.kind() == StreamDimension.Kind.ENTITY)
-                .map(StreamDimension::arg).distinct().toList();
         List<StreamDimension> dims = dims(dim, null, filters);
-        return withMatchers(resolve(src, dims, types, List.of(), false), src, matcherTypes(dims));
+        return withMatchers(resolve(src, dims), src, matcherTypes(dims));
     }
 
-    /** @param routed the entity types routed from the source topics (attribution and {@code find=entity:}) */
+    /**
+     * Never armed: no stamps, members or entity types (find, filters and lanes decode). Attribution ({@code withMetadata})
+     * on a topics source without entity lanes whose topics route entity types, every table VARIANT, and no {@code only}
+     * filter ({@link #hasOnlyFilter}); matcher columns as for density.
+     *
+     * @param find   unused: every find decodes
+     * @param routed the entity types routed from the source topics (attribution)
+     */
     public IndexRead events(ResolvedSource src, StreamQuery q, StreamFind find, List<StreamSql.EntityTypeBuckets> routed) {
         if (!on()) return IndexRead.NONE;
-        List<StreamDimension> dims = dims(q.lanesBy(), q.colourBy(), q.serverFilters());
-        List<String> findTypes = List.of();
-        if (find != null) {
-            switch (find.kind()) {
-                case JSON -> dims.add(new StreamDimension(StreamDimension.Kind.JSON, find.path()));
-                case KEY -> dims.add(new StreamDimension(StreamDimension.Kind.KEY, null));
-                case ENTITY -> findTypes = routed.stream().map(StreamSql.EntityTypeBuckets::type).toList();
-                case TEXT -> { }
-            }
-        }
-        boolean withMetadata = src.source() instanceof StreamSource.Topics && src.entityLanes() == null && !routed.isEmpty();
+        boolean withMetadata = src.source() instanceof StreamSource.Topics && src.entityLanes() == null && !routed.isEmpty()
+                && !hasOnlyFilter(q) && registry.current().variantTables().containsAll(tables(src));
+        IndexRead read = withMetadata ? new IndexRead(List.of(), Map.of(), List.of(), false, true) : IndexRead.NONE;
         // dim chips included: the page's outer select judges them on the matcher columns
-        return withMatchers(resolve(src, dims, q.entityFilterTypes(), findTypes, withMetadata), src, q.matcherTypes());
+        return withMatchers(read, src, q.matcherTypes());
+    }
+
+    /**
+     * An {@code only} filter makes the page selective: few rows, so little router work for attribution to save, while
+     * projecting {@code ix_stamp}/{@code ix_entities} still costs (×1.15–1.27 warm, docs/benchmarks/2026-12-11-index-read-cost.md
+     * "Routing check"). Such pages attribute through the router, with the reads-off statement.
+     */
+    private static boolean hasOnlyFilter(StreamQuery q) {
+        return q.serverFilters().stream().anyMatch(f -> f.mode() == StreamFilter.Mode.ONLY);
     }
 
     /**
@@ -318,12 +331,18 @@ public final class IndexReadResolver {
         return src.topics().stream().map(t -> bare(t.table())).toList();
     }
 
-    private IndexRead resolve(ResolvedSource src, List<StreamDimension> dims, List<String> filterTypes, List<String> findTypes,
-                              boolean withMetadata) {
+    /** The general tables the source's arms would split on {@code ix_stamp}: a topics source's, without entity lanes. */
+    private static List<String> ixStampTables(ResolvedSource src) {
+        boolean topicSource = src.source() instanceof StreamSource.Topics && src.entityLanes() == null;
+        return topicSource ? src.topics().stream().map(t -> bare(t.table())).toList() : List.of();
+    }
+
+    /** Density and values: json/header/key dimensions only; entity filters stay entity-table probes (read cost). */
+    private IndexRead resolve(ResolvedSource src, List<StreamDimension> dims) {
         StampRegistry.Snapshot snap = registry.current();
         if (!snap.variantTables().containsAll(tables(src))) return IndexRead.NONE;
+        if (!snap.ixStampTables().containsAll(ixStampTables(src))) return IndexRead.NONE;
         List<String> topics = src.laneTopics();
-        boolean topicSource = src.source() instanceof StreamSource.Topics && src.entityLanes() == null;
 
         Set<String> s = null;
         Map<StreamDimension, String> members = new LinkedHashMap<>();
@@ -354,34 +373,8 @@ public final class IndexReadResolver {
             if (field.type() == IndexedFieldType.LONG) longMembers.add(IndexRead.fieldMember(field.name()));
         }
 
-        List<String> types = new ArrayList<>();
-        if (topicSource) {
-            for (String type : new LinkedHashSet<>(filterTypes)) {
-                if (!StreamLimits.ENTITY_TYPE.matcher(type).matches()) continue;
-                Set<String> next = intersect(s, entityStamps(snap, topics, type));
-                if (next.isEmpty()) continue;
-                s = next;
-                types.add(type);
-            }
-            List<String> missing = findTypes.stream().filter(t -> !types.contains(t)).distinct().toList();
-            if (!missing.isEmpty() && missing.stream().allMatch(t -> StreamLimits.ENTITY_TYPE.matcher(t).matches())) {
-                Set<String> next = s;
-                for (String type : missing) {
-                    next = intersect(next, entityStamps(snap, topics, type));
-                    if (next.isEmpty()) break;
-                }
-                if (!next.isEmpty()) {
-                    s = next;
-                    types.addAll(missing);
-                }
-            }
-        }
-
-        boolean meta = withMetadata && topicSource;
-        if (s == null || s.isEmpty() || (members.isEmpty() && types.isEmpty())) {
-            return meta ? new IndexRead(List.of(), Map.of(), List.of(), false, true) : IndexRead.NONE;
-        }
-        return new IndexRead(new ArrayList<>(new TreeSet<>(s)), members, types, false, meta, longMembers);
+        if (s == null || s.isEmpty() || members.isEmpty()) return IndexRead.NONE;
+        return new IndexRead(new ArrayList<>(new TreeSet<>(s)), members, List.of(), false, false, longMembers);
     }
 
     private static Set<String> entityStamps(StampRegistry.Snapshot snap, List<String> topics, String type) {

@@ -1,0 +1,44 @@
+# Index plan of the index read-cost benchmark (docs/superpowers/specs/2026-12-11-index-read-benchmark-design.md 6.3).
+# The matchers are the 7 `fixture` rules of the local profile, copied by hand: label, source, expression only.
+# Load with com.joxette.bench.data.FixtureIndex (matcherConfigs(), indexedFieldConfigs()).
+topic: feed.betgenius.fixture.v1
+entityType: fixture
+topicMode: both
+sourceMode: entity_only
+# In ordinal order: the first matcher whose expression yields an id wins (and labels the message type).
+matchers:
+  - messageType: fixture
+    source: value
+    expression: "$.fixture.id"
+  - messageType: marketSet
+    source: value
+    expression: "$.marketSet.fixtureId"
+  - messageType: footballMatchSummary
+    source: value
+    expression: "$.footballMatchSummary.fixtureId"
+  - messageType: resultSet
+    source: value
+    expression: "$.resultSet.fixtureId"
+  - messageType: coverage
+    source: value
+    expression: "$.coverage.fixtureId"
+  - messageType: footballMatchDetails
+    source: value
+    expression: "$.footballMatchDetails.fixtureId"
+  - messageType: multiSportMatchState
+    source: value
+    expression: "$.multiSportMatchState.betgeniusFixtureId"
+# Chosen by measured cardinality on a 24 h seed (99 667 messages, 2026-12-10/11; BenchTools candidates):
+# a string with 10-1000 distinct values a day, and a high-cardinality long that is not the fixture id.
+# Both sit in marketSet messages (85.6 % of the topic).
+indexedFields:
+  - name: marketTypeName
+    source: value
+    expression: "$.marketSet.markets.market[0].marketType.name"
+    type: string
+    distinctPerDay: 150
+  - name: marketId
+    source: value
+    expression: "$.marketSet.markets.market[0].id"
+    type: long
+    distinctPerDay: 13871

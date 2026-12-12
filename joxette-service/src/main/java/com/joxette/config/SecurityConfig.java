@@ -34,7 +34,8 @@ import java.util.Map;
  *
  * <p>GET/HEAD requests are always permitted unauthenticated. POST/PUT/DELETE/PATCH
  * requests require a matching {@code X-API-Key} header when {@code joxette.security.api-key}
- * is set. When the property is blank or unset, mutating endpoints are also permitted
+ * is set; the one exception is {@code POST /v1/timeline/requests/{id}/cancel} (see {@link #TIMELINE_CANCEL_PATH}).
+ * When the property is blank or unset, mutating endpoints are also permitted
  * unauthenticated — a startup WARN log flags this so it is not accidentally left that way
  * outside local development.
  */
@@ -43,6 +44,9 @@ import java.util.Map;
 public class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
+
+    /** The one mutation allowed without {@code X-API-Key}: {@code POST /v1/timeline/requests/{id}/cancel}. */
+    static final String TIMELINE_CANCEL_PATH = "/v1/timeline/requests/*/cancel";
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, JoxetteProperties properties,
@@ -58,6 +62,9 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                     .requestMatchers(HttpMethod.GET, "/**").permitAll()
                     .requestMatchers(HttpMethod.HEAD, "/**").permitAll()
+                    // Cancelling a timeline read: the id is an unguessable UUID known only to the browser that sent the
+                    // read, and a cancel only aborts that read; a keepalive fetch can carry no API key (docs/security.md).
+                    .requestMatchers(HttpMethod.POST, TIMELINE_CANCEL_PATH).permitAll()
                     .anyRequest().authenticated())
             .exceptionHandling(e -> e.authenticationEntryPoint(new ApiKeyAuthenticationEntryPoint(objectMapper)))
             .addFilterBefore(new ApiKeyAuthenticationFilter(apiKey), UsernamePasswordAuthenticationFilter.class);

@@ -1239,6 +1239,27 @@
         }
       }
     },
+    "/v1/timeline/requests/{id}/cancel" : {
+      "post" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Cancel a timeline read",
+        "description" : "Cancels the running density, events, values, range, fields or header-keys request sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
+        "operationId" : "cancelRequest",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "Always, whether or not a request was cancelled"
+          }
+        }
+      }
+    },
     "/v1/streams" : {
       "get" : {
         "tags" : [ "Streams" ],
@@ -3361,6 +3382,14 @@
             "format" : "date-time"
           }
         }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "limit",
           "in" : "query",
           "required" : false,
@@ -3495,6 +3524,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "entityType",
           "in" : "query",
           "description" : "<entityType>: every entity of one type",
@@ -3617,6 +3654,14 @@
             "type" : "integer",
             "format" : "int32",
             "default" : 20
+          }
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
           }
         } ],
         "responses" : {
@@ -3766,6 +3811,14 @@
             "format" : "int32",
             "default" : 2000
           }
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "responses" : {
           "200" : {
@@ -3856,6 +3909,14 @@
             "type" : "string"
           }
         }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "find",
           "in" : "query",
           "required" : false,
@@ -3901,7 +3962,7 @@
       "get" : {
         "tags" : [ "Stream Timeline" ],
         "summary" : "Event counts per lane, colour and bucket",
-        "description" : "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). Bucket t is epoch milliseconds; empty buckets are omitted.",
+        "description" : "Top 50 lanes: pinned first, then kept lanes with events, then by count; plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). Bucket t is epoch milliseconds; empty buckets are omitted.",
         "operationId" : "density",
         "parameters" : [ {
           "name" : "topics",
@@ -3960,6 +4021,14 @@
             "format" : "date-time"
           }
         }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "name" : "step",
           "in" : "query",
           "description" : "Bucket width in seconds (>= 1)",
@@ -3982,6 +4051,16 @@
           "name" : "pinned",
           "in" : "query",
           "description" : "Repeatable lane value that is always returned",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }, {
+          "name" : "keep",
+          "in" : "query",
+          "description" : "Repeatable lane value ranked ahead of the other unpinned lanes when it has events in the window (no events: no slot, not returned; returned with pinned=false). Distinct pinned and keep values at most 50 (400 on keep). The UI sends the lanes it shows once a chunk of a view folds lanes into `other`, so every chunk cuts lanes the same way",
           "schema" : {
             "type" : "array",
             "items" : {
@@ -11832,8 +11911,8 @@
           },
           "readEnabled" : {
             "type" : "boolean",
-            "description" : "Stream timeline reads use the stored index (default false)",
-            "example" : false
+            "description" : "Stream timeline reads use the stored index (default true; needs enabled)",
+            "example" : true
           },
           "conflictCheck" : {
             "type" : "string",

@@ -19,7 +19,7 @@ class JoxettePropertiesIndexTest {
     void defaults_matchTheSpec() {
         JoxetteProperties.Index index = new JoxetteProperties().getIndex();
         assertThat(index.isEnabled()).isFalse();
-        assertThat(index.isReadEnabled()).isFalse();
+        assertThat(index.isReadEnabled()).isTrue();
         assertThat(index.getConflictCheck()).isEqualTo(JoxetteProperties.Index.ConflictCheck.ALL);
         assertThat(index.getConflictSampleEvery()).isEqualTo(64);
         assertThat(index.getConflictWarnInterval()).isEqualTo(Duration.ofSeconds(60));

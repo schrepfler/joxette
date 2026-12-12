@@ -68,6 +68,8 @@ class StreamServiceIndexParityTest {
     static final IndexedFieldConfig STATUS = new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING);
     static final IndexedFieldConfig REGION = new IndexedFieldConfig("region", IdSource.HEADER, "x-region", IndexedFieldType.STRING);
     static final IndexedFieldConfig QTY = new IndexedFieldConfig("qty", IdSource.VALUE, "$.qty", IndexedFieldType.LONG);
+    /** acct's only (R1): no stamp has both it and feed's qty, so one of the two is left to decode. */
+    static final IndexedFieldConfig AMOUNT = new IndexedFieldConfig("amount", IdSource.VALUE, "$.amount", IndexedFieldType.LONG);
     static final IndexedFieldConfig KEY_TEXT = new IndexedFieldConfig("keyText", IdSource.KEY, null, IndexedFieldType.STRING);
     /** Yesterday's plan: order only, status only. */
     static final TopicIndexPlan V1 = TopicIndexPlan.build(TOPIC,
@@ -87,14 +89,14 @@ class StreamServiceIndexParityTest {
     static final TopicIndexPlan R1 = TopicIndexPlan.build(ACCT,
             List.of(new TopicIndexPlan.EntityRule("account", List.of(new MatcherConfig(null, IdSource.VALUE, "$.accountId"))),
                     new TopicIndexPlan.EntityRule("order", List.of(ORDER_ID))),
-            List.of(STATUS));
+            List.of(STATUS, AMOUNT));
     static final TopicIndexPlan R2 = TopicIndexPlan.build(ACCT, List.of(new TopicIndexPlan.EntityRule("order", List.of(ORDER_ID))),
             List.of(STATUS));
     /** The live router's config per topic. */
     static final Map<String, TopicIndexPlan> TODAY = Map.of(TOPIC, V2, ACCT, R1);
     static final List<Msg> ACCT_UNDER_R1 = List.of(
-            new Msg(0, 0, "a0", "{\"accountId\":\"a1\",\"orderId\":\"o1\",\"status\":\"LIVE\"}", null),
-            new Msg(1, 0, "a1", "{\"orderId\":\"o9\",\"status\":\"OPEN\"}", null));
+            new Msg(0, 0, "a0", "{\"accountId\":\"a1\",\"orderId\":\"o1\",\"status\":\"LIVE\",\"amount\":5}", null),
+            new Msg(1, 0, "a1", "{\"orderId\":\"o9\",\"status\":\"OPEN\",\"amount\":7}", null));
     static final List<Msg> ACCT_UNDER_R2 = List.of(
             new Msg(2, 0, "a2", "{\"accountId\":\"a1\",\"orderId\":\"o2\",\"status\":\"LIVE\"}", null),
             new Msg(3, 0, "a3", "{\"accountId\":\"a2\",\"status\":\"VOID\"}", null));
@@ -155,7 +157,7 @@ class StreamServiceIndexParityTest {
         write(ACCT_UNDER_R2, R2, true);
         // an entity delete's scrub: the general row's metadata is NULL, its entity row is gone
         try (Statement st = conn.createStatement()) {
-            st.execute("UPDATE lake.main.general_feed SET metadata = NULL WHERE kafka_offset = 11");
+            st.execute("UPDATE lake.main.general_feed SET metadata = NULL, ix_stamp = NULL WHERE kafka_offset = 11");
             st.execute("DELETE FROM lake.main.entity_order WHERE topic = 'feed' AND kafka_offset = 11");
         }
         executorBase = ((DuckDBConnection) conn).duplicate();
@@ -306,6 +308,9 @@ class StreamServiceIndexParityTest {
                 Arguments.of("two topics, json lanes", q("feed,acct", null, "json:$.status", "json:$.qty", null, null)),
                 Arguments.of("two topics, attribution, dims", q("feed,acct", null, "topic", null, null,
                         f("entity:account:a1", "entity:order:o1"))),
+                // qty only in feed's V2, amount only in acct's R1: the second is left to decode
+                Arguments.of("two topics, disjoint fields", q("feed,acct", null, "json:$.qty", "json:$.amount",
+                        f("only:json:$.amount:5", "only:json:$.amount:(none)"), null)),
                 Arguments.of("two topics, entity filters", q("feed,acct", null, "json:$.status", null,
                         f("only:entity:order:o1", "only:entity:order:o2", "hide:json:$.status:VOID"), null)),
                 Arguments.of("two topics, account (none)", q("feed,acct", null, "partition", null,
@@ -361,8 +366,14 @@ class StreamServiceIndexParityTest {
         StreamQuery status = q(TOPIC, null, "json:$.status", null, f("only:entity:payment:p1"), null);
         IndexRead read = resolver.density(catalog.resolve(status), status);
         assertThat(read.active()).isTrue();
-        assertThat(read.stamps()).containsExactly(V2.stamp());
-        assertThat(read.entityTypes()).containsExactly("payment");
+        // the entity filter stays an entity-table probe: it neither narrows S nor reads metadata.entities
+        assertThat(read.stamps()).containsExactlyInAnyOrder(V1.stamp(), V2.stamp());
+        assertThat(read.entityTypes()).isEmpty();
+        // a candidate that would empty S is left to decode: amount's stamps (R1) share none with qty's (V2)
+        StreamQuery disjoint = q("feed,acct", null, "json:$.qty", "json:$.amount", null, null);
+        IndexRead disjointRead = resolver.density(catalog.resolve(disjoint), disjoint);
+        assertThat(disjointRead.stamps()).containsExactly(V2.stamp());
+        assertThat(disjointRead.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.qty"));
         StreamQuery plain = q(TOPIC, null, "json:$.status", null, null, null);
         assertThat(resolver.density(catalog.resolve(plain), plain).stamps()).containsExactlyInAnyOrder(V1.stamp(), V2.stamp());
 

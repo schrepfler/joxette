@@ -28,6 +28,7 @@ public class JoxetteProperties {
     private Security security = new Security();
     private Telemetry telemetry = new Telemetry();
     private Index index = new Index();
+    private Timeline timeline = new Timeline();
 
     /**
      * This node's roles ({@code JOXETTE_ROLES}, comma-separated). Unset, empty or {@code all}
@@ -1384,10 +1385,12 @@ public class JoxetteProperties {
         /** Writers fill the cassette {@code metadata} column. Off: metadata stays NULL (release A behaviour). */
         private boolean enabled = false;
         /**
-         * Stream timeline readers use the stored index; off (the default in release C): every read decodes as before.
-         * Off until the read-cost follow-up (spec 12, 14 q10): today's arms can read more bytes than decoding.
+         * Stream timeline readers use the stored index (on by default; needs {@link #enabled} for anything to be
+         * indexed). Density and values split on the flat {@code ix_stamp} column; events use it for attribution only,
+         * and not with an {@code only} filter. The routing check passed the gate (docs/benchmarks/2026-12-11-index-read-cost.md
+         * "Routing check"). {@code false}: every read decodes as before.
          */
-        private boolean readEnabled = false;
+        private boolean readEnabled = true;
         private ConflictCheck conflictCheck = ConflictCheck.ALL;
         /**
          * The sampled cadence: messages whose {@code offset % n == 0}. With {@code sampled} every later matcher runs only
@@ -1540,8 +1543,23 @@ public class JoxetteProperties {
                 || compactionScheduled();
     }
 
+    /** Stream timeline options ({@code joxette.timeline.*}). */
+    public static class Timeline {
+        /**
+         * Adds a {@code Server-Timing: wait, query, build, serialize} header to the JSON timeline responses (density, events,
+         * values, range, fields, header-keys), for reading the server/transport split in browser devtools. Default off.
+         */
+        private boolean serverTiming = false;
+
+        public boolean isServerTiming() { return serverTiming; }
+        public void setServerTiming(boolean serverTiming) { this.serverTiming = serverTiming; }
+    }
+
     public Telemetry getTelemetry() { return telemetry; }
     public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }
+
+    public Timeline getTimeline() { return timeline; }
+    public void setTimeline(Timeline timeline) { this.timeline = timeline == null ? new Timeline() : timeline; }
 
     public Index getIndex() { return index; }
     public void setIndex(Index index) { this.index = index == null ? new Index() : index; }

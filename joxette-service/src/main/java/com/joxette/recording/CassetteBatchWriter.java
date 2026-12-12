@@ -1,6 +1,7 @@
 package com.joxette.recording;
 
 import com.joxette.db.DuckDbSession;
+import com.joxette.db.SchemaManager;
 import com.joxette.index.IndexedMetadata;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.header.Header;
@@ -46,6 +47,84 @@ public class CassetteBatchWriter implements AutoCloseable {
     private final Map<String, Long> fallbackWarnings = MetadataColumn.newWarnMap();
     /** Runs each INSERT; a test seam for injecting failures. */
     private final Execution execution;
+    /** Per-row recorded_at; null = the batch's {@code Instant.now()}. */
+    private final java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAtOf;
+    /**
+     * The row's {@code ix_stamp}: the stored metadata's stamp when it is non-NULL and nothing in it is skipped, else NULL
+     * (index off, NULL-metadata retry, skipped fields).
+     */
+    static String ixStampOf(IndexedMetadata stored) {
+        return stored != null && stored.issues().isEmpty() ? stored.stamp() : null;
+    }
+
+    /** Whether the table has {@code ix_stamp}; null until checked (or the table is not visible yet). Drain VT only. */
+    private Boolean ixStampPresent;
+    /** Runs the {@code ALTER TABLE} that adds {@code ix_stamp}; a test seam for making it fail. */
+    DdlRunner ddlRunner = this::runDdl;
+
+    /** Runs one DDL statement. */
+    @FunctionalInterface
+    interface DdlRunner {
+        void run(String sql) throws SQLException;
+    }
+
+    private void runDdl(String sql) throws SQLException {
+        try (java.sql.Statement st = conn.createStatement()) {
+            st.execute(sql);
+        }
+    }
+
+    /**
+     * Checks the table for {@code ix_stamp} and adds it when missing (a table the startup migration could not alter, or
+     * one an older node created later). If it is still missing, the INSERT omits the column (rows read through arm F,
+     * still exact) and one WARN is logged. A table not visible yet leaves the state unknown (assumed present).
+     */
+    private boolean ixStampPresent(boolean recheck) throws SQLException {
+        if (ixStampPresent != null && !recheck) return ixStampPresent;
+        boolean present = hasIxStamp();
+        if (!present && hasMetadataColumn()) {
+            try {
+                ddlRunner.run("ALTER TABLE " + qualifiedTable + " ADD COLUMN IF NOT EXISTS "
+                        + SchemaManager.IX_STAMP_COLUMN + " VARCHAR");
+            } catch (SQLException e) {
+                log.debug("Could not add {} to {}: {}", SchemaManager.IX_STAMP_COLUMN, qualifiedTable, e.getMessage());
+            }
+            present = hasIxStamp();
+            if (!present) {
+                MetadataColumn.warnRateLimited(log, fallbackWarnings, qualifiedTable + "#ix_stamp",
+                        "{} has no {} column and it could not be added; rows are written without it (read through the decode arm)",
+                        qualifiedTable, SchemaManager.IX_STAMP_COLUMN);
+            }
+        } else if (!present) {
+            return true; // table not visible yet: decide at the next batch
+        }
+        ixStampPresent = present;
+        return present;
+    }
+
+    private boolean hasIxStamp() throws SQLException {
+        return hasColumn(SchemaManager.IX_STAMP_COLUMN);
+    }
+
+    private boolean hasMetadataColumn() throws SQLException {
+        return hasColumn("metadata");
+    }
+
+    private boolean hasColumn(String column) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM duckdb_columns()"
+                + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ? AND column_name = ?")) {
+            ps.setString(1, qualifiedTable.substring(qualifiedTable.lastIndexOf('.') + 1));
+            ps.setString(2, column);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
+            }
+        }
+    }
+
+    private static boolean ixStampBinderError(SQLException e) {
+        String m = e.getMessage();
+        return m != null && m.startsWith("Binder Error") && m.contains(SchemaManager.IX_STAMP_COLUMN);
+    }
 
     /** Executes one prepared INSERT. */
     @FunctionalInterface
@@ -54,11 +133,29 @@ public class CassetteBatchWriter implements AutoCloseable {
     }
 
     public CassetteBatchWriter(String topic, Connection sharedDuckDbConnection) throws SQLException {
-        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate);
+        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate, null);
+    }
+
+    /**
+     * As {@link #CassetteBatchWriter(String, Connection)} with each row's {@code recorded_at} taken from
+     * {@code recordedAt} instead of one {@code Instant.now()} per batch (a benchmark seam: lakes built faster than
+     * real time keep production's {@code epoch_day(recorded_at)} partitioning). {@code null} keeps the default.
+     */
+    public CassetteBatchWriter(String topic, Connection sharedDuckDbConnection,
+                               java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt)
+            throws SQLException {
+        this(topic, sharedDuckDbConnection, PreparedStatement::executeUpdate, recordedAt);
     }
 
     CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution) throws SQLException {
+        this(topic, sharedDuckDbConnection, execution, null);
+    }
+
+    CassetteBatchWriter(String topic, Connection sharedDuckDbConnection, Execution execution,
+                                java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt)
+            throws SQLException {
         this.execution = execution;
+        this.recordedAtOf = recordedAt;
         this.topic = topic;
         this.qualifiedTable = "lake.main.general_" + normalizeTopicName(topic);
         // Duplicate the connection — each writer runs on its own virtual thread.
@@ -132,17 +229,37 @@ public class CassetteBatchWriter implements AutoCloseable {
     /** One multi-row INSERT; {@code metadata} null = the {@code slot} is the NULL literal. */
     private void insert(List<ConsumerRecord<String, byte[]>> batch, List<String> messageTypes,
                         List<IndexedMetadata> metadata, String slot, IndexRowCounts counts) throws SQLException {
+        boolean withIx = ixStampPresent(false);
+        try {
+            insert(batch, messageTypes, metadata, slot, counts, withIx);
+        } catch (SQLException e) {
+            // The table changed under the writer: look again once, never let ix_stamp fail (or quarantine) the batch.
+            if (!ixStampBinderError(e)) throw e;
+            boolean now = ixStampPresent(true);
+            try {
+                insert(batch, messageTypes, metadata, slot, counts, now);
+            } catch (SQLException retry) {
+                retry.addSuppressed(e);
+                throw retry;
+            }
+        }
+    }
+
+    private void insert(List<ConsumerRecord<String, byte[]>> batch, List<String> messageTypes,
+                        List<IndexedMetadata> metadata, String slot, IndexRowCounts counts, boolean withIx)
+            throws SQLException {
+        String ixCol = withIx ? ", " + SchemaManager.IX_STAMP_COLUMN : "";
         // headers column is STRUCT(key VARCHAR, value VARCHAR)[] — pass a DuckDB struct-array
         // literal inline using DuckDB's list/struct syntax so the driver doesn't attempt a
         // VARCHAR cast. One row of parameters per record: 7 bound params (+1 for metadata).
         StringBuilder sql = new StringBuilder(
                 "INSERT INTO " + qualifiedTable +
                 " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp," +
-                "  kafka_key, kafka_value, metadata, headers, message_type) ");
+                "  kafka_key, kafka_value, metadata, headers, message_type" + ixCol + ") ");
         if (metadata != null) {
             // The metadata expression (with its schema literal) appears once, over the VALUES rows' bound text
             sql.append("SELECT recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, ")
-               .append(slot).append(", headers, message_type FROM (VALUES ");
+               .append(slot).append(", headers, message_type").append(ixCol).append(" FROM (VALUES ");
         } else {
             sql.append("VALUES ");
         }
@@ -152,11 +269,11 @@ public class CassetteBatchWriter implements AutoCloseable {
             if (i > 0) sql.append(',');
             sql.append("(?, ?, ?, ?, ?, ?, ").append(metadata != null ? "?" : "NULL").append(", ")
                .append(headersToStructLiteral(batch.get(i)))
-               .append(", ?)");
+               .append(withIx ? ", ?, ?)" : ", ?)");
         }
         if (metadata != null) {
             sql.append(") AS v(recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value,"
-                    + " md, headers, message_type)");
+                    + " md, headers, message_type" + ixCol + ')');
         }
 
         IndexRowCounts written = new IndexRowCounts();
@@ -164,20 +281,27 @@ public class CassetteBatchWriter implements AutoCloseable {
             int idx = 1;
             for (int i = 0; i < batch.size(); i++) {
                 ConsumerRecord<String, byte[]> record = batch.get(i);
-                ps.setTimestamp(idx++, now);
+                ps.setTimestamp(idx++, recordedAtOf == null ? now : Timestamp.from(recordedAtOf.apply(record)));
                 ps.setLong(idx++, record.offset());
                 ps.setInt(idx++, record.partition());
                 ps.setTimestamp(idx++, new Timestamp(record.timestamp()));
                 ps.setBytes(idx++, keyBytes(record.key()));
                 ps.setBytes(idx++, record.value());
+                IndexedMetadata stored = null;
                 if (metadata != null) {
                     IndexedMetadata bound = bindMetadata(ps, idx++, metadata.get(i));
                     written.stored(bound, 1);
                     if (bound != null) written.generalRowStored(i);
+                    stored = bound;
                 } else {
                     written.none(1);
                 }
                 ps.setString(idx++, messageTypes.get(i));
+                if (withIx) {
+                    String ixStamp = ixStampOf(stored);
+                    if (ixStamp == null) ps.setNull(idx++, Types.VARCHAR);
+                    else ps.setString(idx++, ixStamp);
+                }
             }
             execution.execute(ps);
         } catch (SQLException e) {

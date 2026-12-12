@@ -123,11 +123,12 @@ class StreamSqlIndexArmsTest {
         h.append(']');
         Instant ts = T0.plusSeconds(second);
         String general = "INSERT INTO lake.main.general_" + topic
-                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type)"
-                + " VALUES (?, ?, ?, ?, ?, ?, from_json(?, '" + SCHEMA + "')::VARIANT, " + h + ", NULL)";
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type,"
+                + " ix_stamp) VALUES (?, ?, ?, ?, ?, ?, from_json(?, '" + SCHEMA + "')::VARIANT, " + h + ", NULL, ?)";
         try (PreparedStatement ps = conn.prepareStatement(general)) {
             int p = bindCommon(ps, ts, recordedMs, offset, partition, key, value, metadata);
             for (String s : headers) ps.setString(p++, s);
+            ps.setString(p, DuckDBTestSupport.ixStampOf(metadata));   // as the writer sets it
             ps.executeUpdate();
         }
         if (!topic.equals("feed")) return;
@@ -559,7 +560,7 @@ class StreamSqlIndexArmsTest {
         SqlQuery q = sql.density(feed, q("json:$.status", "only:json:$.status:LIVE", "only:json:$.status:OPEN"), 60, T0, T1, READ);
 
         assertThat(q.sql()).contains(" AND CAST(metadata.fields.\"status\" AS VARCHAR) IN (CAST(? AS VARCHAR), CAST(? AS VARCHAR))")
-                .contains("UNION ALL").contains("NOT COALESCE((CAST(metadata.stamp AS VARCHAR) IN (CAST(? AS VARCHAR))");
+                .contains("UNION ALL").contains(" AND (g.ix_stamp NOT IN (CAST(? AS VARCHAR)) OR g.ix_stamp IS NULL)");
         assertThat(q.params()).contains(S1, "LIVE", "OPEN");
     }
 
@@ -666,12 +667,17 @@ class StreamSqlIndexArmsTest {
             com.joxette.replay.HeadersHelper.registerMacros(lake);
             st.execute("CREATE TABLE lake.main.general_feed (recorded_at TIMESTAMPTZ NOT NULL, kafka_offset BIGINT NOT NULL,"
                     + " kafka_partition INTEGER NOT NULL, kafka_timestamp TIMESTAMPTZ NOT NULL, kafka_key BLOB, kafka_value BLOB,"
-                    + " metadata VARIANT, headers STRUCT(key VARCHAR, value VARCHAR)[], message_type VARCHAR)");
+                    + " metadata VARIANT, ix_stamp VARCHAR, headers STRUCT(key VARCHAR, value VARCHAR)[], message_type VARCHAR)");
             st.execute("CALL lake.set_option('data_inlining_row_limit', 0)");
             st.execute("INSERT INTO lake.main.general_feed SELECT TIMESTAMPTZ '2026-12-07 10:00:01+00', i, 0,"
                     + " TIMESTAMPTZ '2026-12-07 10:00:01+00', encode('k'), encode('{\"status\":\"LIVE\"}'),"
-                    + " from_json('{\"fields\":{\"status\":\"LIVE\"},\"stamp\":\"" + S1 + "\"}', '" + SCHEMA + "')::VARIANT, [], NULL"
+                    + " from_json('{\"fields\":{\"status\":\"LIVE\"},\"stamp\":\"" + S1 + "\"}', '" + SCHEMA + "')::VARIANT, '" + S1
+                    + "', [], NULL"
                     + " FROM range(10) t(i)");
+            // rows written before the index (no metadata, no ix_stamp): arm F's
+            st.execute("INSERT INTO lake.main.general_feed SELECT TIMESTAMPTZ '2026-12-07 10:00:02+00', i, 0,"
+                    + " TIMESTAMPTZ '2026-12-07 10:00:02+00', encode('k'), encode('{\"status\":\"LIVE\"}'), NULL, NULL, [], NULL"
+                    + " FROM range(10, 20) t(i)");
             SqlQuery q = sql.density(feed, q("json:$.status", "only:json:$.status:LIVE"), 60, T0, T1, READ);
             StringBuilder plan = new StringBuilder();
             try (PreparedStatement ps = lake.prepareStatement("EXPLAIN (FORMAT JSON) " + q.sql())) {
@@ -685,12 +691,13 @@ class StreamSqlIndexArmsTest {
 
             // arm I: the stamp test and the pushed-down only filter sit in the scan, which reads the shredded member
             assertThat(scans).anySatisfy(scan -> assertThat(scan)
-                    .contains("CAST(variant_extract(metadata, 'stamp') AS VARCHAR) IN ('" + S1 + "')")
+                    .contains("(ix_stamp = '" + S1 + "')")
                     .contains("CAST(variant_extract(variant_extract(metadata, 'fields'), 'status') AS VARCHAR) IN ('LIVE')")
                     .contains("metadata.fields.status")
                     .doesNotContain("kafka_value"));
             // arm F: every other row, decoded
-            assertThat(scans).anySatisfy(scan -> assertThat(scan).contains("NOT COALESCE(").contains("json_extract_string"));
+            assertThat(scans).anySatisfy(scan -> assertThat(scan)
+                    .contains("((NOT (ix_stamp IN ('" + S1 + "'))) OR (ix_stamp IS NULL))").contains("json_extract_string"));
         }
     }
 
