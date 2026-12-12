@@ -411,6 +411,36 @@ class ChunkApplyTest {
     }
 
     /**
+     * Review S3: the watchdog never cancels COMMIT. The task is held just before its COMMIT (after it marked itself
+     * ending) until the watchdog has asked to cancel; the cancel is too late to land, COMMIT runs and the chunk is
+     * applied.
+     */
+    @Test
+    void watchdogNeverCancelsTheCommit() throws Exception {
+        start();
+        recordFixture();
+        switchToR2();
+        long snapshot = scalar("SELECT max(snapshot_id) FROM lake.snapshots()");
+        Planned p = plan();
+        ChunkApply apply = new ChunkApply(channel, ledger, Clock.systemUTC(), Duration.ofMillis(50),
+                Duration.ofSeconds(30));
+        AtomicLong cancelsSeen = new AtomicLong();
+        apply.beforeCommit(run -> {
+            await().atMost(Duration.ofSeconds(20)).until(() -> run.cancelCalls.get() > 0);
+            cancelsSeen.set(run.cancelCalls.get());
+            assertThat(run.cancelRequested).isFalse();
+        });
+
+        ApplyOutcome outcome = apply.apply(p.input(), p.chunk(), Duration.ofSeconds(3));
+
+        assertThat(cancelsSeen.get()).isPositive();
+        assertThat(outcome).isInstanceOf(ApplyOutcome.Applied.class);
+        assertThat(((ApplyOutcome.Applied) outcome).snapshotAfter()).isEqualTo(snapshot + 1);
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'o%'")).isZero();
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'a%'")).isEqualTo(6);
+    }
+
+    /**
      * Review Focus 2: a recorder submits batches while the apply task runs. They wait behind it (no batch commits between
      * the task's BEGIN and its COMMIT), no commit conflicts, and every batch and its known_entities upsert lands after.
      */

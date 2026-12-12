@@ -67,7 +67,10 @@ import java.util.stream.Collectors;
  * returns {@link ApplyOutcome.TooSlow}. A single statement that outlives the budget plus the watchdog grace (1 s) is
  * cancelled by the job thread through {@link Statement#cancel()} of the running statement (DuckDB's interrupt), every
  * statement of the task being registered as it executes; the task then rolls back and returns {@code TooSlow(true)}.
- * {@code ChunkApplyTest.watchdogCancelsLongStatement} shows the drain connection stays usable afterwards.
+ * {@code ChunkApplyTest.watchdogCancelsLongStatement} shows the drain connection stays usable afterwards. {@code COMMIT}
+ * is never cancelled: the task marks itself ending (under the same monitor the watchdog's cancel takes) before it, and
+ * runs it on the unwatched connection. A commit whose writes are done is not interrupted; the budget check before it
+ * already bounds its expected time.
  *
  * <p><b>Lock lifetime.</b> The caller holds the locks (spec 11.5 lock order) and releases them only once the outcome is
  * known. If the task is still running {@code apply-end-wait} after the watchdog, {@link ApplyOutcome.Unfinished}
@@ -88,6 +91,7 @@ public class ChunkApply {
     private final Duration watchdogGrace;
     private final Duration applyEndWait;
     private volatile Hook afterChangeCheck;
+    private volatile CommitHook beforeCommit;
 
     @Autowired
     public ChunkApply(DuckLakeWriteChannel channel, ErasureLedger ledger, JoxetteProperties properties) {
@@ -170,6 +174,15 @@ public class ChunkApply {
         this.afterChangeCheck = hook;
     }
 
+    /** Test seam: runs on the drain after the task marked itself ending, just before {@code COMMIT}. */
+    interface CommitHook {
+        void run(Run run) throws Exception;
+    }
+
+    void beforeCommit(CommitHook hook) {
+        this.beforeCommit = hook;
+    }
+
     /**
      * Applies the chunk; the caller holds the chunk's locks.
      *
@@ -248,20 +261,37 @@ public class ChunkApply {
     static final class Run {
         volatile long startedAt;
         volatile boolean cancelRequested;
-        /** Set before the task's final rollback/commit bookkeeping: no cancel may land on it. */
+        /**
+         * Set (through {@link #markEnding}) before the task's {@code COMMIT} or final rollback: no cancel may land on
+         * them.
+         */
         volatile boolean ending;
         final AtomicReference<Statement> current = new AtomicReference<>();
+        /** How often the watchdog (or an interrupt) asked to cancel, whether or not it was too late (tests). */
+        final java.util.concurrent.atomic.AtomicInteger cancelCalls = new java.util.concurrent.atomic.AtomicInteger();
 
+        /**
+         * The check of {@link #ending} and the interrupt happen under this object's monitor, and {@link #markEnding}
+         * takes it too: once {@code markEnding} returns, no cancel issued before it can still reach the connection
+         * (DuckDB's interrupt is per connection, so a late one would hit whatever runs next, {@code COMMIT} included).
+         */
         void cancel() {
-            if (ending) return;
-            cancelRequested = true;
-            Statement st = current.get();
-            if (st == null) return;
-            try {
-                st.cancel();   // DuckDB interrupt, only while this statement executes
-            } catch (SQLException | RuntimeException ignored) {
-                // finished meanwhile, or the connection is gone
+            cancelCalls.incrementAndGet();
+            synchronized (this) {
+                if (ending) return;
+                cancelRequested = true;
+                Statement st = current.get();
+                if (st == null) return;
+                try {
+                    st.cancel();   // DuckDB interrupt, only while this statement executes
+                } catch (SQLException | RuntimeException ignored) {
+                    // finished meanwhile, or the connection is gone
+                }
             }
+        }
+
+        synchronized void markEnding() {
+            ending = true;
         }
 
         /** {@code conn} with every statement registered in {@link #current} while it executes. */
@@ -331,14 +361,19 @@ public class ChunkApply {
                 if (i == steps.size()) break;
                 steps.get(i).run(conn);
             }
-            execute(conn, "COMMIT");
-            run.ending = true;
+            run.markEnding();   // from here no cancel reaches the connection: COMMIT runs to its end
+            // A cancel that got in before it (the watchdog fired during the last write) wins: roll back, never commit
+            // on a connection an interrupt may have reached
+            if (run.cancelRequested) return end(raw, run, new ApplyOutcome.TooSlow(true));
+            CommitHook commitHook = beforeCommit;
+            if (commitHook != null) commitHook.run(run);
+            execute(raw, "COMMIT");
             log.debug("Re-route chunk of {} applied: {}", in.topic(), changes.counts());
             return new ApplyOutcome.Applied(changes, snapshotAfterCommit(raw));
         } catch (RollbackFailed e) {
             throw e;   // the transaction may still be open: fail the task, so runOn rolls back again
         } catch (Exception e) {
-            run.ending = true;
+            run.markEnding();
             try {
                 rollback(raw);
             } catch (RollbackFailed rf) {
@@ -362,7 +397,7 @@ public class ChunkApply {
     }
 
     private ApplyOutcome end(Connection raw, Run run, ApplyOutcome outcome) throws RollbackFailed {
-        run.ending = true;
+        run.markEnding();
         rollback(raw);
         return outcome;
     }
