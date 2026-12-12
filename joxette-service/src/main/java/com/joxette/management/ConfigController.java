@@ -70,7 +70,9 @@ public class ConfigController {
                 properties.getCatalog().getInliningRowLimit(),
                 comp.getEntity().getMaxFiles(),
                 comp.getGeneral().getMaxFiles(),
-                indexSettings(properties.getIndex()));
+                indexSettings(properties.getIndex()),
+                com.joxette.db.CatalogBackend.detect(properties.getCatalog().getPath())
+                        .name().toLowerCase(java.util.Locale.ROOT).replace("_duckdb", ""));
 
         var domain = new RuntimeConfigResponse.DomainSummary(
                 config.countTopics(),
