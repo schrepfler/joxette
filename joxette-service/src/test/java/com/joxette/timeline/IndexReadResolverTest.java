@@ -321,10 +321,13 @@ class IndexReadResolverTest {
     }
 
     @Test
-    void readsAndWrites_bothDefaultOff() {
+    void readsDefaultOn_writesDefaultOff_soReadsStayInertUntilWritesAreEnabled() {
         com.joxette.config.JoxetteProperties.Index index = new com.joxette.config.JoxetteProperties.Index();
-        assertThat(index.isReadEnabled()).isFalse();
+        assertThat(index.isReadEnabled()).isTrue();
         assertThat(index.isEnabled()).isFalse();
+        // reads need writes too (on() requires both), so with defaults nothing reads the index
+        IndexReadResolver r = IndexReadResolver.fromProperties(registry(Set.of("general_feed")), index, t -> Set.of("order"));
+        assertThat(r.density(TOPICS, q("json:$.status", null)).active()).isFalse();
     }
 
     @Test

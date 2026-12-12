@@ -49,7 +49,8 @@ class StampRegistryLoaderTest {
             DuckDBTestSupport.createGeneralCassetteTable(conn, "stamped");
             DuckDBTestSupport.createGeneralCassetteTable(conn, "bare");
             try (java.sql.Statement st = conn.createStatement()) {
-                st.execute("ALTER TABLE lake.main.general_stamped ADD COLUMN ix_stamp VARCHAR");
+                st.execute("ALTER TABLE lake.main.general_stamped ADD COLUMN IF NOT EXISTS ix_stamp VARCHAR");
+                st.execute("ALTER TABLE lake.main.general_bare DROP COLUMN IF EXISTS ix_stamp");
             }
 
             try (Connection base = ((DuckDBConnection) conn).duplicate();
