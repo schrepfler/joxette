@@ -265,6 +265,10 @@ joxette:
     #                 # independent of the 'replay' role in joxette.roles — both must allow replay
     max-scheduled: 50
 
+  index:
+    # enabled: false     # write the metadata index (docs/metadata-index.md); reads need it too
+    read-enabled: true   # timeline density/values read the flat ix_stamp arms (docs/benchmarks/2026-12-11-index-read-cost.md)
+
   timeline:
     # server-timing: false   # true adds Server-Timing: wait, query, build, serialize to the JSON timeline reads (docs/stream-timeline.md)
 

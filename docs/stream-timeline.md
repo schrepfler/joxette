@@ -191,8 +191,8 @@ curl -N "localhost:8080/v1/timeline/follow?topics=feed.betgenius.fixture.v1&lane
 
 ## Metadata index
 
-With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default false in this
-release: see Known limits) both on,
+With `joxette.index.enabled` (writes, default false) and `joxette.index.read-enabled` (reads, default true: see
+Known limits) both on,
 read per request, and indexed rows present (see `docs/metadata-index.md`), each request resolves S: the config stamps
 whose rows the index can answer for every substituted dimension (json/header/key dimensions whose field has today's
 definition and a string/long/boolean type; entity types the stamp routes). Every source select of the `src` CTE becomes
@@ -229,8 +229,7 @@ under any stamp that routed the type). Rows recorded without the index, under a 
 with no matching matcher are `(none)`; there is no decode fallback. With entity lanes the entity table's rows are read,
 which carry the same metadata.
 
-**It needs both `joxette.index.enabled` and `joxette.index.read-enabled`** (the latter defaults to false in this
-release). With reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
+**It needs both `joxette.index.enabled` (default false) and `joxette.index.read-enabled`** (default true). With reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
 column, no error), so a saved view keeps working. The check is strict: every general table of the source topics must
 have VARIANT `metadata` too, even with entity lanes, which read only the entity table (live `/follow` carries general
 rows). An `only` filter on an id also carries
@@ -266,11 +265,11 @@ with its attribution set (registry generation or TTL), never per record.
   `metadata.entities.<type> IS NULL`.
 - An `only` filter on an indexed `boolean` field compares text only (`CAST(x AS VARCHAR) IN (?)`), so arm I can't skip
   row groups by it; `string` and `long` fields (a typed `CAST(x AS BIGINT) = ?` per canonical value) and entities can.
-- The metadata index can read **more** than the all-decode read, so `read-enabled` defaults to false: arm F's
-  `NOT COALESCE(stamp IN S …, FALSE)` can't be pruned (no VARIANT predicate prunes NULL or not-indexed rows, and DuckLake
-  doesn't skip files by variant stats), so every row group's metadata in the window is read whatever arm I skips; and
-  with Parquet prefetching any nested column (`metadata`, `headers`) costs about 1 MB per row group. Measured: 107–287 %
-  of the all-decode bytes locally, 100 % on S3 with small files. Follow-up: plan task C10 (wall time, flat `ix_stamp`
-  column; spec section 14 q10).
+- The metadata index is used per query kind: density and values split general tables on the flat `ix_stamp` column
+  (filtered: about ×0.2 warm, about 1 % of the bytes; unfiltered density at parity), entity filters stay entity-table
+  probes, events never arm and skip index attribution under an `only` filter. No measured query is more than 10 %
+  slower, so `read-enabled` defaults to true (`docs/benchmarks/2026-12-11-index-read-cost.md`, "Routing check"; the
+  D7 window and network profiles weren't re-measured). Rows written before `ix_stamp` aren't backfilled: they decode.
+  Entity tables still split on `metadata` (`NOT COALESCE(stamp IN S …, FALSE)`), whose arm F can't be pruned.
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment
   wins); its timeline is still at `/entities/<type>/timeline/timeline`, and `/timeline?p0.src=entity:<type>:timeline` works.

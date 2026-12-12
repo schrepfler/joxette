@@ -257,13 +257,15 @@ first lake read, so a batch the snapshot sees has its stamp visible too.
 ## Release C: reading the index
 
 Timeline reads use the index while `joxette.index.enabled` (default false) and `joxette.index.read-enabled` (default
-**false** in this release) are both on, read per request. Otherwise the timeline never loads the stamp registry and every statement is
+**true** since the flat `ix_stamp` read path, see "Read cost" below) are both on, read per request. Since writes are off
+by default, reads change nothing until `joxette.index.enabled` is turned on. Otherwise the timeline never loads the stamp registry and every statement is
 today's; turning writes off therefore also stops reads from using rows indexed earlier (same answers, decoded). On, density and values read indexed members instead of decoding the
 value, header or key, for rows whose stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers
 don't change. Per query kind (`docs/benchmarks/2026-12-11-index-read-cost.md`): entity hide/only filters stay
 bucket-pruned entity-table probes (reading `metadata.entities` was 2–22× slower on density), and events never use the
-arms (every `kafka_value` chunk is read for the page anyway) but still take attribution and matcher columns from
-`metadata`. Nothing is read from a table whose `metadata` column isn't VARIANT, nor from a topics source any of whose
+arms (every `kafka_value` chunk is read for the page anyway) but still take attribution (`ix_stamp`,
+`metadata.entities`) and matcher columns from the row, except with an `only` filter: such a page is selective, so
+there is little router work to save, and it runs the reads-off statement and attributes through the router. Nothing is read from a table whose `metadata` column isn't VARIANT, nor from a topics source any of whose
 general tables lacks `ix_stamp` (a table the startup migration couldn't alter: the request decodes). Dim chips always
 decode. Topic-source events take their entity from the
 row's metadata when its stamp routes exactly the entity types this node's router routes for the topic today,
@@ -299,7 +301,22 @@ hints are computed once per request from one registry snapshot.
 - **Accepted divergences** (spec 8.3): copies of one message (same topic, partition, offset) routed to different ids
   match only their own id in arm I; a partial write (general row committed, entity row quarantined) keeps an indexed id
   no entity table has.
-- **Why reads are off by default.** Answers are exact, but the read cost is not yet a win (spec section 14, q10):
+- **Read cost: why reads are on by default.** Routed per query as above, on the flat `ix_stamp` column, no measured
+  query gets more than 10 % slower and filtered density and values get about 5× faster
+  (`docs/benchmarks/2026-12-11-index-read-cost.md`, "Routing check"; P0, H6, R and S1 datasets, fresh and compacted,
+  0 mismatches against the all-decode read). Warm time against reads off (cold time, cold bytes):
+  - Density: unfiltered ×0.95 (×0.89, 100 %); filtered ×0.21 (×0.10, 1.5 %).
+  - Values: unfiltered ×0.20 (×0.08, 1.1 %); filtered ×0.20 (×0.07, 1.1 %).
+  - Events, with each row's attribution timed as production does it: first page unfiltered ×1.02 (×0.94), next page
+    ×1.01; `hide` filters ×0.99–1.03. `only` filters measured ×1.15–1.27 warm (cold about parity) when they still
+    projected the attribution columns; they now run the reads-off statement, so they are at parity by construction.
+  - Entity-filtered density: at parity with reads off (×0.91–1.10), where the previous VARIANT-index arms were 9–17×
+    slower.
+  - Not measured: the D7 (7-day) window, network latency or bandwidth limits (P1/P2), and the previous VARIANT-index
+    routing on anything but entity-filtered density. Earlier D7 runs (same document, top) point the same way. Set
+    `read-enabled=false` if a deployment sees otherwise: answers are the same either way.
+- **History: the VARIANT-only arms** (before `ix_stamp`; entity tables still split this way) were exact but not a
+  read-cost win (spec section 14, q10):
   - Arm I skips row groups for an `only` filter on an indexed `string` or `long` field or an entity (in the test, arm I
     alone reads 1 of 20 row groups; a `long` filter carries `TRY_CAST(m AS BIGINT) = ?` per canonical value next to the text
     test so BIGINT stats can prune; `boolean` compares text only).
@@ -311,11 +328,19 @@ hints are computed once per request from one registry snapshot.
     row group, whatever its size.
   - Net: today's arms read 107–287 % of the all-decode bytes locally (the test: `only` 61–63 % of the `hide` control,
     about 3× all-decode; density with an entity filter 6 %) and 100 % on S3 with small files.
-  - Follow-up (plan task C10): measure wall-clock time on real data; if it pays, add a flat `ix_stamp` column (measured
-    21 % of all-decode for `only` filters locally, 4 % with prefetching off on the timeline connections; S3 needs
-    `external_file_cache_remote_max_block_size=262144`) and turn reads on by default.
-- **Switches.** `read-enabled=true` turns reads on (exact, see the cost above); `false` (default) leaves writes running; `enabled=false` stops writing (stored
-  metadata is harmless) and also stops reads.
+  - Plan task C10 followed up with the flat `ix_stamp` column and the per-query routing above (S3 still wants
+    `external_file_cache_remote_max_block_size=262144`).
+- **`ix_stamp`: write side.** The general DDL has `ix_stamp VARCHAR` right after `metadata`; entity tables have none.
+  The writer sets it to the stored metadata's stamp when the row has metadata and nothing skipped, else NULL. Startup
+  adds the column to existing general tables. A table it couldn't alter heals at write time: the writer adds the column
+  (or, if that fails too, writes the batch without it, so its rows are decoded through arm F and the resolver reads
+  nothing from the index for a source including that table until the column exists); a binder error re-checks once,
+  and `ix_stamp` never fails or quarantines a batch. GDPR delete, entity truncate, entity-type delete and entity
+  retention clear `ix_stamp` together with `metadata` on the general rows they scrub.
+- **No backfill.** Rows written before `ix_stamp` existed keep it NULL and are decoded through arm F, even if their
+  `metadata` is indexed; they fall out of the window or retention in time.
+- **Switches.** `read-enabled` (default true) turns reads on, exact either way; `false` turns them off and leaves writes
+  running; `enabled=false` stops writing (stored metadata is harmless) and also stops reads.
 
 ### Which matcher matched
 
@@ -325,7 +350,7 @@ handles; the API field is still `messageType` and entity rows still get the labe
 timeline's `matcher:<type>` dimension groups and filters by it, and `GET /v1/timeline/matchers` names the ids (see
 `docs/stream-timeline.md#matcher-dimension`).
 
-- **Only with reads on.** The dimension needs `joxette.index.enabled` and `joxette.index.read-enabled` (default false);
+- **Only with reads on.** The dimension needs `joxette.index.enabled` (default false) and `joxette.index.read-enabled` (default true);
   otherwise every event reads `(none)` and `/timeline/matchers` is empty. There is no decode fallback: which matcher won
   for an unindexed row is recorded nowhere.
 - **Which rows answer.** A row answers when its stamp routes the type (S_T, spec 7.4), whatever its matchers were then:

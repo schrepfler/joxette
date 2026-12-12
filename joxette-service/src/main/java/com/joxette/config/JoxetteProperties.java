@@ -1366,10 +1366,12 @@ public class JoxetteProperties {
         /** Writers fill the cassette {@code metadata} column. Off: metadata stays NULL (release A behaviour). */
         private boolean enabled = false;
         /**
-         * Stream timeline readers use the stored index; off (the default in release C): every read decodes as before.
-         * Off until the read-cost follow-up (spec 12, 14 q10): today's arms can read more bytes than decoding.
+         * Stream timeline readers use the stored index (on by default; needs {@link #enabled} for anything to be
+         * indexed). Density and values split on the flat {@code ix_stamp} column; events use it for attribution only,
+         * and not with an {@code only} filter. The routing check passed the gate (docs/benchmarks/2026-12-11-index-read-cost.md
+         * "Routing check"). {@code false}: every read decodes as before.
          */
-        private boolean readEnabled = false;
+        private boolean readEnabled = true;
         private ConflictCheck conflictCheck = ConflictCheck.ALL;
         /**
          * The sampled cadence: messages whose {@code offset % n == 0}. With {@code sampled} every later matcher runs only

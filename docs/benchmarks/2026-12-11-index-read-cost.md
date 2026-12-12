@@ -253,3 +253,55 @@ L2: density 0.04, values 0.05, events 1.01; unfiltered values 0.04 and unfiltere
    - Why unfiltered L2 density and events are slower at about the same bytes. Suspect a wider row group, or the extra column in the projection.
    - Whether filtered events can win at all. That needs row-group skipping: L3 lookup, or clustering on the indexed value. Not measured; S0 at P0 is cheap to try.
    - A real P1 run and the compacted state, on a machine with disk space.
+
+## Routing check (2026-12-12)
+
+After the findings above, L2 shipped as production code: a flat `ix_stamp VARCHAR` column on the general tables and
+per-query routing in `IndexReadResolver` (only density and values arm; entity filters stay entity-table probes; events
+never arm). This section measures that production layout and routing against reads off (L0), on one lake built by
+production's writer with the index on, to decide `joxette.index.read-enabled`'s default.
+
+**Runs.** `mvn -pl joxette-service -Pbench test -Dtest=IndexReadBenchmark -Dbench.tier=S1 -Dbench.profiles=P0
+-Dbench.mode=<mode>`, results under `joxette-service/target/bench-results/<run>/` (not committed):
+
+| run | mode | what | duration | outcome |
+|---|---|---|---|---|
+| 20261212-045331 | `routing-gate` | L0, L2 on every kind × {NONE, ONLY_ENTITY, ONLY_STRING, HIDE_STRING} RARE; L1 (pre-change routing, reproduced in the bench) on ONLY_ENTITY density only | 33 min | 232 ok, 32 skipped (no second page), 0 mismatches |
+| 20261212-053249 | `routing-events` | events first/next page, L0 vs L2, same filters, each row attributed inside the timed region as `StreamService.toEvent` does (router for L0; `ix_stamp`/`ix_entities` when trusted, else router, for L2) | 27 min | 96 ok, 32 skipped, 0 mismatches; attributions equal to L0 row by row |
+
+Both: P0, H6 window, R (99,667 rows) and S1 (1M rows), fresh and compacted.
+
+**Results.** L2 against L0, medians over the cases: warm ratio (cold ratio, cold bytes as % of L0).
+
+| kind | unfiltered | filtered |
+|---|---|---|
+| density | ×0.95 (×0.89, 100 %) | ×0.21 (×0.10, 1.5 %) |
+| values | ×0.20 (×0.08, 1.1 %) | ×0.20 (×0.07, 1.1 %) |
+| events, first page (attributed) | ×1.02 (×0.94, 100.7 %) | `hide` ×0.99–1.03; `only` ×1.15–1.27 warm, cold about parity |
+| events, next page (attributed) | ×1.01 (×1.00, 100.7 %) | `hide` ×1.01 |
+
+Without attribution in the timed region (`routing-gate`), events looked ×1.10–1.13 slower: that counted the cost of
+projecting `ix_stamp`/`ix_entities` (+0.7 % bytes) but not the router work it saves. With it, full pages are at parity.
+`only` pages are small, so there is little router work to save, and the projection still costs about +25–60 ms on R and
++30–220 ms on S1.
+
+Entity-filtered density (ONLY_ENTITY RARE), warm ms: L2 is at L0 parity (×0.91–1.10), while the pre-change VARIANT
+routing (L1) was 9–17× slower than L0 (R fresh: L0 11.0, L1 96.2, L2 10.0; S1 compacted: L0 13.1, L1 216.9, L2 14.4).
+
+**Gate (spec §9, P0).**
+- Every unfiltered L2 kind at most ×1.10 of L0: density ×0.95, values ×0.20, events ×1.02 / ×1.01. Pass.
+- Filtered density and values at least 30 % faster: ×0.21 and ×0.20. Pass.
+- No filtered events case slower than ×1.10: `hide` ×0.99–1.03 pass; `only` ×1.15–1.27 failed. Fix: an events query
+  with any `only` filter no longer takes index attribution (`IndexReadResolver.events`, `withMetadata` false), so its
+  statement is identical to the reads-off one and it is at parity by construction. Pass.
+
+So `joxette.index.read-enabled` now defaults to **true** (it still needs `joxette.index.enabled`, default false).
+
+**What was cut, and why.** The full routing matrix was estimated at about 4.5 h (D7 event pages take 55–90 s per
+phase; D7 events alone about 2.2 h on S1), over the 60 min budget. Not measured:
+- the D7 (7-day) window; the earlier D7 results above point the same way, but were not re-run on this layout;
+- P1/P2 (network latency and bandwidth limits);
+- L1 (the pre-change routing) on anything but entity-filtered density;
+- MEDIUM/COMMON frequencies and the M15 window.
+
+L1 here is the pre-change routing rebuilt in the bench, not production code: production no longer offers it.

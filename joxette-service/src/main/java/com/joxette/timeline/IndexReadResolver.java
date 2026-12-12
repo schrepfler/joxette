@@ -36,7 +36,7 @@ import java.util.function.Function;
  *       little).</li>
  *   <li>Entity hide/only filters never read {@code metadata.entities}: the bucket-pruned entity-table probes are faster.</li>
  *   <li>Events never arm (every {@code kafka_value} chunk is read for the page anyway): no stamps, no members, no entity
- *       types; only attribution ({@code withMetadata}) and the matcher columns.</li>
+ *       types; only attribution ({@code withMetadata}, not with an {@code only} filter) and the matcher columns.</li>
  *   <li>One members map per request: S is narrowed greedily, candidate by candidate, to the stamps that have every
  *       substituted member under the same name (renames aren't followed, v1); a candidate that would empty S is left to
  *       decode.</li>
@@ -194,8 +194,8 @@ public final class IndexReadResolver {
 
     /**
      * Never armed: no stamps, members or entity types (find, filters and lanes decode). Attribution ({@code withMetadata})
-     * on a topics source without entity lanes whose topics route entity types, every table VARIANT; matcher columns as
-     * for density.
+     * on a topics source without entity lanes whose topics route entity types, every table VARIANT, and no {@code only}
+     * filter ({@link #hasOnlyFilter}); matcher columns as for density.
      *
      * @param find   unused: every find decodes
      * @param routed the entity types routed from the source topics (attribution)
@@ -203,10 +203,19 @@ public final class IndexReadResolver {
     public IndexRead events(ResolvedSource src, StreamQuery q, StreamFind find, List<StreamSql.EntityTypeBuckets> routed) {
         if (!on()) return IndexRead.NONE;
         boolean withMetadata = src.source() instanceof StreamSource.Topics && src.entityLanes() == null && !routed.isEmpty()
-                && registry.current().variantTables().containsAll(tables(src));
+                && !hasOnlyFilter(q) && registry.current().variantTables().containsAll(tables(src));
         IndexRead read = withMetadata ? new IndexRead(List.of(), Map.of(), List.of(), false, true) : IndexRead.NONE;
         // dim chips included: the page's outer select judges them on the matcher columns
         return withMatchers(read, src, q.matcherTypes());
+    }
+
+    /**
+     * An {@code only} filter makes the page selective: few rows, so little router work for attribution to save, while
+     * projecting {@code ix_stamp}/{@code ix_entities} still costs (×1.15–1.27 warm, docs/benchmarks/2026-12-11-index-read-cost.md
+     * "Routing check"). Such pages attribute through the router, with the reads-off statement.
+     */
+    private static boolean hasOnlyFilter(StreamQuery q) {
+        return q.serverFilters().stream().anyMatch(f -> f.mode() == StreamFilter.Mode.ONLY);
     }
 
     /**

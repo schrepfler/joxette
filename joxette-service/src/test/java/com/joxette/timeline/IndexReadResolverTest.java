@@ -227,12 +227,19 @@ class IndexReadResolverTest {
         return Stream.of(
                 Arguments.of("json lanes", q("json:$.status", null), null, List.of(), false),
                 Arguments.of("header colour", q("partition", "header:x-region"), null, order, true),
+                // an only filter makes the page selective: little router work to save, so no attribution columns
+                // (docs/benchmarks/2026-12-11-index-read-cost.md "Routing check")
                 Arguments.of("only json", q("partition", null, "only:json:$.status:LIVE"), null,
-                        order, true),
+                        order, false),
                 Arguments.of("hide key", q("json:$.qty", null, "hide:key:k1"), null, List.of(),
                         false),
+                Arguments.of("hide key, routed", q("json:$.qty", null, "hide:key:k1"), null, order, true),
+                Arguments.of("hide entity, routed", q("partition", null, "hide:entity:order:o-1"), null, order, true),
                 Arguments.of("only entity", q("partition", null, "only:entity:order:o-1"), null,
-                        order, true),
+                        order, false),
+                Arguments.of("only and hide", q("partition", null, "hide:key:k1", "only:key:k2"), null,
+                        order, false),
+                Arguments.of("dim chip only", q("partition", null, "dim:key:k1"), null, order, true),
                 Arguments.of("find json", q("partition", null),
                         StreamFind.parse("json:$.status:LIVE"), List.of(), false),
                 Arguments.of("find key", q("partition", null), StreamFind.parse("key:k1"),
