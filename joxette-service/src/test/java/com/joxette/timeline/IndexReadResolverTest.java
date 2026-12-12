@@ -121,6 +121,31 @@ class IndexReadResolverTest {
         assertThat(r.longMembers()).containsExactly(IndexRead.fieldMember("qty"));
     }
 
+    /**
+     * Two topics whose current fields sit in disjoint stamps: the first dimension sets S, the second would empty it and is
+     * left to decode (exact answers: StreamServiceIndexParityTest "two topics, disjoint fields").
+     */
+    @ParameterizedTest(name = "lanes {0}, colour {1}")
+    @CsvSource({"json:$.qty, json:$.amount, $.qty", "json:$.amount, json:$.qty, $.amount"})
+    void aCandidateThatWouldEmptyS_isLeftToDecode(String lanes, String colour, String substituted) {
+        IndexedFieldConfig amount = new IndexedFieldConfig("amount", IdSource.VALUE, "$.amount", IndexedFieldType.LONG);
+        TopicIndexPlan acct = TopicIndexPlan.build("acct", List.of(), List.of(amount));
+        StampRegistry.Snapshot s = new StampRegistry.Snapshot(
+                Map.of(NOW.stamp(), TopicIndexPlan.parseCanonical(NOW.canonicalConfig()),
+                       acct.stamp(), TopicIndexPlan.parseCanonical(acct.canonicalConfig())),
+                Map.of("feed", List.of(NOW.stamp()), "acct", List.of(acct.stamp())),
+                Map.of("feed", NOW.fields(), "acct", acct.fields()), Set.of("general_feed", "general_acct"), Map.of(),
+                Set.of("general_feed", "general_acct"));
+        IndexReadResolver two = new IndexReadResolver(new StampRegistry(() -> s), () -> true);
+        ResolvedSource src = ResolvedSource.ofTopics(List.of("feed", "acct"), Map.of("feed", false, "acct", false));
+        StreamQuery query = StreamQuery.of("feed,acct", null, null, lanes, colour, null, null, T0, T0.plusSeconds(60));
+
+        IndexRead r = two.density(src, query);
+
+        assertThat(r.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, substituted));
+        assertThat(r.stamps()).containsExactly(substituted.equals("$.qty") ? NOW.stamp() : acct.stamp());
+    }
+
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
             "double field never substitutes | json:$.price",
