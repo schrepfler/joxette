@@ -36,18 +36,34 @@ public final class StreamSql {
     /** The arm I / arm F conditions and the base-scan restriction; {@link IndexArmPredicates#IX_STAMP} in production. */
     private final IndexArmPredicates predicates;
 
+    /**
+     * Tests and benchmarks only: build {@link #events} as it was before the late fetch, every column carried through the
+     * dedup window (the reference the late-fetch statement must equal; see {@link #withWideEvents()}).
+     */
+    private final boolean wideEvents;
+
     public StreamSql() {
-        this(false, IndexArmPredicates.IX_STAMP);
+        this(false, IndexArmPredicates.IX_STAMP, false);
     }
 
-    private StreamSql(boolean lanesFromGeneralEnabled, IndexArmPredicates predicates) {
+    private StreamSql(boolean lanesFromGeneralEnabled, IndexArmPredicates predicates, boolean wideEvents) {
         this.lanesFromGeneralEnabled = lanesFromGeneralEnabled;
         this.predicates = java.util.Objects.requireNonNull(predicates, "predicates");
+        this.wideEvents = wideEvents;
     }
 
     /** Tests only: an instance that acts on the deferred {@link IndexRead#lanesFromGeneral()}. */
     static StreamSql withDeferredLanesFromGeneral() {
-        return new StreamSql(true, IndexArmPredicates.IX_STAMP);
+        return new StreamSql(true, IndexArmPredicates.IX_STAMP, false);
+    }
+
+    /**
+     * Tests and benchmarks only: this instance with {@link #events} built the way it was before the late fetch (every
+     * column of every row in the window carried through the dedup window, then ORDER BY ... LIMIT). Same answers, far
+     * slower on a large window; the exactness tests compare the two.
+     */
+    public StreamSql withWideEvents() {
+        return new StreamSql(lanesFromGeneralEnabled, predicates, true);
     }
 
     /**
@@ -57,7 +73,7 @@ public final class StreamSql {
      * general tables had {@code ix_stamp}.
      */
     public StreamSql withArmPredicates(IndexArmPredicates p) {
-        return new StreamSql(lanesFromGeneralEnabled, p);
+        return new StreamSql(lanesFromGeneralEnabled, p, wideEvents);
     }
 
     // ------------------------------------------------------------------ config tables
@@ -218,6 +234,11 @@ public final class StreamSql {
      * order. Callers pass {@code limit + 1} to detect a further page. With dim chips a {@code dimmed} column, computed in an
      * outer select over the page's rows only, says whether the row misses one ({@link #sqlDims}); they select nothing.
      *
+     * <p>Late fetch: filters, find, the dedup (newest {@code recorded_at} per key), the cursor and {@code ORDER BY ... LIMIT}
+     * run over the key columns only; the page's rows are then joined back to {@code src} on key, {@code kafka_timestamp}
+     * and {@code recorded_at} for every other column. The same answers as carrying every column through the dedup window
+     * ({@link #withWideEvents()}), without reading the window's values and headers.
+     *
      * @param findEntityTypes entity types routed from the source topics, with bucket counts; used by {@code find=entity:}
      */
     public SqlQuery events(ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
@@ -250,7 +271,9 @@ public final class StreamSql {
             dimmed(s, src, q.dims());
             s.text(" AS dimmed FROM (");
         }
-        s.text("WITH src AS (");
+        // late fetch: src is read twice (the narrow dedup and the page's rows), inlined each time so that each reference
+        // reads only the columns it uses
+        s.text(wideEvents ? "WITH src AS (" : "WITH src AS NOT MATERIALIZED (");
         // duplicates share their kafka_timestamp, so rows before the cursor's instant can be skipped at the scan
         Instant from = q.from();
         if (after != null) {
@@ -269,6 +292,51 @@ public final class StreamSql {
             }
         }
         source(s, src, from, q.to());
+        // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
+        // A cursor without one (an older cursor) resumes after the whole message, as before.
+        boolean byEntity = rowPerEntity(src);
+        if (wideEvents) {
+            wideEventsTail(s, src, q, after, limit, find, findEntityTypes, withRaw, from, meta, mx, dims, jsonDims, byEntity);
+            return s.build();
+        }
+        // (1) the narrow stage: filters, find and the dedup over the key columns only (filters may read the value, but no
+        // blob is carried through the blocking window), then the cursor, the order and the limit
+        s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, entity_id, kafka_timestamp, recorded_at FROM src");
+        where(s, src, q.serverFilters(), from, q.to());
+        if (find != null) {
+            s.text(" AND ");
+            find(s, src, find, findEntityTypes, q.from(), q.to());
+        }
+        s.text(" QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset, entity_id ORDER BY recorded_at DESC) = 1)");
+        s.text(", pg AS (SELECT topic AS pg_topic, kafka_partition AS pg_partition, kafka_offset AS pg_offset,"
+                + " entity_id AS pg_entity_id, kafka_timestamp AS pg_ts, recorded_at AS pg_ra FROM keyed");
+        cursor(s, after, byEntity);
+        s.text(" ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : "") + " LIMIT ")
+         .param("CAST(? AS INTEGER)", limit);
+        // (2) the late fetch: the page's rows joined back to src on their key, kafka_timestamp (the hash join's min/max
+        // filter prunes the second scan to the page's span) and recorded_at (the very copy the dedup kept); copies that
+        // share even their recorded_at are one row again, as the window made them
+        s.text(") SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
+                + KEY_TEXT + " AS key_text, message_type, ");
+        value(s, q.lanesBy());
+        s.text(" AS lane, ");
+        colour(s, q.colourBy());
+        s.text(" AS colour, entity_id, left(COALESCE(" + VALUE_TEXT + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS
+                + ") AS preview" + (withRaw ? ", kafka_value, headers" : dims ? ", headers" : "")
+                + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + meta + mx);
+        s.text(" FROM pg JOIN src ON src.topic = pg_topic AND src.kafka_partition = pg_partition"
+                + " AND src.kafka_offset = pg_offset AND src.kafka_timestamp = pg_ts AND src.recorded_at = pg_ra"
+                + " AND src.entity_id IS NOT DISTINCT FROM pg_entity_id"
+                + " QUALIFY row_number() OVER (PARTITION BY pg_topic, pg_partition, pg_offset, pg_entity_id) = 1"
+                + " ORDER BY pg_ts, pg_topic, pg_partition, pg_offset" + (byEntity ? ", pg_entity_id" : ""));
+        if (dims) s.text(") page ORDER BY ts_us, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : ""));
+        return s.build();
+    }
+
+    /** The events statement before the late fetch ({@link #withWideEvents()}), from after the {@code src} CTE on. */
+    private static void wideEventsTail(Sql s, ResolvedSource src, StreamQuery q, StreamCursor after, int limit, StreamFind find,
+                                   List<EntityTypeBuckets> findEntityTypes, boolean withRaw, Instant from, String meta,
+                                   String mx, boolean dims, boolean jsonDims, boolean byEntity) {
         s.text("), keyed AS (SELECT topic, kafka_partition, kafka_offset, kafka_timestamp, recorded_at, kafka_key,"
                 + " kafka_value, headers, message_type, entity_id" + meta + mx + ", ");
         value(s, q.lanesBy());
@@ -286,23 +354,23 @@ public final class StreamSql {
                 + ", base64(kafka_value)), " + StreamLimits.PREVIEW_CHARS + ") AS preview"
                 + (withRaw ? ", kafka_value, headers" : dims ? ", headers" : "")
                 + (jsonDims ? ", " + VALUE_TEXT + " AS value_text" : "") + meta + mx + " FROM keyed");
-        // With entity lanes or an entity type source a message has one row per entity, so entity_id completes the key.
-        // A cursor without one (an older cursor) resumes after the whole message, as before.
-        boolean byEntity = rowPerEntity(src);
-        if (after != null) {
-            boolean withEntity = byEntity && after.entityId() != null;
-            s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset" + (withEntity ? ", entity_id" : "") + ") > (")
-             .param("CAST(? AS BIGINT)", after.timestampMicros()).text(", ")
-             .param("CAST(? AS VARCHAR)", after.topic()).text(", ")
-             .param("CAST(? AS INTEGER)", after.partition()).text(", ")
-             .param("CAST(? AS BIGINT)", after.offset());
-            if (withEntity) s.text(", ").param("CAST(? AS VARCHAR)", after.entityId());
-            s.text(")");
-        }
+        cursor(s, after, byEntity);
         s.text(" ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : "") + " LIMIT ")
          .param("CAST(? AS INTEGER)", limit);
         if (dims) s.text(") page ORDER BY ts_us, topic, kafka_partition, kafka_offset" + (byEntity ? ", entity_id" : ""));
-        return s.build();
+    }
+
+    /** {@code WHERE (ts, topic, partition, offset[, entity_id]) > cursor} over deduplicated rows; nothing without a cursor. */
+    private static void cursor(Sql s, StreamCursor after, boolean byEntity) {
+        if (after == null) return;
+        boolean withEntity = byEntity && after.entityId() != null;
+        s.text(" WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset" + (withEntity ? ", entity_id" : "") + ") > (")
+         .param("CAST(? AS BIGINT)", after.timestampMicros()).text(", ")
+         .param("CAST(? AS VARCHAR)", after.topic()).text(", ")
+         .param("CAST(? AS INTEGER)", after.partition()).text(", ")
+         .param("CAST(? AS BIGINT)", after.offset());
+        if (withEntity) s.text(", ").param("CAST(? AS VARCHAR)", after.entityId());
+        s.text(")");
     }
 
     /**

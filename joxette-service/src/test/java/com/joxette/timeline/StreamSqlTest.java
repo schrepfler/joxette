@@ -47,12 +47,18 @@ class StreamSqlTest {
     /** One general row; {@code secondsAfterT0} places it, value is JSON text or raw bytes. */
     void general(String topic, int partition, long offset, int secondsAfterT0, String key, String json,
                  String messageType, String headerKey, String headerValue) throws SQLException {
+        general(topic, partition, offset, secondsAfterT0, 5, key, json, messageType, headerKey, headerValue);
+    }
+
+    /** {@link #general} recorded {@code recordedAfterMs} after its Kafka timestamp (copies of one message differ there). */
+    void general(String topic, int partition, long offset, int secondsAfterT0, long recordedAfterMs, String key, String json,
+                 String messageType, String headerKey, String headerValue) throws SQLException {
         String table = "lake.main.general_" + com.joxette.db.SchemaManager.normalize(topic);
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + table
                 + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type)"
                 + " VALUES (?, ?, ?, ?, ?, ?, NULL, CASE WHEN ? IS NULL THEN [] ELSE [{'key': ?, 'value': ?}] END, ?)")) {
             Instant ts = T0.plusSeconds(secondsAfterT0);
-            ps.setTimestamp(1, Timestamp.from(ts.plusMillis(5)));
+            ps.setTimestamp(1, Timestamp.from(ts.plusMillis(recordedAfterMs)));
             ps.setLong(2, offset);
             ps.setInt(3, partition);
             ps.setTimestamp(4, Timestamp.from(ts));
@@ -289,6 +295,54 @@ class StreamSqlTest {
         assertThat(second.get(0).get("lane")).isEqualTo("orders.events");
         assertThat(second.get(0).get("colour")).isEqualTo("1");
         assertThat(second.get(0).get("key_text")).isEqualTo("k3");
+    }
+
+    /** The dedup window and the page's ORDER BY ... LIMIT run on key columns; the page's rows are fetched afterwards. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void eventsDedupOnlyTheKeyColumns_thenFetchThePageRows(boolean withRaw) {
+        StreamQuery q = StreamQuery.of("orders.events,payments.events", null, null, "json:$.s", "header:region",
+                new String[]{"only:json:$.s:A"}, null, new String[]{"json:$.s:A"}, T0, T1);
+        String text = sql.events(both(), q, new StreamCursor(StreamSql.micros(T0), "orders.events", 0, 1L), 10,
+                StreamFind.parse("text:needle"), List.of(), withRaw).sql();
+
+        assertThat(text).contains("WITH src AS NOT MATERIALIZED (");
+        String keyed = text.substring(text.indexOf("), keyed AS ("), text.indexOf("), pg AS ("));
+        assertThat(keyed).startsWith("), keyed AS (SELECT topic, kafka_partition, kafka_offset, entity_id, kafka_timestamp,"
+                        + " recorded_at FROM src WHERE")
+                .contains("QUALIFY row_number() OVER (PARTITION BY topic, kafka_partition, kafka_offset, entity_id"
+                        + " ORDER BY recorded_at DESC) = 1")
+                .doesNotContain(" AS lane").doesNotContain("headers_get").doesNotContain("preview");
+        String page = text.substring(text.indexOf("), pg AS ("), text.indexOf(") SELECT ", text.indexOf("), pg AS (")));
+        assertThat(page).contains("FROM keyed WHERE (epoch_us(kafka_timestamp), topic, kafka_partition, kafka_offset) > (")
+                .contains("ORDER BY kafka_timestamp, topic, kafka_partition, kafka_offset LIMIT")
+                .doesNotContain("kafka_value").doesNotContain("headers");
+        assertThat(text).contains("FROM pg JOIN src ON src.topic = pg_topic AND src.kafka_partition = pg_partition"
+                + " AND src.kafka_offset = pg_offset AND src.kafka_timestamp = pg_ts AND src.recorded_at = pg_ra"
+                + " AND src.entity_id IS NOT DISTINCT FROM pg_entity_id");
+    }
+
+    /** Copies of one message recorded at different times: the newest copy's own columns, once, in place. */
+    @Test
+    void eventsKeepTheNewestCopyOfAMessage_withItsOwnColumns() throws Exception {
+        general("orders.events", 0, 1, 10, 5, "k-old", "{\"s\":\"old\"}", "Old", "region", "eu");
+        general("orders.events", 0, 1, 10, 900, "k-new", "{\"s\":\"new\"}", "New", "region", "us");
+        general("orders.events", 0, 1, 10, 400, "k-mid", "{\"s\":\"mid\"}", "Mid", "region", "ap");
+        general("payments.events", 0, 1, 10, 5, "k-pay", "{\"s\":\"pay\"}", null, null, null);   // same key, other topic
+        general("orders.events", 0, 2, 11, 5, "k2", "{\"s\":\"x\"}", null, null, null);
+        general("orders.events", 0, 2, 11, 5, "k2", "{\"s\":\"x\"}", null, null, null);        // an exact twin
+        StreamQuery q = query("orders.events,payments.events", "json:$.s", "header:region", null, null);
+
+        var rows = run(sql.events(both(), q, null, 10, null, List.of(), true));
+
+        assertThat(rows).extracting(r -> r.get("topic") + ":" + r.get("kafka_offset") + " " + r.get("key_text") + " "
+                        + r.get("message_type") + " " + r.get("lane") + " " + r.get("colour") + " " + r.get("preview") + " "
+                        + (((Number) r.get("ra_us")).longValue() - ((Number) r.get("ts_us")).longValue()) / 1000)
+                .containsExactly(
+                        "orders.events:1 k-new New new us {\"s\":\"new\"} 900",
+                        "payments.events:1 k-pay null pay (none) {\"s\":\"pay\"} 5",
+                        "orders.events:2 k2 null x (none) {\"s\":\"x\"} 5");
+        assertThat(rows.getFirst().get("headers")).asString().contains("us").doesNotContain("eu");
     }
 
     @Test

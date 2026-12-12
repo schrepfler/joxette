@@ -262,7 +262,13 @@ with its attribution set (registry generation or TTL), never per record.
   on an older node, or scrubbed by an erasure). An indexed row uses the entities it was recorded with only when its
   stamp routes exactly the entity types today's router routes for the topic; otherwise today's config applies too.
 - A deleted topic's follow feed stays open until the client disconnects (so a topic re-created under the same name is followed without reconnecting).
-- Density counts are not de-duplicated; events are.
+- Density counts are not de-duplicated; events are. The events statement de-duplicates (newest `recorded_at` copy per
+  key), applies the cursor, orders and limits on the key columns only (filters and `find` may still read the value),
+  then fetches the page's rows (value, headers, lanes, colour, attribution) by joining their key, `kafka_timestamp` and
+  `recorded_at` back to the source, so the hash join's min/max filter prunes that second scan to the page's span
+  (`src` is `NOT MATERIALIZED`, inlined per use). Before, every column of every row in the window went through the
+  blocking dedup window: a 2001-row first page over 7 days of a 650k-row, 5 GB topic took 8–9 s cold / 3–5 s warm,
+  now 1.7–1.9 s / 0.3–0.5 s (two topics: 22 s / 12 s → 2.8 s / 0.5 s).
 - `only:entity:<type>:(none)` against another table (a topics source, or another entity type) is a `NOT EXISTS` with no
   bucket to prune by (there is no id), bounded only by the window, for rows recorded without the metadata index: on a
   large entity type it is the most expensive chip. Indexed rows of a topics source answer it from

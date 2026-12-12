@@ -264,19 +264,20 @@ class StreamSqlIndexArmsTest {
 
     /**
      * Digests (SHA-256 of the SQL, a NUL, then the parameter list's toString) captured from StreamSql at 51fd4d2, before
-     * the arms existed. The case names say what each statement covers.
+     * the arms existed. The case names say what each statement covers. The events digests are the late-fetch statements
+     * (the earlier ones are reproduced by {@link StreamSql#withWideEvents()}).
      */
     static final Map<String, String> GOLDEN = Map.ofEntries(
             Map.entry("density topics, every filter kind, pinned", "b478326bc60c9e1a90016bb175cf0d8b7229cff33ecb272a337e63859e97990a"),
             Map.entry("density entity lanes", "0177f20efd14e0e6fc989006d9a7bf870616fa53546af94d59e669c63fcbb3c4"),
             Map.entry("density entity source", "c2edcc3fd8376863888a3ead20ca90bec2f24de76b33fbe5a312dbbfc799cd0c"),
             Map.entry("density entity type source", "20eec33a2364d86e5f82b09fe9040e54da80751e41277391266ef7838cbc4a42"),
-            Map.entry("events topics, dims, json find, cursor", "36be565c9589c06fc0044b2fff4ff978c62e637564e74abab241da804aeb3b59"),
-            Map.entry("events topics, key find, raw", "a0d90288c68bd9f0aaf4856f9c380420cfff2e127cec7d19e34b393d4a021071"),
-            Map.entry("events topics, entity find", "2a858f0cff8f7242fae9c6e2ab00fe314d3f758f43e2939c60ddaf6df25e3440"),
-            Map.entry("events entity lanes, text find, entity cursor", "8b918465f4ca916cb160fb1075f7bba48b337eece1dddd4170e0de77abe46547"),
-            Map.entry("events entity source", "f1962a289b1d3e503b496068f0024d690aea67778d4b97a338e5af3642d69c79"),
-            Map.entry("events entity type source", "8cfcd4f9bed933e1accd2f9188875072135628fcc1d2328bc437629fb5b6810f"),
+            Map.entry("events topics, dims, json find, cursor", "2d88cd4220a9154017a322fb20cf469eac878add896467933fa6b6274b400e2d"),
+            Map.entry("events topics, key find, raw", "bdd315af2e4ce5b7638c517e2e241c81e9a4f20e02accb9a91b84316276763df"),
+            Map.entry("events topics, entity find", "d667ffd0af2a3401ecd02f73ae349c6679592da07316267a8fabeea0b7c87cdf"),
+            Map.entry("events entity lanes, text find, entity cursor", "00e05bd126b613e1359a9af0b3a7f7f3dd7ba3218740652030b160d149e356fe"),
+            Map.entry("events entity source", "ae9075398bbecb60cc32dc6acea2f9c652b3e7864f48620aec4550d8688280cf"),
+            Map.entry("events entity type source", "06d128a12a710eb7d69c0d4151660009321f1785f5ab2816d31d9a37057d7ff5"),
             Map.entry("values topics json", "da0e3977e6b4c387b46472f3f18078f6c4f4c478c53bbded429d62399d6c44d0"),
             Map.entry("values entity source header", "fc74d78255bb660d3d534964f018d2d924e3b9eafa6cff0fea765ec3d5fe440c"),
             Map.entry("values entity type key-free", "d472f0a9ef290fd4534a765e770e5a958428ee3572396e8ade77fde9d539c713"),

@@ -216,4 +216,20 @@ class StreamSqlGoldenTest {
         assertThat(cases()).extracting(Case::name).doesNotHaveDuplicates();
         assertThat(actual).isEqualTo(golden());
     }
+
+    /**
+     * {@link StreamSql#withWideEvents()}, the reference the late-fetch exactness tests compare against, still builds the
+     * events statements as they were before the late fetch: their hashes from the golden before that change.
+     */
+    @Test
+    void wideEventsInstanceBuildsTheEventsStatementsBeforeTheLateFetch() throws IOException {
+        String actual = renderAll(c -> c.base().withArmPredicates(IndexArmPredicates.METADATA).withWideEvents()).lines()
+                .filter(l -> l.startsWith("events")).map(l -> l + "\n").collect(java.util.stream.Collectors.joining());
+        String expected;
+        try (InputStream in = StreamSqlGoldenTest.class.getResourceAsStream("stream-sql-golden-wide-events.txt")) {
+            assertThat(in).isNotNull();
+            expected = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertThat(actual).isEqualTo(expected);
+    }
 }

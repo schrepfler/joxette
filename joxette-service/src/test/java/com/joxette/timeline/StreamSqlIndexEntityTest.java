@@ -181,15 +181,16 @@ class StreamSqlIndexEntityTest {
 
     /**
      * Digests (SHA-256 of the SQL, a NUL, then the parameter list's toString) of entity-filter and find=entity statements,
-     * captured from StreamSql at 552b9d5, before entity filters moved into the arms.
+     * captured from StreamSql at 552b9d5, before entity filters moved into the arms. The events digests are the late-fetch
+     * statements (the earlier ones are reproduced by {@link StreamSql#withWideEvents()}).
      */
     static final Map<String, String> GOLDEN = Map.ofEntries(
             Map.entry("density only ids OR, two types AND, hide, json", "057f45da96a7f7dc62f0f7d1b34d8766fe8ef585314f7bd3ad1470ed5138c2cc"),
             Map.entry("density only (none)", "b1a9bb2c957c5bcf8e9539099127a65cfd1a229a5eeaca86838c285d72034b53"),
             Map.entry("density only (none) or id, hide on top", "e5d05efb5905556def244ebc1ff7c49977e6204752e026df89ee76a28c8e10c2"),
-            Map.entry("events filters, entity find, cursor", "d4c5f3f61318bc2ed638a076ea1d824f4d5b4e55689c387ee95f9c54eb5824b1"),
-            Map.entry("events entity find only", "f23d12ac8f3a58b1485a3bb214ef34e90b3e9a3cc9ca67b9162a1a21dbd6e0c4"),
-            Map.entry("events entity find, dims, raw", "120d17e7d2cf35afa23726ac09516cb48b92af005e6714ca14bbb2669fab5dba"),
+            Map.entry("events filters, entity find, cursor", "71e82ff911f06b162f9c8756ce50b70fea7d88ca2b690fca47e45e87a047e526"),
+            Map.entry("events entity find only", "a40b220d932f2bd089c10079612985e718bc4f404c96c52a5695fdb5705d0420"),
+            Map.entry("events entity find, dims, raw", "953b05a2df3910382c83994a206abd75d0051b4fc108e4b109b9a51d2f6a0b33"),
             Map.entry("values entity filters", "c9f94c992f9c5a12bc313c17a5660f803721cacf5d433e8f58cac6935eabb44b"),
             Map.entry("values (none) and hide", "703d66aa34d59fcdce84232569aad5e6751e21969c8cbe0ea8dffa95de913e09"));
 

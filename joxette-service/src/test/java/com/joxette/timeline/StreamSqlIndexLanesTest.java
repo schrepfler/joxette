@@ -164,7 +164,8 @@ class StreamSqlIndexLanesTest {
     /**
      * Digests (SHA-256 of the SQL, a NUL, then the parameter list's toString) of entity-lane statements, captured from
      * StreamSql at 880baf3 (before C4) with the overloads without an index read ({@code OLD}) and with an active read
-     * substituting {@code $.status} and {@code __TypeId__} ({@link #activeRead}, {@code ACTIVE}).
+     * substituting {@code $.status} and {@code __TypeId__} ({@link #activeRead}, {@code ACTIVE}). The events digests are
+     * the late-fetch statements (the earlier ones are reproduced by {@link StreamSql#withWideEvents()}).
      */
     static final Map<String, String> OLD = Map.ofEntries(
             Map.entry("density lanes entity, colour json, filters, pinned", "5ca93d45a69512ad48dcd6a0854ef68f79dab59b40d7fc2b1db826a9da44a3ad"),
@@ -174,8 +175,8 @@ class StreamSqlIndexLanesTest {
             Map.entry("values entity on lanes, filters", "5bdbdd252252d94a3630dec2ae5f32a8021228d2ac8287b0c0425e81afbd1200"),
             Map.entry("values json on lanes, messageType filter", "1424533d5cbdece734e97ba3fdf0d56870f399e7d54a93c1e4f14dbc250733a7"),
             Map.entry("values messageType on lanes", "64ee5347017dbfdebbdb21941125daf0fe7ab7a1373febbdb2a13baf55c8f683"),
-            Map.entry("events lanes entity, filters, entity cursor", "7363d8c294c0dc8ed9735d8c0516aeb854b0dcbbdf095a5af271df91806a57f2"),
-            Map.entry("events colour entity, entity find, raw", "94ca75ea4be95b97cb394f8861238c6fce7fb27e7a5fb1f69b8f8c867da06300"),
+            Map.entry("events lanes entity, filters, entity cursor", "454f185d161dfb8cb80bdb86cc01950b0be7a2e42afa14f6a42a6765b429dd50"),
+            Map.entry("events colour entity, entity find, raw", "f6d56808d063f44012d46ad292f4a1c2f3817d483358d611f730fed93f3ff8d5"),
             Map.entry("unattributed", "cf331c1b756b1e26726deed7d9f0fcfa76bdd9748b701609b164e7af0057b782"));
     static final Map<String, String> ACTIVE = Map.ofEntries(
             Map.entry("density lanes entity, colour json, filters, pinned", "95b564abdaec05945391721d479fab477bac570117a03c2d2266842656d13a95"),
@@ -185,8 +186,8 @@ class StreamSqlIndexLanesTest {
             Map.entry("values entity on lanes, filters", "51a494a0ac8521fb1aa757f643f607a415358d9aacc7b7fb8a863b161884600c"),
             Map.entry("values json on lanes, messageType filter", "b86ea274f0b5f78c680cddca9707d38dbd1a9b62ca3d05a7a04a1765ac14d1c1"),
             Map.entry("values messageType on lanes", "79a75f2e92bfef1efda25db8a4dc693f987e77273d85f4ea4aacbcb81e85ffe7"),
-            Map.entry("events lanes entity, filters, entity cursor", "e18753ee0f166d60fe5872cfe1c931f9d4478536fb57d46797ad23bd1e6423bd"),
-            Map.entry("events colour entity, entity find, raw", "00b326fd2830a25a1dcfe17f9be1453099ea127c68929c8b90a897e5e6ffa03d"),
+            Map.entry("events lanes entity, filters, entity cursor", "9ad0188254ff6b2b774cc65759a424f52d1e59d72037e287cdd980e167ef14f3"),
+            Map.entry("events colour entity, entity find, raw", "2362d74ba1befe67a9a33fb23ff08284b91431d23b7d06c6b2d492e3ed2a710a"),
             Map.entry("unattributed", "cf331c1b756b1e26726deed7d9f0fcfa76bdd9748b701609b164e7af0057b782"));
     /** Statements that keep today's path even with {@code lanesFromGeneral}: events, and anything reading messageType. */
     static final List<String> KEEP_THE_ENTITY_TABLE = List.of("density lanes entity, colour messageType",
