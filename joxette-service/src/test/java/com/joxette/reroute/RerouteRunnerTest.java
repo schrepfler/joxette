@@ -97,6 +97,7 @@ class RerouteRunnerTest {
     final List<List<String>> compactions = new CopyOnWriteArrayList<>();
     LocalRerouteRunner runner;
     ChunkApply apply;
+    KnownEntityDeltas deltas;
     ErasureLedger ledger;
     CassetteLifecycleService lifecycle;
     InFlightBatches inFlight;
@@ -174,8 +175,9 @@ class RerouteRunnerTest {
     /** A runner applying through {@code chunkApply} (the settings are read per job, so tests may change them first). */
     void newRunner(ChunkApply chunkApply) {
         apply = chunkApply;
+        deltas = new KnownEntityDeltas(conn, ledger);
         runner = new LocalRerouteRunner(jobs, router, config, index, new RulesGate(router, inFlight), chunkApply,
-                new KnownEntityDeltas(conn), lifecycle, locks, channel, trigger, tasks, new RerouteMetrics(metrics),
+                deltas, lifecycle, locks, channel, trigger, tasks, new RerouteMetrics(metrics),
                 reroute, props);
     }
 
@@ -498,6 +500,37 @@ class RerouteRunnerTest {
             case "ENQUEUE_FAILED" -> assertThat(done.counts().pauseFailures()).isEqualTo(3);
             default -> assertThat(applies.get()).isEqualTo(1);
         }
+    }
+
+    /**
+     * Review M1: a GDPR delete of an id the first chunk just inserted runs after the chunk released its locks and
+     * before its known_entities deltas (the deltas' {@code beforeWrites} seam). The deltas' upsert would register the
+     * erased id again; the ledger check at their end removes it, so the id has neither rows nor a registry row.
+     */
+    @Test
+    void anErasureBetweenTheApplyAndTheDeltasLeavesNoRegistryRow() throws Exception {
+        AtomicInteger erasures = new AtomicInteger();
+        deltas.beforeWrites(() -> {
+            if (erasures.getAndIncrement() > 0) return;
+            try {
+                lifecycle.deleteEntityFromCassette("order", "a1");
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        RerouteJob done = awaitStatus(submit(false), RerouteStatus.SUCCEEDED);
+
+        assertThat(erasures.get()).isGreaterThanOrEqualTo(1);
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'a1'")).isZero();
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id = 'a1'"))
+                .isZero();
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id = 'a2'"))
+                .isEqualTo(1);
+        assertThat(done.knownEntitiesStale()).isFalse();
+        TreeMap<Long, String> expected = r2Ids();
+        expected.remove(1L);
+        assertThat(entityIds()).isEqualTo(expected);
     }
 
     /** Spec 11.5: conflicts back off 1x, 2x, 4x, 8x, 16x conflict-backoff, then the chunk is halved. */

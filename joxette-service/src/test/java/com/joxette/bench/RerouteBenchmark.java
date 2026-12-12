@@ -349,7 +349,7 @@ public class RerouteBenchmark {
             ChunkApply apply = new TimedApply(channel, ledgerRef, props, this);
             ThresholdCompactionTrigger trigger = this::triggerCompaction;
             runner = new LocalRerouteRunner(jobs, router, config, index, new RulesGate(router, inFlight), apply,
-                    new KnownEntityDeltas(conn), lifecycle, locks, channel, trigger, tasks,
+                    new KnownEntityDeltas(conn, ledgerRef), lifecycle, locks, channel, trigger, tasks,
                     new RerouteMetrics(metricsRef), reroute, props);
             BenchRerouteAccess.timings(runner, this::onPhase);
             BenchRerouteAccess.afterChunk(runner, this::onChunk);

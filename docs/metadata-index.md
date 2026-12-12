@@ -473,8 +473,11 @@ recorded earlier.
 - **`written_from` is a flag, not a time bound.** After a job, rows recorded before `written_from` carry the stamp.
   Nothing reads `written_from` as a time; the scrub gate only tests that it is set.
 - **`known_entities`.** The job applies count deltas per chunk and a whole-topic job ends with the known-entities
-  rebuild for its routed types. Results are approximate (`knownEntitiesApproximate`), and `knownEntitiesStale` is set when
-  the final rebuild failed (the job still ends `SUCCEEDED`).
+  rebuild for its routed types. The deltas run after the chunk's locks are released, so at their end the ids they
+  inserted or updated are checked against the erasure ledger (one `synchronized(duckDB)` block) and the registry rows of
+  ids erased meanwhile are deleted: an erased id is never registered again. Results are approximate
+  (`knownEntitiesApproximate`), and `knownEntitiesStale` is set when the final rebuild failed (the job still ends
+  `SUCCEEDED`).
 - Re-routed rows are history: they are not published on the live recording bus.
 - Job model, statuses and `error.reason` codes: CLAUDE.md "Rebuild / re-route jobs"; benchmark:
   `docs/benchmarks/2026-12-12-rebuild.md`.

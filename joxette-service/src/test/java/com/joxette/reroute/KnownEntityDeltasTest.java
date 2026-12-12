@@ -1,5 +1,7 @@
 package com.joxette.reroute;
 
+import com.joxette.config.JoxetteProperties;
+import com.joxette.erasure.ErasureLedger;
 import com.joxette.replay.EntityRoute;
 import com.joxette.replay.KnownEntitiesRepository;
 import com.joxette.reroute.ChunkDiff.ChunkChanges;
@@ -51,6 +53,7 @@ class KnownEntityDeltasTest {
     Connection duckDB;
     Connection rerouteConn;
     KnownEntitiesRepository repo;
+    ErasureLedger ledger;
     KnownEntityDeltas deltas;
 
     @BeforeEach
@@ -61,7 +64,10 @@ class KnownEntityDeltasTest {
         rerouteConn = ((DuckDBConnection) duckDB).duplicate();
         repo = new KnownEntitiesRepository(DSL.using(duckDB, SQLDialect.DUCKDB));
         // The process "started" in 2020, so open rebuild rows of these tests are this process's own
-        deltas = new KnownEntityDeltas(duckDB, PROCESS_START);
+        JoxetteProperties props = new JoxetteProperties();
+        props.getSecurity().setErasureLedgerKey("k1:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=");
+        ledger = new ErasureLedger(duckDB, props);
+        deltas = new KnownEntityDeltas(duckDB, ledger, PROCESS_START);
     }
 
     @AfterEach
@@ -316,6 +322,79 @@ class KnownEntityDeltasTest {
         try (Statement st = duckDB.createStatement(); ResultSet rs = st.executeQuery("SELECT 1")) {
             assertThat(rs.next()).isTrue();
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Erasures (an erasure finishing after the apply, before or during the deltas)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Review M1: a GDPR delete that finishes between the chunk's apply and its deltas (ledger row, then the registry
+     * row) must not be undone by the delta's upsert: the erased id ends with no registry row, whether it was new in the
+     * chunk ({@code a}) or registered before ({@code b}), and the other ids keep theirs. The erasure runs in the
+     * {@code beforeWrites} seam, after the locks were released and before the first delta write.
+     */
+    @ParameterizedTest(name = "erased id {0}")
+    @CsvSource({"a", "b"})
+    void anIdErasedAfterTheApplyIsNotRegisteredAgain(String erasedId) throws Exception {
+        seed(TYPE, "b", 5);
+        seed(TYPE, "c", 5);
+        deltas.beforeWrites(() -> {
+            try {
+                ledger.recordErasure(TYPE, erasedId);
+                try (PreparedStatement ps = duckDB.prepareStatement(
+                        "DELETE FROM known_entities WHERE entity_type = ? AND entity_id = ?")) {
+                    ps.setString(1, TYPE);
+                    ps.setString(2, erasedId);
+                    ps.executeUpdate();
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        ChunkChanges chunk = changes(List.of(), List.of(
+                insert(TYPE, "a", 1, T0, "m"), insert(TYPE, "b", 2, T0, "m"), insert(TYPE, "c", 3, T0, "m")));
+
+        DeltaResult result = deltas.apply(TOPIC, chunk, T0, rerouteConn);
+
+        assertThat(result.stale()).isFalse();
+        assertThat(registered(TYPE)).doesNotContain(erasedId).contains("c");
+        assertThat(count(TYPE, "c")).isEqualTo(6);
+    }
+
+    /** The same erasure under another type's id leaves this type's registry row alone (the ledger is per type). */
+    @Test
+    void anErasureOfAnotherTypeKeepsTheRow() throws Exception {
+        ledger.recordErasure(OTHER, "a");
+
+        deltas.apply(TOPIC, changes(List.of(), List.of(insert(TYPE, "a", 1, T0, "m"))), T0, rerouteConn);
+
+        assertThat(registered(TYPE)).containsExactly("a");
+    }
+
+    /** A failed ledger check can't confirm the registry: the result is stale. */
+    @Test
+    void aFailedErasureCheckIsStale() throws Exception {
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("ALTER TABLE entity_erasures RENAME TO entity_erasures_moved");
+        }
+
+        DeltaResult result = deltas.apply(TOPIC, changes(List.of(), List.of(insert(TYPE, "a", 1, T0, "m"))), T0,
+                rerouteConn);
+
+        assertThat(result.stale()).isTrue();
+    }
+
+    List<String> registered(String type) throws SQLException {
+        List<String> ids = new ArrayList<>();
+        try (PreparedStatement ps = duckDB.prepareStatement(
+                "SELECT entity_id FROM known_entities WHERE entity_type = ? ORDER BY entity_id")) {
+            ps.setString(1, type);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) ids.add(rs.getString(1));
+            }
+        }
+        return ids;
     }
 
     @Test

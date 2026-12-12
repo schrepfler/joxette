@@ -2,6 +2,7 @@ package com.joxette.reroute;
 
 import com.joxette.db.DuckDbSession;
 import com.joxette.db.SchemaManager;
+import com.joxette.erasure.ErasureLedger;
 import com.joxette.reroute.ChunkDiff.ChunkChanges;
 import com.joxette.reroute.ChunkDiff.EntityDelete;
 import com.joxette.reroute.ChunkDiff.EntityInsert;
@@ -21,7 +22,9 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * Applies one applied chunk's {@code known_entities} deltas (spec 11.9 as amended by the single-process delta, 5.3),
@@ -39,6 +42,14 @@ import java.util.TreeMap;
  * Otherwise its count is set to 1 and the result is approximate. Both follow-ups are conditional on
  * {@code message_count <= 0}, so an ingest increment landing in between is kept (a delete it prevents also makes the
  * result approximate).
+ *
+ * <p><b>Erasures.</b> The deltas run after the chunk's apply released its locks, so a GDPR delete can finish between
+ * the apply's commit and an id's {@code UPSERT}, which would register the erased id again. At the end, in one
+ * {@code synchronized(duckDB)} block, the ids the deltas inserted or updated are looked up in the erasure ledger and the
+ * registry rows of any hit are deleted. An erasure writes its ledger row on the shared connection before its locks and
+ * its lake delete, so one that finished before this check is seen here; one that starts after it deletes the registry
+ * row itself. No time filter is needed: the apply never inserts rows for an id erased before it, so a hit is an erasure
+ * made after the apply.
  */
 @Component
 public class KnownEntityDeltas {
@@ -86,22 +97,30 @@ public class KnownEntityDeltas {
             """;
 
     private final Connection duckDB;
+    private final ErasureLedger ledger;
     private final Instant processStart;
     /** Test seam: runs after the delete-at-zero {@code EXISTS}, before the correction, holding no monitor. */
     private volatile Runnable afterExists = () -> {};
+    /** Test seam: runs before the first delta write, holding no monitor (the chunk's locks are already released). */
+    private volatile Runnable beforeWrites = () -> {};
 
     @Autowired
-    public KnownEntityDeltas(Connection duckDB) {
-        this(duckDB, Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime()));
+    public KnownEntityDeltas(Connection duckDB, ErasureLedger ledger) {
+        this(duckDB, ledger, Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime()));
     }
 
-    KnownEntityDeltas(Connection duckDB, Instant processStart) {
+    KnownEntityDeltas(Connection duckDB, ErasureLedger ledger, Instant processStart) {
         this.duckDB = duckDB;
+        this.ledger = ledger;
         this.processStart = processStart;
     }
 
     void afterExists(Runnable hook) {
         this.afterExists = hook;
+    }
+
+    void beforeWrites(Runnable hook) {
+        this.beforeWrites = hook;
     }
 
     /** Per (type, id): what the chunk did to it. */
@@ -135,6 +154,8 @@ public class KnownEntityDeltas {
 
         boolean approximate = false;
         boolean stale = false;
+        beforeWrites.run();
+        Map<String, Set<String>> written = new TreeMap<>();
         for (Map.Entry<EntityKey, Change> e : byKey.entrySet()) {
             EntityKey key = e.getKey();
             Change c = e.getValue();
@@ -147,6 +168,7 @@ public class KnownEntityDeltas {
                 continue;
             }
             if (after == null) continue; // not registered and nothing inserted: nothing to correct
+            written.computeIfAbsent(key.type(), t -> new TreeSet<>()).add(key.entityId());
             if (after <= 0) {
                 Boolean hasRows;
                 try {
@@ -176,12 +198,51 @@ public class KnownEntityDeltas {
         }
 
         try {
+            dropErased(written);
+        } catch (SQLException | RuntimeException ex) {
+            log.warn("known_entities: checking the re-routed ids against the erasure ledger failed: {}", ex.getMessage());
+            stale = true;
+        }
+
+        try {
             if (overlappingRebuild(since)) approximate = true;
         } catch (SQLException ex) {
             log.warn("known_entities: reading known_entities_rebuilds failed: {}", ex.getMessage());
             approximate = true;
         }
         return new DeltaResult(approximate, stale);
+    }
+
+    /**
+     * Deletes the registry rows of the ids among {@code written} (type → ids the deltas inserted or updated) that the
+     * ledger lists as erased; one monitor hold for the lookups and the deletes. See the class comment.
+     */
+    private void dropErased(Map<String, Set<String>> written) throws SQLException {
+        if (ledger == null || written.isEmpty()) return;
+        synchronized (duckDB) {
+            try {
+                int dropped = 0;
+                for (Map.Entry<String, Set<String>> e : written.entrySet()) {
+                    Set<String> erased = ledger.erasedAmong(duckDB, e.getKey(), e.getValue());
+                    if (erased.isEmpty()) continue;
+                    try (PreparedStatement ps = duckDB.prepareStatement(
+                            "DELETE FROM known_entities WHERE entity_type = ? AND entity_id = ?")) {
+                        for (String id : erased) {
+                            ps.setString(1, e.getKey());
+                            ps.setString(2, id);
+                            dropped += ps.executeUpdate();
+                        }
+                    }
+                }
+                // never the ids: an erasure must not leave the erased id in the logs
+                if (dropped > 0) {
+                    log.info("known_entities: {} registry row(s) of ids erased during a re-route chunk removed", dropped);
+                }
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(duckDB, "known_entities erasure check");
+                throw e;
+            }
+        }
     }
 
     private static Map<EntityKey, Change> collect(ChunkChanges changes) {
