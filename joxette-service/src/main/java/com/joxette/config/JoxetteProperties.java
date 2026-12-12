@@ -29,6 +29,7 @@ public class JoxetteProperties {
     private Telemetry telemetry = new Telemetry();
     private Index index = new Index();
     private Timeline timeline = new Timeline();
+    private Reroute reroute = new Reroute();
 
     /**
      * This node's roles ({@code JOXETTE_ROLES}, comma-separated). Unset, empty or {@code all}
@@ -936,6 +937,78 @@ public class JoxetteProperties {
     // -----------------------------------------------------------------------
     // Replay
     // -----------------------------------------------------------------------
+
+    public Reroute getReroute() { return reroute; }
+    public void setReroute(Reroute reroute) { this.reroute = reroute; }
+
+    // -----------------------------------------------------------------------
+    // Re-route jobs (joxette.reroute.*)
+    // -----------------------------------------------------------------------
+
+    /** Tunables of re-route jobs (rebuilding recorded data under today's routing rules). */
+    public static class Reroute {
+        /** Longest explicit window; whole-topic jobs are not bound by it. */
+        private Duration maxWindow = Duration.ofDays(31);
+        /** Positions per segment of a window. */
+        private long maxWindowMessages = 10_000_000L;
+        /** Cap on the temporary tables of a segment. */
+        private DataSize tempMax = DataSize.ofGigabytes(4);
+        /** Upper bound of a chunk (chunks start at 2000). */
+        private int chunkMessages = 50_000;
+        /** Longest pause of a topic's recording per chunk. */
+        private Duration pauseMax = Duration.ofSeconds(2);
+        /** Minimum gap between two pauses; defaults to 5 x {@code pauseMax} when unset. */
+        private Duration pauseMinGap;
+        private Duration lockWait = Duration.ofMinutes(10);
+        private Duration applyEndWait = Duration.ofMinutes(10);
+        private Duration configSyncTimeout = Duration.ofMinutes(2);
+        private int maxChunkAttempts = 20;
+        /** Consecutive maintenance-queue enqueue failures before the job fails. */
+        private int maxEnqueueFailures = 10;
+        private int maxConcurrent = 1;
+        /** Days finished jobs are kept. */
+        private int historyDays = 90;
+
+        public Duration getMaxWindow() { return maxWindow; }
+        public void setMaxWindow(Duration maxWindow) { this.maxWindow = maxWindow; }
+
+        public long getMaxWindowMessages() { return maxWindowMessages; }
+        public void setMaxWindowMessages(long maxWindowMessages) { this.maxWindowMessages = maxWindowMessages; }
+
+        public DataSize getTempMax() { return tempMax; }
+        public void setTempMax(DataSize tempMax) { this.tempMax = tempMax; }
+
+        public int getChunkMessages() { return chunkMessages; }
+        public void setChunkMessages(int chunkMessages) { this.chunkMessages = chunkMessages; }
+
+        public Duration getPauseMax() { return pauseMax; }
+        public void setPauseMax(Duration pauseMax) { this.pauseMax = pauseMax; }
+
+        /** The configured gap, else 5 x {@code pauseMax}. */
+        public Duration getPauseMinGap() { return pauseMinGap != null ? pauseMinGap : pauseMax.multipliedBy(5); }
+        public void setPauseMinGap(Duration pauseMinGap) { this.pauseMinGap = pauseMinGap; }
+
+        public Duration getLockWait() { return lockWait; }
+        public void setLockWait(Duration lockWait) { this.lockWait = lockWait; }
+
+        public Duration getApplyEndWait() { return applyEndWait; }
+        public void setApplyEndWait(Duration applyEndWait) { this.applyEndWait = applyEndWait; }
+
+        public Duration getConfigSyncTimeout() { return configSyncTimeout; }
+        public void setConfigSyncTimeout(Duration configSyncTimeout) { this.configSyncTimeout = configSyncTimeout; }
+
+        public int getMaxChunkAttempts() { return maxChunkAttempts; }
+        public void setMaxChunkAttempts(int maxChunkAttempts) { this.maxChunkAttempts = maxChunkAttempts; }
+
+        public int getMaxEnqueueFailures() { return maxEnqueueFailures; }
+        public void setMaxEnqueueFailures(int maxEnqueueFailures) { this.maxEnqueueFailures = maxEnqueueFailures; }
+
+        public int getMaxConcurrent() { return maxConcurrent; }
+        public void setMaxConcurrent(int maxConcurrent) { this.maxConcurrent = maxConcurrent; }
+
+        public int getHistoryDays() { return historyDays; }
+        public void setHistoryDays(int historyDays) { this.historyDays = historyDays; }
+    }
 
     public static class Replay {
         /**

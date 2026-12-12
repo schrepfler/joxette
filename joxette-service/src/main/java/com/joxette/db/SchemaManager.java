@@ -163,6 +163,35 @@ public class SchemaManager {
             )""");
 
     /**
+     * Re-route jobs (spec 11.12): a plain config table of the process's database. {@code scope}, {@code source_types},
+     * {@code pinned}, {@code progress}, {@code counts} and {@code error} are JSON; {@code from_ts}/{@code to_ts} are NULL
+     * for a whole-topic job.
+     */
+    public static final String REROUTE_JOBS_DDL = """
+            CREATE TABLE IF NOT EXISTS reroute_jobs (
+                id                          VARCHAR PRIMARY KEY,
+                topic                       VARCHAR NOT NULL,
+                from_ts                     TIMESTAMPTZ,
+                to_ts                       TIMESTAMPTZ,
+                whole_topic                 BOOLEAN NOT NULL DEFAULT FALSE,
+                scope                       JSON NOT NULL,
+                source_types                JSON NOT NULL,
+                status                      VARCHAR NOT NULL,
+                node                        VARCHAR,
+                created_at                  TIMESTAMPTZ NOT NULL,
+                started_at                  TIMESTAMPTZ,
+                finished_at                 TIMESTAMPTZ,
+                pinned                      JSON,
+                progress                    JSON,
+                counts                      JSON,
+                known_entities_approximate  BOOLEAN NOT NULL DEFAULT FALSE,
+                known_entities_stale        BOOLEAN NOT NULL DEFAULT FALSE,
+                confirm_pre_ledger_erasures BOOLEAN NOT NULL DEFAULT FALSE,
+                cancel_requested            BOOLEAN NOT NULL DEFAULT FALSE,
+                error                       JSON
+            )""";
+
+    /**
      * The deletion-ledger tables of {@link #ERASURE_LEDGER_DDL}. A snapshot restore leaves them as they are (they are
      * stripped from the snapshot's {@code schema.sql} / {@code load.sql}): the ledger records what happened after the
      * snapshot too, which is exactly what a restore must not roll back.
@@ -607,6 +636,8 @@ public class SchemaManager {
                     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
                 """);
+
+            stmt.execute(REROUTE_JOBS_DDL);
 
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS export_jobs (
