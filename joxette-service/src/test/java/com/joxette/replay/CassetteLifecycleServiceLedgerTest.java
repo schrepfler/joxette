@@ -149,12 +149,13 @@ class CassetteLifecycleServiceLedgerTest {
         java.util.concurrent.atomic.AtomicBoolean watermarkDuringDelete = new java.util.concurrent.atomic.AtomicBoolean();
         com.joxette.index.EntityIndexScrubService scrub = new com.joxette.index.EntityIndexScrubService(duckDB, locks) {
             @Override
-            public long truncateEntityCassette(String type, java.util.Collection<String> mappedTopics) throws SQLException {
+            public long truncateEntityCassette(String type, java.util.Collection<String> mappedTopics,
+                                               SqlAction afterDelete) throws SQLException {
                 Instant start = Instant.now();
                 deleteStarted.set(start);
                 watermarkDuringDelete.set(ledger.latestTruncation(type).isPresent());
                 org.awaitility.Awaitility.await().until(() -> Instant.now().isAfter(start.plusMillis(5)));
-                return super.truncateEntityCassette(type, mappedTopics);
+                return super.truncateEntityCassette(type, mappedTopics, afterDelete);
             }
         };
         CassetteLifecycleService hooked = new CassetteLifecycleService(duckDB, new JoxetteProperties(), config,
@@ -163,6 +164,49 @@ class CassetteLifecycleServiceLedgerTest {
         hooked.truncateEntityCassette(TYPE);
         assertThat(watermarkDuringDelete).isFalse();
         assertThat(ledger.latestTruncation(TYPE)).hasValueSatisfying(t -> assertThat(t).isBeforeOrEqualTo(deleteStarted.get()));
+    }
+
+    /**
+     * Review S4: the watermark is written after the delete but while the truncate still holds the entity type's lock, so
+     * a re-route chunk can't take the lock in between and miss it. The lock is free again afterwards, also when the
+     * watermark write fails (503, the delete stays committed).
+     */
+    @org.junit.jupiter.params.ParameterizedTest(name = "watermark write fails: {0}")
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void theTruncateWatermarkIsWrittenWhileTheLocksAreHeld(boolean fails) throws Exception {
+        DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "1", 0, null, "feed", 0, 1, Instant.now(), Instant.now(), "k", new byte[0]);
+        String target = CompactionLockManager.targetForEntityType(TYPE);
+        java.util.concurrent.atomic.AtomicReference<Boolean> lockFreeAtWatermark = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Long> rowsAtWatermark = new java.util.concurrent.atomic.AtomicReference<>();
+        service.setErasureLedger(new ErasureLedger(duckDB, new JoxetteProperties()) {
+            @Override
+            public int recordTruncation(String entityType, Instant truncatedAt) throws SQLException {
+                boolean free = locks.tryAcquireExclusive(target);
+                if (free) locks.releaseExclusive(target);
+                lockFreeAtWatermark.set(free);
+                try {
+                    rowsAtWatermark.set(count("SELECT count(*) FROM lake.main.entity_" + TYPE));
+                } catch (Exception e) {
+                    throw new SQLException(e);
+                }
+                if (fails) throw new SQLException("simulated");
+                return super.recordTruncation(entityType, truncatedAt);
+            }
+        });
+
+        if (fails) {
+            assertThatThrownBy(() -> service.truncateEntityCassette(TYPE))
+                    .isInstanceOfSatisfying(UpstreamUnavailableException.class,
+                            e -> assertThat(e.reason()).isEqualTo("truncation-not-recorded"));
+        } else {
+            assertThat(service.truncateEntityCassette(TYPE)).isEqualTo(1);
+            assertThat(ledger.latestTruncation(TYPE)).isPresent();
+        }
+
+        assertThat(lockFreeAtWatermark.get()).as("entity lock free while the watermark was written").isFalse();
+        assertThat(rowsAtWatermark.get()).as("rows left when the watermark was written").isZero();
+        assertThat(locks.tryAcquireExclusive(target)).as("lock released afterwards").isTrue();
+        locks.releaseExclusive(target);
     }
 
     @Test

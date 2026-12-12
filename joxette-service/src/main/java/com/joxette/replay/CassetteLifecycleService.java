@@ -315,7 +315,8 @@ public class CassetteLifecycleService {
      * conflicting).
      *
      * <p>Spec 11.8: the truncation watermark (taken before the delete) is written to the deletion ledger after the delete
-     * succeeded; if that write fails the request answers 503 {@code reason: "truncation-not-recorded"} and is repeated.
+     * committed, while the truncate still holds its locks, so a re-route chunk can't take them in between and miss the
+     * watermark; if that write fails the request answers 503 {@code reason: "truncation-not-recorded"} and is repeated.
      *
      * @return number of rows deleted
      */
@@ -326,19 +327,25 @@ public class CassetteLifecycleService {
                 .map(com.joxette.management.EntitySourceConfig::topic).toList();
         // taken BEFORE the delete: rows recorded while it runs survive it and must stay above the watermark
         Instant truncatedAt = Instant.now();
-        long deleted = indexScrub.truncateEntityCassette(entityType, mappedTopics);
-        // Spec 11.8: the watermark is written after the delete succeeded; a repeat deletes nothing more and writes it.
-        if (erasureLedger != null) {
+        Exception[] notRecorded = {null};
+        // Spec 11.8: the watermark is written after the delete committed, still under the truncate's locks (a re-route
+        // chunk taking them in between would miss it and re-insert truncated rows); a repeat deletes nothing more and
+        // writes it.
+        long deleted = indexScrub.truncateEntityCassette(entityType, mappedTopics, () -> {
+            if (erasureLedger == null) return;
             try {
                 if (erasureLedger.recordTruncation(entityType, truncatedAt) == 0) {
                     log.warn("Entity cassette '{}' was truncated but has no entity_type_configs row: no truncation "
                             + "watermark was written", entityType);
                 }
             } catch (SQLException | RuntimeException e) {
-                throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
-                        + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
-                        + "repeat the truncate", e).withReason("truncation-not-recorded");
+                notRecorded[0] = e;   // reported below, with the deleted row count
             }
+        });
+        if (notRecorded[0] != null) {
+            throw new com.joxette.api.error.UpstreamUnavailableException("Entity cassette '" + entityType
+                    + "' was truncated (" + deleted + " rows) but its truncation watermark could not be recorded; "
+                    + "repeat the truncate", notRecorded[0]).withReason("truncation-not-recorded");
         }
         return deleted;
     }
