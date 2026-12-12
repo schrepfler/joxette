@@ -62,7 +62,7 @@ public final class StreamSql {
      * column of every row in the window carried through the dedup window, then ORDER BY ... LIMIT). Same answers, far
      * slower on a large window; the exactness tests compare the two.
      */
-    public StreamSql withWideEvents() {
+    StreamSql withWideEvents() {
         return new StreamSql(lanesFromGeneralEnabled, predicates, true);
     }
 
@@ -315,7 +315,11 @@ public final class StreamSql {
          .param("CAST(? AS INTEGER)", limit);
         // (2) the late fetch: the page's rows joined back to src on their key, kafka_timestamp (the hash join's min/max
         // filter prunes the second scan to the page's span) and recorded_at (the very copy the dedup kept); copies that
-        // share even their recorded_at are one row again, as the window made them
+        // share even their recorded_at are one row again, as the window made them.
+        // The join doesn't re-check the filters or find: of twins sharing key, kafka_timestamp and recorded_at but not
+        // their content, it may return one the filters dropped. Accepted: CassetteBatchWriter stamps a whole batch with
+        // one recorded_at, so in-batch twins are byte-identical, and twins from different nodes in the same microsecond
+        // are vanishingly rare. (StreamSqlEventsPlanTest guards the pruning.)
         s.text(") SELECT topic, kafka_partition, kafka_offset, epoch_us(kafka_timestamp) AS ts_us, epoch_us(recorded_at) AS ra_us, "
                 + KEY_TEXT + " AS key_text, message_type, ");
         value(s, q.lanesBy());
