@@ -346,6 +346,42 @@ describe('cancelling abandoned reads', () => {
     expect(streamQueryId(q)).not.toContain('requestId')
   })
 
+  it('an aborted /record or /matchers read sends no requestId and posts no cancel', async () => {
+    const ev = {
+      topic: 'orders', partition: 1, offset: 7, timestamp: '2026-12-06T10:00:00Z', recordedAt: '', key: null,
+      messageType: null, lane: 'orders', colour: null, entity: null, preview: null,
+    }
+    const { fn } = pendingFetch()
+    const recordCtrl = new AbortController()
+    const record = streamTimelineApi.eventRecord(ev, src, recordCtrl.signal)
+    const matchersCtrl = new AbortController()
+    const matchers = streamTimelineApi.matchers(['a'], 'order', matchersCtrl.signal)
+    expect(requestIdOf(fn.mock.calls[0][0] as string)).toBeNull()
+    expect(requestIdOf(fn.mock.calls[1][0] as string)).toBeNull()
+    recordCtrl.abort()
+    matchersCtrl.abort()
+    await expect(record).rejects.toThrow()
+    await expect(matchers).rejects.toThrow()
+    expect(cancels(fn)).toHaveLength(0)
+  })
+
+  it.each([
+    ['density', (s: AbortSignal) => streamTimelineApi.density(q, 0, 60_000, 60, s)],
+    ['events', (s: AbortSignal) => streamTimelineApi.events(q, 0, 1, {}, s)],
+    ['values', (s: AbortSignal) => streamTimelineApi.values(src, [], 'partition', 0, 1, {}, s)],
+    ['range', (s: AbortSignal) => streamTimelineApi.range(src, s)],
+    ['fields', (s: AbortSignal) => streamTimelineApi.fields(src, 0, 1, 10, s)],
+    ['header-keys', (s: AbortSignal) => streamTimelineApi.headerKeys(src, 0, 1, {}, s)],
+  ])('%s is cancellable', async (_name, read) => {
+    const { fn } = pendingFetch()
+    const ctrl = new AbortController()
+    const pending = read(ctrl.signal)
+    expect(requestIdOf(fn.mock.calls[0][0] as string)).not.toBeNull()
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+    expect(cancels(fn)).toHaveLength(1)
+  })
+
   it('swallows a failing cancel', async () => {
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)

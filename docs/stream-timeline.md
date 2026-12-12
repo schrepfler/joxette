@@ -29,10 +29,12 @@ query; a proxy may even keep its upstream connection open. So the browser says s
 round-trips is 400 on field `requestId`; an id still in use is 409, so one request can never cancel another), and
 `POST /v1/timeline/requests/{id}/cancel` (no body) cancels that request: a statement still queued is skipped, a running one gets
 `Statement.cancel()`. The request then ends with 503 `ERR_REQUEST_CANCELLED` (Joxette has no 499; the client has gone, so
-the body is best effort), logged at DEBUG, and `joxette.timeline.requests.cancelled{endpoint}` counts it. The UI's
-`getJson` adds a fresh `crypto.randomUUID()` to the URL whenever it is given an `AbortSignal` (after any cache key was
-derived: the id never enters TanStack Query keys or `streamQueryId`), and on an abort before the response arrives sends
-the cancel POST with `keepalive: true` and no headers or body, ignoring its outcome. Both are CORS-simple requests: a
+the body is best effort), logged at DEBUG, and `joxette.timeline.requests.cancelled{endpoint}` counts it: the counter counts requests that
+ended cancelled, so a cancel that arrives after the request's last statement (the read then answers normally) leaves no
+trace, nor does one for an unknown id. The UI's
+`getJson` adds a fresh `crypto.randomUUID()` to the URL of these six reads (`cancellable`) whenever it is given an
+`AbortSignal`, after any cache key was derived (the id never enters TanStack Query keys or `streamQueryId`); `/matchers`
+and `/record` never carry an id or send a cancel. On an abort before the response arrives it sends the cancel POST with `keepalive: true` and no headers or body, ignoring its outcome. Both are CORS-simple requests: a
 custom header would have made every cross-origin timeline GET preflighted (the preflight cache is per URL). The cancel
 needs no `X-API-Key` (see [security.md](security.md)). Without `requestId` nothing changes. At most 1024
 requests are cancellable at once; past that a request runs uncancellable and a WARN is logged (at most once a minute).
