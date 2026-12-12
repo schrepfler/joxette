@@ -1,6 +1,7 @@
 package com.joxette.replay;
 
 import com.joxette.config.JoxetteProperties;
+import com.joxette.management.RuleListVersion;
 import com.joxette.index.ConflictReporter;
 import com.joxette.index.IndexConfigRepository;
 import com.joxette.index.IndexedFieldConfig;
@@ -27,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -215,6 +217,13 @@ public class MessageRouter {
             plans.put(topic, plan);
         }
 
+        Set<String> pinTopics = new TreeSet<>(planTopics);
+        pinTopics.addAll(topicMatchers.keySet());
+        Map<String, TopicPin> pins = new HashMap<>();
+        for (String topic : pinTopics) {
+            pins.put(topic, buildPin(topic, topicModes, entityBuckets, topicSourceEntries, topicMatchers, fields, plans));
+        }
+
         this.tables = new RoutingTables(
                 Map.copyOf(topicModes),
                 Map.copyOf(entityBuckets),
@@ -222,6 +231,7 @@ public class MessageRouter {
                 Map.copyOf(topicMatchers),
                 Map.copyOf(routing),
                 Map.copyOf(plans),
+                Map.copyOf(pins),
                 (this.tables == null ? 0L : this.tables.generation()) + 1);
         for (Runnable listener : reloadListeners) {
             // a throwing listener must not escape reload(): the config watcher actors calling it would stop
@@ -237,6 +247,35 @@ public class MessageRouter {
                 topicSourceEntries.values().stream().mapToInt(List::size).sum(),
                 topicMatchers.values().stream().mapToInt(List::size).sum(),
                 plans.values().stream().filter(p -> !p.isEmpty()).count());
+    }
+
+    /** A topic's routing inputs as of one routing generation (see {@link RoutingSnapshot#pinnable}). */
+    public record TopicPin(long generation, String mode, String stamp, Map<String, Integer> bucketCounts,
+                           Map<String, String> versions) {}
+
+    private TopicPin buildPin(String topic, Map<String, TopicMode> modes, Map<String, Integer> buckets,
+                              Map<String, List<EntitySourceEntry>> sources, Map<String, List<TopicMatcherConfig>> tagging,
+                              Map<String, List<IndexedFieldConfig>> fields, Map<String, TopicIndexPlan> plans) {
+        return buildPin(topic, modes, buckets, sources, tagging, fields, plans,
+                this.tables == null ? 1L : this.tables.generation() + 1);
+    }
+
+    private static TopicPin buildPin(String topic, Map<String, TopicMode> modes, Map<String, Integer> buckets,
+                                     Map<String, List<EntitySourceEntry>> sources,
+                                     Map<String, List<TopicMatcherConfig>> tagging,
+                                     Map<String, List<IndexedFieldConfig>> fields, Map<String, TopicIndexPlan> plans,
+                                     long generation) {
+        Map<String, Integer> bucketCounts = new TreeMap<>();
+        Map<String, String> versions = new TreeMap<>();
+        for (EntitySourceEntry e : sources.getOrDefault(topic, List.of())) {
+            bucketCounts.put(e.entityType(), buckets.getOrDefault(e.entityType(), 0));
+            versions.put("entity:" + e.entityType(), RuleListVersion.entityMatchers(e.matchers()));
+        }
+        versions.put("tagging", RuleListVersion.taggingRules(tagging.getOrDefault(topic, List.of())));
+        versions.put("index", RuleListVersion.indexedFields(fields.getOrDefault(topic, List.of())));
+        TopicIndexPlan plan = plans.get(topic);
+        return new TopicPin(generation, modes.getOrDefault(topic, TopicMode.GENERAL).getValue(),
+                plan == null || plan.isEmpty() ? null : plan.stamp(), Map.copyOf(bucketCounts), Map.copyOf(versions));
     }
 
     /**
@@ -295,6 +334,18 @@ public class MessageRouter {
         /** The routing generation this snapshot was taken at. */
         public long generation() {
             return t.generation();
+        }
+
+        /**
+         * What the tables of this snapshot route {@code topic} by, consistent with {@link #generation()}: the topic's
+         * mode, current stamp, bucket counts of the entity types it feeds and the rule-list versions
+         * ({@code entity:<type>}, {@code tagging}, {@code index}). A topic without any config yields the empty values.
+         */
+        public TopicPin pinnable(String topic) {
+            TopicPin pin = t.pins().get(topic);
+            if (pin != null) return pin;
+            return buildPin(topic, t.topicModes(), t.entityBuckets(), t.topicSourceEntries(), t.topicMatchers(),
+                    Map.of(), t.plans(), t.generation());
         }
 
         public RouteDecision route(KafkaMessage message) {
@@ -484,8 +535,10 @@ public class MessageRouter {
             Map<String, List<TopicMatcherConfig>> topicMatchers,
             Map<String, TopicIndexPlan> routing,
             Map<String, TopicIndexPlan> plans,
+            Map<String, TopicPin> pins,
             long generation) {
 
-        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0L);
+        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), 0L);
     }
 }

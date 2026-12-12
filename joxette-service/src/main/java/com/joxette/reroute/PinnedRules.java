@@ -27,11 +27,24 @@ public record PinnedRules(
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
-    public static PinnedRules capture(MessageRouter router, ConfigRepository config, IndexConfigRepository index,
-                                      String topic) throws SQLException {
-        // generation first: a reload racing the reads below only makes the pin older than the data, which is safe
-        long generation = router.generation();
-        String mode = config.findTopic(topic).map(t -> t.mode().getValue()).orElse(TopicMode.GENERAL.getValue());
+    /** Everything comes from one router snapshot, so the generation and the rules it pins always agree. */
+    public static PinnedRules capture(MessageRouter router, String topic) {
+        MessageRouter.RoutingSnapshot snapshot = router.snapshot();
+        MessageRouter.TopicPin pin = snapshot.pinnable(topic);
+        return new PinnedRules(topic, snapshot.generation(), pin.mode(), pin.stamp(), pin.bucketCounts(), pin.versions());
+    }
+
+    /**
+     * False once the topic's mode, stamp, routed types' bucket counts or any rule-list version differ from the pin,
+     * in the router's current tables or (so a save supersedes before the reload lands) in storage. The generation is
+     * not compared.
+     */
+    public boolean stillCurrent(MessageRouter router, ConfigRepository config, IndexConfigRepository index)
+            throws SQLException {
+        MessageRouter.TopicPin now = router.snapshot().pinnable(topic);
+        if (!matches(now.mode(), now.bucketCounts(), now.versions())) return false;
+        if (!java.util.Objects.equals(stamp, now.stamp())) return false;
+        String storedMode = config.findTopic(topic).map(t -> t.mode().getValue()).orElse(TopicMode.GENERAL.getValue());
         Map<String, Integer> buckets = new TreeMap<>();
         Map<String, String> versions = new TreeMap<>();
         for (EntityTypeConfig type : config.listEntityTypes()) {
@@ -44,18 +57,11 @@ public record PinnedRules(
         }
         versions.put("tagging", RuleListVersion.taggingRules(config.listTopicMatchers(topic)));
         versions.put("index", RuleListVersion.indexedFields(index.listFields(topic)));
-        return new PinnedRules(topic, generation, mode, router.currentStamp(topic), buckets, versions);
+        return matches(storedMode, buckets, versions);
     }
 
-    /**
-     * False once the topic's mode, stamp, routed types' bucket counts or any rule-list version differ from the pin
-     * (the job is then SUPERSEDED). The generation is not compared.
-     */
-    public boolean stillCurrent(MessageRouter router, ConfigRepository config, IndexConfigRepository index)
-            throws SQLException {
-        PinnedRules now = capture(router, config, index, topic);
-        return mode.equals(now.mode) && java.util.Objects.equals(stamp, now.stamp)
-                && bucketCounts.equals(now.bucketCounts) && versions.equals(now.versions);
+    private boolean matches(String otherMode, Map<String, Integer> otherBuckets, Map<String, String> otherVersions) {
+        return mode.equals(otherMode) && bucketCounts.equals(otherBuckets) && versions.equals(otherVersions);
     }
 
     public String toJson() {
