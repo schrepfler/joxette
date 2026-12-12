@@ -102,6 +102,7 @@ public class TopicRecorder {
     private final Duration batchTimeout;
     private final MessageRouter router;
     private final KnownEntitiesRepository knownEntities;
+    private final InFlightBatches inFlight;
     private final boolean seekToEarliest;
     private final Instant seekToTimestamp;
     private final JoxetteMetrics.RecordingMetrics meters;
@@ -153,8 +154,10 @@ public class TopicRecorder {
             MessageRouter router,
             KnownEntitiesRepository knownEntities,
             String startFrom,
-            JoxetteMetrics joxetteMetrics) {
+            JoxetteMetrics joxetteMetrics,
+            InFlightBatches inFlight) {
         this.topic             = topic;
+        this.inFlight          = inFlight;
         this.assignedPartition = assignedPartition;
         this.writeChannel      = writeChannel;
         this.joxetteMetrics    = joxetteMetrics;
@@ -198,8 +201,24 @@ public class TopicRecorder {
             KnownEntitiesRepository knownEntities,
             String startFrom,
             JoxetteMetrics joxetteMetrics) {
+        this(topic, baseSettings, writeChannel, batchSize, batchTimeoutMs,
+             router, knownEntities, startFrom, joxetteMetrics, new InFlightBatches());
+    }
+
+    /** As above, counting this recorder's batches in {@code inFlight}. */
+    public TopicRecorder(
+            String topic,
+            ConsumerSettings<String, byte[]> baseSettings,
+            DuckLakeWriteChannel writeChannel,
+            int batchSize,
+            long batchTimeoutMs,
+            MessageRouter router,
+            KnownEntitiesRepository knownEntities,
+            String startFrom,
+            JoxetteMetrics joxetteMetrics,
+            InFlightBatches inFlight) {
         this(topic, null, baseSettings, writeChannel, batchSize, batchTimeoutMs,
-             router, knownEntities, startFrom, joxetteMetrics);
+             router, knownEntities, startFrom, joxetteMetrics, inFlight);
     }
 
     /**
@@ -218,8 +237,25 @@ public class TopicRecorder {
             KnownEntitiesRepository knownEntities,
             String startFrom,
             JoxetteMetrics joxetteMetrics) {
+        this(topic, partition, baseSettings, writeChannel, batchSize, batchTimeoutMs,
+             router, knownEntities, startFrom, joxetteMetrics, new InFlightBatches());
+    }
+
+    /** As above, counting this recorder's batches in {@code inFlight}. */
+    public TopicRecorder(
+            String topic,
+            int partition,
+            ConsumerSettings<String, byte[]> baseSettings,
+            DuckLakeWriteChannel writeChannel,
+            int batchSize,
+            long batchTimeoutMs,
+            MessageRouter router,
+            KnownEntitiesRepository knownEntities,
+            String startFrom,
+            JoxetteMetrics joxetteMetrics,
+            InFlightBatches inFlight) {
         this(topic, (Integer) partition, baseSettings, writeChannel, batchSize, batchTimeoutMs,
-             router, knownEntities, startFrom, joxetteMetrics);
+             router, knownEntities, startFrom, joxetteMetrics, inFlight);
     }
 
     // -----------------------------------------------------------------------
@@ -389,7 +425,7 @@ public class TopicRecorder {
             PipelineObservations.linkProducers(records);
 
             Observation route = PipelineObservations.route(observations, topic).start();
-            WriteBatch wb;
+            WriteBatch wb = null;
             try (Observation.Scope ignoredRoute = route.openScope()) {
                 wb = buildWriteBatch(records);
                 route.highCardinalityKeyValue("general.records", Integer.toString(wb.generalRecords().size()));
@@ -399,6 +435,7 @@ public class TopicRecorder {
                     route.highCardinalityKeyValue("index.members", Integer.toString(wb.indexPlan().members()));
                 }
             } catch (RuntimeException e) {
+                if (wb != null) inFlight.exit(topic, wb.routingGeneration());
                 route.error(e);
                 throw e;
             } finally {
@@ -412,7 +449,12 @@ public class TopicRecorder {
             // consumer alive (heartbeats via its own poll calls) and paused
             // (no new data buffered) while this thread waits.
             if (!writeChannel.isHealthy()) {
-                waitForSinkRecovery(label);
+                try {
+                    waitForSinkRecovery(label);
+                } catch (Throwable t) {
+                    inFlight.exit(topic, wb.routingGeneration());   // abandoned before submit
+                    throw t;
+                }
             }
             submitWriteBatch(wb.withParent(batch));
             pendingCommit.set(buildOffsets(wb.sourceRecords()));
@@ -440,6 +482,18 @@ public class TopicRecorder {
 
         // One routing snapshot for the whole batch (spec 5.1): one plan, one stamp, one from_json schema.
         MessageRouter.RoutingSnapshot routing = router.snapshot();
+        long generation = routing.generation();
+        inFlight.enter(topic, generation);
+        try {
+            return buildWriteBatch(batch, routing, generation);
+        } catch (RuntimeException | Error e) {
+            inFlight.exit(topic, generation);   // abandoned before submit
+            throw e;
+        }
+    }
+
+    private WriteBatch buildWriteBatch(List<ConsumerRecord<String, byte[]>> batch, MessageRouter.RoutingSnapshot routing,
+                                       long generation) {
         TopicIndexPlan plan = routing.plan(topic);
         boolean indexing = router.indexEnabled() && !plan.isEmpty();
 
@@ -475,7 +529,7 @@ public class TopicRecorder {
         lastIngestNanos = System.nanoTime();
 
         return WriteBatch.of(topic, batch, generalRecords, generalMessageTypes, entityItems, generalMetadata,
-                indexing ? plan : null);
+                indexing ? plan : null, generation);
     }
 
     /**
@@ -525,7 +579,15 @@ public class TopicRecorder {
      * Submits a (possibly coalesced) {@link WriteBatch} to DuckDB and upserts
      * discovered entity routes into {@code known_entities}.
      */
-    private void submitWriteBatch(WriteBatch wb) throws Exception {
+    void submitWriteBatch(WriteBatch wb) throws Exception {
+        try {
+            submitAndRegister(wb);
+        } finally {
+            inFlight.exit(topic, wb.routingGeneration());
+        }
+    }
+
+    private void submitAndRegister(WriteBatch wb) throws Exception {
         int recordCount = wb.sourceRecords().size();
         int generalCount = wb.generalRecords().size();
         int entityCount  = wb.entityItems().size();

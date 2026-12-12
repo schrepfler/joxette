@@ -95,6 +95,7 @@ public class TopicLifecycleActor {
     // applies automatically on exception from the running behavior.
     // -------------------------------------------------------------------------
 
+    /** As {@link #create} with a private in-flight counter (tests that don't observe it). */
     public static Behavior<Cmd> create(
             String topic,
             String startFrom,
@@ -107,6 +108,23 @@ public class TopicLifecycleActor {
             KnownEntitiesRepository knownEntities,
             Executor vtExecutor,
             JoxetteMetrics joxetteMetrics) {
+        return create(topic, startFrom, startedAt, props, brokerFactory, brokerId, writeChannel, router, knownEntities,
+                new InFlightBatches(), vtExecutor, joxetteMetrics);
+    }
+
+    public static Behavior<Cmd> create(
+            String topic,
+            String startFrom,
+            Instant startedAt,
+            JoxetteProperties props,
+            BrokerConnectionFactory brokerFactory,
+            String brokerId,
+            DuckLakeWriteChannel writeChannel,
+            MessageRouter router,
+            KnownEntitiesRepository knownEntities,
+            InFlightBatches inFlight,
+            Executor vtExecutor,
+            JoxetteMetrics joxetteMetrics) {
 
         JoxetteProperties.Recording cfg = props.getRecording();
         // Declared here (in create(), NOT inside the Behaviors.setup lambda below) so it
@@ -117,7 +135,7 @@ public class TopicLifecycleActor {
         long[] generation = {0};
         Behavior<Cmd> coreBehavior = Behaviors.setup(ctx ->
                 starting(ctx, topic, startFrom, startedAt, props, brokerFactory, brokerId,
-                         writeChannel, router, knownEntities, vtExecutor, joxetteMetrics, ++generation[0]));
+                         writeChannel, router, knownEntities, inFlight, vtExecutor, joxetteMetrics, ++generation[0]));
 
         return Behaviors.supervise(coreBehavior)
                 .onFailure(Exception.class, SupervisorStrategy.restartWithBackoff(
@@ -142,6 +160,7 @@ public class TopicLifecycleActor {
             DuckLakeWriteChannel writeChannel,
             MessageRouter router,
             KnownEntitiesRepository knownEntities,
+            InFlightBatches inFlight,
             Executor vtExecutor,
             JoxetteMetrics joxetteMetrics,
             long myGeneration) {
@@ -171,7 +190,7 @@ public class TopicLifecycleActor {
             TopicRecorder recorder = new TopicRecorder(
                     topic, partition, baseSettings, writeChannel,
                     cfg.getBatchSize(), cfg.getBatchTimeoutMs(),
-                    router, knownEntities, startFrom, joxetteMetrics);
+                    router, knownEntities, startFrom, joxetteMetrics, inFlight);
             recorders.add(recorder);
 
             ctx.pipeToSelf(
@@ -195,7 +214,7 @@ public class TopicLifecycleActor {
         writeChannel.resetSinkState();
 
         return recording(ctx, topic, startFrom, startedAt, recorders,
-                         props, brokerFactory, brokerId, writeChannel, router, knownEntities,
+                         props, brokerFactory, brokerId, writeChannel, router, knownEntities, inFlight,
                          vtExecutor, joxetteMetrics, myGeneration);
     }
 
@@ -211,6 +230,7 @@ public class TopicLifecycleActor {
             DuckLakeWriteChannel writeChannel,
             MessageRouter router,
             KnownEntitiesRepository knownEntities,
+            InFlightBatches inFlight,
             Executor vtExecutor,
             JoxetteMetrics joxetteMetrics,
             long myGeneration) {

@@ -117,6 +117,7 @@ public class RecordingCoordinatorActor {
             DuckLakeWriteChannel writeChannel,
             MessageRouter router,
             KnownEntitiesRepository knownEntities,
+            InFlightBatches inFlight,
             Executor vtExecutor,
             JoxetteMetrics joxetteMetrics) {
 
@@ -126,7 +127,7 @@ public class RecordingCoordinatorActor {
         AtomicLong spawnGen = new AtomicLong(0);
         return Behaviors.setup(ctx ->
                 coordinator(ctx, new HashMap<>(), new HashMap<>(), spawnGen,
-                            props, brokerFactory, configRepo, writeChannel, router, knownEntities,
+                            props, brokerFactory, configRepo, writeChannel, router, knownEntities, inFlight,
                             vtExecutor, joxetteMetrics));
     }
 
@@ -145,6 +146,7 @@ public class RecordingCoordinatorActor {
             DuckLakeWriteChannel writeChannel,
             MessageRouter router,
             KnownEntitiesRepository knownEntities,
+            InFlightBatches inFlight,
             Executor vtExecutor,
             JoxetteMetrics joxetteMetrics) {
 
@@ -160,7 +162,7 @@ public class RecordingCoordinatorActor {
                             TopicLifecycleActor.create(
                                     msg.topic(), msg.startFrom(), Instant.now(),
                                     props, brokerFactory, brokerId,
-                                    writeChannel, router, knownEntities, vtExecutor, joxetteMetrics),
+                                    writeChannel, router, knownEntities, inFlight, vtExecutor, joxetteMetrics),
                             "topic-" + sanitizeName(msg.topic()) + "-" + spawnGen.incrementAndGet());
                     ctx.watchWith(child, new ChildStopped(msg.topic(), null));
                     children.put(msg.topic(), child);
@@ -207,7 +209,7 @@ public class RecordingCoordinatorActor {
                             TopicLifecycleActor.create(
                                     msg.topic(), startFrom, Instant.now(),
                                     props, brokerFactory, brokerId,
-                                    writeChannel, router, knownEntities, vtExecutor, joxetteMetrics),
+                                    writeChannel, router, knownEntities, inFlight, vtExecutor, joxetteMetrics),
                             "topic-" + sanitizeName(msg.topic()) + "-" + spawnGen.incrementAndGet());
                     ctx.watchWith(child, new ChildStopped(msg.topic(), null));
                     children.put(msg.topic(), child);
@@ -273,7 +275,7 @@ public class RecordingCoordinatorActor {
                             ActorRef<TopicLifecycleActor.Cmd> child = ctx.spawn(
                                     TopicLifecycleActor.create(topic, startFrom, Instant.now(),
                                             props, brokerFactory, brokerId, writeChannel, router,
-                                            knownEntities, vtExecutor, joxetteMetrics),
+                                            knownEntities, inFlight, vtExecutor, joxetteMetrics),
                                     "topic-" + sanitizeName(topic) + "-" + spawnGen.incrementAndGet());
                             ctx.watchWith(child, new ChildStopped(topic, null));
                             children.put(topic, child);

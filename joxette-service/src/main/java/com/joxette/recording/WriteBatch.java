@@ -52,8 +52,17 @@ public record WriteBatch(
         CompletableFuture<WriteResult> result,
         Observation parent,                                     // joxette.batch observation; null when untraced
         List<IndexedMetadata> generalMetadata,                  // parallel to generalRecords; null = no index
-        TopicIndexPlan indexPlan                                // null = no index
+        TopicIndexPlan indexPlan,                               // null = no index
+        long routingGeneration                                  // MessageRouter generation the batch was routed under; 0 = unknown
 ) {
+
+    public WriteBatch(String topic, Set<TopicPartition> partitions, List<ConsumerRecord<String, byte[]>> sourceRecords,
+                      List<ConsumerRecord<String, byte[]>> generalRecords, List<String> generalMessageTypes,
+                      List<EntityWriteItem> entityItems, CompletableFuture<WriteResult> result, Observation parent,
+                      List<IndexedMetadata> generalMetadata, TopicIndexPlan indexPlan) {
+        this(topic, partitions, sourceRecords, generalRecords, generalMessageTypes, entityItems, result, parent,
+                generalMetadata, indexPlan, 0L);
+    }
 
     public WriteBatch(String topic, Set<TopicPartition> partitions, List<ConsumerRecord<String, byte[]>> sourceRecords,
                       List<ConsumerRecord<String, byte[]>> generalRecords, List<String> generalMessageTypes,
@@ -71,7 +80,7 @@ public record WriteBatch(
     /** Same batch (same result future) with {@code parent} as the trace parent for its write span. */
     public WriteBatch withParent(Observation parent) {
         return new WriteBatch(topic, partitions, sourceRecords, generalRecords, generalMessageTypes, entityItems, result,
-                parent, generalMetadata, indexPlan);
+                parent, generalMetadata, indexPlan, routingGeneration);
     }
 
     public static WriteBatch of(String topic, List<ConsumerRecord<String, byte[]>> sourceRecords,
@@ -84,12 +93,19 @@ public record WriteBatch(
                                 List<ConsumerRecord<String, byte[]>> generalRecords, List<String> generalMessageTypes,
                                 List<EntityWriteItem> entityItems, List<IndexedMetadata> generalMetadata,
                                 TopicIndexPlan indexPlan) {
+        return of(topic, sourceRecords, generalRecords, generalMessageTypes, entityItems, generalMetadata, indexPlan, 0L);
+    }
+
+    public static WriteBatch of(String topic, List<ConsumerRecord<String, byte[]>> sourceRecords,
+                                List<ConsumerRecord<String, byte[]>> generalRecords, List<String> generalMessageTypes,
+                                List<EntityWriteItem> entityItems, List<IndexedMetadata> generalMetadata,
+                                TopicIndexPlan indexPlan, long routingGeneration) {
         Set<TopicPartition> partitions = sourceRecords.stream()
                 .map(r -> new TopicPartition(r.topic(), r.partition()))
                 .collect(Collectors.toUnmodifiableSet());
         return new WriteBatch(topic, partitions, List.copyOf(sourceRecords), generalRecords, generalMessageTypes,
                 entityItems, new CompletableFuture<>(), null,
-                generalMetadata == null ? null : Collections.unmodifiableList(new ArrayList<>(generalMetadata)), indexPlan);
+                generalMetadata == null ? null : Collections.unmodifiableList(new ArrayList<>(generalMetadata)), indexPlan, routingGeneration);
     }
 
     /** The metadata of general record {@code i}, or null without an index. */
@@ -160,7 +176,7 @@ public record WriteBatch(
                     .filter(item -> item.message().partition() == partition)
                     .collect(Collectors.toList());
             subBatches.add(WriteBatch.of(topic, entry.getValue(), partitionGeneralRecords, partitionGeneralMessageTypes,
-                    partitionEntityItems, partitionMetadata, indexPlan).withParent(parent));
+                    partitionEntityItems, partitionMetadata, indexPlan, routingGeneration).withParent(parent));
         }
         return subBatches;
     }
@@ -190,7 +206,8 @@ public record WriteBatch(
                 List.copyOf(src), List.copyOf(gen), List.copyOf(types),
                 List.copyOf(ent), new CompletableFuture<>(), parent,
                 metadata == null ? null : Collections.unmodifiableList(metadata),
-                indexPlan != null ? indexPlan : other.indexPlan);
+                indexPlan != null ? indexPlan : other.indexPlan,
+                Math.min(routingGeneration, other.routingGeneration));
     }
 
     private static String stampOf(TopicIndexPlan plan) {

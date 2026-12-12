@@ -221,7 +221,8 @@ public class MessageRouter {
                 Map.copyOf(topicSourceEntries),
                 Map.copyOf(topicMatchers),
                 Map.copyOf(routing),
-                Map.copyOf(plans));
+                Map.copyOf(plans),
+                (this.tables == null ? 0L : this.tables.generation()) + 1);
         for (Runnable listener : reloadListeners) {
             // a throwing listener must not escape reload(): the config watcher actors calling it would stop
             try {
@@ -269,6 +270,14 @@ public class MessageRouter {
         return due[0];
     }
 
+    /**
+     * The generation of the published routing tables: 0 before the first reload, +1 per successful {@link #reload()}.
+     * Compared as a lower bound (a batch routed under generation g saw at least the rules of reload g).
+     */
+    public long generation() {
+        return tables.generation();
+    }
+
     /** The current routing tables, fixed for one batch (spec 5.1): a reload never splits a batch across two configs. */
     public RoutingSnapshot snapshot() {
         return new RoutingSnapshot(tables);
@@ -281,6 +290,11 @@ public class MessageRouter {
 
         private RoutingSnapshot(RoutingTables t) {
             this.t = t;
+        }
+
+        /** The routing generation this snapshot was taken at. */
+        public long generation() {
+            return t.generation();
         }
 
         public RouteDecision route(KafkaMessage message) {
@@ -469,8 +483,9 @@ public class MessageRouter {
             Map<String, List<EntitySourceEntry>> topicSourceEntries,
             Map<String, List<TopicMatcherConfig>> topicMatchers,
             Map<String, TopicIndexPlan> routing,
-            Map<String, TopicIndexPlan> plans) {
+            Map<String, TopicIndexPlan> plans,
+            long generation) {
 
-        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        static final RoutingTables EMPTY = new RoutingTables(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), 0L);
     }
 }

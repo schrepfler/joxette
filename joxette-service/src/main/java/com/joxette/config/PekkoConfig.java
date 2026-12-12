@@ -76,6 +76,7 @@ public class PekkoConfig {
     @Autowired @Lazy private DuckLakeWriteChannel writeChannel;
     @Autowired @Lazy private MessageRouter messageRouter;
     @Autowired @Lazy private KnownEntitiesRepository knownEntitiesRepository;
+    @Autowired @Lazy private com.joxette.recording.InFlightBatches inFlightBatches;
     @Autowired @Lazy private RecordingCoordinator recordingCoordinator;
     // Deliberately NOT @Lazy: a real dependency makes Spring destroy this bean (running
     // shutdown()) before the flush bean and the SdkTracerProvider it holds.
@@ -291,6 +292,7 @@ public class PekkoConfig {
                         writeChannel,
                         messageRouter,
                         knownEntitiesRepository,
+                        inFlightBatches,
                         vtExecutor,
                         joxetteMetrics),
                 "recording-coordinator",
