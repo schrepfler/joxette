@@ -159,7 +159,9 @@ final class RerouteJobRun {
         stale = base.knownEntitiesStale();
         pinnedJson = base.pinnedJson();
         startedAt = base.startedAt() != null ? base.startedAt() : Instant.now();
-        scope = base.wholeTopic() ? RerouteScope.BOTH : RerouteScope.of(base.scope());
+        // The stored scope: for a whole-topic job the service stored every scope the topic supports (index only when
+        // it has entity rules or indexed fields). An empty one (never written by the service) means both.
+        scope = base.scope() == null || base.scope().isEmpty() ? RerouteScope.BOTH : RerouteScope.of(base.scope());
         return true;
     }
 

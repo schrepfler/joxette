@@ -399,10 +399,12 @@ class RerouteRunnerTest {
 
     /**
      * Spec 11.2: a messageTypes-only job relabels (general rows; entity rows whose unnamed winner is the stored id) and
-     * leaves entity ids, metadata and ix_stamp alone.
+     * leaves entity ids, metadata and ix_stamp alone. Review S6: the runner uses the stored scope for a whole-topic job
+     * too (the service stores {@code [messageTypes]} for a topic without entity rules or indexed fields).
      */
-    @Test
-    void messageTypesOnlyJobLeavesIdsAndMetadata() throws Exception {
+    @ParameterizedTest(name = "wholeTopic={0}")
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void messageTypesOnlyJobLeavesIdsAndMetadata(boolean wholeTopic) throws Exception {
         config.upsertSource("order", TOPIC, "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.orderId")));
         config.replaceTaggingRules(TOPIC, List.of(new TopicMatcherConfig(TOPIC, null, null, null, LabelFrom.VALUE,
                 IdSource.VALUE, "$.status")), null);
@@ -413,7 +415,7 @@ class RerouteRunnerTest {
         TreeMap<Long, String> entityBefore = perOffset(metadata.formatted("entity_id", "entity_order"));
         TreeMap<Long, String> idsBefore = entityIds();
 
-        String id = submit(false, Set.of("messageTypes"));
+        String id = submit(wholeTopic, Set.of("messageTypes"));
         RerouteJob done = awaitStatus(id, RerouteStatus.SUCCEEDED);
 
         TreeMap<Long, String> relabelled = new TreeMap<>();
