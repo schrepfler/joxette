@@ -1,16 +1,29 @@
 package com.joxette.bench.lake;
 
 import com.joxette.bench.BenchStore;
+import com.joxette.bench.LatencyProfile;
 import com.joxette.bench.data.FixtureIndex;
 import com.joxette.bench.data.ShapeProfile;
 import com.joxette.bench.data.SyntheticGenerator;
 import com.joxette.bench.data.Tier;
+import com.joxette.bench.query.BenchCase;
+import com.joxette.bench.query.BenchCase.FilterKind;
+import com.joxette.bench.query.BenchCase.Frequency;
+import com.joxette.bench.query.BenchCase.QueryKind;
+import com.joxette.bench.query.BenchCase.Window;
+import com.joxette.bench.query.BenchQuery;
+import com.joxette.bench.query.CaseRunner;
+import com.joxette.bench.query.QueryFactory;
+import com.joxette.bench.query.ResultCheck;
+import com.joxette.bench.query.ValuePicker;
 import com.joxette.db.SchemaManager;
 import com.joxette.index.FieldIssue;
 import com.joxette.index.IndexedMetadata;
 import com.joxette.index.TopicIndexPlan;
 import com.joxette.recording.CassetteBatchWriter;
 import com.joxette.replay.MessageRouter;
+import com.joxette.timeline.SqlQuery;
+import com.joxette.timeline.StreamCursor;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.AfterAll;
@@ -43,9 +56,10 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The L2 ({@code ix_stamp}) and L3 ({@code ix_lookup}) prototype write paths on S0 (spec 6.1), with
- * {@link LakeBuilderTest}'s test-sized threshold flush (above 4 000 inlined rows a table), each lake also as a compacted
- * twin. L3 is the L0 lake plus the lookup: the orchestrator measures L0 and L3 on it.
+ * The production writer's lake ({@code ix_stamp}, measured as L0, L1, L2 and L2P) and the L3 ({@code ix_lookup}) prototype
+ * write path on S0 (spec 6.1), with {@link LakeBuilderTest}'s test-sized threshold flush (above 4 000 inlined rows a
+ * table), each lake also as a compacted twin. L3 is the metadata-NULL lake plus the lookup: the orchestrator measures L0
+ * and L3 on it.
  */
 @Tag("benchmark")
 class PrototypeLayoutsTest {
@@ -63,7 +77,7 @@ class PrototypeLayoutsTest {
         ShapeProfile profile = LakeBuilder.committedProfile();
         builder = new LakeBuilder(store, dir, profile).withFlushRows(LakeBuilderTest.TEST_FLUSH_ROWS);
         gen = new SyntheticGenerator(profile, 42L, LakeBuilderTest.END);
-        for (Layout layout : List.of(Layout.L1, Layout.L2, Layout.L3)) {
+        for (Layout layout : List.of(Layout.L1, Layout.L3)) {
             BuiltLake fresh = builder.build(layout, "s0", () -> gen.generate(Tier.S0));
             LAKES.put(layout + "/fresh", fresh);
             LAKES.put(layout + "/compacted", builder.compactedTwin(fresh));
@@ -109,37 +123,94 @@ class PrototypeLayoutsTest {
         }
     }
 
-    // ---- L2 ----
+    // ---- the production writer's lake (L1, also L0, L2, L2P) ----
 
     @ParameterizedTest
     @ValueSource(strings = {"fresh", "compacted"})
-    void l2FileBoundariesMatchL1(String state) throws Exception {
+    void theProductionLakeServesL0ToL2PAndItsRegistryHasTheStamp(String state) {
         BuiltLake l1 = LAKES.get("L1/" + state);
-        BuiltLake l2 = LAKES.get("L2/" + state);
-        for (String table : List.of(l1.generalTable(), "entity_fixture")) {
-            Map<String, List<Long>> l1Files = rowsPerFileByPartition(l1, table);
-            assertThat(l1Files).as(table).isNotEmpty();
-            assertThat(rowsPerFileByPartition(l2, table)).as(table).isEqualTo(l1Files);
+        assertThat(l1.served()).containsExactly(Layout.L0, Layout.L1, Layout.L2, Layout.L2P);
+        assertThat(l1.stamps()).isNotEmpty();
+        assertThat(l1.registry().stampsByTopic()).containsOnlyKeys(l1.topic());
+        assertThat(l1.registry().stampsByTopic().get(l1.topic())).containsAll(l1.stamps());
+        assertThat(l1.registry().ixStampTables()).contains(l1.generalTable());
+        assertThat(l1.registry().variantTables()).contains(l1.generalTable(), "entity_fixture");
+        assertThat(l1.registry().currentFields().get(l1.topic())).isEqualTo(l1.plan().fields());
+    }
+
+    /**
+     * L2 (production's {@code StreamSql} and resolver) on the shared lake gives L0's answers (the same lake read with the
+     * index off) for every kind, with no filter and the string filters; density and values with a string filter read
+     * {@code ix_stamp} arms, events never arm.
+     */
+    @ParameterizedTest(name = "{0} {1} {2}")
+    @MethodSource("l2Cases")
+    void l2OnTheSharedLakeGivesL0sAnswers(String state, QueryKind kind, FilterKind filter) throws Exception {
+        BuiltLake lake = LAKES.get("L1/" + state);
+        Frequency f = filter == FilterKind.NONE ? null : Frequency.MEDIUM;
+        Window w = Window.H6;
+        BenchCase c0 = new BenchCase(Layout.L0, lake.dataset(), lake.state(), LatencyProfile.P0, kind, filter, f, w);
+        QueryFactory factory = new QueryFactory();
+        try (CaseRunner runner = new CaseRunner(store); Connection conn = runner.connect(lake)) {
+            Map<FilterKind, String> values = Map.of();
+            if (f != null) {
+                String v = new ValuePicker().pick(conn, lake, filter.valueKind(), f, w).orElseThrow().value();
+                values = Map.of(filter.valueKind(), v);
+            }
+            StreamCursor after = null;
+            if (kind == QueryKind.EVENTS_NEXT) {
+                after = factory.cursorAfterFirstPage(conn, c0, lake, values).orElseThrow();
+            }
+            BenchQuery l0 = factory.build(c0, lake, values, after);
+            BenchQuery l2 = factory.build(c0.withLayout(Layout.L2), lake, values, after);
+            String l2Sql = l2.resolve(conn).sql();
+            boolean armed = kind == QueryKind.VALUES || (kind == QueryKind.DENSITY && filter != FilterKind.NONE);
+            assertThat(l2Sql.contains("g.ix_stamp IN (")).as("ix_stamp arms").isEqualTo(armed);
+            assertThat(l2Sql).doesNotContain("metadata.skipped IS NULL");
+            ResultCheck.Fingerprint ref = execute(conn, l0);
+            assertThat(ref.rows()).isPositive();
+            assertThat(execute(conn, l2)).isEqualTo(ref);
         }
-        assertThat(l2.stamps()).isEqualTo(l1.stamps());
-        assertThat(generalRows(l2)).isEqualTo(generalRows(l1));
+    }
+
+    /** S0's filtered H6 events fit on one page: EVENTS_NEXT without a filter only. */
+    static Stream<Arguments> l2Cases() {
+        List<Arguments> out = new ArrayList<>();
+        for (String state : List.of("fresh", "compacted")) {
+            for (QueryKind k : QueryKind.values()) {
+                for (FilterKind f : List.of(FilterKind.NONE, FilterKind.ONLY_STRING, FilterKind.HIDE_STRING)) {
+                    if (k != QueryKind.EVENTS_NEXT || f == FilterKind.NONE) out.add(Arguments.of(state, k, f));
+                }
+            }
+        }
+        return out.stream();
+    }
+
+    static ResultCheck.Fingerprint execute(Connection conn, BenchQuery q) throws SQLException {
+        SqlQuery sql = q.resolve(conn);
+        try (PreparedStatement ps = conn.prepareStatement(sql.sql())) {
+            sql.bind(ps);
+            try (ResultSet rs = ps.executeQuery()) {
+                return ResultCheck.of(rs);
+            }
+        }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"fresh", "compacted"})
-    void l2StampsMatchTheStoredMetadata(String state) throws Exception {
-        BuiltLake l2 = LAKES.get("L2/" + state);
-        try (Connection c = builder.open(l2); Statement st = c.createStatement();
+    void ixStampsMatchTheStoredMetadata(String state) throws Exception {
+        BuiltLake l1 = LAKES.get("L1/" + state);
+        try (Connection c = builder.open(l1); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery("SELECT count(*) FILTER (WHERE ix_stamp IS DISTINCT FROM "
                      + "  CASE WHEN metadata IS NOT NULL AND metadata.skipped IS NULL "
                      + "       THEN CAST(metadata.stamp AS VARCHAR) END), "
                      + "count(ix_stamp), count(*), list(DISTINCT ix_stamp) FILTER (WHERE ix_stamp IS NOT NULL) "
-                     + "FROM lake.main." + l2.generalTable())) {
+                     + "FROM lake.main." + l1.generalTable())) {
             rs.next();
             assertThat(rs.getLong(1)).as("rows whose ix_stamp breaks the rule").isZero();
             assertThat(rs.getLong(2)).as("rows with a stamp").isPositive();
             assertThat(rs.getLong(3)).isEqualTo(Tier.S0.messages());
-            assertThat(LakeBuilderTest.stringList(rs.getArray(4))).isNotEmpty().isSubsetOf(l2.stamps());
+            assertThat(LakeBuilderTest.stringList(rs.getArray(4))).isNotEmpty().isSubsetOf(l1.stamps());
         }
     }
 
@@ -169,14 +240,14 @@ class PrototypeLayoutsTest {
             TopicIndexPlan plan = router.snapshot().plan(topic);
             String table = "general_" + SchemaManager.normalize(topic);
             try (Statement st = conn.createStatement()) {
-                st.execute(IxStampWriter.ddl(table));
+                st.execute(SchemaManager.generalCassetteDdl("lake", table, "VARIANT"));
             }
             IndexedMetadata md = withMetadata
                     ? IndexedMetadata.of(plan, Map.of("fixture", "123"), Map.of("fixture", 1L),
                             Map.of("marketTypeName", "Match Result", "marketId", 77L), issues)
                     : null;
             ConsumerRecord<String, byte[]> record = new ConsumerRecord<>(topic, 3, 42L, "k", "{}".getBytes());
-            try (CassetteBatchWriter writer = IxStampWriter.writer(topic, conn, r -> Instant.ofEpochMilli(r.timestamp()))) {
+            try (CassetteBatchWriter writer = new CassetteBatchWriter(topic, conn, r -> Instant.ofEpochMilli(r.timestamp()))) {
                 writer.writeBatch(List.of(record), Collections.singletonList(null), Collections.singletonList(md),
                         plan.schema());
             }
@@ -201,7 +272,7 @@ class PrototypeLayoutsTest {
         assertThat(l3.serves(Layout.L0)).isTrue();
         assertThat(l3.serves(Layout.L3)).isTrue();
         assertThat(l3.serves(Layout.L1)).isFalse();
-        assertThat(LAKES.get("L2/" + state).serves(Layout.L2P)).isTrue();
+        assertThat(l3.serves(Layout.L2)).isFalse();
         try (Connection c = builder.open(l3); Statement st = c.createStatement()) {
             for (String table : List.of(l3.generalTable(), "entity_fixture")) {
                 try (ResultSet rs = st.executeQuery("SELECT count(*) FILTER (WHERE metadata IS NOT NULL) FROM lake.main." + table)) {

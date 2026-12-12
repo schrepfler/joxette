@@ -1,5 +1,6 @@
 package com.joxette.bench.lake;
 
+import com.joxette.index.StampRegistry;
 import com.joxette.index.TopicIndexPlan;
 
 import java.nio.file.Path;
@@ -19,25 +20,35 @@ import java.util.List;
  * @param stamps  the index stamps written to rows (empty for L0)
  * @param plan    the topic's index plan as the router built it (also for L0, whose rows don't carry it)
  * @param newest  the newest {@code kafka_timestamp} written
+ * @param registry the stamp registry snapshot production's {@code StampRegistryLoader} loaded from the lake and its
+ *                config database right after the build (what L2's production {@code IndexReadResolver} reads)
  */
 public record BuiltLake(Layout layout, String dataset, String state, Path catalogFile, String dataPath, String topic,
-                        List<String> stamps, TopicIndexPlan plan, Instant newest) {
+                        List<String> stamps, TopicIndexPlan plan, Instant newest, StampRegistry.Snapshot registry) {
 
     public BuiltLake {
         stamps = List.copyOf(stamps);
+        if (registry == null) registry = StampRegistry.Snapshot.EMPTY;
     }
 
     /**
-     * Whether this lake is the one {@code measured}'s cases read: an L2 lake serves L2 and L2P (L2P only changes the read
-     * connection's settings), an L3 lake serves L0 and L3 (L3 is the L0 lake plus {@code ix_lookup}; L0's queries never
-     * read the lookup), every other lake its own layout.
+     * Whether this lake is the one {@code measured}'s cases read. The L1 lake is production's writer with the index on
+     * (VARIANT metadata and {@code ix_stamp}): it serves L0 (reads off), L1 (METADATA arms, the pre-change routing), L2
+     * and L2P (production's arms and resolver; L2P only changes the read connection's settings). An L3 lake serves L0
+     * and L3 (L3 is the metadata-NULL lake plus {@code ix_lookup}; L0's queries never read the lookup). Every other lake
+     * serves its own layout.
      */
     public boolean serves(Layout measured) {
         return switch (layout) {
-            case L2 -> measured == Layout.L2 || measured == Layout.L2P;
+            case L1 -> measured == Layout.L0 || measured == Layout.L1 || measured == Layout.L2 || measured == Layout.L2P;
             case L3 -> measured == Layout.L0 || measured == Layout.L3;
             default -> measured == layout;
         };
+    }
+
+    /** The layouts measured on this lake, for the environment file. */
+    public List<Layout> served() {
+        return java.util.Arrays.stream(Layout.values()).filter(this::serves).toList();
     }
 
     /** The config database written alongside the catalog. */

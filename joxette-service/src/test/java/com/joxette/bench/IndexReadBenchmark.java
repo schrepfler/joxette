@@ -69,8 +69,9 @@ import static org.assertj.core.api.Assertions.fail;
  *   <li><b>Datasets:</b> R (the real seed, {@code -Dbench.seed}) first, then the synthetic tiers up to {@code -Dbench.tier}
  *       (S2 runs S1 first, S3 runs S1 and S2 first); {@code smoke} mode: S0 only. Before building a dataset its storage is
  *       estimated ({@link DiskBudget}); if free disk is short the run stops there, writes what it has, and fails.</li>
- *   <li><b>Lakes:</b> L3 (serves L0 and L3), L1, L2 (serves L2 and L2P). Measured fresh, then compacted in place and
- *       measured again. A dataset's buckets and work directory are deleted before the next dataset is built.</li>
+ *   <li><b>Lakes:</b> L3 (serves L0 and L3) and L1, production's writer with the index on (serves L1, L2 and L2P;
+ *       also L0 when no L3 lake is built). {@code routing} modes build the L1 lake only. Measured fresh, then compacted
+ *       in place and measured again. A dataset's buckets and work directory are deleted before the next dataset is built.</li>
  *   <li><b>Values and cursors</b> are picked once per dataset on the fresh L0 data and shared by every layout and state,
  *       so every answer is checked against the same L0 reference.</li>
  *   <li><b>Order:</b> per (dataset, state, profile) every L0 case runs before the other layouts' cases, so L0's
@@ -82,15 +83,18 @@ import static org.assertj.core.api.Assertions.fail;
  * </ul>
  *
  * Run: {@code mvn -pl joxette-service -Pbench test -Dtest=IndexReadBenchmark -Dbench.tier=S1 -Dbench.profiles=P0}
- * (see {@code docs/benchmarks/README.md}).
+ * (see {@code docs/benchmarks/README.md}). Modes ({@code -Dbench.mode}): {@code full} (default), {@code smoke},
+ * {@code routing} (production's routing against the pre-change one, on the production writer's lake; see
+ * {@link Matrix#of}) and {@code routing-gate} (the part of {@code routing} that decides the read switch; H6 only,
+ * without D7's minute-long event pages). Only {@code full} writes the report under {@code docs/benchmarks/}; the others stay under {@code target/}.
  */
 @Tag("benchmark")
 public class IndexReadBenchmark {
 
     static final Instant SYNTHETIC_END = Instant.parse("2026-12-01T00:00:00Z");
     static final long SYNTHETIC_SEED = 42L;
-    /** The lakes built per dataset: L3 serves L0 too, L2 serves L2P. */
-    static final List<Layout> BUILT = List.of(Layout.L3, Layout.L1, Layout.L2);
+    /** The lakes built per dataset (full and smoke): L3 serves L0 too, L1 serves L2 and L2P. */
+    static final List<Layout> BUILT = List.of(Layout.L3, Layout.L1);
     static final List<String> STATES = List.of("fresh", "compacted");
     static final List<String> PHASES = List.of(CaseRunner.COLD, CaseRunner.WARM);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -109,28 +113,81 @@ public class IndexReadBenchmark {
     public record Summary(Path csv, Path environment, Path report, int rows, Set<String> pickedValues, Duration duration,
                           Map<String, Long> bucketBytes, Optional<String> aborted) {}
 
-    /** The measured cases: layouts × kinds × filters × windows (per dataset, state and profile). */
-    record Matrix(List<Layout> layouts, List<QueryKind> kinds, List<FilterSpec> filters, List<Window> windows) {
+    /**
+     * The measured cases: layouts × kinds × filters × windows (per dataset, state and profile) that {@code include}
+     * keeps, read from the {@code built} lakes (in that order: the first lake serving a layout is its lake).
+     */
+    record Matrix(List<Layout> built, List<Layout> layouts, List<QueryKind> kinds, List<FilterSpec> filters,
+                  List<Window> windows, java.util.function.Predicate<BenchCase> include) {
 
+        Matrix(List<Layout> built, List<Layout> layouts, List<QueryKind> kinds, List<FilterSpec> filters,
+               List<Window> windows) {
+            this(built, layouts, kinds, filters, windows, c -> true);
+        }
+
+        /**
+         * {@code routing}: the L1 lake only (production's writer, index on), read as L0 (reads off), L1 (pre-change arms
+         * and routing) and L2 (production's {@code StreamSql} and resolver); every kind; no filter and the rare entity,
+         * string-only and string-hide filters; H6 and D7. {@code routing-gate}: H6 only, L1 for entity-filtered density
+         * only (the entity routing comparison), everything else for L0 and L2.
+         */
         static Matrix of(String mode) {
             List<QueryKind> kinds = List.of(QueryKind.values());
             if (mode.equals("smoke")) {
-                return new Matrix(List.of(Layout.L0, Layout.L1, Layout.L2, Layout.L3), kinds,
+                return new Matrix(BUILT, List.of(Layout.L0, Layout.L1, Layout.L2, Layout.L3), kinds,
                         List.of(new FilterSpec(FilterKind.NONE, null), new FilterSpec(FilterKind.ONLY_ENTITY, Frequency.RARE)),
                         List.of(Window.H6));
             }
+            if (mode.equals("routing") || mode.equals("routing-gate")) {
+                List<FilterSpec> filters = List.of(new FilterSpec(FilterKind.NONE, null),
+                        new FilterSpec(FilterKind.ONLY_ENTITY, Frequency.RARE),
+                        new FilterSpec(FilterKind.ONLY_STRING, Frequency.RARE),
+                        new FilterSpec(FilterKind.HIDE_STRING, Frequency.RARE));
+                List<Layout> layouts = List.of(Layout.L0, Layout.L1, Layout.L2);
+                if (mode.equals("routing")) {
+                    return new Matrix(List.of(Layout.L1), layouts, kinds, filters, List.of(Window.H6, Window.D7));
+                }
+                return new Matrix(List.of(Layout.L1), layouts, kinds, filters, List.of(Window.H6),
+                        c -> c.layout() != Layout.L1 || (c.kind() == QueryKind.DENSITY && c.filter() == FilterKind.ONLY_ENTITY));
+            }
+            if (!mode.equals("full")) throw new IllegalArgumentException("unknown bench.mode " + mode);
             List<FilterSpec> filters = new ArrayList<>();
             filters.add(new FilterSpec(FilterKind.NONE, null));
             for (FilterKind f : List.of(FilterKind.ONLY_ENTITY, FilterKind.ONLY_STRING, FilterKind.ONLY_LONG,
                     FilterKind.HIDE_STRING)) {
                 for (Frequency fr : Frequency.values()) filters.add(new FilterSpec(f, fr));
             }
-            return new Matrix(List.of(Layout.L0, Layout.L1, Layout.L2, Layout.L2P, Layout.L3, Layout.L4), kinds,
+            return new Matrix(BUILT, List.of(Layout.L0, Layout.L1, Layout.L2, Layout.L2P, Layout.L3, Layout.L4), kinds,
                     filters, List.of(Window.values()));
         }
 
+        /** The included cases of one (dataset, state, profile), in run order (L0 first). */
+        List<BenchCase> cases(String dataset, String state, LatencyProfile p) {
+            List<BenchCase> out = new ArrayList<>();
+            for (Layout layout : layouts) {
+                for (QueryKind kind : kinds) {
+                    for (FilterSpec f : filters) {
+                        for (Window w : windows) {
+                            BenchCase c = new BenchCase(layout, dataset, state, p, kind, f.kind(), f.frequency(), w);
+                            if (include.test(c)) out.add(c);
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
         int casesPerProfile() {
-            return layouts.size() * kinds.size() * filters.size() * windows.size();
+            return cases("-", "fresh", null).size();
+        }
+
+        /** The lake {@code layout}'s cases read: the first built lake serving it (null for L4, never built). */
+        BuiltLake lakeFor(Map<Layout, BuiltLake> lakes, Layout layout) {
+            for (Layout l : built) {
+                BuiltLake lake = lakes.get(l);
+                if (lake != null && lake.serves(layout)) return lake;
+            }
+            return null;
         }
     }
 
@@ -199,7 +256,7 @@ public class IndexReadBenchmark {
             JSON.writerWithDefaultPrettyPrinter().writeValue(envFile.toFile(), env);
             if (Files.exists(csv)) {
                 ReportWriter.write(csv, report);
-                if (!cfg.mode().equals("smoke")) {
+                if (cfg.mode().equals("full")) {
                     Path docs = repoRoot().resolve("docs").resolve("benchmarks")
                             .resolve(LocalDate.now() + "-index-read-cost.md");
                     ReportWriter.write(csv, docs);
@@ -231,22 +288,22 @@ public class IndexReadBenchmark {
         Map<Layout, BuiltLake> lakes = new EnumMap<>(Layout.class);
         Map<Layout, Long> biggest = new EnumMap<>(Layout.class);
         try {
-            for (Layout l : BUILT) {
+            for (Layout l : m.built()) {
                 long b0 = System.nanoTime();
                 BuiltLake lake = builder.build(l, d.name(), d.records());
                 lakes.put(l, lake);
                 biggest.merge(l, sizes(store, lake, lakesJson, bucketBytes, (System.nanoTime() - b0) / 1e9), Math::max);
             }
-            dj.put("newest", lakes.get(Layout.L3).newest().toString());
+            dj.put("newest", m.lakeFor(lakes, Layout.L0).newest().toString());
             dj.put("stamps", lakes.get(Layout.L1).stamps().size());
             try (CaseRunner runner = new CaseRunner(store)) {
                 store.apply(LatencyProfile.P0);
-                Setup setup = setup(runner, lakes.get(Layout.L3), m, picked, dj);
+                Setup setup = setup(runner, m.lakeFor(lakes, Layout.L0), m, picked, dj);
                 int total = m.casesPerProfile() * cfg.profiles().size() * STATES.size();
                 int[] done = {0};
                 for (String state : STATES) {
                     if (state.equals("compacted")) {
-                        for (Layout l : BUILT) {
+                        for (Layout l : m.built()) {
                             long c0 = System.nanoTime();
                             BuiltLake compacted = builder.compactInPlace(lakes.get(l));
                             lakes.put(l, compacted);
@@ -256,27 +313,19 @@ public class IndexReadBenchmark {
                     }
                     for (LatencyProfile p : cfg.profiles()) {
                         store.apply(p);
-                        for (Layout layout : m.layouts()) {          // L0 first: its answers are the references
-                            BuiltLake lake = lakeFor(lakes, layout);
-                            for (QueryKind kind : m.kinds()) {
-                                for (FilterSpec f : m.filters()) {
-                                    for (Window w : m.windows()) {
-                                        BenchCase c = new BenchCase(layout, d.name(), state, p, kind, f.kind(), f.frequency(), w);
-                                        runCase(runner, out, c, lake, setup, bloom);
-                                        done[0]++;
-                                        if (done[0] % 20 == 0 || done[0] == total) {
-                                            log(String.format(Locale.ROOT, "%s: %d/%d cases, %d s elapsed", d.name(), done[0],
-                                                    total, Duration.ofNanos(System.nanoTime() - t0).toSeconds()));
-                                        }
-                                    }
-                                }
+                        for (BenchCase c : m.cases(d.name(), state, p)) {   // L0 first: its answers are the references
+                            runCase(runner, out, c, m.lakeFor(lakes, c.layout()), setup, bloom);
+                            done[0]++;
+                            if (done[0] % 20 == 0 || done[0] == total) {
+                                log(String.format(Locale.ROOT, "%s: %d/%d cases, %d s elapsed", d.name(), done[0],
+                                        total, Duration.ofNanos(System.nanoTime() - t0).toSeconds()));
                             }
                         }
                     }
                 }
             }
         } finally {
-            for (Layout l : BUILT) {
+            for (Layout l : m.built()) {
                 try {
                     store.deleteBucket(LakeBuilder.lakeName(d.name(), l, "fresh"));
                 } catch (RuntimeException e) {
@@ -390,11 +439,6 @@ public class IndexReadBenchmark {
                 r.phase(), r.time().median(), r.samplesMs().size(), r.status());
     }
 
-    private static BuiltLake lakeFor(Map<Layout, BuiltLake> lakes, Layout layout) {
-        for (BuiltLake lake : lakes.values()) if (lake.serves(layout)) return lake;
-        return null;   // L4: never built
-    }
-
     /** Records the lake's bucket and catalog sizes; returns their sum. */
     private static long sizes(BenchStore store, BuiltLake lake, ArrayNode lakesJson, Map<String, Long> bucketBytes,
                               double seconds) throws IOException {
@@ -402,7 +446,7 @@ public class IndexReadBenchmark {
         long catalog = Files.size(lake.catalogFile()) + (Files.exists(lake.configFile()) ? Files.size(lake.configFile()) : 0);
         ObjectNode lj = lakesJson.addObject();
         lj.put("layout", lake.layout().name());
-        lj.put("serves", lake.layout() == Layout.L3 ? "L0, L3" : lake.layout() == Layout.L2 ? "L2, L2P" : lake.layout().name());
+        lj.put("serves", String.join(", ", lake.served().stream().map(Layout::name).toList()));
         lj.put("state", lake.state());
         lj.put("bucket", lake.bucket());
         lj.put("bucketBytes", bucket);

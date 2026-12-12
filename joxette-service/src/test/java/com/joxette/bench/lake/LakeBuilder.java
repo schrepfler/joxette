@@ -7,6 +7,7 @@ import com.joxette.compaction.BenchCompactionAccess;
 import com.joxette.compaction.CassetteCatalogStats;
 import com.joxette.db.SchemaManager;
 import com.joxette.index.IndexedMetadata;
+import com.joxette.index.StampRegistry;
 import com.joxette.index.TopicIndexPlan;
 import com.joxette.recording.BenchWriterAccess;
 import com.joxette.recording.CassetteBatchWriter;
@@ -16,6 +17,8 @@ import com.joxette.replay.HeadersHelper;
 import com.joxette.replay.KafkaMessage;
 import com.joxette.replay.MessageRouter;
 import com.joxette.replay.RouteDecision;
+import com.joxette.timeline.StampRegistryLoader;
+import com.joxette.timeline.StreamQueryExecutor;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,9 +62,9 @@ import java.util.stream.Stream;
  * writers' recorded-at seam), the same for the general and the entity copy of a message, so partitions by
  * {@code epoch_day/epoch_month(recorded_at)} follow the data's time span as they would in production.
  *
- * <p>L2 and L3 (see {@link #build}) keep L1's and L0's batches, flush points and merges: {@code ix_stamp} is one more
- * bound column of the same general INSERT ({@link IxStampWriter}), and {@code ix_lookup} rows go in that INSERT's
- * transaction ({@link IxLookupWriter}). {@code ix_lookup} is treated as a cassette table by the threshold flush, the final
+ * <p>The general DDL and writer are production's, so every general table has {@code ix_stamp}, filled by the
+ * production writer (NULL when the index is off). L3 keeps L0's batches, flush points and merges: {@code ix_lookup} rows
+ * go in the general INSERT's transaction ({@link IxLookupWriter}). {@code ix_lookup} is treated as a cassette table by the threshold flush, the final
  * flush and no-inlined-rows check, and the merge ({@code general} merge settings).
  *
  * <p>Each lake is one directory under the work dir ({@code catalog.ducklake} plus the {@code config.duckdb} it was written
@@ -158,21 +161,20 @@ public final class LakeBuilder {
     /**
      * Writes {@code records} (in order) into a new fresh lake of {@code layout}:
      * <ul>
-     *   <li>L0: {@code joxette.index.enabled} off (metadata NULL);</li>
-     *   <li>L1: on (VARIANT metadata);</li>
-     *   <li>L2: L1 with {@code ix_stamp} in the general table and its INSERT ({@link IxStampWriter}); also measured as
+     *   <li>L0: {@code joxette.index.enabled} off (metadata and {@code ix_stamp} NULL);</li>
+     *   <li>L1: on (VARIANT metadata and {@code ix_stamp}, production's writer); also measured as L0 (reads off), L2 and
      *       L2P;</li>
      *   <li>L3: L0 plus {@code lake.main.ix_lookup}, written in each general INSERT's transaction ({@link IxLookupWriter});
      *       also measured as L0 (see {@link BuiltLake#serves}), so a run needs no separate L0 lake.</li>
      * </ul>
-     * L2P and L4 are not built here.
+     * L2, L2P and L4 are not built here.
      */
     public BuiltLake build(Layout layout, String dataset, Supplier<Stream<ConsumerRecord<String, byte[]>>> records) {
-        if (layout != Layout.L0 && layout != Layout.L1 && layout != Layout.L2 && layout != Layout.L3) {
-            throw new UnsupportedOperationException("LakeBuilder builds L0, L1, L2 and L3, not " + layout
-                    + (layout == Layout.L2P ? " (L2P is measured on the L2 lake)" : ""));
+        if (layout != Layout.L0 && layout != Layout.L1 && layout != Layout.L3) {
+            throw new UnsupportedOperationException("LakeBuilder builds L0, L1 and L3, not " + layout
+                    + (layout == Layout.L2 || layout == Layout.L2P ? " (" + layout + " is measured on the L1 lake)" : ""));
         }
-        boolean indexed = layout == Layout.L1 || layout == Layout.L2;
+        boolean indexed = layout == Layout.L1;
         String name = lakeName(dataset, layout, "fresh");
         String bucket = emptyBucket(name);
         String dataPath = "s3://" + bucket + "/";
@@ -189,8 +191,7 @@ public final class LakeBuilder {
             String topic = com.joxette.bench.data.FixtureIndex.load().topic();
             String generalTable = "general_" + SchemaManager.normalize(topic);
             try (Statement st = conn.createStatement()) {
-                st.execute(layout == Layout.L2 ? IxStampWriter.ddl(generalTable)
-                        : SchemaManager.generalCassetteDdl("lake", generalTable, "VARIANT"));
+                st.execute(SchemaManager.generalCassetteDdl("lake", generalTable, "VARIANT"));
                 for (String type : router.routedEntityTypes(topic)) {
                     st.execute(SchemaManager.entityCassetteDdl("lake", "entity_" + type, "VARIANT"));
                 }
@@ -236,18 +237,27 @@ public final class LakeBuilder {
             log.info("Built {} ({} rows, {} threshold flushes, {} inlined before the final flush) in {} ms", name, rows,
                     thresholdFlushes, inlined, (System.nanoTime() - started) / 1_000_000);
             return new BuiltLake(layout, dataset, "fresh", catalog, dataPath, topic, List.copyOf(stamps), plan,
-                    Instant.ofEpochMilli(newest));
+                    Instant.ofEpochMilli(newest), registrySnapshot(conn));
         } catch (SQLException e) {
             throw new IllegalStateException("building " + name + " failed", e);
         }
     }
 
-    /** The general writer of {@code layout}: production's, with {@code ix_stamp} (L2), or with the lookup rows (L3). */
+    /**
+     * The stamp registry snapshot production loads for the timeline ({@link StampRegistryLoader}), over the build's
+     * connection (config tables and the attached lake): stamps, today's fields, VARIANT and {@code ix_stamp} tables.
+     */
+    static StampRegistry.Snapshot registrySnapshot(Connection conn) {
+        try (StreamQueryExecutor executor = new StreamQueryExecutor(conn, java.time.Duration.ofMinutes(1), 1)) {
+            return new StampRegistryLoader(executor).load();
+        }
+    }
+
+    /** The general writer of {@code layout}: production's, or with the lookup rows (L3). */
     private static CassetteBatchWriter generalWriter(Layout layout, String topic, Connection conn,
                                                      java.util.function.Function<ConsumerRecord<String, byte[]>, Instant> recordedAt,
                                                      IxLookupWriter lookup) throws SQLException {
         return switch (layout) {
-            case L2 -> IxStampWriter.writer(topic, conn, recordedAt);
             case L3 -> BenchWriterAccess.generalWriter(topic, conn, recordedAt, lookup.aroundInsert());
             default -> new CassetteBatchWriter(topic, conn, recordedAt);
         };
@@ -330,7 +340,7 @@ public final class LakeBuilder {
             throw new IllegalStateException("compacting " + name + " failed", e);
         }
         return new BuiltLake(fresh.layout(), fresh.dataset(), "compacted", catalog, dataPath, fresh.topic(),
-                fresh.stamps(), fresh.plan(), fresh.newest());
+                fresh.stamps(), fresh.plan(), fresh.newest(), fresh.registry());
     }
 
     /**
@@ -348,7 +358,7 @@ public final class LakeBuilder {
             throw new IllegalStateException("compacting " + name + " failed", e);
         }
         return new BuiltLake(fresh.layout(), fresh.dataset(), "compacted", fresh.catalogFile(), fresh.dataPath(),
-                fresh.topic(), fresh.stamps(), fresh.plan(), fresh.newest());
+                fresh.topic(), fresh.stamps(), fresh.plan(), fresh.newest(), fresh.registry());
     }
 
     /** Production merge of every cassette table, snapshot expiry, cleanup, and the no-inlined-rows check. */

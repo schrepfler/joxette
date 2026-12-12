@@ -28,9 +28,6 @@ public final class BenchWriterAccess {
         int execute() throws SQLException;
     }
 
-    /** The production INSERT, executed as production does. */
-    public static final AroundInsert PLAIN = (c, insert) -> insert.execute();
-
     /**
      * A general cassette writer for {@code topic}, as {@link CassetteBatchWriter#CassetteBatchWriter(String, Connection,
      * Function)}, plus its INSERT run through {@code around}.

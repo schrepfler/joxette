@@ -7,9 +7,11 @@ import com.joxette.bench.query.BenchCase.FilterKind;
 import com.joxette.bench.query.BenchCase.QueryKind;
 import com.joxette.index.IndexedFieldConfig;
 import com.joxette.index.IndexedFieldType;
+import com.joxette.index.StampRegistry;
 import com.joxette.index.TopicIndexPlan;
 import com.joxette.timeline.IndexArmPredicates;
 import com.joxette.timeline.IndexRead;
+import com.joxette.timeline.IndexReadResolver;
 import com.joxette.timeline.ResolvedSource;
 import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamCursor;
@@ -45,12 +47,15 @@ import java.util.Set;
  *   <li><b>events:</b> a page of {@value #EVENTS_PAGE} (the statement asks for one more, as the service does), raw columns
  *       selected (the topic routes {@code fixture}, so the service attributes), no find; the next page after
  *       {@link #nextCursor}.</li>
- *   <li><b>Index read:</b> none for L0 and L3; for L1, L2 and L2P the {@link IndexRead} the resolver would build for this
- *       plan, by hand as {@code MetadataIndexReadExactnessTest} does: S = the lake's stamps; members = the statement's
- *       json dimensions that are indexed fields (the values dimension, the filter key); long members for the long field;
- *       entity types {@code [fixture]} with an entity filter; attribution columns for events.</li>
- *   <li><b>Arms:</b> L1 {@link IndexArmPredicates#METADATA}; L2 and L2P production's {@link IndexArmPredicates#IX_STAMP},
- *       checked to have produced {@code ix_stamp} arms ({@link #checkIxStampArms});
+ *   <li><b>Index read:</b> none for L0 and L3. L1 keeps the pre-change routing, built by hand as
+ *       {@code MetadataIndexReadExactnessTest} did (production no longer offers it): every kind arms, S = the lake's
+ *       stamps; members = the statement's json dimensions that are indexed fields (the values dimension, the filter key);
+ *       long members for the long field; entity types {@code [fixture]} with an entity filter (read through
+ *       {@code metadata.entities}); attribution columns for events. L2 and L2P ask production's
+ *       {@link IndexReadResolver} (reads on, over the lake's {@link BuiltLake#registry()} snapshot): only density and
+ *       values arm, entity filters stay entity-table probes, events never arm.</li>
+ *   <li><b>Arms:</b> L1 {@link IndexArmPredicates#METADATA}; L2 and L2P production's {@code new StreamSql()}
+ *       ({@link IndexArmPredicates#IX_STAMP}), checked to have produced {@code ix_stamp} arms ({@link #checkIxStampArms});
  *       L3's {@code only} filters a {@link LookupRestriction} read when the statement runs ({@link BenchQuery}).
  *       Every source here is a topic source, so L2's arms are always on the general table.</li>
  * </ul>
@@ -92,24 +97,26 @@ public final class QueryFactory {
         Instant from = c.window().from(lake.newest());
         Instant to = c.window().to(lake.newest());
         return switch (c.layout()) {
-            case L0 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), IndexRead.NONE));
+            case L0 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), Routing.NONE));
             case L1 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after,
-                    new StreamSql().withArmPredicates(IndexArmPredicates.METADATA), indexRead(c, lake, filter, fields)));
+                    new StreamSql().withArmPredicates(IndexArmPredicates.METADATA),
+                    Routing.preChange(indexRead(c, lake, filter, fields))));
             case L2, L2P -> {
-                IndexRead ix = indexRead(c, lake, filter, fields);
-                yield BenchQuery.of(checkIxStampArms(statement(c, lake, filter, fields, from, to, after,
-                        new StreamSql().withArmPredicates(IndexArmPredicates.IX_STAMP), ix), ix));
+                IndexRead[] used = new IndexRead[1];
+                SqlQuery q = statement(c, lake, filter, fields, from, to, after, new StreamSql(),
+                        Routing.recording(Routing.production(lake), used));
+                yield BenchQuery.of(checkIxStampArms(q, used[0]));
             }
             case L3 -> {
                 if (filter.isEmpty() || filter.get().mode() != StreamFilter.Mode.ONLY) {
-                    yield BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), IndexRead.NONE));
+                    yield BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), Routing.NONE));
                 }
                 StreamFilter f = filter.get();
                 LookupRestriction.Request request = new LookupRestriction.Request(lake.topic(), f.key().wire(), f.value(),
                         from, to);
                 Optional<StreamFilter> fixed = filter;
                 yield BenchQuery.withLookup(request, r -> statement(c, lake, fixed, fields, from, to, after,
-                        new StreamSql().withArmPredicates(r), IndexRead.NONE));
+                        new StreamSql().withArmPredicates(r), Routing.NONE));
             }
             case L4 -> throw new UnsupportedOperationException("L4 is probed, not measured here");
         };
@@ -159,7 +166,7 @@ public final class QueryFactory {
         BenchCase first = c.withKind(QueryKind.EVENTS_FIRST).withLayout(Layout.L0);
         Fields fields = Fields.of(lake.plan());
         SqlQuery q = statement(first, lake, filter(c.filter(), values, fields), fields, c.window().from(lake.newest()),
-                c.window().to(lake.newest()), null, new StreamSql(), IndexRead.NONE);
+                c.window().to(lake.newest()), null, new StreamSql(), Routing.NONE);
         try (PreparedStatement ps = conn.prepareStatement(q.sql())) {
             q.bind(ps);
             try (ResultSet rs = ps.executeQuery()) {
@@ -168,10 +175,79 @@ public final class QueryFactory {
         }
     }
 
+    // ---- routing ----
+
+    /** Which {@link IndexRead} each statement gets, from the arguments the timeline service passes the resolver. */
+    interface Routing {
+        IndexRead density(ResolvedSource src, StreamQuery q);
+
+        IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters);
+
+        IndexRead events(ResolvedSource src, StreamQuery q, List<StreamSql.EntityTypeBuckets> routed);
+
+        /** Reads off: every statement decodes. */
+        Routing NONE = fixed(IndexRead.NONE);
+
+        /** L1: the hand-built pre-change read, whatever the kind. */
+        static Routing preChange(IndexRead ix) {
+            return fixed(ix);
+        }
+
+        private static Routing fixed(IndexRead ix) {
+            return new Routing() {
+                public IndexRead density(ResolvedSource src, StreamQuery q) { return ix; }
+                public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) { return ix; }
+                public IndexRead events(ResolvedSource src, StreamQuery q, List<StreamSql.EntityTypeBuckets> routed) { return ix; }
+            };
+        }
+
+        /**
+         * L2: production's {@link IndexReadResolver} with reads on, over the lake's registry snapshot; the live router
+         * routes the plan's entity types for the lake's topic (event attribution).
+         */
+        static Routing production(BuiltLake lake) {
+            Set<String> types = Set.copyOf(lake.plan().entityTypes());
+            IndexReadResolver r = new IndexReadResolver(new StampRegistry(lake::registry), () -> true,
+                    topic -> topic.equals(lake.topic()) ? types : null);
+            return new Routing() {
+                public IndexRead density(ResolvedSource src, StreamQuery q) { return r.density(src, q); }
+                public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) {
+                    return r.values(src, dim, filters);
+                }
+                public IndexRead events(ResolvedSource src, StreamQuery q, List<StreamSql.EntityTypeBuckets> routed) {
+                    return r.events(src, q, null, routed);
+                }
+            };
+        }
+
+        /** {@code inner}, remembering the read it handed out in {@code used[0]}. */
+        static Routing recording(Routing inner, IndexRead[] used) {
+            return new Routing() {
+                public IndexRead density(ResolvedSource src, StreamQuery q) { return used[0] = inner.density(src, q); }
+                public IndexRead values(ResolvedSource src, StreamDimension dim, List<StreamFilter> filters) {
+                    return used[0] = inner.values(src, dim, filters);
+                }
+                public IndexRead events(ResolvedSource src, StreamQuery q, List<StreamSql.EntityTypeBuckets> routed) {
+                    return used[0] = inner.events(src, q, routed);
+                }
+            };
+        }
+    }
+
+    /** The {@link IndexRead} production's resolver gives {@code c} on {@code lake} (L2's), for tests. */
+    public IndexRead productionRead(BenchCase c, BuiltLake lake, Map<FilterKind, String> values) {
+        Fields fields = Fields.of(lake.plan());
+        IndexRead[] used = new IndexRead[1];
+        statement(c.kind() == QueryKind.EVENTS_NEXT ? c.withKind(QueryKind.EVENTS_FIRST) : c, lake,
+                filter(c.filter(), values, fields), fields, c.window().from(lake.newest()), c.window().to(lake.newest()),
+                null, new StreamSql(), Routing.recording(Routing.production(lake), used));
+        return used[0];
+    }
+
     // ---- statements ----
 
     private static SqlQuery statement(BenchCase c, BuiltLake lake, Optional<StreamFilter> filter, Fields fields,
-                                      Instant from, Instant to, StreamCursor after, StreamSql sql, IndexRead ix) {
+                                      Instant from, Instant to, StreamCursor after, StreamSql sql, Routing routing) {
         String topic = lake.topic();
         List<StreamFilter> filters = filter.map(List::of).orElse(List.of());
         String[] raw = filter.map(f -> new String[] {wire(f)}).orElse(new String[0]);
@@ -180,12 +256,15 @@ public final class QueryFactory {
             case DENSITY -> {
                 long step = densityStep(c.window().span());
                 StreamQuery q = StreamQuery.of(topic, null, null, null, null, raw, null, from, to);
-                yield sql.density(src, q, step, StreamService.floor(from, step), StreamService.ceil(to, step), ix);
+                yield sql.density(src, q, step, StreamService.floor(from, step), StreamService.ceil(to, step),
+                        routing.density(src, q));
             }
-            case VALUES -> sql.values(src, fields.stringDim(), filters, null, VALUES_LIMIT, from, to, ix);
+            case VALUES -> sql.values(src, fields.stringDim(), filters, null, VALUES_LIMIT, from, to,
+                    routing.values(src, fields.stringDim(), filters));
             case EVENTS_FIRST, EVENTS_NEXT -> {
                 StreamQuery q = StreamQuery.of(topic, null, null, null, null, raw, null, from, to);
-                yield sql.events(src, q, after, EVENTS_PAGE + 1, null, routed(lake.plan()), true, ix);
+                List<StreamSql.EntityTypeBuckets> routed = routed(lake.plan());
+                yield sql.events(src, q, after, EVENTS_PAGE + 1, null, routed, true, routing.events(src, q, routed));
             }
         };
     }

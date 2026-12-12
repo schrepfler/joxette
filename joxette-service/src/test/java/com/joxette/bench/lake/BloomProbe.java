@@ -79,7 +79,7 @@ public final class BloomProbe {
             String bucket = store.createBucket("bloomprobe-" + UUID.randomUUID().toString().substring(0, 8));
             Path catalog = dir.resolve("probe.ducklake");
             BuiltLake lake = new BuiltLake(Layout.L1, "bloom", "fresh", catalog, "s3://" + bucket + "/", "t", List.of(), null,
-                    Instant.now());
+                    Instant.now(), null);
             try (Connection c = DriverManager.getConnection("jdbc:duckdb:");
                  RowGroupMap rowGroups = new RowGroupMap(store);
                  Statement st = c.createStatement()) {

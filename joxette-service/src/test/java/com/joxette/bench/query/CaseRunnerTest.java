@@ -67,11 +67,14 @@ class CaseRunnerTest {
         store = BenchStore.start();
         LakeBuilder builder = new LakeBuilder(store, dir, LakeBuilder.committedProfile());
         SyntheticGenerator gen = new SyntheticGenerator(LakeBuilder.committedProfile(), 42L, END);
-        for (Layout layout : List.of(Layout.L3, Layout.L1, Layout.L2)) {
+        for (Layout layout : List.of(Layout.L3, Layout.L1)) {
             BuiltLake lake = builder.build(layout, "s0", () -> gen.generate(Tier.S0));
             LAKES.put(layout, lake);
             if (layout == Layout.L3) LAKES.put(Layout.L0, lake);
-            if (layout == Layout.L2) LAKES.put(Layout.L2P, lake);
+            if (layout == Layout.L1) {
+                LAKES.put(Layout.L2, lake);
+                LAKES.put(Layout.L2P, lake);
+            }
         }
         runner = new CaseRunner(store);
         ValuePicker picker = new ValuePicker();
@@ -202,14 +205,15 @@ class CaseRunnerTest {
         BenchCase unseen = new BenchCase(Layout.L1, "s0-other", "fresh", LatencyProfile.P0, c.kind(), c.filter(), null, c.window());
         BuiltLake l1 = LAKES.get(Layout.L1);
         BuiltLake relabelled = new BuiltLake(l1.layout(), "s0-other", l1.state(), l1.catalogFile(), l1.dataPath(), l1.topic(),
-                l1.stamps(), l1.plan(), l1.newest());
+                l1.stamps(), l1.plan(), l1.newest(), l1.registry());
         assertThat(runner.cold(unseen, relabelled, FACTORY.build(unseen, relabelled, Map.of())).status())
                 .isEqualTo("unchecked:no L0 reference");
     }
 
     /**
      * Every query of the matrix on S0, every layout against L0 (controller ruling 2: L3's restriction never changes an
-     * answer; L2's flat stamp neither). One execution per statement on one connection per lake.
+     * answer; L2's flat stamp neither), and L0 read on the production writer's lake (routing mode's L0) too. L2 follows
+     * production's routing: only density and values arm. One execution per statement on one connection per lake.
      */
     @Test
     void everyLayoutGivesL0sAnswerForEveryQuery() throws Exception {
@@ -221,8 +225,10 @@ class CaseRunnerTest {
         List<String> mismatches = new ArrayList<>();
         Map<QueryKind, Integer> l2Arms = new EnumMap<>(QueryKind.class);
         List<String> l2WithoutIxStamp = new ArrayList<>();
+        Connection shared = null;
         try {
             for (Layout l : List.of(Layout.L0, Layout.L1, Layout.L2, Layout.L2P, Layout.L3)) conns.put(l, runner.connect(LAKES.get(l)));
+            shared = runner.connect(LAKES.get(Layout.L1));
             for (QueryKind kind : QueryKind.values()) {
                 for (FilterKind filter : FilterKind.values()) {
                     for (Frequency f : filter == FilterKind.NONE ? new Frequency[] {null} : Frequency.values()) {
@@ -246,6 +252,11 @@ class CaseRunnerTest {
                             ResultCheck.Fingerprint ref = execute(conns.get(Layout.L0),
                                     FACTORY.build(c0, LAKES.get(Layout.L0), v, after));
                             if (ref.rows() == 0) empty++;
+                            ResultCheck.Fingerprint onShared = execute(shared, FACTORY.build(c0, LAKES.get(Layout.L1), v, after));
+                            compared++;
+                            if (!onShared.equals(ref)) {
+                                mismatches.add("L0 on the L1 lake " + c0.referenceKey() + ": " + ref + " vs " + onShared);
+                            }
                             for (Layout l : List.of(Layout.L1, Layout.L2, Layout.L2P, Layout.L3)) {
                                 BenchQuery q = FACTORY.build(c0.withLayout(l), LAKES.get(l), v, after);
                                 if (q.readsLookup()) restricted++;
@@ -264,12 +275,14 @@ class CaseRunnerTest {
             }
         } finally {
             for (Connection c : conns.values()) c.close();
+            if (shared != null) shared.close();
         }
         System.out.printf("[matrix] %d statements compared with L0, %d L3 statements read the lookup, %d cases without a "
                 + "value or second page, %d with an empty answer%n", compared, restricted, skipped, empty);
         assertThat(mismatches).isEmpty();
         assertThat(l2WithoutIxStamp).as("L2 statements with METADATA's arms").isEmpty();
-        assertThat(l2Arms).as("L2/L2P statements with ix_stamp arms, by kind").containsOnlyKeys(QueryKind.values())
+        assertThat(l2Arms).as("L2/L2P statements with ix_stamp arms, by kind (production arms density and values only)")
+                .containsOnlyKeys(QueryKind.DENSITY, QueryKind.VALUES)
                 .allSatisfy((k, n) -> assertThat(n).as("%s", k).isPositive());
         System.out.printf("[matrix] L2/L2P statements with ix_stamp arms: %s%n", l2Arms);
         assertThat(compared).isGreaterThan(200);
