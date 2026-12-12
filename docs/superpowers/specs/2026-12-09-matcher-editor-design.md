@@ -692,7 +692,7 @@ CREATE TABLE topic_message_type_matchers (
 
 ## 11. Re-route a window (P3, blocked on shared coordination state)
 
-**Status: blocked.** The job's claim, leases, acknowledgements, rule reports, runner lease, ledger reads across nodes and
+**Status: single-process build shipped per the 2026-12-12 delta (`2026-12-12-rebuild-single-process-design.md`); cluster still blocked on §19.** The cluster text below: the job's claim, leases, acknowledgements, rule reports, runner lease, ledger reads across nodes and
 `complete_from` all need state shared by every node, which today's per-process config database doesn't provide
 (Background). P3 is planned only after the follow-up spec "shared coordination state for clusters" settles that; §19
 lists exactly which tables must be shared. The design below is written against that shared store and is otherwise
