@@ -229,7 +229,8 @@ under any stamp that routed the type). Rows recorded without the index, under a 
 with no matching matcher are `(none)`; there is no decode fallback. With entity lanes the entity table's rows are read,
 which carry the same metadata.
 
-**It needs both `joxette.index.enabled` (default false) and `joxette.index.read-enabled`** (default true). With reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
+**It needs both `joxette.index.enabled` (default false) and `joxette.index.read-enabled`** (default true). With
+reads off, or when a table the request reads has no VARIANT `metadata`, every event is `(none)` (a NULL
 column, no error), so a saved view keeps working. The check is strict: every general table of the source topics must
 have VARIANT `metadata` too, even with entity lanes, which read only the entity table (live `/follow` carries general
 rows). An `only` filter on an id also carries
@@ -267,8 +268,8 @@ with its attribution set (registry generation or TTL), never per record.
   row groups by it; `string` and `long` fields (a typed `CAST(x AS BIGINT) = ?` per canonical value) and entities can.
 - The metadata index is used per query kind: density and values split general tables on the flat `ix_stamp` column
   (filtered: about ×0.2 warm, about 1 % of the bytes; unfiltered density at parity), entity filters stay entity-table
-  probes, events never arm and skip index attribution under an `only` filter. No measured query is more than 10 %
-  slower, so `read-enabled` defaults to true (`docs/benchmarks/2026-12-11-index-read-cost.md`, "Routing check"; the
+  probes, events never arm and skip index attribution under an `only` filter. After that `only` fix (only-filtered
+  events run the reads-off statement) no measured query is more than 10 % slower, so `read-enabled` defaults to true (`docs/benchmarks/2026-12-11-index-read-cost.md`, "Routing check"; the
   D7 window and network profiles weren't re-measured). Rows written before `ix_stamp` aren't backfilled: they decode.
   Entity tables still split on `metadata` (`NOT COALESCE(stamp IN S …, FALSE)`), whose arm F can't be pruned.
 - An entity whose id is literally `timeline` is unreachable at `/entities/<type>/timeline` in the UI (the static segment

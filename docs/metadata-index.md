@@ -258,14 +258,21 @@ first lake read, so a batch the snapshot sees has its stamp visible too.
 
 Timeline reads use the index while `joxette.index.enabled` (default false) and `joxette.index.read-enabled` (default
 **true** since the flat `ix_stamp` read path, see "Read cost" below) are both on, read per request. Since writes are off
-by default, reads change nothing until `joxette.index.enabled` is turned on. Otherwise the timeline never loads the stamp registry and every statement is
-today's; turning writes off therefore also stops reads from using rows indexed earlier (same answers, decoded). On, density and values read indexed members instead of decoding the
-value, header or key, for rows whose stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers
-don't change. Per query kind (`docs/benchmarks/2026-12-11-index-read-cost.md`): entity hide/only filters stay
-bucket-pruned entity-table probes (reading `metadata.entities` was 2–22× slower on density), and events never use the
-arms (every `kafka_value` chunk is read for the page anyway) but still take attribution (`ix_stamp`,
-`metadata.entities`) and matcher columns from the row, except with an `only` filter: such a page is selective, so
-there is little router work to save, and it runs the reads-off statement and attributes through the router. Nothing is read from a table whose `metadata` column isn't VARIANT, nor from a topics source any of whose
+by default, reads change nothing until `joxette.index.enabled` is turned on. While either switch is off, the timeline
+never loads the stamp registry and every statement is today's; turning writes off therefore also stops reads from using
+rows indexed earlier (same answers, decoded).
+
+With both on, density and values read indexed members instead of decoding the value, header or key, for rows whose
+stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers don't change. Per query kind
+(`docs/benchmarks/2026-12-11-index-read-cost.md`): entity hide/only filters stay bucket-pruned entity-table probes
+(reading `metadata.entities` was 2–22× slower on density), and events never use the arms (every `kafka_value` chunk is
+read for the page anyway) but still take attribution (`ix_stamp`, `metadata.entities`) and matcher columns from the
+row.
+
+An events page with an `only` filter takes no attribution columns: such a page is selective, so there is little router
+work to save. It runs the reads-off statement and attributes through the router.
+
+Nothing is read from a table whose `metadata` column isn't VARIANT, nor from a topics source any of whose
 general tables lacks `ix_stamp` (a table the startup migration couldn't alter: the request decodes). Dim chips always
 decode. Topic-source events take their entity from the
 row's metadata when its stamp routes exactly the entity types this node's router routes for the topic today,
@@ -302,7 +309,7 @@ hints are computed once per request from one registry snapshot.
   match only their own id in arm I; a partial write (general row committed, entity row quarantined) keeps an indexed id
   no entity table has.
 - **Read cost: why reads are on by default.** Routed per query as above, on the flat `ix_stamp` column, no measured
-  query gets more than 10 % slower and filtered density and values get about 5× faster
+  query gets more than 10 % slower after the `only` fix (only-filtered events run the reads-off statement), and filtered density and values get about 5× faster
   (`docs/benchmarks/2026-12-11-index-read-cost.md`, "Routing check"; P0, H6, R and S1 datasets, fresh and compacted,
   0 mismatches against the all-decode read). Warm time against reads off (cold time, cold bytes):
   - Density: unfiltered ×0.95 (×0.89, 100 %); filtered ×0.21 (×0.10, 1.5 %).

@@ -372,6 +372,47 @@ class StreamServiceIndexTest {
         assertThat(loads).hasValue(0);
     }
 
+    /**
+     * Reads on: an events page with an {@code only} filter issues exactly the reads-off statement (text and params), so
+     * it costs what reads off cost (docs/benchmarks/2026-12-11-index-read-cost.md "Routing check"); without one the page
+     * selects the attribution columns, so the statements differ.
+     */
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "only:json:$.status:LIVE                    | true",
+            "only:entity:fixture:f1                     | true",
+            "hide:key:k9,only:key:k1                    | true",
+            "only:entity:fixture:f1,only:json:$.status:LIVE | true",
+            "hide:key:k9                                | false",
+            "dim:key:k1                                 | false"})
+    void eventsWithAnOnlyFilter_issueTheReadsOffStatement(String filters, boolean same) throws Exception {
+        row(1, "{\"id\":\"f1\",\"marketId\":\"m1\",\"status\":\"LIVE\"}", true);
+        row(2, "{\"status\":\"OPEN\"}", false);
+        StreamSql sql = new StreamSql();
+        StreamQueryExecutor offExec = spy(executor);
+        StreamService off = new StreamService(new StreamCatalog(offExec, sql), offExec, sql,
+                new EntityAttributor(realRouter()), offExec, new IndexReadResolver(
+                        new StampRegistry(() -> StampRegistry.Snapshot.EMPTY), () -> false, TODAY));
+        StreamQueryExecutor onExec = spy(executor);
+        StampRegistry registry = new StampRegistry(() -> new StampRegistry.Snapshot(
+                Map.of(PLAN.stamp(), TopicIndexPlan.parseCanonical(PLAN.canonicalConfig())),
+                Map.of("feed", List.of(PLAN.stamp())), Map.of("feed", PLAN.fields()), Set.of("general_feed")));
+        StreamService on = new StreamService(new StreamCatalog(onExec, sql), onExec, sql,
+                new EntityAttributor(realRouter()), onExec, new IndexReadResolver(registry, () -> true, TODAY));
+        StreamQuery query = q("partition", filters.split(","), null);
+
+        for (StreamService s : List.of(off, on)) {
+            s.events(query, 10, null, null);
+            s.events(query, 1, null, null);
+        }
+
+        if (same) {
+            assertThat(statements(onExec)).isEqualTo(statements(offExec)).isNotEmpty();
+        } else {
+            assertThat(statements(onExec)).isNotEqualTo(statements(offExec));
+        }
+    }
+
     @SuppressWarnings("unchecked")
     static List<String> statements(StreamQueryExecutor spied) {
         ArgumentCaptor<SqlQuery> captor = ArgumentCaptor.forClass(SqlQuery.class);
