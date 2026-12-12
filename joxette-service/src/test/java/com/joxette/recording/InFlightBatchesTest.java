@@ -152,4 +152,60 @@ class InFlightBatchesTest {
         assertThat(f.router().generation()).isEqualTo(before + 1);
         assertThat(f.router().snapshot().generation()).isEqualTo(before + 1);
     }
+
+    @Test
+    void concurrentEnterExit_neverLosesACount() throws Exception {
+        InFlightBatches inFlight = new InFlightBatches();
+        inFlight.enter("t", 1);   // held for the whole run: noneOlderThan("t", 2) must stay false
+        int rounds = 20_000;
+        java.util.concurrent.atomic.AtomicBoolean sawTrue = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable churn = () -> {
+            for (int i = 0; i < rounds; i++) {
+                inFlight.enter("t", 5);
+                if (inFlight.noneOlderThan("t", 2)) sawTrue.set(true);
+                inFlight.exit("t", 5);
+            }
+        };
+        Thread a = new Thread(churn);
+        Thread b = new Thread(churn);
+        a.start(); b.start();
+        a.join(); b.join();
+        assertThat(sawTrue).isFalse();
+        assertThat(inFlight.count("t", 5)).isZero();
+        assertThat(inFlight.count("t", 1)).isEqualTo(1);
+        inFlight.exit("t", 1);
+        assertThat(inFlight.noneOlderThan("t", 9)).isTrue();
+    }
+
+    @Test
+    void enteredBeforeTheSnapshot_soAReloadInBetweenCannotHideTheBatch() throws Exception {
+        JoxetteMetrics metrics = new JoxetteMetrics(new SimpleMeterRegistry());
+        InFlightBatches inFlight = new InFlightBatches();
+        boolean[] checked = {false};
+        MessageRouter router = new MessageRouter(new Config(), new EntityIdExtractor(), metrics) {
+            @Override public RoutingSnapshot snapshot() {
+                long g0 = generation();
+                // the batch has already entered g0: a job waiting for generation g0+1 must still see it
+                if (inFlight.count(TOPIC, g0) == 1) checked[0] = true;
+                try {
+                    reload();   // publishes g0+1 between the generation read and the snapshot
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+                assertThat(inFlight.noneOlderThan(TOPIC, g0 + 1)).isFalse();
+                return super.snapshot();
+            }
+        };
+        TopicRecorder recorder = new TopicRecorder(TOPIC, ConsumerSettings.defaults("inflight-test")
+                        .valueDeserializer(new org.apache.kafka.common.serialization.ByteArrayDeserializer()), null,
+                100, 100, router, null, "latest", metrics, inFlight);
+        long g0 = router.generation();
+
+        WriteBatch wb = recorder.buildWriteBatch(records());
+
+        assertThat(checked[0]).isTrue();
+        assertThat(wb.routingGeneration()).isEqualTo(g0 + 1);
+        assertThat(inFlight.count(TOPIC, g0)).isZero();
+        assertThat(inFlight.count(TOPIC, g0 + 1)).isEqualTo(1);
+    }
 }

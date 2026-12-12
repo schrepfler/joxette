@@ -17,13 +17,16 @@ public class InFlightBatches {
     private final ConcurrentHashMap<String, ConcurrentHashMap<Long, LongAdder>> counts = new ConcurrentHashMap<>();
 
     public void enter(String topic, long generation) {
-        counts.computeIfAbsent(topic, t -> new ConcurrentHashMap<>())
-                .computeIfAbsent(generation, g -> new LongAdder())
-                .increment();
+        // Every mutation runs inside compute() on the topic key, so an enter and an exit of the same topic are
+        // serialized and an adder is never detached from the map while another thread still increments it.
+        counts.compute(topic, (t, byGen) -> {
+            if (byGen == null) byGen = new ConcurrentHashMap<>();
+            byGen.computeIfAbsent(generation, g -> new LongAdder()).increment();
+            return byGen;
+        });
     }
 
     public void exit(String topic, long generation) {
-        // compute() on the topic map is atomic per key, so a racing enter cannot be lost with a removed entry.
         counts.computeIfPresent(topic, (t, byGen) -> {
             byGen.computeIfPresent(generation, (g, adder) -> {
                 adder.decrement();

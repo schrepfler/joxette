@@ -481,13 +481,22 @@ public class TopicRecorder {
                 batch.size(), topic, lagMs, lagMs / 1_000);
 
         // One routing snapshot for the whole batch (spec 5.1): one plan, one stamp, one from_json schema.
-        MessageRouter.RoutingSnapshot routing = router.snapshot();
-        long generation = routing.generation();
-        inFlight.enter(topic, generation);
+        // Enter BEFORE snapshotting: a re-route job that sees generation() >= g and no older batch in flight must not
+        // be able to miss a batch that is about to snapshot at g-1. If a reload slips in between, move to the
+        // snapshot's generation.
+        long held = router.generation();
+        inFlight.enter(topic, held);
         try {
+            MessageRouter.RoutingSnapshot routing = router.snapshot();
+            long generation = routing.generation();
+            if (generation != held) {
+                inFlight.enter(topic, generation);
+                inFlight.exit(topic, held);
+                held = generation;
+            }
             return buildWriteBatch(batch, routing, generation);
         } catch (RuntimeException | Error e) {
-            inFlight.exit(topic, generation);   // abandoned before submit
+            inFlight.exit(topic, held);   // abandoned before submit
             throw e;
         }
     }
