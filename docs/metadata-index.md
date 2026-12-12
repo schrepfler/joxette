@@ -258,10 +258,14 @@ first lake read, so a batch the snapshot sees has its stamp visible too.
 
 Timeline reads use the index while `joxette.index.enabled` (default false) and `joxette.index.read-enabled` (default
 **false** in this release) are both on, read per request. Otherwise the timeline never loads the stamp registry and every statement is
-today's; turning writes off therefore also stops reads from using rows indexed earlier (same answers, decoded). On, density, events and values read indexed members instead of decoding the
-value, header or key, and entity filters and `find=entity:` on topics sources read `metadata.entities`, for rows whose
-stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers don't change. Nothing is read from a
-table whose `metadata` column isn't VARIANT. Dim chips always decode. Topic-source events take their entity from the
+today's; turning writes off therefore also stops reads from using rows indexed earlier (same answers, decoded). On, density and values read indexed members instead of decoding the
+value, header or key, for rows whose stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers
+don't change. Per query kind (`docs/benchmarks/2026-12-11-index-read-cost.md`): entity hide/only filters stay
+bucket-pruned entity-table probes (reading `metadata.entities` was 2–22× slower on density), and events never use the
+arms (every `kafka_value` chunk is read for the page anyway) but still take attribution and matcher columns from
+`metadata`. Nothing is read from a table whose `metadata` column isn't VARIANT, nor from a topics source any of whose
+general tables lacks `ix_stamp` (a table the startup migration couldn't alter: the request decodes). Dim chips always
+decode. Topic-source events take their entity from the
 row's metadata when its stamp routes exactly the entity types this node's router routes for the topic today,
 otherwise from the router as before. The registry
 is refreshed every 30 s and after each router reload on this node.

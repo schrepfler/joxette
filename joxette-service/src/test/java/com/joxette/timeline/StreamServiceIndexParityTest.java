@@ -361,8 +361,9 @@ class StreamServiceIndexParityTest {
         StreamQuery status = q(TOPIC, null, "json:$.status", null, f("only:entity:payment:p1"), null);
         IndexRead read = resolver.density(catalog.resolve(status), status);
         assertThat(read.active()).isTrue();
-        assertThat(read.stamps()).containsExactly(V2.stamp());
-        assertThat(read.entityTypes()).containsExactly("payment");
+        // the entity filter stays an entity-table probe: it neither narrows S nor reads metadata.entities
+        assertThat(read.stamps()).containsExactlyInAnyOrder(V1.stamp(), V2.stamp());
+        assertThat(read.entityTypes()).isEmpty();
         StreamQuery plain = q(TOPIC, null, "json:$.status", null, null, null);
         assertThat(resolver.density(catalog.resolve(plain), plain).stamps()).containsExactlyInAnyOrder(V1.stamp(), V2.stamp());
 

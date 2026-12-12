@@ -272,6 +272,8 @@ class MetadataIndexReadExactnessTest {
      * read that decodes them (arm F) sees PRE; one that trusted their metadata would see LIVE.
      */
     static Lake preUpgrade;
+    /** Phases 1–2, then {@code ix_stamp} dropped: a general table the startup migration could not alter. */
+    static Lake noIxStamp;
     /** The row-group lake of the pushdown check: inlining off, small row groups. */
     static Path rgDir;
 
@@ -287,6 +289,10 @@ class MetadataIndexReadExactnessTest {
             st.execute("UPDATE lake.main.general_feed_v1 SET kafka_value = encode(replace(decode(kafka_value), '\"LIVE\"',"
                     + " '\"PRE\"')) WHERE kafka_offset IN (100, 108)");
         }
+        noIxStamp = new Lake("no-ix-stamp@2", dir.resolve("ni"), 2, false);
+        try (Statement st = noIxStamp.conn.createStatement()) {
+            st.execute("ALTER TABLE lake.main.general_feed_v1 DROP COLUMN ix_stamp");
+        }
         rgDir = java.nio.file.Files.createDirectories(dir.resolve("rg"));
         createRowGroupTable();
     }
@@ -295,6 +301,7 @@ class MetadataIndexReadExactnessTest {
     static void tearDown() throws Exception {
         for (Lake lake : LAKES.values()) lake.shutdown();
         if (preUpgrade != null) preUpgrade.shutdown();
+        if (noIxStamp != null) noIxStamp.shutdown();
     }
 
     static StreamQuery q(String lanes, String colour, String... filters) {
@@ -591,15 +598,11 @@ class MetadataIndexReadExactnessTest {
         assertThat(lake.resolver.density(lake.catalog.resolve(lanes), lanes).lanesFromGeneral()).isFalse();
         assertThat(lake.indexed.density(lanes, 60).unattributed()).as("unattributed rows exist").isPositive();
 
-        // entity filters read metadata.entities only where the stamp routes the type
+        // entity filters never read metadata.entities: the bucket-pruned entity-table probes are faster
         StreamQuery market = q("partition", null, "only:entity:market:m1");
         IndexRead marketRead = lake.resolver.density(lake.catalog.resolve(market), market);
-        if (phase3) {
-            assertThat(marketRead.entityTypes()).containsExactly("market");
-            assertThat(marketRead.stamps()).containsExactly(lake.stamps.get(1));
-        } else {
-            assertThat(marketRead.active()).isFalse();
-        }
+        assertThat(marketRead.entityTypes()).isEmpty();
+        assertThat(marketRead.active()).isFalse();
         // attribution trusts a stamp only when its types equal today's routed types (phase 2's don't, after phase 3)
         assertThat(lake.resolver.attribution(List.of(TOPIC)).byStamp().keySet())
                 .containsExactly(lake.stamps.get(lake.stamps.size() - 1));
@@ -653,6 +656,17 @@ class MetadataIndexReadExactnessTest {
                 .containsExactly(lake.stamps.getFirst());
 
         assertThat(read.apply(lake.indexed)).isEqualTo(read.apply(lake.decoded));
+    }
+
+    /** A general table without ix_stamp: the request decodes (no binder error on g.ix_stamp), reads on equal reads off. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("preUpgradeQueries")
+    void tableWithoutIxStampIsDecoded(String name, java.util.function.Function<StreamService, Object> read) throws Exception {
+        Lake lake = noIxStamp;
+        assertThat(read.apply(lake.indexed)).isEqualTo(read.apply(lake.decoded));
+
+        StreamQuery status = q("json:$.status", null);
+        assertThat(lake.resolver.density(lake.catalog.resolve(status), status)).isEqualTo(IndexRead.NONE);
     }
 
     static Stream<Arguments> gdprQueries() {

@@ -37,7 +37,7 @@ class IndexReadResolverMatcherTest {
                        NOW.stamp(), TopicIndexPlan.parseCanonical(NOW.canonicalConfig()),
                        REORDERED.stamp(), TopicIndexPlan.parseCanonical(REORDERED.canonicalConfig())),
                 Map.of("feed", List.of(REORDERED.stamp(), NOW.stamp(), OLD.stamp())),   // newest first
-                Map.of("feed", List.of(STATUS)), variantTables, Map.of(5L, "orderCreated"));
+                Map.of("feed", List.of(STATUS)), variantTables, Map.of(5L, "orderCreated"), variantTables);
         return new StampRegistry(() -> s);
     }
 

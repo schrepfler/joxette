@@ -8,7 +8,9 @@ import com.joxette.management.EntitySourceConfig.MatcherConfig;
 import com.joxette.management.IdSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
@@ -16,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,12 +41,19 @@ class IndexReadResolverTest {
     static final TopicIndexPlan RENAMED = TopicIndexPlan.build("feed", List.of(), List.of(STATE));
     static final TopicIndexPlan NOW = TopicIndexPlan.build("feed", List.of(ORDER), List.of(STATUS, PRICE, REGION, QTY));
 
+    /** Every general table among {@code variantTables} has {@code ix_stamp}, as after the startup migration. */
     static StampRegistry.Snapshot snapshot(Set<String> variantTables) {
+        return snapshot(variantTables, variantTables.stream().filter(t -> t.startsWith("general_"))
+                .collect(Collectors.toSet()));
+    }
+
+    static StampRegistry.Snapshot snapshot(Set<String> variantTables, Set<String> ixStampTables) {
         return new StampRegistry.Snapshot(
                 Map.of(OLD.stamp(), TopicIndexPlan.parseCanonical(OLD.canonicalConfig()),
                        RENAMED.stamp(), TopicIndexPlan.parseCanonical(RENAMED.canonicalConfig()),
                        NOW.stamp(), TopicIndexPlan.parseCanonical(NOW.canonicalConfig())),
-                Map.of("feed", List.of(NOW.stamp(), RENAMED.stamp(), OLD.stamp())), Map.of("feed", NOW.fields()), variantTables);
+                Map.of("feed", List.of(NOW.stamp(), RENAMED.stamp(), OLD.stamp())), Map.of("feed", NOW.fields()), variantTables,
+                Map.of(), ixStampTables);
     }
 
     static StampRegistry registry(Set<String> variantTables) {
@@ -69,12 +80,27 @@ class IndexReadResolverTest {
         assertThat(r.withMetadata()).isFalse();
     }
 
-    @Test
-    void anEntityFilter_narrowsSToStampsThatRouteTheType() {
-        IndexRead r = resolver.density(TOPICS, q("json:$.status", null, "only:entity:order:o-1"));
+    /** Entity filters stay bucket-pruned entity-table probes (faster than metadata.entities); json dimensions still substitute. */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"only:entity:order:o-1", "hide:entity:order:o-1", "only:entity:payment:p-1"})
+    void densityEntityFilterIsNotIndexed(String filter) {
+        IndexRead r = resolver.density(TOPICS, q("json:$.status", null, filter));
 
-        assertThat(r.stamps()).containsExactly(NOW.stamp());
-        assertThat(r.entityTypes()).containsExactly("order");
+        assertThat(r.entityTypes()).isEmpty();
+        assertThat(r.stamps()).containsExactlyInAnyOrder(OLD.stamp(), NOW.stamp());
+        assertThat(r.members()).containsExactly(Map.entry(new StreamDimension(StreamDimension.Kind.JSON, "$.status"),
+                "metadata.fields.\"status\""));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"only:entity:order:o-1", "hide:entity:order:o-1"})
+    void valuesEntityFilterIsNotIndexed(String filter) {
+        IndexRead r = resolver.values(TOPICS, new StreamDimension(StreamDimension.Kind.JSON, "$.status"),
+                List.of(StreamFilter.parse(filter)));
+
+        assertThat(r.entityTypes()).isEmpty();
+        assertThat(r.stamps()).containsExactlyInAnyOrder(OLD.stamp(), NOW.stamp());
+        assertThat(r.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.status"));
     }
 
     @Test
@@ -93,16 +119,6 @@ class IndexReadResolverTest {
         assertThat(r.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.status"),
                 new StreamDimension(StreamDimension.Kind.JSON, "$.qty"));
         assertThat(r.longMembers()).containsExactly(IndexRead.fieldMember("qty"));
-    }
-
-    @Test
-    void aCandidateThatWouldEmptyS_isLeftToDecode() {
-        // qty is only in NOW; payment is only routed by OLD: the payment filter stays a probe
-        IndexRead r = resolver.density(TOPICS, q("json:$.qty", null, "only:entity:payment:p-1"));
-
-        assertThat(r.stamps()).containsExactly(NOW.stamp());
-        assertThat(r.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.qty"));
-        assertThat(r.entityTypes()).isEmpty();
     }
 
     @ParameterizedTest(name = "{0}")
@@ -169,31 +185,77 @@ class IndexReadResolverTest {
     void entityLanes_substituteJsonDimensionsFromTheEntityTable_butNeverEntityFiltersOrAttribution() {
         ResolvedSource lanes = TOPICS.withEntityLanes(new ResolvedSource.EntityLanes("order", "lake.main.entity_order"));
         List<StreamSql.EntityTypeBuckets> routed = List.of(new StreamSql.EntityTypeBuckets("order", 16));
-        IndexRead r = resolver.events(lanes, q("entity:order", "json:$.status", "only:entity:order:o-1"), null, routed);
+        IndexRead r = resolver.density(lanes, q("entity:order", "json:$.status", "only:entity:order:o-1"));
 
         assertThat(r.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.status"));
         assertThat(r.entityTypes()).isEmpty();
-        assertThat(r.withMetadata()).isFalse();
+        assertThat(resolver.events(lanes, q("entity:order", "json:$.status"), null, routed).withMetadata()).isFalse();
         // the entity table must be VARIANT too
         IndexReadResolver generalOnly = new IndexReadResolver(registry(Set.of("general_feed")), () -> true);
-        assertThat(generalOnly.events(lanes, q("entity:order", "json:$.status"), null, routed)).isEqualTo(IndexRead.NONE);
+        assertThat(generalOnly.density(lanes, q("entity:order", "json:$.status"))).isEqualTo(IndexRead.NONE);
     }
 
-    @Test
-    void findEntity_isIndexedOnlyWhenEveryRoutedTypeIs_andEventsSelectMetadata() {
-        List<StreamSql.EntityTypeBuckets> routed = List.of(new StreamSql.EntityTypeBuckets("order", 16),
+    static Stream<Arguments> eventReads() {
+        List<StreamSql.EntityTypeBuckets> order = List.of(new StreamSql.EntityTypeBuckets("order", 16));
+        List<StreamSql.EntityTypeBuckets> both = List.of(new StreamSql.EntityTypeBuckets("order", 16),
                 new StreamSql.EntityTypeBuckets("payment", 16));
-        IndexRead r = resolver.events(TOPICS, q("partition", null), StreamFind.parse("entity:o-1"), routed);
+        return Stream.of(
+                Arguments.of("json lanes", q("json:$.status", null), null, List.of(), false),
+                Arguments.of("header colour", q("partition", "header:x-region"), null, order, true),
+                Arguments.of("only json", q("partition", null, "only:json:$.status:LIVE"), null,
+                        order, true),
+                Arguments.of("hide key", q("json:$.qty", null, "hide:key:k1"), null, List.of(),
+                        false),
+                Arguments.of("only entity", q("partition", null, "only:entity:order:o-1"), null,
+                        order, true),
+                Arguments.of("find json", q("partition", null),
+                        StreamFind.parse("json:$.status:LIVE"), List.of(), false),
+                Arguments.of("find key", q("partition", null), StreamFind.parse("key:k1"),
+                        order, true),
+                Arguments.of("find entity, one type", q("partition", null),
+                        StreamFind.parse("entity:o-1"), order, true),
+                Arguments.of("find entity, two types", q("partition", null),
+                        StreamFind.parse("entity:o-1"), both, true));
+    }
 
-        // order and payment are never routed by one stamp: all or none, so none
+    /** Events read every value chunk anyway: no arms, only attribution (withMetadata) on a routed topics source. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("eventReads")
+    void eventsAreNeverArmed(String name, StreamQuery q, StreamFind find, List<StreamSql.EntityTypeBuckets> routed,
+                             boolean withMetadata) {
+        IndexRead r = resolver.events(TOPICS, q, find, routed);
+
+        assertThat(r.stamps()).isEmpty();
+        assertThat(r.members()).isEmpty();
         assertThat(r.entityTypes()).isEmpty();
-        assertThat(r.active()).as("attribution alone needs no arms").isFalse();
-        assertThat(r.withMetadata()).isTrue();
+        assertThat(r.active()).isFalse();
+        assertThat(r.withMetadata()).isEqualTo(withMetadata);
+    }
 
-        IndexRead orderOnly = resolver.events(TOPICS, q("partition", null), StreamFind.parse("entity:o-1"),
-                List.of(new StreamSql.EntityTypeBuckets("order", 16)));
-        assertThat(orderOnly.entityTypes()).containsExactly("order");
-        assertThat(orderOnly.stamps()).containsExactly(NOW.stamp());
+    /** A general table the migration couldn't alter: the arms would bind g.ix_stamp, so the request decodes. */
+    @Test
+    void tableWithoutIxStampReadsNothingFromTheIndex() {
+        IndexReadResolver noColumn = new IndexReadResolver(
+                new StampRegistry(() -> snapshot(Set.of("general_feed", "entity_order"), Set.of())), () -> true);
+        List<StreamSql.EntityTypeBuckets> routed = List.of(new StreamSql.EntityTypeBuckets("order", 16));
+
+        assertThat(noColumn.density(TOPICS, q("json:$.status", "header:x-region"))).isEqualTo(IndexRead.NONE);
+        assertThat(noColumn.values(TOPICS, new StreamDimension(StreamDimension.Kind.JSON, "$.status"), List.of()))
+                .isEqualTo(IndexRead.NONE);
+        // attribution reads metadata, not ix_stamp: as today
+        assertThat(noColumn.events(TOPICS, q("json:$.status", null), null, routed))
+                .isEqualTo(new IndexRead(List.of(), Map.of(), List.of(), false, true));
+        // one table of two without the column is enough
+        ResolvedSource two = ResolvedSource.ofTopics(List.of("feed", "legacy"), Map.of("feed", false, "legacy", false));
+        IndexReadResolver oneMissing = new IndexReadResolver(new StampRegistry(() -> snapshot(
+                Set.of("general_feed", "general_legacy"), Set.of("general_feed"))), () -> true);
+        assertThat(oneMissing.density(two, q("json:$.status", null))).isEqualTo(IndexRead.NONE);
+        // entity tables have no ix_stamp: their reads don't need it
+        ResolvedSource entity = ResolvedSource.ofEntity("order", "o-1", 16, List.of("feed"), Map.of("feed", false));
+        StreamQuery eq = StreamQuery.of(null, "order:o-1", null, "json:$.status", null, null, null, T0, T0.plusSeconds(60));
+        assertThat(noColumn.density(entity, eq).active()).isTrue();
+        ResolvedSource lanes = TOPICS.withEntityLanes(new ResolvedSource.EntityLanes("order", "lake.main.entity_order"));
+        assertThat(noColumn.density(lanes, q("entity:order", "json:$.status")).active()).isTrue();
     }
 
     @Test
@@ -231,14 +293,6 @@ class IndexReadResolverTest {
         com.joxette.config.JoxetteProperties.Index index = new com.joxette.config.JoxetteProperties.Index();
         assertThat(index.isReadEnabled()).isFalse();
         assertThat(index.isEnabled()).isFalse();
-    }
-
-    @Test
-    void findJsonAndKey_substitute_findText_doesNot() {
-        IndexRead json = resolver.events(TOPICS, q("partition", null), StreamFind.parse("json:$.status:LIVE"), List.of());
-        assertThat(json.members()).containsOnlyKeys(new StreamDimension(StreamDimension.Kind.JSON, "$.status"));
-        assertThat(resolver.events(TOPICS, q("partition", null), StreamFind.parse("text:LIVE"), List.of()))
-                .isEqualTo(IndexRead.NONE);
     }
 
     @Test
