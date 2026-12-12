@@ -8,7 +8,7 @@ import {
   type DensityResponse, type FilterChip, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
 import { densityChunkKey, LIVE_BUFFER_MAX, mergeDensity, totalInView, useStreamData, type StreamDataInput } from './useStreamData'
-import { chunkStartFor, chunkWidthMs } from '../components/stream/streamLayout'
+import { chunkStartFor, chunkWidthMs, shownLanes, type LaneTotal } from '../components/stream/streamLayout'
 import { FakeEventSource } from '../test/fakeEventSource'
 import { markStreamAvailable, markStreamUnavailable, streamStatusStore } from '../stores/streamStatus'
 
@@ -486,6 +486,8 @@ describe('useStreamData: density keep', () => {
   const L = 'L'
   const base = Array.from({ length: 59 }, (_, i) => `v${String(i).padStart(2, '0')}`)
   const withL = (at: number) => [...base.slice(0, at), L, ...base.slice(at)]
+  /** Each chunk's one bucket: the last minute of an older chunk (inside the views below), the start of the newest. */
+  const bucketT = (from: number) => (from < CS ? from + W - 60_000 : from)
   /** Lane counts per chunk start: index i of the order has 100 - i events. L is 48th in A and 53rd in B. */
   const orders = new Map<number, string[]>([[A, withL(47)], [B, withL(52)], [A - W, withL(10)]])
 
@@ -498,13 +500,20 @@ describe('useStreamData: density keep', () => {
     const slots = 50 - q.pinned.length
     const lanes = ranked.slice(0, slots)
     const folded = ranked.slice(slots)
-    const bucket = (n: number) => [{ t: from, count: n, byColour: { '0': n } }]
+    const bucket = (n: number) => [{ t: bucketT(from), count: n, byColour: { '0': n } }]
     return {
       from: '', to: '', stepSeconds: step, lanesBy: 'topic', colourBy: 'partition',
       lanes: lanes.map(lane => ({ lane, pinned: false, total: count(lane), buckets: bucket(count(lane)) })),
       other: folded.length === 0 ? null
         : { total: folded.reduce((n, l) => n + count(l), 0), values: folded.length, buckets: bucket(folded.reduce((n, l) => n + count(l), 0)) },
     }
+  }
+
+  /** `serve` on another fixture. */
+  function serveFrom(fixture: Map<number, string[]>, from: number, keep: readonly string[]): DensityResponse {
+    const saved = orders.get(from)
+    orders.set(from, fixture.get(from)!)
+    try { return serve(Q, from, STEP, keep) } finally { if (saved) orders.set(from, saved) }
   }
 
   function mockServer(source: (from: number) => string[] | undefined = from => orders.get(from)) {
@@ -519,7 +528,13 @@ describe('useStreamData: density keep', () => {
 
   const keepOf = (call: unknown[]) => (call[5] as string[] | undefined) ?? []
   const startOf = (call: unknown[]) => call[1] as number
-  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 50)) })
+  /** Flushes effects and waits until nothing is fetching, three times: a request an effect would start has started. */
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {})
+      await waitFor(() => expect(qc.isFetching()).toBe(0))
+    }
+  }
 
   it('refetchesOnceWithKeepWhenAChunkFolds', async () => {
     const d = mockServer()
@@ -546,7 +561,7 @@ describe('useStreamData: density keep', () => {
     const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
     await waitFor(() => expect(result.current.lanes.find(l => l.lane === L)?.buckets.length).toBe(2))
     const lane = result.current.lanes.find(l => l.lane === L)!
-    expect(lane.buckets.map(b => [b.t, b.count])).toEqual([[A, 53], [B, 48]])
+    expect(lane.buckets.map(b => [b.t, b.count])).toEqual([[bucketT(A), 53], [B, 48]])
     expect(result.current.lanes).toHaveLength(50)
     expect(result.current.lanes.map(l => l.lane)).not.toContain('v49')
   })
@@ -562,7 +577,10 @@ describe('useStreamData: density keep', () => {
     })
     const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
     await waitFor(() => expect(releases.length).toBe(2))
-    expect(result.current.lanes.length).toBeGreaterThan(50)          // the first pass's union, not blank
+    // the first pass, not blank, already cut to the keep set (the union's 51st lane is in `other`)
+    expect(result.current.lanes).toHaveLength(50)
+    expect(result.current.lanes.find(l => l.lane === L)!.buckets).toHaveLength(1)
+    expect(result.current.other).not.toBeNull()
     expect(result.current.stale).toBe(true)
     await act(async () => { releases.forEach(r => r()) })
     await waitFor(() => expect(result.current.stale).toBe(false))
@@ -609,5 +627,54 @@ describe('useStreamData: density keep', () => {
     const atNewStep = d.mock.calls.slice(4).filter(c => c[3] === newStep)
     expect(atNewStep.length).toBeGreaterThan(0)
     expect(keepOf(atNewStep[0])).toEqual([])
+    await settle()                                   // the new step's own keep refetch must not leak into the next test
+  })
+
+  /** A: v48 and v49 have no events (fillers take their slots after keep); B: L is 53rd. */
+  const gappy = new Map<number, string[]>([[A, withL(47).filter(l => l !== 'v48' && l !== 'v49')], [B, withL(52)]])
+  const page = (hidden: string[], previousAuto: string[] = []) => (totals: LaneTotal[]) =>
+    shownLanes(totals, { pinned: [], hidden, order: [] }, previousAuto)
+
+  it('hiddenLaneLeavesNoGapAndTheFillerGoesToOther', async () => {
+    const d = mockServer(from => gappy.get(from))
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW,
+      shownLanes: page(['v00']), hiddenLanes: ['v00'] }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(4)
+    const keep = keepOf(d.mock.calls[3])
+    expect(keep).not.toContain('v00')                       // hidden: not shown, so not kept
+    expect(keep).toContain(L)
+    expect(keep).toHaveLength(50)
+    const lanes = result.current.lanes.map(l => l.lane)
+    expect(lanes).not.toContain('v50')                      // the filler of A, folded by the server in B
+    for (const k of keep) expect(lanes).toContain(k)
+    expect(result.current.lanes.find(l => l.lane === L)!.buckets.map(b => [b.t, b.count])).toEqual([[bucketT(A), 53], [B, 48]])
+    const otherAt = new Map(result.current.other!.buckets.map(b => [b.t, b.count]))
+    const served = serveFrom(gappy, A, keep)
+    expect(served.lanes.map(l => l.lane)).toContain('v50')  // the fake server did fill the slot with v50
+    expect(otherAt.get(bucketT(A))).toBe(served.other!.total + served.lanes.filter(l => !keep.includes(l.lane) && l.lane !== 'v00')
+      .reduce((n, l) => n + l.total, 0))
+    // what the page shows: the kept lanes, and v50 only in `other`
+    expect(shownLanes(result.current.lanes, { pinned: [], hidden: ['v00'], order: [] }, []).sort()).toEqual([...keep].sort())
+  })
+
+  it('aFillerOutsideTheKeepSetGoesToOtherWhateverTheAutoOrder', async () => {
+    const d = mockServer(from => gappy.get(from))
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW, shownLanes: page([]) }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(4)
+    const keep = keepOf(d.mock.calls[3])
+    expect(keep).not.toContain('v50')
+    expect(serveFrom(gappy, A, keep).lanes.map(l => l.lane)).toContain('v50')
+    expect(result.current.lanes.map(l => l.lane)).not.toContain('v50')
+    // P6: an auto order that ranks v50 first (from an earlier window) cannot show it: it is not a lane
+    expect(shownLanes(result.current.lanes, { pinned: [], hidden: [], order: [] }, ['v50'])).not.toContain('v50')
+    expect(result.current.lanes.map(l => l.lane).sort()).toEqual([...keep].sort())
   })
 })

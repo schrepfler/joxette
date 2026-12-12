@@ -128,6 +128,15 @@ export function capLanes(ordered: string[], max = MAX_LANES): { visible: string[
   return { visible: ordered.slice(0, max), overflow: ordered.slice(max) }
 }
 
+/**
+ * The lanes the page shows for these totals: pins, hidden lanes and the manual order applied, the rest in the P6 automatic
+ * order continued from `previousAuto`, capped by `capLanes`. The stream timeline draws exactly these, and the density
+ * keep set is taken from them.
+ */
+export function shownLanes(lanes: LaneTotal[], s: LaneOrderState, previousAuto: readonly string[]): string[] {
+  return capLanes(orderLanes(lanes, s, stableLaneOrder(previousAuto, lanes))).visible
+}
+
 /** The order after dragging `lane` before `before` (null: to the end). */
 export function moveLane(order: string[], lane: string, before: string | null): string[] {
   const rest = order.filter(l => l !== lane)

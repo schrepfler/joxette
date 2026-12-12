@@ -33,7 +33,7 @@ import { StreamWindowControls } from './StreamWindowControls'
 import { HEADER_KEYS_LIMIT, HEADER_KEYS_SCOPE_MS, headerKeyOptions, type HeaderKeySuggest, type ValueSuggest } from './streamSuggest'
 import { clock, colourIndex, readStreamColors, short, type StreamColors } from './streamDraw'
 import {
-  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, minimalManualOrder, moveLane, orderLanes, stableLaneOrder, type TraceStep, type View,
+  buildTrace, capLanes, chunkWidthMs, eventKey, eventTime, laneHeight, minimalManualOrder, moveLane, orderLanes, shownLanes, stableLaneOrder, type LaneTotal, type TraceStep, type View,
 } from './streamLayout'
 import { applyPanelsToSearch, encodeSource, MAX_PANELS, parseStreamSearch, selectedRefOf, type SelectedRef, type StreamUrlState } from './streamUrlState'
 import {
@@ -203,14 +203,22 @@ export function StreamTimeline({
   const query: StreamQueryParams | null = useMemo(() => (source && grouping ? {
     source, lanesBy, colourBy, hide: url.filters, pinned: url.pinned,
   } : null), [source, grouping, lanesBy, colourBy, url.filters, url.pinned])
-  const data = useStreamData({ query: measured ? query : null, view, live: resolved.live, widthPx: Math.max(1, width), nowMs })
-
-  // ---- lanes --------------------------------------------------------------------------------
   // P6: the automatic order is kept across window changes (counts in the window would reshuffle lanes on
   // every zoom); a new source or lane dimension starts it again. Pins and the manual order still win.
-  const laneTotals = data.lanes.map(l => ({ lane: l.lane, total: l.total }))
   const autoKey = `${source ? encodeSource(source) : ''}\u0000${lanesBy}`
   const autoOrder = useRef<{ key: string; order: string[] }>({ key: autoKey, order: [] })
+  // The density keep set is what this page shows (pins, hidden, manual and P6 order, capLanes), read when it is fixed.
+  const laneState = useRef({ autoKey, pinned: url.pinned, hidden: url.hidden, order: url.order })
+  laneState.current = { autoKey, pinned: url.pinned, hidden: url.hidden, order: url.order }
+  const pageShownLanes = useCallback((totals: LaneTotal[]) => {
+    const s = laneState.current
+    return shownLanes(totals, s, autoOrder.current.key === s.autoKey ? autoOrder.current.order : [])
+  }, [])
+  const data = useStreamData({ query: measured ? query : null, view, live: resolved.live, widthPx: Math.max(1, width), nowMs,
+    shownLanes: pageShownLanes, hiddenLanes: url.hidden })
+
+  // ---- lanes --------------------------------------------------------------------------------
+  const laneTotals = data.lanes.map(l => ({ lane: l.lane, total: l.total }))
   const previousAuto = autoOrder.current.key === autoKey ? autoOrder.current.order : []
   const auto = stableLaneOrder(previousAuto, laneTotals)
   // Committed only once the view's chunks have loaded: new lanes are placed by their complete counts (not
