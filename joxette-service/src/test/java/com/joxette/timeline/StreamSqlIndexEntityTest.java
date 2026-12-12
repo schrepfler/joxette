@@ -323,8 +323,8 @@ class StreamSqlIndexEntityTest {
         Instant ts = T0.plusSeconds(second);
         Instant recorded = ts.plusMillis(recordedMs);
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_shop_" + topic
-                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type)"
-                + " VALUES (?, ?, ?, ?, ?, ?, from_json(?, '" + MIXED_SCHEMA + "')::VARIANT, " + h + ", NULL)")) {
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type,"
+                + " ix_stamp) VALUES (?, ?, ?, ?, ?, ?, from_json(?, '" + MIXED_SCHEMA + "')::VARIANT, " + h + ", NULL, ?)")) {
             ps.setTimestamp(1, Timestamp.from(recorded));
             ps.setLong(2, offset);
             ps.setInt(3, partition);
@@ -334,6 +334,7 @@ class StreamSqlIndexEntityTest {
             ps.setString(7, metadata);
             int p = 8;
             for (String x : headers) ps.setString(p++, x);
+            ps.setString(p, DuckDBTestSupport.ixStampOf(metadata));   // as the writer sets it
             ps.executeUpdate();
         }
         for (int i = 0; i < entities.length; i += 2) {

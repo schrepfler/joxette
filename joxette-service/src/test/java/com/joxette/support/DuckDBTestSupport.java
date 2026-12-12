@@ -313,6 +313,19 @@ public final class DuckDBTestSupport {
     // -------------------------------------------------------------------------
 
     /**
+     * The {@code ix_stamp} {@code CassetteBatchWriter} writes for a row with this metadata JSON: its {@code stamp} when the
+     * metadata is non-NULL and skipped nothing (no {@code skipped} member, or an empty one), else NULL.
+     */
+    public static String ixStampOf(String metadataJson) {
+        if (metadataJson == null) return null;
+        tools.jackson.databind.JsonNode md = tools.jackson.databind.json.JsonMapper.builder().build().readTree(metadataJson);
+        tools.jackson.databind.JsonNode skipped = md.get("skipped");
+        if (skipped != null && !skipped.isNull() && !skipped.isEmpty()) return null;
+        tools.jackson.databind.JsonNode stamp = md.get("stamp");
+        return stamp == null || stamp.isNull() ? null : stamp.asString();
+    }
+
+    /**
      * Creates the general cassette table {@code lake.main.general_{normalizedTopic}}.
      *
      * <p>Column names and types match {@code SchemaManager.createGeneralCassetteTable()}.
@@ -545,16 +558,17 @@ public final class DuckDBTestSupport {
 
     /**
      * A general row whose metadata is {@code from_json(metadataJson, schema)::VARIANT} (NULL when metadataJson is null),
-     * with one optional header. {@code schema} is a test constant, inlined like the production writer does.
+     * with one optional header, and the {@code ix_stamp} the writer would set ({@link #ixStampOf}). {@code schema} is a
+     * test constant, inlined like the production writer does.
      */
     public static void insertIndexedRow(Connection conn, String topic, int partition, long offset, Instant timestamp,
                                         String key, String valueJson, String headerKey, String headerValue,
                                         String metadataJson, String schema) throws SQLException {
         String table = "lake.main.general_" + normalizeTopicName(topic);
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO " + table
-                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type)"
-                + " VALUES (?, ?, ?, ?, ?, ?, from_json(?, '" + schema + "')::VARIANT,"
-                + " CASE WHEN ? IS NULL THEN [] ELSE [{'key': ?, 'value': ?}] END, NULL)")) {
+                + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type,"
+                + " ix_stamp) VALUES (?, ?, ?, ?, ?, ?, from_json(?, '" + schema + "')::VARIANT,"
+                + " CASE WHEN ? IS NULL THEN [] ELSE [{'key': ?, 'value': ?}] END, NULL, ?)")) {
             ps.setTimestamp(1, Timestamp.from(timestamp.plusMillis(5)));
             ps.setLong(2, offset);
             ps.setInt(3, partition);
@@ -565,6 +579,7 @@ public final class DuckDBTestSupport {
             ps.setString(8, headerKey);
             ps.setString(9, headerKey);
             ps.setString(10, headerValue);
+            ps.setString(11, ixStampOf(metadataJson));   // as CassetteBatchWriter sets it
             ps.executeUpdate();
         }
     }

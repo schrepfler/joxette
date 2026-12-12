@@ -33,11 +33,11 @@ public final class StreamSql {
      */
     private final boolean lanesFromGeneralEnabled;
 
-    /** The arm I / arm F conditions and the base-scan restriction; {@link IndexArmPredicates#METADATA} in production. */
+    /** The arm I / arm F conditions and the base-scan restriction; {@link IndexArmPredicates#IX_STAMP} in production. */
     private final IndexArmPredicates predicates;
 
     public StreamSql() {
-        this(false, IndexArmPredicates.METADATA);
+        this(false, IndexArmPredicates.IX_STAMP);
     }
 
     private StreamSql(boolean lanesFromGeneralEnabled, IndexArmPredicates predicates) {
@@ -47,13 +47,14 @@ public final class StreamSql {
 
     /** Tests only: an instance that acts on the deferred {@link IndexRead#lanesFromGeneral()}. */
     static StreamSql withDeferredLanesFromGeneral() {
-        return new StreamSql(true, IndexArmPredicates.METADATA);
+        return new StreamSql(true, IndexArmPredicates.IX_STAMP);
     }
 
     /**
-     * Benchmarks only: a new instance writing the index arms and base-scan restriction with {@code p} (the index
-     * read-cost benchmark runs these statements against other physical layouts). Production uses {@code new StreamSql()};
-     * with {@link IndexArmPredicates#METADATA} every statement is byte for byte the same as that instance's.
+     * Benchmarks and tests: a new instance writing the index arms and base-scan restriction with {@code p} (the index
+     * read-cost benchmark runs these statements against other physical layouts). Production uses {@code new StreamSql()}
+     * ({@link IndexArmPredicates#IX_STAMP}); {@link IndexArmPredicates#METADATA} gives the statements as they were before
+     * general tables had {@code ix_stamp}.
      */
     public StreamSql withArmPredicates(IndexArmPredicates p) {
         return new StreamSql(lanesFromGeneralEnabled, p);
@@ -171,7 +172,7 @@ public final class StreamSql {
             if (i > 0) s.text(" UNION ALL ");
             s.text("SELECT ").param("CAST(? AS VARCHAR)", topics.get(i).topic())
              .text(" AS topic, kafka_partition, kafka_offset, COALESCE(");
-            armCondition(s);
+            armCondition(s, null);
             s.text(", FALSE) AS ix_arm, " + member + " IS NULL AS ix_unrouted FROM " + topics.get(i).table() + " WHERE TRUE");
             window(s, from, to);
         }
@@ -471,7 +472,7 @@ public final class StreamSql {
             s.text(" FROM " + t.table() + " g WHERE TRUE");
             window(s, from, to);
             s.text(" AND ");
-            armCondition(s);
+            armCondition(s, null);
             s.text(" AND " + member + " IS NOT NULL");
             pushdown(s);
             s.text(" UNION ALL ");
@@ -486,7 +487,7 @@ public final class StreamSql {
         }
         s.text(")");
         window(s, from, to);
-        armF(s);
+        armF(s, null);
     }
 
     /**
@@ -521,7 +522,7 @@ public final class StreamSql {
         window(s, from, to);
         s.predicates.baseRestriction(s.arm(), topic);
         s.text(" AND ");
-        armCondition(s);
+        armCondition(s, topic);
         pushdown(s);
         matcherPushdown(s);
         entityArm(s, true, topic);
@@ -533,7 +534,7 @@ public final class StreamSql {
         window(s, from, to);
         s.predicates.baseRestriction(s.arm(), topic);
         // a NULL condition (NULL metadata, NULL stamp) is not arm I, so it is arm F: every row lands in exactly one arm
-        armF(s);
+        armF(s, topic);
         matcherPushdown(s);
         entityArm(s, false, topic);
     }
@@ -674,16 +675,17 @@ public final class StreamSql {
     }
 
     /**
-     * Arm I's condition per the instance's {@link IndexArmPredicates} (by default {@code (stamp IN (S) AND nothing
-     * skipped)}); {@link #armF} is its complement.
+     * Arm I's condition per the instance's {@link IndexArmPredicates} (by default {@code (g.ix_stamp IN (S))} on a general
+     * table, {@code (stamp IN (S) AND nothing skipped)} on an entity table); {@link #armF} is its complement. {@code topic}
+     * is the scanned general table's literal topic, null for an entity table.
      */
-    private static void armCondition(Sql s) {
-        s.predicates.armI(s.arm(), s.index.stamps());
+    private static void armCondition(Sql s, String topic) {
+        s.predicates.armI(s.arm(), s.index.stamps(), topic);
     }
 
-    /** Arm F's condition with its leading {@code " AND "} (by default {@code NOT COALESCE(<arm I>, FALSE)}). */
-    private static void armF(Sql s) {
-        s.predicates.armF(s.arm(), s.index.stamps());
+    /** Arm F's condition with its leading {@code " AND "}: the complement of {@link #armCondition} for {@code topic}. */
+    private static void armF(Sql s, String topic) {
+        s.predicates.armF(s.arm(), s.index.stamps(), topic);
     }
 
     /**
@@ -1028,7 +1030,7 @@ public final class StreamSql {
         /** The request's index read; {@link IndexRead#NONE} (or one without stamps) keeps every statement as before. */
         final IndexRead index;
         /** The arm conditions and base-scan restriction ({@link StreamSql#predicates}). */
-        IndexArmPredicates predicates = IndexArmPredicates.METADATA;
+        IndexArmPredicates predicates = IndexArmPredicates.IX_STAMP;
         /** This statement as {@link IndexArmPredicates} writes to it. */
         private final ArmSql arm = new ArmSql() {
             @Override

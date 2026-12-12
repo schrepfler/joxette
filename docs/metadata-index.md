@@ -284,6 +284,11 @@ hints are computed once per request from one registry snapshot.
   values and events equal the all-decode read. `MetadataIndexReadExactnessTest` checks this on a real DuckLake (Parquet
   and inlined rows) for a corpus written through the recorder's path in four phases: index off, index on, an indexed
   field redefined with a second entity type routed, then a GDPR erase and an entity truncate.
+- **Arms.** On a general table the arms split on the flat `ix_stamp` column (`IndexArmPredicates.IX_STAMP`): arm I
+  `ix_stamp IN (S)`, arm F `ix_stamp NOT IN (S) OR ix_stamp IS NULL`. The writer sets `ix_stamp` only for a row with
+  metadata and nothing skipped, and every scrub that clears `metadata` clears it too, so arm I is the metadata test
+  below for those rows; rows recorded before the column have `ix_stamp` NULL and are decoded (arm F). Entity tables
+  have no `ix_stamp` and keep `stamp IN S AND skipped IS NULL` on `metadata`.
 - **Deferred:** `entity:<type>` lanes and colour, and `unattributed`, still read the entity tables (see above).
 - **Accepted divergences** (spec 8.3): copies of one message (same topic, partition, offset) routed to different ids
   match only their own id in arm I; a partial write (general row committed, entity row quarantined) keeps an indexed id
@@ -292,7 +297,8 @@ hints are computed once per request from one registry snapshot.
   - Arm I skips row groups for an `only` filter on an indexed `string` or `long` field or an entity (in the test, arm I
     alone reads 1 of 20 row groups; a `long` filter carries `TRY_CAST(m AS BIGINT) = ?` per canonical value next to the text
     test so BIGINT stats can prune; `boolean` compares text only).
-  - Arm F (`NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)`) can't be pruned: no VARIANT predicate prunes NULL or
+  - Metadata arm F (`NOT COALESCE(stamp IN S AND skipped IS NULL, FALSE)`, entity tables; general tables before
+    `ix_stamp`) can't be pruned: no VARIANT predicate prunes NULL or
     not-indexed rows, and DuckLake doesn't use `ducklake_file_variant_stats` to skip files, so every row group's
     metadata in the window is read, pre-feature files included.
   - With Parquet prefetching on, any nested column (`metadata`, also `headers`) costs about 1 MB per column chunk per

@@ -8,16 +8,23 @@ import java.util.List;
  * (every other row, decoded as without the index). The two conditions must partition the rows: every row lands in
  * exactly one arm, NULLs included.
  *
- * <p>{@link #METADATA} is what production uses; other strategies exist for the index read-cost benchmark, which reads
- * the same statements against other physical layouts (a flat stamp column, a lookup table).
+ * <p>{@link #IX_STAMP} is what production uses: general tables split on their flat {@code ix_stamp} column, entity
+ * tables (which have none) on {@link #METADATA}. Other strategies exist for the index read-cost benchmark, which reads the
+ * same statements against other physical layouts (a lookup table).
  */
 public interface IndexArmPredicates {
 
-    /** Arm I's condition, a parenthesized boolean expression over the scanned table (also used in {@code COALESCE(…, FALSE)}). */
-    void armI(ArmSql s, List<String> stamps);
+    /**
+     * Arm I's condition, a parenthesized boolean expression over the scanned table (also used in {@code COALESCE(…, FALSE)}).
+     * {@code topic} is the scanned general table's literal topic, null for an entity table or a statement with no table.
+     */
+    void armI(ArmSql s, List<String> stamps, String topic);
 
-    /** Arm F's condition with its leading {@code " AND "}: the complement of {@link #armI}, rows with a NULL arm I included. */
-    void armF(ArmSql s, List<String> stamps);
+    /**
+     * Arm F's condition with its leading {@code " AND "}: the complement of {@link #armI}, rows with a NULL arm I included.
+     * {@code topic} as for {@link #armI}.
+     */
+    void armF(ArmSql s, List<String> stamps, String topic);
 
     /**
      * Text appended to the WHERE of every base scan of a source select (both arms, or the one scan without an active read),
@@ -30,20 +37,17 @@ public interface IndexArmPredicates {
     /** Today's predicates on the {@code metadata} VARIANT column: {@code (stamp IN (S) AND nothing skipped)}. */
     IndexArmPredicates METADATA = new IndexArmPredicates() {
         @Override
-        public void armI(ArmSql s, List<String> stamps) {
+        public void armI(ArmSql s, List<String> stamps, String topic) {
             s.text("(CAST(metadata.stamp AS VARCHAR) IN (");
-            for (int i = 0; i < stamps.size(); i++) {
-                if (i > 0) s.text(", ");
-                s.param("CAST(? AS VARCHAR)", stamps.get(i));
-            }
+            stampParams(s, stamps);
             s.text(") AND metadata.skipped IS NULL)");
         }
 
         /** A NULL condition (NULL metadata, NULL stamp) is not arm I, so it is arm F. */
         @Override
-        public void armF(ArmSql s, List<String> stamps) {
+        public void armF(ArmSql s, List<String> stamps, String topic) {
             s.text(" AND NOT COALESCE(");
-            armI(s, stamps);
+            armI(s, stamps, topic);
             s.text(", FALSE)");
         }
 
@@ -52,4 +56,50 @@ public interface IndexArmPredicates {
             return "IndexArmPredicates.METADATA";
         }
     };
+
+    /**
+     * Production: on a general table ({@code topic} non-null) the flat {@code ix_stamp} column, arm I
+     * {@code (g.ix_stamp IN (S))} and arm F {@code (g.ix_stamp NOT IN (S) OR g.ix_stamp IS NULL)}. The writer sets
+     * {@code ix_stamp} only when the row has metadata and skipped nothing, so arm I is {@link #METADATA}'s for rows it
+     * wrote; rows written before the column (ix_stamp NULL) are arm F, decoded. With S non-empty and non-NULL, arm I is
+     * TRUE, FALSE or (ix_stamp NULL) NULL, so arm F is its exact complement. Qualified with the arms' table alias
+     * {@code g}: an events read with attribution also projects an {@code ix_stamp} alias. Entity tables have no
+     * {@code ix_stamp} and get {@link #METADATA}'s arms.
+     */
+    IndexArmPredicates IX_STAMP = new IndexArmPredicates() {
+        @Override
+        public void armI(ArmSql s, List<String> stamps, String topic) {
+            if (topic == null) {
+                METADATA.armI(s, stamps, null);
+                return;
+            }
+            s.text("(g.ix_stamp IN (");
+            stampParams(s, stamps);
+            s.text("))");
+        }
+
+        @Override
+        public void armF(ArmSql s, List<String> stamps, String topic) {
+            if (topic == null) {
+                METADATA.armF(s, stamps, null);
+                return;
+            }
+            s.text(" AND (g.ix_stamp NOT IN (");
+            stampParams(s, stamps);
+            s.text(") OR g.ix_stamp IS NULL)");
+        }
+
+        @Override
+        public String toString() {
+            return "IndexArmPredicates.IX_STAMP";
+        }
+    };
+
+    /** {@code CAST(? AS VARCHAR), …}, one bound stamp each. */
+    private static void stampParams(ArmSql s, List<String> stamps) {
+        for (int i = 0; i < stamps.size(); i++) {
+            if (i > 0) s.text(", ");
+            s.param("CAST(? AS VARCHAR)", stamps.get(i));
+        }
+    }
 }

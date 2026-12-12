@@ -126,13 +126,13 @@ public final class LookupRestriction implements IndexArmPredicates {
     }
 
     @Override
-    public void armI(ArmSql s, List<String> stamps) {
-        METADATA.armI(s, stamps);
+    public void armI(ArmSql s, List<String> stamps, String scanTopic) {
+        METADATA.armI(s, stamps, scanTopic);
     }
 
     @Override
-    public void armF(ArmSql s, List<String> stamps) {
-        METADATA.armF(s, stamps);
+    public void armF(ArmSql s, List<String> stamps, String scanTopic) {
+        METADATA.armF(s, stamps, scanTopic);
     }
 
     static int epochDay(Instant t) {

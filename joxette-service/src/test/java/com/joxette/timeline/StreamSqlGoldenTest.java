@@ -207,7 +207,8 @@ class StreamSqlGoldenTest {
 
     @Test
     void defaultStatementsMatchTheGolden() throws IOException {
-        String actual = renderAll(Case::base);
+        // pinned to the metadata arms: the production instance's general-table arms read ix_stamp (StreamSqlIxStampTest)
+        String actual = renderAll(c -> c.base().withArmPredicates(IndexArmPredicates.METADATA));
         String write = System.getProperty("streamsql.golden.write");
         if (write != null && !write.isBlank()) {
             Files.writeString(Path.of(write), actual, StandardCharsets.UTF_8);

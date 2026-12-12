@@ -17,7 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * {@link IndexArmPredicates}: the arm I / arm F conditions and an optional base-scan restriction as a strategy. The
- * default ({@link IndexArmPredicates#METADATA}) keeps every statement byte for byte; another strategy replaces both arms.
+ * production default ({@link IndexArmPredicates#IX_STAMP}) differs from {@link IndexArmPredicates#METADATA} (the golden's
+ * statements) only in the general tables' arm conditions; another strategy replaces both arms.
  */
 class StreamSqlArmPredicatesTest {
 
@@ -27,13 +28,24 @@ class StreamSqlArmPredicatesTest {
         return StreamSqlGoldenTest.cases().stream();
     }
 
+    static final Pattern IX_ARM_I = Pattern.compile("\\(g\\.ix_stamp IN \\(((?:(?:, )?CAST\\(\\? AS VARCHAR\\))+)\\)\\)");
+    static final Pattern IX_ARM_F = Pattern.compile(
+            " AND \\(g\\.ix_stamp NOT IN \\(((?:(?:, )?CAST\\(\\? AS VARCHAR\\))+)\\) OR g\\.ix_stamp IS NULL\\)");
+
+    /** The default's ix_stamp arms written back as METADATA's: the rest of every statement, and its parameters, agree. */
     @ParameterizedTest(name = "{0}")
     @MethodSource("cases")
-    void defaultOutputUnchanged(StreamSqlGoldenTest.Case c) {
-        SqlQuery before = c.build().apply(c.base());
-        SqlQuery after = c.build().apply(c.base().withArmPredicates(IndexArmPredicates.METADATA));
-        assertThat(after.sql()).isEqualTo(before.sql());
-        assertThat(after.params()).isEqualTo(before.params());
+    void defaultDiffersFromMetadataOnlyInTheGeneralTablesArms(StreamSqlGoldenTest.Case c) {
+        SqlQuery ix = c.build().apply(c.base());
+        SqlQuery metadata = c.build().apply(c.base().withArmPredicates(IndexArmPredicates.METADATA));
+        String back = IX_ARM_F.matcher(ix.sql()).replaceAll(m -> Matcher.quoteReplacement(
+                " AND NOT COALESCE((CAST(metadata.stamp AS VARCHAR) IN (" + m.group(1) + ") AND metadata.skipped IS NULL), FALSE)"));
+        back = IX_ARM_I.matcher(back).replaceAll(m -> Matcher.quoteReplacement(
+                "(CAST(metadata.stamp AS VARCHAR) IN (" + m.group(1) + ") AND metadata.skipped IS NULL)"));
+        assertThat(back).isEqualTo(metadata.sql());
+        assertThat(ix.params()).isEqualTo(metadata.params());
+        assertThat(count(ix.sql(), " AND (g.ix_stamp NOT IN (")).as("one arm F per arm I")
+                .isEqualTo(count(ix.sql(), "(g.ix_stamp IN ("));
     }
 
     @Test
@@ -45,7 +57,7 @@ class StreamSqlArmPredicatesTest {
     /** Arm I {@code X_I(<stamps>)}, arm F {@code AND X_F(<stamps>)}, each stamp bound. */
     static final IndexArmPredicates MARKERS = new IndexArmPredicates() {
         @Override
-        public void armI(ArmSql s, List<String> stamps) {
+        public void armI(ArmSql s, List<String> stamps, String topic) {
             s.text("X_I(");
             for (int i = 0; i < stamps.size(); i++) {
                 if (i > 0) s.text(", ");
@@ -55,7 +67,7 @@ class StreamSqlArmPredicatesTest {
         }
 
         @Override
-        public void armF(ArmSql s, List<String> stamps) {
+        public void armF(ArmSql s, List<String> stamps, String topic) {
             s.text(" AND X_F(");
             for (int i = 0; i < stamps.size(); i++) {
                 if (i > 0) s.text(", ");
@@ -69,7 +81,7 @@ class StreamSqlArmPredicatesTest {
     void customPredicatesReplaceBothArms() {
         StreamQuery q = StreamSqlGoldenTest.query("shop.orders,shop.payments", "json:$.status", "topic",
                 new String[]{"only:json:$.status:LIVE"}, null);
-        SqlQuery def = new StreamSql().density(StreamSqlGoldenTest.shop(), q, 60, StreamSqlGoldenTest.T0, StreamSqlGoldenTest.T1, INDEX);
+        SqlQuery def = new StreamSql().withArmPredicates(IndexArmPredicates.METADATA).density(StreamSqlGoldenTest.shop(), q, 60, StreamSqlGoldenTest.T0, StreamSqlGoldenTest.T1, INDEX);
         SqlQuery custom = new StreamSql().withArmPredicates(MARKERS)
                 .density(StreamSqlGoldenTest.shop(), q, 60, StreamSqlGoldenTest.T0, StreamSqlGoldenTest.T1, INDEX);
 
@@ -105,13 +117,13 @@ class StreamSqlArmPredicatesTest {
     /** {@code AND R_TEST(<topic or entity>)}: one per base scan. */
     static final IndexArmPredicates RESTRICTED = new IndexArmPredicates() {
         @Override
-        public void armI(ArmSql s, List<String> stamps) {
-            METADATA.armI(s, stamps);
+        public void armI(ArmSql s, List<String> stamps, String topic) {
+            METADATA.armI(s, stamps, topic);
         }
 
         @Override
-        public void armF(ArmSql s, List<String> stamps) {
-            METADATA.armF(s, stamps);
+        public void armF(ArmSql s, List<String> stamps, String topic) {
+            METADATA.armF(s, stamps, topic);
         }
 
         @Override
@@ -147,7 +159,7 @@ class StreamSqlArmPredicatesTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("restrictionCases")
     void baseRestrictionIsAndedToEveryBaseScan(String name, int scans, Function<StreamSql, SqlQuery> build) {
-        SqlQuery plain = build.apply(new StreamSql());
+        SqlQuery plain = build.apply(new StreamSql().withArmPredicates(IndexArmPredicates.METADATA));
         SqlQuery restricted = build.apply(new StreamSql().withArmPredicates(RESTRICTED));
 
         assertThat(count(restricted.sql(), " AND R_TEST(")).isEqualTo(scans);

@@ -49,7 +49,7 @@ import java.util.Set;
  *       plan, by hand as {@code MetadataIndexReadExactnessTest} does: S = the lake's stamps; members = the statement's
  *       json dimensions that are indexed fields (the values dimension, the filter key); long members for the long field;
  *       entity types {@code [fixture]} with an entity filter; attribution columns for events.</li>
- *   <li><b>Arms:</b> L1 {@link IndexArmPredicates#METADATA}; L2 and L2P a new {@link IxStampPredicates} per statement,
+ *   <li><b>Arms:</b> L1 {@link IndexArmPredicates#METADATA}; L2 and L2P production's {@link IndexArmPredicates#IX_STAMP},
  *       checked to have produced {@code ix_stamp} arms ({@link #checkIxStampArms});
  *       L3's {@code only} filters a {@link LookupRestriction} read when the statement runs ({@link BenchQuery}).
  *       Every source here is a topic source, so L2's arms are always on the general table.</li>
@@ -93,12 +93,12 @@ public final class QueryFactory {
         Instant to = c.window().to(lake.newest());
         return switch (c.layout()) {
             case L0 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(), IndexRead.NONE));
-            case L1 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after, new StreamSql(),
-                    indexRead(c, lake, filter, fields)));
+            case L1 -> BenchQuery.of(statement(c, lake, filter, fields, from, to, after,
+                    new StreamSql().withArmPredicates(IndexArmPredicates.METADATA), indexRead(c, lake, filter, fields)));
             case L2, L2P -> {
                 IndexRead ix = indexRead(c, lake, filter, fields);
                 yield BenchQuery.of(checkIxStampArms(statement(c, lake, filter, fields, from, to, after,
-                        new StreamSql().withArmPredicates(new IxStampPredicates()), ix), ix));
+                        new StreamSql().withArmPredicates(IndexArmPredicates.IX_STAMP), ix), ix));
             }
             case L3 -> {
                 if (filter.isEmpty() || filter.get().mode() != StreamFilter.Mode.ONLY) {
@@ -119,16 +119,16 @@ public final class QueryFactory {
     static final String IX_STAMP_ARM_F = " AND (g.ix_stamp NOT IN (";
 
     /**
-     * L2's statement must read the flat stamp: with an active index read both arms must be {@link IxStampPredicates}'s.
-     * {@link IxStampPredicates} falls back to METADATA's arms when it can't tell the table is a general table (it learns
-     * that from the base restriction {@code StreamSql} calls just before each arm); if that call order ever changed, L2
-     * would silently measure L1 under the L2 label with matching answers. This makes it fail instead.
+     * L2's statement must read the flat stamp: with an active index read both arms must be
+     * {@link IndexArmPredicates#IX_STAMP}'s. It falls back to METADATA's arms when {@code StreamSql} passes no topic (an
+     * entity table); if a topic source ever lost its topic, L2 would silently measure L1 under the L2 label with matching
+     * answers. This makes it fail instead.
      */
     static SqlQuery checkIxStampArms(SqlQuery q, IndexRead ix) {
         if (ix.active() && (!q.sql().contains(IX_STAMP_ARM_I) || !q.sql().contains(IX_STAMP_ARM_F)
                 || q.sql().contains("metadata.skipped IS NULL"))) {
             throw new IllegalStateException("an L2 statement with an active index read does not read ix_stamp in both arms"
-                    + " (StreamSql no longer calls baseRestriction before each arm?): " + q.sql());
+                    + " (StreamSql no longer passes the general table's topic to the arms?): " + q.sql());
         }
         return q;
     }

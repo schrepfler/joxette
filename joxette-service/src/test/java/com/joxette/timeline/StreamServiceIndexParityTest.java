@@ -155,7 +155,7 @@ class StreamServiceIndexParityTest {
         write(ACCT_UNDER_R2, R2, true);
         // an entity delete's scrub: the general row's metadata is NULL, its entity row is gone
         try (Statement st = conn.createStatement()) {
-            st.execute("UPDATE lake.main.general_feed SET metadata = NULL WHERE kafka_offset = 11");
+            st.execute("UPDATE lake.main.general_feed SET metadata = NULL, ix_stamp = NULL WHERE kafka_offset = 11");
             st.execute("DELETE FROM lake.main.entity_order WHERE topic = 'feed' AND kafka_offset = 11");
         }
         executorBase = ((DuckDBConnection) conn).duplicate();

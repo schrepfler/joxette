@@ -300,7 +300,7 @@ class CaseRunnerTest {
 
     /**
      * Controller ruling 1: {@code ix_stamp} exists only on the general table. An entity-source statement with an active
-     * index read and {@link IxStampPredicates} runs on the L2 lake (its entity arms fall back to METADATA's) and gives
+     * index read and {@link IndexArmPredicates#IX_STAMP} runs on the L2 lake (its entity arms fall back to METADATA's) and gives
      * the answer of the same statement with METADATA's arms and without the index.
      */
     @ParameterizedTest
@@ -327,7 +327,7 @@ class CaseRunnerTest {
             default -> sql.events(src, StreamQuery.of(null, "fixture:" + src.entity().id(), null, null, null,
                     new String[] {filter}, null, from, to), null, 2001, null, List.of(), true, read);
         };
-        SqlQuery l2Sql = build.apply(new StreamSql().withArmPredicates(new IxStampPredicates()), ix);
+        SqlQuery l2Sql = build.apply(new StreamSql().withArmPredicates(IndexArmPredicates.IX_STAMP), ix);
         try (Connection conn = runner.connect(l2)) {
             ResultCheck.Fingerprint withIxStamp = execute(conn, BenchQuery.of(l2Sql));
             ResultCheck.Fingerprint withMetadata = execute(conn, BenchQuery.of(build.apply(
@@ -358,8 +358,9 @@ class CaseRunnerTest {
         ResolvedSource src = ResolvedSource.ofTopics(List.of(l2.topic()), Map.of(l2.topic(), false));
         Instant from = Window.H6.from(l2.newest());
         Instant to = Window.H6.to(l2.newest());
-        SqlQuery l1Arms = new StreamSql().values(src, dim, List.of(), null, 50, from, to, ix);
-        SqlQuery l2Arms = new StreamSql().withArmPredicates(new IxStampPredicates()).values(src, dim, List.of(), null, 50,
+        SqlQuery l1Arms = new StreamSql().withArmPredicates(IndexArmPredicates.METADATA)
+                .values(src, dim, List.of(), null, 50, from, to, ix);
+        SqlQuery l2Arms = new StreamSql().withArmPredicates(IndexArmPredicates.IX_STAMP).values(src, dim, List.of(), null, 50,
                 from, to, ix);
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> QueryFactory.checkIxStampArms(l1Arms, ix))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("ix_stamp");
