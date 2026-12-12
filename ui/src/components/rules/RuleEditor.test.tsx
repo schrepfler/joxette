@@ -12,6 +12,8 @@ import { draftStorageKey, newDraft, saveDraft, type DraftRule } from '../../lib/
 import { entityMatcherKind, indexedFieldKind } from '../../lib/ruleKinds'
 import { messageViews, saveSummary } from '../../lib/previewModel'
 import { RuleEditor, serverIssues, type RuleEditorProps, type StoredList } from './RuleEditor'
+import { configApi, topicsApi } from '../../api/client'
+import { rerouteApi } from '../../lib/rerouteJobs'
 import { entityRuleStats, entityVerdict } from './EntityPreview'
 
 const kind = entityMatcherKind('fixture')
@@ -420,5 +422,52 @@ describe('RuleEditor for indexed fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     fireEvent.click(screen.getByRole('button', { name: 'Edit field 1, codeV2' }))
     expect((screen.getByLabelText('Type') as HTMLSelectElement).disabled).toBe(false)
+  })
+})
+
+describe('RuleEditor re-route', () => {
+  const rerouteJob = (over: object = {}) => ({
+    id: 'j1', topic: 'feed', from: null, to: null, wholeTopic: true, scope: ['index'], sourceTypes: [], status: 'RUNNING', node: null,
+    createdAt: '2026-12-12T10:00:00Z', startedAt: null, finishedAt: null,
+    progress: { chunksDone: 0, messagesTotal: 10, messagesDone: 5, currentChunk: null, segment: null, etaSeconds: null },
+    counts: { pauses: 0, pausedMillis: 0 }, knownEntitiesApproximate: false, knownEntitiesStale: false,
+    confirmPreLedgerErasures: false, cancelRequested: false, error: null, ...over,
+  })
+  function stubApis(jobs: object[]) {
+    vi.spyOn(ruleEditorApi, 'preview').mockResolvedValue(preview())
+    vi.spyOn(rerouteApi, 'list').mockResolvedValue(jobs as never)
+    vi.spyOn(rerouteApi, 'get').mockResolvedValue(jobs[0] as never)
+    vi.spyOn(configApi, 'getRuntime').mockResolvedValue({ deployment: { catalogBackend: 'embedded' }, domain: {} } as never)
+    vi.spyOn(topicsApi, 'get').mockResolvedValue({ topic: 'feed', mode: 'both', paused: false, active: true })
+    vi.spyOn(streamTimelineApi, 'range').mockResolvedValue({ from: null, to: null })
+  }
+
+  it('sends the editor versions as expected, prefills the window and shows the 412 reason', async () => {
+    stubApis([])
+    const start = vi.spyOn(rerouteApi, 'start').mockRejectedValue(new ApiProblem(412, { detail: 'The matchers changed since you loaded them', reason: 'stale-expected' }))
+    setup()
+    fireEvent.click(await screen.findByRole('button', { name: 'Re-route a window…' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(start).toHaveBeenCalled())
+    expect(start.mock.calls[0][0]).toMatchObject({
+      topic: 'feed', from: '1970-01-01T00:00:00.000Z', to: '1970-01-01T00:00:00.001Z',
+      expected: { matchersVersions: { fixture: 'v1' } },
+    })
+    expect((await screen.findByRole('alert')).textContent).toContain('The matchers changed since you loaded them (stale-expected)')
+  })
+
+  it('shows the progress of the topic\'s active job above the editor', async () => {
+    stubApis([rerouteJob(), rerouteJob({ id: 'old', status: 'SUCCEEDED' })])
+    setup()
+    const panel = await screen.findByRole('region', { name: 'Re-route progress' })
+    expect(within(panel).getByText('RUNNING')).toBeTruthy()
+    expect(within(panel).getByText('5 of 10 messages')).toBeTruthy()
+  })
+
+  it('shows no progress panel when every job is finished', async () => {
+    stubApis([rerouteJob({ status: 'SUCCEEDED' })])
+    setup()
+    await screen.findByRole('button', { name: 'Re-route a window…' })
+    expect(screen.queryByRole('region', { name: 'Re-route progress' })).toBeNull()
   })
 })

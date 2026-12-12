@@ -219,7 +219,9 @@ public class RerouteJobService {
         }
         if (installed.isEmpty() || start.isBefore(installed.get())) {
             throw ValidationException.field("confirmPreLedgerErasures",
-                    "must be true: the window starts before the erasure ledger was installed, so earlier erasures may be undone");
+                    "must be true: the window starts before the erasure ledger was installed"
+                            + installed.map(i -> " (complete_from " + i + ")").orElse("")
+                            + ", so earlier erasures may be undone");
         }
     }
 

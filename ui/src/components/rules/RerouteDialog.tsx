@@ -11,8 +11,11 @@ import { RerouteProgress } from './RerouteProgress'
 
 export const SINGLE_PROCESS_TEXT = 'Rebuilds run only with the embedded catalog for now'
 export const PAUSE_TEXT = 'While the job runs, recording pauses for up to 2 s at a time, at most every 10 s.'
-export const PRE_LEDGER_TEXT =
-  'The range starts before the erasure ledger was installed, so erasures made earlier are not recorded and may be undone by this rebuild.'
+/** Spec 11.7; `completeFrom` is the server's ledger date (its 400 names it), absent while the ledger is not complete. */
+export const preLedgerText = (completeFrom: string | null) =>
+  `Erasures and truncations made before ${completeFrom ? fmtUtcInstant(completeFrom) : 'the erasure ledger was installed'} are not recorded: `
+  + 're-routing this window can re-create entities that were erased or truncated then.'
+export const PRE_LEDGER_CHECK = 'I have repeated those erasure requests or accept the risk.'
 
 type Range = 'window' | 'all'
 
@@ -32,6 +35,7 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
   const [scope, setScope] = useState({ index: true, messageTypes: true })
   const [sourceTypes, setSourceTypes] = useState('')
   const [needsConfirm, setNeedsConfirm] = useState(false)
+  const [completeFrom, setCompleteFrom] = useState<string | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const start = useStartReroute()
   const backend = useCatalogBackend()
@@ -61,7 +65,10 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
     if (needsConfirm && confirmed) body.confirmPreLedgerErasures = true
     start.mutate(body, {
       onError: e => {
-        if (isProblem(e, 400) && e.field === 'confirmPreLedgerErasures') setNeedsConfirm(true)
+        if (isProblem(e, 400) && e.field === 'confirmPreLedgerErasures') {
+          setNeedsConfirm(true)
+          setCompleteFrom(/complete_from (\S+?)\)/.exec(e.fieldMessage ?? '')?.[1] ?? null)
+        }
       },
     })
   }
@@ -114,10 +121,10 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
       <p>{PAUSE_TEXT} It covers all topics, since the pause is the write channel.</p>
       {needsConfirm && (
         <Notice tone="warn" role="alert">
-          {PRE_LEDGER_TEXT}
+          {preLedgerText(completeFrom)}
           <label style={{ display: 'block' }}>
             <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-            {' '}I understand that earlier erasures may be undone
+            {' '}{PRE_LEDGER_CHECK}
           </label>
         </Notice>
       )}

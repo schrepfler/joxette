@@ -19,6 +19,7 @@ import { selectedKeyOf, type EditorSearch } from './editorSearch'
 import { RuleList } from './RuleList'
 import { SaveSummaryDialog } from './SaveSummaryDialog'
 import { RerouteDialog } from './RerouteDialog'
+import { ActiveRerouteJob } from './RerouteProgress'
 import { useRerouteJobs } from '../../lib/rerouteJobs'
 import { setWindow, URL_SPAN_BOUNDS } from '../../stores/timeWindow'
 import { MessageCard } from './MessageCard'
@@ -178,6 +179,9 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
   const [reroute, setReroute] = useState(false)
   const rerouteAfterSave = useRef(false)
   const rerouteJobs = useRerouteJobs(p.topic)
+  /** The versions the editor saw (spec 11.12 `expected`): a stale one is a 412. */
+  const expected = p.kind.id === 'entity' ? { matchersVersions: { [p.scope]: draft.baseVersion } }
+    : p.kind.id === 'tagging' ? { rulesVersion: draft.baseVersion } : { fieldsVersion: draft.baseVersion }
   const canReroute = rerouteJobs.isSuccess && rerouteJobs.supported && p.topic !== ''
   // Opened message tabs (snapshots, so a tab outlives a new sample) and the shown tab; null: the default one.
   const [openTabs, setOpenTabs] = useState<MessageView[]>([])
@@ -415,6 +419,7 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
           </Button>
         </div>
       </header>
+      {canReroute && <ActiveRerouteJob jobs={rerouteJobs.data} />}
       {readOnly && (
         <Notice tone="warn" role="status">
           Changes need an API key on this deployment. The stored {p.kind.nounPlural} are shown; Save and the preview are disabled.
@@ -495,7 +500,8 @@ function LoadedRuleEditor(p: RuleEditorProps & { stored: StoredList }) {
           onCancel={() => setDialog(null)} onSave={() => void doSave(draft)}
           onSaveAndReroute={canReroute ? () => { rerouteAfterSave.current = true; void doSave(draft) } : undefined} />
       )}
-      {reroute && <RerouteDialog topic={p.topic} onClose={() => setReroute(false)} />}
+      {reroute && <RerouteDialog topic={p.topic} onClose={() => setReroute(false)} expected={expected}
+        from={p.window ? new Date(p.window.from).toISOString() : undefined} to={p.window ? new Date(p.window.to).toISOString() : undefined} />}
       {dialog === 'discard' && (
         <ConfirmDialog message={`Discard ${unsaved(changeCount(draft))}?`}
           onConfirm={() => { dispatch({ type: 'discard' }); setRebased(false); setDialog(null) }} onCancel={() => setDialog(null)} />

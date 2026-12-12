@@ -6,7 +6,7 @@ import { configApi, topicsApi } from '../../api/client'
 import { streamTimelineApi } from '../../api/streamTimeline'
 import { RerouteDialog } from './RerouteDialog'
 
-afterEach(() => { cleanup(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 const job = (over: object = {}) => ({
   id: 'j1', topic: 'feed.fixture', from: null, to: null, wholeTopic: true, scope: ['index', 'messageTypes'], sourceTypes: [],
@@ -55,12 +55,15 @@ describe('RerouteDialog', () => {
     let n = 0
     const f = setup({
       fetchImpl: async () => (n++ === 0
-        ? problem(400, { detail: 'Validation failed', errors: [{ field: 'confirmPreLedgerErasures', message: 'must be true' }] })
+        ? problem(400, { detail: 'Validation failed', errors: [{ field: 'confirmPreLedgerErasures',
+          message: 'must be true: the window starts before the erasure ledger was installed (complete_from 2026-12-10T08:00:00Z), so earlier erasures may be undone' }] })
         : new Response(JSON.stringify(job({ confirmPreLedgerErasures: true })), { status: 202 })),
     })
     await waitFor(() => expect(startButton().disabled).toBe(false))
     fireEvent.click(startButton())
-    const box = await screen.findByRole('checkbox', { name: /earlier erasures may be undone/ })
+    const box = await screen.findByRole('checkbox', { name: 'I have repeated those erasure requests or accept the risk.' })
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Erasures and truncations made before 2026-12-10 08:00:00 UTC are not recorded: re-routing this window can re-create entities that were erased or truncated then.')
     await waitFor(() => expect(startButton().disabled).toBe(true))
     fireEvent.click(box)
     await waitFor(() => expect(startButton().disabled).toBe(false))

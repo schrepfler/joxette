@@ -8,7 +8,7 @@ const job = (over: object = {}) => ({
   id: 'j1', topic: 't', from: null, to: null, wholeTopic: true, scope: ['index'], sourceTypes: [],
   status: 'RUNNING', node: null, createdAt: '2026-12-12T10:00:00Z', startedAt: null, finishedAt: null,
   progress: { chunksDone: 1, messagesTotal: 200, messagesDone: 50, currentChunk: null,
-    segment: { index: 3, count: 12, from: '2026-11-01T00:00:00Z', to: '2026-11-08T00:00:00Z' }, etaSeconds: 120 },
+    segment: { index: 0, count: 12, from: '2026-11-01T00:00:00Z', to: '2026-11-08T00:00:00Z' }, etaSeconds: 120 },
   counts: { messagesRead: 50, idsChanged: 4, messageTypesChanged: 0, entityRowsInserted: 1, entityRowsDeleted: 1,
     skippedErased: 0, skippedExpired: 0, skippedTruncated: 0, pauses: 2, pausedMillis: 3000 },
   knownEntitiesApproximate: false, knownEntitiesStale: false, confirmPreLedgerErasures: false, cancelRequested: false,
@@ -33,7 +33,7 @@ describe('RerouteProgress', () => {
     vi.stubGlobal('fetch', f)
     mount()
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(screen.getByText('segment 3 of 12, 2026-11-01 – 2026-11-08')).toBeTruthy()
+    expect(screen.getByText('segment 1 of 12, 2026-11-01 – 2026-11-08')).toBeTruthy()
     expect(screen.getByText('50 of 200 messages')).toBeTruthy()
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('25')
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()

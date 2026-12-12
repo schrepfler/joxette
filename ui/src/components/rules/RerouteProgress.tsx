@@ -45,7 +45,7 @@ export function RerouteProgress({ jobId, initial }: { jobId: string; initial?: R
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         <Badge tone={tone(job.status)}>{job.status}</Badge>
         {p.segment && (
-          <span>segment {p.segment.index} of {p.segment.count}, {day(p.segment.from)} – {day(p.segment.to)}</span>
+          <span>segment {p.segment.index + 1} of {p.segment.count}, {day(p.segment.from)} – {day(p.segment.to)}</span>
         )}
       </div>
       {job.wholeTopic && !p.segment && <div>Whole topic</div>}
@@ -109,4 +109,15 @@ export function RerouteHistory({ jobs }: { jobs: RerouteJob[] }) {
       ))}
     </ul>
   )
+}
+
+/** The topic's newest job that has not finished (it may still be running, waiting or INTERRUPTED), if any. */
+export function activeJob(jobs: RerouteJob[] | undefined): RerouteJob | undefined {
+  return jobs?.find(j => !TERMINAL.has(j.status))
+}
+
+/** The progress panel of the topic's active job; nothing when there is none. */
+export function ActiveRerouteJob({ jobs }: { jobs: RerouteJob[] | undefined }) {
+  const job = activeJob(jobs)
+  return job ? <RerouteProgress key={job.id} jobId={job.id} initial={job} /> : null
 }

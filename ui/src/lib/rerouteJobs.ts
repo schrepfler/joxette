@@ -96,6 +96,9 @@ export function useRerouteJobs(topic: string) {
     queryKey: ['reroute-jobs', topic],
     queryFn: () => rerouteApi.list(topic),
     retry: (n, e) => !isProblem(e, 404) && n < 2,
+    enabled: topic !== '',
+    // a job started elsewhere shows up, and a finished one leaves the progress panel
+    refetchInterval: q => (q.state.data?.some(j => !TERMINAL.has(j.status)) ? 5000 : false),
   })
   return { ...q, supported: !isProblem(q.error, 404) }
 }

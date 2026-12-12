@@ -32,7 +32,7 @@ import { ViewModeBar } from '../../components/ViewModeBar'
 import { SequenceBarcodeView, BarcodeLegend, BarcodeXModeToggle, type BarcodeRow, type BarcodeXMode } from '../../components/SequenceBarcodeView'
 import { StreamStatusBadge, type StreamStatus } from '../../components/StreamStatusBadge'
 import { useToast } from '../../components/Toast'
-import { RerouteHistory } from '../../components/rules/RerouteProgress'
+import { ActiveRerouteJob, RerouteHistory } from '../../components/rules/RerouteProgress'
 import { RerouteDialog } from '../../components/rules/RerouteDialog'
 import { useRerouteJobs } from '../../lib/rerouteJobs'
 import { TopicEntitySources } from '../../components/rules/TopicEntitySources'
@@ -546,6 +546,7 @@ function TopicDetailPage() {
                 <div style={{ marginBottom: 12 }}>
                   <Button size="sm" onClick={() => setRerouteOpen(true)}>Re-route a window…</Button>
                 </div>
+                <ActiveRerouteJob jobs={rerouteJobs.data} />
                 <RerouteHistory jobs={rerouteJobs.data ?? []} />
                 {rerouteOpen && <RerouteDialog topic={topic} onClose={() => setRerouteOpen(false)} />}
               </section>
