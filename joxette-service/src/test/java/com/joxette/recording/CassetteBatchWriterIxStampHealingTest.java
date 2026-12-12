@@ -119,7 +119,7 @@ class CassetteBatchWriterIxStampHealingTest {
             write(w, 1);
         }
         assertThat(hasColumn()).isEqualTo(alterWorks);
-        assertThat(stamps()).hasSize(2).first().isEqualTo(alterWorks ? "0:null" : "0:null");
-        if (alterWorks) assertThat(stamps()).contains("1:" + PLAN.stamp());
+        // row 0's stamp went with the dropped column either way; row 1 is stored, with its stamp only once re-added
+        assertThat(stamps()).containsExactly("0:null", "1:" + (alterWorks ? PLAN.stamp() : "null"));
     }
 }

@@ -1138,7 +1138,8 @@ public class CassetteLifecycleService {
      *
      * <p>Each {@code lake/<table>.parquet} file found in the snapshot is loaded via
      * {@code DELETE FROM} + {@code INSERT INTO … BY NAME SELECT * FROM read_parquet(…)} (columns added since the
-     * backup, e.g. {@code ix_stamp}, come back NULL) in a
+     * backup, e.g. {@code ix_stamp}, come back NULL; a general table that lacks {@code ix_stamp} gets it added first, so
+     * a backup that has it restores) in a
      * single transaction per table, which replaces the table contents atomically
      * without dropping the table (preserving the DuckLake schema metadata).
      *
@@ -1180,6 +1181,11 @@ public class CassetteLifecycleService {
             // own, so an INSERT failing on a transient read left the table empty.
             session.inTransaction("restore: reload lake table " + tableName, conn -> {
                 try (Statement st = conn.createStatement()) {
+                    if (tableName.startsWith("general_")) {
+                        // a backup with ix_stamp may meet a table without it (older lake snapshot, failed migration)
+                        st.execute("ALTER TABLE lake.main." + tableName + " ADD COLUMN IF NOT EXISTS "
+                                + com.joxette.db.SchemaManager.IX_STAMP_COLUMN + " VARCHAR");
+                    }
                     st.execute("DELETE FROM lake.main." + tableName);
                     st.execute("INSERT INTO lake.main." + tableName +
                                " BY NAME SELECT * FROM read_parquet('" + parquet + "')");

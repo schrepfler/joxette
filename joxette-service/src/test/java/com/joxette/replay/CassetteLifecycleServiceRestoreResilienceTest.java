@@ -10,6 +10,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -143,21 +145,35 @@ class CassetteLifecycleServiceRestoreResilienceTest {
         assertThat(countRows("general_seed_topic")).isEqualTo(1L);
     }
 
-    @Test
-    void restoreSnapshot_ofABackupWithoutIxStamp_restoresIntoAMigratedTableWithNullIxStamp() throws Exception {
-        // the snapshot of setUp() predates ix_stamp; the live table has since been migrated
+    /**
+     * A backup and the live table may disagree on {@code ix_stamp}: a backup taken before the column existed restores
+     * into a migrated table with NULL stamps; a backup that has it restores into a table that lacks it (an older lake
+     * snapshot restored, a failed migration) by adding the column first, keeping the backup's stamps.
+     */
+    @ParameterizedTest(name = "backup has ix_stamp: {0}")
+    @ValueSource(booleans = {false, true})
+    void restoreSnapshot_whenBackupAndTableDisagreeOnIxStamp(boolean backupHasIxStamp) throws Exception {
         try (Statement st = duckDB.createStatement()) {
-            st.execute("ALTER TABLE lake.main.general_seed_topic ADD COLUMN ix_stamp VARCHAR");
-            st.execute("UPDATE lake.main.general_seed_topic SET ix_stamp = 'live'");
+            if (backupHasIxStamp) st.execute("UPDATE lake.main.general_seed_topic SET ix_stamp = 'snap'");
+            else st.execute("ALTER TABLE lake.main.general_seed_topic DROP COLUMN ix_stamp");
+        }
+        service.createSnapshot("ix-stamp-snap");
+        try (Statement st = duckDB.createStatement()) {
+            if (backupHasIxStamp) {
+                st.execute("ALTER TABLE lake.main.general_seed_topic DROP COLUMN ix_stamp");
+            } else {
+                st.execute("ALTER TABLE lake.main.general_seed_topic ADD COLUMN ix_stamp VARCHAR");
+                st.execute("UPDATE lake.main.general_seed_topic SET ix_stamp = 'live'");
+            }
         }
 
-        service.restoreSnapshot(SNAPSHOT_NAME);
+        service.restoreSnapshot("ix-stamp-snap");
 
         assertThat(countRows("general_seed_topic")).isEqualTo(1L);
         try (Statement st = duckDB.createStatement();
              ResultSet rs = st.executeQuery("SELECT ix_stamp FROM lake.main.general_seed_topic")) {
             assertThat(rs.next()).isTrue();
-            assertThat(rs.getString(1)).isNull();
+            assertThat(rs.getString(1)).isEqualTo(backupHasIxStamp ? "snap" : null);
         }
     }
 
