@@ -603,6 +603,8 @@ class MetadataIndexReadExactnessTest {
                 + " WHERE CAST(metadata.entities.fixture AS VARCHAR) = 'f1'"
                 + " OR CAST(metadata.entities.market AS VARCHAR) IS NOT NULL")).isZero();
         assertThat(count(lake.conn, "SELECT count(*) FROM lake.main.general_feed_v1 WHERE metadata IS NOT NULL")).isPositive();
+        assertThat(count(lake.conn, "SELECT count(*) FROM lake.main.general_feed_v1"
+                + " WHERE ix_stamp IS NOT NULL AND metadata IS NULL")).as("a scrubbed row keeps no stamp").isZero();
     }
 
     /** Rows of {@code general_feed_v1}'s Parquet files (deleted ones included) matching {@code where}. */

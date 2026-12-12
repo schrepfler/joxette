@@ -237,6 +237,7 @@ public class EntityIndexScrubService {
     static long scrubPositions(Connection conn, String type, String topic, String table, OffsetDateTime[] range)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main." + table + " g SET metadata = NULL"
+                + com.joxette.db.SchemaManager.clearIxStampAssignment(conn, table)
                 + " FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM lake.main.entity_" + type
                 + " WHERE topic = ?) x WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"
                 + " AND g.kafka_timestamp BETWEEN ? AND ? AND g.metadata IS NOT NULL"
@@ -250,8 +251,9 @@ public class EntityIndexScrubService {
 
     /** {@code metadata = NULL} on every row of {@code table} that names the type. */
     static long scrubAll(Connection conn, String type, String table) throws SQLException {
+        String ix = com.joxette.db.SchemaManager.clearIxStampAssignment(conn, table);
         try (Statement st = conn.createStatement()) {
-            return st.executeUpdate("UPDATE lake.main." + table + " SET metadata = NULL WHERE metadata IS NOT NULL"
+            return st.executeUpdate("UPDATE lake.main." + table + " SET metadata = NULL" + ix + " WHERE metadata IS NOT NULL"
                     + " AND metadata.entities." + type + " IS NOT NULL");
         }
     }

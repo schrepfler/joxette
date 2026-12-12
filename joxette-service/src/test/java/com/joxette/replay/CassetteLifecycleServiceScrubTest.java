@@ -297,6 +297,101 @@ class CassetteLifecycleServiceScrubTest {
         locks.releaseExclusive(entityTarget);
     }
 
+    // ------------------------------------------------------------------ ix_stamp goes with metadata
+
+    /** Gives every general row that has metadata the flat copy of its stamp, as the writer does. */
+    void markIxStamps() throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("UPDATE lake.main.general_shop_orders_v1 SET ix_stamp = 's1' WHERE metadata IS NOT NULL");
+        }
+    }
+
+    /** offset → ix_stamp (null when NULL), every general row. */
+    Map<Long, String> generalIxStamps() throws SQLException {
+        Map<Long, String> out = new LinkedHashMap<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT kafka_offset, ix_stamp FROM lake.main.general_shop_orders_v1"
+                     + " ORDER BY kafka_offset, recorded_at")) {
+            while (rs.next()) out.put(rs.getLong(1), rs.getString(2));
+        }
+        return out;
+    }
+
+    /** No row may be read as indexed (stamp set) with its members gone. */
+    void assertNoStampWithoutMetadata() throws SQLException {
+        assertThat(count("SELECT count(*) FROM lake.main.general_shop_orders_v1"
+                + " WHERE ix_stamp IS NOT NULL AND metadata IS NULL")).isZero();
+    }
+
+    @Test
+    void scrubClearsIxStamp_gdprDelete() throws Exception {
+        open(2000);
+        fixture();
+        markIxStamps();
+
+        service.deleteEntityFromCassette("order", "o-1");
+
+        Map<Long, String> stamps = generalIxStamps();
+        assertThat(stamps.get(1L)).isNull();
+        assertThat(stamps.get(3L)).isNull();
+        assertThat(stamps.get(6L)).isNull();
+        assertThat(stamps.get(2L)).isEqualTo("s1");
+        assertThat(stamps.get(4L)).isEqualTo("s1");
+        assertNoStampWithoutMetadata();
+    }
+
+    @Test
+    void scrubClearsIxStamp_entityTruncate() throws Exception {
+        open(2000);
+        fixture();
+        message(8, "{\"payment\":\"p-9\"}", "payment", "p-9");
+        markIxStamps();
+
+        service.truncateEntityCassette("order");
+
+        Map<Long, String> stamps = generalIxStamps();
+        for (long offset : new long[]{1, 2, 3, 4, 6}) assertThat(stamps.get(offset)).as("offset %d", offset).isNull();
+        assertThat(stamps.get(8L)).isEqualTo("s1");
+        assertNoStampWithoutMetadata();
+    }
+
+    @Test
+    void scrubClearsIxStamp_entityTypeDelete() throws Exception {
+        open(2000);
+        fixture();
+        message(8, "{\"payment\":\"p-9\"}", "payment", "p-9");
+        markIxStamps();
+        com.joxette.index.EntityIndexScrubService scrub = new com.joxette.index.EntityIndexScrubService(conn, locks);
+
+        scrub.scrubThenDrop("order", List.of(ORDERS), () -> {
+            try (Statement st = conn.createStatement()) {
+                st.execute("DROP TABLE lake.main.entity_order");
+            }
+        });
+
+        Map<Long, String> stamps = generalIxStamps();
+        for (long offset : new long[]{1, 2, 3, 4, 6}) assertThat(stamps.get(offset)).as("offset %d", offset).isNull();
+        assertThat(stamps.get(8L)).isEqualTo("s1");
+        assertNoStampWithoutMetadata();
+    }
+
+    /** A general table whose migration failed has no ix_stamp: the scrubs must still run (and NULL the metadata). */
+    @Test
+    void scrubsOnAGeneralTableWithoutIxStamp_stillClearMetadata() throws Exception {
+        open(2000);
+        fixture();
+        try (Statement st = conn.createStatement()) {
+            st.execute("ALTER TABLE lake.main.general_shop_orders_v1 DROP COLUMN ix_stamp");
+        }
+
+        service.deleteEntityFromCassette("order", "o-1");
+        assertThat(generalMetadata()).containsEntry(1L, null).containsEntry(3L, null);
+        assertThat(generalMetadata().get(2L)).contains("o-2");
+
+        service.truncateEntityCassette("order");
+        assertThat(generalMetadata()).containsEntry(2L, null).containsEntry(4L, null);
+    }
+
     void insertGeneral(long offset, Instant ts, Instant recordedAt, String entitiesJson) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_shop_orders_v1"
                 + " (recorded_at, kafka_offset, kafka_partition, kafka_timestamp, kafka_key, kafka_value, metadata, headers)"

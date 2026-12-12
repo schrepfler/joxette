@@ -188,6 +188,25 @@ public class SchemaManager {
     /** Flat copy of the row's metadata stamp (general tables only); see docs/metadata-index.md. */
     public static final String IX_STAMP_COLUMN = "ix_stamp";
 
+    /**
+     * The assignment a metadata scrub appends after {@code SET metadata = NULL}: {@code ", ix_stamp = NULL"} when the
+     * general table has the column, else empty (a table the migration could not alter; its rows are read through the
+     * decode arm). A row must never keep a stamp whose members are gone. Looked up on {@code conn}, the connection the
+     * scrub runs on, so it sees the same catalog state (and transaction).
+     *
+     * @param generalTable table name without schema, e.g. {@code general_orders}
+     */
+    public static String clearIxStampAssignment(Connection conn, String generalTable) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT count(*) FROM duckdb_columns()"
+                + " WHERE database_name = 'lake' AND schema_name = 'main' AND table_name = ? AND column_name = ?")) {
+            ps.setString(1, generalTable);
+            ps.setString(2, IX_STAMP_COLUMN);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0 ? ", " + IX_STAMP_COLUMN + " = NULL" : "";
+            }
+        }
+    }
+
     public SchemaManager(DuckLakeManager duckLakeManager, JoxetteProperties properties) {
         this.duckLakeManager = duckLakeManager;
         this.properties      = properties;

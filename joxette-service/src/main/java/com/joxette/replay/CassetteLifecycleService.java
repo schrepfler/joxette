@@ -613,6 +613,7 @@ public class CassetteLifecycleService {
                         + "while the delete was starting; retry").formatted(topic));
             }
             try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main." + table + " g SET metadata = NULL"
+                    + com.joxette.db.SchemaManager.clearIxStampAssignment(conn, table)
                     + " FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM " + entityTable
                     + " WHERE entity_id = ? AND topic = ?) x"
                     + " WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"

@@ -606,8 +606,9 @@ public class RetentionService {
             }
         }
         if (from == null) return 0;
-        try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main.general_" + SchemaManager.normalize(topic)
-                + " g SET metadata = NULL FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM " + entityTable
+        String generalTable = "general_" + SchemaManager.normalize(topic);
+        try (PreparedStatement ps = conn.prepareStatement("UPDATE lake.main." + generalTable
+                + " g SET metadata = NULL" + SchemaManager.clearIxStampAssignment(conn, generalTable) + " FROM (SELECT DISTINCT kafka_partition, kafka_offset FROM " + entityTable
                 + " WHERE topic = ? AND recorded_at < ?) x"
                 + " WHERE g.kafka_partition = x.kafka_partition AND g.kafka_offset = x.kafka_offset"
                 + " AND g.kafka_timestamp BETWEEN ? AND ? AND g.metadata IS NOT NULL")) {
