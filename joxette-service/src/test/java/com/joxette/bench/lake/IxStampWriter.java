@@ -50,7 +50,6 @@ public final class IxStampWriter {
     public static CassetteBatchWriter writer(String topic, Connection conn,
                                              Function<ConsumerRecord<String, byte[]>, Instant> recordedAt)
             throws SQLException {
-        return BenchWriterAccess.generalWriter(topic, conn, recordedAt, COLUMN, IxStampWriter::stampOf,
-                BenchWriterAccess.PLAIN);
+        return BenchWriterAccess.generalWriter(topic, conn, recordedAt, BenchWriterAccess.PLAIN);
     }
 }

@@ -53,7 +53,7 @@ class DuckLakeWriteChannelIndexRowsTest {
             st.execute("""
                     CREATE TABLE lake.main.general_%s (
                         recorded_at TIMESTAMPTZ NOT NULL, kafka_offset BIGINT NOT NULL, kafka_partition INTEGER NOT NULL,
-                        kafka_timestamp TIMESTAMPTZ NOT NULL, kafka_key VARCHAR, kafka_value BLOB, metadata %s,
+                        kafka_timestamp TIMESTAMPTZ NOT NULL, kafka_key VARCHAR, kafka_value BLOB, metadata %s, ix_stamp VARCHAR,
                         headers STRUCT(key VARCHAR, value VARCHAR)[], message_type VARCHAR,
                         CHECK (kafka_key != 'POISON'))""".formatted(TABLE, metadataType));
             st.execute("""

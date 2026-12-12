@@ -248,7 +248,7 @@ public final class LakeBuilder {
                                                      IxLookupWriter lookup) throws SQLException {
         return switch (layout) {
             case L2 -> IxStampWriter.writer(topic, conn, recordedAt);
-            case L3 -> BenchWriterAccess.generalWriter(topic, conn, recordedAt, null, null, lookup.aroundInsert());
+            case L3 -> BenchWriterAccess.generalWriter(topic, conn, recordedAt, lookup.aroundInsert());
             default -> new CassetteBatchWriter(topic, conn, recordedAt);
         };
     }

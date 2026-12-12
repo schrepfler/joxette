@@ -122,6 +122,7 @@ class DuckLakeWriteChannelQuarantineTest {
                         kafka_key       VARCHAR,
                         kafka_value     BLOB,
                         metadata        VARCHAR,
+                        ix_stamp        VARCHAR,
                         headers         STRUCT(key VARCHAR, value VARCHAR)[],
                         message_type    VARCHAR,
                         CHECK (kafka_key != '%s')

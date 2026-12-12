@@ -147,6 +147,7 @@ class TopicLifecycleActorRestartLeakTest {
                         kafka_key       INTEGER,
                         kafka_value     BLOB,
                         metadata        VARCHAR,
+                        ix_stamp        VARCHAR,
                         headers         STRUCT(key VARCHAR, value VARCHAR)[],
                         message_type    VARCHAR
                     )""", SINKFAIL_SANITIZED));

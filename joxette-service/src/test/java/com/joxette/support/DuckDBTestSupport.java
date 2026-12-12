@@ -330,6 +330,7 @@ public final class DuckDBTestSupport {
                         kafka_key       BLOB,
                         kafka_value     BLOB,
                         metadata        VARCHAR,
+                        ix_stamp        VARCHAR,
                         headers         STRUCT(key VARCHAR, value VARCHAR)[],
                         message_type    VARCHAR
                     )""", tableName));
