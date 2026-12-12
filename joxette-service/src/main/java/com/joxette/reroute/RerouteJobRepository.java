@@ -51,14 +51,14 @@ public class RerouteJobRepository {
         }
     }
 
-    /** Rewrites every column but {@code id}; 0 rows when the job does not exist. */
+    /** Rewrites every column but {@code id} and {@code cancel_requested} (only {@link #requestCancel} sets it, never cleared). */
     public void update(RerouteJob j) throws SQLException {
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET topic = ?, from_ts = ?, to_ts = ?, "
                     + "whole_topic = ?, scope = ?::JSON, source_types = ?::JSON, status = ?, node = ?, created_at = ?, "
                     + "started_at = ?, finished_at = ?, pinned = ?::JSON, progress = ?::JSON, counts = ?::JSON, "
                     + "known_entities_approximate = ?, known_entities_stale = ?, confirm_pre_ledger_erasures = ?, "
-                    + "cancel_requested = ?, error = ?::JSON WHERE id = ?")) {
+                    + "error = ?::JSON WHERE id = ?")) {
                 bind(ps, j, true);
                 ps.executeUpdate();
             }
@@ -185,7 +185,7 @@ public class RerouteJobRepository {
         ps.setBoolean(p++, j.knownEntitiesApproximate());
         ps.setBoolean(p++, j.knownEntitiesStale());
         ps.setBoolean(p++, j.confirmPreLedgerErasures());
-        ps.setBoolean(p++, j.cancelRequested());
+        if (!forUpdate) ps.setBoolean(p++, j.cancelRequested());   // update never writes it: only requestCancel() sets it
         ps.setString(p++, json(j.error()));
         if (forUpdate) ps.setString(p, j.id());
     }

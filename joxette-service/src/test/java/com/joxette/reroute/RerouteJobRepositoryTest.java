@@ -126,6 +126,16 @@ class RerouteJobRepositoryTest {
     }
 
     @Test
+    void updateWithAStaleJobKeepsARequestedCancel() throws Exception {
+        RerouteJob stale = new RerouteJob("j1", "orders", T0, T0, false, Set.of("index"), List.of(), RerouteStatus.RUNNING,
+                null, T0, null, null, null, null, null, false, false, false, false, null);
+        repo.insert(stale);
+        repo.requestCancel("j1");
+        repo.update(stale);
+        assertThat(repo.find("j1").orElseThrow().cancelRequested()).isTrue();
+    }
+
+    @Test
     void propertiesDefaults() {
         JoxetteProperties.Reroute r = new JoxetteProperties().getReroute();
         assertThat(r.getMaxWindow()).isEqualTo(Duration.ofDays(31));
