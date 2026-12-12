@@ -1427,7 +1427,9 @@ public class CassetteLifecycleService {
 
     /**
      * Per-(type, id) aggregates over an entity table's rows: message_count counts rows (copies included, as ingest
-     * and the re-route deltas do); last_message_type is the newest row's, as ingest's last write leaves it. The type
+     * and the re-route deltas do); last_message_type is the newest row's, as ingest's last write leaves it: ingest stamps
+     * one recorded_at per batch, so ties are broken by (topic, kafka_partition, kafka_offset), which is ingest's order
+     * within a partition (across partitions of one batch it is a deterministic guess). The type
      * is validated against {@code [a-z][a-z0-9_]*} and inlined (a bound ? in the SELECT list of
      * INSERT...SELECT...GROUP BY confuses DuckDB's planner, especially over read_parquet).
      */
@@ -1435,7 +1437,8 @@ public class CassetteLifecycleService {
         return """
                 SELECT '%s' AS entity_type, entity_id, MIN(recorded_at) AS first_seen, MAX(recorded_at) AS last_seen,
                        COUNT(*) AS message_count, list(DISTINCT topic ORDER BY topic) AS source_topics,
-                       arg_max_null(message_type, recorded_at) AS last_message_type
+                       arg_max_null(message_type, (recorded_at, topic, kafka_partition, kafka_offset))
+                           AS last_message_type
                 FROM %s
                 WHERE entity_id IS NOT NULL AND recorded_at IS NOT NULL
                 GROUP BY entity_id

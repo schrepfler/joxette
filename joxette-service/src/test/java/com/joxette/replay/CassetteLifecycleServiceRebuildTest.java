@@ -130,6 +130,27 @@ class CassetteLifecycleServiceRebuildTest {
                 + CassetteLifecycleService.REBUILD_SCRATCH + "'")).as("the scratch table is dropped").isZero();
     }
 
+    /**
+     * Ingest stamps one recorded_at per batch and leaves the batch's last message type, which within a partition is
+     * the highest offset's (whatever its producer timestamp). Ties on recorded_at must not be broken by scan order.
+     */
+    @ParameterizedTest(name = "inserted in offset order {0}")
+    @ValueSource(strings = {"123", "213", "321", "312"})
+    void lastMessageTypeOfOneBatchIsTheHighestOffsets(String order) throws Exception {
+        String[] types = {null, "created", "paid", "shipped"};
+        for (char c : order.toCharArray()) {
+            int offset = c - '0';
+            // offset 3 carries the oldest producer timestamp: ingest order is offset order, not timestamp order
+            DuckDBTestSupport.insertEntityRow(duckDB, TYPE, "o1", 1, types[offset], TOPIC, 0, offset,
+                    T0.plusSeconds(10L * (4 - offset)), T0, null, new byte[0]);
+        }
+
+        service.rebuildKnownEntities(Set.of(TYPE), rerouteConn);
+
+        assertThat(lastMessageType(TYPE, "o1")).isEqualTo("shipped");
+        assertThat(count(TYPE, "o1")).isEqualTo(3);
+    }
+
     @Test
     void anEmptySetDoesNothing() throws Exception {
         seed(TYPE, "o1", 9);
