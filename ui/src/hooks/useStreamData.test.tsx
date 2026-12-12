@@ -478,3 +478,136 @@ describe('useStreamData: boundaries, mode and races (fake timers)', () => {
     expect(sum(result, 'b')).toBe(100)
   })
 })
+
+describe('useStreamData: density keep', () => {
+  const CS = chunkStartFor(NOW, STEP)                         // the newest chunk; the view straddles its start
+  const A = CS - W, B = CS
+  const TWO_CHUNKS = { t0: CS - 1_800_000, t1: CS + 1_800_000 }
+  const L = 'L'
+  const base = Array.from({ length: 59 }, (_, i) => `v${String(i).padStart(2, '0')}`)
+  const withL = (at: number) => [...base.slice(0, at), L, ...base.slice(at)]
+  /** Lane counts per chunk start: index i of the order has 100 - i events. L is 48th in A and 53rd in B. */
+  const orders = new Map<number, string[]>([[A, withL(47)], [B, withL(52)], [A - W, withL(10)]])
+
+  /** /density as the server answers it: pinned, then kept lanes with events, then by count, 50 lanes. */
+  function serve(q: StreamQueryParams, from: number, step: number, keep: readonly string[] = []): DensityResponse {
+    const order = orders.get(from) ?? []
+    const count = (lane: string) => 100 - order.indexOf(lane)
+    const kept = new Set(keep)
+    const ranked = [...order].sort((a, b) => Number(kept.has(b)) - Number(kept.has(a)) || count(b) - count(a) || a.localeCompare(b))
+    const slots = 50 - q.pinned.length
+    const lanes = ranked.slice(0, slots)
+    const folded = ranked.slice(slots)
+    const bucket = (n: number) => [{ t: from, count: n, byColour: { '0': n } }]
+    return {
+      from: '', to: '', stepSeconds: step, lanesBy: 'topic', colourBy: 'partition',
+      lanes: lanes.map(lane => ({ lane, pinned: false, total: count(lane), buckets: bucket(count(lane)) })),
+      other: folded.length === 0 ? null
+        : { total: folded.reduce((n, l) => n + count(l), 0), values: folded.length, buckets: bucket(folded.reduce((n, l) => n + count(l), 0)) },
+    }
+  }
+
+  function mockServer(source: (from: number) => string[] | undefined = from => orders.get(from)) {
+    vi.spyOn(streamTimelineApi, 'events').mockResolvedValue({ events: [], cursor: null, hasMore: false })
+    return vi.spyOn(streamTimelineApi, 'density').mockImplementation(async (q, from, _to, step, _signal, keep) => {
+      const saved = orders.get(from)
+      const o = source(from)
+      if (o) orders.set(from, o)
+      try { return serve(q, from, step, keep) } finally { if (saved) orders.set(from, saved) }
+    })
+  }
+
+  const keepOf = (call: unknown[]) => (call[5] as string[] | undefined) ?? []
+  const startOf = (call: unknown[]) => call[1] as number
+  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 50)) })
+
+  it('refetchesOnceWithKeepWhenAChunkFolds', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(4)
+    const [first, second, ...refetched] = d.mock.calls
+    expect([keepOf(first), keepOf(second)]).toEqual([[], []])
+    expect(refetched.map(startOf).sort()).toEqual([A, B])
+    for (const c of refetched) {
+      expect(keepOf(c)).toContain(L)
+      expect(keepOf(c)).toHaveLength(50)
+      expect(keepOf(c)).not.toContain('v49')
+    }
+    expect(keepOf(refetched[0])).toEqual(keepOf(refetched[1]))
+  })
+
+  it('laneHasNoGapAfterKeep', async () => {
+    mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(result.current.lanes.find(l => l.lane === L)?.buckets.length).toBe(2))
+    const lane = result.current.lanes.find(l => l.lane === L)!
+    expect(lane.buckets.map(b => [b.t, b.count])).toEqual([[A, 53], [B, 48]])
+    expect(result.current.lanes).toHaveLength(50)
+    expect(result.current.lanes.map(l => l.lane)).not.toContain('v49')
+  })
+
+  it('keeps showing the first pass while the keep refetch loads', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const releases: (() => void)[] = []
+    const real = d.getMockImplementation()!
+    d.mockImplementation(async (...args) => {
+      if (keepOf(args).length > 0) await new Promise<void>(r => { releases.push(r) })
+      return real(...args)
+    })
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(releases.length).toBe(2))
+    expect(result.current.lanes.length).toBeGreaterThan(50)          // the first pass's union, not blank
+    expect(result.current.stale).toBe(true)
+    await act(async () => { releases.forEach(r => r()) })
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    expect(result.current.lanes).toHaveLength(50)
+  })
+
+  it('noKeepWithoutOther', async () => {
+    const few = (from: number) => orders.get(from)?.slice(0, 10)
+    const d = mockServer(few)
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(2)
+    expect(d.mock.calls.map(keepOf)).toEqual([[], []])
+    expect(qc.getQueryData(densityChunkKey(streamQueryId(Q, true), STEP, A))).toBeDefined()
+  })
+
+  it('panUsesTheSameKeep', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    const keep = keepOf(d.mock.calls[3])
+    rerender({ ...input, view: { t0: A - 1_800_000, t1: A + 1_800_000 } })   // loads A - W, A is cached
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(5))
+    await settle()
+    expect(d).toHaveBeenCalledTimes(5)
+    expect(startOf(d.mock.calls[4])).toBe(A - W)
+    expect(keepOf(d.mock.calls[4])).toEqual(keep)
+  })
+
+  it('stepChangeResetsKeep', async () => {
+    const d = mockServer()
+    const input: StreamDataInput = { query: Q, view: TWO_CHUNKS, live: false, widthPx: 1000, nowMs: NOW }
+    const { result, rerender } = renderHook((p: StreamDataInput) => useStreamData(p), { wrapper, initialProps: input })
+    await waitFor(() => expect(d).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(result.current.stale).toBe(false))
+    rerender({ ...input, widthPx: 500 })                                       // a coarser step
+    await waitFor(() => expect(result.current.step).not.toBe(STEP))
+    await waitFor(() => expect(d.mock.calls.length).toBeGreaterThan(4))
+    const newStep = result.current.step
+    const atNewStep = d.mock.calls.slice(4).filter(c => c[3] === newStep)
+    expect(atNewStep.length).toBeGreaterThan(0)
+    expect(keepOf(atNewStep[0])).toEqual([])
+  })
+})

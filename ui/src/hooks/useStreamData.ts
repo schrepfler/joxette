@@ -5,7 +5,7 @@ import {
   type DensityBucket, type DensityResponse, type LaneState, type LaneStatusEvent, type StreamEvent, type StreamQueryParams,
 } from '../api/streamTimeline'
 import {
-  chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, eventKey, eventsInRange, eventTime, laneMode, mergeEvents, mergeSortedEvents,
+  capLanes, chooseStreamStep, chunkEndFor, chunkStartFor, chunkWidthMs, eventKey, eventsInRange, eventTime, laneMode, mergeEvents, mergeSortedEvents,
   SortedLiveEvents, streamChunks, wantsEvents, MAX_LANES, type LiveEntry, type View,
 } from '../components/stream/streamLayout'
 import { useStreamFollow } from './useStreamFollow'
@@ -156,10 +156,36 @@ export interface StreamData {
  * in the response and also counted from the live buffer (arrival >= fetchedAtMs). Exact counts need a
  * server watermark (density `asOf` against `recordedAt`); tracked as a backend follow-up.
  */
-async function fetchDensityChunk(query: StreamQueryParams, start: number, step: number, signal?: AbortSignal): Promise<DensityChunk> {
+async function fetchDensityChunk(query: StreamQueryParams, start: number, step: number, keep: readonly string[],
+                                 signal?: AbortSignal): Promise<DensityChunk> {
   const fetchedAtMs = Date.now()
-  const response = await streamTimelineApi.density(query, start, chunkEndFor(start, step, fetchedAtMs), step, signal)
+  const response = await streamTimelineApi.density(query, start, chunkEndFor(start, step, fetchedAtMs), step, signal, keep)
   return { response, fetchedAtMs }
+}
+
+/**
+ * The keep set of a view whose chunks fold lanes: the lanes `capLanes` shows from the merged chunks (pinned first,
+ * then by total over the chunks, then by name), minus the pinned ones; sorted. Null when no chunk returned `other`.
+ */
+export function keepFromChunks(chunks: Iterable<DensityChunk>, pinned: readonly string[]): string[] | null {
+  const totals = new Map<string, number>()
+  const pins = new Set(pinned)
+  let folds = false
+  for (const c of chunks) {
+    if (c.response.other) folds = true
+    for (const l of c.response.lanes) {
+      totals.set(l.lane, (totals.get(l.lane) ?? 0) + l.total)
+      if (l.pinned) pins.add(l.lane)
+    }
+  }
+  if (!folds) return null
+  const pinOrder = new Map(pinned.map((p, i) => [p, i]))
+  const ordered = [...totals.keys()].sort((a, b) =>
+    Number(pins.has(b)) - Number(pins.has(a))
+    || (pinOrder.get(a) ?? Infinity) - (pinOrder.get(b) ?? Infinity)
+    || totals.get(b)! - totals.get(a)!
+    || (a < b ? -1 : a > b ? 1 : 0))
+  return capLanes(ordered).visible.filter(l => !pins.has(l)).sort()
 }
 
 async function fetchEventsChunk(query: StreamQueryParams, start: number, step: number, signal?: AbortSignal): Promise<EventsChunk> {
@@ -196,7 +222,7 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
 /**
  * Chunked density and events for the stream timeline, plus the live edge.
  *
- * Cache keys: the density chunk key uses `streamQueryId(query, true)` (pinning refetches density);
+ * Cache keys: the density chunk key uses `streamQueryId(query, true, keep)` (pinning refetches density);
  * events and follow use `streamEventsQueryId(query)`: not pinning, but the dim chips, which the server judges
  * per event (`dimmed`). No key contains "now", only a chunk start. `input.nowMs` must be ticked by the caller
  * while live (see StreamDataInput).
@@ -210,15 +236,26 @@ function putIfNewer<T extends { fetchedAtMs: number }>(qc: QueryClient, key: rea
  * pruned once a loaded chunk, fetched after the event arrived, contains it. A reconnect or `available`
  * event refetches the cached chunks from the end of the loaded data, one after another, newest first,
  * as historical data merged by key (a stale response, or one older than the cached copy, is dropped).
+ *
+ * Keep: /density ranks lanes per chunk, so a lane near 50th can be a lane in one chunk and folded into `other` in the
+ * next (a gap, a low total). Once every chunk of the view has answered and one returned `other`, the lanes shown
+ * (`keepFromChunks`) become the keep set of this (density query, step): every chunk of the view is fetched once more
+ * with `keep=`, and chunks loaded later (pans) use it too. It is never recomputed from the kept answers; a new query or
+ * step starts without it. Without a fold no `keep` is sent and keys are as before. The first pass stays drawn until the
+ * kept chunks answer (P3).
  */
 export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataInput): StreamData {
   const qc = useQueryClient()
   /** The query without dim chips or pinning: the live buffer and events mode belong to it. */
   const baseId = query ? streamQueryId(query) : ''
   const id = query ? streamEventsQueryId(query) : ''
-  const densityId = query ? streamQueryId(query, true) : ''
   const dimKey = query ? dimKeyOf(query.hide) : ''
   const step = chooseStreamStep(view.t1 - view.t0, widthPx)
+  /** The density query without keep; the keep set belongs to it and to the step. */
+  const foldId = query ? streamQueryId(query, true) : ''
+  const [keepState, setKeepState] = useState<{ foldId: string; step: number; keep: string[] } | null>(null)
+  const keep = keepState && keepState.foldId === foldId && keepState.step === step ? keepState.keep : null
+  const densityId = query ? streamQueryId(query, true, keep ?? []) : ''
   const chunkStarts = query ? streamChunks(view.t0, view.t1, step, nowMs) : []
   const newest = chunkStartFor(nowMs, step)
   const width = chunkWidthMs(step)
@@ -229,7 +266,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     queries: chunkStarts.map(start => ({
       queryKey: densityChunkKey(densityId, step, start),
       queryFn: async ({ signal }: { signal: AbortSignal }) =>
-        keepNewer(qc, densityChunkKey(densityId, step, start), await fetchDensityChunk(query!, start, step, signal)),
+        keepNewer(qc, densityChunkKey(densityId, step, start), await fetchDensityChunk(query!, start, step, keep ?? [], signal)),
       staleTime: start === newest ? 0 : Infinity,
       gcTime: 10 * 60_000,
       retry: false,
@@ -258,13 +295,21 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   chunkStarts.forEach((s, i) => { const d = densityResults[i]?.data; if (d) densityByStart.set(s, d) })
   const densityLoaded = densityResults.length > 0 && densityResults.every(r => r.data || r.error)
 
-  // P3: a new step (a zoom) keeps drawing the last complete density of the same query, at its own step,
-  // until every chunk of the new step has answered; the two are never merged. The view and the live
+  // Keep: once every chunk of the view answered and one folded lanes into `other`, fix the keep set (see above).
+  const foldKeep = query && keep === null && densityLoaded ? keepFromChunks(densityByStart.values(), query.pinned) : null
+  const foldKeepKey = foldKeep ? JSON.stringify(foldKeep) : ''
+  useEffect(() => {
+    if (foldKeep) setKeepState({ foldId, step, keep: foldKeep })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foldKeepKey, foldId, step])
+
+  // P3: a new step (a zoom), or the keep set's refetch, keeps drawing the last complete density of the same query,
+  // at its own step, until every chunk has answered; the two are never merged. The view and the live
   // events are applied to the held chunks as usual, so it follows the new view.
-  const lastComplete = useRef<{ densityId: string; step: number; chunks: Map<number, DensityChunk> } | null>(null)
-  if (query && densityLoaded) lastComplete.current = { densityId, step, chunks: densityByStart }
-  const held = query && !densityLoaded && lastComplete.current
-    && lastComplete.current.densityId === densityId && lastComplete.current.step !== step ? lastComplete.current : null
+  const lastComplete = useRef<{ foldId: string; densityId: string; step: number; chunks: Map<number, DensityChunk> } | null>(null)
+  if (query && densityLoaded) lastComplete.current = { foldId, densityId, step, chunks: densityByStart }
+  const held = query && !densityLoaded && lastComplete.current && lastComplete.current.foldId === foldId
+    && (lastComplete.current.step !== step || lastComplete.current.densityId !== densityId) ? lastComplete.current : null
   const shownStep = held ? held.step : step
   const shownChunks = held ? held.chunks : densityByStart
   const densityChunks = [...shownChunks.values()]
@@ -400,8 +445,8 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
 
   // ---- follow: gap refetch -------------------------------------------------------------
   const generation = useRef(0)
-  const latest = useRef({ query, id, densityId, step })
-  latest.current = { query, id, densityId, step }
+  const latest = useRef({ query, id, densityId, step, keep })
+  latest.current = { query, id, densityId, step, keep }
   const abortRef = useRef<AbortController | null>(null)
   const gapRunning = useRef(false)
   useEffect(() => {
@@ -416,7 +461,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
   }, [id, densityId, step])
 
   const gapOnce = useCallback(async () => {
-    const { query: q, id: eid, densityId: did, step: s } = latest.current
+    const { query: q, id: eid, densityId: did, step: s, keep: k } = latest.current
     if (!q) return
     const ac = new AbortController()
     abortRef.current = ac
@@ -440,7 +485,7 @@ export function useStreamData({ query, view, live, widthPx, nowMs }: StreamDataI
     for (const start of [...starts].sort((a, b) => b - a)) {
       try {
         if (qc.getQueryData(densityChunkKey(did, s, start))) {
-          const chunk = await fetchDensityChunk(q, start, s, ac.signal)
+          const chunk = await fetchDensityChunk(q, start, s, k ?? [], ac.signal)
           if (token !== generation.current) return
           putIfNewer(qc, densityChunkKey(did, s, start), chunk)
           delivered += 1

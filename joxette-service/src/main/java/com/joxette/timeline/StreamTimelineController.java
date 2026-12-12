@@ -144,13 +144,17 @@ public class StreamTimelineController {
     }
 
     @Operation(summary = "Event counts per lane, colour and bucket",
-            description = "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). "
+            description = "Top 50 lanes: pinned first, then kept lanes with events, then by count; plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). "
                     + "Bucket t is epoch milliseconds; empty buckets are omitted.")
     @Parameters({
             @Parameter(in = ParameterIn.QUERY, name = "filter", description = "Repeatable <dim|hide|only>:<key>:<value>; hide and only apply (only values of one key are OR-ed, keys AND-ed); "
                     + "filter=dim:… is accepted but ignored (dim chips go in `dim=` on /events and /follow)",
                     array = @ArraySchema(schema = @Schema(type = "string"))),
             @Parameter(in = ParameterIn.QUERY, name = "pinned", description = "Repeatable lane value that is always returned",
+                    array = @ArraySchema(schema = @Schema(type = "string"))),
+            @Parameter(in = ParameterIn.QUERY, name = "keep", description = "Repeatable lane value ranked ahead of the other unpinned lanes when it has events "
+                    + "in the window (no events: no slot, not returned; returned with pinned=false). Distinct pinned and keep values at most 50 (400 on keep). "
+                    + "The UI sends the lanes it shows once a chunk of a view folds lanes into `other`, so every chunk cuts lanes the same way",
                     array = @ArraySchema(schema = @Schema(type = "string")))
     })
     @GetMapping("/density")
@@ -168,7 +172,8 @@ public class StreamTimelineController {
             @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy,
-                request.getParameterValues("filter"), request.getParameterValues("pinned"), from, to);
+                request.getParameterValues("filter"), request.getParameterValues("pinned"), request.getParameterValues("keep"),
+                null, from, to);
         return respond("density", requestId, () -> service.density(q, step));
     }
 

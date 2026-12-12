@@ -127,9 +127,20 @@ public final class StreamSql {
             }
             s.text("))");
         }
-        s.text(" AS is_pinned FROM counted GROUP BY lane)");
+        s.text(" AS is_pinned");
+        if (!q.keep().isEmpty()) {
+            // kept values that have events rank ahead of the other unpinned lanes; without events they have no row here
+            s.text(", (lane IN (");
+            for (int i = 0; i < q.keep().size(); i++) {
+                if (i > 0) s.text(", ");
+                s.param("CAST(? AS VARCHAR)", q.keep().get(i));
+            }
+            s.text(")) AS is_kept");
+        }
+        s.text(" FROM counted GROUP BY lane)");
         s.text(", ranked AS (SELECT lane, total, is_pinned,"
-                + " row_number() OVER (PARTITION BY is_pinned ORDER BY total DESC, lane) AS rnk FROM totals)");
+                + " row_number() OVER (PARTITION BY is_pinned ORDER BY "
+                + (q.keep().isEmpty() ? "" : "is_kept DESC, ") + "total DESC, lane) AS rnk FROM totals)");
         // pinned values take their slots even when they have no events, so the rest share what is left
         s.text(", kept AS (SELECT lane, total, is_pinned OR rnk <= ")
          .param("CAST(? AS INTEGER)", StreamLimits.MAX_LANES - q.pinned().size()).text(" AS keep FROM ranked)");

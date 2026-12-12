@@ -144,9 +144,10 @@ export function serverDimmed(e: StreamEvent, dimKey: string): boolean | undefine
  * Stable identity of what the server is asked, independent of the order of topics, pinned
  * values and hide chips. Dim chips are not part of it (see `streamEventsQueryId`). `pinned` is read only by /density,
  * so it is included only on request (`withPinned`): pinning a lane must not invalidate
- * the events or follow caches.
+ * the events or follow caches. `keep` (density's kept lanes, see `useStreamData`) joins the density id, sorted, only
+ * when non-empty, so a view that never folds a lane keeps today's key.
  */
-export function streamQueryId(q: StreamQueryParams, withPinned = false): string {
+export function streamQueryId(q: StreamQueryParams, withPinned = false, keep: readonly string[] = []): string {
   const source = q.source.kind === 'topics'
     ? { kind: 'topics', topics: [...q.source.topics].sort() }
     : q.source
@@ -154,6 +155,7 @@ export function streamQueryId(q: StreamQueryParams, withPinned = false): string 
   return JSON.stringify({
     source, lanesBy: q.lanesBy, colourBy: q.colourBy, hide,
     ...(withPinned ? { pinned: [...q.pinned].sort() } : {}),
+    ...(withPinned && keep.length > 0 ? { keep: [...keep].sort() } : {}),
   })
 }
 
@@ -243,8 +245,12 @@ export class NotFoundError extends Error {}
 const iso = (ms: number) => new Date(ms).toISOString()
 
 export const streamTimelineApi = {
-  density(q: StreamQueryParams, fromMs: number, toMs: number, stepSeconds: number, signal?: AbortSignal): Promise<DensityResponse> {
-    return getJson(url('/timeline/density', [...queryParams(q, true), ['from', iso(fromMs)], ['to', iso(toMs)], ['step', String(stepSeconds)]]), signal, { cancellable: true })
+  /** `keep`: lanes ranked ahead of the other unpinned ones when they have events, sent sorted (see `useStreamData`). */
+  density(q: StreamQueryParams, fromMs: number, toMs: number, stepSeconds: number, signal?: AbortSignal,
+    keep: readonly string[] = []): Promise<DensityResponse> {
+    const p: [string, string][] = [...queryParams(q, true), ...[...keep].sort().map(k => ['keep', k] as [string, string]),
+      ['from', iso(fromMs)], ['to', iso(toMs)], ['step', String(stepSeconds)]]
+    return getJson(url('/timeline/density', p), signal, { cancellable: true })
   },
 
   async events(q: StreamQueryParams, fromMs: number, toMs: number,

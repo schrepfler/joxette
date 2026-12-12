@@ -57,7 +57,7 @@ a WebSocket transport would not help.
 
 | Endpoint | Notes |
 |---|---|
-| `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
+| `GET /v1/timeline/density` | `step` in seconds, 1 to 366 days (366 * 86400 s), else 400. At most 2000 buckets, else 400 (not clamped); `from`/`to` are floored/ceiled to multiples of `step` and returned aligned. Lanes: pinned first, then kept lanes (`keep`) that have events, then by count, at most 50 in total (each pin takes a slot, even with no events: `total: 0`; a kept lane without events takes none and is not returned); the rest fold into `other {total, values, buckets}` (`null` if nothing folded). Bucket `t` is epoch milliseconds; empty buckets are omitted; `byColour` is `{}` without `colourBy`. Counts are not de-duplicated. |
 | `GET /v1/timeline/events` | Time order `(timestamp, topic, partition, offset)`, `limit` 1 to 2000 (default 2000), signed opaque `cursor`, de-duplicated by `(topic, partition, offset)`, plus `entity_id` for row-per-entity sources (an entity type source, or `entity:<type>` lanes), so a message routed to two entities shows once per entity. `preview` is the first 256 chars of the value. Optional `find`. With `dim` chips each event also carries `dimmed` (see Dim chips). |
 | `GET /v1/timeline/follow` | SSE, see below. Takes `dim` chips like `/events`. |
 | `GET /v1/timeline/fields` | JSON paths in the newest `sample` values (default 2000, max 5000) of the window: `{paths: [{path, present, distinct, sampleValues}], entityTypes, messageTypes, sampled}`. Depth <= 6, at most 200 paths, `distinct` capped at 1000, 5 sample values; values over 256 KiB are skipped; leaves over 128 characters count toward `distinct` but are never returned as sample values. `distinct <= 50` is a good lane. |
@@ -80,6 +80,13 @@ Common parameters:
 - `dim` (`/events` and `/follow` only), repeatable (at most 20): `<key>:<value>`, a dim chip with the filters' keys, value
   rules and limits (400 on the `dim` field). Dim chips select nothing; see Dim chips.
 - `pinned` (`/density` only), repeatable (at most 50, each at most 512 chars): lane values that are always returned. They count towards the 50-lane cap.
+- `keep` (`/density` only), repeatable (each at most 512 chars; distinct `pinned` and `keep` values at most 50, else 400 on `keep`):
+  lane values ranked ahead of the other unpinned lanes when they have events in the window; returned with `pinned: false`.
+  The browser requests a view as several 500-bucket chunks and each chunk ranks its own lanes, so a lane near 50th could be
+  a lane in one chunk and fold into `other` in the next (a gap over that chunk, a low total). Once a chunk of the view
+  returns `other`, the UI fixes the lanes it shows (minus the pinned ones) as the view's keep set and refetches every chunk
+  once with it; later chunks (pans) use the same set, and a new query or step starts without one. Views that never fold a
+  lane send no `keep`.
 - `from`, `to`: ISO-8601 instants, `from < to` (density and events only).
 - A NULL dimension value is the lane `(none)`.
 

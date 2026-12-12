@@ -3962,7 +3962,7 @@
       "get" : {
         "tags" : [ "Stream Timeline" ],
         "summary" : "Event counts per lane, colour and bucket",
-        "description" : "Top 50 lanes by count (pinned first) plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). Bucket t is epoch milliseconds; empty buckets are omitted.",
+        "description" : "Top 50 lanes: pinned first, then kept lanes with events, then by count; plus an `other` lane. step >= 1 s; at most 2000 buckets (400 otherwise). Bucket t is epoch milliseconds; empty buckets are omitted.",
         "operationId" : "density",
         "parameters" : [ {
           "name" : "topics",
@@ -4051,6 +4051,16 @@
           "name" : "pinned",
           "in" : "query",
           "description" : "Repeatable lane value that is always returned",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }, {
+          "name" : "keep",
+          "in" : "query",
+          "description" : "Repeatable lane value ranked ahead of the other unpinned lanes when it has events in the window (no events: no slot, not returned; returned with pinned=false). Distinct pinned and keep values at most 50 (400 on keep). The UI sends the lanes it shows once a chunk of a view folds lanes into `other`, so every chunk cuts lanes the same way",
           "schema" : {
             "type" : "array",
             "items" : {

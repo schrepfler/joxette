@@ -58,6 +58,24 @@ describe('streamTimeline api', () => {
     expect(url.searchParams.getAll('pinned')).toEqual(['ghost'])
   })
 
+  it('sends keep, sorted, on density only, and puts it in the density query id', async () => {
+    const fetchFn = mockFetch(200, { from: '', to: '', stepSeconds: 60, lanesBy: 'topic', colourBy: null, lanes: [], other: null })
+    await streamTimelineApi.density(q, 0, 60_000, 60, undefined, ['b', 'a,c', 'a'])
+    expect(new URL(String(fetchFn.mock.calls[0][0])).searchParams.getAll('keep')).toEqual(['a', 'a,c', 'b'])
+    await streamTimelineApi.density(q, 0, 60_000, 60)
+    expect(new URL(String(fetchFn.mock.calls[1][0])).searchParams.has('keep')).toBe(false)
+    mockFetch(200, { events: [], cursor: null, hasMore: false })
+    await streamTimelineApi.events(q, 0, 1000, {})
+    expect(new URL(String((fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0])).searchParams.has('keep')).toBe(false)
+
+    expect(streamQueryId(q, true, [])).toBe(streamQueryId(q, true))
+    expect(streamQueryId(q, true, ['b', 'a'])).toBe(streamQueryId(q, true, ['a', 'b']))
+    expect(streamQueryId(q, true, ['a'])).not.toBe(streamQueryId(q, true))
+    expect(JSON.parse(streamQueryId(q, true, ['b', 'a'])).keep).toEqual(['a', 'b'])
+    expect(streamQueryId(q, false, ['a'])).toBe(streamQueryId(q))   // events and follow never carry keep
+    expect(streamEventsQueryId(q)).not.toContain('keep')
+  })
+
   it('turns a 503 ERR_UPSTREAM_UNAVAILABLE into StreamUnavailableError and marks the store', async () => {
     mockFetch(503, { status: 503, errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'Database unavailable: stream query timed out after 10000 ms' })
     await expect(streamTimelineApi.events(q, 0, 1000, {})).rejects.toBeInstanceOf(StreamUnavailableError)
