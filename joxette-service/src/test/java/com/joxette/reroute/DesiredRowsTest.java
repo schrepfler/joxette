@@ -105,7 +105,10 @@ class DesiredRowsTest {
                 rec(1, 12, ts(0, 8), "k4", "plain text, not JSON"),
                 binary,
                 rec(0, 3, ts(1, 1), "k5", "{\"orderId\":\"o5\",\"typed\":true}", "cust", "c9"),
-                rec(0, 4, ts(1, 2), "o6", "{\"customerId\":\"c6\",\"status\":{\"x\":1}}"));
+                rec(0, 4, ts(1, 2), "o6", "{\"customerId\":\"c6\",\"status\":{\"x\":1}}", "flag", "y"),
+                // null header values (stored as ""): the header matcher falls through to the value matcher, the header
+                // literal tagging rule doesn't label, at ingest and on rebuild alike
+                rec(1, 14, ts(1, 4), "k8", "{\"orderId\":\"o8\",\"customerId\":\"c8\"}", "cust", null, "flag", null));
         // a redelivered copy of the first message, recorded in a later batch
         List<ConsumerRecord<String, byte[]>> second = List.of(first.getFirst(),
                 rec(1, 13, ts(1, 3), "k7", "{\"orderId\":\"o7\",\"amount\":7,\"kind\":\"Shipped\"}"));
@@ -133,6 +136,7 @@ class DesiredRowsTest {
         config.insertTaggingRule(TOPIC, new TopicMatcherConfig(TOPIC, null, null, null, LabelFrom.VALUE, IdSource.VALUE,
                 "$.kind"), null);
         config.insertTaggingRule(TOPIC, new TopicMatcherConfig(TOPIC, "Typed", IdSource.VALUE, "$.typed"), null);
+        config.insertTaggingRule(TOPIC, new TopicMatcherConfig(TOPIC, "Flagged", IdSource.HEADER, "flag"), null);
         new IndexConfigRepository(conn, props).replaceFields(TOPIC, List.of(
                 new IndexedFieldConfig("status", IdSource.VALUE, "$.status", IndexedFieldType.STRING),
                 new IndexedFieldConfig("amount", IdSource.VALUE, "$.amount", IndexedFieldType.LONG)));
@@ -232,22 +236,22 @@ class DesiredRowsTest {
         // The fixture is not trivial for the mode
         switch (mode) {
             case "general" -> {
-                assertThat(generalCopies).isEqualTo(9);   // 8 messages, one redelivered
+                assertThat(generalCopies).isEqualTo(10);   // 9 messages, one redelivered
                 assertThat(storedEntity).isEmpty();
             }
             case "both" -> {
-                assertThat(generalCopies).isEqualTo(9);
+                assertThat(generalCopies).isEqualTo(10);
                 assertThat(storedEntity).extracting(r -> r.get(4)).contains("o1", "c1", "o3", "wyg=", "c9", "o6", "c6",
-                        "é-key\\x41 \u00e9");
+                        "c8", "é-key\\x41 \u00e9");
             }
             default -> {
                 assertThat(generalCopies).isZero();
-                assertThat(storedEntity).extracting(r -> r.get(4)).contains("é-key\\x41 é", "wyg=", "c9");
+                assertThat(storedEntity).extracting(r -> r.get(4)).contains("é-key\\x41 é", "wyg=", "c9", "c8");
             }
         }
         if (!mode.equals("entity_only")) {
             assertThat(storedGeneral).extracting(r -> r.get(5)).contains(Optional.empty());     // a skipped field
-            assertThat(storedGeneral).extracting(r -> r.get(3)).contains(Optional.of("Created"), Optional.of("Typed"));
+            assertThat(storedGeneral).extracting(r -> r.get(3)).contains(Optional.of("Created"), Optional.of("Typed"), Optional.of("Flagged"));
         }
         assertThat(storedEntity.stream().filter(r -> !Optional.empty().equals(r.get(7))).count())
                 .isEqualTo(storedEntity.size());   // the index is written on every entity row
@@ -327,6 +331,7 @@ class DesiredRowsTest {
         DesiredRows.Desired d = DesiredRows.compute(router.snapshot(), TOPIC, sources, stored(true, entity));
 
         assertThat(d.kept()).containsExactly(at(2));
+        assertThat(d.sourcePositions()).containsExactly(at(1), at(2), at(3), at(4));
         assertThat(d.keptUnmatched()).isEqualTo(1);
         assertThat(d.noSource()).isZero();
         assertThat(d.generalRows()).isEmpty();
@@ -350,6 +355,7 @@ class DesiredRowsTest {
         DesiredRows.Desired d = DesiredRows.compute(router.snapshot(), TOPIC, sources, stored(false, entity));
 
         assertThat(d.noSource()).isEqualTo(2);
+        assertThat(d.sourcePositions()).containsExactly(at(1), at(2));   // S is restricted to these: 3 and 4 never touched
         assertThat(d.keptUnmatched()).isZero();
         assertThat(d.generalRows()).extracting(DesiredRows.DesiredGeneralRow::pos).containsExactly(at(1), at(2));
         // recorded_at: the oldest stored entity row at the position, else the general copy's

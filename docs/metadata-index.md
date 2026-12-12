@@ -117,8 +117,8 @@ stream timeline's pool (per-query `duplicate()`s of `streamsDuckDbConnection`), 
 Header matchers and header fields on sampled messages see the stored header text, not the bytes ingest saw. A value that
 wasn't UTF-8 is stored base64, and ingest decodes it the same way (UTF-8 if valid, else base64; see "Header entity ids
 use the stored header text" below), so preview and ingest agree on binary values. A null value is stored as `""`: ingest
-fails that header matcher (counted as an extraction failure), while the preview sees `""`, so they can differ only for
-null header values. Keys are the stored text too (UTF-8, or base64).
+fails that header matcher (counted as an extraction failure), the preview sees `""`, which is no id either (blank header
+text is no id, below), so both fall through to the next matcher. Keys are the stored text too (UTF-8, or base64).
 `POST …/matchers/preview` stays for single-expression checks.
 
 ### Deprecated (removed in the release after A)
@@ -430,8 +430,12 @@ header text (timeline, replay) and the preview use `decodeHeaderValue`: UTF-8 if
   (`U+FFFD`, e.g. bytes `C3 28` → `"\uFFFD("`), and now gives its base64 text (`"wyg="`). Messages with such headers
   recorded after the upgrade land under the new id (and its bucket); entity rows recorded before keep the old id. To
   follow one entity across the upgrade, query both ids.
-- **Unchanged:** valid UTF-8 values (ASCII, multibyte), the empty value (`""`), and a null value, which is still a failed
-  extraction (`joxette.recording.entity_extraction_failures`) so the next matcher runs.
+- **Unchanged:** valid UTF-8 values (ASCII, multibyte), and a null value, which is still a failed extraction
+  (`joxette.recording.entity_extraction_failures`) so the next matcher runs.
+- **Changed later (re-route jobs):** an empty or blank header value is no id (as for keys; not a failure), so the next
+  matcher runs, and a header-sourced `literal` tagging rule doesn't label it. It used to give the id `""`. A null value is
+  stored as `""`, so a message rebuilt from stored rows (preview, re-route jobs) now routes and labels exactly as ingest
+  did.
 - Base64 ids may contain `/` and `+`. `GET /cassettes/entities/{type}/{id}` with an encoded `/` (`%2F`) in the id may be
   rejected by Tomcat; value-field ids could already contain `/`. Use the entity listing/search or the timeline for such
   ids.

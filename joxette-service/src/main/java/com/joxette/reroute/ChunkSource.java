@@ -26,8 +26,8 @@ import java.util.Map;
  * {@link StreamSql#KEY_TEXT} (the stored UTF-8 bytes decoded, which is exactly the String ingest consumed), the value's
  * stored bytes, header values as the UTF-8 bytes of their stored text (UTF-8 if the original bytes were, else their
  * base64), and the timestamp in milliseconds. Matchers read headers through {@code decodeHeaderValue}, which maps those
- * bytes back to the same text, so routing sees what ingest saw except for a header with a null value (stored as
- * {@code ""}, see the report of the task / docs/metadata-index.md).
+ * bytes back to the same text, so routing sees what ingest saw. A null header value is stored as {@code ""}: blank
+ * header text is no id and labels nothing, as the null value failed the matcher at ingest, so both fall through alike.
  */
 public final class ChunkSource {
 

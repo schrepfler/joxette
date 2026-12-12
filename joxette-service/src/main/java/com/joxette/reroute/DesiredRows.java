@@ -8,7 +8,6 @@ import com.joxette.replay.RouteDecision;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -38,16 +37,18 @@ public final class DesiredRows {
      *                      in the routed types would all disappear and no extra source type holds a copy
      * @param keptUnmatched {@code kept.size()}
      * @param noSource      stored rows of the routed types at positions without a source message (never touched)
+     * @param sourcePositions the chunk's positions that have a source message: the only positions whose stored rows
+     *                      may be changed (restrict S to them before diffing; rows elsewhere are {@code noSource})
      */
     public record Desired(List<DesiredEntityRow> entityRows, List<DesiredGeneralRow> generalRows, Set<Position> kept,
-                          long keptUnmatched, long noSource) {}
+                          long keptUnmatched, long noSource, Set<Position> sourcePositions) {}
 
     public static Desired compute(MessageRouter.RoutingSnapshot snapshot, String topic,
                                   List<ChunkSource.SourceMessage> sources, StoredRows stored) {
         List<DesiredEntityRow> entityRows = new ArrayList<>();
         List<DesiredGeneralRow> generalRows = new ArrayList<>();
         Set<Position> kept = new LinkedHashSet<>();
-        Set<Position> sourcePositions = new HashSet<>();
+        Set<Position> sourcePositions = new LinkedHashSet<>();
         for (ChunkSource.SourceMessage src : sources) {
             if (!topic.equals(src.msg().topic())) {
                 throw new IllegalArgumentException("source message of topic " + src.msg().topic() + " in a job on " + topic);
@@ -82,7 +83,7 @@ public final class DesiredRows {
             }
         }
         return new Desired(List.copyOf(entityRows), List.copyOf(generalRows), java.util.Collections.unmodifiableSet(kept),
-                kept.size(), noSource);
+                kept.size(), noSource, java.util.Collections.unmodifiableSet(sourcePositions));
     }
 
     private static boolean hasRoutedRow(StoredRows stored, Position pos) {
