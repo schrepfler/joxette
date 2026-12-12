@@ -91,6 +91,24 @@ public class ReroutePlanner {
     }
 
     /**
+     * The oldest {@code kafka_timestamp} of the topic's source (its general table, or for {@code entityOnly} its rows in
+     * the entity tables of {@code entityTypes}), or null when the source is empty or missing: the start of a
+     * whole-topic job's window (delta spec 5.2).
+     */
+    public Instant oldest(String topic, boolean entityOnly, List<String> entityTypes) throws SQLException {
+        synchronized (conn) {
+            List<Object> params = new ArrayList<>();
+            String rel = relation(topic, entityOnly, entityTypes, params);
+            if (rel == null) return null;
+            return query("SELECT epoch_us(min(kafka_timestamp)) FROM " + rel + " s", params, rs -> {
+                if (!rs.next()) return null;
+                long us = rs.getLong(1);
+                return rs.wasNull() ? null : Position.ofMicros(us);
+            });
+        }
+    }
+
+    /**
      * Days ({@code epoch_ms / 86 400 000}, UTC) are counted with one {@code count(*)} per day and packed oldest first
      * while a segment stays below {@code maxMessages} rows; a day with more rows than that is split on its position
      * order into pieces of at most {@code maxMessages} positions. Segments are contiguous: the first starts at

@@ -65,6 +65,38 @@ public class RerouteJobRepository {
         }
     }
 
+    /**
+     * As {@link #update}, but only while the stored row is not terminal: the runner's writes never overwrite a job the
+     * service cancelled meanwhile.
+     *
+     * @return whether the row was written
+     */
+    public boolean updateIfActive(RerouteJob j) throws SQLException {
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET topic = ?, from_ts = ?, to_ts = ?, "
+                    + "whole_topic = ?, scope = ?::JSON, source_types = ?::JSON, status = ?, node = ?, created_at = ?, "
+                    + "started_at = ?, finished_at = ?, pinned = ?::JSON, progress = ?::JSON, counts = ?::JSON, "
+                    + "known_entities_approximate = ?, known_entities_stale = ?, confirm_pre_ledger_erasures = ?, "
+                    + "error = ?::JSON WHERE id = ? AND status NOT IN " + TERMINAL)) {
+                bind(ps, j, true);
+                return ps.executeUpdate() == 1;
+            }
+        }
+    }
+
+    /** Ids of {@code PENDING} jobs, oldest first. */
+    public List<String> pendingIds() throws SQLException {
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement(
+                    "SELECT id FROM reroute_jobs WHERE status = 'PENDING' ORDER BY created_at, id");
+                 ResultSet rs = ps.executeQuery()) {
+                List<String> out = new ArrayList<>();
+                while (rs.next()) out.add(rs.getString(1));
+                return out;
+            }
+        }
+    }
+
     public Optional<RerouteJob> find(String id) throws SQLException {
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("SELECT " + COLS + " FROM reroute_jobs WHERE id = ?")) {
@@ -109,13 +141,20 @@ public class RerouteJobRepository {
      */
     public boolean transition(String id, java.util.Set<RerouteStatus> from, RerouteStatus to, Instant finishedAt)
             throws SQLException {
+        return transition(id, from, to, finishedAt, null);
+    }
+
+    /** As above, also setting {@code error} when it is non-null. */
+    public boolean transition(String id, java.util.Set<RerouteStatus> from, RerouteStatus to, Instant finishedAt,
+                              RerouteError error) throws SQLException {
         String in = from.stream().map(x -> "'" + x.name() + "'").collect(java.util.stream.Collectors.joining(",", "(", ")"));
         synchronized (duckDB) {
-            try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET status = ?, finished_at = coalesce(?, finished_at) "
-                    + "WHERE id = ? AND status IN " + in)) {
+            try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET status = ?, finished_at = coalesce(?, finished_at), "
+                    + "error = coalesce(?::JSON, error) WHERE id = ? AND status IN " + in)) {
                 ps.setString(1, to.name());
                 ps.setObject(2, odt(finishedAt));
-                ps.setString(3, id);
+                ps.setString(3, json(error));
+                ps.setString(4, id);
                 return ps.executeUpdate() == 1;
             }
         }

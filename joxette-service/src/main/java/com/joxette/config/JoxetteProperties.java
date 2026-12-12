@@ -968,6 +968,10 @@ public class JoxetteProperties {
         private int maxConcurrent = 1;
         /** Days finished jobs are kept. */
         private int historyDays = 90;
+        /** First backoff after a commit conflict; doubles on each of the following retries. */
+        private Duration conflictBackoff = Duration.ofMillis(200);
+        /** How often a waiting job re-checks its condition (rules applied, write sink, locks, cancel). */
+        private Duration pollInterval = Duration.ofMillis(200);
 
         public Duration getMaxWindow() { return maxWindow; }
         public void setMaxWindow(Duration maxWindow) { this.maxWindow = maxWindow; }
@@ -1008,6 +1012,12 @@ public class JoxetteProperties {
 
         public int getHistoryDays() { return historyDays; }
         public void setHistoryDays(int historyDays) { this.historyDays = historyDays; }
+
+        public Duration getConflictBackoff() { return conflictBackoff; }
+        public void setConflictBackoff(Duration conflictBackoff) { this.conflictBackoff = conflictBackoff; }
+
+        public Duration getPollInterval() { return pollInterval; }
+        public void setPollInterval(Duration pollInterval) { this.pollInterval = pollInterval; }
     }
 
     public static class Replay {

@@ -60,6 +60,11 @@ public record PinnedRules(
         return matches(storedMode, buckets, versions);
     }
 
+    /** Whether {@code pin} (a routing snapshot's view of the topic) routes by the pinned rules; the generation is ignored. */
+    public boolean matches(MessageRouter.TopicPin pin) {
+        return matches(pin.mode(), pin.bucketCounts(), pin.versions()) && java.util.Objects.equals(stamp, pin.stamp());
+    }
+
     private boolean matches(String otherMode, Map<String, Integer> otherBuckets, Map<String, String> otherVersions) {
         return mode.equals(otherMode) && bucketCounts.equals(otherBuckets) && versions.equals(otherVersions);
     }
