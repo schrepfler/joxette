@@ -266,7 +266,7 @@ public class JoxetteMetrics {
     }
 
     /**
-     * Counter of timeline reads the client cancelled ({@code DELETE /timeline/requests/{id}}); {@code endpoint} is the
+     * Counter of timeline reads the client cancelled ({@code POST /timeline/requests/{id}/cancel}); {@code endpoint} is the
      * path's last segment ({@code density}, {@code events}, ...), never an id.
      */
     public Counter timelineRequestsCancelled(String endpoint) {

@@ -1239,6 +1239,27 @@
         }
       }
     },
+    "/v1/timeline/requests/{id}/cancel" : {
+      "post" : {
+        "tags" : [ "Stream Timeline" ],
+        "summary" : "Cancel a timeline read",
+        "description" : "Cancels the running density, events, values, range, fields or header-keys request sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
+        "operationId" : "cancelRequest",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "Always, whether or not a request was cancelled"
+          }
+        }
+      }
+    },
     "/v1/streams" : {
       "get" : {
         "tags" : [ "Streams" ],
@@ -3361,9 +3382,9 @@
             "format" : "date-time"
           }
         }, {
-          "name" : "X-Joxette-Request-Id",
-          "in" : "header",
-          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3503,9 +3524,9 @@
             "type" : "string"
           }
         }, {
-          "name" : "X-Joxette-Request-Id",
-          "in" : "header",
-          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3635,9 +3656,9 @@
             "default" : 20
           }
         }, {
-          "name" : "X-Joxette-Request-Id",
-          "in" : "header",
-          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3791,9 +3812,9 @@
             "default" : 2000
           }
         }, {
-          "name" : "X-Joxette-Request-Id",
-          "in" : "header",
-          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -3888,9 +3909,9 @@
             "type" : "string"
           }
         }, {
-          "name" : "X-Joxette-Request-Id",
-          "in" : "header",
-          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -4000,9 +4021,9 @@
             "format" : "date-time"
           }
         }, {
-          "name" : "X-Joxette-Request-Id",
-          "in" : "header",
-          "description" : "Optional UUID naming this request, so the client can cancel it with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.",
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -6325,27 +6346,6 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "/v1/timeline/requests/{id}" : {
-      "delete" : {
-        "tags" : [ "Stream Timeline" ],
-        "summary" : "Cancel a timeline read",
-        "description" : "Cancels the running density, events, values, range, fields or header-keys request sent with X-Joxette-Request-Id: {id}; it then ends with 503 ERR_REQUEST_CANCELLED. Always 204: unknown, finished and malformed ids are ignored.",
-        "operationId" : "cancelRequest",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "204" : {
-            "description" : "Always, whether or not a request was cancelled"
           }
         }
       }

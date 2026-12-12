@@ -35,17 +35,16 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
-/** {@code X-Joxette-Request-Id} and {@code DELETE /timeline/requests/{id}}: the browser cancels a query it abandoned. */
+/** {@code requestId} and {@code POST /timeline/requests/{id}/cancel}: the browser cancels a query it abandoned. */
 @ExtendWith(com.joxette.replay.CursorSigningKeyTestExtension.class)
 class StreamTimelineCancelTest {
 
     static final Instant T0 = Instant.parse("2026-12-06T10:00:00Z");
     static final String DENSITY = "/timeline/density?topics=orders.events&lanesBy=topic&step=60"
             + "&from=2026-12-06T10:00:00Z&to=2026-12-06T11:00:00Z";
-    static final String HEADER = "X-Joxette-Request-Id";
 
     Connection shared;
     DuckDBConnection executorBase;
@@ -136,10 +135,10 @@ class StreamTimelineCancelTest {
         MockMvc mvc = mvc(serverTiming);
         holdThePool();
         UUID id = UUID.randomUUID();
-        CompletableFuture<MockHttpServletResponse> pending = async(mvc, get(DENSITY).header(HEADER, id.toString()));
+        CompletableFuture<MockHttpServletResponse> pending = async(mvc, get(DENSITY).param("requestId", id.toString()));
         await().atMost(Duration.ofSeconds(5)).until(() -> requests.size() == 1 && executor.queuedQueries() == 1);
 
-        assertThat(mvc.perform(delete("/timeline/requests/" + id)).andReturn().getResponse().getStatus()).isEqualTo(204);
+        assertThat(mvc.perform(post("/timeline/requests/" + id + "/cancel")).andReturn().getResponse().getStatus()).isEqualTo(204);
 
         MockHttpServletResponse r = pending.get(5, TimeUnit.SECONDS);
         assertThat(r.getStatus()).isEqualTo(503);
@@ -153,34 +152,34 @@ class StreamTimelineCancelTest {
     void lateCancelIsANoOp() throws Exception {
         MockMvc mvc = mvc(false);
         UUID id = UUID.randomUUID();
-        MockHttpServletResponse done = mvc.perform(get(DENSITY).header(HEADER, id.toString())).andReturn().getResponse();
+        MockHttpServletResponse done = mvc.perform(get(DENSITY).param("requestId", id.toString())).andReturn().getResponse();
         assertThat(done.getStatus()).isEqualTo(200);
         assertThat(requests.size()).isZero();
 
-        assertThat(mvc.perform(delete("/timeline/requests/" + id)).andReturn().getResponse().getStatus()).isEqualTo(204);
+        assertThat(mvc.perform(post("/timeline/requests/" + id + "/cancel")).andReturn().getResponse().getStatus()).isEqualTo(204);
         assertThat(cancelled("density")).isZero();
         assertThat(requests.size()).isZero();
         // the id is free again and the next request is not affected
-        assertThat(mvc.perform(get(DENSITY).header(HEADER, id.toString())).andReturn().getResponse().getStatus()).isEqualTo(200);
+        assertThat(mvc.perform(get(DENSITY).param("requestId", id.toString())).andReturn().getResponse().getStatus()).isEqualTo(200);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"not-a-uuid", "1-1-1-1-1", "123e4567-e89b-12d3-a456-42661417400"})
-    void aMalformedIdHeaderIs400(String value) throws Exception {
-        MockHttpServletResponse r = mvc(false).perform(get(DENSITY).header(HEADER, value)).andReturn().getResponse();
+    void aMalformedRequestIdIs400(String value) throws Exception {
+        MockHttpServletResponse r = mvc(false).perform(get(DENSITY).param("requestId", value)).andReturn().getResponse();
         assertThat(r.getStatus()).isEqualTo(400);
-        assertThat(r.getContentAsString()).contains(HEADER);
+        assertThat(r.getContentAsString()).contains("\"field\":\"requestId\"");
         assertThat(requests.size()).isZero();
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"not-a-uuid", "1-1-1-1-1", "123e4567-e89b-12d3-a456-426614174000"})
-    void deleteOfAMalformedOrUnknownIdIs204(String id) throws Exception {
-        assertThat(mvc(false).perform(delete("/timeline/requests/" + id)).andReturn().getResponse().getStatus()).isEqualTo(204);
+    void cancelOfAMalformedOrUnknownIdIs204(String id) throws Exception {
+        assertThat(mvc(false).perform(post("/timeline/requests/" + id + "/cancel")).andReturn().getResponse().getStatus()).isEqualTo(204);
     }
 
     @Test
-    void withoutTheHeaderNothingIsRegistered() throws Exception {
+    void withoutARequestIdNothingIsRegistered() throws Exception {
         MockMvc mvc = mvc(false);
         holdThePool();
         CompletableFuture<MockHttpServletResponse> pending = async(mvc, get(DENSITY));
@@ -197,14 +196,27 @@ class StreamTimelineCancelTest {
         MockMvc mvc = mvc(false);
         holdThePool();
         UUID id = UUID.randomUUID();
-        CompletableFuture<MockHttpServletResponse> first = async(mvc, get(DENSITY).header(HEADER, id.toString()));
+        CompletableFuture<MockHttpServletResponse> first = async(mvc, get(DENSITY).param("requestId", id.toString()));
         await().atMost(Duration.ofSeconds(5)).until(() -> requests.size() == 1 && executor.queuedQueries() == 1);
 
-        MockHttpServletResponse dup = mvc.perform(get(DENSITY).header(HEADER, id.toString())).andReturn().getResponse();
+        MockHttpServletResponse dup = mvc.perform(get(DENSITY).param("requestId", id.toString())).andReturn().getResponse();
         assertThat(dup.getStatus()).isEqualTo(409);
         assertThat(requests.size()).isEqualTo(1);
 
         blockerToken.cancel();
         assertThat(first.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
+    }
+
+    static String[] endpoints() { return StreamTimelineServerTimingTest.ENDPOINTS; }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("endpoints")
+    void everyCancellableReadTakesTheRequestId(String url) throws Exception {
+        MockMvc mvc = mvc(false);
+        assertThat(mvc.perform(get(url + "&requestId=" + UUID.randomUUID())).andReturn().getResponse().getStatus()).isEqualTo(200);
+        MockHttpServletResponse bad = mvc.perform(get(url + "&requestId=nope")).andReturn().getResponse();
+        assertThat(bad.getStatus()).isEqualTo(400);
+        assertThat(bad.getContentAsString()).contains("\"field\":\"requestId\"");
+        assertThat(requests.size()).isZero();
     }
 }

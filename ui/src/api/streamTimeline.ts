@@ -173,13 +173,20 @@ function url(path: string, params: [string, string][]): string {
   return u.toString()
 }
 
-/** Names a timeline read so the server can stop it when the browser abandons it (`DELETE /timeline/requests/{id}`). */
-export const REQUEST_ID_HEADER = 'X-Joxette-Request-Id'
+/**
+ * Names a timeline read so the server can stop it when the browser abandons it (`POST /timeline/requests/{id}/cancel`).
+ * A query parameter, not a header: a custom header would make every cross-origin GET preflighted. Added to the URL here,
+ * after any cache key was derived, so it never reaches query keys.
+ */
+export const REQUEST_ID_PARAM = 'requestId'
 
-/** Tells the server to stop request `id`; best effort, `keepalive` so it outlives a page being left. */
+/**
+ * Tells the server to stop request `id`; best effort. A CORS-simple POST (no body, no headers, so no preflight and no
+ * API key needed), `keepalive` so it outlives a page being left.
+ */
 function cancelOnServer(id: string): void {
   try {
-    fetch(`${API_V1_BASE}/timeline/requests/${id}`, { method: 'DELETE', keepalive: true }).catch(() => {})
+    fetch(`${API_V1_BASE}/timeline/requests/${id}/cancel`, { method: 'POST', keepalive: true }).catch(() => {})
   } catch {
     // never let a cancel fail the caller
   }
@@ -190,17 +197,18 @@ function cancelOnServer(id: string): void {
  * the request carries an id, and aborting it before the response arrives cancels the query on the server too.
  */
 async function getJson<T>(href: string, signal?: AbortSignal, opts: { quiet?: boolean } = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' }
   let onAbort: (() => void) | null = null
   if (signal) {
     const id = crypto.randomUUID()
-    headers[REQUEST_ID_HEADER] = id
+    const u = new URL(href)
+    u.searchParams.set(REQUEST_ID_PARAM, id)
+    href = u.toString()
     onAbort = () => cancelOnServer(id)
     signal.addEventListener('abort', onAbort, { once: true })
   }
   let res: Response
   try {
-    res = await fetch(href, { headers, signal })
+    res = await fetch(href, { headers: { Accept: 'application/json' }, signal })
   } finally {
     // the response (or a failure) has arrived: the server is done with the query, nothing left to cancel
     if (signal && onAbort) signal.removeEventListener('abort', onAbort)

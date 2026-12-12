@@ -22,10 +22,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import tools.jackson.databind.ObjectMapper;
 import org.springframework.http.MediaType;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -52,10 +51,14 @@ public class StreamTimelineController {
     /** Null: cancellations are not counted (tests). */
     private final JoxetteMetrics metrics;
 
-    /** The request id header of the cancellable reads. */
-    public static final String REQUEST_ID_HEADER = "X-Joxette-Request-Id";
+    /**
+     * The request id parameter of the cancellable reads: a query parameter, not a header, so a cross-origin GET stays
+     * CORS-simple (no preflight per URL).
+     */
+    public static final String REQUEST_ID_PARAM = "requestId";
     private static final String REQUEST_ID_DESCRIPTION = "Optional UUID naming this request, so the client can cancel it "
-            + "with DELETE /timeline/requests/{id} (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409.";
+            + "with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. "
+            + "Not part of the query: leave it out of cache keys.";
 
     /** Server-Timing off. */
     public StreamTimelineController(StreamService service, StreamFollowService follow, BackgroundTaskRegistry tasks) {
@@ -81,7 +84,7 @@ public class StreamTimelineController {
     }
 
     /**
-     * {@link #timed} under the request's cancel token when the client named the request ({@code requestId}): registered
+     * {@link #timed} under the request's cancel token when the client named the request ({@code requestId} parameter): registered
      * for the call, bound for {@link StreamQueryExecutor}, independent of Server-Timing. A cancelled request ends as
      * {@link RequestCancelledException} (503) and is counted per {@code endpoint}.
      */
@@ -105,7 +108,7 @@ public class StreamTimelineController {
         } catch (IllegalArgumentException ignored) {
             // falls through to the 400
         }
-        throw ValidationException.field(REQUEST_ID_HEADER, "must be a UUID");
+        throw ValidationException.field(REQUEST_ID_PARAM, "must be a UUID");
     }
 
     /**
@@ -161,7 +164,7 @@ public class StreamTimelineController {
             @Parameter(description = "Same dimensions as lanesBy, entity:<type> and matcher:<type> included; optional") @RequestParam(required = false) String colourBy,
             @RequestParam Instant from,
             @RequestParam Instant to,
-            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestParam(required = false) String requestId,
             @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy,
@@ -191,7 +194,7 @@ public class StreamTimelineController {
             @RequestParam Instant to,
             @RequestParam(defaultValue = "2000") int limit,
             @RequestParam(required = false) String cursor,
-            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestParam(required = false) String requestId,
             @RequestParam(required = false) String find,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null,
@@ -213,7 +216,7 @@ public class StreamTimelineController {
             @RequestParam Instant to,
             @Parameter(description = "Rows to sample, newest first (1-5000)")
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample,
-            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestParam(required = false) String requestId) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         return respond("fields", requestId, () -> service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample));
     }
 
@@ -235,7 +238,7 @@ public class StreamTimelineController {
             @RequestParam(required = false) String prefix,
             @RequestParam Instant from,
             @RequestParam Instant to,
-            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestParam(required = false) String requestId,
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_VALUES) int limit,
             HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, null, null, request.getParameterValues("filter"), null, from, to);
@@ -259,7 +262,7 @@ public class StreamTimelineController {
             @RequestParam(required = false) String q,
             @Parameter(description = "Keys to return (1-50)")
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit,
-            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestParam(required = false) String requestId) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         return respond("header-keys", requestId, () -> service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit));
     }
 
@@ -285,7 +288,7 @@ public class StreamTimelineController {
     public ResponseEntity<?> range(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
-            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestHeader(name = REQUEST_ID_HEADER, required = false) String requestId,
+            @Parameter(description = REQUEST_ID_DESCRIPTION) @RequestParam(required = false) String requestId,
             @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         return respond("range", requestId, () -> service.range(StreamSource.parse(topics, entity, entityType)));
     }
@@ -308,10 +311,11 @@ public class StreamTimelineController {
 
     @Operation(summary = "Cancel a timeline read",
             description = "Cancels the running density, events, values, range, fields or header-keys request sent with "
-                    + "X-Joxette-Request-Id: {id}; it then ends with 503 ERR_REQUEST_CANCELLED. Always 204: unknown, "
-                    + "finished and malformed ids are ignored.")
+                    + "requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, "
+                    + "finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known "
+                    + "only to its requester, and cancelling only aborts a read; see docs/security.md).")
     @ApiResponse(responseCode = "204", description = "Always, whether or not a request was cancelled")
-    @DeleteMapping("/requests/{id}")
+    @PostMapping("/requests/{id}/cancel")
     public ResponseEntity<Void> cancelRequest(@PathVariable String id) {
         UUID parsed;
         try {

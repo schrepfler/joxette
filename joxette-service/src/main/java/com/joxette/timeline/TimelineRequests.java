@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Timeline reads the browser may cancel: request id ({@code X-Joxette-Request-Id}) to the request's {@link CancelToken}.
- * {@code DELETE /timeline/requests/{id}} cancels it; {@link StreamQueryExecutor} reads the token bound by {@link #run} on
+ * Timeline reads the browser may cancel: request id ({@code requestId} query parameter) to the request's {@link CancelToken}.
+ * {@code POST /timeline/requests/{id}/cancel} cancels it; {@link StreamQueryExecutor} reads the token bound by {@link #run} on
  * the calling thread, so a queued statement is skipped and a running one gets {@code Statement.cancel()}.
  *
  * <p>At most {@link #MAX_LIVE} live entries; past that a request runs unregistered (uncancellable, as without an id) and

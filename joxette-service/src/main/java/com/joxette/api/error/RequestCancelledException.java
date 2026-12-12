@@ -3,7 +3,7 @@ package com.joxette.api.error;
 import org.springframework.http.HttpStatus;
 
 /**
- * 503: the client cancelled its request ({@code DELETE /timeline/requests/{id}}). Joxette has no 499; the client has
+ * 503: the client cancelled its request ({@code POST /timeline/requests/{id}/cancel}). Joxette has no 499; the client has
  * gone, so the body is best effort. Logged at DEBUG, never WARN.
  */
 public class RequestCancelledException extends JoxetteException {
