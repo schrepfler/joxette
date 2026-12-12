@@ -38,7 +38,10 @@ and `/record` never carry an id or send a cancel. On an abort before the respons
 custom header would have made every cross-origin timeline GET preflighted (the preflight cache is per URL). The cancel
 needs no `X-API-Key` (see [security.md](security.md)). Without `requestId` nothing changes. At most 1024
 requests are cancellable at once; past that a request runs uncancellable and a WARN is logged (at most once a minute).
-Not covered: a non-browser client that just drops the connection still runs to the 10 s timeout. The stamp registry load a
+Cancellation is per node: the registry of cancellable requests is in memory, so the cancel POST must reach the replica
+that runs the read. With several replicas behind a load balancer that needs session affinity (sticky sessions) for
+`/v1/timeline/*`; otherwise a cancel that lands on another replica is a no-op (still 204) and the query runs to its
+10 s timeout. Not covered: a non-browser client that just drops the connection still runs to the 10 s timeout. The stamp registry load a
 request may trigger is detached from its cancel (it serves every request).
 
 ### Server-Timing

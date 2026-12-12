@@ -254,6 +254,18 @@ two merges off the same table. If strict single-runner exclusivity matters for
 that window, do a full restart (scale to zero, then up) instead of a rolling
 update. Catalog mode is unaffected: each process was already its own singleton.
 
+### Rolling upgrade to the flat `ix_stamp` index column
+
+Nodes from before `ix_stamp` scrub general rows with `SET metadata = NULL` only.
+A GDPR delete, entity truncate or entity-type delete served by such a node while
+newer nodes already write `ix_stamp` (also after a rollback and a second
+upgrade) leaves rows that newer nodes' index reads would misread. Finish the
+upgrade before serving those operations, or keep
+`joxette.index.read-enabled=false` until every node runs the new version. Each
+node's startup repair (`IxStampRepair`, background, own connection) clears the
+leftovers at its next restart; see
+[`metadata-index.md`](metadata-index.md), "Rolling upgrade: scrubs by older nodes".
+
 ### Follow-ups
 
 `ReconciliationScheduler` is gated only by `joxette.reconciliation.enabled`, not

@@ -319,9 +319,12 @@ hints are computed once per request from one registry snapshot.
     projected the attribution columns; they now run the reads-off statement, so they are at parity by construction.
   - Entity-filtered density: at parity with reads off (×0.91–1.10), where the previous VARIANT-index arms were 9–17×
     slower.
-  - Not measured: the D7 (7-day) window, network latency or bandwidth limits (P1/P2), and the previous VARIANT-index
-    routing on anything but entity-filtered density. Earlier D7 runs (same document, top) point the same way. Set
-    `read-enabled=false` if a deployment sees otherwise: answers are the same either way.
+  - Not measured: the D7 (7-day) window, network latency or bandwidth limits (P1/P2), the previous VARIANT-index
+    routing on anything but entity-filtered density, and data recorded before the upgrade: every such row has
+    `ix_stamp` NULL and goes through arm F, so while a window holds mostly pre-upgrade rows density and values run as a
+    two-scan `UNION ALL` (arm I finding little) instead of today's single decode scan. Earlier D7 runs (same document,
+    top) point the same way. Set `read-enabled=false` if a deployment sees otherwise (for instance until pre-upgrade
+    data has aged out of the windows it reads): answers are the same either way.
 - **History: the VARIANT-only arms** (before `ix_stamp`; entity tables still split this way) were exact but not a
   read-cost win (spec section 14, q10):
   - Arm I skips row groups for an `only` filter on an indexed `string` or `long` field or an entity (in the test, arm I
@@ -346,6 +349,20 @@ hints are computed once per request from one registry snapshot.
   retention clear `ix_stamp` together with `metadata` on the general rows they scrub.
 - **No backfill.** Rows written before `ix_stamp` existed keep it NULL and are decoded through arm F, even if their
   `metadata` is indexed; they fall out of the window or retention in time.
+- **Rolling upgrade: scrubs by older nodes.** A node that predates `ix_stamp` scrubs with `SET metadata = NULL` only:
+  a GDPR delete, entity truncate or entity-type delete it serves while newer nodes already write `ix_stamp` (also
+  after a rollback and a second upgrade) leaves rows with `ix_stamp` set and `metadata` NULL, which arm I would read as
+  NULL members. Finish the upgrade before serving GDPR deletes, truncates or type deletes, or keep
+  `joxette.index.read-enabled=false` until every node runs this version. Leftovers heal at the next start:
+  `IxStampRepair` runs `UPDATE … SET ix_stamp = NULL WHERE ix_stamp IS NOT NULL AND metadata IS NULL` on every general
+  table with the column whose topic has a written stamp (`IndexedTopics`), in the background after startup on its own
+  `duplicate()` (never blocking startup or recording), under compaction's lock per table (a table a merge holds is
+  skipped). It logs a WARN with the row count when it cleared rows, DEBUG otherwise; a failure is a WARN and the repair
+  runs again at the next start. Arm I is not guarded with `metadata IS NOT NULL`: that would cost the read path a VARIANT
+  column test for a state only an older node produces. Test: `MetadataIndexReadExactnessTest`
+  (`afterAnOldNodesScrub_theStartupRepairRestoresExactness`), `IxStampRepairTest`.
+- **Snapshot restore.** A general table that lacks `ix_stamp` gets it added before a backup is reloaded into it, so a
+  backup that has the column restores (its stamps kept); a backup without it restores with `ix_stamp` NULL.
 - **Switches.** `read-enabled` (default true) turns reads on, exact either way; `false` turns them off and leaves writes
   running; `enabled=false` stops writing (stored metadata is harmless) and also stops reads.
 

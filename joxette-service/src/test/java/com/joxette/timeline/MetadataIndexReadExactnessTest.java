@@ -274,6 +274,11 @@ class MetadataIndexReadExactnessTest {
     static Lake preUpgrade;
     /** Phases 1–2, then {@code ix_stamp} dropped: a general table the startup migration could not alter. */
     static Lake noIxStamp;
+    /**
+     * Phases 1–2, then a GDPR delete of f1 by a node that predates {@code ix_stamp} (rolling upgrade): its entity rows
+     * deleted and its general rows' {@code metadata} NULLed, their {@code ix_stamp} left set.
+     */
+    static Lake oldNodeScrub;
     /** The row-group lake of the pushdown check: inlining off, small row groups. */
     static Path rgDir;
 
@@ -293,6 +298,13 @@ class MetadataIndexReadExactnessTest {
         try (Statement st = noIxStamp.conn.createStatement()) {
             st.execute("ALTER TABLE lake.main.general_feed_v1 DROP COLUMN ix_stamp");
         }
+        oldNodeScrub = new Lake("old-node-scrub@2", dir.resolve("on"), 2, false);
+        oldNodeScrub.router.reload();   // a reload with the index on marks phase 2's stamp written, as in production
+        try (Statement st = oldNodeScrub.conn.createStatement()) {
+            st.execute("UPDATE lake.main.general_feed_v1 SET metadata = NULL"
+                    + " WHERE CAST(metadata.entities.fixture AS VARCHAR) = 'f1'");
+            st.execute("DELETE FROM lake.main.entity_fixture WHERE entity_id = 'f1'");
+        }
         rgDir = java.nio.file.Files.createDirectories(dir.resolve("rg"));
         createRowGroupTable();
     }
@@ -302,6 +314,7 @@ class MetadataIndexReadExactnessTest {
         for (Lake lake : LAKES.values()) lake.shutdown();
         if (preUpgrade != null) preUpgrade.shutdown();
         if (noIxStamp != null) noIxStamp.shutdown();
+        if (oldNodeScrub != null) oldNodeScrub.shutdown();
     }
 
     static StreamQuery q(String lanes, String colour, String... filters) {
@@ -667,6 +680,44 @@ class MetadataIndexReadExactnessTest {
 
         StreamQuery status = q("json:$.status", null);
         assertThat(lake.resolver.density(lake.catalog.resolve(status), status)).isEqualTo(IndexRead.NONE);
+    }
+
+    /**
+     * Rows an older node scrubbed keep {@code ix_stamp} with NULL metadata, so arm I misreads them; the startup repair
+     * clears their stamp (on its own duplicate()) and reads on equal reads off again. One method: the repair changes
+     * the shared lake.
+     */
+    @org.junit.jupiter.api.Test
+    void afterAnOldNodesScrub_theStartupRepairRestoresExactness() throws Exception {
+        Lake lake = oldNodeScrub;
+        String stale = "SELECT count(*) FROM lake.main.general_feed_v1 WHERE ix_stamp IS NOT NULL AND metadata IS NULL";
+        assertThat(count(lake.conn, stale)).as("the old node's scrub left stamps").isPositive();
+        StreamQuery status = q("json:$.status", null);
+        assertThat(lake.indexed.density(status, 60)).as("arm I misreads the scrubbed rows")
+                .isNotEqualTo(lake.decoded.density(status, 60));
+        long indexed = count(lake.conn, "SELECT count(*) FROM lake.main.general_feed_v1 WHERE ix_stamp IS NOT NULL"
+                + " AND metadata IS NOT NULL");
+
+        CompactionLockManager locks = new CompactionLockManager(lake.conn, lake.props,
+                DuckDBTestSupport.newInstanceRegistry(lake.conn));
+        Map<String, Long> cleared = new com.joxette.index.IxStampRepair(lake.conn, locks,
+                new com.joxette.lifecycle.BackgroundTaskRegistry()).repairOnOwnConnection();
+
+        assertThat(cleared).containsOnlyKeys("general_feed_v1");
+        assertThat(cleared.get("general_feed_v1")).isPositive();
+        assertThat(count(lake.conn, stale)).isZero();
+        assertThat(count(lake.conn, "SELECT count(*) FROM lake.main.general_feed_v1 WHERE ix_stamp IS NOT NULL"
+                + " AND metadata IS NOT NULL")).as("indexed rows keep their stamp").isEqualTo(indexed).isPositive();
+        preUpgradeQueries().forEach(a -> {
+            @SuppressWarnings("unchecked")
+            java.util.function.Function<StreamService, Object> read =
+                    (java.util.function.Function<StreamService, Object>) a.get()[1];
+            assertThat(read.apply(lake.indexed)).as((String) a.get()[0]).isEqualTo(read.apply(lake.decoded));
+        });
+        for (StreamQuery query : List.of(q("partition", null, "only:entity:fixture:f1"),
+                q("json:$.state", null, "hide:entity:fixture:f1"), q("entity:fixture", "json:$.status"))) {
+            assertThat(lake.indexed.density(query, 60)).isEqualTo(lake.decoded.density(query, 60));
+        }
     }
 
     static Stream<Arguments> gdprQueries() {
