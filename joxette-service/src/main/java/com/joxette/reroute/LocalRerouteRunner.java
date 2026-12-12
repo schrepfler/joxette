@@ -40,6 +40,7 @@ public class LocalRerouteRunner implements RerouteRunner {
     private final BackgroundTaskRegistry tasks;
     private final Semaphore slots;
     private volatile Consumer<RerouteJob> afterChunk = j -> {};
+    private volatile RerouteTimings timings = RerouteTimings.NONE;
 
     @Autowired
     public LocalRerouteRunner(RerouteJobRepository jobs, MessageRouter router, ConfigRepository config,
@@ -58,6 +59,11 @@ public class LocalRerouteRunner implements RerouteRunner {
     /** Test seam: called after each applied chunk with the job as written. */
     void afterChunk(Consumer<RerouteJob> hook) {
         this.afterChunk = hook;
+    }
+
+    /** Test seam: where each job's time goes (the benchmark). */
+    void timings(RerouteTimings timings) {
+        this.timings = timings;
     }
 
     /**
@@ -87,7 +93,7 @@ public class LocalRerouteRunner implements RerouteRunner {
             return;
         }
         try {
-            new RerouteJobRun(services, jobId, afterChunk).run();
+            new RerouteJobRun(services, jobId, afterChunk, timings).run();
         } catch (SQLException | RuntimeException e) {
             log.warn("Re-route job {} could not be run: {}", jobId, e.toString());
         } finally {

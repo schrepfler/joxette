@@ -58,6 +58,7 @@ final class RerouteJobRun {
     final RerouteServices s;
     final String jobId;
     final Consumer<RerouteJob> afterChunk;
+    final RerouteTimings timings;
 
     // The job as this run knows it; written with persist()
     RerouteJob base;
@@ -82,9 +83,14 @@ final class RerouteJobRun {
     private long messagesDoneThisRun;
 
     RerouteJobRun(RerouteServices s, String jobId, Consumer<RerouteJob> afterChunk) {
+        this(s, jobId, afterChunk, RerouteTimings.NONE);
+    }
+
+    RerouteJobRun(RerouteServices s, String jobId, Consumer<RerouteJob> afterChunk, RerouteTimings timings) {
         this.s = s;
         this.jobId = jobId;
         this.afterChunk = afterChunk;
+        this.timings = timings;
     }
 
     String topic() {
@@ -167,6 +173,7 @@ final class RerouteJobRun {
         requireEntityTables();
         locks = new RerouteLocks(s.locks(), lockTargets());
 
+        long t = System.nanoTime();
         Instant[] window = window(resuming);
         log.info("Re-route job {} started: topic '{}', window {}, scope {}, pinned stamp {}{}", jobId, topic(),
                 window == null ? "(empty)" : window[0] + " .. " + window[1], base.scope(), pinned.stamp(),
@@ -175,6 +182,7 @@ final class RerouteJobRun {
         if (window == null) return;
 
         List<Segment> segments = afterLastApplied(segments(window[0], window[1]));
+        timings.since(RerouteTimings.Phase.SEGMENTS, t);
         int first = resuming ? progress.segment().index() : 0;
         long total = resuming && progress.messagesTotal() > 0 ? progress.messagesTotal()
                 : progress.messagesDone() + segments.stream().mapToLong(Segment::rows).sum();
@@ -189,12 +197,16 @@ final class RerouteJobRun {
                     seg.to()), progress.etaSeconds(), progress.lastApplied());
             persist();
             step.runSegment(seg);
+            long c = System.nanoTime();
             requestCompaction();
+            timings.since(RerouteTimings.Phase.COMPACTION_REQUEST, c);
         }
         progress = new RerouteProgress(progress.chunksDone(), progress.messagesDone(), progress.messagesDone(),
                 progress.currentChunk(), progress.segment(), 0L, progress.lastApplied());
         if (base.wholeTopic() && (!segments.isEmpty() || progress.chunksDone() > 0) && !routed.isEmpty()) {
+            long r = System.nanoTime();
             rebuildKnownEntities();
+            timings.since(RerouteTimings.Phase.REBUILD, r);
         }
     }
 

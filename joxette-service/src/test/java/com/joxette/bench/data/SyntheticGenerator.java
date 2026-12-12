@@ -84,8 +84,16 @@ public final class SyntheticGenerator {
     }
 
     public Stream<ConsumerRecord<String, byte[]>> generate(Tier tier) {
-        Iterator<ConsumerRecord<String, byte[]>> it = new Run(tier);
-        return StreamSupport.stream(Spliterators.spliterator(it, tier.messages(),
+        return generate(tier.messages(), tier.span());
+    }
+
+    /** {@code messages} messages spread evenly over {@code span}, ending at the generator's {@code end} (custom tiers). */
+    public Stream<ConsumerRecord<String, byte[]>> generate(long messages, java.time.Duration span) {
+        if (messages <= 0 || span.isNegative() || span.isZero()) {
+            throw new IllegalArgumentException("messages " + messages + ", span " + span);
+        }
+        Iterator<ConsumerRecord<String, byte[]>> it = new Run(messages, span);
+        return StreamSupport.stream(Spliterators.spliterator(it, messages,
                 Spliterator.ORDERED | Spliterator.SIZED | Spliterator.NONNULL | Spliterator.IMMUTABLE), false);
     }
 
@@ -121,9 +129,9 @@ public final class SyntheticGenerator {
         final long[] unique = {0};
         long i;
 
-        Run(Tier tier) {
-            n = tier.messages();
-            spanMs = tier.span().toMillis();
+        Run(long messages, java.time.Duration span) {
+            n = messages;
+            spanMs = span.toMillis();
             startMs = end.toEpochMilli() - spanMs;
             spanDays = spanMs / 86_400_000.0;
             rng = new SplittableRandom(seed);

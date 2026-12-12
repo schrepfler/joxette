@@ -39,4 +39,14 @@ public final class BenchCompactionAccess {
         JoxetteProperties.Compaction c = new JoxetteProperties().getCompaction();
         return tableName.startsWith("entity_") ? c.getEntity().getMaxBatchesPerRun() : c.getGeneral().getMaxBatchesPerRun();
     }
+
+    /** Production's file-count monitor ({@code joxette.compaction.threshold.*}), started on its own schedule. */
+    public static AutoCloseable startFileCountMonitor(java.sql.Connection healthConn, JoxetteProperties props,
+                                                      com.joxette.management.ConfigRepository config,
+                                                      com.joxette.metrics.JoxetteMetrics metrics,
+                                                      ThresholdCompactionTrigger trigger) {
+        CassetteFileCountMonitor m = new CassetteFileCountMonitor(healthConn, props, config, metrics, trigger);
+        m.start();
+        return m::stop;
+    }
 }

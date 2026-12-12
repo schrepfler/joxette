@@ -4,6 +4,7 @@ import com.joxette.replay.MessageRouter;
 import com.joxette.reroute.ChunkApply.ApplyOutcome;
 import com.joxette.reroute.KnownEntityDeltas.DeltaResult;
 import com.joxette.reroute.RerouteJobRun.Stop;
+import com.joxette.reroute.RerouteTimings.Phase;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,7 +60,9 @@ final class ChunkStep {
     /** Plans {@code segment} and applies its chunks; returns what is left to re-plan, or null when done. */
     private Segment planAndApply(Segment segment) throws Exception {
         Instant planned = Instant.now();
+        long p0 = System.nanoTime();
         try (ReroutePlanner.PlanHandle plan = job.planner.plan(segment, job.routed, job.base.sourceTypes())) {
+            job.timings.since(Phase.PLAN, p0);
             ChunkSource source = new ChunkSource(plan);
             long planSnapshot = plan.planSnapshot();
             long idx = 0;
@@ -138,6 +141,7 @@ final class ChunkStep {
             throws Exception {
         long t0 = System.nanoTime();
         job.awaitGap();
+        long mark = job.timings.since(Phase.GAP, t0);
         job.checkCancel();
         MessageRouter.RoutingSnapshot snapshot = s.router().snapshot();
         if (!job.pinned.matches(snapshot.pinnable(job.topic()))
@@ -146,14 +150,19 @@ final class ChunkStep {
                     "the topic's rules changed since the job pinned them");
         }
         awaitSink();
+        mark = job.timings.since(Phase.CHECKS, mark);
         ChunkSource.ChunkData data = source.load(chunk);
+        mark = job.timings.since(Phase.READ, mark);
         DesiredRows.Desired desired = DesiredRows.compute(snapshot, job.topic(), data.sources(), data.stored(),
                 job.scope);
+        mark = job.timings.since(Phase.DESIRED, mark);
         ChunkApply.Input input = new ChunkApply.Input(job.topic(), desired, data.stored(), data.sources(),
                 snapshot.plan(job.topic()), s.router().indexEnabled(), planSnapshot, job.scope);
         acquireLocks();
+        mark = job.timings.since(Phase.LOCKS, mark);
 
         ApplyOutcome outcome = apply(input, chunk);
+        job.timings.since(Phase.APPLY, mark);
         if (outcome == null) return Result.ENQUEUE_FAILED;
         return switch (outcome) {
             case ApplyOutcome.Applied a -> {
@@ -202,13 +211,16 @@ final class ChunkStep {
     private void applied(ApplyOutcome.Applied a, int messagesRead, ReroutePlanner.Chunk chunk, Instant planned, long t0)
             throws SQLException {
         snapshotAfter = a.snapshotAfter();
+        long t = System.nanoTime();
         DeltaResult d = s.deltas().apply(job.topic(), a.changes(), planned, job.conn);
+        t = job.timings.since(Phase.DELTAS, t);
         job.approximate |= d.approximate();
         if (d.stale()) job.markStale("a known_entities delta could not be written");
         ChunkDiff.Counts n = a.changes().counts();
         job.addCounts(RerouteCounts.ofChunk(n, messagesRead));
         s.metrics().chunk(job.topic(), n, Duration.ofNanos(System.nanoTime() - t0));
         job.chunkDone(chunk.size(), chunk.first(), chunk.last());
+        job.timings.since(Phase.PROGRESS, t);
     }
 
     // ------------------------------------------------------------------------------------------------------------
