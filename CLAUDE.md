@@ -580,6 +580,18 @@ of Spring/Kafka. See [`docs/replay-pipeline.puml`](docs/replay-pipeline.puml).
 | GET | `/cassettes/snapshots` | List DuckLake snapshots |
 | POST | `/cassettes/snapshots/{snapshot_id}/restore` | Restore a snapshot |
 
+### Rebuild / re-route jobs
+
+Rebuild a topic's entity rows, message types and metadata under today's rules (`com.joxette.reroute`; single process only, embedded catalog). Writes need `X-API-Key`.
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/reroute-jobs` | Body `{topic, from, to \| wholeTopic, scope: [index, messageTypes], sourceTypes?, expected?, confirmPreLedgerErasures?}` → `202` + a `PENDING` job (rules are pinned when the runner claims it). `wholeTopic` means every scope the topic supports and always needs `confirmPreLedgerErasures: true`. `400` invalid window/scope/topic or missing confirmation; `409` `reason` `multi-process-catalog`, `active-job`, `erasure-ledger-key-unset`, `erasure-ledger-key-missing`; `412` stale `expected` versions; `503` no compaction role |
+| GET | `/reroute-jobs?topic=&limit=` | Jobs newest first (default 20) |
+| GET | `/reroute-jobs/{id}` | One job |
+| DELETE | `/reroute-jobs/{id}` | Cancel: `PENDING`/`WAITING_CONFIG`/`INTERRUPTED` → `CANCELLED` at once, else `cancelRequested`; terminal job `409` |
+| POST | `/reroute-jobs/{id}/resume` | `INTERRUPTED` → `PENDING`; `409` if not interrupted or the pinned rules are no longer current (`superseded-rules`) |
+
 ### Compaction & Operations
 
 | Method | Path | Description |

@@ -1,0 +1,254 @@
+package com.joxette.reroute;
+
+import com.joxette.api.error.ConflictException;
+import com.joxette.api.error.PreconditionFailedException;
+import com.joxette.api.error.ResourceNotFoundException;
+import com.joxette.api.error.ValidationException;
+import com.joxette.cluster.CompactionNodeAvailability;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.db.CatalogBackend;
+import com.joxette.erasure.ErasureLedger;
+import com.joxette.index.IndexConfigRepository;
+import com.joxette.management.ConfigRepository;
+import com.joxette.management.EntityTypeConfig;
+import com.joxette.management.RuleListVersion;
+import com.joxette.management.TopicConfig;
+import com.joxette.management.TopicMode;
+import com.joxette.replay.MessageRouter;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+
+/**
+ * Validates and stores re-route jobs and hands them to the {@link RerouteRunner} (spec 11.12, 5.1, 5.2, 5.7). The
+ * rule pin is not taken here: the runner captures it when it claims the job, so {@code pinnedJson} stays null.
+ *
+ * <p>A {@code wholeTopic} job always needs {@code confirmPreLedgerErasures}: its window starts at the oldest row, and
+ * finding that row would need the lake; erasures before the ledger was installed are not in it, so the request
+ * assumes the oldest row predates it. An explicit window needs it only when {@code from} is before
+ * {@code installed_at} (or the ledger has none).
+ */
+@Service
+public class RerouteJobService {
+
+    static final Set<String> SCOPES = Set.of("index", "messageTypes");
+
+    private final RerouteJobRepository jobs;
+    private final ConfigRepository config;
+    private final IndexConfigRepository index;
+    private final MessageRouter router;
+    private final ErasureLedger ledger;
+    private final CompactionNodeAvailability availability;
+    private final JoxetteProperties props;
+    private final RerouteRunner runner;
+    private final Object submitLock = new Object();
+
+    @Autowired
+    public RerouteJobService(RerouteJobRepository jobs, ConfigRepository config, IndexConfigRepository index,
+                             MessageRouter router, ErasureLedger ledger, CompactionNodeAvailability availability,
+                             JoxetteProperties props, RerouteRunner runner) {
+        this.jobs = jobs;
+        this.config = config;
+        this.index = index;
+        this.router = router;
+        this.ledger = ledger;
+        this.availability = availability;
+        this.props = props;
+        this.runner = runner;
+    }
+
+    public RerouteJob submit(RerouteRequest req) throws SQLException {
+        if (req == null) throw ValidationException.field("body", "is required");
+        String topic = req.topic();
+        if (topic == null || topic.isBlank()) throw ValidationException.field("topic", "is required");
+        Optional<TopicConfig> topicConfig = config.findTopic(topic);
+        if (topicConfig.isEmpty()) throw ValidationException.field("topic", "unknown topic '" + topic + "'");
+        TopicMode mode = topicConfig.get().mode();
+        List<String> routed = routedTypes(topic);
+        boolean indexable = !routed.isEmpty() || !index.listFields(topic).isEmpty();
+
+        Set<String> scope = validateWindowAndScope(req, indexable);
+        List<String> sourceTypes = req.sourceTypes() == null ? List.of() : List.copyOf(req.sourceTypes());
+        if (!sourceTypes.isEmpty() && mode != TopicMode.ENTITY_ONLY) {
+            throw ValidationException.field("sourceTypes", "is only allowed on an entity_only topic");
+        }
+        checkPreLedger(req);
+
+        if (CatalogBackend.detect(props.getCatalog().getPath()) != CatalogBackend.EMBEDDED_DUCKDB) {
+            throw new ConflictException("Re-route jobs need the embedded catalog (a single process); this deployment "
+                    + "uses a shared catalog").withReason("multi-process-catalog");
+        }
+        if (!ledger.keys().configured()) {
+            throw new ConflictException("No erasure-ledger key is configured (joxette.security.erasure-ledger-key); "
+                    + "a re-route could undo erasures").withReason("erasure-ledger-key-unset");
+        }
+        if (!ledger.unknownKeyIds().isEmpty()) {
+            throw new ConflictException("The erasure ledger holds key ids no configured key provides: "
+                    + new java.util.TreeSet<>(ledger.unknownKeyIds())).withReason("erasure-ledger-key-missing");
+        }
+        availability.requireAvailableForTrigger();
+        checkExpected(req.expected(), topic, routed);
+
+        synchronized (submitLock) {
+            Optional<RerouteJob> active = jobs.activeFor(topic);
+            if (active.isPresent()) {
+                throw new ConflictException("Topic '" + topic + "' already has an active re-route job: "
+                        + active.get().id() + " (" + active.get().status() + ")").withReason("active-job");
+            }
+            RerouteJob job = new RerouteJob(UUID.randomUUID().toString(), topic, req.wholeTopic() ? null : req.from(),
+                    req.wholeTopic() ? null : req.to(), req.wholeTopic(), scope, sourceTypes, RerouteStatus.PENDING,
+                    null, Instant.now(), null, null, null, RerouteProgress.initial(), RerouteCounts.zero(), false,
+                    false, req.confirmPreLedgerErasures(), false, null);
+            jobs.insert(job);
+            runner.start(job.id());
+            return job;
+        }
+    }
+
+    public RerouteJob get(String id) throws SQLException {
+        return jobs.find(id).orElseThrow(() -> new ResourceNotFoundException("No re-route job " + id));
+    }
+
+    public List<RerouteJob> list(String topic, int limit) throws SQLException {
+        if (limit < 1) throw ValidationException.field("limit", "must be at least 1");
+        return jobs.list(topic == null || topic.isBlank() ? null : topic, limit);
+    }
+
+    /**
+     * Sets {@code cancelRequested}. A job nothing is running ({@code PENDING}, {@code WAITING_CONFIG},
+     * {@code INTERRUPTED}) goes straight to {@code CANCELLED}; for a running one the runner moves it on.
+     */
+    public RerouteJob cancel(String id) throws SQLException {
+        synchronized (submitLock) {
+            RerouteJob job = get(id);
+            if (job.status().terminal()) {
+                throw new ConflictException("Re-route job " + id + " is already " + job.status())
+                        .withReason("job-finished");
+            }
+            jobs.requestCancel(id);
+            RerouteStatus s = job.status();
+            if (s == RerouteStatus.PENDING || s == RerouteStatus.WAITING_CONFIG || s == RerouteStatus.INTERRUPTED) {
+                jobs.update(new RerouteJob(job.id(), job.topic(), job.from(), job.to(), job.wholeTopic(), job.scope(),
+                        job.sourceTypes(), RerouteStatus.CANCELLED, job.node(), job.createdAt(), job.startedAt(),
+                        Instant.now(), job.pinnedJson(), job.progress(), job.counts(), job.knownEntitiesApproximate(),
+                        job.knownEntitiesStale(), job.confirmPreLedgerErasures(), true, job.error()));
+            }
+            return get(id);
+        }
+    }
+
+    /** {@code INTERRUPTED} back to {@code PENDING}; 409 for any other status or when the pinned rules changed. */
+    public RerouteJob resume(String id) throws SQLException {
+        synchronized (submitLock) {
+            RerouteJob job = get(id);
+            if (job.status() != RerouteStatus.INTERRUPTED) {
+                throw new ConflictException("Only an INTERRUPTED job can be resumed; job " + id + " is " + job.status())
+                        .withReason("not-interrupted");
+            }
+            if (job.pinnedJson() != null
+                    && !PinnedRules.fromJson(job.pinnedJson()).stillCurrent(router, config, index)) {
+                throw new ConflictException("The rules this job pinned are no longer current; start a new job")
+                        .withReason("superseded-rules");
+            }
+            jobs.update(job.withStatus(RerouteStatus.PENDING));
+            runner.start(id);
+            return get(id);
+        }
+    }
+
+    // ------------------------------------------------------------------ validation
+
+    private Set<String> validateWindowAndScope(RerouteRequest req, boolean indexable) {
+        Set<String> requested = req.scope();
+        if (req.wholeTopic()) {
+            if (req.from() != null) throw ValidationException.field("from", "must be absent with wholeTopic");
+            if (req.to() != null) throw ValidationException.field("to", "must be absent with wholeTopic");
+            if (requested != null && !requested.isEmpty()) {
+                throw ValidationException.field("scope", "must be absent with wholeTopic (it means every scope the topic supports)");
+            }
+            Set<String> all = new LinkedHashSet<>();
+            if (indexable) all.add("index");
+            all.add("messageTypes");
+            return all;
+        }
+        if (req.from() == null) throw ValidationException.field("from", "is required unless wholeTopic is set");
+        if (req.to() == null) throw ValidationException.field("to", "is required unless wholeTopic is set");
+        if (!req.from().isBefore(req.to())) throw ValidationException.field("to", "must be after from");
+        Duration max = props.getReroute().getMaxWindow();
+        if (Duration.between(req.from(), req.to()).compareTo(max) > 0) {
+            throw ValidationException.field("to", "the window is longer than joxette.reroute.max-window (" + max
+                    + "); use wholeTopic to rebuild everything");
+        }
+        if (requested == null || requested.isEmpty()) throw ValidationException.field("scope", "must not be empty");
+        for (String s : requested) {
+            if (!SCOPES.contains(s)) throw ValidationException.field("scope", "unknown scope '" + s + "' (index, messageTypes)");
+        }
+        if (requested.contains("index") && !indexable) {
+            throw ValidationException.field("scope", "index needs entity rules or indexed fields on the topic");
+        }
+        return new LinkedHashSet<>(requested);
+    }
+
+    private void checkPreLedger(RerouteRequest req) throws SQLException {
+        if (req.confirmPreLedgerErasures()) return;
+        boolean before;
+        if (req.wholeTopic()) {
+            before = true;
+        } else {
+            Optional<Instant> installed = ledger.installedAt();
+            before = installed.isEmpty() || req.from().isBefore(installed.get());
+        }
+        if (before) {
+            throw ValidationException.field("confirmPreLedgerErasures",
+                    "must be true: the window starts before the erasure ledger was installed, so earlier erasures may be undone");
+        }
+    }
+
+    private void checkExpected(RerouteRequest.Expected expected, String topic, List<String> routed) throws SQLException {
+        if (expected == null) return;
+        if (expected.matchersVersions() != null) {
+            for (Map.Entry<String, String> e : new TreeMap<>(expected.matchersVersions()).entrySet()) {
+                String current = RuleListVersion.entityMatchers(config.listMatchers(e.getKey(), topic));
+                if (!Objects.equals(current, e.getValue())) {
+                    throw PreconditionFailedException.listChanged("matchers of entity type '" + e.getKey() + "'", e.getValue(), current)
+                            .withReason("stale-expected");
+                }
+            }
+        }
+        if (expected.rulesVersion() != null) {
+            String current = RuleListVersion.taggingRules(config.listTopicMatchers(topic));
+            if (!current.equals(expected.rulesVersion())) {
+                throw PreconditionFailedException.listChanged("tagging rules", expected.rulesVersion(), current)
+                        .withReason("stale-expected");
+            }
+        }
+        if (expected.fieldsVersion() != null) {
+            String current = RuleListVersion.indexedFields(index.listFields(topic));
+            if (!current.equals(expected.fieldsVersion())) {
+                throw PreconditionFailedException.listChanged("indexed fields", expected.fieldsVersion(), current)
+                        .withReason("stale-expected");
+            }
+        }
+    }
+
+    /** Entity types with a source mapping for the topic. */
+    private List<String> routedTypes(String topic) throws SQLException {
+        List<String> out = new ArrayList<>();
+        for (EntityTypeConfig t : config.listEntityTypes()) {
+            if (config.listSources(t.entityType()).stream().anyMatch(s -> topic.equals(s.topic()))) out.add(t.entityType());
+        }
+        return out;
+    }
+}
