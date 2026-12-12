@@ -10,6 +10,7 @@
 - **Routing.** `IndexReadResolver` no longer arms events. Density and values no longer read `metadata.entities` for entity filters, so entity filters keep the bucket-pruned entity-table probes.
 - **Density lane cut-off (Task 8, independent of the index).** Each density chunk ranks its own top 50 lanes, so a lane near the cut-off can be a lane in one chunk and part of `other` in the next (a false gap at the chunk boundary, and a total that is too low). A new `keep=` parameter lets the browser make every chunk of a view split lanes the same way.
 - **Where request time goes (Task 9, independent of the index).** An optional `Server-Timing` header on timeline responses splits server time into pool wait, query, response building and JSON. Browser devtools then show it next to the request's total, which settles whether transport (the WebSocket idea) is worth pursuing. It replaces Task 10 of the benchmark plan; that plan's HTTP pass (its Task 11) stays deferred.
+- **Cancel abandoned timeline queries (Task 10, independent of the index).** Today a timeline query keeps its pool thread (one of 8) until it finishes or hits the 10 s timeout, even after the browser has aborted the request (pan, zoom, unmount). On 2026-12-12 the local service showed 17 density requests finishing after the client had gone (4.6 s on average) and several 503s from the queue. A sync servlet does not notice a closed connection until it writes, so the browser tells the server: each timeline request carries an id, and aborting it sends a cancel for that id.
 
 **Tech Stack:** Java 25, Spring Boot 4, DuckDB 2.0 + DuckLake, JUnit 5, Testcontainers (rustfs) for the benchmark.
 
@@ -56,6 +57,7 @@ The run measured S1 (1M messages over 1 day, fixture-shaped), on local rustfs wi
 5. **Topics with index writes off** write `ix_stamp` NULL and read exactly as today. Test: Task 2, `indexOffWritesNull`.
 6. **Sources with more than 50 lane values** (lanes by a value field, key, matcher label, or partition on wide topics): a lane must not show a gap at a chunk boundary while its events sit in `other`, and the browser must not refetch in a loop. Tests: Task 8, `keptLanesWinOverBusierOnes` and `refetchesOnceWithKeepWhenAChunkFolds`.
 7. **`Server-Timing` off** (the default) must leave timeline responses byte-identical and on the same code path; **on**, a failing or timed-out request still returns its ProblemDetail, and NDJSON/SSE streams are untouched. Tests: Task 9, `flagOffIsUnchanged` and `errorsKeepTheirBody`.
+8. **Cancel races** (the cancel arrives before the request registered, while it waits for a pool thread, after it finished, or twice) must never cancel another request, leak a registry entry, or turn a finished response into an error. Tests: Task 10, `cancelBeforeStartSkipsTheStatement`, `lateCancelIsANoOp`, `registryIsEmptyAfterEveryOutcome`.
 
 ---
 
@@ -281,4 +283,41 @@ Independent of Tasks 1–8; it can run first. It answers the open question from 
 - [ ] **Step 5: Update the docs** listed above. In `docs/stream-timeline.md`, include the reading rule from the benchmark spec: if server time (`wait` + `query` + `build` + `serialize`) is at least 90 % of the request's total in devtools on a realistic deployment, a WebSocket transport would not help.
 - [ ] **Step 6: Mark Task 10 of `docs/superpowers/plans/2026-12-11-index-read-benchmark.md` as moved here** (one line under its heading).
 - [ ] **Step 7: Commit:** "Timeline: optional Server-Timing header (wait, query, build, serialize)".
+
+### Task 10: Cancel timeline queries the browser abandoned
+
+Independent of the index tasks. Builds on Task 9's controller binding (`RequestTiming.measure` in `StreamTimelineController.respond`); run it after Task 9.
+
+**Why this mechanism.** The six JSON timeline endpoints are synchronous; Tomcat only notices a closed connection when the response is written, i.e. after the query. The browser already aborts superseded requests (TanStack Query passes an `AbortSignal`; the service's counters show `IOException` completions). So the browser tells the server explicitly. This also works through proxies, which may keep their upstream connection open after the browser's closes. Not covered (accepted): non-browser clients that just drop the connection still run to the 10 s timeout.
+
+**Files:**
+- Create: `joxette-service/src/main/java/com/joxette/timeline/TimelineRequests.java` (registry: request id → `CancelToken`)
+- Modify: `StreamQueryExecutor.java` (`query(SqlQuery, RowMapper)` uses the bound token instead of `new CancelToken()`), `StreamTimelineController.java` (read the id header, register, bind, unregister; the cancel endpoint), `joxette-service/src/main/java/com/joxette/metrics/JoxetteMetrics.java` or the timeline's existing meter place (one counter)
+- Modify: `ui/src/api/streamTimeline.ts` (`getJson`: id header, cancel on abort)
+- Modify: `docs/stream-timeline.md` (endpoint row + one paragraph), `docs/openapi.json` (regenerate as `SpringDocIT` expects), `CLAUDE.md` (stream timeline paragraph: one clause; remove "timeline queries keep running after the client disconnects" wherever it is listed as open, e.g. the benchmark spec's non-goals stay as history)
+- Test: `TimelineRequestsTest`, `StreamQueryExecutorTest`, `StreamTimelineCancelTest` (new, MockMvc + a DuckLake with enough rows for a slow statement, or a blocked pool), `ui/src/api/streamTimeline.test.ts`
+
+**Interfaces:**
+- Produces:
+  - Request header `X-Joxette-Request-Id` on `/v1/timeline/density`, `/events`, `/values`, `/range`, `/fields`, `/header-keys`. Optional: without it, behaviour is exactly today's. Value: a UUID (`UUID.fromString` round-trips); anything else → 400 on field `X-Joxette-Request-Id`.
+  - `DELETE /v1/timeline/requests/{id}` → always `204` (found, unknown, already finished, malformed id: no oracle, no 400). Same auth as the other `/v1` endpoints. Cancels the token of a running request with that id.
+  - `TimelineRequests`: `Registration register(UUID id)` (returns an `AutoCloseable` that removes exactly this registration; a duplicate live id → 409 `ConflictException`, so one request can never cancel another), `void cancel(UUID id)`, `int size()`. At most 1024 live entries; past that, `register` returns an unregistered token (the request runs uncancellable, as today) and logs one WARN per minute.
+  - Binding: the controller binds the request's `CancelToken` in a `ScopedValue` (same pattern and same place as Task 9's `RequestTiming`, independent of the Server-Timing flag). `StreamQueryExecutor.query(SqlQuery, RowMapper)` reads it on the calling thread; no binding → `new CancelToken()` as today. A cancel before the statement starts skips it (the existing `Run.cancelled` path); during it, `Statement.cancel()` via the existing `abort`.
+  - A cancelled request ends with `QueryCancelledException`, rendered by `GlobalExceptionHandler` with status `503` (Joxette has no 499), `errorCode` `ERR_REQUEST_CANCELLED` (add it to the catalogue in `docs/error-handling.md`), logged at DEBUG, never WARN. The client has gone, so the body is best effort.
+  - Counter `joxette.timeline.requests.cancelled{endpoint}` (endpoint = the path's last segment; no ids as tags).
+  - UI `getJson` in `streamTimeline.ts`: when called with a `signal`, sends `X-Joxette-Request-Id: crypto.randomUUID()`; on `signal` abort before the response completes, sends `fetch(DELETE …/timeline/requests/<id>, {keepalive: true})`, ignoring its result and errors. Without a signal: no header, no cancel. Never sends a cancel after the response arrived.
+
+- [ ] **Step 1: Write failing server tests.**
+  - `TimelineRequestsTest` (`@ParameterizedTest` where cases repeat): register/cancel/close; duplicate live id → 409; close removes only its own registration; cancel of an unknown id is a no-op; the 1024 cap; `registryIsEmptyAfterEveryOutcome` (success, error, cancel, timeout).
+  - `StreamQueryExecutorTest`: `boundTokenCancelsTheRunningStatement` (Awaitility until the statement has started, cancel, then `QueryCancelledException` well before the timeout); `cancelBeforeStartSkipsTheStatement` (pool of 1 held busy, cancel the queued request, the statement never runs); no binding → unchanged behaviour.
+  - `StreamTimelineCancelTest`: a density request with an id and a slow statement, then `DELETE /v1/timeline/requests/<id>` → 204, the request ends with 503 `ERR_REQUEST_CANCELLED` and the counter is +1; `lateCancelIsANoOp` (cancel after the 200 → 204, nothing else changes); malformed id header → 400; malformed or unknown id on DELETE → 204; no header → no registration.
+- [ ] **Step 2: Run and check they fail.**
+- [ ] **Step 3: Implement the server side** per the Interfaces block.
+- [ ] **Step 4: Run** `TimelineRequestsTest`, `StreamQueryExecutorTest`, `StreamTimelineCancelTest`, `StreamTimelineServerTimingTest`, `StreamTimelineControllerTest`, then `SpringDocIT` after regenerating `docs/openapi.json`.
+- [ ] **Step 5: Write failing UI tests** (`streamTimeline.test.ts`, mocked `fetch`): `sendsARequestIdWithASignal`; `abortSendsOneKeepaliveDelete` (method DELETE, path `/timeline/requests/<same id>`, `keepalive: true`); `noDeleteAfterTheResponse`; `noHeaderWithoutASignal`; a failing DELETE is swallowed.
+- [ ] **Step 6: Run and check they fail:** `cd ui && pnpm vitest run src/api/streamTimeline.test.ts`.
+- [ ] **Step 7: Implement the UI side.**
+- [ ] **Step 8: Run** `cd ui && pnpm vitest run src/api src/hooks/useStreamData.test.tsx` and `pnpm tsc --noEmit`.
+- [ ] **Step 9: Update the docs** listed above.
+- [ ] **Step 10: Commit:** "Timeline: cancel queries the browser abandoned".
 
