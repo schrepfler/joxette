@@ -70,6 +70,7 @@ final class RerouteJobRun {
     Instant startedAt;
 
     PinnedRules pinned;
+    RerouteScope scope;
     List<String> routed;
     boolean entityOnly;
     Connection conn;
@@ -108,7 +109,7 @@ final class RerouteJobRun {
             conn = c;
             planner = s.planner(c);
             execute();
-            end(isCancelRequested() ? RerouteStatus.CANCELLED : RerouteStatus.SUCCEEDED, null, null);
+            end(RerouteStatus.SUCCEEDED, null, null);   // every chunk applied: a late cancel changes nothing
         } catch (Stop stop) {
             if (!stop.persisted) end(stop.status, stop.reason, stop.getMessage());
         } catch (RerouteFailure f) {
@@ -152,6 +153,7 @@ final class RerouteJobRun {
         stale = base.knownEntitiesStale();
         pinnedJson = base.pinnedJson();
         startedAt = base.startedAt() != null ? base.startedAt() : Instant.now();
+        scope = base.wholeTopic() ? RerouteScope.BOTH : RerouteScope.of(base.scope());
         return true;
     }
 
@@ -172,25 +174,28 @@ final class RerouteJobRun {
         setStatus(RerouteStatus.RUNNING);
         if (window == null) return;
 
-        List<Segment> segments = segments(window[0], window[1]);
+        List<Segment> segments = afterLastApplied(segments(window[0], window[1]));
         int first = resuming ? progress.segment().index() : 0;
-        long total = progress.messagesDone() + segments.stream().mapToLong(Segment::rows).sum();
+        long total = resuming && progress.messagesTotal() > 0 ? progress.messagesTotal()
+                : progress.messagesDone() + segments.stream().mapToLong(Segment::rows).sum();
         progress = new RerouteProgress(progress.chunksDone(), total, progress.messagesDone(), progress.currentChunk(),
-                progress.segment(), null);
+                progress.segment(), null, progress.lastApplied());
         runStartNanos = System.nanoTime();
         ChunkStep step = new ChunkStep(this);
         for (int i = 0; i < segments.size(); i++) {
             Segment seg = segments.get(i);
             progress = new RerouteProgress(progress.chunksDone(), progress.messagesTotal(), progress.messagesDone(),
                     progress.currentChunk(), new RerouteProgress.Segment(first + i, first + segments.size(), seg.from(),
-                    seg.to()), progress.etaSeconds());
+                    seg.to()), progress.etaSeconds(), progress.lastApplied());
             persist();
             step.runSegment(seg);
             requestCompaction();
         }
         progress = new RerouteProgress(progress.chunksDone(), progress.messagesDone(), progress.messagesDone(),
-                progress.currentChunk(), progress.segment(), 0L);
-        if (base.wholeTopic() && !segments.isEmpty() && !routed.isEmpty()) rebuildKnownEntities();
+                progress.currentChunk(), progress.segment(), 0L, progress.lastApplied());
+        if (base.wholeTopic() && (!segments.isEmpty() || progress.chunksDone() > 0) && !routed.isEmpty()) {
+            rebuildKnownEntities();
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -340,8 +345,12 @@ final class RerouteJobRun {
         persist();
     }
 
-    private boolean isCancelRequested() throws SQLException {
-        return s.jobs().find(jobId).map(RerouteJob::cancelRequested).orElse(true);
+    private boolean cancelRequestedQuietly() {
+        try {
+            return s.jobs().find(jobId).map(RerouteJob::cancelRequested).orElse(false);
+        } catch (SQLException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** Between chunks and while waiting: a requested cancel ends the run. */
@@ -381,8 +390,32 @@ final class RerouteJobRun {
         stale = true;
     }
 
-    /** After an applied chunk of {@code messages} positions spanning {@code [from, to]}. */
-    void chunkDone(long messages, Instant from, Instant to) throws SQLException {
+    /**
+     * A resumed job continues after {@code progress.lastApplied} (spec 11.12): segments wholly at or before it are
+     * dropped and the one holding it starts just after it. Rows recorded there since are left to the next job.
+     */
+    List<Segment> afterLastApplied(List<Segment> segments) {
+        Position last = progress.lastApplied();
+        if (last == null) return segments;
+        Position next = new Position(last.partition(), last.offset() + 1, last.kafkaTimestamp());
+        List<Segment> out = new ArrayList<>();
+        for (Segment seg : segments) {
+            boolean wholeBefore = seg.upper() != null ? seg.upper().compareTo(next) <= 0
+                    : !last.kafkaTimestamp().isBefore(seg.to());
+            if (wholeBefore) continue;
+            if (!seg.from().isAfter(last.kafkaTimestamp())) {   // it may hold positions at or before last
+                Position lower = seg.lower() == null || seg.lower().compareTo(next) < 0 ? next : seg.lower();
+                seg = new Segment(seg.topic(), seg.entityOnly(), seg.from(), seg.to(), lower, seg.upper(), seg.rows());
+            }
+            out.add(seg);
+        }
+        return out;
+    }
+
+    /** After an applied chunk of {@code messages} positions, from {@code first} to {@code last} (null: none). */
+    void chunkDone(long messages, Position first, Position last) throws SQLException {
+        Instant from = first == null ? null : first.kafkaTimestamp();
+        Instant to = last == null ? null : last.kafkaTimestamp();
         messagesDoneThisRun += messages;
         long done = progress.messagesDone() + messages;
         long left = Math.max(0, progress.messagesTotal() - done);
@@ -392,7 +425,8 @@ final class RerouteJobRun {
             eta = Math.round(perMessage * left);
         }
         progress = new RerouteProgress(progress.chunksDone() + 1, Math.max(progress.messagesTotal(), done), done,
-                from == null ? progress.currentChunk() : new RerouteProgress.Chunk(from, to), progress.segment(), eta);
+                from == null ? progress.currentChunk() : new RerouteProgress.Chunk(from, to), progress.segment(), eta,
+                last == null ? progress.lastApplied() : last);
         persist();
         if (progress.chunksDone() % 10 == 0) {
             log.info("Re-route job {} on topic '{}': {} chunks, {} of {} messages, {} rows inserted, {} deleted",
@@ -405,8 +439,12 @@ final class RerouteJobRun {
 
     /** The final write and log; INTERRUPTED, SUPERSEDED and FAILED are WARN. */
     private void end(RerouteStatus st, String reason, String message) {
-        status = st;
         boolean interrupted = Thread.interrupted();   // so the final write isn't refused for a pending interrupt
+        if (st == RerouteStatus.INTERRUPTED && cancelRequestedQuietly()) {
+            st = RerouteStatus.CANCELLED;   // a stopped job that was being cancelled is cancelled, not resumable
+            reason = null;
+        }
+        status = st;
         try {
             RerouteError error = reason == null ? null : new RerouteError(reason, message);
             s.jobs().updateIfActive(snapshot(st, Instant.now(), error));

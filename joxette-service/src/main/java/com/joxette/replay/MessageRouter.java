@@ -250,6 +250,9 @@ public class MessageRouter {
     }
 
     /** A topic's routing inputs as of one routing generation (see {@link RoutingSnapshot#pinnable}). */
+    /** A {@link RouteDecision} plus the entity types whose winning matcher is unnamed (inherits the general label). */
+    public record DetailedRoute(RouteDecision decision, Set<String> unnamedWinners) {}
+
     public record TopicPin(long generation, String mode, String stamp, Map<String, Integer> bucketCounts,
                            Map<String, String> versions) {}
 
@@ -352,6 +355,16 @@ public class MessageRouter {
             return route(message, new ParsedValue(message.value()));
         }
 
+        /**
+         * As {@link #route(KafkaMessage)}, also naming the entity types whose winning matcher has no label (their
+         * {@code message_type} is the general row's label): re-route jobs need it for the scope rules (spec 11.2).
+         */
+        public DetailedRoute routeDetailed(KafkaMessage message) {
+            Set<String> unnamed = new java.util.HashSet<>();
+            RouteDecision d = MessageRouter.this.route(t, message, new ParsedValue(message.value()), this, unnamed);
+            return new DetailedRoute(d, Set.copyOf(unnamed));
+        }
+
         /** As {@link #route(KafkaMessage)} on a caller-supplied parse (tests use it to prove parse-once). */
         RouteDecision route(KafkaMessage message, ParsedValue parsed) {
             return MessageRouter.this.route(t, message, parsed, this);
@@ -389,6 +402,11 @@ public class MessageRouter {
     }
 
     private RouteDecision route(RoutingTables t, KafkaMessage message, ParsedValue parsed, RoutingSnapshot snapshot) {
+        return route(t, message, parsed, snapshot, null);
+    }
+
+    private RouteDecision route(RoutingTables t, KafkaMessage message, ParsedValue parsed, RoutingSnapshot snapshot,
+                                Set<String> unnamedWinners) {
         TopicMode topicMode = t.topicModes().getOrDefault(message.topic(), TopicMode.GENERAL);
         boolean routeToGeneral = topicMode.writesGeneral();
         if (topicMode.writesEntities()) {
@@ -415,7 +433,7 @@ public class MessageRouter {
         }
 
         Label label = new Label(t, message, parsed, true);
-        List<EntityRoute> entityRoutes = ev == null ? List.of() : routes(t, rules, ev, message, label);
+        List<EntityRoute> entityRoutes = ev == null ? List.of() : routes(t, rules, ev, message, label, unnamedWinners);
         GeneralRoute generalRoute = routeToGeneral ? new GeneralRoute(label.get()) : null;
         if (generalRoute == null && entityRoutes.isEmpty()) {
             log.trace("No route for message topic='{}' partition={} offset={}",
@@ -458,17 +476,19 @@ public class MessageRouter {
         ParsedValue parsed = new ParsedValue(message.value());
         MessageIndexer.Evaluation ev = indexer.evaluate(message, parsed, rules, JoxetteProperties.Index.ConflictCheck.OFF,
                 1, false, null);
-        return routes(t, rules, ev, message, new Label(t, message, parsed, false));
+        return routes(t, rules, ev, message, new Label(t, message, parsed, false), null);
     }
 
+    /** @param unnamedWinners when non-null, collects the types whose winning matcher has no label */
     private static List<EntityRoute> routes(RoutingTables t, TopicIndexPlan rules, MessageIndexer.Evaluation ev,
-                                            KafkaMessage message, Label label) {
+                                            KafkaMessage message, Label label, Set<String> unnamedWinners) {
         List<EntityRoute> routes = new ArrayList<>();
         for (TopicIndexPlan.EntityRule rule : rules.entities()) {
             MessageIndexer.Winner w = ev.winners().get(rule.entityType());
             if (w == null) continue;
             // a matcher without a label (possible since matchers are keyed by id) takes the general row's label
             String messageType = w.matcher().messageType() != null ? w.matcher().messageType() : label.get();
+            if (unnamedWinners != null && w.matcher().messageType() == null) unnamedWinners.add(rule.entityType());
             int bucketCount = t.entityBuckets().getOrDefault(rule.entityType(), 256);
             routes.add(new EntityRoute(rule.entityType(), w.id(), computeBucket(rule.entityType(), w.id(), bucketCount),
                     messageType, message.topic()));

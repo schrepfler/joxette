@@ -96,6 +96,12 @@ class RerouteRunnerTest {
     JoxetteProperties props;
     final List<List<String>> compactions = new CopyOnWriteArrayList<>();
     LocalRerouteRunner runner;
+    ChunkApply apply;
+    ErasureLedger ledger;
+    CassetteLifecycleService lifecycle;
+    InFlightBatches inFlight;
+    JoxetteMetrics metrics;
+    ThresholdCompactionTrigger trigger;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -131,40 +137,46 @@ class RerouteRunnerTest {
 
         registry = new SimpleMeterRegistry();
         observations = TestObservationRegistry.create();
-        JoxetteMetrics metrics = new JoxetteMetrics(registry);
+        metrics = new JoxetteMetrics(registry);
         metrics.setObservationRegistry(observations);
         router = new MessageRouter(config, new EntityIdExtractor(), metrics, index, props);
         channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props), metrics);
         channel.start();
-        InFlightBatches inFlight = new InFlightBatches();
+        inFlight = new InFlightBatches();
         ConsumerSettings<String, byte[]> settings = ConsumerSettings.defaults("reroute-test")
                 .bootstrapServers("localhost:1")
                 .keyDeserializer(new StringDeserializer())
                 .valueDeserializer(new ByteArrayDeserializer());
         recorder = new TopicRecorder(TOPIC, settings, channel, 10, 100, router,
                 new KnownEntitiesRepository(DSL.using(conn, SQLDialect.DUCKDB)), "latest", metrics, inFlight);
-        ErasureLedger ledger = new ErasureLedger(conn, props);
+        ledger = new ErasureLedger(conn, props);
         ledger.initialize();
         reroute = ((org.duckdb.DuckDBConnection) conn).duplicate();
         jobs = new RerouteJobRepository(conn);
         locks = new CompactionLockManager(conn, props, DuckDBTestSupport.newInstanceRegistry(conn));
         RecordingCoordinator coordinator = mock(RecordingCoordinator.class);
         when(coordinator.activeTopics()).thenReturn(Set.of());
-        CassetteLifecycleService lifecycle = new CassetteLifecycleService(conn, props, config, Optional.empty(),
+        lifecycle = new CassetteLifecycleService(conn, props, config, Optional.empty(),
                 coordinator, new ObjectMapper(), locks, channel, new EntityIndexScrubService(conn, locks));
         lifecycle.setErasureLedger(ledger);
         tasks = new BackgroundTaskRegistry();
         tasks.start();
-        ThresholdCompactionTrigger trigger = targets -> {
+        trigger = targets -> {
             compactions.add(List.copyOf(targets));
             return ThresholdCompactionTrigger.Outcome.ACCEPTED;
         };
-        runner = new LocalRerouteRunner(jobs, router, config, index, new RulesGate(router, inFlight),
-                new ChunkApply(channel, ledger, props), new KnownEntityDeltas(conn), lifecycle, locks, channel,
-                trigger, tasks, new RerouteMetrics(metrics), reroute, props);
+        newRunner(new ChunkApply(channel, ledger, props));
 
         recordFixture();
         switchToR2();
+    }
+
+    /** A runner applying through {@code chunkApply} (the settings are read per job, so tests may change them first). */
+    void newRunner(ChunkApply chunkApply) {
+        apply = chunkApply;
+        runner = new LocalRerouteRunner(jobs, router, config, index, new RulesGate(router, inFlight), chunkApply,
+                new KnownEntityDeltas(conn), lifecycle, locks, channel, trigger, tasks, new RerouteMetrics(metrics),
+                reroute, props);
     }
 
     @AfterEach
@@ -208,9 +220,13 @@ class RerouteRunnerTest {
     }
 
     String submit(boolean wholeTopic) throws SQLException {
+        return submit(wholeTopic, Set.of("index", "messageTypes"));
+    }
+
+    String submit(boolean wholeTopic, Set<String> scope) throws SQLException {
         String id = UUID.randomUUID().toString();
         jobs.insert(new RerouteJob(id, TOPIC, wholeTopic ? null : D0, wholeTopic ? null : D0.plus(Duration.ofDays(2)),
-                wholeTopic, Set.of("index", "messageTypes"), List.of(), RerouteStatus.PENDING, null, Instant.now(), null,
+                wholeTopic, scope, List.of(), RerouteStatus.PENDING, null, Instant.now(), null,
                 null, null, RerouteProgress.initial(), RerouteCounts.zero(), false, false, true, false, null));
         runner.start(id);
         return id;
@@ -236,6 +252,16 @@ class RerouteRunnerTest {
             try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(
                     "SELECT kafka_offset, string_agg(entity_id, ',' ORDER BY entity_id) FROM lake.main.entity_order"
                             + " WHERE kafka_offset <= 6 GROUP BY ALL")) {
+                while (rs.next()) out.put(rs.getLong(1), rs.getString(2));
+            }
+        }
+        return out;
+    }
+
+    TreeMap<Long, String> perOffset(String sql) throws SQLException {
+        TreeMap<Long, String> out = new TreeMap<>();
+        synchronized (conn) {
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
                 while (rs.next()) out.put(rs.getLong(1), rs.getString(2));
             }
         }
@@ -363,6 +389,183 @@ class RerouteRunnerTest {
         assertThat(List.of(done.counts().entityRowsDeleted(), done.counts().entityRowsInserted()))
                 .containsExactly(7L, 6L);
         assertThat(done.startedAt()).isEqualTo(interrupted.startedAt());   // the window's end stays the first claim
+        // The resume went on after the last applied position: nothing read or counted twice
+        assertThat(interrupted.progress().lastApplied().offset()).isEqualTo(2);
+        assertThat(List.of(done.progress().messagesDone(), done.progress().messagesTotal(),
+                done.counts().messagesRead())).containsExactly(6L, 6L, 6L);
+    }
+
+    /**
+     * Spec 11.2: a messageTypes-only job relabels (general rows; entity rows whose unnamed winner is the stored id) and
+     * leaves entity ids, metadata and ix_stamp alone.
+     */
+    @Test
+    void messageTypesOnlyJobLeavesIdsAndMetadata() throws Exception {
+        config.upsertSource("order", TOPIC, "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.orderId")));
+        config.replaceTaggingRules(TOPIC, List.of(new TopicMatcherConfig(TOPIC, null, null, null, LabelFrom.VALUE,
+                IdSource.VALUE, "$.status")), null);
+        router.reload();
+        String metadata = "SELECT kafka_offset, string_agg(DISTINCT CAST(metadata AS VARCHAR) || '/' || %s)"
+                + " FROM lake.main.%s WHERE kafka_offset <= 6 GROUP BY ALL";
+        TreeMap<Long, String> generalBefore = perOffset(metadata.formatted("ix_stamp", "general_feed"));
+        TreeMap<Long, String> entityBefore = perOffset(metadata.formatted("entity_id", "entity_order"));
+        TreeMap<Long, String> idsBefore = entityIds();
+
+        String id = submit(false, Set.of("messageTypes"));
+        RerouteJob done = awaitStatus(id, RerouteStatus.SUCCEEDED);
+
+        TreeMap<Long, String> relabelled = new TreeMap<>();
+        for (long i = 1; i <= 6; i++) relabelled.put(i, "S" + i);
+        assertThat(perOffset("SELECT kafka_offset, string_agg(DISTINCT message_type) FROM lake.main.general_feed"
+                + " WHERE kafka_offset <= 6 GROUP BY ALL")).isEqualTo(relabelled);
+        assertThat(perOffset("SELECT kafka_offset, string_agg(DISTINCT message_type) FROM lake.main.entity_order"
+                + " WHERE kafka_offset <= 6 GROUP BY ALL")).isEqualTo(relabelled);
+        assertThat(entityIds()).isEqualTo(idsBefore).containsEntry(1L, "o1,o1");
+        assertThat(perOffset(metadata.formatted("ix_stamp", "general_feed"))).isEqualTo(generalBefore);
+        assertThat(perOffset(metadata.formatted("entity_id", "entity_order"))).isEqualTo(entityBefore);
+        assertThat(List.of(done.counts().entityRowsDeleted(), done.counts().entityRowsInserted(),
+                done.counts().entityRowsUpdated(), done.counts().generalRowsUpdated())).containsExactly(0L, 0L, 7L, 7L);
+    }
+
+    /**
+     * The runner's outcome table: an apply that keeps losing a commit conflict, a single message too slow for
+     * pause-max, applies that never get on the write channel, and one still running after its cancel (its locks stay
+     * held until it ends). Injected through ChunkApply's hook; the drain is blocked for the enqueue failure.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"CONFLICT, INTERRUPTED, max-chunk-attempts", "TOO_SLOW, FAILED, chunk-too-slow",
+            "ENQUEUE_FAILED, INTERRUPTED, enqueue-failures", "UNFINISHED, INTERRUPTED, apply-unfinished"})
+    void applyOutcomes(String injected, RerouteStatus status, String reason) throws Exception {
+        JoxetteProperties.Reroute r = props.getReroute();
+        r.setMaxChunkAttempts(8);
+        r.setMaxEnqueueFailures(3);
+        r.setApplyEndWait(Duration.ofMillis(300));
+        ChunkApply chunkApply = new ChunkApply(channel, ledger, java.time.Clock.systemUTC(), Duration.ofMillis(500),
+                r.getApplyEndWait());
+        newRunner(chunkApply);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        AtomicInteger applies = new AtomicInteger();
+        switch (injected) {
+            case "CONFLICT" -> chunkApply.afterChangeCheck((c, w) -> {
+                applies.incrementAndGet();
+                throw new SQLException("TransactionContext Error: Transaction conflict: injected");
+            });
+            case "TOO_SLOW" -> {
+                r.setPauseMax(Duration.ofMillis(20));
+                chunkApply.afterChangeCheck((c, w) -> {
+                    applies.incrementAndGet();
+                    Thread.sleep(60);   // past the budget, before the watchdog: the apply gives up by itself
+                });
+            }
+            case "ENQUEUE_FAILED" -> channel.submitMaintenance("blocks the drain", c -> {
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return null;
+            });
+            case "UNFINISHED" -> {
+                r.setPauseMax(Duration.ofMillis(20));
+                chunkApply.afterChangeCheck((c, w) -> {
+                    applies.incrementAndGet();
+                    release.await();   // not a statement: the watchdog's cancel can't stop it
+                });
+            }
+            default -> throw new IllegalArgumentException(injected);
+        }
+        RerouteJob done;
+        try {
+            String id = submit(false);
+            done = awaitStatus(id, status);
+            assertThat(done.error().reason()).isEqualTo(reason);
+            if (injected.equals("UNFINISHED")) {
+                assertThat(locks.listActiveLocks()).isNotEmpty();
+            } else {
+                assertThat(locks.listActiveLocks()).isEmpty();
+            }
+        } finally {
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(locks.listActiveLocks()).isEmpty());
+        assertThat(entityIds().get(1L)).isEqualTo("o1,o1");   // nothing was applied
+        switch (injected) {
+            case "CONFLICT" -> {
+                assertThat(done.counts().conflictRetries()).isEqualTo(8);
+                assertThat(applies.get()).isEqualTo(8);
+            }
+            case "TOO_SLOW" -> assertThat(applies.get()).isEqualTo(2);   // 2 messages, then 1
+            case "ENQUEUE_FAILED" -> assertThat(done.counts().pauseFailures()).isEqualTo(3);
+            default -> assertThat(applies.get()).isEqualTo(1);
+        }
+    }
+
+    /** Spec 11.5: conflicts back off 1x, 2x, 4x, 8x, 16x conflict-backoff, then the chunk is halved. */
+    @Test
+    void conflictsBackOffThenHalveTheChunk() throws Exception {
+        List<Long> at = new CopyOnWriteArrayList<>();
+        apply.afterChangeCheck((c, w) -> {
+            at.add(System.nanoTime());
+            if (at.size() <= 6) throw new SQLException("TransactionContext Error: Transaction conflict: injected");
+        });
+        List<RerouteProgress.Chunk> chunks = new CopyOnWriteArrayList<>();
+        runner.afterChunk(j -> chunks.add(j.progress().currentChunk()));
+
+        RerouteJob done = awaitStatus(submit(false), RerouteStatus.SUCCEEDED);
+
+        long backoff = props.getReroute().getConflictBackoff().toNanos();
+        for (int i = 1; i <= 5; i++) {
+            assertThat(at.get(i) - at.get(i - 1)).as("gap after conflict %d", i)
+                    .isGreaterThanOrEqualTo(backoff << (i - 1));
+        }
+        RerouteProgress.Chunk first = chunks.getFirst();
+        assertThat(first.from()).isEqualTo(first.to()).isEqualTo(fixtureTs(1));   // halved to one message
+        assertThat(done.counts().conflictRetries()).isEqualTo(6);
+        assertThat(entityIds()).isEqualTo(r2Ids());
+    }
+
+    /** Spec 11.12: a cancel that arrives after the last chunk (during the known_entities rebuild) changes nothing. */
+    @Test
+    void cancelAfterTheLastChunkStillSucceeds() throws Exception {
+        runner.afterChunk(j -> {
+            if (j.progress().messagesDone() == 6) {
+                try {
+                    jobs.requestCancel(j.id());
+                    jobs.transition(j.id(), Set.of(RerouteStatus.RUNNING), RerouteStatus.CANCELLING, null);
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+        RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+        assertThat(done.cancelRequested()).isTrue();
+        assertThat(entityIds()).isEqualTo(r2Ids());
+    }
+
+    /**
+     * A running job the service moved to CANCELLING stays CANCELLING through the runner's progress writes. The status
+     * is set after chunk 1 and the cancel flag only after chunk 2, so chunk 2's progress write runs in between.
+     */
+    @Test
+    void cancellingIsKeptUntilTheRunnerEndsTheJob() throws Exception {
+        List<RerouteStatus> seen = new CopyOnWriteArrayList<>();
+        runner.afterChunk(j -> {
+            try {
+                if (j.progress().chunksDone() == 1) {
+                    jobs.transition(j.id(), Set.of(RerouteStatus.RUNNING), RerouteStatus.CANCELLING, null);
+                } else if (j.progress().chunksDone() == 2) {
+                    seen.add(job(j.id()).status());
+                    jobs.requestCancel(j.id());
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        RerouteJob done = awaitStatus(submit(false), RerouteStatus.CANCELLED);
+
+        assertThat(seen).containsExactly(RerouteStatus.CANCELLING);
+        assertThat(done.progress().chunksDone()).isEqualTo(2);
     }
 
     @Test
@@ -462,6 +665,7 @@ class RerouteRunnerTest {
                 RerouteStatus.PENDING, null, Instant.now(), null, null, null, RerouteProgress.initial(),
                 RerouteCounts.zero(), false, false, true, false, null));
 
+        runner.recoverInterrupted();   // at bean creation, before requests
         runner.onApplicationReady();
 
         assertThat(job("left-running").status()).isEqualTo(RerouteStatus.INTERRUPTED);

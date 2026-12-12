@@ -147,9 +147,10 @@ final class ChunkStep {
         }
         awaitSink();
         ChunkSource.ChunkData data = source.load(chunk);
-        DesiredRows.Desired desired = DesiredRows.compute(snapshot, job.topic(), data.sources(), data.stored());
+        DesiredRows.Desired desired = DesiredRows.compute(snapshot, job.topic(), data.sources(), data.stored(),
+                job.scope);
         ChunkApply.Input input = new ChunkApply.Input(job.topic(), desired, data.stored(), data.sources(),
-                snapshot.plan(job.topic()), s.router().indexEnabled(), planSnapshot);
+                snapshot.plan(job.topic()), s.router().indexEnabled(), planSnapshot, job.scope);
         acquireLocks();
 
         ApplyOutcome outcome = apply(input, chunk);
@@ -166,34 +167,36 @@ final class ChunkStep {
         };
     }
 
-    /** The apply under the locks; null for an enqueue failure. Locks are released only once the outcome is known. */
+    /**
+     * The apply under the locks; null for an enqueue failure. The locks are released once the outcome is known, on
+     * every path but {@code Unfinished}, which releases them when the apply ends.
+     */
     private ApplyOutcome apply(ChunkApply.Input input, ReroutePlanner.Chunk chunk) throws Exception {
         long a0 = System.nanoTime();
-        ApplyOutcome outcome;
+        boolean releaseNow = true;
         try {
-            outcome = s.apply().apply(input, chunk, s.settings().getPauseMax());
-        } catch (RejectedExecutionException e) {
-            job.locks.releaseAll();
+            ApplyOutcome outcome;
+            try {
+                outcome = s.apply().apply(input, chunk, s.settings().getPauseMax());
+            } catch (RejectedExecutionException e) {
+                job.addCounts(RerouteCounts.ofLoop(0, 0, 0, 1, 0));
+                return null;
+            }
+            applyTook = Duration.ofNanos(System.nanoTime() - a0);
+            s.metrics().pause(job.topic(), applyTook);
+            job.addCounts(RerouteCounts.ofLoop(0, 0, 1, 0, applyTook.toMillis()));
+            if (outcome instanceof ApplyOutcome.Unfinished u) {
+                releaseNow = false;
+                job.locks.releaseWhen(u.ended());
+                if (Thread.interrupted()) throw new InterruptedException("interrupted during a chunk apply");
+                throw new Stop(RerouteStatus.INTERRUPTED, "apply-unfinished", "a chunk apply was still running "
+                        + s.settings().getApplyEndWait() + " after it was cancelled; its locks are released when it ends");
+            }
+            return outcome;
+        } finally {
             job.applyEnded();
-            job.addCounts(RerouteCounts.ofLoop(0, 0, 0, 1, 0));
-            return null;
-        } catch (Exception e) {
-            job.locks.releaseAll();
-            job.applyEnded();
-            throw e;
+            if (releaseNow) job.locks.releaseAll();
         }
-        applyTook = Duration.ofNanos(System.nanoTime() - a0);
-        job.applyEnded();
-        s.metrics().pause(job.topic(), applyTook);
-        job.addCounts(RerouteCounts.ofLoop(0, 0, 1, 0, applyTook.toMillis()));
-        if (outcome instanceof ApplyOutcome.Unfinished u) {
-            job.locks.releaseWhen(u.ended());
-            if (Thread.interrupted()) throw new InterruptedException("interrupted during a chunk apply");
-            throw new Stop(RerouteStatus.INTERRUPTED, "apply-unfinished", "a chunk apply was still running "
-                    + s.settings().getApplyEndWait() + " after it was cancelled; its locks are released when it ends");
-        }
-        job.locks.releaseAll();
-        return outcome;
     }
 
     private void applied(ApplyOutcome.Applied a, int messagesRead, ReroutePlanner.Chunk chunk, Instant planned, long t0)
@@ -205,8 +208,7 @@ final class ChunkStep {
         ChunkDiff.Counts n = a.changes().counts();
         job.addCounts(RerouteCounts.ofChunk(n, messagesRead));
         s.metrics().chunk(job.topic(), n, Duration.ofNanos(System.nanoTime() - t0));
-        job.chunkDone(chunk.size(), chunk.first() == null ? null : chunk.first().kafkaTimestamp(),
-                chunk.last() == null ? null : chunk.last().kafkaTimestamp());
+        job.chunkDone(chunk.size(), chunk.first(), chunk.last());
     }
 
     // ------------------------------------------------------------------------------------------------------------

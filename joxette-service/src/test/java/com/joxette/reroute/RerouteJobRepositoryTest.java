@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.sql.Connection;
@@ -123,6 +124,29 @@ class RerouteJobRepositoryTest {
         assertThat(repo.find("j1").orElseThrow().cancelRequested()).isTrue();
         repo.update(j);
         assertThat(repo.find("j1")).contains(j);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"RUNNING, CANCELLING", "WAITING_LOCK, CANCELLING", "REBUILDING_KNOWN_ENTITIES, CANCELLING",
+            "CANCELLED, CANCELLED", "SUCCEEDED, SUCCEEDED", "INTERRUPTED, CANCELLED"})
+    void updateIfActiveKeepsCancellingUnlessTheWriteIsTerminal(RerouteStatus written, RerouteStatus stored)
+            throws Exception {
+        RerouteJob j = job("j1", "orders", RerouteStatus.RUNNING, T0);
+        repo.insert(j);
+        repo.transition("j1", Set.of(RerouteStatus.RUNNING), RerouteStatus.CANCELLING, null);
+        assertThat(repo.updateIfActive(j.withStatus(written))).isTrue();
+        assertThat(repo.find("j1").orElseThrow().status()).isEqualTo(stored);
+    }
+
+    @Test
+    void progressLastAppliedRoundTrips() throws Exception {
+        RerouteJob j = job("j1", "orders", RerouteStatus.RUNNING, T0);
+        Position last = new Position(3, 42, T0.plusMillis(1_234));
+        RerouteJob withLast = new RerouteJob(j.id(), j.topic(), j.from(), j.to(), j.wholeTopic(), j.scope(),
+                j.sourceTypes(), j.status(), j.node(), j.createdAt(), j.startedAt(), j.finishedAt(), j.pinnedJson(),
+                new RerouteProgress(1, 10, 2, null, null, null, last), j.counts(), true, true, true, true, j.error());
+        repo.insert(withLast);
+        assertThat(repo.find("j1").orElseThrow().progress().lastApplied()).isEqualTo(last);
     }
 
     @Test

@@ -186,6 +186,63 @@ class ChunkDiffTest {
         return "md";
     }
 
+    /**
+     * Spec 11.2 scopes over three positions, all stored as o1 "Created" with old metadata: @1 the unnamed winner is now
+     * o2, @2 the unnamed winner is still o1, @3 a named matcher ("Named") still picks o1. The tagging rules now say
+     * "Paid". D is what {@link DesiredRows} computes for the scope: without messageTypes the label is the stored one.
+     */
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "index        | order@1 o1/3 | order@1 o2/5 Created md | order@2 o1/3 Created md;order@3 o1/3 Named md"
+                    + " | @1 Created md s1;@2 Created md s1;@3 Created md s1"
+                    + " | del=1 ins=1 upd=2 ids=1 gen=3 types=1 nulled=0",
+            "messageTypes |              |                         | order@2 o1/3 Paid null"
+                    + "                              | @1 Paid null null;@2 Paid null null;@3 Paid null null"
+                    + " | del=0 ins=0 upd=1 ids=0 gen=3 types=4 nulled=0",
+            "both         | order@1 o1/3 | order@1 o2/5 Paid md    | order@2 o1/3 Paid md;order@3 o1/3 Named md"
+                    + "      | @1 Paid md s1;@2 Paid md s1;@3 Paid md s1"
+                    + " | del=1 ins=1 upd=2 ids=1 gen=3 types=5 nulled=0"})
+    void scope(String scopeName, String deletes, String inserts, String updates, String generalUpdates,
+               String counts) {
+        RerouteScope scope = scopeName.equals("both") ? RerouteScope.BOTH : RerouteScope.of(Set.of(scopeName));
+        String label = scope.messageTypes() ? "Paid" : "Created";
+        List<DesiredEntityRow> desired = List.of(
+                new DesiredEntityRow("order", at(1), "o2", 5, label, MD, REC, true),
+                new DesiredEntityRow("order", at(2), "o1", 3, label, MD, REC, true),
+                new DesiredEntityRow("order", at(3), "o1", 3, "Named", MD, REC, false));
+        List<DesiredGeneralRow> general = List.of(new DesiredGeneralRow(at(1), label, MD, "s1"),
+                new DesiredGeneralRow(at(2), label, MD, "s1"), new DesiredGeneralRow(at(3), label, MD, "s1"));
+        Map<Position, List<StoredEntityRow>> storedOrder = new LinkedHashMap<>();
+        Map<Position, List<StoredGeneralRow>> storedGeneral = new LinkedHashMap<>();
+        for (long o = 1; o <= 3; o++) {
+            storedOrder.put(at(o), List.of(s("o1", 3, REC, "Created", MD_OLD)));
+            storedGeneral.put(at(o), List.of(new StoredGeneralRow("Created", MD_OLD, "s0", REC)));
+        }
+        ChunkChanges changes = ChunkDiff.of(new Desired(desired, general, Set.of(), 0, 0,
+                        new LinkedHashSet<>(List.of(at(1), at(2), at(3)))),
+                new StoredRows(false, Set.of("order"), Set.of(), Map.of("order", storedOrder), storedGeneral), skips(),
+                scope);
+
+        assertThat(changes.deletes()).extracting(x -> x.type() + "@" + x.pos().offset() + " " + x.entityId() + "/"
+                + x.bucket()).containsExactlyInAnyOrderElementsOf(list(deletes));
+        assertThat(changes.inserts()).extracting(x -> x.type() + "@" + x.pos().offset() + " " + x.entityId() + "/"
+                + x.bucket() + " " + x.messageType() + " " + md(x.metadataJson())).containsExactlyElementsOf(list(inserts));
+        assertThat(changes.updates()).extracting(x -> x.type() + "@" + x.pos().offset() + " " + x.entityId() + "/"
+                + x.bucket() + " " + x.messageType() + " " + md(x.metadataJson()))
+                .containsExactlyInAnyOrderElementsOf(list(updates));
+        assertThat(changes.generalUpdates()).extracting(x -> "@" + x.pos().offset() + " " + x.messageType() + " "
+                + md(x.metadataJson()) + " " + x.ixStamp()).containsExactlyInAnyOrderElementsOf(list(generalUpdates));
+        if (!scope.index()) assertThat(changes.deltas()).isEmpty();
+        ChunkDiff.Counts n = changes.counts();
+        assertThat("del=" + n.entityRowsDeleted() + " ins=" + n.entityRowsInserted() + " upd=" + n.entityRowsUpdated()
+                + " ids=" + n.idsChanged() + " gen=" + n.generalRowsUpdated() + " types=" + n.messageTypesChanged()
+                + " nulled=" + n.metadataNulled()).isEqualTo(counts);
+    }
+
+    static List<String> list(String s) {
+        return s == null || s.isBlank() ? List.of() : List.of(s.trim().split("\\s*;\\s*"));
+    }
+
     @org.junit.jupiter.api.Test
     void insertsAreSortedForTheLake() {
         List<DesiredEntityRow> rows = new ArrayList<>();

@@ -198,11 +198,12 @@ class RerouteJobControllerTest {
         assertThat(jobs.find("j1").orElseThrow().status()).isEqualTo(RerouteStatus.CANCELLED);
     }
 
-    @Test
-    void cancelRunningOnlyRequestsCancel() throws Exception {
-        jobs.insert(job("j1", RerouteStatus.RUNNING));
+    @ParameterizedTest
+    @EnumSource(value = RerouteStatus.class, names = {"RUNNING", "WAITING_LOCK", "WAITING_SINK", "REBUILDING_KNOWN_ENTITIES"})
+    void cancelRunningBecomesCancelling(RerouteStatus running) throws Exception {
+        jobs.insert(job("j1", running));
         mvc.perform(delete("/reroute-jobs/j1")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("RUNNING")).andExpect(jsonPath("$.cancelRequested").value(true));
+                .andExpect(jsonPath("$.status").value("CANCELLING")).andExpect(jsonPath("$.cancelRequested").value(true));
     }
 
     @ParameterizedTest
@@ -291,14 +292,14 @@ class RerouteJobControllerTest {
         RerouteJobService svc = new RerouteJobService(racing, config, index, router, ledger, availability, props, runner, streams);
         if (op.equals("cancel")) {
             RerouteJob out = svc.cancel("j1");
-            assertThat(out.status()).isEqualTo(RerouteStatus.RUNNING);
+            assertThat(out.status()).isEqualTo(RerouteStatus.CANCELLING);   // the claimed job is running: the runner ends it
             assertThat(out.cancelRequested()).isTrue();
         } else {
             assertThat(org.assertj.core.api.Assertions.catchThrowable(() -> svc.resume("j1")))
                     .isInstanceOf(com.joxette.api.error.ConflictException.class);
         }
         RerouteJob stored = jobs.find("j1").orElseThrow();
-        assertThat(stored.status()).isEqualTo(RerouteStatus.RUNNING);
+        assertThat(stored.status()).isEqualTo(op.equals("cancel") ? RerouteStatus.CANCELLING : RerouteStatus.RUNNING);
         assertThat(stored.node()).isEqualTo("node-9");
         assertThat(stored.pinnedJson()).isEqualTo("{\"pin\":1}");
         assertThat(stored.progress().chunksDone()).isEqualTo(3);

@@ -67,14 +67,19 @@ public class RerouteJobRepository {
 
     /**
      * As {@link #update}, but only while the stored row is not terminal: the runner's writes never overwrite a job the
-     * service cancelled meanwhile.
+     * service cancelled meanwhile. A non-terminal write also keeps a stored {@code CANCELLING} (the service's cancel of
+     * a running job), so the runner's progress writes don't flip it back; a job stopped while cancelling
+     * ({@code INTERRUPTED} written over {@code CANCELLING}) becomes {@code CANCELLED}.
      *
      * @return whether the row was written
      */
     public boolean updateIfActive(RerouteJob j) throws SQLException {
+        String status = j.status().terminal() ? "?"
+                : "CASE WHEN status = 'CANCELLING' THEN " + (j.status() == RerouteStatus.INTERRUPTED ? "'CANCELLED'"
+                : "status") + " ELSE ? END";
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET topic = ?, from_ts = ?, to_ts = ?, "
-                    + "whole_topic = ?, scope = ?::JSON, source_types = ?::JSON, status = ?, node = ?, created_at = ?, "
+                    + "whole_topic = ?, scope = ?::JSON, source_types = ?::JSON, status = " + status + ", node = ?, created_at = ?, "
                     + "started_at = ?, finished_at = ?, pinned = ?::JSON, progress = ?::JSON, counts = ?::JSON, "
                     + "known_entities_approximate = ?, known_entities_stale = ?, confirm_pre_ledger_erasures = ?, "
                     + "error = ?::JSON WHERE id = ? AND status NOT IN " + TERMINAL)) {

@@ -114,12 +114,21 @@ public class ChunkApply {
      * @param plan         the pinned rules' index plan for the topic (null or empty: nothing indexed)
      * @param indexEnabled {@code joxette.index.enabled}
      * @param planSnapshot the snapshot S and the sources were read at (advance it with {@link ApplyOutcome.Applied#snapshotAfter()})
+     * @param scope        what the job rewrites (spec 11.2); the statements write only that scope's columns
      */
     public record Input(String topic, DesiredRows.Desired desired, StoredRows stored,
                         List<ChunkSource.SourceMessage> sources, TopicIndexPlan plan, boolean indexEnabled,
-                        long planSnapshot) {
+                        long planSnapshot, RerouteScope scope) {
         public Input {
             sources = List.copyOf(sources);
+            java.util.Objects.requireNonNull(scope, "scope");
+        }
+
+        /** Both scopes. */
+        public Input(String topic, DesiredRows.Desired desired, StoredRows stored,
+                     List<ChunkSource.SourceMessage> sources, TopicIndexPlan plan, boolean indexEnabled,
+                     long planSnapshot) {
+            this(topic, desired, stored, sources, plan, indexEnabled, planSnapshot, RerouteScope.BOTH);
         }
     }
 
@@ -307,7 +316,7 @@ public class ChunkApply {
             }
             long txnSnapshot = currentSnapshot(conn);
             Skips skips = readSkips(conn, in);
-            ChunkChanges changes = ChunkDiff.of(in.desired(), in.stored(), skips);
+            ChunkChanges changes = ChunkDiff.of(in.desired(), in.stored(), skips, in.scope());
             if (changes.isEmpty()) {
                 return end(raw, run, new ApplyOutcome.Applied(changes, txnSnapshot));
             }
@@ -438,11 +447,12 @@ public class ChunkApply {
                 steps.add(conn -> insertEntityRows(conn, in.topic(), type, rows, payloads,
                         slot(skips.metadata().variantEntityTypes().contains(type), schema))));
         byType(changes.updates(), EntityUpdate::type).forEach((type, rows) ->
-                steps.add(conn -> updateEntityRows(conn, in.topic(), type, rows,
-                        slot(skips.metadata().variantEntityTypes().contains(type), schema))));
+                steps.add(conn -> updateEntityRows(conn, in.topic(), type, rows, in.scope().index()
+                        ? slot(skips.metadata().variantEntityTypes().contains(type), schema) : null)));
         if (!changes.generalUpdates().isEmpty()) {
-            steps.add(conn -> updateGeneralRows(conn, in.topic(), changes.generalUpdates(),
-                    slot(skips.metadata().generalVariant(), schema), skips.metadata().generalIxStamp()));
+            steps.add(conn -> updateGeneralRows(conn, in.topic(), changes.generalUpdates(), in.scope().messageTypes(),
+                    in.scope().index() ? slot(skips.metadata().generalVariant(), schema) : null,
+                    in.scope().index() && skips.metadata().generalIxStamp()));
         }
         return steps;
     }
@@ -531,11 +541,13 @@ public class ChunkApply {
         }
     }
 
+    /** @param slot the metadata expression, or null to leave {@code metadata} alone (scope {@code messageTypes} only) */
     private static void updateEntityRows(Connection conn, String topic, String type, List<EntityUpdate> rows,
                                          String slot) throws SQLException {
         String table = entityTable(type);
         StringBuilder sql = new StringBuilder("UPDATE lake.main.").append(table)
-                .append(" SET message_type = v.mt, metadata = ").append(slot).append(" FROM (VALUES ");
+                .append(" SET message_type = v.mt").append(slot == null ? "" : ", metadata = " + slot)
+                .append(" FROM (VALUES ");
         for (int i = 0; i < rows.size(); i++) {
             if (i > 0) sql.append(", ");
             sql.append("(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS VARCHAR),"
@@ -564,12 +576,19 @@ public class ChunkApply {
         }
     }
 
-    private static void updateGeneralRows(Connection conn, String topic, List<GeneralUpdate> rows, String slot,
-                                          boolean ixStamp) throws SQLException {
+    /**
+     * @param messageType whether {@code message_type} is written (scope {@code messageTypes})
+     * @param slot        the metadata expression, or null to leave {@code metadata} (and {@code ix_stamp}) alone
+     */
+    private static void updateGeneralRows(Connection conn, String topic, List<GeneralUpdate> rows, boolean messageType,
+                                          String slot, boolean ixStamp) throws SQLException {
         String table = generalTable(topic);
+        List<String> sets = new ArrayList<>();
+        if (messageType) sets.add("message_type = v.mt");
+        if (slot != null) sets.add("metadata = " + slot);
+        if (ixStamp) sets.add(SchemaManager.IX_STAMP_COLUMN + " = v.ix");
         StringBuilder sql = new StringBuilder("UPDATE lake.main.").append(table)
-                .append(" SET message_type = v.mt, metadata = ").append(slot)
-                .append(ixStamp ? ", " + SchemaManager.IX_STAMP_COLUMN + " = v.ix" : "").append(" FROM (VALUES ");
+                .append(" SET ").append(String.join(", ", sets)).append(" FROM (VALUES ");
         for (int i = 0; i < rows.size(); i++) {
             if (i > 0) sql.append(", ");
             sql.append("(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT), CAST(? AS VARCHAR),"

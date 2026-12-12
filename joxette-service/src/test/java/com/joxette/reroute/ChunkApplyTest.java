@@ -153,6 +153,10 @@ class ChunkApplyTest {
 
     /** Plans the fixture's window and computes D for its one chunk under the router's current rules. */
     Planned plan() throws Exception {
+        return plan(RerouteScope.BOTH);
+    }
+
+    Planned plan(RerouteScope scope) throws Exception {
         ReroutePlanner planner = new ReroutePlanner(reroute, new JoxetteProperties.Reroute(), dir.resolve("tmp"));
         List<Segment> segments = planner.segments(TOPIC, D0, D0.plus(Duration.ofDays(1)), 1_000);
         assertThat(segments).hasSize(1);
@@ -160,9 +164,9 @@ class ChunkApplyTest {
             ReroutePlanner.Chunk chunk = plan.chunks(1_000).next();
             ChunkSource.ChunkData data = new ChunkSource(plan).load(chunk);
             MessageRouter.RoutingSnapshot snapshot = router.snapshot();
-            DesiredRows.Desired desired = DesiredRows.compute(snapshot, TOPIC, data.sources(), data.stored());
+            DesiredRows.Desired desired = DesiredRows.compute(snapshot, TOPIC, data.sources(), data.stored(), scope);
             return new Planned(new ChunkApply.Input(TOPIC, desired, data.stored(), data.sources(), snapshot.plan(TOPIC),
-                    router.indexEnabled(), plan.planSnapshot()), chunk);
+                    router.indexEnabled(), plan.planSnapshot(), scope), chunk);
         }
     }
 
@@ -220,6 +224,47 @@ class ChunkApplyTest {
         ApplyOutcome repeat = chunkApply().apply(again.input(), again.chunk(), Duration.ofSeconds(30));
         assertThat(((ApplyOutcome.Applied) repeat).changes().isEmpty()).isTrue();
         assertThat(scalar("SELECT max(snapshot_id) FROM lake.snapshots()")).isEqualTo(snapshot);
+    }
+
+    /**
+     * Spec 11.2 on a real lake: ids move to R2 (an unnamed matcher) and the tagging rule now labels by {@code $.status}.
+     * index rewrites ids and metadata but keeps every stored label; messageTypes relabels only (R2's winners aren't the
+     * stored ids, so entity rows keep theirs); both does everything.
+     */
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.CsvSource({
+            "index,        a1:Created, a4:Paid,  Created, a1",
+            "messageTypes, o1:Created, o4:Paid,  S1,      o1",
+            "both,         a1:S1,      a4:S4,    S1,      a1"})
+    void scope(String scopeName, String entity1, String entity4, String general1, String metadataId1)
+            throws Exception {
+        start();
+        recordFixture();
+        switchToR2();
+        config.replaceTaggingRules(TOPIC, List.of(new TopicMatcherConfig(TOPIC, null, null, null, LabelFrom.VALUE,
+                IdSource.VALUE, "$.status")), null);
+        router.reload();
+        RerouteScope scope = scopeName.equals("both") ? RerouteScope.BOTH : RerouteScope.of(java.util.Set.of(scopeName));
+        String oldStamp = query("SELECT kafka_offset, ix_stamp FROM lake.main.general_feed WHERE kafka_offset = 1")
+                .values().iterator().next();
+        Planned p = plan(scope);
+
+        ApplyOutcome outcome = chunkApply().apply(p.input(), p.chunk(), Duration.ofSeconds(30));
+
+        assertThat(outcome).isInstanceOf(ApplyOutcome.Applied.class);
+        Map<Long, String> entities = query("SELECT kafka_offset, string_agg(DISTINCT entity_id || ':' || message_type)"
+                + " FROM lake.main.entity_order GROUP BY ALL");
+        assertThat(entities).containsEntry(1L, entity1).containsEntry(4L, entity4).hasSize(6);
+        assertThat(query("SELECT kafka_offset, string_agg(DISTINCT message_type) FROM lake.main.general_feed GROUP BY ALL"))
+                .containsEntry(1L, general1);
+        Map<Long, String> metadata = query("SELECT kafka_offset, string_agg(DISTINCT json_extract_string("
+                + "CAST(metadata AS JSON), '$.entities.order') || '/' || ix_stamp) FROM lake.main.general_feed GROUP BY ALL");
+        String stamp = scope.index() ? router.snapshot().plan(TOPIC).stamp() : oldStamp;
+        assertThat(metadata).containsEntry(1L, metadataId1 + "/" + stamp);
+        if (!scope.index()) {   // entity rows keep their metadata too
+            assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE json_extract_string("
+                    + "CAST(metadata AS JSON), '$.entities.order') = entity_id")).isEqualTo(7);
+        }
     }
 
     /** Spec 11.8: rows retention would delete, or recorded before the type's last truncation, are not re-created. */

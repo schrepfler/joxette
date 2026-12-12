@@ -26,8 +26,14 @@ public final class DesiredRows {
     private DesiredRows() {}
 
     /** One desired entity row, per (type, position). */
+    /** @param inheritsLabel the winning matcher is unnamed: its {@code message_type} is the general label (spec 11.2) */
     public record DesiredEntityRow(String type, Position pos, String entityId, int bucket, String messageType,
-                                   String metadataJson, Instant recordedAt) {}
+                                   String metadataJson, Instant recordedAt, boolean inheritsLabel) {
+        public DesiredEntityRow(String type, Position pos, String entityId, int bucket, String messageType,
+                                String metadataJson, Instant recordedAt) {
+            this(type, pos, entityId, bucket, messageType, metadataJson, recordedAt, false);
+        }
+    }
 
     /** One desired general row, per position (every stored copy should equal it). */
     public record DesiredGeneralRow(Position pos, String messageType, String metadataJson, String ixStamp) {}
@@ -45,6 +51,16 @@ public final class DesiredRows {
 
     public static Desired compute(MessageRouter.RoutingSnapshot snapshot, String topic,
                                   List<ChunkSource.SourceMessage> sources, StoredRows stored) {
+        return compute(snapshot, topic, sources, stored, RerouteScope.BOTH);
+    }
+
+    /**
+     * D under {@code scope} (spec 11.2). Without {@code messageTypes}, the general label of a source message is its
+     * oldest general copy's stored {@code message_type}, so general rows keep their label and unnamed winners' entity
+     * rows take the stored one ({@code entity_only}: computed with the pinned tagging rules, as ingest does).
+     */
+    public static Desired compute(MessageRouter.RoutingSnapshot snapshot, String topic,
+                                  List<ChunkSource.SourceMessage> sources, StoredRows stored, RerouteScope scope) {
         List<DesiredEntityRow> entityRows = new ArrayList<>();
         List<DesiredGeneralRow> generalRows = new ArrayList<>();
         Set<Position> kept = new LinkedHashSet<>();
@@ -54,19 +70,24 @@ public final class DesiredRows {
                 throw new IllegalArgumentException("source message of topic " + src.msg().topic() + " in a job on " + topic);
             }
             sourcePositions.add(src.pos());
-            RouteDecision decision = snapshot.route(src.msg());
+            MessageRouter.DetailedRoute detailed = snapshot.routeDetailed(src.msg());
+            RouteDecision decision = detailed.decision();
             IndexedMetadata md = decision.metadata();
             String json = md == null ? null : md.json();
+            boolean storedLabel = !scope.messageTypes() && !stored.entityOnly();
             if (decision.generalRoute() != null) {
-                generalRows.add(new DesiredGeneralRow(src.pos(), decision.generalRoute().messageType(), json,
+                generalRows.add(new DesiredGeneralRow(src.pos(),
+                        storedLabel ? src.storedMessageType() : decision.generalRoute().messageType(), json,
                         CassetteBatchWriter.ixStampOf(md)));
             }
             Instant oldest = stored.oldestEntityRecordedAt(src.pos());
             Instant recordedAt = oldest != null ? oldest : src.recordedAt();
             int before = entityRows.size();
             for (EntityRoute r : decision.entityRoutes()) {
+                boolean inherits = detailed.unnamedWinners().contains(r.entityType());
+                String messageType = inherits && storedLabel ? src.storedMessageType() : r.messageType();
                 entityRows.add(new DesiredEntityRow(r.entityType(), src.pos(), r.entityId(), r.entityBucket(),
-                        r.messageType(), json, recordedAt));
+                        messageType, json, recordedAt, inherits));
             }
             if (stored.entityOnly() && entityRows.size() == before && hasRoutedRow(stored, src.pos())
                     && !hasExtraSourceRow(stored, src.pos())) {

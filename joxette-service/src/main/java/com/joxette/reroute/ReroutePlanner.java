@@ -6,9 +6,6 @@ import com.joxette.db.CatalogBackend;
 import com.joxette.db.SchemaManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.stereotype.Component;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -30,10 +27,10 @@ import java.util.Map;
  * {@code rr_stored_<type>} (the topic's narrow entity rows of every routed and source type) and records the DuckLake
  * snapshot the scans read.
  *
- * <p>Everything runs on {@code rerouteDuckDbConnection} (a {@code duplicate()}, temporary tables are per connection),
- * synchronized on that connection, never on the shared one.
+ * <p>Everything runs on the job's own {@code duplicate()} of {@code rerouteDuckDbConnection} (temporary tables are per
+ * connection; {@link RerouteServices#planner} builds one per job), synchronized on that connection, never on the
+ * shared one.
  */
-@Component
 public class ReroutePlanner {
 
     private static final Logger log = LoggerFactory.getLogger(ReroutePlanner.class);
@@ -47,11 +44,6 @@ public class ReroutePlanner {
     private final Connection conn;
     private final JoxetteProperties.Reroute settings;
     private final Path tempDirectory;
-
-    @Autowired
-    public ReroutePlanner(@Qualifier("rerouteDuckDbConnection") Connection conn, JoxetteProperties properties) {
-        this(conn, properties.getReroute(), defaultTempDirectory(properties.getCatalog().getPath()));
-    }
 
     ReroutePlanner(Connection conn, JoxetteProperties.Reroute settings, Path tempDirectory) {
         this.conn = conn;

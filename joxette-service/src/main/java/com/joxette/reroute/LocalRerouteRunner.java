@@ -10,6 +10,7 @@ import com.joxette.recording.DuckLakeWriteChannel;
 import com.joxette.replay.CassetteLifecycleService;
 import com.joxette.replay.MessageRouter;
 import com.joxette.reroute.RerouteJob.RerouteError;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -94,15 +95,28 @@ public class LocalRerouteRunner implements RerouteRunner {
         }
     }
 
-    /** Startup: jobs left running by a previous process are {@code INTERRUPTED}; {@code PENDING} ones start. */
-    @EventListener(ApplicationReadyEvent.class)
-    public void onApplicationReady() {
+    /**
+     * Startup, while the bean is created (before the web server takes requests, so no job of this process can be
+     * running yet): jobs left running by a previous process are {@code INTERRUPTED}, {@code CANCELLING} ones
+     * {@code CANCELLED}.
+     */
+    @PostConstruct
+    public void recoverInterrupted() {
         try {
             int n = services.jobs().markRunningInterrupted();
             if (n > 0) log.warn("Re-route: {} job(s) left running by a previous process marked INTERRUPTED or CANCELLED", n);
-            for (String id : services.jobs().pendingIds()) start(id);
         } catch (SQLException | RuntimeException e) {
             log.warn("Re-route: startup recovery of jobs failed: {}", e.toString());
+        }
+    }
+
+    /** Once the application is ready, {@code PENDING} jobs start (a job already started loses its claim harmlessly). */
+    @EventListener(ApplicationReadyEvent.class)
+    public void onApplicationReady() {
+        try {
+            for (String id : services.jobs().pendingIds()) start(id);
+        } catch (SQLException | RuntimeException e) {
+            log.warn("Re-route: starting pending jobs failed: {}", e.toString());
         }
     }
 }

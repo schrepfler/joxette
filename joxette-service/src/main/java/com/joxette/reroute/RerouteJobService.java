@@ -130,7 +130,8 @@ public class RerouteJobService {
 
     /**
      * Sets {@code cancelRequested}. A job nothing is running ({@code PENDING}, {@code WAITING_CONFIG},
-     * {@code INTERRUPTED}) goes straight to {@code CANCELLED}; for a running one the runner moves it on.
+     * {@code INTERRUPTED}) goes straight to {@code CANCELLED}; a running one becomes {@code CANCELLING} and the runner
+     * ends it.
      */
     public RerouteJob cancel(String id) throws SQLException {
         synchronized (submitLock) {
@@ -143,6 +144,9 @@ public class RerouteJobService {
             // Conditional: a runner that claimed the job meanwhile wins and its row stays as it wrote it.
             jobs.transition(id, Set.of(RerouteStatus.PENDING, RerouteStatus.WAITING_CONFIG, RerouteStatus.INTERRUPTED),
                     RerouteStatus.CANCELLED, Instant.now());
+            // A running job shows CANCELLING until the runner ends it between chunks (spec 11.12)
+            jobs.transition(id, Set.of(RerouteStatus.RUNNING, RerouteStatus.WAITING_LOCK, RerouteStatus.WAITING_SINK,
+                    RerouteStatus.REBUILDING_KNOWN_ENTITIES), RerouteStatus.CANCELLING, null);
             return get(id);
         }
     }

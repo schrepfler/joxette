@@ -153,8 +153,19 @@ public final class ChunkDiff {
             .thenComparing(EntityInsert::recordedAt);
 
     public static ChunkChanges of(Desired desired, StoredRows stored, Skips skips) {
+        return of(desired, stored, skips, RerouteScope.BOTH);
+    }
+
+    /**
+     * The changes under {@code scope} (spec 11.2). Without {@code index} only {@code message_type}s change (see
+     * {@link #messageTypesOnly}); without {@code messageTypes} the general rows' {@code message_type} is left as stored
+     * (the apply doesn't write it) and only their metadata and {@code ix_stamp} are compared.
+     */
+    public static ChunkChanges of(Desired desired, StoredRows stored, Skips skips, RerouteScope scope) {
         Set<Position> touchable = new HashSet<>(desired.sourcePositions());
         touchable.removeAll(desired.kept());
+        if (!scope.index()) return messageTypesOnly(desired, stored, touchable);
+        boolean generalTypes = scope.messageTypes();
 
         // D after the skips, per (type, position); positions with a skipped row keep no metadata (11.6)
         Map<String, Map<Position, DesiredEntityRow>> wanted = new HashMap<>();
@@ -245,14 +256,15 @@ public final class ChunkDiff {
                 List<StoredGeneralRow> copies = stored.generalRows(g.pos());
                 boolean differs = false;
                 for (StoredGeneralRow s : copies) {
-                    differs |= !Objects.equals(g.messageType(), s.messageType()) || !sameJson(md, s.metadataJson())
+                    differs |= (generalTypes && !Objects.equals(g.messageType(), s.messageType()))
+                            || !sameJson(md, s.metadataJson())
                             || (rule.generalIxStamp() && !Objects.equals(ix, s.ixStamp()));
                 }
                 if (!differs) continue;
                 generalUpdates.add(new GeneralUpdate(g.pos(), g.messageType(), md, ix));
                 for (StoredGeneralRow s : copies) {
                     generalUpdated++;
-                    if (!Objects.equals(g.messageType(), s.messageType())) typesChanged++;
+                    if (generalTypes && !Objects.equals(g.messageType(), s.messageType())) typesChanged++;
                     if (md == null && s.metadataJson() != null) nulled++;
                 }
             }
@@ -261,6 +273,59 @@ public final class ChunkDiff {
         Counts counts = new Counts(deleted, inserts.size(), updated, idsChanged, generalUpdated, typesChanged, nulled,
                 erased, expired, truncated, desired.keptUnmatched(), desired.noSource());
         return new ChunkChanges(deletes, inserts, updates, generalUpdates, deltas, counts);
+    }
+
+    /**
+     * Scope {@code messageTypes} alone (spec 11.2): no entity row is deleted or inserted and no metadata changes. The
+     * general copies get D's label; a stored entity row gets D's {@code message_type} only where its (type, position,
+     * {@code entity_id}) equals the pinned winner and that winner's matcher is unnamed. Skips don't apply: nothing is
+     * written that ingest would have to have written.
+     */
+    private static ChunkChanges messageTypesOnly(Desired desired, StoredRows stored, Set<Position> touchable) {
+        List<EntityUpdate> updates = new ArrayList<>();
+        long updated = 0, typesChanged = 0;
+        Map<String, Map<Position, DesiredEntityRow>> winners = new HashMap<>();
+        for (DesiredEntityRow d : desired.entityRows()) {
+            if (d.inheritsLabel() && touchable.contains(d.pos())) {
+                winners.computeIfAbsent(d.type(), t -> new HashMap<>()).put(d.pos(), d);
+            }
+        }
+        for (String type : new java.util.TreeSet<>(winners.keySet())) {
+            if (!stored.routedTypes().contains(type)) {
+                throw new IllegalArgumentException("desired row of type " + type + ", not a routed type");
+            }
+            for (DesiredEntityRow d : winners.get(type).values().stream().sorted(Comparator.comparing(DesiredEntityRow::pos)).toList()) {
+                Map<Integer, Long> differingByBucket = new TreeMap<>();
+                for (StoredEntityRow s : stored.entityRows(type, d.pos())) {
+                    if (d.entityId().equals(s.entityId()) && !Objects.equals(d.messageType(), s.messageType())) {
+                        differingByBucket.merge(s.bucket(), 1L, Long::sum);
+                    }
+                }
+                differingByBucket.forEach((bucket, n) -> {
+                    // metadata is not written in this scope; the statement leaves the column alone
+                    updates.add(new EntityUpdate(type, d.pos(), d.entityId(), bucket, d.messageType(), null));
+                });
+                long n = differingByBucket.values().stream().mapToLong(Long::longValue).sum();
+                updated += n;
+                typesChanged += n;
+            }
+        }
+        List<GeneralUpdate> generalUpdates = new ArrayList<>();
+        long generalUpdated = 0;
+        if (!stored.entityOnly()) {
+            for (DesiredGeneralRow g : desired.generalRows()) {
+                if (!touchable.contains(g.pos())) continue;
+                List<StoredGeneralRow> copies = stored.generalRows(g.pos());
+                long differing = copies.stream().filter(c -> !Objects.equals(g.messageType(), c.messageType())).count();
+                if (differing == 0) continue;
+                generalUpdates.add(new GeneralUpdate(g.pos(), g.messageType(), null, null));
+                generalUpdated += copies.size();
+                typesChanged += differing;
+            }
+        }
+        Counts counts = new Counts(0, 0, updated, 0, generalUpdated, typesChanged, 0, 0, 0, 0, desired.keptUnmatched(),
+                desired.noSource());
+        return new ChunkChanges(List.of(), List.of(), updates, generalUpdates, Map.of(), counts);
     }
 
     /** Spec 11.6: new metadata only when it may be written and nothing of the message was skipped. */
