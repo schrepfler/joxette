@@ -291,6 +291,44 @@ class ChunkApplyTest {
         assertThat(scalar("SELECT max(snapshot_id) FROM lake.snapshots()")).isEqualTo(snapshot);
     }
 
+    /**
+     * A rollback that can't be confirmed fails the task (never a success-shaped outcome), so the maintenance task's own
+     * rollback runs: the drain connection ends in autocommit with no open transaction, the apply's writes are gone and
+     * the next recorder batch commits on its own.
+     */
+    @Test
+    void rollbackFailureFailsTheTaskAndLeavesNoOpenTransaction() throws Exception {
+        start();
+        recordFixture();
+        switchToR2();
+        long snapshot = scalar("SELECT max(snapshot_id) FROM lake.snapshots()");
+        Planned p = plan();
+        ChunkApply apply = chunkApply();
+        apply.rollbackAction(c -> {
+            throw new SQLException("rollback refused (test)");
+        });
+
+        // TooSlow after BEGIN and the reads: its rollback is refused, the transaction stays open
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> apply.apply(p.input(), p.chunk(), Duration.ofMillis(1)))
+                .isInstanceOf(ChunkApply.RollbackFailed.class)
+                .hasMessageContaining("could not roll back");
+
+        Boolean clean = channel.submitMaintenance("probe", c -> {
+            boolean autoCommit = c.getAutoCommit();
+            try (Statement st = c.createStatement()) {
+                st.execute("BEGIN TRANSACTION");   // fails when a transaction is still open
+                st.execute("ROLLBACK");
+            }
+            return autoCommit;
+        }).result().get(10, TimeUnit.SECONDS);
+        assertThat(clean).isTrue();
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'o%'")).isEqualTo(7);
+        assertThat(scalar("SELECT max(snapshot_id) FROM lake.snapshots()")).isEqualTo(snapshot);
+        record(List.of(rec(60, "o60", "a60", "Created")));
+        assertThat(scalar("SELECT count(*) FROM lake.main.general_feed WHERE kafka_offset = 60")).isEqualTo(1);
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'a60'")).isEqualTo(1);
+    }
+
     @Test
     void watchdogCancelsLongStatement() throws Exception {
         start();

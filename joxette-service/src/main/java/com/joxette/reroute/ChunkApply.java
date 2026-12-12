@@ -326,9 +326,16 @@ public class ChunkApply {
             run.ending = true;
             log.debug("Re-route chunk of {} applied: {}", in.topic(), changes.counts());
             return new ApplyOutcome.Applied(changes, snapshotAfterCommit(raw));
+        } catch (RollbackFailed e) {
+            throw e;   // the transaction may still be open: fail the task, so runOn rolls back again
         } catch (Exception e) {
             run.ending = true;
-            rollback(raw);
+            try {
+                rollback(raw);
+            } catch (RollbackFailed rf) {
+                rf.addSuppressed(e);
+                throw rf;
+            }
             if (run.cancelRequested) return new ApplyOutcome.TooSlow(true);
             if (DuckDbErrors.isCommitConflict(e)) return new ApplyOutcome.Conflict(e.getMessage());
             if (e instanceof SQLException se) throw se;
@@ -345,10 +352,32 @@ public class ChunkApply {
         return perStatement * left <= deadline.remainingNanos();
     }
 
-    private static ApplyOutcome end(Connection raw, Run run, ApplyOutcome outcome) {
+    private ApplyOutcome end(Connection raw, Run run, ApplyOutcome outcome) throws RollbackFailed {
         run.ending = true;
         rollback(raw);
         return outcome;
+    }
+
+    /**
+     * The task's transaction could not be rolled back: it may still be open on the drain connection. Thrown out of the
+     * task (never turned into an outcome), so {@code MaintenanceTask.runOn} rolls back again before the drain goes on
+     * and the job sees a failure.
+     */
+    static final class RollbackFailed extends SQLException {
+        RollbackFailed(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /** Rolls back the connection; a test seam makes it fail. */
+    interface Rollback {
+        void run(Connection conn) throws SQLException;
+    }
+
+    private volatile Rollback rollbackAction = Connection::rollback;
+
+    void rollbackAction(Rollback action) {
+        this.rollbackAction = action;
     }
 
     private static Set<String> inScopeTables(Input in) {
@@ -597,18 +626,23 @@ public class ChunkApply {
         }
     }
 
-    /** Rolls back the task's transaction, if any; a second try covers a stray interrupt landing on the first. */
-    private static void rollback(Connection raw) {
+    /**
+     * Rolls back the task's transaction, if any; a second try covers a stray interrupt landing on the first. Throws
+     * {@link RollbackFailed} when neither attempt is confirmed, so the open transaction is never left behind silently.
+     */
+    private void rollback(Connection raw) throws RollbackFailed {
+        SQLException last = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                raw.rollback();
+                rollbackAction.run(raw);
                 return;
             } catch (SQLException e) {
-                String msg = String.valueOf(e.getMessage());
-                if (msg.contains("no transaction is active")) return;
-                if (attempt == 1) log.warn("Re-route chunk apply could not roll back: {}", msg);
+                if (String.valueOf(e.getMessage()).contains("no transaction is active")) return;
+                if (last != null) e.addSuppressed(last);
+                last = e;
             }
         }
+        throw new RollbackFailed("re-route chunk apply could not roll back its transaction: " + last.getMessage(), last);
     }
 
     private static void setNullable(PreparedStatement ps, int i, String value) throws SQLException {
