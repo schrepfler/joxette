@@ -11,7 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -47,6 +47,7 @@ class StreamTimelineServerTimingTest {
     MockMvc off;
     MockMvc on;
     MockMvc onTimingOut;
+    MockMvc offTimingOut;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -66,10 +67,11 @@ class StreamTimelineServerTimingTest {
         JoxetteProperties flagOff = new JoxetteProperties();
         JoxetteProperties flagOn = new JoxetteProperties();
         flagOn.getTimeline().setServerTiming(true);
-        JsonMapper json = JsonMapper.builder().build();
+        JsonMapper json = appMapper();
         off = mvc(service(executor), flagOff, json);
         on = mvc(service(executor), flagOn, json);
         onTimingOut = mvc(service(slowExecutor), flagOn, json);
+        offTimingOut = mvc(service(slowExecutor), flagOff, json);
     }
 
     @AfterEach
@@ -79,6 +81,14 @@ class StreamTimelineServerTimingTest {
         slowExecutor.close();
         executorBase.close();
         shared.close();
+    }
+
+    /** The application's mapper configuration: Boot's ProblemDetail mixin plus OpenApiConfig's customizer. */
+    static JsonMapper appMapper() {
+        JsonMapper.Builder b = JsonMapper.builder().addMixIn(org.springframework.http.ProblemDetail.class,
+                org.springframework.http.converter.json.ProblemDetailJacksonMixin.class);
+        new com.joxette.config.OpenApiConfig().joxetteJsonMapperBuilderCustomizer().customize(b);
+        return b.build();
     }
 
     private static StreamService service(StreamQueryExecutor ex) {
@@ -91,8 +101,12 @@ class StreamTimelineServerTimingTest {
     private MockMvc mvc(StreamService service, JoxetteProperties props, JsonMapper json) {
         return MockMvcBuilders.standaloneSetup(
                         new StreamTimelineController(service, mock(StreamFollowService.class), registry, props, json))
+                .setMessageConverters(new org.springframework.http.converter.ByteArrayHttpMessageConverter(),
+                        new org.springframework.http.converter.json.JacksonJsonHttpMessageConverter(json))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
+
+    static String[] endpoints() { return ENDPOINTS; }
 
     static final String[] ENDPOINTS = {
             "/timeline/density?topics=orders.events&lanesBy=topic&step=60" + WINDOW,
@@ -103,28 +117,17 @@ class StreamTimelineServerTimingTest {
             "/timeline/header-keys?topics=orders.events" + WINDOW};
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "/timeline/density?topics=orders.events&lanesBy=topic&step=60" + WINDOW,
-            "/timeline/events?topics=orders.events&limit=50" + WINDOW,
-            "/timeline/values?topics=orders.events&dim=partition" + WINDOW,
-            "/timeline/range?topics=orders.events",
-            "/timeline/fields?topics=orders.events" + WINDOW,
-            "/timeline/header-keys?topics=orders.events" + WINDOW})
-    void flagOffIsUnchanged(String url) throws Exception {
+    @MethodSource("endpoints")
+    void flagOffHasNoHeaderAndTheSameBodyAsFlagOn(String url) throws Exception {
         MockHttpServletResponse r = off.perform(get(url)).andReturn().getResponse();
+        MockHttpServletResponse timed = on.perform(get(url)).andReturn().getResponse();
         assertThat(r.getStatus()).isEqualTo(200);
         assertThat(r.getHeader("Server-Timing")).isNull();
-        assertThat(r.getContentAsString()).isNotBlank();
+        assertThat(r.getContentAsByteArray()).isNotEmpty().isEqualTo(timed.getContentAsByteArray());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {
-            "/timeline/density?topics=orders.events&lanesBy=topic&step=60" + WINDOW,
-            "/timeline/events?topics=orders.events&limit=50" + WINDOW,
-            "/timeline/values?topics=orders.events&dim=partition" + WINDOW,
-            "/timeline/range?topics=orders.events",
-            "/timeline/fields?topics=orders.events" + WINDOW,
-            "/timeline/header-keys?topics=orders.events" + WINDOW})
+    @MethodSource("endpoints")
     void flagOnAddsTheHeaderAndKeepsTheBodyIdentical(String url) throws Exception {
         MockHttpServletResponse base = off.perform(get(url)).andReturn().getResponse();
         MockHttpServletResponse timed = on.perform(get(url)).andReturn().getResponse();
@@ -145,22 +148,40 @@ class StreamTimelineServerTimingTest {
         assertThat(Double.parseDouble(m.group(2))).as("query").isGreaterThan(0);
     }
 
+    @ParameterizedTest
+    @MethodSource("endpoints")
+    void anAcceptThatExcludesJsonGetsTheSameStatusWithTheFlagOnAndOff(String url) throws Exception {
+        int expected = off.perform(get(url).accept("text/plain")).andReturn().getResponse().getStatus();
+        assertThat(expected).isEqualTo(406);
+        assertThat(on.perform(get(url).accept("text/plain")).andReturn().getResponse().getStatus()).isEqualTo(406);
+    }
+
     @Test
     void errorsKeepTheirBody() throws Exception {
         String badStep = "/timeline/density?topics=orders.events&lanesBy=topic&step=0" + WINDOW;
         String ok = "/timeline/density?topics=orders.events&lanesBy=topic&step=60" + WINDOW;
 
-        MockHttpServletResponse expected400 = off.perform(get(badStep)).andReturn().getResponse();
-        MockHttpServletResponse got400 = on.perform(get(badStep)).andReturn().getResponse();
-        assertThat(got400.getStatus()).isEqualTo(400);
-        assertThat(got400.getContentType()).contains("problem+json");
-        assertThat(got400.getContentAsString()).contains("\"errorCode\"");
-        assertThat(got400.getStatus()).isEqualTo(expected400.getStatus());
+        MockHttpServletResponse off400 = off.perform(get(badStep)).andReturn().getResponse();
+        MockHttpServletResponse on400 = on.perform(get(badStep)).andReturn().getResponse();
+        assertThat(on400.getStatus()).isEqualTo(400);
+        assertThat(on400.getContentType()).contains("problem+json");
+        assertThat(problem(on400)).isEqualTo(problem(off400)).containsKey("errorCode");
 
-        MockHttpServletResponse got503 = onTimingOut.perform(get(ok)).andReturn().getResponse();
-        assertThat(got503.getStatus()).isEqualTo(503);
-        assertThat(got503.getContentType()).contains("problem+json");
-        assertThat(got503.getContentAsString()).contains("\"errorCode\"");
+        MockHttpServletResponse off503 = offTimingOut.perform(get(ok)).andReturn().getResponse();
+        MockHttpServletResponse on503 = onTimingOut.perform(get(ok)).andReturn().getResponse();
+        assertThat(on503.getStatus()).isEqualTo(503);
+        assertThat(on503.getContentType()).contains("problem+json");
+        assertThat(problem(on503)).isEqualTo(problem(off503)).containsKey("errorCode");
+    }
+
+    /** The ProblemDetail without its volatile fields (timestamp, traceId, and which of queued/running timed out). */
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, Object> problem(MockHttpServletResponse r) throws Exception {
+        java.util.Map<String, Object> m = new java.util.TreeMap<>(appMapper().readValue(r.getContentAsString(), java.util.Map.class));
+        m.remove("timestamp");
+        m.remove("traceId");
+        m.computeIfPresent("detail", (k, v) -> v.toString().replaceAll("\\((queued|running)\\)", "(x)"));
+        return m;
     }
 
     @Test
@@ -168,7 +189,7 @@ class StreamTimelineServerTimingTest {
         StreamFollowService follow = mock(StreamFollowService.class);
         when(follow.open(any(), any())).thenReturn(mock(StreamFollowSession.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new StreamTimelineController(service(executor), follow, registry,
-                propsOn(), JsonMapper.builder().build())).setControllerAdvice(new GlobalExceptionHandler()).build();
+                propsOn(), appMapper())).setControllerAdvice(new GlobalExceptionHandler()).build();
         MockHttpServletResponse r = mvc.perform(get("/timeline/follow?topics=orders.events")).andReturn().getResponse();
         assertThat(r.getHeader("Server-Timing")).isNull();
     }

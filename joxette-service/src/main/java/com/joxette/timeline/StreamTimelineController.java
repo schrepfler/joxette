@@ -62,8 +62,10 @@ public class StreamTimelineController {
      * body itself with the application mapper (same bytes Spring would write) and adds {@code Server-Timing}. Errors
      * propagate untouched.
      */
-    private <T> ResponseEntity<?> respond(Supplier<T> call) {
+    private <T> ResponseEntity<?> respond(Supplier<T> call) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+        // json == null: the 3-argument constructor (no mapper), which never times.
         if (!properties.getTimeline().isServerTiming() || json == null) return ResponseEntity.ok(call.get());
+        requireJsonAcceptable();
         RequestTiming timing = new RequestTiming();
         T body = RequestTiming.measure(timing, call);
         long t0 = System.nanoTime();
@@ -73,6 +75,18 @@ public class StreamTimelineController {
                 .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .header("Server-Timing", timing.header())
                 .body(bytes);
+    }
+
+    /** The flag-on path writes bytes itself, so repeat the 406 Spring's negotiation gives a request that excludes JSON. */
+    private static void requireJsonAcceptable() throws org.springframework.web.HttpMediaTypeNotAcceptableException {
+        if (!(org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+                instanceof org.springframework.web.context.request.ServletRequestAttributes attrs)) return;
+        java.util.Enumeration<String> accepts = attrs.getRequest().getHeaders(HttpHeaders.ACCEPT);
+        if (accepts == null || !accepts.hasMoreElements()) return;
+        java.util.List<MediaType> acceptable = MediaType.parseMediaTypes(java.util.Collections.list(accepts));
+        if (acceptable.stream().noneMatch(m -> m.isCompatibleWith(MediaType.APPLICATION_JSON))) {
+            throw new org.springframework.web.HttpMediaTypeNotAcceptableException(java.util.List.of(MediaType.APPLICATION_JSON));
+        }
     }
 
     @Operation(summary = "Event counts per lane, colour and bucket",
@@ -97,7 +111,7 @@ public class StreamTimelineController {
             @RequestParam Instant from,
             @RequestParam Instant to,
             @Parameter(description = "Bucket width in seconds (>= 1)") @RequestParam long step,
-            HttpServletRequest request) {
+            HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy,
                 request.getParameterValues("filter"), request.getParameterValues("pinned"), from, to);
         return respond(() -> service.density(q, step));
@@ -126,7 +140,7 @@ public class StreamTimelineController {
             @RequestParam(defaultValue = "2000") int limit,
             @RequestParam(required = false) String cursor,
             @RequestParam(required = false) String find,
-            HttpServletRequest request) {
+            HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, lanesBy, colourBy, request.getParameterValues("filter"), null,
                 request.getParameterValues("dim"), from, to);
         return respond(() -> service.events(q, limit, cursor, StreamFind.parse(find)));
@@ -145,7 +159,7 @@ public class StreamTimelineController {
             @RequestParam Instant from,
             @RequestParam Instant to,
             @Parameter(description = "Rows to sample, newest first (1-5000)")
-            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample) {
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_FIELDS_SAMPLE) int sample) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         return respond(() -> service.fields(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), sample));
     }
 
@@ -168,7 +182,7 @@ public class StreamTimelineController {
             @RequestParam Instant from,
             @RequestParam Instant to,
             @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_VALUES) int limit,
-            HttpServletRequest request) {
+            HttpServletRequest request) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         StreamQuery q = StreamQuery.of(topics, entity, entityType, null, null, request.getParameterValues("filter"), null, from, to);
         return respond(() -> service.values(q.source(), StreamDimension.filterKey(dim, "dim"), q.filters(), prefix, limit, from, to));
     }
@@ -189,7 +203,7 @@ public class StreamTimelineController {
             @Parameter(description = "Case-insensitive substring of the key, at most 128 characters; scans every row of the window")
             @RequestParam(required = false) String q,
             @Parameter(description = "Keys to return (1-50)")
-            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit) {
+            @RequestParam(defaultValue = "" + StreamLimits.DEFAULT_HEADER_KEYS) int limit) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         return respond(() -> service.headerKeys(StreamQuery.of(topics, entity, entityType, null, null, null, null, from, to), q, limit));
     }
 
@@ -215,7 +229,7 @@ public class StreamTimelineController {
     public ResponseEntity<?> range(
             @Parameter(description = "Comma-separated recorded topics (1-20)") @RequestParam(required = false) String topics,
             @Parameter(description = "<entityType>:<entityId>") @RequestParam(required = false) String entity,
-            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType) {
+            @Parameter(description = "<entityType>: every entity of one type") @RequestParam(required = false) String entityType) throws org.springframework.web.HttpMediaTypeNotAcceptableException {
         return respond(() -> service.range(StreamSource.parse(topics, entity, entityType)));
     }
 
