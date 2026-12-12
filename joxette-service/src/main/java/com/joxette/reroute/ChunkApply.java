@@ -150,7 +150,10 @@ public class ChunkApply {
         /** Rolled back for the budget; {@code cancelled}: the watchdog cancelled a statement. Halve the chunk. */
         record TooSlow(boolean cancelled) implements ApplyOutcome {}
 
-        /** The commit lost a DuckLake conflict and was rolled back: retry with backoff. */
+        /**
+         * The apply lost a race to another writer and was rolled back (a DuckLake commit conflict, or a delete file a
+         * concurrent flush removed): retry with backoff.
+         */
         record Conflict(String message) implements ApplyOutcome {}
 
         /**
@@ -381,11 +384,21 @@ public class ChunkApply {
                 throw rf;
             }
             if (run.cancelRequested) return new ApplyOutcome.TooSlow(true);
-            if (DuckDbErrors.isCommitConflict(e)) return new ApplyOutcome.Conflict(e.getMessage());
+            if (isRetryableConflict(e)) return new ApplyOutcome.Conflict(e.getMessage());
             if (e instanceof SQLException se) throw se;
             if (e instanceof RuntimeException re) throw re;
             throw new SQLException("re-route chunk apply failed", e);
         }
+    }
+
+    /**
+     * A race lost to another writer, rolled back and safe to run again: a DuckLake commit conflict, or a delete file a
+     * concurrent {@code ducklake_flush_inlined_data} removed while this transaction read the snapshot listing it (the
+     * lock-free flushes of compaction runs and rebuilds). {@link ChangeCheck} ignores flushes and confirms flushed
+     * deletes, so the retry re-checks correctly.
+     */
+    static boolean isRetryableConflict(Throwable e) {
+        return DuckDbErrors.isCommitConflict(e) || DuckDbErrors.isRemovedDeleteFile(e);
     }
 
     /** Whether {@code left} more statements fit what is left of the budget at the pace of the {@code done} ones. */

@@ -137,6 +137,24 @@ public final class DuckDbErrors {
         return false;
     }
 
+    /**
+     * Returns {@code true} when {@code t} (or any cause in its chain) is a read of a DuckLake delete file that is gone:
+     * {@code "IO Error: Cannot open file \"…-delete.parquet\": No such file or directory"}. A concurrent
+     * {@code ducklake_flush_inlined_data} rewrites a table's delete files while another transaction still reads the
+     * older snapshot that lists them. Like a commit conflict, the transaction loses a race with another writer and is
+     * rolled back; running it again on a fresh snapshot sees the flushed files.
+     */
+    public static boolean isRemovedDeleteFile(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            String msg = cur.getMessage();
+            if (cur instanceof SQLException && msg != null
+                    && msg.contains("Cannot open file") && msg.contains("-delete.parquet")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // -------------------------------------------------------------------------
     // Aborted-transaction detection
     // -------------------------------------------------------------------------

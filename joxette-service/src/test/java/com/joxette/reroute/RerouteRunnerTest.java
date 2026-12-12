@@ -435,7 +435,8 @@ class RerouteRunnerTest {
      * held until it ends). Injected through ChunkApply's hook; the drain is blocked for the enqueue failure.
      */
     @ParameterizedTest(name = "{0}")
-    @CsvSource({"CONFLICT, INTERRUPTED, max-chunk-attempts", "TOO_SLOW, FAILED, chunk-too-slow",
+    @CsvSource({"CONFLICT, INTERRUPTED, max-chunk-attempts", "FLUSH_CONFLICT, INTERRUPTED, max-chunk-attempts",
+            "TOO_SLOW, FAILED, chunk-too-slow",
             "ENQUEUE_FAILED, INTERRUPTED, enqueue-failures", "UNFINISHED, INTERRUPTED, apply-unfinished"})
     void applyOutcomes(String injected, RerouteStatus status, String reason) throws Exception {
         JoxetteProperties.Reroute r = props.getReroute();
@@ -451,6 +452,11 @@ class RerouteRunnerTest {
             case "CONFLICT" -> chunkApply.afterChangeCheck((c, w) -> {
                 applies.incrementAndGet();
                 throw new SQLException("TransactionContext Error: Transaction conflict: injected");
+            });
+            case "FLUSH_CONFLICT" -> chunkApply.afterChangeCheck((c, w) -> {   // review S1: retried as a conflict
+                applies.incrementAndGet();
+                throw new SQLException("IO Error: Cannot open file \"" + dir.resolve("files/main/entity_order/"
+                        + "ducklake-0193-delete.parquet") + "\": No such file or directory");
             });
             case "TOO_SLOW" -> {
                 r.setPauseMax(Duration.ofMillis(20));
@@ -492,7 +498,7 @@ class RerouteRunnerTest {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(locks.listActiveLocks()).isEmpty());
         assertThat(entityIds().get(1L)).isEqualTo("o1,o1");   // nothing was applied
         switch (injected) {
-            case "CONFLICT" -> {
+            case "CONFLICT", "FLUSH_CONFLICT" -> {
                 assertThat(done.counts().conflictRetries()).isEqualTo(8);
                 assertThat(applies.get()).isEqualTo(8);
             }

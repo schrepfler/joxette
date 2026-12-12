@@ -187,4 +187,25 @@ class DuckDbErrorsTest {
         assertThat(DuckDbErrors.isCommitConflict(plain(message))).isFalse();
         assertThat(DuckDbErrors.isCommitConflict(null)).isFalse();
     }
+
+    /** Review S1: a delete file a concurrent flush removed (read through an older snapshot) is a lost race, retryable. */
+    @ParameterizedTest(name = "[{index}] {0} -> {1}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "IO Error: Cannot open file \"/data/main/entity_order/ducklake-0193-delete.parquet\": No such file or directory|true",
+            "IO Error: Cannot open file \"s3://b/main/general_feed/epoch_day=1/ducklake-01-delete.parquet\": HTTP 404|true",
+            "IO Error: Cannot open file \"/data/main/entity_order/ducklake-0193.parquet\": No such file or directory|false",
+            "IO Error: Cannot open file \"/tmp/joxette.ducklake.wal\": Permission denied|false",
+            "Catalog Error: Table with name ducklake-1-delete.parquet does not exist|false",
+            "TransactionContext Error: Transaction conflict: injected|false"})
+    void aRemovedDeleteFileIsRecognised(String message, boolean removed) {
+        assertThat(DuckDbErrors.isRemovedDeleteFile(plain(message))).isEqualTo(removed);
+        assertThat(DuckDbErrors.isRemovedDeleteFile(new RuntimeException("wrapped", plain(message)))).isEqualTo(removed);
+    }
+
+    @org.junit.jupiter.api.Test
+    void aRemovedDeleteFileNeedsAnSqlException() {
+        assertThat(DuckDbErrors.isRemovedDeleteFile(null)).isFalse();
+        assertThat(DuckDbErrors.isRemovedDeleteFile(new IllegalStateException(
+                "Cannot open file \"x-delete.parquet\""))).isFalse();
+    }
 }
