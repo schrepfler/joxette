@@ -477,7 +477,8 @@ recorded earlier.
   inserted or updated are checked against the erasure ledger (one `synchronized(duckDB)` block) and the registry rows of
   ids erased meanwhile are deleted: an erased id is never registered again. Results are approximate
   (`knownEntitiesApproximate`), and `knownEntitiesStale` is set when the final rebuild failed (the job still ends
-  `SUCCEEDED`).
+  `SUCCEEDED`) or when a chunk apply outlived its watchdog (`INTERRUPTED apply-unfinished`: if it commits later, its
+  deltas are never written).
 - Re-routed rows are history: they are not published on the live recording bus.
 - Job model, statuses and `error.reason` codes: CLAUDE.md "Rebuild / re-route jobs"; benchmark:
   `docs/benchmarks/2026-12-12-rebuild.md`.

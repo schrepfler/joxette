@@ -487,6 +487,8 @@ class RerouteRunnerTest {
             String id = submit(false);
             done = awaitStatus(id, status);
             assertThat(done.error().reason()).isEqualTo(reason);
+            // review S2: an apply still running when the job ended may commit later without its deltas
+            assertThat(done.knownEntitiesStale()).isEqualTo(injected.equals("UNFINISHED"));
             if (injected.equals("UNFINISHED")) {
                 assertThat(locks.listActiveLocks()).isNotEmpty();
             } else {

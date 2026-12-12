@@ -25,7 +25,9 @@ import java.util.concurrent.RejectedExecutionException;
  *   <li>{@code Conflict}: retry with backoff (from {@code conflict-backoff}, doubling) 5 times, then halve; after
  *       {@code max-chunk-attempts} conflicts on one chunk the job is {@code INTERRUPTED};</li>
  *   <li>enqueue failure (maintenance queue full): after {@code max-enqueue-failures} in a row, {@code INTERRUPTED};</li>
- *   <li>{@code Unfinished}: the locks are released when the apply ends; the job is {@code INTERRUPTED}.</li>
+ *   <li>{@code Unfinished}: the locks are released when the apply ends; the job is {@code INTERRUPTED}, with
+ *       {@code knownEntitiesStale} unless the apply already ended without committing (if it commits later, its deltas
+ *       are never written).</li>
  * </ul>
  */
 final class ChunkStep {
@@ -197,6 +199,12 @@ final class ChunkStep {
             if (outcome instanceof ApplyOutcome.Unfinished u) {
                 releaseNow = false;
                 job.locks.releaseWhen(u.ended());
+                // It may still commit after the job ended: its known_entities deltas would never be written (a resume
+                // re-plans the chunk to no change). Unless it already ended without committing, the counts are stale.
+                if (mayStillCommit(u)) {
+                    job.markStale("a chunk apply outlived its watchdog; if it commits, its known_entities deltas are "
+                            + "not written");
+                }
                 if (Thread.interrupted()) throw new InterruptedException("interrupted during a chunk apply");
                 throw new Stop(RerouteStatus.INTERRUPTED, "apply-unfinished", "a chunk apply was still running "
                         + s.settings().getApplyEndWait() + " after it was cancelled; its locks are released when it ends");
@@ -206,6 +214,14 @@ final class ChunkStep {
             job.applyEnded();
             if (releaseNow) job.locks.releaseAll();
         }
+    }
+
+    /** False only when the apply already ended with an outcome other than {@code Applied}. */
+    private static boolean mayStillCommit(ApplyOutcome.Unfinished u) {
+        java.util.concurrent.CompletableFuture<ApplyOutcome> ended = u.ended();
+        if (!ended.isDone()) return true;
+        if (ended.isCompletedExceptionally()) return false;   // failed or cancelled: rolled back
+        return ended.join() instanceof ApplyOutcome.Applied;
     }
 
     private void applied(ApplyOutcome.Applied a, int messagesRead, ReroutePlanner.Chunk chunk, Instant planned, long t0)
