@@ -222,8 +222,9 @@ public class RerouteJobService {
     public record Estimate(long messages, long estimatedSeconds, long messagesPerHour) {}
 
     /**
-     * Counts the distinct positions the job's source holds in the window (or the whole topic) without touching the
-     * shared connection; a source with no table yet counts 0. Same topic and window validation as a submit.
+     * Counts the messages the job's source holds in the window (or the whole topic) without touching the shared
+     * connection: general-table rows (at-least-once duplicates included), or for an entity_only topic the distinct
+     * positions across its entity tables; a source with no table yet counts 0. Same topic and window validation as a submit.
      */
     public Estimate estimate(RerouteRequest req) throws SQLException {
         if (req == null) throw ValidationException.field("body", "is required");
