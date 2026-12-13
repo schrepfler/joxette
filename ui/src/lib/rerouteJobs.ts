@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { API_V1_BASE, configApi } from '../api/client'
 import { ApiProblem, isProblem, type ProblemBody } from '../api/ruleEditor'
 
@@ -181,5 +181,6 @@ export function useRerouteEstimate(topic: string, range: EstimateRange | null) {
     enabled: topic !== '' && range != null,
     retry: false,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
   })
 }

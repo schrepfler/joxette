@@ -30,6 +30,8 @@ class ChunkSizerTest {
             // floor >= budget: today's formula
             "2000,  2500, 2000, 2000, 50000, 800",
             "2000,  2000, 2000, 2000, 50000, 1000",
+            // floor near the budget: T is capped at 75 % of it (1500 ms), so 2000 msgs at 1900 ms fit 1579
+            "2000,  1900, 1900, 2000, 50000, 1579",
     })
     void nextAccountsForFixedApplyCost(int current, long elapsedMs, long floorMs, long budgetMs, int cap, int next) {
         assertThat(ChunkSizer.next(current, Duration.ofMillis(elapsedMs), Duration.ofMillis(floorMs),
@@ -64,7 +66,7 @@ class ChunkSizerTest {
     @Test
     void proportionalCostSettlesWithinBudget() {
         java.util.List<Integer> sizes = loop(0, 0.5, 2000, 12);
-        assertThat(sizes).allSatisfy(n -> assertThat(0.5 * n).isLessThanOrEqualTo(2000.0));
+        assertThat(sizes).allSatisfy(n -> assertThat(0.5 * n).isLessThanOrEqualTo(0.8 * 2000.0));
         assertThat(sizes.subList(6, 12)).containsOnly(sizes.get(11));
     }
 

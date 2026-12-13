@@ -156,6 +156,64 @@ class InlinedFlusherTest {
     }
 
     @Test
+    void flush_doesNotRetryAfterOneSlowConflictingAttempt() throws Exception {
+        CompactionLockManager spied = spy(locks);
+        AtomicInteger attempts = new AtomicInteger();
+        long[] now = {0};
+        InlinedFlusher.FlushCall slow = (c, table) -> {
+            attempts.incrementAndGet();
+            now[0] += 2_000_000_000L; // the losing attempt took RETRY_IF_ATTEMPT_UNDER
+            throw new SQLException(CONFLICT);
+        };
+        InlinedFlusher.FlushResult result = new InlinedFlusher(spied, slow, () -> now[0])
+                .flush(conn, List.of("general_alpha"));
+
+        assertThat(attempts).hasValue(1);
+        assertThat(result.conflictRetries()).isZero();
+        assertThat(result.failed()).containsExactly("general_alpha");
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isEqualTo(20);
+        verify(spied, times(1)).releaseExclusive("topic:general_alpha");
+    }
+
+    @Test
+    void flush_stopsRetryingOnceTheTotalRetryTimeWouldExceedTheCap() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        long[] now = {0};
+        // every clock read advances 1.9 s: each attempt looks fast (1.9 s) but the table's total time grows
+        InlinedFlusher.FlushCall conflicting = (c, table) -> {
+            attempts.incrementAndGet();
+            throw new SQLException(CONFLICT);
+        };
+        InlinedFlusher.FlushResult result = new InlinedFlusher(locks, conflicting, () -> now[0] += 1_900_000_000L)
+                .flush(conn, List.of("general_alpha"));
+
+        assertThat(attempts.get()).isLessThan(InlinedFlusher.MAX_ATTEMPTS).isEqualTo(3);
+        assertThat(result.conflictRetries()).isEqualTo(2);
+        assertThat(result.failed()).containsExactly("general_alpha");
+    }
+
+    @Test
+    void flush_onInterrupt_stopsTheRemainingTables_andRestoresTheFlag() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        InlinedFlusher.FlushCall interrupting = (c, table) -> {
+            attempts.incrementAndGet();
+            Thread.currentThread().interrupt();
+            throw new SQLException(CONFLICT);
+        };
+        try {
+            InlinedFlusher.FlushResult result = new InlinedFlusher(locks, interrupting)
+                    .flush(conn, List.of("general_alpha", "general_beta"));
+
+            assertThat(attempts).hasValue(1);
+            assertThat(result.failed()).containsExactly("general_alpha");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_beta")).isEqualTo(20);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void lakeMainTables_listsTheLakeTables() throws Exception {
         assertThat(InlinedFlusher.lakeMainTables(conn)).contains("general_alpha", "general_beta");
     }

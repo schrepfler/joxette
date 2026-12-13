@@ -43,7 +43,7 @@ public class RerouteJobController {
     }
 
     @Operation(summary = "Estimate a job's size",
-            description = "Distinct source messages of the window (or the whole topic) and the time they take at "
+            description = "Source messages (distinct positions for entity_only topics) of the window (or the whole topic) and the time they take at "
                     + "joxette.reroute.estimate-messages-per-hour. 400 on an invalid window or topic. A read: no API key.")
     @GetMapping("/estimate")
     public RerouteJobService.Estimate estimateRerouteJob(@RequestParam String topic,

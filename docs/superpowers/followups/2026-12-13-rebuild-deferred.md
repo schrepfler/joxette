@@ -27,7 +27,9 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 **Fixed on rebuild-followups-2 (2026-12-13):**
 - An inlined flush that loses a commit conflict is retried (`ee871956`); see the new open item below for why it does
   not help against a live recorder on latency storage.
-- The dialog now has a duration estimate line (`dc4db10e`, `b6b4fa59`).
+- The dialog now has a duration estimate line (`dc4db10e`, `b6b4fa59`). Known limits: aborting the request in the UI
+  does not stop the server query (bounded to 10 s and 2 slots), and a whole-topic estimate of an `entity_only` topic on
+  large tables may hit the 10 s limit: 503, no line.
 - `chunk-messages` validated (kept at 50 000), `flush-rows` (kept at 20 000) and `estimate-messages-per-hour` (kept at
   350 000) decided from measurements, including P1 latency (docs/benchmarks/2026-12-12-rebuild.md, "Latency profile P1").
 - The chunk sizer collapsed at P1 (fixed per-apply cost); it now learns the floor (`c5a63a92`, `c16d53cd`).
@@ -36,8 +38,9 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 **Open:**
 - Non-pausing flushes cannot win against a live recorder on latency storage (pre-existing, important). Threshold, cron,
   `POST /cassettes/topics/{topic}/compact` and rebuild flushes take about 50 s at P1 while the recorder commits every
-  ~250 ms, so they lose the commit conflict every time; the conflict retry repeats the doomed upload up to 4 times
-  (about 3.5 min per run, holding the compaction locks). Evidence: run (b), 6 threshold runs of ~230 s that flushed
+  ~250 ms, so they lose the commit conflict every time. The conflict retry is now bounded (retried only while the lost
+  attempt took < 2 s and ≤ 10 s in all per table), so a doomed upload is no longer repeated while holding the
+  compaction locks; the root cause remains open. Evidence: run (b), 6 threshold runs of ~230 s that flushed
   nothing, 1 376 s of `WAITING_LOCK`. Options: run threshold/cron flushes as write-channel maintenance tasks (pausing
   recording, like `JobFlush`); stop retrying when the attempt took far longer than the recorder's commit interval; or
   find a DuckLake flush that does not conflict with appends.

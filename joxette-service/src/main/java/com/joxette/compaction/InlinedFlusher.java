@@ -12,6 +12,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.function.LongSupplier;
 
 /**
  * Flushes the inlined rows of {@code lake.main} tables to Parquet, one table at a time, each under its compaction lock.
@@ -42,17 +43,27 @@ public class InlinedFlusher {
     static final int MAX_ATTEMPTS = 4;
     /** Sleep before the first retry; doubles per retry. */
     static final long FIRST_BACKOFF_MS = 100;
+    /** A lost attempt is retried only if it took less than this; a slow loser would just lose again. */
+    static final long RETRY_IF_ATTEMPT_UNDER_MS = 2_000;
+    /** Upper bound on one table's time since its first attempt, including the next backoff, for a retry. */
+    static final long MAX_RETRY_TIME_MS = 10_000;
 
     private final CompactionLockManager locks;
     private final FlushCall call;
+    private final LongSupplier nanoTime;
 
     public InlinedFlusher(CompactionLockManager locks) {
         this(locks, InlinedFlusher::flushTable);
     }
 
     InlinedFlusher(CompactionLockManager locks, FlushCall call) {
+        this(locks, call, System::nanoTime);
+    }
+
+    InlinedFlusher(CompactionLockManager locks, FlushCall call, LongSupplier nanoTime) {
         this.locks = locks;
         this.call = call;
+        this.nanoTime = nanoTime;
     }
 
     /**
@@ -65,6 +76,7 @@ public class InlinedFlusher {
         List<String> skipped = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         int retries = 0;
+        boolean interrupted = false;
         for (String table : lakeTables) {
             String lockTarget = CompactionLockManager.targetForLakeTable(table).orElse(null);
             try {
@@ -81,7 +93,9 @@ public class InlinedFlusher {
             }
             try {
                 long backoff = FIRST_BACKOFF_MS;
+                long tableStart = nanoTime.getAsLong();
                 for (int attempt = 1; ; attempt++) {
+                    long attemptStart = nanoTime.getAsLong();
                     try {
                         rows += call.flush(conn, table);
                         break;
@@ -99,6 +113,15 @@ public class InlinedFlusher {
                             failed.add(table);
                             break;
                         }
+                        long now = nanoTime.getAsLong();
+                        long attemptMs = (now - attemptStart) / 1_000_000;
+                        long totalMs = (now - tableStart) / 1_000_000;
+                        if (attemptMs >= RETRY_IF_ATTEMPT_UNDER_MS || totalMs + backoff > MAX_RETRY_TIME_MS) {
+                            log.warn("Flushing inlined rows of {} lost a commit conflict after {} ms (attempt {}); "
+                                    + "not retrying, they stay inlined", table, attemptMs, attempt);
+                            failed.add(table);
+                            break;
+                        }
                         log.debug("Flush of {} lost a commit conflict (attempt {}/{}), retrying in {} ms", table,
                                 attempt, MAX_ATTEMPTS, backoff);
                         retries++;
@@ -109,6 +132,7 @@ public class InlinedFlusher {
                             Thread.currentThread().interrupt();
                             log.warn("Interrupted while retrying the flush of {}; rows stay inlined", table);
                             failed.add(table);
+                            interrupted = true;
                             break;
                         }
                         backoff *= 2;
@@ -117,6 +141,7 @@ public class InlinedFlusher {
             } finally {
                 if (lockTarget != null) locks.releaseExclusive(lockTarget);
             }
+            if (interrupted) break;
         }
         return new FlushResult(rows, List.copyOf(skipped), List.copyOf(failed), retries);
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ModalDialog } from '../ModalDialog'
 import { Button, Input, Notice } from '../../design/primitives'
@@ -67,12 +67,14 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
   const fromIso = fromText.trim()
   const toIso = toText.trim()
   const rangeValid = whole || (ISO_INSTANT.test(fromIso) && ISO_INSTANT.test(toIso) && Date.parse(fromIso) < Date.parse(toIso))
-  const estimateRange = useDebounced(rangeValid ? {
+  // debounce a primitive: a fresh object each render would re-arm the timer forever
+  const estimateKey = useDebounced(rangeValid ? JSON.stringify({
     wholeTopic: whole,
     from: whole ? undefined : fromIso,
     to: whole ? undefined : toIso,
     sourceTypes: entityOnly && typesList.length > 0 ? typesList : undefined,
-  } : null, ESTIMATE_DEBOUNCE_MS)
+  }) : null, ESTIMATE_DEBOUNCE_MS)
+  const estimateRange = useMemo(() => (estimateKey == null ? null : JSON.parse(estimateKey)), [estimateKey])
   const estimate = useRerouteEstimate(topic, estimateRange)
   const blocked = notEmbedded || scopeEmpty || windowIncomplete || (needsConfirm && !confirmed) || start.isPending
 

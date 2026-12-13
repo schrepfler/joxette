@@ -121,4 +121,16 @@ describe('RerouteDialog', () => {
     await new Promise(r => setTimeout(r, 600))
     expect(calls().length).toBe(before)
   })
+
+  it('arms the estimate debounce once per input change, not once per render', async () => {
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    const f = setup({ fetchImpl: async url => (url.includes('/reroute-jobs/estimate')
+      ? new Response(JSON.stringify({ messages: 1, estimatedSeconds: 1, messagesPerHour: 1 }), { status: 200 })
+      : new Response(JSON.stringify(job()), { status: 202 })) })
+    await screen.findByText(/at the measured rate/)
+    await new Promise(r => setTimeout(r, 1500))   // real timers: ~3 debounce periods
+    const armed = spy.mock.calls.filter(c => c[1] === 400).length
+    expect(armed).toBeLessThanOrEqual(2)   // mount, plus the settled value; a looping debounce arms ~4 more
+    expect(f.mock.calls.filter(c => String(c[0]).includes('/reroute-jobs/estimate')).length).toBe(1)
+  })
 })

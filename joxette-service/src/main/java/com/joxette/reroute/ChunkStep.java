@@ -51,7 +51,7 @@ final class ChunkStep {
     // Of the last apply
     private long snapshotAfter;
     private Duration applyTook = Duration.ZERO;
-    /** Fastest APPLIED apply so far: the fixed per-apply cost the sizer subtracts. */
+    /** Fastest writing apply so far: the fixed per-apply cost the sizer subtracts. */
     private Duration applyFloor = Duration.ZERO;
     /** Whether the last APPLIED outcome wrote rows; empty and no-op chunks skip the write statements and say nothing about the fixed cost. */
     private boolean lastApplyWrote;
