@@ -18,12 +18,15 @@ class ChunkSizerTest {
             "2000,     0,    0, 2000, 50000, 4000",
             "2000,  4000,    0, 2000, 50000, 500",
             "3000,   600,    0, 2000,  2500, 2500",
-            // fixed cost: T = 1450, b = 1 ms -> 550, capped at 2x = 200
-            " 100,  1000,  900, 2000, 50000, 200",
-            "2000,  1300,  900, 2000, 50000, 2750",
+            // fixed cost: model 550, proportional fit 145
+            " 100,  1000,  900, 2000, 50000, 145",
+            "2000,  1300,  900, 2000, 50000, 2231",
             // elapsed == floor: b = 0, grow to the upper bound
-            " 300,   900,  900, 2000, 50000, 600",
-            " 300,   900,  900, 2000,   400, 400",
+            " 100,   900,  900, 2000, 50000, 161",
+            " 300,   900,  900, 2000,   400, 400"
+            // proportional cost 0.5 ms/msg: 2000 in 1000 ms is its own floor, stays at the fit
+            ,"2000,  1000, 1000, 2000, 50000, 3000",
+            "3000,  1500, 1000, 2000, 50000, 3000",
             // floor >= budget: today's formula
             "2000,  2500, 2000, 2000, 50000, 800",
             "2000,  2000, 2000, 2000, 50000, 1000",
@@ -43,17 +46,32 @@ class ChunkSizerTest {
         assertThat(ChunkSizer.floor(f, Duration.ZERO)).isEqualTo(Duration.ofMillis(900));
     }
 
-    @Test
-    void equalDurationAppliesKeepGrowing() {
-        // rustfs P1: every apply costs ~1 s regardless of size; sizes must grow, not stall
+    /** Sizes the loop proposes while each apply costs {@code fixedMs + perMsMs * n}; the floor is the min applied. */
+    private static java.util.List<Integer> loop(double fixedMs, double perMsMs, int start, int steps) {
+        Duration budget = Duration.ofSeconds(2);
         Duration floor = Duration.ZERO;
-        int size = 100;
-        for (int i = 0; i < 3; i++) {
-            Duration took = Duration.ofMillis(1000);
+        int size = start;
+        java.util.List<Integer> sizes = new java.util.ArrayList<>();
+        for (int i = 0; i < steps; i++) {
+            Duration took = Duration.ofNanos(Math.round((fixedMs + perMsMs * size) * 1_000_000));
             floor = ChunkSizer.floor(floor, took);
-            int next = ChunkSizer.next(size, took, floor, Duration.ofSeconds(2), 50_000);
-            assertThat(next).isEqualTo(size * 2);
-            size = next;
+            size = ChunkSizer.next(size, took, floor, budget, 50_000);
+            sizes.add(size);
         }
+        return sizes;
+    }
+
+    @Test
+    void proportionalCostSettlesWithinBudget() {
+        java.util.List<Integer> sizes = loop(0, 0.5, 2000, 12);
+        assertThat(sizes).allSatisfy(n -> assertThat(0.5 * n).isLessThanOrEqualTo(2000.0));
+        assertThat(sizes.subList(6, 12)).containsOnly(sizes.get(11));
+    }
+
+    @Test
+    void fixedCostGrowsToUsefulSizeWithinBudget() {
+        java.util.List<Integer> sizes = loop(900, 0.1, 100, 15);
+        assertThat(sizes).allSatisfy(n -> assertThat(900 + 0.1 * n).isLessThanOrEqualTo(2000.0));
+        assertThat(sizes.stream().mapToInt(Integer::intValue).max().getAsInt()).isGreaterThanOrEqualTo(2000);
     }
 }

@@ -53,6 +53,8 @@ final class ChunkStep {
     private Duration applyTook = Duration.ZERO;
     /** Fastest APPLIED apply so far: the fixed per-apply cost the sizer subtracts. */
     private Duration applyFloor = Duration.ZERO;
+    /** Whether the last APPLIED outcome wrote rows; empty and no-op chunks skip the write statements and say nothing about the fixed cost. */
+    private boolean lastApplyWrote;
 
     ChunkStep(RerouteJobRun job) {
         this.job = job;
@@ -85,7 +87,7 @@ final class ChunkStep {
                         enqueueFailures = 0;
                         emptyDone = true;
                         idx = chunk.endIdx();
-                        applyFloor = ChunkSizer.floor(applyFloor, applyTook);
+                        if (lastApplyWrote) applyFloor = ChunkSizer.floor(applyFloor, applyTook);
                         size = ChunkSizer.next(Math.max(1, chunk.size()), applyTook, applyFloor, s.settings().getPauseMax(),
                                 s.settings().getChunkMessages());
                         if (snapshotAfter < 0) return restAfter(segment, chunk, plan);   // can't advance: re-plan
@@ -176,6 +178,7 @@ final class ChunkStep {
         if (outcome == null) return Result.ENQUEUE_FAILED;
         return switch (outcome) {
             case ApplyOutcome.Applied a -> {
+                lastApplyWrote = !a.changes().isEmpty();
                 applied(a, data.sources().size(), chunk, planned, t0);
                 job.flush.flushIfDue(false);
                 yield Result.APPLIED;

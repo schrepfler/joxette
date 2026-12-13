@@ -4,8 +4,8 @@ import java.time.Duration;
 
 /**
  * Adaptive chunk size (spec 11.5 step 6, delta 5.5): chunks start at 2 000 messages and, after each apply, are
- * resized so the next apply takes about half the budget left after the fixed per-apply cost, at most doubling per
- * step, within {@code [1, cap]}. Apply time is modelled as {@code floor + b * n}; the floor (round trips that don't
+ * resized so the next apply takes about half the budget left after the fixed per-apply cost (never more than the
+ * proportional fit to that time), at most doubling per step, within {@code [1, cap]}. Apply time is modelled as {@code floor + b * n}; the floor (round trips that don't
  * depend on size) is learned as the fastest apply so far, kept by the caller.
  */
 final class ChunkSizer {
@@ -30,12 +30,11 @@ final class ChunkSizer {
         } else {
             long f = floor.isNegative() || floor.compareTo(budget) >= 0 ? 0 : floor.toNanos();
             long variable = elapsed.toNanos() - f;
-            if (variable <= 0) {
-                target = upper;
-            } else {
-                double scaled = current * ((budget.toNanos() - f) / 2.0) / variable;
-                target = Math.min(upper, Math.round(scaled));
-            }
+            // never grow past the proportional fit to the target time T = f + (budget - f) / 2: the floor is learned
+            // from the same apply that is sized, so the fixed-plus-linear model alone says b ~ 0 right after it
+            double proportional = current * (f + (budget.toNanos() - f) / 2.0) / elapsed.toNanos();
+            double model = variable <= 0 ? Double.MAX_VALUE : current * ((budget.toNanos() - f) / 2.0) / variable;
+            target = Math.min(upper, Math.round(Math.min(model, proportional)));
         }
         return (int) Math.max(1, Math.min(cap, target));
     }
