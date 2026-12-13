@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
@@ -228,7 +229,14 @@ final class ChunkStep {
             throws SQLException {
         snapshotAfter = a.snapshotAfter();
         long t = System.nanoTime();
-        DeltaResult d = s.deltas().apply(job.topic(), a.changes(), planned, job.conn);
+        // Review S8: a whole-topic job ends with the rebuild of these types, which replaces their deltas
+        ChunkDiff.ChunkChanges forDeltas = a.changes();
+        Set<String> rebuilt = job.rebuildTypes();
+        if (!rebuilt.isEmpty()) {
+            forDeltas = forDeltas.withoutTypes(rebuilt);
+            if (a.changes().hasEntityChanges()) job.approximate = true;   // the rebuild settles it, approximately
+        }
+        DeltaResult d = s.deltas().apply(job.topic(), forDeltas, planned, job.conn);
         t = job.timings.since(Phase.DELTAS, t);
         job.approximate |= d.approximate();
         if (d.stale()) job.markStale("a known_entities delta could not be written");

@@ -260,4 +260,37 @@ class ChunkDiffTest {
         assertThat(changes.inserts()).extracting(x -> x.bucket() + x.entityId() + x.pos().offset())
                 .containsExactly("1z2", "2a1", "2a4", "2b3");
     }
+
+    /**
+     * Review S8: {@code withoutTypes} drops the entity changes of the given types (a whole-topic job's rebuilt types)
+     * and keeps every other type's, the general updates and the counts.
+     */
+    @org.junit.jupiter.api.Test
+    void withoutTypesKeepsTheOtherTypesChanges() {
+        Position p = at(1);
+        ChunkDiff.EntityKey order = new ChunkDiff.EntityKey("order", "o1");
+        ChunkDiff.EntityKey legacy = new ChunkDiff.EntityKey("legacy", "l1");
+        Map<ChunkDiff.EntityKey, Long> deltas = new LinkedHashMap<>();
+        deltas.put(order, 1L);
+        deltas.put(legacy, -1L);
+        ChunkDiff.GeneralUpdate general = new ChunkDiff.GeneralUpdate(p, "Paid", MD, "s1");
+        ChunkChanges all = new ChunkChanges(
+                List.of(new ChunkDiff.EntityDelete("legacy", p, "l1", 2, REC)),
+                List.of(new ChunkDiff.EntityInsert("order", p, "o1", 1, "Paid", MD, REC)),
+                List.of(new ChunkDiff.EntityUpdate("order", p, "o2", 1, "Paid", MD),
+                        new ChunkDiff.EntityUpdate("legacy", p, "l2", 1, "Paid", MD)),
+                List.of(general), deltas, ChunkDiff.Counts.ZERO);
+
+        ChunkChanges kept = all.withoutTypes(Set.of("order"));
+
+        assertThat(kept.inserts()).isEmpty();
+        assertThat(kept.deletes()).extracting(ChunkDiff.EntityDelete::type).containsExactly("legacy");
+        assertThat(kept.updates()).extracting(ChunkDiff.EntityUpdate::type).containsExactly("legacy");
+        assertThat(kept.deltas()).containsExactly(Map.entry(legacy, -1L));
+        assertThat(kept.generalUpdates()).containsExactly(general);
+        assertThat(kept.counts()).isEqualTo(all.counts());
+        assertThat(kept.hasEntityChanges()).isTrue();
+        assertThat(all.withoutTypes(Set.of("order", "legacy")).hasEntityChanges()).isFalse();
+        assertThat(all.withoutTypes(Set.of())).isSameAs(all);
+    }
 }

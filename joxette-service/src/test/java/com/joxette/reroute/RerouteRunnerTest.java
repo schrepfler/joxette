@@ -226,9 +226,13 @@ class RerouteRunnerTest {
     }
 
     String submit(boolean wholeTopic, Set<String> scope) throws SQLException {
+        return submit(wholeTopic, scope, List.of());
+    }
+
+    String submit(boolean wholeTopic, Set<String> scope, List<String> sourceTypes) throws SQLException {
         String id = UUID.randomUUID().toString();
         jobs.insert(new RerouteJob(id, TOPIC, wholeTopic ? null : D0, wholeTopic ? null : D0.plus(Duration.ofDays(2)),
-                wholeTopic, scope, List.of(), RerouteStatus.PENDING, null, Instant.now(), null,
+                wholeTopic, scope, sourceTypes, RerouteStatus.PENDING, null, Instant.now(), null,
                 null, null, RerouteProgress.initial(), RerouteCounts.zero(), false, false, true, false, null));
         runner.start(id);
         return id;
@@ -343,6 +347,85 @@ class RerouteRunnerTest {
                 .hasHighCardinalityKeyValue("joxette.maintenance", "true")
                 .hasHighCardinalityKeyValue("joxette.run.id", id)
                 .hasHighCardinalityKeyValue("entity_rows_inserted", "6");
+    }
+
+    /**
+     * Review S8: a whole-topic job ends with the per-type rebuild of every routed type, so its chunks write no
+     * known_entities deltas (the deltas' {@code beforeWrites} seam never fires); the registry is still right at the end.
+     */
+    @Test
+    void wholeTopicWritesNoPerChunkDeltas() throws Exception {
+        AtomicInteger deltaRuns = new AtomicInteger();
+        deltas.beforeWrites(deltaRuns::incrementAndGet);
+
+        RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+        assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
+        assertThat(deltaRuns.get()).isZero();
+        assertThat(done.knownEntitiesApproximate()).isTrue();
+        assertThat(done.knownEntitiesStale()).isFalse();
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id LIKE 'o%'"))
+                .isZero();
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id LIKE 'a%'"
+                + " AND message_count = 1")).isEqualTo(6);
+    }
+
+    /**
+     * Review S8: the final rebuild covers the routed types only. An extra source type of a whole-topic
+     * {@code entity_only} job ({@code legacy}, no longer routed) is read only: the job changes none of its rows, so it
+     * has no deltas to keep, and its registry rows stay as they were. (A change of a type the rebuild skips would go
+     * through the deltas: {@code ChunkDiffTest}.)
+     */
+    @Test
+    void wholeTopicLeavesTheRegistryOfReadOnlySourceTypesAlone() throws Exception {
+        try (Statement st = conn.createStatement()) {
+            st.execute(SchemaManager.entityCassetteDdl("lake", "entity_legacy", "VARIANT"));
+            st.execute("INSERT INTO lake.main.entity_legacy SELECT * FROM lake.main.entity_order");
+            st.execute("INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen, message_count, "
+                    + "source_topics, last_message_type) SELECT 'legacy', entity_id, min(recorded_at), max(recorded_at), "
+                    + "count(*), ['feed'], NULL FROM lake.main.entity_legacy GROUP BY entity_id");
+        }
+        config.upsertEntityType("legacy", 8);
+        config.upsertTopic(TOPIC, "entity_only", false);
+        router.reload();
+        AtomicInteger deltaRuns = new AtomicInteger();
+        deltas.beforeWrites(deltaRuns::incrementAndGet);
+
+        RerouteJob done = awaitStatus(submit(true, Set.of("index", "messageTypes"), List.of("legacy")),
+                RerouteStatus.SUCCEEDED);
+
+        assertThat(done.pinnedJson()).contains("\"mode\":\"entity_only\"");
+        assertThat(deltaRuns.get()).isZero();
+        assertThat(entityIds()).isEqualTo(r2Ids());
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_legacy WHERE topic = 'feed'")).isEqualTo(7);
+        assertThat(scalar("SELECT sum(message_count) FROM known_entities WHERE entity_type = 'legacy'"
+                + " AND entity_id LIKE 'o%'")).isEqualTo(7);
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id LIKE 'a%'"
+                + " AND message_count = 1")).isEqualTo(6);
+        assertThat(done.knownEntitiesStale()).isFalse();
+    }
+
+    /**
+     * Review S8: a whole-topic job's chunks leave their deltas to the final rebuild; cancelled before it, the job reports
+     * its known_entities as stale. A cancelled window job wrote its deltas and does not.
+     */
+    @ParameterizedTest(name = "wholeTopic={0}")
+    @CsvSource({"true", "false"})
+    void cancelledBeforeTheRebuildIsStaleOnlyForWholeTopic(boolean wholeTopic) throws Exception {
+        runner.afterChunk(j -> {
+            if (j.progress().chunksDone() == 1) {
+                try {
+                    jobs.requestCancel(j.id());
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+
+        RerouteJob done = awaitStatus(submit(wholeTopic), RerouteStatus.CANCELLED);
+
+        assertThat(done.progress().chunksDone()).isEqualTo(1);
+        assertThat(done.knownEntitiesStale()).isEqualTo(wholeTopic);
     }
 
     @Test

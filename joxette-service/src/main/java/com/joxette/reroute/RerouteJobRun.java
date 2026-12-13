@@ -205,7 +205,7 @@ final class RerouteJobRun {
         }
         progress = new RerouteProgress(progress.chunksDone(), progress.messagesDone(), progress.messagesDone(),
                 progress.currentChunk(), progress.segment(), 0L, progress.lastApplied());
-        if (base.wholeTopic() && (!segments.isEmpty() || progress.chunksDone() > 0) && !routed.isEmpty()) {
+        if ((!segments.isEmpty() || progress.chunksDone() > 0) && !rebuildTypes().isEmpty()) {
             long r = System.nanoTime();
             rebuildKnownEntities();
             timings.since(RerouteTimings.Phase.REBUILD, r);
@@ -326,12 +326,23 @@ final class RerouteJobRun {
 
     private void rebuildKnownEntities() throws SQLException {
         setStatus(RerouteStatus.REBUILDING_KNOWN_ENTITIES);
+        Set<String> types = rebuildTypes();
         try {
-            RebuildResult r = s.lifecycle().rebuildKnownEntities(new TreeSet<>(routed), conn);
+            RebuildResult r = s.lifecycle().rebuildKnownEntities(new TreeSet<>(types), conn);
             approximate |= r.approximate();
         } catch (SQLException | RuntimeException e) {
-            markStale("the known_entities rebuild of " + routed + " failed: " + e);
+            markStale("the known_entities rebuild of " + types + " failed: " + e);
         }
+    }
+
+    /**
+     * The entity types the end-of-job {@code known_entities} rebuild covers: the routed types of a whole-topic job, empty
+     * for a window job or before the rules are pinned. Their per-chunk deltas are left out ({@code ChunkStep}): the
+     * rebuild replaces them.
+     */
+    Set<String> rebuildTypes() {
+        if (base == null || !base.wholeTopic() || routed == null || routed.isEmpty()) return Set.of();
+        return Set.copyOf(routed);
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -459,6 +470,11 @@ final class RerouteJobRun {
             reason = null;
         }
         status = st;
+        if ((st == RerouteStatus.CANCELLED || st == RerouteStatus.FAILED || st == RerouteStatus.SUPERSEDED)
+                && progress.chunksDone() > 0 && !rebuildTypes().isEmpty()) {
+            // its chunks left their deltas to a rebuild that will not run now
+            markStale("the job ended " + st + " before its known_entities rebuild");
+        }
         try {
             RerouteError error = reason == null ? null : new RerouteError(reason, message);
             s.jobs().updateIfActive(snapshot(st, Instant.now(), error));
