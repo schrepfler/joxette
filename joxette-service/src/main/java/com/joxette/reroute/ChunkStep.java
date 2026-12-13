@@ -229,12 +229,13 @@ final class ChunkStep {
             throws SQLException {
         snapshotAfter = a.snapshotAfter();
         long t = System.nanoTime();
-        // Review S8: a whole-topic job ends with the rebuild of these types, which replaces their deltas
+        // Review S8: a whole-topic job ends with the rebuild of these types, which replaces their deltas. The job is
+        // marked approximate here for every chunk with entity changes (not decided by the rebuild's result).
         ChunkDiff.ChunkChanges forDeltas = a.changes();
         Set<String> rebuilt = job.rebuildTypes();
         if (!rebuilt.isEmpty()) {
             forDeltas = forDeltas.withoutTypes(rebuilt);
-            if (a.changes().hasEntityChanges()) job.approximate = true;   // the rebuild settles it, approximately
+            if (a.changes().hasEntityChanges()) job.approximate = true;
         }
         DeltaResult d = s.deltas().apply(job.topic(), forDeltas, planned, job.conn);
         t = job.timings.since(Phase.DELTAS, t);

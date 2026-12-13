@@ -182,8 +182,9 @@ class KnownEntityDeltasTest {
         assertThat(statements.getOrDefault("upsert", new AtomicInteger()).get()).isEqualTo(2);
         assertThat(statements.getOrDefault("add", new AtomicInteger()).get()).isEqualTo(2);
         assertThat(statements.getOrDefault("rows", new AtomicInteger()).get()).isEqualTo(2);
-        assertThat(statements.getOrDefault("settle", new AtomicInteger()).get()).isLessThanOrEqualTo(2);
-        assertThat(statements.getOrDefault("delete", new AtomicInteger()).get()).isLessThanOrEqualTo(2);
+        // the ids at zero in id order: batch 1 = gone0..gone300 + 199 "left" ids, batch 2 = the other 101 "left" ids
+        assertThat(statements.getOrDefault("settle", new AtomicInteger()).get()).isEqualTo(2);
+        assertThat(statements.getOrDefault("delete", new AtomicInteger()).get()).isEqualTo(1);
     }
 
     /** A connection that counts the known_entities delta statements it prepares, by kind. */

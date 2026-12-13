@@ -67,6 +67,10 @@ final class RerouteJobRun {
     RerouteProgress progress = RerouteProgress.initial();
     boolean approximate;
     boolean stale;
+    /** {@link #stale} was set during this run (a stale flag loaded from an earlier run is not). */
+    private boolean staleThisRun;
+    /** The end-of-job rebuild of {@link #rebuildTypes()} ran and succeeded in this run. */
+    private boolean rebuilt;
     String pinnedJson;
     Instant startedAt;
 
@@ -330,6 +334,13 @@ final class RerouteJobRun {
         try {
             RebuildResult r = s.lifecycle().rebuildKnownEntities(new TreeSet<>(types), conn);
             approximate |= r.approximate();
+            rebuilt = true;
+            // Recomputed from the rows: whatever an earlier run left stale (deltas it skipped for this rebuild, an
+            // unfinished apply that has ended since) is settled; something this run marked stays.
+            if (stale && !staleThisRun) {
+                log.info("Re-route job {}: known_entities rebuilt, the stale flag of an earlier run is cleared", jobId);
+            }
+            stale = staleThisRun;
         } catch (SQLException | RuntimeException e) {
             markStale("the known_entities rebuild of " + types + " failed: " + e);
         }
@@ -337,8 +348,9 @@ final class RerouteJobRun {
 
     /**
      * The entity types the end-of-job {@code known_entities} rebuild covers: the routed types of a whole-topic job, empty
-     * for a window job or before the rules are pinned. Their per-chunk deltas are left out ({@code ChunkStep}): the
-     * rebuild replaces them.
+     * for a window job or before the rules are pinned. Their per-chunk deltas are left out ({@code ChunkStep}), which
+     * marks the job approximate for every chunk with entity changes; the rebuild replaces them. A job that ends without
+     * the rebuild after applying chunks is marked stale ({@code end}); a successful rebuild on a resumed run clears that.
      */
     Set<String> rebuildTypes() {
         if (base == null || !base.wholeTopic() || routed == null || routed.isEmpty()) return Set.of();
@@ -413,6 +425,7 @@ final class RerouteJobRun {
     void markStale(String why) {
         if (!stale) log.warn("Re-route job {} on topic '{}': known_entities counts are stale: {}", jobId, topic(), why);
         stale = true;
+        staleThisRun = true;
     }
 
     /**
@@ -470,9 +483,10 @@ final class RerouteJobRun {
             reason = null;
         }
         status = st;
-        if ((st == RerouteStatus.CANCELLED || st == RerouteStatus.FAILED || st == RerouteStatus.SUPERSEDED)
-                && progress.chunksDone() > 0 && !rebuildTypes().isEmpty()) {
-            // its chunks left their deltas to a rebuild that will not run now
+        if (st != RerouteStatus.SUCCEEDED && !rebuilt && progress.chunksDone() > 0 && !rebuildTypes().isEmpty()) {
+            // Its chunks left their deltas to a rebuild that has not run. Also INTERRUPTED: the job may be cancelled
+            // later without passing through here (service, startup recovery) or never be resumable; a resume that
+            // completes the rebuild clears it.
             markStale("the job ended " + st + " before its known_entities rebuild");
         }
         try {

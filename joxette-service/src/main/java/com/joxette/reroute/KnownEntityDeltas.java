@@ -50,7 +50,8 @@ import java.util.TreeSet;
  * {@code lake.main.entity_<type>} (every bucket), on the reroute connection synchronized on itself. Those with rows left
  * are set to 1 and the result is approximate; the others are deleted. Both follow-ups are conditional on
  * {@code message_count <= 0}, so an ingest increment landing in between is kept (a delete it prevents also makes the
- * result approximate).
+ * result approximate). A failed rows check leaves that batch's ids (up to {@value #BATCH}) at or below 0 and makes the
+ * result stale.
  *
  * <p><b>Erasures.</b> The deltas run after the chunk's apply released its locks, so a GDPR delete can finish between
  * the apply's commit and an id's upsert, which would register the erased id again. At the end, in one

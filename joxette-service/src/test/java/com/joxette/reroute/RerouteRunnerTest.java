@@ -428,6 +428,28 @@ class RerouteRunnerTest {
         assertThat(done.knownEntitiesStale()).isEqualTo(wholeTopic);
     }
 
+    /**
+     * Review S8: an INTERRUPTED whole-topic job with applied chunks is persisted stale, so a cancel through the service
+     * (INTERRUPTED → CANCELLED without the runner) still reports it.
+     */
+    @Test
+    void interruptedWholeTopicJobStaysStaleWhenCancelledByTheService() throws Exception {
+        runner.afterChunk(j -> {
+            if (j.progress().chunksDone() == 1) Thread.currentThread().interrupt();
+        });
+        String id = submit(true);
+        assertThat(awaitStatus(id, RerouteStatus.INTERRUPTED).knownEntitiesStale()).isTrue();
+
+        // what RerouteJobService.cancel does for an INTERRUPTED job
+        jobs.requestCancel(id);
+        assertThat(jobs.transition(id, Set.of(RerouteStatus.INTERRUPTED), RerouteStatus.CANCELLED, Instant.now()))
+                .isTrue();
+
+        RerouteJob cancelled = job(id);
+        assertThat(cancelled.status()).isEqualTo(RerouteStatus.CANCELLED);
+        assertThat(cancelled.knownEntitiesStale()).isTrue();
+    }
+
     @Test
     void cancelBetweenChunks() throws Exception {
         String[] id = new String[1];
@@ -462,6 +484,7 @@ class RerouteRunnerTest {
         String id = submit(true);
         RerouteJob interrupted = awaitStatus(id, RerouteStatus.INTERRUPTED);
         assertThat(interrupted.progress().chunksDone()).isEqualTo(1);
+        assertThat(interrupted.knownEntitiesStale()).as("its chunk left its deltas to the rebuild").isTrue();
         assertThat(jobs.markRunningInterrupted()).isZero();   // the next start finds nothing left running
 
         runner.afterChunk(j -> {});
@@ -470,6 +493,7 @@ class RerouteRunnerTest {
         RerouteJob done = awaitStatus(id, RerouteStatus.SUCCEEDED);
 
         assertThat(entityIds()).isEqualTo(r2Ids());
+        assertThat(done.knownEntitiesStale()).as("the resumed run's rebuild settled it").isFalse();
         // Re-running the finished chunk wrote nothing: across both runs every row was replaced exactly once
         assertThat(List.of(done.counts().entityRowsDeleted(), done.counts().entityRowsInserted()))
                 .containsExactly(7L, 6L);
