@@ -11,6 +11,8 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 - S4: the truncate writes its watermark while it holds the locks.
 - S5: snapshot restore leaves `reroute_jobs` alone.
 - S6: the runner uses the job's stored scope.
+
+**Fixed on rebuild-followups:**
 - S1: every inlined-data flush (threshold, cron/manual, topic compact, both `known_entities` rebuilds) goes through
   `InlinedFlusher`, which takes each table's compaction lock and skips a held table.
 - S7: the job flushes its own rewritten rows per table on the write channel (`joxette.reroute.flush-rows`, phase `flush`).
@@ -19,6 +21,8 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 - Small items: conflict messages logged at INFO; startup recovery marks stale interrupted/cancelled jobs with applied
   chunks or that were rebuilding; the pre-ledger `400` carries a `completeFrom` extension; temp settings keep an
   operator-set `temp_directory` and never lower a larger `max_temp_directory_size`.
+- F12 (threshold flushes losing commit conflicts to a live recorder) is fixed only for the job's own tables (they flush
+  on the drain). Threshold and cron flushes of recorder-written tables still run off the drain: that part stays open.
 
 **Open:**
 - The dialog has no estimate or duration line (spec §11.14 / delta §5.6).

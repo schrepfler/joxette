@@ -468,8 +468,10 @@ recorded earlier.
   last flush, and every table written at each segment's end, before the compaction request. Each flush is one more
   pause (meter `joxette.reroute.pause{phase=flush}`), spaced by `pause-min-gap` like an apply, under the job's locks
   (waiting at most `lock-wait`). A flush that can't take the locks, can't be queued or fails is skipped with a WARN:
-  the job goes on and the rows stay inlined, and readable, until a later flush. A flush pause is not bounded by `pause-max`: it grows with the table's total inlined rows, the
-  recorder's included (up to `threshold.inlined-flush-rows`). Its lock wait does not show `WAITING_LOCK` and does not
+  the job goes on and the rows stay inlined, and readable, until a later flush. A flush pause is not bounded by `pause-max`: it typically grows with the table's total inlined rows, the
+  recorder's included. File fan-out: a flush of an entity table writes up to one Parquet file per (bucket, month)
+  partition it touches, so 20000 rewritten rows can become a few hundred small files; raise `joxette.reroute.flush-rows`
+  for high bucket counts or object storage (the threshold compaction after each segment merges them). Its lock wait does not show `WAITING_LOCK` and does not
   react to cancel. Every other flush path (threshold, cron, manual, topic compact, the `known_entities` rebuilds) takes
   the same table locks (`InlinedFlusher`) and skips a held table.
 - **Metadata invariant (spec §11.6).** Per chunk, in the same transaction as the entity changes, a general row gets new

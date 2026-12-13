@@ -60,8 +60,10 @@ final class RerouteLocks {
 
     /** {@link #releaseWhen(CompletableFuture)} for {@code what} (logged). */
     void releaseWhen(CompletableFuture<?> ended, String what) {
+        // Order matters: the job (JobFlush) keeps running while this release is pending, so locks are acquired in
+        // forward and released in reverse order, which keeps a concurrent tryAcquireAll from deadlocking against it.
         ended.whenCompleteAsync((r, e) -> {
-            log.warn("Re-route: {} ended after the job stopped waiting for it; releasing its locks {}", what, targets);
+            log.warn("Re-route: {} the job stopped waiting for has ended; its locks {} are released when the task ends", what, targets);
             releaseAll();
         }, command -> Thread.ofVirtual().name("reroute-release-locks").start(command));
     }

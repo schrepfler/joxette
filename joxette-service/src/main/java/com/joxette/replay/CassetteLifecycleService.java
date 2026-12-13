@@ -262,7 +262,16 @@ public class CassetteLifecycleService {
      */
     public void compactTopicCassette(String topic) throws SQLException {
         String table = "general_" + normalizeTopicName(topic);
-        if (!lakeTableExists(duckDB, table)) {
+        boolean exists;
+        synchronized (duckDB) {
+            try {
+                exists = lakeTableExists(duckDB, table);
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(duckDB, "compactTopicCassette: table check");
+                throw e;
+            }
+        }
+        if (!exists) {
             log.info("compactTopicCassette: table lake.main.{} not found, nothing to flush", table);
         } else {
             // A flush failure is logged and rolled back by the flusher; fall through to CHECKPOINT.

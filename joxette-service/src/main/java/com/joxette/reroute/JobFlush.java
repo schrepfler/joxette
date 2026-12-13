@@ -51,6 +51,8 @@ final class JobFlush {
     private final String generalTable;
     /** Rows written per table since its last flush, in lock order. */
     private final Map<String, Long> since = new LinkedHashMap<>();
+    /** Back-off after a failed flush: the table's {@code since} count it must reach before a mid-segment retry. */
+    private final Map<String, Long> retryAt = new HashMap<>();
 
     /**
      * @param routedTypes  the entity types the job writes (and locks)
@@ -87,7 +89,7 @@ final class JobFlush {
         long threshold = Math.max(1, s.settings().getFlushRows());
         List<String> due = new ArrayList<>();
         since.forEach((table, rows) -> {
-            if (rows > 0 && (segmentEnd || rows >= threshold)) due.add(table);
+            if (rows > 0 && (segmentEnd || rows >= Math.max(threshold, retryAt.getOrDefault(table, 0L)))) due.add(table);
         });
         if (due.isEmpty()) return;
 
@@ -176,6 +178,7 @@ final class JobFlush {
         try {
             long rows = task.result().get(endWait.toNanos(), TimeUnit.NANOSECONDS);
             since.put(table, 0L);
+            retryAt.remove(table);
             log.debug("Re-route job {}: flushed {} inlined rows of {}", job.jobId, rows, table);
             recordPause(a0);
             return new Flushed.Over();
@@ -191,6 +194,8 @@ final class JobFlush {
         } catch (ExecutionException e) {
             log.warn("Re-route job {}: the flush of {} failed ({}); its rows stay inlined until a later flush",
                     job.jobId, table, String.valueOf(e.getCause()));
+            // Back off: no mid-segment retry until the table has gained another flush-rows rows (segment end still retries)
+            retryAt.put(table, since.getOrDefault(table, 0L) + Math.max(1, s.settings().getFlushRows()));
             recordPause(a0);
             return new Flushed.Over();
         } catch (InterruptedException e) {
