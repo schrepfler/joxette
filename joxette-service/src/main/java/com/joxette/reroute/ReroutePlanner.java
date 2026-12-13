@@ -431,15 +431,21 @@ public class ReroutePlanner {
      */
     private String relation(String topic, boolean entityOnly, List<String> entityTypes, List<Object> params)
             throws SQLException {
+        return relation(conn, topic, entityOnly, entityTypes, params);
+    }
+
+    /** {@link #relation(String, boolean, List, List)} on a given connection (the caller holds its monitor). */
+    static String relation(Connection conn, String topic, boolean entityOnly, List<String> entityTypes,
+                           List<Object> params) throws SQLException {
         String cols = "kafka_timestamp, kafka_partition, kafka_offset, recorded_at";
         if (!entityOnly) {
             String table = "general_" + SchemaManager.normalize(topic);
-            return lakeTableExists(table) ? "(SELECT " + cols + " FROM lake.main." + table + ")" : null;
+            return lakeTableExists(conn, table) ? "(SELECT " + cols + " FROM lake.main." + table + ")" : null;
         }
         List<String> parts = new ArrayList<>();
         for (String type : new LinkedHashSet<>(entityTypes)) {
             String table = "entity_" + SchemaManager.normalize(type);
-            if (!lakeTableExists(table)) continue;
+            if (!lakeTableExists(conn, table)) continue;
             parts.add("SELECT " + cols + " FROM lake.main." + table + " WHERE topic = CAST(? AS VARCHAR)");
             params.add(topic);
         }

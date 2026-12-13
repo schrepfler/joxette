@@ -6,7 +6,7 @@ import { topicsApi } from '../../api/client'
 import { isProblem } from '../../api/ruleEditor'
 import { streamTimelineApi } from '../../api/streamTimeline'
 import { fmtUtcInstant } from '../../lib/utcInstant'
-import { useCatalogBackend, useStartReroute, type StartRerouteBody } from '../../lib/rerouteJobs'
+import { fmtEstimateDuration, useCatalogBackend, useRerouteEstimate, useStartReroute, type StartRerouteBody } from '../../lib/rerouteJobs'
 import { RerouteProgress } from './RerouteProgress'
 
 export const SINGLE_PROCESS_TEXT = 'Rebuilds run only with the embedded catalog for now'
@@ -50,6 +50,16 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
   const entityOnly = topicConfig.data?.mode === 'entity_only'
   const scopeEmpty = !whole && !scope.index && !scope.messageTypes
   const windowIncomplete = !whole && (fromText.trim() === '' || toText.trim() === '')
+  const typesList = sourceTypes.split(',').map(t => t.trim()).filter(Boolean)
+  const fromMs = Date.parse(fromText.trim())
+  const toMs = Date.parse(toText.trim())
+  const rangeValid = whole || (!Number.isNaN(fromMs) && !Number.isNaN(toMs) && fromMs < toMs)
+  const estimate = useRerouteEstimate(topic, rangeValid ? {
+    wholeTopic: whole,
+    from: whole ? undefined : fromText.trim(),
+    to: whole ? undefined : toText.trim(),
+    sourceTypes: entityOnly && typesList.length > 0 ? typesList : undefined,
+  } : null)
   const blocked = notEmbedded || scopeEmpty || windowIncomplete || (needsConfirm && !confirmed) || start.isPending
 
   function submit() {
@@ -117,6 +127,11 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
           <Input label="Also read rows from (entity types, comma separated)" value={sourceTypes} onChange={e => setSourceTypes(e.target.value)} />
           <div className="rl-stat">This topic records entity rows only, so the rebuild reads them instead of general rows.</div>
         </>
+      )}
+      {estimate.data != null && typeof estimate.data.messages === 'number' && (
+        <div className="rl-stat">
+          About {estimate.data.messages.toLocaleString('en-US')} messages, about {fmtEstimateDuration(estimate.data.estimatedSeconds)} at the measured rate.
+        </div>
       )}
       <p>{PAUSE_TEXT} It covers all topics, since the pause is the write channel.</p>
       {needsConfirm && (

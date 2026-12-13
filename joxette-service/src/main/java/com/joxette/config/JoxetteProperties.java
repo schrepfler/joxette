@@ -978,6 +978,8 @@ public class JoxetteProperties {
          * also flushes every table written since its last flush.
          */
         private long flushRows = 20_000L;
+        /** Measured messages per hour a job rebuilds; turns the dialog's message count into a duration. */
+        private long estimateMessagesPerHour = 350_000L;
 
         public Duration getMaxWindow() { return maxWindow; }
         public void setMaxWindow(Duration maxWindow) { this.maxWindow = maxWindow; }
@@ -1024,6 +1026,11 @@ public class JoxetteProperties {
 
         public Duration getPollInterval() { return pollInterval; }
         public void setPollInterval(Duration pollInterval) { this.pollInterval = pollInterval; }
+
+        public long getEstimateMessagesPerHour() { return estimateMessagesPerHour; }
+        public void setEstimateMessagesPerHour(long estimateMessagesPerHour) {
+            this.estimateMessagesPerHour = Math.max(1, estimateMessagesPerHour);
+        }
 
         public long getFlushRows() { return flushRows; }
         public void setFlushRows(long flushRows) { this.flushRows = flushRows; }

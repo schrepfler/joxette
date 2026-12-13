@@ -52,7 +52,9 @@ class RerouteJobControllerTest {
     static final Instant INSTALLED = Instant.parse("2026-01-01T00:00:00Z");
     static final String WINDOW = "\"from\":\"2026-12-01T00:00:00Z\",\"to\":\"2026-12-02T00:00:00Z\"";
 
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir;
     Connection conn;
+    Connection lake;
     JoxetteProperties props;
     ConfigRepository config;
     IndexConfigRepository index;
@@ -69,6 +71,7 @@ class RerouteJobControllerTest {
     @BeforeEach
     void setUp() throws Exception {
         conn = DuckDBTestSupport.newConnection();
+        lake = DuckDBTestSupport.newDuckLakeConnection(dir);
         props = new JoxetteProperties();
         config = new ConfigRepository(conn, props);
         index = new IndexConfigRepository(conn, props);
@@ -90,13 +93,14 @@ class RerouteJobControllerTest {
         streams = mock(com.joxette.timeline.StreamService.class);
         when(streams.range(org.mockito.ArgumentMatchers.any())).thenReturn(new com.joxette.timeline.StreamRange(INSTALLED.minusSeconds(86400), null));
         jobsForService = jobs;
-        RerouteJobService service = new RerouteJobService(jobsForService, config, index, router, ledger, availability, props, runner, streams);
+        RerouteJobService service = new RerouteJobService(jobsForService, config, index, router, ledger, availability, props, runner, streams, new RerouteEstimator(lake));
         mvc = MockMvcBuilders.standaloneSetup(new RerouteJobController(service))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 
     @AfterEach
     void tearDown() throws Exception {
+        lake.close();
         conn.close();
     }
 
@@ -182,6 +186,94 @@ class RerouteJobControllerTest {
                 + matchers + "\"}}}")
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.scope[0]").value("index"));
+    }
+
+    // ------------------------------------------------------------------ estimate
+
+    void createTables() throws Exception {
+        try (java.sql.Statement st = lake.createStatement()) {
+            st.execute(com.joxette.db.SchemaManager.generalCassetteDdl("lake", "general_feed_v1", "VARIANT"));
+            st.execute(com.joxette.db.SchemaManager.entityCassetteDdl("lake", "entity_fixture", "VARIANT"));
+            st.execute(com.joxette.db.SchemaManager.entityCassetteDdl("lake", "entity_extra", "VARIANT"));
+        }
+    }
+
+    void general(String ts, int partition, long offset) throws Exception {
+        try (java.sql.Statement st = lake.createStatement()) {
+            st.execute("INSERT INTO lake.main.general_feed_v1 (recorded_at, kafka_offset, kafka_partition, kafka_timestamp,"
+                    + " kafka_key, kafka_value, headers, message_type) VALUES (now(), " + offset + ", " + partition
+                    + ", TIMESTAMPTZ '" + ts + "', NULL, NULL, [], NULL)");
+        }
+    }
+
+    void entityRow(String table, String topic, String ts, int partition, long offset) throws Exception {
+        try (java.sql.Statement st = lake.createStatement()) {
+            st.execute("INSERT INTO lake.main." + table + " (recorded_at, entity_id, bucket, message_type, topic, kafka_offset,"
+                    + " kafka_partition, kafka_timestamp, kafka_key, kafka_value, headers) VALUES (now(), 'e', 0, NULL, '"
+                    + topic + "', " + offset + ", " + partition + ", TIMESTAMPTZ '" + ts + "', NULL, NULL, [])");
+        }
+    }
+
+    ResultActions estimate(String query) throws Exception {
+        return mvc.perform(get("/reroute-jobs/estimate?" + query));
+    }
+
+    @Test
+    void estimateCountsTheWindowOfAGeneralTopic() throws Exception {
+        createTables();
+        general("2026-11-30 23:59:59+00", 0, 1);
+        general("2026-12-01 00:00:00+00", 0, 2);     // from is inclusive
+        general("2026-12-01 12:00:00+00", 1, 3);
+        general("2026-12-01 12:00:00+00", 1, 3);     // a duplicate position counts once
+        general("2026-12-02 00:00:00+00", 0, 4);     // to is exclusive
+        estimate("topic=feed.v1&from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z").andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages").value(2)).andExpect(jsonPath("$.estimatedSeconds").value(1))
+                .andExpect(jsonPath("$.messagesPerHour").value(350000));
+        estimate("topic=feed.v1&wholeTopic=true").andExpect(jsonPath("$.messages").value(4));
+        estimate("topic=feed.v1&from=2027-01-01T00:00:00Z&to=2027-01-02T00:00:00Z")
+                .andExpect(jsonPath("$.messages").value(0)).andExpect(jsonPath("$.estimatedSeconds").value(0));
+    }
+
+    @Test
+    void estimateSecondsRoundUpAtTheConfiguredRate() throws Exception {
+        createTables();
+        props.getReroute().setEstimateMessagesPerHour(2);
+        for (int i = 0; i < 3; i++) general("2026-12-01 10:00:00+00", 0, i);
+        estimate("topic=feed.v1&wholeTopic=true").andExpect(jsonPath("$.messages").value(3))
+                .andExpect(jsonPath("$.estimatedSeconds").value(5400)).andExpect(jsonPath("$.messagesPerHour").value(2));
+    }
+
+    @Test
+    void estimateOfAnEntityOnlyTopicCountsRoutedAndSourceTypeTablesOfTheTopic() throws Exception {
+        createTables();
+        config.upsertEntityType("extra", 16);
+        config.upsertSource("fixture", "eo", "entity_only", List.of(new MatcherConfig(null, IdSource.VALUE, "$.id")));
+        entityRow("entity_fixture", "eo", "2026-12-01 10:00:00+00", 0, 1);
+        entityRow("entity_fixture", "other", "2026-12-01 10:00:00+00", 0, 2);   // another topic's row
+        entityRow("entity_extra", "eo", "2026-12-01 10:00:00+00", 0, 3);
+        entityRow("entity_extra", "eo", "2026-12-01 10:00:00+00", 0, 1);        // same position as the first: one position
+        estimate("topic=eo&wholeTopic=true").andExpect(jsonPath("$.messages").value(1));
+        estimate("topic=eo&wholeTopic=true&sourceTypes=extra").andExpect(jsonPath("$.messages").value(2));
+    }
+
+    @Test
+    void estimateOverMissingTablesIsZero() throws Exception {
+        estimate("topic=feed.v1&wholeTopic=true").andExpect(status().isOk()).andExpect(jsonPath("$.messages").value(0));
+        estimate("topic=eo&wholeTopic=true&sourceTypes=nothing").andExpect(status().isOk())
+                .andExpect(jsonPath("$.messages").value(0));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+            "topic=nope&wholeTopic=true|topic",
+            "topic=feed.v1|from",
+            "topic=feed.v1&from=2026-12-01T00:00:00Z|to",
+            "topic=feed.v1&from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z|to",
+            "topic=feed.v1&from=2026-01-01T00:00:00Z&to=2026-12-01T00:00:00Z|to",
+            "topic=feed.v1&wholeTopic=true&from=2026-12-01T00:00:00Z|from",
+            "topic=feed.v1&wholeTopic=true&sourceTypes=fixture|sourceTypes"})
+    void estimateRejectsAnInvalidWindowOrTopic(String query, String field) throws Exception {
+        estimate(query).andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors[0].field").value(field));
     }
 
     RerouteJob job(String id, RerouteStatus status) {
@@ -307,7 +399,7 @@ class RerouteJobControllerTest {
             }
             boolean claimed;
         };
-        RerouteJobService svc = new RerouteJobService(racing, config, index, router, ledger, availability, props, runner, streams);
+        RerouteJobService svc = new RerouteJobService(racing, config, index, router, ledger, availability, props, runner, streams, new RerouteEstimator(lake));
         if (op.equals("cancel")) {
             RerouteJob out = svc.cancel("j1");
             assertThat(out.status()).isEqualTo(RerouteStatus.CANCELLING);   // the claimed job is running: the runner ends it

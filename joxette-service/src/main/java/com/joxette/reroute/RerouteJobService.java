@@ -54,13 +54,16 @@ public class RerouteJobService {
     private final JoxetteProperties props;
     private final RerouteRunner runner;
     private final StreamService streams;
+    private final RerouteEstimator estimator;
     private final Object submitLock = new Object();
 
     @Autowired
     public RerouteJobService(RerouteJobRepository jobs, ConfigRepository config, IndexConfigRepository index,
                              MessageRouter router, ErasureLedger ledger, CompactionNodeAvailability availability,
-                             JoxetteProperties props, RerouteRunner runner, StreamService streams) {
+                             JoxetteProperties props, RerouteRunner runner, StreamService streams,
+                             RerouteEstimator estimator) {
         this.streams = streams;
+        this.estimator = estimator;
         this.jobs = jobs;
         this.config = config;
         this.index = index;
@@ -178,9 +181,8 @@ public class RerouteJobService {
 
     private Set<String> validateWindowAndScope(RerouteRequest req, boolean indexable) {
         Set<String> requested = req.scope();
+        checkWindow(req);
         if (req.wholeTopic()) {
-            if (req.from() != null) throw ValidationException.field("from", "must be absent with wholeTopic");
-            if (req.to() != null) throw ValidationException.field("to", "must be absent with wholeTopic");
             if (requested != null && !requested.isEmpty()) {
                 throw ValidationException.field("scope", "must be absent with wholeTopic (it means every scope the topic supports)");
             }
@@ -188,14 +190,6 @@ public class RerouteJobService {
             if (indexable) all.add("index");
             all.add("messageTypes");
             return all;
-        }
-        if (req.from() == null) throw ValidationException.field("from", "is required unless wholeTopic is set");
-        if (req.to() == null) throw ValidationException.field("to", "is required unless wholeTopic is set");
-        if (!req.from().isBefore(req.to())) throw ValidationException.field("to", "must be after from");
-        Duration max = props.getReroute().getMaxWindow();
-        if (Duration.between(req.from(), req.to()).compareTo(max) > 0) {
-            throw ValidationException.field("to", "the window is longer than joxette.reroute.max-window (" + max
-                    + "); use wholeTopic to rebuild everything");
         }
         if (requested == null || requested.isEmpty()) throw ValidationException.field("scope", "must not be empty");
         for (String s : requested) {
@@ -205,6 +199,55 @@ public class RerouteJobService {
             throw ValidationException.field("scope", "index needs entity rules or indexed fields on the topic");
         }
         return new LinkedHashSet<>(requested);
+    }
+
+    /** The window rules shared by a submit and an estimate. */
+    private void checkWindow(RerouteRequest req) {
+        if (req.wholeTopic()) {
+            if (req.from() != null) throw ValidationException.field("from", "must be absent with wholeTopic");
+            if (req.to() != null) throw ValidationException.field("to", "must be absent with wholeTopic");
+            return;
+        }
+        if (req.from() == null) throw ValidationException.field("from", "is required unless wholeTopic is set");
+        if (req.to() == null) throw ValidationException.field("to", "is required unless wholeTopic is set");
+        if (!req.from().isBefore(req.to())) throw ValidationException.field("to", "must be after from");
+        Duration max = props.getReroute().getMaxWindow();
+        if (Duration.between(req.from(), req.to()).compareTo(max) > 0) {
+            throw ValidationException.field("to", "the window is longer than joxette.reroute.max-window (" + max
+                    + "); use wholeTopic to rebuild everything");
+        }
+    }
+
+    /** What a job over this window would read, and how long that takes at the configured rate. */
+    public record Estimate(long messages, long estimatedSeconds, long messagesPerHour) {}
+
+    /**
+     * Counts the distinct positions the job's source holds in the window (or the whole topic) without touching the
+     * shared connection; a source with no table yet counts 0. Same topic and window validation as a submit.
+     */
+    public Estimate estimate(RerouteRequest req) throws SQLException {
+        if (req == null) throw ValidationException.field("body", "is required");
+        String topic = req.topic();
+        if (topic == null || topic.isBlank()) throw ValidationException.field("topic", "is required");
+        Optional<TopicConfig> topicConfig = config.findTopic(topic);
+        if (topicConfig.isEmpty()) throw ValidationException.field("topic", "unknown topic '" + topic + "'");
+        TopicMode mode = topicConfig.get().mode();
+        checkWindow(req);
+        List<String> sourceTypes = req.sourceTypes() == null ? List.of() : List.copyOf(req.sourceTypes());
+        if (!sourceTypes.isEmpty() && mode != TopicMode.ENTITY_ONLY) {
+            throw ValidationException.field("sourceTypes", "is only allowed on an entity_only topic");
+        }
+        boolean entityOnly = mode == TopicMode.ENTITY_ONLY;
+        List<String> types = new ArrayList<>();
+        if (entityOnly) {
+            types.addAll(routedTypes(topic));
+            types.addAll(sourceTypes);
+        }
+        long messages = estimator.count(topic, entityOnly, types, req.wholeTopic() ? null : req.from(),
+                req.wholeTopic() ? null : req.to());
+        long rate = Math.max(1, props.getReroute().getEstimateMessagesPerHour());
+        long seconds = Math.ceilDiv(Math.multiplyExact(messages, 3600L), rate);
+        return new Estimate(messages, seconds, rate);
     }
 
     private void checkPreLedger(RerouteRequest req, TopicMode mode, List<String> routed) throws SQLException {
