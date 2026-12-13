@@ -64,7 +64,7 @@ public final class ProblemDetailSupport {
     }
 
     /**
-     * The Joxette extensions of a {@link JoxetteException} ({@code errors}, {@code reason}, {@code currentVersion}),
+     * The Joxette extensions of a {@link JoxetteException} ({@code errors}, {@code reason}, {@code currentVersion}, and any set with {@link JoxetteException#withExtension}),
      * shared by {@link GlobalExceptionHandler} (HTTP bodies) and the streaming error frames so the two renderings
      * cannot drift. Only extensions that are set are present.
      */
@@ -79,6 +79,7 @@ public final class ProblemDetailSupport {
         if (ex instanceof PreconditionFailedException p && p.currentVersion() != null) {
             out.put("currentVersion", p.currentVersion());
         }
+        out.putAll(ex.extensions());
         return out;
     }
 }

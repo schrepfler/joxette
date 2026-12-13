@@ -261,6 +261,24 @@ class RerouteJobControllerTest {
     }
 
     @Test
+    void preLedgerRejectionCarriesCompleteFromWhenALedgerIsInstalled() throws Exception {
+        submit("{\"topic\":\"feed.v1\",\"scope\":[\"index\"],\"from\":\"2025-12-01T00:00:00Z\",\"to\":\"2025-12-02T00:00:00Z\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.completeFrom").value(INSTALLED.toString()))
+                .andExpect(jsonPath("$.errors[0].field").value("confirmPreLedgerErasures"))
+                .andExpect(jsonPath("$.errors[0].message").value(org.hamcrest.Matchers.containsString("(complete_from " + INSTALLED + ")")));
+    }
+
+    @Test
+    void preLedgerRejectionWithoutALedgerHasNoCompleteFrom() throws Exception {
+        when(ledger.installedAt()).thenReturn(Optional.empty());
+        submit("{\"topic\":\"feed.v1\",\"scope\":[\"index\"],\"from\":\"2025-12-01T00:00:00Z\",\"to\":\"2025-12-02T00:00:00Z\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.completeFrom").doesNotExist())
+                .andExpect(jsonPath("$.errors[0].field").value("confirmPreLedgerErasures"));
+    }
+
+    @Test
     void entityOnlyWholeTopicAsksTheRoutedAndSourceTypeTables() throws Exception {
         config.upsertEntityType("order", 16);
         config.upsertSource("order", "eo", "entity_only", List.of(new MatcherConfig(null, IdSource.VALUE, "$.id")));

@@ -87,6 +87,22 @@ class RerouteJobRepositoryTest {
         assertThat(changed).isEqualTo(expected == status ? 0 : 1);
     }
 
+    /** Both startup UPDATEs mark known_entities stale for a job that applied chunks or was rebuilding the registry. */
+    @ParameterizedTest
+    @CsvSource({
+            "RUNNING,0,false", "RUNNING,3,true", "WAITING_CONFIG,0,false", "WAITING_LOCK,2,true", "WAITING_SINK,0,false",
+            "REBUILDING_KNOWN_ENTITIES,0,true", "REBUILDING_KNOWN_ENTITIES,5,true",
+            "CANCELLING,0,false", "CANCELLING,4,true",
+            "PENDING,4,false", "SUCCEEDED,4,false"})
+    void markRunningInterruptedFlagsKnownEntitiesStale(RerouteStatus status, long chunksDone, boolean stale) throws Exception {
+        RerouteJob j = job("j1", "orders", status, T0);
+        repo.insert(new RerouteJob(j.id(), j.topic(), j.from(), j.to(), false, j.scope(), j.sourceTypes(), status, null,
+                T0, null, null, null, new RerouteProgress(chunksDone, 100, 40, null, null, null), RerouteCounts.zero(),
+                false, false, false, false, null));
+        repo.markRunningInterrupted();
+        assertThat(repo.find("j1").orElseThrow().knownEntitiesStale()).isEqualTo(stale);
+    }
+
     @ParameterizedTest
     @EnumSource(RerouteStatus.class)
     void deleteTerminalOlderThanKeepsActiveJobs(RerouteStatus status) throws Exception {

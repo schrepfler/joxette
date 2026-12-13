@@ -36,6 +36,9 @@ final class ChunkStep {
     private static final Logger log = LoggerFactory.getLogger(ChunkStep.class);
     static final int CONFLICT_RETRIES = 5;
 
+    /** The message of the last {@code Conflict} outcome, logged by {@link #onConflict}. */
+    private String conflictMessage;
+
     private enum Result { APPLIED, REPLAN, TOO_SLOW, CONFLICT, ENQUEUE_FAILED }
 
     private final RerouteJobRun job;
@@ -98,7 +101,7 @@ final class ChunkStep {
                         log.warn("Re-route job {}: a chunk of {} messages did not fit pause-max {}; halved to {}",
                                 job.jobId, chunk.size(), s.settings().getPauseMax(), size);
                     }
-                    case CONFLICT -> onConflict(chunk);
+                    case CONFLICT -> onConflict(chunk, conflictMessage);
                     case ENQUEUE_FAILED -> {
                         if (++enqueueFailures >= s.settings().getMaxEnqueueFailures()) {
                             throw new Stop(RerouteStatus.INTERRUPTED, "enqueue-failures", enqueueFailures
@@ -111,7 +114,8 @@ final class ChunkStep {
         }
     }
 
-    private void onConflict(ReroutePlanner.Chunk chunk) throws InterruptedException {
+    private void onConflict(ReroutePlanner.Chunk chunk, String message) throws InterruptedException {
+        log.info("Re-route job {}: chunk apply lost a commit conflict (attempt {}): {}", job.jobId, conflicts + 1, message);
         job.addCounts(RerouteCounts.ofLoop(1, 0, 0, 0, 0));
         s.metrics().conflict(job.topic());
         if (++conflicts >= s.settings().getMaxChunkAttempts()) {
@@ -175,7 +179,10 @@ final class ChunkStep {
             }
             case ApplyOutcome.Changed c -> Result.REPLAN;
             case ApplyOutcome.TooSlow t -> Result.TOO_SLOW;
-            case ApplyOutcome.Conflict c -> Result.CONFLICT;
+            case ApplyOutcome.Conflict c -> {
+                conflictMessage = c.message();
+                yield Result.CONFLICT;
+            }
             case ApplyOutcome.Unfinished u -> throw new IllegalStateException("handled in apply");
         };
     }

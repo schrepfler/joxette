@@ -3,6 +3,8 @@ package com.joxette.api.error;
 import org.springframework.http.HttpStatus;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -19,6 +21,8 @@ public abstract class JoxetteException extends RuntimeException {
     private final String errorCode;
     /** Machine-readable sub-case rendered as the {@code reason} problem extension; null when unset. Set before throwing. */
     private String reason;
+    /** Further problem extensions (e.g. {@code completeFrom}); empty when none. Set before throwing. */
+    private final Map<String, Object> extra = new LinkedHashMap<>();
 
     protected JoxetteException(HttpStatus status, URI type, String title, String detail, String errorCode) {
         super(detail);
@@ -54,6 +58,16 @@ public abstract class JoxetteException extends RuntimeException {
 
     public String errorCode() {
         return errorCode;
+    }
+
+    /** Adds a named problem extension, rendered next to {@code reason}; returns this exception for {@code throw} chaining. */
+    public JoxetteException withExtension(String name, Object value) {
+        extra.put(Objects.requireNonNull(name, "name"), Objects.requireNonNull(value, "value"));
+        return this;
+    }
+
+    public Map<String, Object> extensions() {
+        return Map.copyOf(extra);
     }
 
     public String reason() {

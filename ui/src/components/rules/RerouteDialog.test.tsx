@@ -55,8 +55,8 @@ describe('RerouteDialog', () => {
     let n = 0
     const f = setup({
       fetchImpl: async () => (n++ === 0
-        ? problem(400, { detail: 'Validation failed', errors: [{ field: 'confirmPreLedgerErasures',
-          message: 'must be true: the window starts before the erasure ledger was installed (complete_from 2026-12-10T08:00:00Z), so earlier erasures may be undone' }] })
+        ? problem(400, { detail: 'Validation failed', completeFrom: '2026-12-10T08:00:00Z', errors: [{ field: 'confirmPreLedgerErasures',
+          message: 'must be true: the window starts before the erasure ledger was installed, so earlier erasures may be undone' }] })
         : new Response(JSON.stringify(job({ confirmPreLedgerErasures: true })), { status: 202 })),
     })
     await waitFor(() => expect(startButton().disabled).toBe(false))

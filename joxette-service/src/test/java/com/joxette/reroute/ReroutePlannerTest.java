@@ -257,4 +257,54 @@ class ReroutePlannerTest {
         }
         return out;
     }
+
+    private String setting(String name) throws SQLException {
+        try (Statement st = reroute.createStatement(); ResultSet rs = st.executeQuery("SELECT current_setting('" + name + "')")) {
+            rs.next();
+            return rs.getString(1);
+        }
+    }
+
+    private void applyTemp() throws Exception {
+        java.lang.reflect.Method m = ReroutePlanner.class.getDeclaredMethod("applyTempSettings");
+        m.setAccessible(true);
+        m.invoke(planner);
+    }
+
+    @Test
+    void tempSettingsReplaceDuckDbDefaults() throws Exception {
+        settings.setTempMax(DataSize.ofMegabytes(64));
+        applyTemp();
+        assertThat(setting("temp_directory")).isEqualTo(dir.resolve("duckdb-tmp").toAbsolutePath().normalize().toString());
+        assertThat(ReroutePlanner.parseSize(setting("max_temp_directory_size"))).isBetween(60L << 20, 68L << 20);
+    }
+
+    @Test
+    void tempSettingsKeepAnOperatorDirectoryAndALargerSize() throws Exception {
+        Path operator = dir.resolve("operator-scratch");
+        try (Statement st = reroute.createStatement()) {
+            st.execute("SET temp_directory = '" + operator.toString().replace("'", "''") + "'");
+            st.execute("SET max_temp_directory_size = '5GiB'");
+        }
+        settings.setTempMax(DataSize.ofMegabytes(64));
+        applyTemp();
+        assertThat(setting("temp_directory")).isEqualTo(operator.toString());
+        assertThat(ReroutePlanner.parseSize(setting("max_temp_directory_size"))).isGreaterThan(4L << 30);
+    }
+
+    @Test
+    void tempSettingsRaiseASmallerOperatorSize() throws Exception {
+        try (Statement st = reroute.createStatement()) {
+            st.execute("SET max_temp_directory_size = '8MiB'");
+        }
+        settings.setTempMax(DataSize.ofMegabytes(64));
+        applyTemp();
+        assertThat(ReroutePlanner.parseSize(setting("max_temp_directory_size"))).isBetween(60L << 20, 68L << 20);
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"90% of available disk space,0", "5.0 GiB,5368709120", "1024 bytes,1024", "2 MB,2000000", "garbage,0"})
+    void parseSizeReadsDuckDbRenderings(String text, long bytes) {
+        assertThat(ReroutePlanner.parseSize(text)).isEqualTo(bytes);
+    }
 }

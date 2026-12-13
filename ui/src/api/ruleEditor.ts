@@ -21,6 +21,8 @@ export interface ProblemBody {
   reason?: string
   /** On 412 ERR_PRECONDITION_FAILED (absent for `reason: "concurrent-write"`). */
   currentVersion?: string
+  /** On the 400 for `confirmPreLedgerErasures`: ISO-8601 instant the erasure ledger became complete (absent when none is installed). */
+  completeFrom?: string
   errors?: { field: string; message: string }[]
 }
 

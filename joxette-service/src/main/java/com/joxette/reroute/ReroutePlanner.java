@@ -265,12 +265,16 @@ public class ReroutePlanner {
 
     /**
      * {@code temp_directory} = {@link #tempDirectory} (kept when DuckDB refuses to switch, e.g. while its current one
-     * is in use) and {@code max_temp_directory_size} = {@code joxette.reroute.temp-max}. Both are instance-wide.
+     * is in use) and {@code max_temp_directory_size} = {@code joxette.reroute.temp-max}. Both are instance-wide. An
+     * operator-set directory (not DuckDB's default) is kept, so the job's temp tables go there, and a size already
+     * larger than {@code temp-max} is never lowered.
      */
     private void applyTempSettings() throws SQLException {
         String current = query("SELECT current_setting('temp_directory')", List.of(), rs -> rs.next() ? rs.getString(1) : null);
         String wanted = tempDirectory.toAbsolutePath().normalize().toString();
-        if (current == null || !current.equals(wanted)) {
+        if (operatorSetTempDirectory(current, wanted)) {
+            log.info("Re-route: keeping the operator's DuckDB temp_directory; the job's temp tables go there");
+        } else if (current == null || !current.equals(wanted)) {
             try {
                 exec("SET temp_directory = " + literal(wanted));
             } catch (SQLException e) {
@@ -278,7 +282,41 @@ public class ReroutePlanner {
                         e.getMessage());
             }
         }
-        exec("SET max_temp_directory_size = '" + Math.max(1, settings.getTempMax().toKilobytes()) + "KiB'");
+        long wantedKib = Math.max(1, settings.getTempMax().toKilobytes());
+        String size = query("SELECT current_setting('max_temp_directory_size')", List.of(),
+                rs -> rs.next() ? rs.getString(1) : null);
+        long currentBytes = parseSize(size);
+        if (currentBytes > wantedKib * 1024) {
+            log.info("Re-route: keeping DuckDB max_temp_directory_size '{}' (larger than joxette.reroute.temp-max)", size);
+        } else {
+            exec("SET max_temp_directory_size = '" + wantedKib + "KiB'");
+        }
+    }
+
+    /**
+     * A {@code temp_directory} the operator chose. DuckDB's own default is {@code <database path>.tmp} (just
+     * {@code .tmp} for an in-memory database), so a non-empty value that is neither ours nor ends in {@code .tmp} was
+     * set explicitly (a database path ending in {@code .tmp}, then used as a custom dir, is mistaken for the default).
+     */
+    static boolean operatorSetTempDirectory(String current, String wanted) {
+        return current != null && !current.isBlank() && !current.equals(wanted) && !current.endsWith(".tmp");
+    }
+
+    private static final java.util.regex.Pattern SIZE =
+            java.util.regex.Pattern.compile("^\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(bytes|[KMGT]i?B)\\s*$");
+
+    /**
+     * DuckDB's rendering of a size setting ("5.0 GiB", "4.6 GiB", "1024 bytes") in bytes; 0 for anything else, notably
+     * the default "90% of available disk space", which {@code temp-max} then replaces.
+     */
+    static long parseSize(String text) {
+        if (text == null) return 0;
+        java.util.regex.Matcher m = SIZE.matcher(text);
+        if (!m.matches()) return 0;
+        String unit = m.group(2);
+        double base = unit.contains("i") || unit.equals("bytes") ? 1024 : 1000;
+        int power = unit.equals("bytes") ? 0 : "KMGT".indexOf(unit.charAt(0)) + 1;
+        return (long) (Double.parseDouble(m.group(1)) * Math.pow(base, power));
     }
 
     // ------------------------------------------------------------------------------------------------------------
