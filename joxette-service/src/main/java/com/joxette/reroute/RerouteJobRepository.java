@@ -174,9 +174,13 @@ public class RerouteJobRepository {
         }
     }
 
+    private static final String CHUNKS_APPLIED =
+            "coalesce(TRY_CAST(json_extract_string(progress, '$.chunksDone') AS BIGINT), 0) > 0";
+
     /**
      * Startup: a job left running by a previous process is {@code INTERRUPTED}; one that was {@code CANCELLING} is
-     * {@code CANCELLED}. {@code PENDING} and finished jobs are left alone.
+     * {@code CANCELLED}. {@code PENDING} and finished jobs are left alone. A job that had applied chunks (a last one may have committed
+     * without its known_entities deltas) or was rebuilding known_entities gets {@code known_entities_stale}.
      *
      * @return the number of jobs changed
      */
@@ -184,11 +188,12 @@ public class RerouteJobRepository {
         synchronized (duckDB) {
             int n;
             try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET status = 'CANCELLED', "
-                    + "finished_at = now() WHERE status = 'CANCELLING'")) {
+                    + "finished_at = now(), known_entities_stale = known_entities_stale OR " + CHUNKS_APPLIED + " WHERE status = 'CANCELLING'")) {
                 n = ps.executeUpdate();
             }
-            try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET status = 'INTERRUPTED' WHERE status IN "
-                    + "('WAITING_CONFIG','RUNNING','WAITING_LOCK','WAITING_SINK','REBUILDING_KNOWN_ENTITIES')")) {
+            try (PreparedStatement ps = duckDB.prepareStatement("UPDATE reroute_jobs SET status = 'INTERRUPTED', "
+                    + "known_entities_stale = known_entities_stale OR status = 'REBUILDING_KNOWN_ENTITIES' OR " + CHUNKS_APPLIED
+                    + " WHERE status IN ('WAITING_CONFIG','RUNNING','WAITING_LOCK','WAITING_SINK','REBUILDING_KNOWN_ENTITIES')")) {
                 return n + ps.executeUpdate();
             }
         }

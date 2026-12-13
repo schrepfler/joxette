@@ -3,7 +3,8 @@ package com.joxette.reroute;
 /**
  * Test seam (the re-route benchmark): where a job's time goes, phase by phase, on the job's thread. A no-op in
  * production. Within a chunk the phases come in the order {@code GAP, CHECKS, READ, DESIRED, LOCKS, APPLY}, then, for an
- * applied chunk, {@code DELTAS, PROGRESS}.
+ * applied chunk, {@code DELTAS, PROGRESS}, and when a flush is due {@code GAP, FLUSH}; a segment ends with
+ * {@code GAP, FLUSH} (when its tables were written since their last flush) and {@code COMPACTION_REQUEST}.
  */
 @FunctionalInterface
 interface RerouteTimings {
@@ -29,6 +30,8 @@ interface RerouteTimings {
         DELTAS,
         /** Writing the job's progress after an applied chunk. */
         PROGRESS,
+        /** A due flush of the job's tables ({@link JobFlush}): its locks and the maintenance tasks. */
+        FLUSH,
         /** Requesting the post-segment compaction (the run itself is asynchronous). */
         COMPACTION_REQUEST,
         /** The {@code known_entities} rebuild at the end of a whole-topic job. */

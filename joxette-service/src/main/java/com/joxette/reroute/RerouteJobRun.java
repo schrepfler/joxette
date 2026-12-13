@@ -25,7 +25,8 @@ import java.util.function.Consumer;
 /**
  * One run of one re-route job (spec 11.5, 11.10–11.13, delta 5): claim, pin and wait for the rules
  * ({@code WAITING_CONFIG}), then segment by segment: plan, and chunk by chunk ({@link ChunkStep}) apply; after each
- * segment a threshold compaction request; a whole-topic job ends with the per-type {@code known_entities} rebuild.
+ * segment a flush of the job's tables ({@link JobFlush}) and a threshold compaction request; a whole-topic job ends
+ * with the per-type {@code known_entities} rebuild.
  * Every status write is conditional on the row not being terminal, so a cancel the service finished meanwhile wins.
  */
 final class RerouteJobRun {
@@ -67,6 +68,10 @@ final class RerouteJobRun {
     RerouteProgress progress = RerouteProgress.initial();
     boolean approximate;
     boolean stale;
+    /** {@link #stale} was set during this run (a stale flag loaded from an earlier run is not). */
+    private boolean staleThisRun;
+    /** The end-of-job rebuild of {@link #rebuildTypes()} ran and succeeded in this run. */
+    private boolean rebuilt;
     String pinnedJson;
     Instant startedAt;
 
@@ -77,6 +82,7 @@ final class RerouteJobRun {
     Connection conn;
     ReroutePlanner planner;
     RerouteLocks locks;
+    JobFlush flush;
     Observation observation;
     private long nextApplyNotBefore;
     private long runStartNanos;
@@ -174,6 +180,7 @@ final class RerouteJobRun {
         entityOnly = TopicMode.ENTITY_ONLY.getValue().equals(pinned.mode());
         requireEntityTables();
         locks = new RerouteLocks(s.locks(), lockTargets());
+        flush = new JobFlush(this, routed, lakeTableExists(generalTable()) ? generalTable() : null);
 
         long t = System.nanoTime();
         Instant[] window = window(resuming);
@@ -199,13 +206,14 @@ final class RerouteJobRun {
                     seg.to()), progress.etaSeconds(), progress.lastApplied());
             persist();
             step.runSegment(seg);
+            flush.flushIfDue(true);   // review S7: before the compaction request, so it finds nothing inlined
             long c = System.nanoTime();
             requestCompaction();
             timings.since(RerouteTimings.Phase.COMPACTION_REQUEST, c);
         }
         progress = new RerouteProgress(progress.chunksDone(), progress.messagesDone(), progress.messagesDone(),
                 progress.currentChunk(), progress.segment(), 0L, progress.lastApplied());
-        if (base.wholeTopic() && (!segments.isEmpty() || progress.chunksDone() > 0) && !routed.isEmpty()) {
+        if ((!segments.isEmpty() || progress.chunksDone() > 0) && !rebuildTypes().isEmpty()) {
             long r = System.nanoTime();
             rebuildKnownEntities();
             timings.since(RerouteTimings.Phase.REBUILD, r);
@@ -326,12 +334,31 @@ final class RerouteJobRun {
 
     private void rebuildKnownEntities() throws SQLException {
         setStatus(RerouteStatus.REBUILDING_KNOWN_ENTITIES);
+        Set<String> types = rebuildTypes();
         try {
-            RebuildResult r = s.lifecycle().rebuildKnownEntities(new TreeSet<>(routed), conn);
+            RebuildResult r = s.lifecycle().rebuildKnownEntities(new TreeSet<>(types), conn);
             approximate |= r.approximate();
+            rebuilt = true;
+            // Recomputed from the rows: whatever an earlier run left stale (deltas it skipped for this rebuild, an
+            // unfinished apply that has ended since) is settled; something this run marked stays.
+            if (stale && !staleThisRun) {
+                log.info("Re-route job {}: known_entities rebuilt, the stale flag of an earlier run is cleared", jobId);
+            }
+            stale = staleThisRun;
         } catch (SQLException | RuntimeException e) {
-            markStale("the known_entities rebuild of " + routed + " failed: " + e);
+            markStale("the known_entities rebuild of " + types + " failed: " + e);
         }
+    }
+
+    /**
+     * The entity types the end-of-job {@code known_entities} rebuild covers: the routed types of a whole-topic job, empty
+     * for a window job or before the rules are pinned. Their per-chunk deltas are left out ({@code ChunkStep}), which
+     * marks the job approximate for every chunk with entity changes; the rebuild replaces them. A job that ends without
+     * the rebuild after applying chunks is marked stale ({@code end}); a successful rebuild on a resumed run clears that.
+     */
+    Set<String> rebuildTypes() {
+        if (base == null || !base.wholeTopic() || routed == null || routed.isEmpty()) return Set.of();
+        return Set.copyOf(routed);
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -402,6 +429,7 @@ final class RerouteJobRun {
     void markStale(String why) {
         if (!stale) log.warn("Re-route job {} on topic '{}': known_entities counts are stale: {}", jobId, topic(), why);
         stale = true;
+        staleThisRun = true;
     }
 
     /**
@@ -459,6 +487,12 @@ final class RerouteJobRun {
             reason = null;
         }
         status = st;
+        if (st != RerouteStatus.SUCCEEDED && !rebuilt && progress.chunksDone() > 0 && !rebuildTypes().isEmpty()) {
+            // Its chunks left their deltas to a rebuild that has not run. Also INTERRUPTED: the job may be cancelled
+            // later without passing through here (service, startup recovery) or never be resumable; a resume that
+            // completes the rebuild clears it.
+            markStale("the job ended " + st + " before its known_entities rebuild");
+        }
         try {
             RerouteError error = reason == null ? null : new RerouteError(reason, message);
             s.jobs().updateIfActive(snapshot(st, Instant.now(), error));

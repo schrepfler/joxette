@@ -10,8 +10,8 @@ import { useCatalogBackend, useStartReroute, type StartRerouteBody } from '../..
 import { RerouteProgress } from './RerouteProgress'
 
 export const SINGLE_PROCESS_TEXT = 'Rebuilds run only with the embedded catalog for now'
-export const PAUSE_TEXT = 'While the job runs, recording pauses for up to 2 s at a time, at most every 10 s.'
-/** Spec 11.7; `completeFrom` is the server's ledger date (its 400 names it), absent while the ledger is not complete. */
+export const PAUSE_TEXT = 'While the job runs, chunk applies pause recording for up to 2 s at a time, at most every 10 s; flushing the job\'s rewritten rows also pauses it, for as long as the flush takes.'
+/** Spec 11.7; `completeFrom` is the server's ledger date (the 400's `completeFrom` extension), absent while the ledger is not complete. */
 export const preLedgerText = (completeFrom: string | null) =>
   `Erasures and truncations made before ${completeFrom ? fmtUtcInstant(completeFrom) : 'the erasure ledger was installed'} are not recorded: `
   + 're-routing this window can re-create entities that were erased or truncated then.'
@@ -67,7 +67,7 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
       onError: e => {
         if (isProblem(e, 400) && e.field === 'confirmPreLedgerErasures') {
           setNeedsConfirm(true)
-          setCompleteFrom(/complete_from (\S+?)\)/.exec(e.fieldMessage ?? '')?.[1] ?? null)
+          setCompleteFrom(e.body?.completeFrom ?? null)
         }
       },
     })

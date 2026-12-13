@@ -20,7 +20,12 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -28,23 +33,28 @@ import java.util.TreeSet;
 
 /**
  * Applies one applied chunk's {@code known_entities} deltas (spec 11.9 as amended by the single-process delta, 5.3),
- * after the chunk's apply task committed.
+ * after the chunk's apply task committed. A whole-topic job hands in only the changes of types its final rebuild does
+ * not cover ({@link ChunkChanges#withoutTypes}); this class applies whatever it is given.
  *
  * <p>Writes run on the shared connection inside {@code synchronized(duckDB)}, as ingest's
- * {@link com.joxette.replay.KnownEntitiesRepository#upsertBatch} does, so they interleave with ingest upserts. Each
- * (type, id) gets one statement whose effect commutes with ingest's increments: {@code message_count = message_count + ?},
- * {@code first_seen = least(…)}, {@code last_seen = greatest(…)}, {@code source_topics} extended with the topic, and
- * {@code last_message_type} taken from the newest inserted row only when that row is newer than {@code last_seen}. Bounds
- * are only widened, never shrunk; a whole-topic job settles them with the per-type rebuild at its end.
+ * {@link com.joxette.replay.KnownEntitiesRepository#upsertBatch} does, so they interleave with ingest upserts. They are
+ * set-based, per type, in batches of {@value #BATCH} ids, each batch under its own monitor hold (review S8): ids that got
+ * rows go through one multi-row {@code INSERT … ON CONFLICT DO UPDATE}, ids that only lost rows through one
+ * {@code UPDATE … FROM (VALUES …)}. The effect on each id commutes with ingest's increments:
+ * {@code message_count = message_count + delta}, {@code first_seen = least(…)}, {@code last_seen = greatest(…)},
+ * {@code source_topics} extended with the topic, and {@code last_message_type} taken from the newest inserted row only
+ * when that row is newer than {@code last_seen}. Bounds are only widened, never shrunk; a whole-topic job settles them
+ * with the per-type rebuild at its end. A failed batch is rolled back and makes the result stale; the next batch goes on.
  *
- * <p>An id whose count reaches 0 or below is deleted only when an unpruned {@code EXISTS} on
- * {@code lake.main.entity_<type>} (every bucket), run on the reroute connection synchronized on itself, finds no row.
- * Otherwise its count is set to 1 and the result is approximate. Both follow-ups are conditional on
+ * <p>Ids whose count reaches 0 or below are checked in batches: one {@code SELECT DISTINCT entity_id … IN (…)} on
+ * {@code lake.main.entity_<type>} (every bucket), on the reroute connection synchronized on itself. Those with rows left
+ * are set to 1 and the result is approximate; the others are deleted. Both follow-ups are conditional on
  * {@code message_count <= 0}, so an ingest increment landing in between is kept (a delete it prevents also makes the
- * result approximate).
+ * result approximate). A failed rows check leaves that batch's ids (up to {@value #BATCH}) at or below 0 and makes the
+ * result stale.
  *
  * <p><b>Erasures.</b> The deltas run after the chunk's apply released its locks, so a GDPR delete can finish between
- * the apply's commit and an id's {@code UPSERT}, which would register the erased id again. At the end, in one
+ * the apply's commit and an id's upsert, which would register the erased id again. At the end, in one
  * {@code synchronized(duckDB)} block, the ids the deltas inserted or updated are looked up in the erasure ledger and the
  * registry rows of any hit are deleted. An erasure writes its ledger row on the shared connection before its locks and
  * its lake delete, so one that finished before this check is seen here; one that starts after it deletes the registry
@@ -64,10 +74,16 @@ public class KnownEntityDeltas {
      */
     public record DeltaResult(boolean approximate, boolean stale) {}
 
-    private static final String UPSERT = """
+    /** Ids per statement (and per monitor hold). */
+    static final int BATCH = 500;
+
+    private static final String UPSERT_HEAD = """
             INSERT INTO known_entities
                 (entity_type, entity_id, first_seen, last_seen, message_count, source_topics, last_message_type)
-            VALUES (?, ?, ?, ?, ?, CAST([?] AS VARCHAR[]), ?)
+            VALUES\s""";
+    private static final String UPSERT_ROW = "(?, ?, ?, ?, ?, CAST([?] AS VARCHAR[]), ?)";
+    private static final String UPSERT_TAIL = """
+
             ON CONFLICT (entity_type, entity_id) DO UPDATE SET
                 first_seen        = least(known_entities.first_seen, excluded.first_seen),
                 last_seen         = greatest(known_entities.last_seen, excluded.last_seen),
@@ -77,13 +93,17 @@ public class KnownEntityDeltas {
                 last_message_type = CASE WHEN excluded.last_seen > known_entities.last_seen
                                          THEN excluded.last_message_type
                                          ELSE known_entities.last_message_type END
-            RETURNING message_count
+            RETURNING entity_id, message_count
             """;
 
-    private static final String ADD = """
-            UPDATE known_entities SET message_count = coalesce(message_count, 0) + ?
-            WHERE entity_type = ? AND entity_id = ?
-            RETURNING message_count
+    private static final String ADD_HEAD = """
+            UPDATE known_entities SET message_count = coalesce(message_count, 0) + v.d
+            FROM (VALUES\s""";
+    private static final String ADD_ROW = "(CAST(? AS VARCHAR), CAST(? AS BIGINT))";
+    private static final String ADD_TAIL = """
+            ) v(id, d)
+            WHERE entity_type = ? AND entity_id = v.id
+            RETURNING entity_id, message_count
             """;
 
     /**
@@ -99,7 +119,7 @@ public class KnownEntityDeltas {
     private final Connection duckDB;
     private final ErasureLedger ledger;
     private final Instant processStart;
-    /** Test seam: runs after the delete-at-zero {@code EXISTS}, before the correction, holding no monitor. */
+    /** Test seam: runs after each batch's delete-at-zero rows check, before its corrections, holding no monitor. */
     private volatile Runnable afterExists = () -> {};
     /** Test seam: runs before the first delta write, holding no monitor (the chunk's locks are already released). */
     private volatile Runnable beforeWrites = () -> {};
@@ -138,7 +158,7 @@ public class KnownEntityDeltas {
 
     /**
      * Applies {@code changes}' deltas to {@code known_entities}. Never throws for a failed write: it logs, marks the
-     * result stale and goes on with the next id.
+     * result stale and goes on with the next batch.
      *
      * @param topic       the job's topic: added to {@code source_topics} of ids that got rows ({@link ChunkChanges} has
      *                    no topic)
@@ -146,71 +166,126 @@ public class KnownEntityDeltas {
      * @param since       when the chunk's work began (its plan): a rebuild running at any moment from then until these
      *                    deltas end makes the result approximate, since its counts may include or miss the chunk
      * @param rerouteConn the job's own connection ({@code rerouteDuckDbConnection}), for the delete-at-zero
-     *                    {@code EXISTS}; synchronized on itself here
+     *                    rows check; synchronized on itself here
      */
     public DeltaResult apply(String topic, ChunkChanges changes, Instant since, Connection rerouteConn) {
         Map<EntityKey, Change> byKey = collect(changes);
         if (byKey.isEmpty()) return new DeltaResult(false, false);
 
-        boolean approximate = false;
-        boolean stale = false;
+        Flags flags = new Flags();
         beforeWrites.run();
+        Map<String, Map<String, Change>> byType = new TreeMap<>();
+        byKey.forEach((k, c) -> byType.computeIfAbsent(k.type(), t -> new TreeMap<>()).put(k.entityId(), c));
         Map<String, Set<String>> written = new TreeMap<>();
-        for (Map.Entry<EntityKey, Change> e : byKey.entrySet()) {
-            EntityKey key = e.getKey();
-            Change c = e.getValue();
-            Long after;
-            try {
-                after = write(topic, key, c);
-            } catch (SQLException ex) {
-                log.warn("known_entities delta for an id of entity type '{}' failed: {}", key.type(), ex.getMessage());
-                stale = true;
-                continue;
-            }
-            if (after == null) continue; // not registered and nothing inserted: nothing to correct
-            written.computeIfAbsent(key.type(), t -> new TreeSet<>()).add(key.entityId());
-            if (after <= 0) {
-                Boolean hasRows;
-                try {
-                    hasRows = hasRows(rerouteConn, key);
-                } catch (SQLException ex) {
-                    log.warn("known_entities: checking rows of an id of entity type '{}' failed: {}", key.type(),
-                            ex.getMessage());
-                    stale = true;
-                    continue;
-                }
-                afterExists.run();
-                try {
-                    if (hasRows) {
-                        settleAtOne(key);
-                        approximate = true;
-                    } else if (!deleteAtZero(key)) {
-                        approximate = true; // an ingest increment landed in between: its rows are counted, ours aren't
-                    }
-                } catch (SQLException ex) {
-                    log.warn("known_entities: correcting the count of an id of entity type '{}' failed: {}",
-                            key.type(), ex.getMessage());
-                    stale = true;
-                }
-            } else if (c.lostRows) {
-                approximate = true; // bounds are never shrunk
-            }
+        for (Map.Entry<String, Map<String, Change>> e : byType.entrySet()) {
+            applyType(topic, e.getKey(), e.getValue(), rerouteConn, flags, written);
         }
 
         try {
             dropErased(written);
         } catch (SQLException | RuntimeException ex) {
             log.warn("known_entities: checking the re-routed ids against the erasure ledger failed: {}", ex.getMessage());
-            stale = true;
+            flags.stale = true;
         }
 
         try {
-            if (overlappingRebuild(since)) approximate = true;
+            if (overlappingRebuild(since)) flags.approximate = true;
         } catch (SQLException ex) {
             log.warn("known_entities: reading known_entities_rebuilds failed: {}", ex.getMessage());
-            approximate = true;
+            flags.approximate = true;
         }
-        return new DeltaResult(approximate, stale);
+        return new DeltaResult(flags.approximate, flags.stale);
+    }
+
+    private static final class Flags {
+        boolean approximate;
+        boolean stale;
+    }
+
+    /** One type's deltas: the writes, then the ids at or below 0. {@code written} gets the ids whose row was written. */
+    private void applyType(String topic, String type, Map<String, Change> changes, Connection rerouteConn, Flags flags,
+                           Map<String, Set<String>> written) {
+        List<String> inserted = new ArrayList<>();
+        List<String> deltaOnly = new ArrayList<>();
+        changes.forEach((id, c) -> {
+            if (c.inserted()) inserted.add(id);
+            else if (c.delta != 0) deltaOnly.add(id);
+            // not registered by us and nothing inserted: nothing to write
+        });
+        Map<String, Long> after = new LinkedHashMap<>();
+        for (List<String> batch : batches(inserted)) {
+            try {
+                after.putAll(upsert(topic, type, batch, changes));
+            } catch (SQLException ex) {
+                log.warn("known_entities deltas: an upsert of {} id(s) of entity type '{}' failed: {}", batch.size(),
+                        type, ex.getMessage());
+                flags.stale = true;
+            }
+        }
+        for (List<String> batch : batches(deltaOnly)) {
+            try {
+                after.putAll(add(type, batch, changes));
+            } catch (SQLException ex) {
+                log.warn("known_entities deltas: an update of {} id(s) of entity type '{}' failed: {}", batch.size(),
+                        type, ex.getMessage());
+                flags.stale = true;
+            }
+        }
+        if (after.isEmpty()) return;
+        written.computeIfAbsent(type, t -> new TreeSet<>()).addAll(after.keySet());
+
+        List<String> atZero = new ArrayList<>();
+        after.forEach((id, count) -> {
+            if (count <= 0) atZero.add(id);
+            else if (changes.get(id).lostRows) flags.approximate = true; // bounds are never shrunk
+        });
+        for (List<String> batch : batches(atZero)) {
+            Set<String> withRows;
+            try {
+                withRows = idsWithRows(rerouteConn, type, batch);
+            } catch (SQLException ex) {
+                log.warn("known_entities: checking rows of {} id(s) of entity type '{}' failed: {}", batch.size(), type,
+                        ex.getMessage());
+                flags.stale = true;
+                continue;
+            }
+            afterExists.run();
+            List<String> settle = batch.stream().filter(withRows::contains).toList();
+            List<String> delete = batch.stream().filter(id -> !withRows.contains(id)).toList();
+            if (!settle.isEmpty()) {
+                try {
+                    conditional("UPDATE known_entities SET message_count = 1 WHERE entity_type = ? AND entity_id IN ("
+                            + placeholders(settle.size()) + ") AND message_count <= 0", type, settle);
+                    flags.approximate = true;
+                } catch (SQLException ex) {
+                    log.warn("known_entities: settling {} id(s) of entity type '{}' at 1 failed: {}", settle.size(),
+                            type, ex.getMessage());
+                    flags.stale = true;
+                }
+            }
+            if (!delete.isEmpty()) {
+                try {
+                    int deleted = conditional("DELETE FROM known_entities WHERE entity_type = ? AND entity_id IN ("
+                            + placeholders(delete.size()) + ") AND message_count <= 0", type, delete);
+                    // an ingest increment landed in between: its rows are counted, ours aren't
+                    if (deleted < delete.size()) flags.approximate = true;
+                } catch (SQLException ex) {
+                    log.warn("known_entities: deleting {} id(s) of entity type '{}' at 0 failed: {}", delete.size(),
+                            type, ex.getMessage());
+                    flags.stale = true;
+                }
+            }
+        }
+    }
+
+    static List<List<String>> batches(List<String> ids) {
+        List<List<String>> out = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i += BATCH) out.add(ids.subList(i, Math.min(ids.size(), i + BATCH)));
+        return out;
+    }
+
+    private static String placeholders(int n) {
+        return String.join(", ", Collections.nCopies(n, "?"));
     }
 
     /**
@@ -266,75 +341,85 @@ public class KnownEntityDeltas {
         return byKey;
     }
 
-    /** The one statement of an id; returns its count afterwards, or {@code null} when no row was written. */
-    private Long write(String topic, EntityKey key, Change c) throws SQLException {
-        if (!c.inserted() && c.delta == 0) return null;
-        synchronized (duckDB) {
-            try {
-                if (c.inserted()) {
-                    try (PreparedStatement ps = duckDB.prepareStatement(UPSERT)) {
-                        ps.setString(1, key.type());
-                        ps.setString(2, key.entityId());
-                        ps.setObject(3, utc(c.minRecorded));
-                        ps.setObject(4, utc(c.maxRecorded));
-                        ps.setLong(5, c.delta);
-                        ps.setString(6, topic);
-                        ps.setString(7, c.newestMessageType);
-                        return single(ps);
-                    }
-                }
-                try (PreparedStatement ps = duckDB.prepareStatement(ADD)) {
-                    ps.setLong(1, c.delta);
-                    ps.setString(2, key.type());
-                    ps.setString(3, key.entityId());
-                    return single(ps);
-                }
-            } catch (SQLException e) {
-                DuckDbSession.rollbackQuietly(duckDB, "known_entities delta");
-                throw e;
-            }
-        }
-    }
-
-    private static Long single(PreparedStatement ps) throws SQLException {
-        try (ResultSet rs = ps.executeQuery()) {
-            return rs.next() ? rs.getLong(1) : null;
-        }
-    }
-
-    /** The unpruned check: any row of the id, in any bucket. */
-    private static boolean hasRows(Connection rerouteConn, EntityKey key) throws SQLException {
-        SchemaManager.validateEntityType(key.type());
-        synchronized (rerouteConn) {
-            try (PreparedStatement ps = rerouteConn.prepareStatement(
-                    "SELECT EXISTS (SELECT 1 FROM lake.main.entity_" + key.type() + " WHERE entity_id = ?)")) {
-                ps.setString(1, key.entityId());
-                try (ResultSet rs = ps.executeQuery()) {
-                    return rs.next() && rs.getBoolean(1);
-                }
-            } catch (SQLException e) {
-                DuckDbSession.rollbackQuietly(rerouteConn, "known_entities EXISTS");
-                throw e;
-            }
-        }
-    }
-
-    private void settleAtOne(EntityKey key) throws SQLException {
-        conditional("UPDATE known_entities SET message_count = 1 "
-                + "WHERE entity_type = ? AND entity_id = ? AND message_count <= 0", key);
-    }
-
-    /** Returns false when the count went above 0 in between (an ingest upsert) and the row stays. */
-    private boolean deleteAtZero(EntityKey key) throws SQLException {
-        return conditional("DELETE FROM known_entities "
-                + "WHERE entity_type = ? AND entity_id = ? AND message_count <= 0", key) == 1;
-    }
-
-    private int conditional(String sql, EntityKey key) throws SQLException {
+    /** One multi-row upsert of ids that got rows; returns id → count afterwards. */
+    private Map<String, Long> upsert(String topic, String type, List<String> ids, Map<String, Change> changes)
+            throws SQLException {
+        String sql = UPSERT_HEAD + String.join(", ", Collections.nCopies(ids.size(), UPSERT_ROW)) + UPSERT_TAIL;
         synchronized (duckDB) {
             try (PreparedStatement ps = duckDB.prepareStatement(sql)) {
-                ps.setString(1, key.type());
-                ps.setString(2, key.entityId());
+                int p = 1;
+                for (String id : ids) {
+                    Change c = changes.get(id);
+                    ps.setString(p++, type);
+                    ps.setString(p++, id);
+                    ps.setObject(p++, utc(c.minRecorded));
+                    ps.setObject(p++, utc(c.maxRecorded));
+                    ps.setLong(p++, c.delta);
+                    ps.setString(p++, topic);
+                    ps.setString(p++, c.newestMessageType);
+                }
+                return counts(ps);
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(duckDB, "known_entities delta upsert");
+                throw e;
+            }
+        }
+    }
+
+    /** One {@code UPDATE … FROM (VALUES …)} of registered ids that only lost rows; returns id → count afterwards. */
+    private Map<String, Long> add(String type, List<String> ids, Map<String, Change> changes) throws SQLException {
+        String sql = ADD_HEAD + String.join(", ", Collections.nCopies(ids.size(), ADD_ROW)) + ADD_TAIL;
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement(sql)) {
+                int p = 1;
+                for (String id : ids) {
+                    ps.setString(p++, id);
+                    ps.setLong(p++, changes.get(id).delta);
+                }
+                ps.setString(p, type);
+                return counts(ps);
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(duckDB, "known_entities delta update");
+                throw e;
+            }
+        }
+    }
+
+    private static Map<String, Long> counts(PreparedStatement ps) throws SQLException {
+        Map<String, Long> out = new LinkedHashMap<>();
+        try (ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) out.put(rs.getString(1), rs.getLong(2));
+        }
+        return out;
+    }
+
+    /** The unpruned check: which of {@code ids} have any row, in any bucket. */
+    private static Set<String> idsWithRows(Connection rerouteConn, String type, List<String> ids) throws SQLException {
+        SchemaManager.validateEntityType(type);
+        synchronized (rerouteConn) {
+            try (PreparedStatement ps = rerouteConn.prepareStatement("SELECT DISTINCT entity_id FROM lake.main.entity_"
+                    + type + " WHERE entity_id IN (" + placeholders(ids.size()) + ")")) {
+                int p = 1;
+                for (String id : ids) ps.setString(p++, id);
+                Set<String> out = new HashSet<>();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) out.add(rs.getString(1));
+                }
+                return out;
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(rerouteConn, "known_entities rows check");
+                throw e;
+            }
+        }
+    }
+
+    /** A follow-up conditional on {@code message_count <= 0}; returns the rows it changed. */
+    private int conditional(String sql, String type, List<String> ids) throws SQLException {
+        synchronized (duckDB) {
+            try (PreparedStatement ps = duckDB.prepareStatement(sql)) {
+                int p = 1;
+                ps.setString(p++, type);
+                for (String id : ids) ps.setString(p++, id);
                 return ps.executeUpdate();
             } catch (SQLException e) {
                 DuckDbSession.rollbackQuietly(duckDB, "known_entities count correction");

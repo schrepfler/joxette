@@ -39,6 +39,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -121,6 +122,94 @@ class KnownEntityDeltasTest {
         assertThat(repo.consecutiveFailures()).isZero();
         assertThat(count(TYPE, "a")).isEqualTo(start + 2L * rounds + rounds);
         assertThat(count(TYPE, "b")).isEqualTo(start - rounds + rounds);
+    }
+
+    /**
+     * Review S8: a chunk of 1,201 ids of one type, each path crossing the 500-id batch boundary: 300 new ids, 300
+     * registered ids gaining two rows, 300 registered ids reaching 0 with a row left (settled at 1, approximate) and 301
+     * reaching 0 without rows (deleted). The registry ends as the per-id statements left it, and each path takes at most
+     * {@code ceil(ids / 500)} statements.
+     */
+    @Test
+    void aLargeChunkIsWrittenInBatches_withThePerIdResult() throws Exception {
+        int n = 300;
+        List<EntityDelete> deletes = new ArrayList<>();
+        List<EntityInsert> inserts = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            inserts.add(insert(TYPE, "new" + i, i, T0.plusSeconds(i), "n" + i));
+        }
+        for (int i = 0; i < n; i++) {
+            seed(TYPE, "grow" + i, 5);
+            inserts.add(insert(TYPE, "grow" + i, 1_000 + i, T0.minusSeconds(10 + i), "older"));
+            inserts.add(insert(TYPE, "grow" + i, 2_000 + i, T0.plusSeconds(10 + i), "newer" + i));
+        }
+        try (Statement st = duckDB.createStatement()) {
+            // one row left of each "left" id, in another bucket than its deleted row
+            st.execute("INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, topic, kafka_offset, "
+                    + "kafka_partition, kafka_timestamp, headers) SELECT TIMESTAMPTZ '2026-12-01 10:00:00+00', "
+                    + "'left' || i, 77, 'orders.events', 5000 + i, 0, TIMESTAMPTZ '2026-12-01 10:00:00+00', [] "
+                    + "FROM range(" + n + ") t(i)");
+        }
+        for (int i = 0; i < n; i++) {
+            seed(TYPE, "left" + i, 1);
+            deletes.add(delete(TYPE, "left" + i, 3_000 + i));
+        }
+        for (int i = 0; i <= n; i++) {
+            seed(TYPE, "gone" + i, 1);
+            deletes.add(delete(TYPE, "gone" + i, 4_000 + i));
+        }
+        seed(OTHER, "untouched", 9);
+        Map<String, AtomicInteger> statements = new java.util.concurrent.ConcurrentHashMap<>();
+        KnownEntityDeltas batched = new KnownEntityDeltas(counting(duckDB, statements), ledger, PROCESS_START);
+
+        DeltaResult result = batched.apply(TOPIC, changes(deletes, inserts), T0, counting(rerouteConn, statements));
+
+        assertThat(result).isEqualTo(new DeltaResult(true, false));
+        for (int i = 0; i < n; i++) {
+            Row added = row(TYPE, "new" + i);
+            assertThat(added).isEqualTo(new Row(1, T0.plusSeconds(i), T0.plusSeconds(i), List.of(TOPIC), "n" + i));
+            Row grown = row(TYPE, "grow" + i);
+            assertThat(grown).isEqualTo(new Row(7, T0.minusSeconds(10 + i), T0.plusSeconds(10 + i),
+                    List.of(TOPIC, "seed"), "newer" + i));
+            Row left = row(TYPE, "left" + i);
+            assertThat(left).isEqualTo(new Row(1, T0, T0, List.of("seed"), "seed"));
+        }
+        for (int i = 0; i <= n; i++) assertThat(exists(TYPE, "gone" + i)).as("gone%d", i).isFalse();
+        assertThat(registered(TYPE)).hasSize(3 * n);
+        assertThat(count(OTHER, "untouched")).isEqualTo(9);
+
+        // 600 inserted ids, 601 delta-only ids, 601 ids at zero: two statements of each kind
+        assertThat(statements.getOrDefault("upsert", new AtomicInteger()).get()).isEqualTo(2);
+        assertThat(statements.getOrDefault("add", new AtomicInteger()).get()).isEqualTo(2);
+        assertThat(statements.getOrDefault("rows", new AtomicInteger()).get()).isEqualTo(2);
+        // the ids at zero in id order: batch 1 = gone0..gone300 + 199 "left" ids, batch 2 = the other 101 "left" ids
+        assertThat(statements.getOrDefault("settle", new AtomicInteger()).get()).isEqualTo(2);
+        assertThat(statements.getOrDefault("delete", new AtomicInteger()).get()).isEqualTo(1);
+    }
+
+    /** A connection that counts the known_entities delta statements it prepares, by kind. */
+    static Connection counting(Connection target, Map<String, AtomicInteger> counts) {
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("prepareStatement") && args != null && args[0] instanceof String sql) {
+                        String kind = kind(sql.strip());
+                        if (kind != null) counts.computeIfAbsent(kind, k -> new AtomicInteger()).incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(target, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    static String kind(String sql) {
+        if (sql.startsWith("INSERT INTO known_entities")) return "upsert";
+        if (sql.startsWith("UPDATE known_entities SET message_count = coalesce")) return "add";
+        if (sql.startsWith("UPDATE known_entities SET message_count = 1")) return "settle";
+        if (sql.startsWith("DELETE FROM known_entities") && sql.contains("message_count <= 0")) return "delete";
+        if (sql.contains("FROM lake.main.entity_")) return "rows";
+        return null;
     }
 
     // -------------------------------------------------------------------------

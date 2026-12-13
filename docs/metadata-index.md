@@ -463,22 +463,37 @@ recorded earlier.
   topics from what was matched into their entity tables.
 - **Pause.** Each chunk's apply is one maintenance task on the write channel's drain, so recording of all topics waits
   during it: at most `pause-max` (2 s) per chunk, at most once per `pause-min-gap` (10 s).
+- **Flushes.** Chunk inserts stay inlined, so the job flushes its own tables on the drain too (a flush there can't lose
+  a commit conflict to a recorder): a table once the job wrote `joxette.reroute.flush-rows` (20000) rows to it since its
+  last flush, and every table written at each segment's end, before the compaction request. Each flush is one more
+  pause (meter `joxette.reroute.pause{phase=flush}`), spaced by `pause-min-gap` like an apply, under the job's locks
+  (waiting at most `lock-wait`). A flush that can't take the locks, can't be queued or fails is skipped with a WARN:
+  the job goes on and the rows stay inlined, and readable, until a later flush. A flush pause is not bounded by `pause-max`: it typically grows with the table's total inlined rows, the
+  recorder's included. File fan-out: a flush of an entity table writes up to one Parquet file per (bucket, month)
+  partition it touches, so 20000 rewritten rows can become a few hundred small files; raise `joxette.reroute.flush-rows`
+  for high bucket counts or object storage (the threshold compaction after each segment merges them). Its lock wait does not show `WAITING_LOCK` and does not
+  react to cancel. Every other flush path (threshold, cron, manual, topic compact, the `known_entities` rebuilds) takes
+  the same table locks (`InlinedFlusher`) and skips a held table.
 - **Metadata invariant (spec §11.6).** Per chunk, in the same transaction as the entity changes, a general row gets new
   metadata only when the topic's stamp has `written_from` set and every routed type's entity rows equal what the rules
   produce for it; otherwise `metadata` and `ix_stamp` are set NULL (the same effect as the erasure scrub). On a topic
   without a written stamp the job neither reads nor nulls metadata.
 - **Erasures are not undone.** Entity ids and windows are checked against the deletion ledger, retention cutoffs and
   truncation watermarks; the job needs the erasure-ledger key. A window starting before the ledger's `installed_at`
-  needs `confirmPreLedgerErasures: true`.
+  needs `confirmPreLedgerErasures: true`; that `400` carries a `completeFrom` extension (the ledger's `installed_at`).
 - **`written_from` is a flag, not a time bound.** After a job, rows recorded before `written_from` carry the stamp.
   Nothing reads `written_from` as a time; the scrub gate only tests that it is set.
-- **`known_entities`.** The job applies count deltas per chunk and a whole-topic job ends with the known-entities
-  rebuild for its routed types. The deltas run after the chunk's locks are released, so at their end the ids they
+- **`known_entities`.** The job applies count deltas per chunk (set-based, batches of 500) and a whole-topic job ends
+  with the known-entities rebuild for its routed types; it writes no deltas for the types that rebuild covers, so the
+  registry lags until the rebuild. A whole-topic job that applied chunks and ends any way but `SUCCEEDED` before the
+  rebuild (cancel, failure, interrupt, restart) is persisted `knownEntitiesStale`; a successful rebuild on resume clears
+  it. The deltas run after the chunk's locks are released, so at their end the ids they
   inserted or updated are checked against the erasure ledger (one `synchronized(duckDB)` block) and the registry rows of
   ids erased meanwhile are deleted: an erased id is never registered again. Results are approximate
   (`knownEntitiesApproximate`), and `knownEntitiesStale` is set when the final rebuild failed (the job still ends
   `SUCCEEDED`) or when a chunk apply outlived its watchdog (`INTERRUPTED apply-unfinished`: if it commits later, its
-  deltas are never written).
+  deltas are never written). Startup recovery also marks stale any interrupted or cancelled job with applied chunks or
+  that was rebuilding.
 - Re-routed rows are history: they are not published on the live recording bus.
 - Job model, statuses and `error.reason` codes: CLAUDE.md "Rebuild / re-route jobs"; benchmark:
   `docs/benchmarks/2026-12-12-rebuild.md`.

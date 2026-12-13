@@ -39,7 +39,7 @@ describe('RerouteDialog', () => {
   it('wholeTopicHidesScopeAndSendsFlag', async () => {
     const f = setup()
     expect(screen.getByText('Entity ids and metadata index')).toBeTruthy()
-    expect(screen.getByText(/recording pauses for up to 2 s at a time, at most every 10 s/)).toBeTruthy()
+    expect(screen.getByText(/chunk applies pause recording for up to 2 s at a time, at most every 10 s/)).toBeTruthy()
     fireEvent.click(await screen.findByRole('radio', { name: /All recorded history \(from 2026-01-01 00:00:00 UTC to now\)/ }))
     expect(screen.queryByText('Entity ids and metadata index')).toBeNull()
     await waitFor(() => expect(startButton().disabled).toBe(false))
@@ -55,8 +55,8 @@ describe('RerouteDialog', () => {
     let n = 0
     const f = setup({
       fetchImpl: async () => (n++ === 0
-        ? problem(400, { detail: 'Validation failed', errors: [{ field: 'confirmPreLedgerErasures',
-          message: 'must be true: the window starts before the erasure ledger was installed (complete_from 2026-12-10T08:00:00Z), so earlier erasures may be undone' }] })
+        ? problem(400, { detail: 'Validation failed', completeFrom: '2026-12-10T08:00:00Z', errors: [{ field: 'confirmPreLedgerErasures',
+          message: 'must be true: the window starts before the erasure ledger was installed, so earlier erasures may be undone' }] })
         : new Response(JSON.stringify(job({ confirmPreLedgerErasures: true })), { status: 202 })),
     })
     await waitFor(() => expect(startButton().disabled).toBe(false))

@@ -1,5 +1,9 @@
 package com.joxette.reroute;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.joxette.compaction.CassetteCatalogStats;
 import com.joxette.compaction.CompactionLockManager;
 import com.joxette.compaction.ThresholdCompactionTrigger;
 import com.joxette.config.JoxetteProperties;
@@ -38,6 +42,7 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -226,9 +231,13 @@ class RerouteRunnerTest {
     }
 
     String submit(boolean wholeTopic, Set<String> scope) throws SQLException {
+        return submit(wholeTopic, scope, List.of());
+    }
+
+    String submit(boolean wholeTopic, Set<String> scope, List<String> sourceTypes) throws SQLException {
         String id = UUID.randomUUID().toString();
         jobs.insert(new RerouteJob(id, TOPIC, wholeTopic ? null : D0, wholeTopic ? null : D0.plus(Duration.ofDays(2)),
-                wholeTopic, scope, List.of(), RerouteStatus.PENDING, null, Instant.now(), null,
+                wholeTopic, scope, sourceTypes, RerouteStatus.PENDING, null, Instant.now(), null,
                 null, null, RerouteProgress.initial(), RerouteCounts.zero(), false, false, true, false, null));
         runner.start(id);
         return id;
@@ -345,6 +354,107 @@ class RerouteRunnerTest {
                 .hasHighCardinalityKeyValue("entity_rows_inserted", "6");
     }
 
+    /**
+     * Review S8: a whole-topic job ends with the per-type rebuild of every routed type, so its chunks write no
+     * known_entities deltas (the deltas' {@code beforeWrites} seam never fires); the registry is still right at the end.
+     */
+    @Test
+    void wholeTopicWritesNoPerChunkDeltas() throws Exception {
+        AtomicInteger deltaRuns = new AtomicInteger();
+        deltas.beforeWrites(deltaRuns::incrementAndGet);
+
+        RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+        assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
+        assertThat(deltaRuns.get()).isZero();
+        assertThat(done.knownEntitiesApproximate()).isTrue();
+        assertThat(done.knownEntitiesStale()).isFalse();
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id LIKE 'o%'"))
+                .isZero();
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id LIKE 'a%'"
+                + " AND message_count = 1")).isEqualTo(6);
+    }
+
+    /**
+     * Review S8: the final rebuild covers the routed types only. An extra source type of a whole-topic
+     * {@code entity_only} job ({@code legacy}, no longer routed) is read only: the job changes none of its rows, so it
+     * has no deltas to keep, and its registry rows stay as they were. (A change of a type the rebuild skips would go
+     * through the deltas: {@code ChunkDiffTest}.)
+     */
+    @Test
+    void wholeTopicLeavesTheRegistryOfReadOnlySourceTypesAlone() throws Exception {
+        try (Statement st = conn.createStatement()) {
+            st.execute(SchemaManager.entityCassetteDdl("lake", "entity_legacy", "VARIANT"));
+            st.execute("INSERT INTO lake.main.entity_legacy SELECT * FROM lake.main.entity_order");
+            st.execute("INSERT INTO known_entities (entity_type, entity_id, first_seen, last_seen, message_count, "
+                    + "source_topics, last_message_type) SELECT 'legacy', entity_id, min(recorded_at), max(recorded_at), "
+                    + "count(*), ['feed'], NULL FROM lake.main.entity_legacy GROUP BY entity_id");
+        }
+        config.upsertEntityType("legacy", 8);
+        config.upsertTopic(TOPIC, "entity_only", false);
+        router.reload();
+        AtomicInteger deltaRuns = new AtomicInteger();
+        deltas.beforeWrites(deltaRuns::incrementAndGet);
+
+        RerouteJob done = awaitStatus(submit(true, Set.of("index", "messageTypes"), List.of("legacy")),
+                RerouteStatus.SUCCEEDED);
+
+        assertThat(done.pinnedJson()).contains("\"mode\":\"entity_only\"");
+        assertThat(deltaRuns.get()).isZero();
+        assertThat(entityIds()).isEqualTo(r2Ids());
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_legacy WHERE topic = 'feed'")).isEqualTo(7);
+        assertThat(scalar("SELECT sum(message_count) FROM known_entities WHERE entity_type = 'legacy'"
+                + " AND entity_id LIKE 'o%'")).isEqualTo(7);
+        assertThat(scalar("SELECT count(*) FROM known_entities WHERE entity_type = 'order' AND entity_id LIKE 'a%'"
+                + " AND message_count = 1")).isEqualTo(6);
+        assertThat(done.knownEntitiesStale()).isFalse();
+    }
+
+    /**
+     * Review S8: a whole-topic job's chunks leave their deltas to the final rebuild; cancelled before it, the job reports
+     * its known_entities as stale. A cancelled window job wrote its deltas and does not.
+     */
+    @ParameterizedTest(name = "wholeTopic={0}")
+    @CsvSource({"true", "false"})
+    void cancelledBeforeTheRebuildIsStaleOnlyForWholeTopic(boolean wholeTopic) throws Exception {
+        runner.afterChunk(j -> {
+            if (j.progress().chunksDone() == 1) {
+                try {
+                    jobs.requestCancel(j.id());
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+
+        RerouteJob done = awaitStatus(submit(wholeTopic), RerouteStatus.CANCELLED);
+
+        assertThat(done.progress().chunksDone()).isEqualTo(1);
+        assertThat(done.knownEntitiesStale()).isEqualTo(wholeTopic);
+    }
+
+    /**
+     * Review S8: an INTERRUPTED whole-topic job with applied chunks is persisted stale, so a cancel through the service
+     * (INTERRUPTED → CANCELLED without the runner) still reports it.
+     */
+    @Test
+    void interruptedWholeTopicJobStaysStaleWhenCancelledByTheService() throws Exception {
+        runner.afterChunk(j -> {
+            if (j.progress().chunksDone() == 1) Thread.currentThread().interrupt();
+        });
+        String id = submit(true);
+        assertThat(awaitStatus(id, RerouteStatus.INTERRUPTED).knownEntitiesStale()).isTrue();
+
+        // what RerouteJobService.cancel does for an INTERRUPTED job
+        jobs.requestCancel(id);
+        assertThat(jobs.transition(id, Set.of(RerouteStatus.INTERRUPTED), RerouteStatus.CANCELLED, Instant.now()))
+                .isTrue();
+
+        RerouteJob cancelled = job(id);
+        assertThat(cancelled.status()).isEqualTo(RerouteStatus.CANCELLED);
+        assertThat(cancelled.knownEntitiesStale()).isTrue();
+    }
+
     @Test
     void cancelBetweenChunks() throws Exception {
         String[] id = new String[1];
@@ -379,6 +489,7 @@ class RerouteRunnerTest {
         String id = submit(true);
         RerouteJob interrupted = awaitStatus(id, RerouteStatus.INTERRUPTED);
         assertThat(interrupted.progress().chunksDone()).isEqualTo(1);
+        assertThat(interrupted.knownEntitiesStale()).as("its chunk left its deltas to the rebuild").isTrue();
         assertThat(jobs.markRunningInterrupted()).isZero();   // the next start finds nothing left running
 
         runner.afterChunk(j -> {});
@@ -387,6 +498,7 @@ class RerouteRunnerTest {
         RerouteJob done = awaitStatus(id, RerouteStatus.SUCCEEDED);
 
         assertThat(entityIds()).isEqualTo(r2Ids());
+        assertThat(done.knownEntitiesStale()).as("the resumed run's rebuild settled it").isFalse();
         // Re-running the finished chunk wrote nothing: across both runs every row was replaced exactly once
         assertThat(List.of(done.counts().entityRowsDeleted(), done.counts().entityRowsInserted()))
                 .containsExactly(7L, 6L);
@@ -670,6 +782,160 @@ class RerouteRunnerTest {
         assertThat(done.progress().segment().count()).isEqualTo(2);
         assertThat(compactions).containsExactly(List.of("order", "general:" + TOPIC), List.of("order", "general:" + TOPIC));
         assertThat(entityIds()).isEqualTo(r2Ids());
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Review S7: the job flushes its own tables on the write channel
+    // ------------------------------------------------------------------------------------------------------------
+
+    long inlined(String table) {
+        synchronized (conn) {
+            return CassetteCatalogStats.inlinedRowCount(conn, table);
+        }
+    }
+
+    void setInliningRowLimit(int rows) throws SQLException {
+        synchronized (conn) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("CALL lake.set_option('data_inlining_row_limit', " + rows + ")");
+            }
+        }
+    }
+
+    double flushPauses() {
+        var timer = registry.find("joxette.reroute.pause").tags("topic", TOPIC, "phase", "flush").timer();
+        return timer == null ? 0 : timer.count();
+    }
+
+    static ListAppender<ILoggingEvent> jobFlushLog() {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("com.joxette.reroute.JobFlush");
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
+    }
+
+    static void detach(ListAppender<ILoggingEvent> appender) {
+        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger("com.joxette.reroute.JobFlush"))
+                .detachAppender(appender);
+    }
+
+    static List<String> warnings(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().filter(e -> e.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    /** Chunks of 12 messages each write more than {@code flush-rows} (10) rows per table: flushed after every chunk. */
+    @Test
+    void flushesTheJobsTablesWhenTheyPassFlushRows() throws Exception {
+        setInliningRowLimit(2000);   // the chunks' inserts stay inlined, as in production
+        // 30 more messages recorded under R1, then R2 again
+        config.upsertSource("order", TOPIC, "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.orderId")));
+        router.reload();
+        List<ConsumerRecord<String, byte[]>> more = new ArrayList<>();
+        for (int i = 10; i < 40; i++) more.add(rec(i, D0.plusMillis(i), "o" + i, "a" + i));
+        record(more);
+        switchToR2();
+        props.getReroute().setChunkMessages(12);
+        props.getReroute().setFlushRows(10);
+        AtomicReference<Double> pausesAtChunk2 = new AtomicReference<>();
+        AtomicInteger flushRounds = new AtomicInteger();
+        AtomicInteger flushRoundsAtChunk2 = new AtomicInteger();
+        runner.timings((phase, nanos) -> {
+            if (phase == RerouteTimings.Phase.FLUSH) flushRounds.incrementAndGet();
+        });
+        runner.afterChunk(j -> {
+            if (j.progress().chunksDone() == 2) {
+                pausesAtChunk2.set(flushPauses());
+                flushRoundsAtChunk2.set(flushRounds.get());
+            }
+        });
+        assertThat(inlined("entity_order")).isPositive();
+
+        RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+        assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
+        // flushed after the first chunk already: both tables, each as its own pause (gap, locks, task)
+        assertThat(pausesAtChunk2.get()).isGreaterThanOrEqualTo(2.0);
+        assertThat(flushRoundsAtChunk2.get()).isEqualTo(pausesAtChunk2.get().intValue());
+        assertThat(flushPauses()).isGreaterThanOrEqualTo(1.0);
+        assertThat(inlined("entity_order")).isZero();
+        assertThat(inlined("general_feed")).isZero();
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'a%'")).isEqualTo(36);
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'o%'")).isZero();
+    }
+
+    /** A recorder appends to the general table throughout: the flushes run on the drain, so none loses a conflict. */
+    @Test
+    void flushesSucceedWhileARecorderWritesTheGeneralTable() throws Exception {
+        setInliningRowLimit(2000);
+        props.getReroute().setFlushRows(3);
+        AtomicInteger stop = new AtomicInteger();
+        AtomicInteger recorded = new AtomicInteger();
+        Thread live = Thread.ofVirtual().start(() -> {
+            for (long i = 1000; stop.get() == 0; i++) {
+                // no altId: R2 routes no entity, so only the general table is written
+                String value = "{\"kind\":\"Live\",\"status\":\"L\"}";
+                try {
+                    record(List.of(new ConsumerRecord<>(TOPIC, 0, i, Instant.now().plus(Duration.ofDays(1)).toEpochMilli(),
+                            TimestampType.CREATE_TIME, -1, -1, "k" + i, value.getBytes(StandardCharsets.UTF_8),
+                            new RecordHeaders(), Optional.empty())));
+                    recorded.incrementAndGet();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+        ListAppender<ILoggingEvent> log = jobFlushLog();
+        try {
+            RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+            stop.set(1);
+            live.join();
+
+            assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
+            assertThat(recorded.get()).isPositive();
+            assertThat(flushPauses()).isGreaterThanOrEqualTo(1.0);
+            assertThat(warnings(log)).isEmpty();
+            assertThat(inlined("entity_order")).isZero();
+            assertThat(entityIds()).isEqualTo(r2Ids());
+        } finally {
+            stop.set(1);
+            detach(log);
+        }
+    }
+
+    /** A held lock outlasting {@code lock-wait} skips the flush: the job succeeds and the rows stay inlined. */
+    @Test
+    void aFlushThatCannotTakeItsLocksIsSkipped() throws Exception {
+        setInliningRowLimit(2000);
+        props.getReroute().setLockWait(Duration.ofMillis(300));
+        AtomicInteger held = new AtomicInteger();
+        runner.afterChunk(j -> {
+            // after the last chunk (offset 6), before the segment-end flush
+            if (j.progress().lastApplied().offset() == 6 && held.get() == 0) {
+                try {
+                    assertThat(locks.tryAcquireExclusive("entity:order")).isTrue();
+                    held.set(1);
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+        ListAppender<ILoggingEvent> log = jobFlushLog();
+        try {
+            RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+            assertThat(held.get()).isEqualTo(1);
+            assertThat(done.error()).isNull();
+            assertThat(inlined("entity_order")).isPositive();
+            assertThat(warnings(log)).anyMatch(m -> m.contains("lock"));
+            assertThat(flushPauses()).isZero();
+            assertThat(entityIds()).isEqualTo(r2Ids());
+        } finally {
+            if (held.get() == 1) locks.releaseExclusive("entity:order");
+            detach(log);
+        }
     }
 
     @Test

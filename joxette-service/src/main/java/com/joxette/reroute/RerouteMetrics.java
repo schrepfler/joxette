@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Re-route meters (spec 11.13, minus the cross-node pause meters of the cluster design): rows by outcome, chunk and
- * apply-pause timers, conflicts, and the {@code joxette.reroute.active} gauge. Tags are the topic and fixed values only.
+ * apply- and flush-pause timers, conflicts, and the {@code joxette.reroute.active} gauge. Tags are the topic and fixed values only.
  */
 @Component
 public class RerouteMetrics {
@@ -51,6 +51,11 @@ public class RerouteMetrics {
     /** One apply task (the recording pause), whatever its outcome. */
     void pause(String topic, Duration took) {
         metrics.reroutePause(topic, "apply").record(took);
+    }
+
+    /** One flush task of the job's tables (a recording pause too), whatever its outcome. */
+    void flushPause(String topic, Duration took) {
+        metrics.reroutePause(topic, "flush").record(took);
     }
 
     void conflict(String topic) {

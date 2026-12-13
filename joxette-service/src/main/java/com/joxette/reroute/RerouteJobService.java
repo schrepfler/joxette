@@ -218,10 +218,12 @@ public class RerouteJobService {
             start = req.from();
         }
         if (installed.isEmpty() || start.isBefore(installed.get())) {
-            throw ValidationException.field("confirmPreLedgerErasures",
+            ValidationException e = ValidationException.field("confirmPreLedgerErasures",
                     "must be true: the window starts before the erasure ledger was installed"
                             + installed.map(i -> " (complete_from " + i + ")").orElse("")
                             + ", so earlier erasures may be undone");
+            installed.ifPresent(i -> e.withExtension("completeFrom", i.toString()));
+            throw e;
         }
     }
 

@@ -144,6 +144,29 @@ public final class ChunkDiff {
         public boolean isEmpty() {
             return deletes.isEmpty() && inserts.isEmpty() && updates.isEmpty() && generalUpdates.isEmpty();
         }
+
+        /**
+         * These changes without the entity changes (deletes, inserts, updates, deltas) of {@code types}; the general
+         * updates and the counts are kept. Used to leave out the known_entities deltas of the types a whole-topic job's
+         * final rebuild replaces.
+         */
+        public ChunkChanges withoutTypes(Set<String> types) {
+            if (types.isEmpty()) return this;
+            Map<EntityKey, Long> keptDeltas = new LinkedHashMap<>();
+            deltas.forEach((k, v) -> {
+                if (!types.contains(k.type())) keptDeltas.put(k, v);
+            });
+            return new ChunkChanges(
+                    deletes.stream().filter(d -> !types.contains(d.type())).toList(),
+                    inserts.stream().filter(i -> !types.contains(i.type())).toList(),
+                    updates.stream().filter(u -> !types.contains(u.type())).toList(),
+                    generalUpdates, keptDeltas, counts);
+        }
+
+        /** Whether any entity change remains (what the known_entities deltas read). */
+        public boolean hasEntityChanges() {
+            return !deletes.isEmpty() || !inserts.isEmpty() || !deltas.isEmpty();
+        }
     }
 
     static final Comparator<EntityInsert> INSERT_ORDER = Comparator.comparing(EntityInsert::type)

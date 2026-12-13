@@ -1,0 +1,104 @@
+package com.joxette.compaction;
+
+import com.joxette.db.DuckDbSession;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * Flushes the inlined rows of {@code lake.main} tables to Parquet, one table at a time, each under its compaction lock.
+ *
+ * <p>{@code ducklake_flush_inlined_data} rewrites a table's delete files in place and removes the old ones, so a
+ * transaction holding that table's lock (a re-route chunk apply, a GDPR delete, a truncate) that still reads its older
+ * snapshot would fail with "Cannot open file …-delete.parquet". Every flush path (threshold, cron, manual, topic
+ * compact, both known-entities rebuilds) therefore goes through here: a table whose lock is held is skipped (its rows
+ * stay inlined and readable, never an error) and flushed by a later run.
+ *
+ * <p>Statements run inside {@code synchronized(conn)}; the lock handling does not.
+ */
+public class InlinedFlusher {
+
+    private static final Logger log = LoggerFactory.getLogger(InlinedFlusher.class);
+
+    /** Outcome of one {@link #flush} call. */
+    public record FlushResult(long rowsFlushed, List<String> skippedLocked, List<String> failed) {}
+
+    private final CompactionLockManager locks;
+
+    public InlinedFlusher(CompactionLockManager locks) {
+        this.locks = locks;
+    }
+
+    /**
+     * Flushes each of {@code lakeTables} (bare names such as {@code entity_order}, {@code general_my_topic}) on
+     * {@code conn}. A table is skipped while its lock is held by another operation; a table whose flush fails is
+     * logged at WARN, rolled back and skipped.
+     */
+    public FlushResult flush(Connection conn, Collection<String> lakeTables) {
+        long rows = 0;
+        List<String> skipped = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        for (String table : lakeTables) {
+            String lockTarget = CompactionLockManager.targetForLakeTable(table).orElse(null);
+            try {
+                if (lockTarget != null && !locks.tryAcquireExclusive(lockTarget)) {
+                    log.info("Compaction lock '{}' held by another operation, not flushing {} now", lockTarget, table);
+                    skipped.add(table);
+                    continue;
+                }
+            } catch (SQLException e) {
+                log.warn("Could not acquire compaction lock '{}' ({}); not flushing {} now", lockTarget,
+                        e.getMessage(), table);
+                failed.add(table);
+                continue;
+            }
+            try {
+                rows += flushTable(conn, table);
+            } catch (SQLException e) {
+                log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush", table,
+                        e.getMessage());
+                DuckDbSession.rollbackQuietly(conn, "ducklake_flush_inlined_data for " + table);
+                failed.add(table);
+            } finally {
+                if (lockTarget != null) locks.releaseExclusive(lockTarget);
+            }
+        }
+        return new FlushResult(rows, List.copyOf(skipped), List.copyOf(failed));
+    }
+
+    private static long flushTable(Connection conn, String table) throws SQLException {
+        synchronized (conn) {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake', table_name => '"
+                         + table.replace("'", "''") + "')")) {
+                long rows = 0;
+                while (rs.next()) rows += rs.getLong("rows_flushed");
+                log.debug("Flushed {} inlined rows of {} to Parquet", rows, table);
+                return rows;
+            }
+        }
+    }
+
+    /** The table names of {@code lake.main}. */
+    public static List<String> lakeMainTables(Connection conn) throws SQLException {
+        synchronized (conn) {
+            List<String> out = new ArrayList<>();
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT table_name FROM duckdb_tables() "
+                         + "WHERE database_name = 'lake' AND schema_name = 'main' ORDER BY table_name")) {
+                while (rs.next()) out.add(rs.getString(1));
+            } catch (SQLException e) {
+                DuckDbSession.rollbackQuietly(conn, "lakeMainTables");
+                throw e;
+            }
+            return out;
+        }
+    }
+}

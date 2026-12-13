@@ -11,13 +11,14 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
  * The chunk loop of one segment (spec 11.5, delta 5.3): per chunk wait the gap, honour a cancel, end
  * {@code SUPERSEDED} once the pinned rules are no longer current, wait for a healthy write sink, read the chunk and
  * compute D, take the locks, apply, release the locks once the outcome is known, write the {@code known_entities}
- * deltas and the progress. Outcomes:
+ * deltas and the progress, then flush the job's tables when one is due ({@link JobFlush}). Outcomes:
  *
  * <ul>
  *   <li>{@code Changed}: re-plan the rest of the segment;</li>
@@ -34,6 +35,9 @@ final class ChunkStep {
 
     private static final Logger log = LoggerFactory.getLogger(ChunkStep.class);
     static final int CONFLICT_RETRIES = 5;
+
+    /** The message of the last {@code Conflict} outcome, logged by {@link #onConflict}. */
+    private String conflictMessage;
 
     private enum Result { APPLIED, REPLAN, TOO_SLOW, CONFLICT, ENQUEUE_FAILED }
 
@@ -97,7 +101,7 @@ final class ChunkStep {
                         log.warn("Re-route job {}: a chunk of {} messages did not fit pause-max {}; halved to {}",
                                 job.jobId, chunk.size(), s.settings().getPauseMax(), size);
                     }
-                    case CONFLICT -> onConflict(chunk);
+                    case CONFLICT -> onConflict(chunk, conflictMessage);
                     case ENQUEUE_FAILED -> {
                         if (++enqueueFailures >= s.settings().getMaxEnqueueFailures()) {
                             throw new Stop(RerouteStatus.INTERRUPTED, "enqueue-failures", enqueueFailures
@@ -110,7 +114,8 @@ final class ChunkStep {
         }
     }
 
-    private void onConflict(ReroutePlanner.Chunk chunk) throws InterruptedException {
+    private void onConflict(ReroutePlanner.Chunk chunk, String message) throws InterruptedException {
+        log.info("Re-route job {}: chunk apply lost a commit conflict (attempt {}): {}", job.jobId, conflicts + 1, message);
         job.addCounts(RerouteCounts.ofLoop(1, 0, 0, 0, 0));
         s.metrics().conflict(job.topic());
         if (++conflicts >= s.settings().getMaxChunkAttempts()) {
@@ -169,11 +174,15 @@ final class ChunkStep {
         return switch (outcome) {
             case ApplyOutcome.Applied a -> {
                 applied(a, data.sources().size(), chunk, planned, t0);
+                job.flush.flushIfDue(false);
                 yield Result.APPLIED;
             }
             case ApplyOutcome.Changed c -> Result.REPLAN;
             case ApplyOutcome.TooSlow t -> Result.TOO_SLOW;
-            case ApplyOutcome.Conflict c -> Result.CONFLICT;
+            case ApplyOutcome.Conflict c -> {
+                conflictMessage = c.message();
+                yield Result.CONFLICT;
+            }
             case ApplyOutcome.Unfinished u -> throw new IllegalStateException("handled in apply");
         };
     }
@@ -228,10 +237,19 @@ final class ChunkStep {
             throws SQLException {
         snapshotAfter = a.snapshotAfter();
         long t = System.nanoTime();
-        DeltaResult d = s.deltas().apply(job.topic(), a.changes(), planned, job.conn);
+        // Review S8: a whole-topic job ends with the rebuild of these types, which replaces their deltas. The job is
+        // marked approximate here for every chunk with entity changes (not decided by the rebuild's result).
+        ChunkDiff.ChunkChanges forDeltas = a.changes();
+        Set<String> rebuilt = job.rebuildTypes();
+        if (!rebuilt.isEmpty()) {
+            forDeltas = forDeltas.withoutTypes(rebuilt);
+            if (a.changes().hasEntityChanges()) job.approximate = true;
+        }
+        DeltaResult d = s.deltas().apply(job.topic(), forDeltas, planned, job.conn);
         t = job.timings.since(Phase.DELTAS, t);
         job.approximate |= d.approximate();
         if (d.stale()) job.markStale("a known_entities delta could not be written");
+        job.flush.rowsWritten(a.changes());   // all rows written, whatever the deltas left out
         ChunkDiff.Counts n = a.changes().counts();
         job.addCounts(RerouteCounts.ofChunk(n, messagesRead));
         s.metrics().chunk(job.topic(), n, Duration.ofNanos(System.nanoTime() - t0));

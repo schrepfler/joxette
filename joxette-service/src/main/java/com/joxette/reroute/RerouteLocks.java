@@ -51,12 +51,19 @@ final class RerouteLocks {
     }
 
     /**
-     * Releases the locks once {@code ended} completes (an apply still running, spec 11.5 "Lock lifetime"), on a virtual
+     * Releases the locks once {@code ended} completes (an apply or a flush still running, spec 11.5 "Lock lifetime"), on a virtual
      * thread of its own rather than the drain thread that completes it.
      */
     void releaseWhen(CompletableFuture<?> ended) {
+        releaseWhen(ended, "a chunk apply");
+    }
+
+    /** {@link #releaseWhen(CompletableFuture)} for {@code what} (logged). */
+    void releaseWhen(CompletableFuture<?> ended, String what) {
+        // Order matters: the job (JobFlush) keeps running while this release is pending, so locks are acquired in
+        // forward and released in reverse order, which keeps a concurrent tryAcquireAll from deadlocking against it.
         ended.whenCompleteAsync((r, e) -> {
-            log.warn("Re-route: a chunk apply ended after the job stopped waiting for it; releasing its locks {}", targets);
+            log.warn("Re-route: {} the job stopped waiting for has ended; its locks {} are released when the task ends", what, targets);
             releaseAll();
         }, command -> Thread.ofVirtual().name("reroute-release-locks").start(command));
     }

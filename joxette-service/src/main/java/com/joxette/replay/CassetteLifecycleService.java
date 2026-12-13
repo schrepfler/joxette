@@ -4,6 +4,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import com.joxette.compaction.CompactionLockManager;
+import com.joxette.compaction.InlinedFlusher;
 import com.joxette.index.EntityIndexScrubService;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.db.DuckDbSession;
@@ -79,6 +80,8 @@ public class CassetteLifecycleService {
     private final ObjectMapper objectMapper;
     /** Keeps whole-table rewrites apart from compaction, which runs on its own connection. */
     private final CompactionLockManager compactionLocks;
+    /** Every inlined flush here goes through it, so a held table lock is never flushed under. */
+    private final InlinedFlusher inlinedFlusher;
     /** Entity truncate with the general rows' index scrub (spec 8.3). */
     private final EntityIndexScrubService indexScrub;
     /** Runs GDPR erasure's lake work on its drain VT, between recorder writes. */
@@ -99,6 +102,7 @@ public class CassetteLifecycleService {
         this.duckDB               = duckDB;
         this.writeChannel         = writeChannel;
         this.compactionLocks      = compactionLocks;
+        this.inlinedFlusher       = new InlinedFlusher(compactionLocks);
         this.indexScrub           = indexScrub;
         this.session              = new DuckDbSession(duckDB);
         this.configRepo           = configRepo;
@@ -248,30 +252,32 @@ public class CassetteLifecycleService {
     // -------------------------------------------------------------------------
 
     /**
-     * Flushes inlined DuckLake data to Parquet on object storage, then
+     * Flushes the topic's inlined general-cassette rows to Parquet on object storage, then
      * issues a DuckDB CHECKPOINT to persist catalog metadata to disk.
      *
-     * <p>{@code CALL ducklake_flush_inlined_data('lake')} writes all buffered inline rows
-     * as Parquet files to the configured DATA_PATH (S3/RustFS).  Without this
-     * call, data stays inlined in the catalog SQLite file and never appears
-     * as objects in the bucket.
-     *
-     * @param topic present for API symmetry; not used in the flush command
+     * <p>Only {@code general_<topic>} is flushed ({@code ducklake_flush_inlined_data} with
+     * {@code table_name =>}), through {@link InlinedFlusher} under the table's compaction lock: while
+     * another operation holds it the table is skipped and its rows stay inlined (readable) until a later
+     * flush. Without a flush, data stays inlined in the catalog and never appears as objects in the bucket.
      */
-    public void compactTopicCassette(@SuppressWarnings("unused") String topic) throws SQLException {
+    public void compactTopicCassette(String topic) throws SQLException {
+        String table = "general_" + normalizeTopicName(topic);
+        boolean exists;
         synchronized (duckDB) {
-            try (Statement st = duckDB.createStatement()) {
-                st.execute("CALL ducklake_flush_inlined_data('lake')");
+            try {
+                exists = lakeTableExists(duckDB, table);
             } catch (SQLException e) {
-                // Log but don't abort — fall through to CHECKPOINT. The rollback is not
-                // optional though: a swallowed failure must not leave a transaction open
-                // on the shared connection, or the next statement from any thread gets
-                // "Current transaction is aborted" for the rest of the process's life
-                // (and CHECKPOINT below would fail too, since it needs no active
-                // transaction). Mirrors CompactionService.checkpoint().
-                log.warn("ducklake_flush failed ({}); data may remain inlined", e.getMessage());
-                DuckDbSession.rollbackQuietly(duckDB, "compactTopicCassette: ducklake_flush_inlined_data");
+                DuckDbSession.rollbackQuietly(duckDB, "compactTopicCassette: table check");
+                throw e;
             }
+        }
+        if (!exists) {
+            log.info("compactTopicCassette: table lake.main.{} not found, nothing to flush", table);
+        } else {
+            // A flush failure is logged and rolled back by the flusher; fall through to CHECKPOINT.
+            inlinedFlusher.flush(duckDB, List.of(table));
+        }
+        synchronized (duckDB) {
             try (Statement st = duckDB.createStatement()) {
                 st.execute("CHECKPOINT");
             } catch (SQLException e) {
@@ -1481,19 +1487,23 @@ public class CassetteLifecycleService {
             }
         }
         try {
+            // Flush outside synchronized(rerouteConn): taking a table lock may use the shared connection's monitor,
+            // and the flusher synchronizes on the connection itself per table. A held lock skips the flush: the scan
+            // reads inlined rows anyway.
+            for (String type : types) {
+                String table = "entity_" + type;
+                boolean exists;
+                synchronized (rerouteConn) {
+                    exists = lakeTableExists(rerouteConn, table);
+                }
+                if (exists) inlinedFlusher.flush(rerouteConn, List.of(table));
+            }
             synchronized (rerouteConn) {
                 for (String type : types) {
                     String table = "entity_" + type;
                     if (!lakeTableExists(rerouteConn, table)) {
                         log.warn("rebuildKnownEntities: table lake.main.{} not found, skipping", table);
                         continue;
-                    }
-                    try (Statement st = rerouteConn.createStatement()) {
-                        st.execute("CALL ducklake_flush_inlined_data('lake', table_name => '" + table + "')");
-                    } catch (SQLException e) {
-                        // Non-fatal: inlined rows are read by the scan anyway
-                        log.warn("rebuildKnownEntities: flushing {} failed ({}); proceeding", table, e.getMessage());
-                        DuckDbSession.rollbackQuietly(rerouteConn, "rebuildKnownEntities: ducklake_flush_inlined_data");
                     }
                     try (Statement st = rerouteConn.createStatement()) {
                         st.execute("INSERT INTO " + REBUILD_SCRATCH + " "
@@ -1617,21 +1627,15 @@ public class CassetteLifecycleService {
                 .toList();
 
         long total = 0;
+        // Flush the inline buffers so the entity-cassette tables are mostly Parquet before the scan; each table
+        // under its lock (a held one stays inlined, which the scan reads anyway). Failures are non-fatal.
+        try {
+            inlinedFlusher.flush(duckDB, InlinedFlusher.lakeMainTables(duckDB));
+        } catch (SQLException e) {
+            DuckDbSession.rollbackQuietly(duckDB, "rebuildKnownEntities: listing lake tables");
+            log.warn("rebuildKnownEntities: listing the lake tables to flush failed ({}); proceeding", e.getMessage());
+        }
         synchronized (duckDB) {
-            // Flush any DuckLake inline-buffer data to Parquet so the entity-cassette
-            // tables are fully readable before we scan them.
-            try (Statement st = duckDB.createStatement()) {
-                st.execute("CALL ducklake_flush_inlined_data('lake')");
-            } catch (SQLException e) {
-                // Non-fatal: inline data is still queryable even without a flush.
-                // Log and continue so the rebuild proceeds with whatever is visible.
-                log.warn("rebuildKnownEntities: ducklake_flush_inlined_data failed ({}); " +
-                         "proceeding – inline data should still be readable", e.getMessage());
-                // Mandatory before continuing: the rest of this method keeps issuing
-                // statements on the shared connection, and would otherwise run them
-                // inside the transaction the failure left open and aborted.
-                DuckDbSession.rollbackQuietly(duckDB, "rebuildKnownEntities: ducklake_flush_inlined_data");
-            }
             try (Statement st = duckDB.createStatement()) {
                 st.execute("CHECKPOINT");
             } catch (SQLException e) {
