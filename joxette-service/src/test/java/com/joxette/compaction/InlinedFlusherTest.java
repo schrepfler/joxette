@@ -131,6 +131,51 @@ class InlinedFlusherTest {
         assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_beta")).isZero();
     }
 
+    /** Entity tables of two types, 20 inlined rows each, and a lifecycle service over the same catalog. */
+    private CassetteLifecycleService lifecycleWithEntityTables() throws Exception {
+        for (String t : List.of("order", "payment")) {
+            DuckDBTestSupport.createEntityTable(conn, t);
+            exec("INSERT INTO lake.main.entity_" + t + " (entity_id, bucket, topic, kafka_offset, kafka_partition, "
+                    + "kafka_timestamp) SELECT 'e' || i, 0, 't', i, 0, now() FROM range(20) r(i)");
+            exec("INSERT INTO entity_type_configs (entity_type, bucket_count) VALUES ('" + t + "', 16)");
+        }
+        RecordingCoordinator coordinator = mock(RecordingCoordinator.class);
+        when(coordinator.activeTopics()).thenReturn(Set.of());
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        return new CassetteLifecycleService(conn, props, new ConfigRepository(conn, props), Optional.empty(),
+                coordinator, new ObjectMapper(), locks, channel, new EntityIndexScrubService(conn, locks));
+    }
+
+    @Test
+    void perTypeRebuild_keepsALockedTablesRowsInlined_butFlushesTheOther() throws Exception {
+        CassetteLifecycleService lifecycle = lifecycleWithEntityTables();
+        try (Connection reroute = ((org.duckdb.DuckDBConnection) conn).duplicate()) {
+            assertThat(locks.tryAcquireExclusive("entity:order")).isTrue();
+            try {
+                lifecycle.rebuildKnownEntities(Set.of("order", "payment"), reroute);
+            } finally {
+                locks.releaseExclusive("entity:order");
+            }
+        }
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "entity_order")).isEqualTo(20);
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "entity_payment")).isZero();
+    }
+
+    @Test
+    void fullRebuild_keepsALockedTablesRowsInlined_butFlushesTheOthers() throws Exception {
+        CassetteLifecycleService lifecycle = lifecycleWithEntityTables();
+        assertThat(locks.tryAcquireExclusive("entity:order")).isTrue();
+        try {
+            lifecycle.rebuildKnownEntities();
+        } finally {
+            locks.releaseExclusive("entity:order");
+        }
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "entity_order")).isEqualTo(20);
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "entity_payment")).isZero();
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isZero();
+    }
+
     private void exec(String sql) throws SQLException {
         try (Statement st = conn.createStatement()) {
             st.execute(sql);

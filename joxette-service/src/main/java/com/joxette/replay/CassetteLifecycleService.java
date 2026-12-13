@@ -1478,6 +1478,17 @@ public class CassetteLifecycleService {
             }
         }
         try {
+            // Flush outside synchronized(rerouteConn): taking a table lock may use the shared connection's monitor,
+            // and the flusher synchronizes on the connection itself per table. A held lock skips the flush: the scan
+            // reads inlined rows anyway.
+            for (String type : types) {
+                String table = "entity_" + type;
+                boolean exists;
+                synchronized (rerouteConn) {
+                    exists = lakeTableExists(rerouteConn, table);
+                }
+                if (exists) inlinedFlusher.flush(rerouteConn, List.of(table));
+            }
             synchronized (rerouteConn) {
                 for (String type : types) {
                     String table = "entity_" + type;
@@ -1485,8 +1496,6 @@ public class CassetteLifecycleService {
                         log.warn("rebuildKnownEntities: table lake.main.{} not found, skipping", table);
                         continue;
                     }
-                    // A held lock skips the flush: the scan below reads inlined rows anyway.
-                    inlinedFlusher.flush(rerouteConn, List.of(table));
                     try (Statement st = rerouteConn.createStatement()) {
                         st.execute("INSERT INTO " + REBUILD_SCRATCH + " "
                                 + knownEntityAggregates(type, "lake.main." + table));

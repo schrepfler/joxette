@@ -229,7 +229,7 @@ public class CompactionService {
                     filesBefore = liveFileCounts(targetTableNames(targets));
                     log.info("Threshold compaction run {} starting: targets={} live data files before={}",
                             runId, targets, filesBefore);
-                    flushInlinedData(targetTableNames(targets));
+                    flusher.flush(duckDB, targetTableNames(targets));
                 }
 
                 if (merges) {
@@ -901,20 +901,6 @@ public class CompactionService {
             DuckDbSession.rollbackQuietly(duckDB, "flushEveryInlinedTable: listing tables");
             log.warn("Listing the lake tables to flush failed ({}); data may remain inlined", e.getMessage());
         }
-    }
-
-    /**
-     * Flushes the inlined rows of just these tables ({@code ducklake_flush_inlined_data} with
-     * {@code table_name =>}), one Parquet file per partition touched. A failing table is logged
-     * and skipped; its rows stay inlined (and readable) until the next flush.
-     *
-     * <p>Each table is flushed under its compaction lock and skipped while someone else holds it: a
-     * flush rewrites the table's delete files in place and removes the old ones, so a transaction
-     * holding the lock (a re-route chunk apply, a GDPR delete, a truncate) that still reads its
-     * older snapshot would find a delete file gone ("Cannot open file …-delete.parquet").
-     */
-    private void flushInlinedData(List<String> tableNames) {
-        flusher.flush(duckDB, tableNames);
     }
 
     /** Live data files of the given tables, for threshold-run logging; empty when unreadable. */
