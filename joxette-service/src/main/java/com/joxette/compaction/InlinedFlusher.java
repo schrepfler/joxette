@@ -1,5 +1,6 @@
 package com.joxette.compaction;
 
+import com.joxette.db.DuckDbErrors;
 import com.joxette.db.DuckDbSession;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,12 +29,30 @@ public class InlinedFlusher {
     private static final Logger log = LoggerFactory.getLogger(InlinedFlusher.class);
 
     /** Outcome of one {@link #flush} call. */
-    public record FlushResult(long rowsFlushed, List<String> skippedLocked, List<String> failed) {}
+    public record FlushResult(long rowsFlushed, List<String> skippedLocked, List<String> failed,
+                              int conflictRetries) {}
+
+    /** One flush statement for one table; the seam lets a test inject commit conflicts. */
+    @FunctionalInterface
+    interface FlushCall {
+        long flush(Connection conn, String table) throws SQLException;
+    }
+
+    /** Attempts per table (the first plus retries) when the flush loses a DuckLake commit conflict. */
+    static final int MAX_ATTEMPTS = 4;
+    /** Sleep before the first retry; doubles per retry. */
+    static final long FIRST_BACKOFF_MS = 100;
 
     private final CompactionLockManager locks;
+    private final FlushCall call;
 
     public InlinedFlusher(CompactionLockManager locks) {
+        this(locks, InlinedFlusher::flushTable);
+    }
+
+    InlinedFlusher(CompactionLockManager locks, FlushCall call) {
         this.locks = locks;
+        this.call = call;
     }
 
     /**
@@ -45,6 +64,7 @@ public class InlinedFlusher {
         long rows = 0;
         List<String> skipped = new ArrayList<>();
         List<String> failed = new ArrayList<>();
+        int retries = 0;
         for (String table : lakeTables) {
             String lockTarget = CompactionLockManager.targetForLakeTable(table).orElse(null);
             try {
@@ -60,17 +80,45 @@ public class InlinedFlusher {
                 continue;
             }
             try {
-                rows += flushTable(conn, table);
-            } catch (SQLException e) {
-                log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush", table,
-                        e.getMessage());
-                DuckDbSession.rollbackQuietly(conn, "ducklake_flush_inlined_data for " + table);
-                failed.add(table);
+                long backoff = FIRST_BACKOFF_MS;
+                for (int attempt = 1; ; attempt++) {
+                    try {
+                        rows += call.flush(conn, table);
+                        break;
+                    } catch (SQLException e) {
+                        DuckDbSession.rollbackQuietly(conn, "ducklake_flush_inlined_data for " + table);
+                        if (!DuckDbErrors.isCommitConflict(e)) {
+                            log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush",
+                                    table, e.getMessage());
+                            failed.add(table);
+                            break;
+                        }
+                        if (attempt >= MAX_ATTEMPTS) {
+                            log.warn("Flushing inlined rows of {} lost a commit conflict {} times; they stay inlined "
+                                    + "until the next flush", table, MAX_ATTEMPTS);
+                            failed.add(table);
+                            break;
+                        }
+                        log.debug("Flush of {} lost a commit conflict (attempt {}/{}), retrying in {} ms", table,
+                                attempt, MAX_ATTEMPTS, backoff);
+                        retries++;
+                        // No monitor is held here; the table's lock stays held across the retries.
+                        try {
+                            Thread.sleep(backoff);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            log.warn("Interrupted while retrying the flush of {}; rows stay inlined", table);
+                            failed.add(table);
+                            break;
+                        }
+                        backoff *= 2;
+                    }
+                }
             } finally {
                 if (lockTarget != null) locks.releaseExclusive(lockTarget);
             }
         }
-        return new FlushResult(rows, List.copyOf(skipped), List.copyOf(failed));
+        return new FlushResult(rows, List.copyOf(skipped), List.copyOf(failed), retries);
     }
 
     private static long flushTable(Connection conn, String table) throws SQLException {
