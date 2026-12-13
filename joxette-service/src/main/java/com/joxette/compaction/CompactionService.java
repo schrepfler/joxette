@@ -114,6 +114,7 @@ public class CompactionService {
     private final io.micrometer.core.instrument.Counter filesCreatedCounter;
     private final Timer compactionTimer;
     private final CompactionLockManager lockManager;
+    private final InlinedFlusher        flusher;
 
     public CompactionService(@Qualifier("compactionDuckDbConnection") Connection duckDB,
                               JoxetteProperties props, ConfigRepository configRepo,
@@ -125,6 +126,7 @@ public class CompactionService {
         this.filesCreatedCounter   = joxetteMetrics.compactionFilesCreated();
         this.compactionTimer       = joxetteMetrics.compactionDuration();
         this.lockManager           = lockManager;
+        this.flusher               = new InlinedFlusher(lockManager);
     }
 
     // =========================================================================
@@ -856,16 +858,16 @@ public class CompactionService {
      * Flushes inlined DuckLake data to Parquet on object storage, then
      * issues a DuckDB CHECKPOINT to persist the updated catalog metadata.
      *
-     * <p>{@code CALL ducklake_flush_inlined_data('lake')} triggers DuckLake to write all
-     * buffered inline rows as Parquet files to the configured DATA_PATH (S3).
-     * Since DuckLake 1.0 / PR #734 the call returns result rows indicating how many
-     * rows were flushed; the count is captured and logged at DEBUG level.
+     * <p>With {@code flushAll}, every table is flushed first through {@link InlinedFlusher}
+     * ({@code ducklake_flush_inlined_data} per table, under the table's compaction lock; a
+     * table whose lock is held stays inlined until a later run), writing the buffered rows
+     * as Parquet files to the configured DATA_PATH (S3); the row count is logged at DEBUG.
      * The subsequent CHECKPOINT ensures the catalog SQLite/DuckDB file is
      * durable on local disk as well.
      */
     private void checkpoint(boolean flushAll) throws SQLException {
+        if (flushAll) flushEveryInlinedTable();
         synchronized (duckDB) {
-            if (flushAll) flushAllInlinedData();
             // ducklake_flush_inlined_data leaves an implicit transaction open with the
             // catalog updates for the flushed files. CHECKPOINT requires no active
             // transaction — commit first so the WAL can be flushed to disk.
@@ -886,37 +888,18 @@ public class CompactionService {
         }
     }
 
-    /** Caller holds {@code synchronized(duckDB)}. */
-    private void flushAllInlinedData() {
-        try (Statement st = duckDB.createStatement();
-             ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake')")) {
-            // Log column names once at DEBUG so the schema can be confirmed from logs.
-            ResultSetMetaData meta = rs.getMetaData();
-            if (log.isDebugEnabled()) {
-                StringBuilder cols = new StringBuilder("ducklake_flush_inlined_data result columns:");
-                for (int i = 1; i <= meta.getColumnCount(); i++) {
-                    cols.append(' ').append(meta.getColumnName(i))
-                        .append('(').append(meta.getColumnTypeName(i)).append(')');
-                }
-                log.debug("{}", cols);
-            }
-            // Pick the first column whose name contains "row", "count", or "flush";
-            // fall back to column 1 if none match (schema may evolve).
-            int countCol = 1;
-            for (int i = 1; i <= meta.getColumnCount(); i++) {
-                String name = meta.getColumnName(i).toLowerCase();
-                if (name.contains("row") || name.contains("count") || name.contains("flush")) {
-                    countCol = i;
-                    break;
-                }
-            }
-            long totalFlushed = 0;
-            while (rs.next()) {
-                totalFlushed += rs.getLong(countCol);
-            }
-            log.debug("Flushed {} inlined rows to Parquet for lake 'lake'", totalFlushed);
+    /**
+     * Flushes every {@code lake.main} table, each under its compaction lock (a held one is skipped, see
+     * {@link InlinedFlusher}); a failure to list the tables is logged and leaves the rows inlined.
+     */
+    private void flushEveryInlinedTable() {
+        try {
+            InlinedFlusher.FlushResult r = flusher.flush(duckDB, InlinedFlusher.lakeMainTables(duckDB));
+            log.debug("Flushed {} inlined rows to Parquet (skipped locked: {}, failed: {})", r.rowsFlushed(),
+                    r.skippedLocked(), r.failed());
         } catch (SQLException e) {
-            log.warn("ducklake_flush failed ({}); data may remain inlined", e.getMessage());
+            DuckDbSession.rollbackQuietly(duckDB, "flushEveryInlinedTable: listing tables");
+            log.warn("Listing the lake tables to flush failed ({}); data may remain inlined", e.getMessage());
         }
     }
 
@@ -931,41 +914,7 @@ public class CompactionService {
      * older snapshot would find a delete file gone ("Cannot open file …-delete.parquet").
      */
     private void flushInlinedData(List<String> tableNames) {
-        for (String table : tableNames) {
-            String lockTarget = CompactionLockManager.targetForLakeTable(table).orElse(null);
-            try {
-                if (lockTarget != null && !lockManager.tryAcquireExclusive(lockTarget)) {
-                    log.info("Compaction lock '{}' held by another operation — not flushing {} this run", lockTarget,
-                            table);
-                    continue;
-                }
-            } catch (SQLException e) {
-                log.warn("Could not acquire compaction lock '{}' ({}); not flushing {} this run", lockTarget,
-                        e.getMessage(), table);
-                continue;
-            }
-            try {
-                flushInlinedData(table);
-            } finally {
-                if (lockTarget != null) lockManager.releaseExclusive(lockTarget);
-            }
-        }
-    }
-
-    private void flushInlinedData(String table) {
-        synchronized (duckDB) {
-            try (Statement st = duckDB.createStatement();
-                 ResultSet rs = st.executeQuery("CALL ducklake_flush_inlined_data('lake', table_name => '"
-                         + table.replace("'", "''") + "')")) {
-                long rows = 0;
-                while (rs.next()) rows += rs.getLong("rows_flushed");
-                log.debug("Flushed {} inlined rows of {} to Parquet", rows, table);
-            } catch (SQLException e) {
-                log.warn("Flushing inlined rows of {} failed ({}); they stay inlined until the next flush",
-                        table, e.getMessage());
-                DuckDbSession.rollbackQuietly(duckDB, "ducklake_flush_inlined_data for " + table);
-            }
-        }
+        flusher.flush(duckDB, tableNames);
     }
 
     /** Live data files of the given tables, for threshold-run logging; empty when unreadable. */

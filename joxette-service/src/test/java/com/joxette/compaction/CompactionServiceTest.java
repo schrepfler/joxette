@@ -979,15 +979,17 @@ class CompactionServiceTest {
     }
 
     @Test
-    void scheduledRun_stillFlushesEveryInlinedTable() throws Exception {
+    void scheduledRun_flushesEveryInlinedTable_oneByOne() throws Exception {
         SqlRecordingConnection conn = SqlRecordingConnection.wrap(duckDB);
         CompactionService svc = new CompactionService(conn.connection(), testProperties(), configRepo,
                 TEST_METRICS, newLockManager());
 
         svc.runScheduled();
 
-        assertThat(conn.sql()).contains("CALL ducklake_flush_inlined_data('lake')")
-                .noneMatch(sql -> sql.contains("table_name =>"));
+        assertThat(conn.sql())
+                .contains("CALL ducklake_flush_inlined_data('lake', table_name => 'entity_order')",
+                          "CALL ducklake_flush_inlined_data('lake', table_name => 'general_orders_events')")
+                .doesNotContain("CALL ducklake_flush_inlined_data('lake')");
     }
 
     @Test
