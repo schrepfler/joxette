@@ -840,15 +840,25 @@ class RerouteRunnerTest {
         props.getReroute().setChunkMessages(12);
         props.getReroute().setFlushRows(10);
         AtomicReference<Double> pausesAtChunk2 = new AtomicReference<>();
+        AtomicInteger flushRounds = new AtomicInteger();
+        AtomicInteger flushRoundsAtChunk2 = new AtomicInteger();
+        runner.timings((phase, nanos) -> {
+            if (phase == RerouteTimings.Phase.FLUSH) flushRounds.incrementAndGet();
+        });
         runner.afterChunk(j -> {
-            if (j.progress().chunksDone() == 2) pausesAtChunk2.set(flushPauses());
+            if (j.progress().chunksDone() == 2) {
+                pausesAtChunk2.set(flushPauses());
+                flushRoundsAtChunk2.set(flushRounds.get());
+            }
         });
         assertThat(inlined("entity_order")).isPositive();
 
         RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
 
         assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
-        assertThat(pausesAtChunk2.get()).isGreaterThanOrEqualTo(1.0);   // flushed after the first chunk already
+        // flushed after the first chunk already: both tables, each as its own pause (gap, locks, task)
+        assertThat(pausesAtChunk2.get()).isGreaterThanOrEqualTo(2.0);
+        assertThat(flushRoundsAtChunk2.get()).isEqualTo(pausesAtChunk2.get().intValue());
         assertThat(flushPauses()).isGreaterThanOrEqualTo(1.0);
         assertThat(inlined("entity_order")).isZero();
         assertThat(inlined("general_feed")).isZero();

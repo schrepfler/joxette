@@ -32,9 +32,10 @@ import java.util.concurrent.TimeoutException;
  * the same drain).
  *
  * <p>A table is due once the job wrote {@code flush-rows} rows to it since its last flush, or at a segment's end when it
- * wrote any. A due flush waits {@code pause-min-gap} after the previous pause ({@link RerouteJobRun#awaitGap()}), takes
- * the job's locks (all or none, for up to {@code lock-wait}), runs one maintenance task per due table, releases the
- * locks and counts as a pause for the next gap. It never fails the job: a lock wait that runs out, a full maintenance
+ * wrote any. Each due table's flush is its own pause: it waits {@code pause-min-gap} after the previous pause
+ * ({@link RerouteJobRun#awaitGap()}), takes the job's locks (all or none, for up to {@code lock-wait}), runs one
+ * maintenance task, releases the locks and counts as a pause for the next gap. Busy locks, a task that can't be queued
+ * or doesn't start, or one still running end the round: the remaining tables wait for a later flush. It never fails the job: a lock wait that runs out, a full maintenance
  * queue or a failed flush log a WARN and keep the table's count, so the rows stay inlined (and readable) until a later
  * flush. A task still running after {@code apply-end-wait} keeps the locks until it ends.
  */
@@ -90,40 +91,60 @@ final class JobFlush {
         });
         if (due.isEmpty()) return;
 
+        for (String table : due) {
+            if (!flushRound(table)) break;
+        }
+    }
+
+    /**
+     * One table's flush as its own pause: the gap, the locks, the task, the locks released. False when the rest of the
+     * round should wait for a later flush (locks busy, the queue stuck, or the task still running).
+     */
+    private boolean flushRound(String table) throws InterruptedException {
         long t0 = System.nanoTime();
         job.awaitGap();
         long mark = job.timings.since(Phase.GAP, t0);
-        if (!acquireLocks(due)) {
+        if (!acquireLocks(table)) {
             job.timings.since(Phase.FLUSH, mark);
-            return;
+            return false;
         }
-        CompletableFuture<?> stillRunning = null;
+        Flushed result = null;
         try {
-            for (String table : due) {
-                stillRunning = flush(table);
-                if (stillRunning != null) break;
-            }
+            result = flush(table);
         } finally {
             job.applyEnded();
-            if (stillRunning == null) {
-                job.locks.releaseAll();
+            if (result instanceof Flushed.StillRunning running) {
+                job.locks.releaseWhen(running.ended(), "a job flush");
             } else {
-                job.locks.releaseWhen(stillRunning, "a job flush");
+                job.locks.releaseAll();
             }
             job.timings.since(Phase.FLUSH, mark);
         }
         if (Thread.interrupted()) throw new InterruptedException("interrupted during a job flush");
+        return result instanceof Flushed.Over;
+    }
+
+    /** How one table's flush task ended, as far as the job waited. */
+    private sealed interface Flushed {
+        /** Flushed, or failed: the round goes on. */
+        record Over() implements Flushed {}
+
+        /** Never ran (queue full or stuck, channel stopped): the round stops. */
+        record NotRun() implements Flushed {}
+
+        /** Still running after {@code apply-end-wait}: the locks follow {@code ended}, the round stops. */
+        record StillRunning(CompletableFuture<?> ended) implements Flushed {}
     }
 
     /** All of the job's locks for up to {@code lock-wait}; false (WARN) when they stay busy or can't be read. */
-    private boolean acquireLocks(List<String> due) throws InterruptedException {
+    private boolean acquireLocks(String table) throws InterruptedException {
         Duration lockWait = s.settings().getLockWait();
         long deadline = System.nanoTime() + lockWait.toNanos();
         try {
             while (!job.locks.tryAcquireAll()) {
                 if (System.nanoTime() - deadline >= 0) {
                     log.warn("Re-route job {}: the locks {} stayed busy for {}; not flushing {} now, their rows stay "
-                            + "inlined until a later flush", job.jobId, job.locks.targets(), lockWait, due);
+                            + "inlined until a later flush", job.jobId, job.locks.targets(), lockWait, table);
                     return false;
                 }
                 Thread.sleep(job.poll());
@@ -131,16 +152,16 @@ final class JobFlush {
             return true;
         } catch (SQLException e) {
             log.warn("Re-route job {}: could not take the locks {} ({}); not flushing {} now", job.jobId,
-                    job.locks.targets(), e.getMessage(), due);
+                    job.locks.targets(), e.getMessage(), table);
             return false;
         }
     }
 
     /**
-     * One table's flush task. Returns null when it is over (flushed, failed or never started); the task's completion
-     * when it is still running after {@code apply-end-wait} (the caller keeps the locks until it ends).
+     * One table's flush task, awaited up to {@code apply-end-wait}. Its pause ({@code pause{phase=flush}}) is recorded
+     * when it ends: here, or for a task still running, when it completes.
      */
-    private CompletableFuture<?> flush(String table) throws InterruptedException {
+    private Flushed flush(String table) throws InterruptedException {
         Duration endWait = s.settings().getApplyEndWait();
         long a0 = System.nanoTime();
         DuckLakeWriteChannel.MaintenanceTask<Long> task;
@@ -150,34 +171,43 @@ final class JobFlush {
         } catch (RejectedExecutionException | IllegalStateException e) {
             log.warn("Re-route job {}: the flush of {} could not be queued ({}); its rows stay inlined until a later "
                     + "flush", job.jobId, table, e.getMessage());
-            return null;
+            return new Flushed.NotRun();
         }
         try {
             long rows = task.result().get(endWait.toNanos(), TimeUnit.NANOSECONDS);
             since.put(table, 0L);
             log.debug("Re-route job {}: flushed {} inlined rows of {}", job.jobId, rows, table);
-            s.metrics().flushPause(job.topic(), Duration.ofNanos(System.nanoTime() - a0));
-            return null;
+            recordPause(a0);
+            return new Flushed.Over();
         } catch (TimeoutException e) {
             if (task.cancelIfNotStarted()) {
                 log.warn("Re-route job {}: the flush of {} did not start within {}; its rows stay inlined until a "
                         + "later flush", job.jobId, table, endWait);
-                return null;
+                return new Flushed.NotRun();
             }
             log.warn("Re-route job {}: the flush of {} is still running after {}; the locks are released when it ends",
                     job.jobId, table, endWait);
-            return task.result();
+            return stillRunning(task, a0);
         } catch (ExecutionException e) {
             log.warn("Re-route job {}: the flush of {} failed ({}); its rows stay inlined until a later flush",
                     job.jobId, table, String.valueOf(e.getCause()));
-            s.metrics().flushPause(job.topic(), Duration.ofNanos(System.nanoTime() - a0));
-            return null;
+            recordPause(a0);
+            return new Flushed.Over();
         } catch (InterruptedException e) {
             if (task.cancelIfNotStarted()) throw e;
-            // Running: keep the locks until it ends (the caller sees a non-null result), then stop the job
+            // Running: keep the locks until it ends, then stop the job (flushRound rethrows the interrupt)
             Thread.currentThread().interrupt();
-            return task.result();
+            return stillRunning(task, a0);
         }
+    }
+
+    private Flushed stillRunning(DuckLakeWriteChannel.MaintenanceTask<Long> task, long a0) {
+        task.result().whenComplete((r, e) -> recordPause(a0));
+        return new Flushed.StillRunning(task.result());
+    }
+
+    private void recordPause(long a0) {
+        s.metrics().flushPause(job.topic(), Duration.ofNanos(System.nanoTime() - a0));
     }
 
     /** On the drain's connection; the table name is one of the job's validated table names. */
