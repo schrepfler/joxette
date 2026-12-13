@@ -51,6 +51,8 @@ final class ChunkStep {
     // Of the last apply
     private long snapshotAfter;
     private Duration applyTook = Duration.ZERO;
+    /** Fastest APPLIED apply so far: the fixed per-apply cost the sizer subtracts. */
+    private Duration applyFloor = Duration.ZERO;
 
     ChunkStep(RerouteJobRun job) {
         this.job = job;
@@ -83,7 +85,8 @@ final class ChunkStep {
                         enqueueFailures = 0;
                         emptyDone = true;
                         idx = chunk.endIdx();
-                        size = ChunkSizer.next(Math.max(1, chunk.size()), applyTook, s.settings().getPauseMax(),
+                        applyFloor = ChunkSizer.floor(applyFloor, applyTook);
+                        size = ChunkSizer.next(Math.max(1, chunk.size()), applyTook, applyFloor, s.settings().getPauseMax(),
                                 s.settings().getChunkMessages());
                         if (snapshotAfter < 0) return restAfter(segment, chunk, plan);   // can't advance: re-plan
                         planSnapshot = snapshotAfter;

@@ -1022,7 +1022,7 @@ class RerouteRunnerTest {
             "3000,   600, 2000,  2500, 2500",
     })
     void chunkResizesTowardHalfBudget(int current, long elapsedMs, long budgetMs, int cap, int next) {
-        assertThat(ChunkSizer.next(current, Duration.ofMillis(elapsedMs), Duration.ofMillis(budgetMs), cap))
+        assertThat(ChunkSizer.next(current, Duration.ofMillis(elapsedMs), Duration.ZERO, Duration.ofMillis(budgetMs), cap))
                 .isEqualTo(next);
     }
 

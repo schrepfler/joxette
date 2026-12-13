@@ -4,7 +4,9 @@ import java.time.Duration;
 
 /**
  * Adaptive chunk size (spec 11.5 step 6, delta 5.5): chunks start at 2 000 messages and, after each apply, are
- * resized so the next apply takes about half the budget, at most doubling per step, within {@code [1, cap]}.
+ * resized so the next apply takes about half the budget left after the fixed per-apply cost, at most doubling per
+ * step, within {@code [1, cap]}. Apply time is modelled as {@code floor + b * n}; the floor (round trips that don't
+ * depend on size) is learned as the fastest apply so far, kept by the caller.
  */
 final class ChunkSizer {
 
@@ -18,17 +20,30 @@ final class ChunkSizer {
 
     /**
      * @param elapsed how long the apply of {@code current} messages took (zero or less: no measure, so double)
+     * @param floor the fastest apply so far (zero: unknown, which gives the plain proportional rule)
      */
-    static int next(int current, Duration elapsed, Duration budget, int cap) {
+    static int next(int current, Duration elapsed, Duration floor, Duration budget, int cap) {
         long upper = Math.min((long) cap, 2L * current);
         long target;
         if (elapsed.isZero() || elapsed.isNegative()) {
             target = upper;
         } else {
-            double scaled = current * (budget.toNanos() / 2.0) / elapsed.toNanos();
-            target = Math.min(upper, Math.round(scaled));
+            long f = floor.isNegative() || floor.compareTo(budget) >= 0 ? 0 : floor.toNanos();
+            long variable = elapsed.toNanos() - f;
+            if (variable <= 0) {
+                target = upper;
+            } else {
+                double scaled = current * ((budget.toNanos() - f) / 2.0) / variable;
+                target = Math.min(upper, Math.round(scaled));
+            }
         }
         return (int) Math.max(1, Math.min(cap, target));
+    }
+
+    /** The smaller of {@code floor} and {@code took}; a zero {@code floor} is unknown, a non-positive {@code took} is ignored. */
+    static Duration floor(Duration floor, Duration took) {
+        if (took.isZero() || took.isNegative()) return floor;
+        return floor.isZero() || took.compareTo(floor) < 0 ? took : floor;
     }
 
     /** Half of {@code current}, at least 1. */
