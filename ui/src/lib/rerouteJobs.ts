@@ -181,6 +181,6 @@ export function useRerouteEstimate(topic: string, range: EstimateRange | null) {
     enabled: topic !== '' && range != null,
     retry: false,
     staleTime: 30_000,
-    placeholderData: keepPreviousData,
+    placeholderData: range != null ? keepPreviousData : undefined,
   })
 }

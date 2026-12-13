@@ -42,7 +42,7 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
   attempt took < 2 s and ≤ 10 s in all per table), so a doomed upload is no longer repeated while holding the
   compaction locks; the root cause remains open. Evidence: run (b), 6 threshold runs of ~230 s that flushed
   nothing, 1 376 s of `WAITING_LOCK`. Options: run threshold/cron flushes as write-channel maintenance tasks (pausing
-  recording, like `JobFlush`); stop retrying when the attempt took far longer than the recorder's commit interval; or
+  recording, like `JobFlush`), or
   find a DuckLake flush that does not conflict with appends.
 - Job flush stall on object storage: 7–24 s per entity flush at P1 (about 20 000 rows into up to one file per
   (bucket, month)). It would need a bounded or partial flush, or a flush off the pause, which is blocked by the item

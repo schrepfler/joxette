@@ -4,8 +4,8 @@ import java.time.Duration;
 
 /**
  * Adaptive chunk size (spec 11.5 step 6, delta 5.5): chunks start at 2 000 messages and, after each apply, are
- * resized so the next apply takes about {@code T = min(f + (budget - f) / 2, 0.75 * budget)}, where {@code f} is the
- * fixed per-apply cost (half the budget left after it, capped at 75 % of the budget). The size never exceeds the
+ * resized so the next apply takes about {@code T = f + (budget - f) / 2}, where {@code f} is the fixed per-apply
+ * cost (half the budget left after it; always above {@code f}, so chunks never collapse). The size never exceeds the
  * proportional fit to {@code T}, at most doubles per step and stays within {@code [1, cap]}. Apply time is modelled
  * as {@code f + b * n}; {@code f} (round trips that don't depend on size) is learned as the fastest writing apply so
  * far, kept by the caller.
@@ -22,7 +22,7 @@ final class ChunkSizer {
 
     /**
      * @param elapsed how long the apply of {@code current} messages took (zero or less: no measure, so double)
-     * @param floor the fastest apply so far (zero: unknown, which gives the plain proportional rule)
+     * @param floor the fastest writing apply so far (zero: unknown, which gives the plain proportional rule)
      */
     static int next(int current, Duration elapsed, Duration floor, Duration budget, int cap) {
         long upper = Math.min((long) cap, 2L * current);
@@ -32,12 +32,12 @@ final class ChunkSizer {
         } else {
             long f = floor.isNegative() || floor.compareTo(budget) >= 0 ? 0 : floor.toNanos();
             long variable = elapsed.toNanos() - f;
-            // never grow past the proportional fit to the target time T = min(f + (budget - f) / 2, 0.75 * budget):
+            // never grow past the proportional fit to the target time T = f + (budget - f) / 2 (T > f always):
             // the floor is learned from the same apply that is sized, so the fixed-plus-linear model alone says
             // b ~ 0 right after it
-            double t = Math.min(f + (budget.toNanos() - f) / 2.0, 0.75 * budget.toNanos());
+            double t = f + (budget.toNanos() - f) / 2.0;
             double proportional = current * t / elapsed.toNanos();
-            double model = variable <= 0 ? Double.MAX_VALUE : current * Math.max(0.0, t - f) / variable;
+            double model = variable <= 0 ? Double.MAX_VALUE : current * (t - f) / variable;
             target = Math.min(upper, Math.round(Math.min(model, proportional)));
         }
         return (int) Math.max(1, Math.min(cap, target));

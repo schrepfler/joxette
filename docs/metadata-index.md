@@ -464,7 +464,7 @@ recorded earlier.
 - **Pause.** Each chunk's apply is one maintenance task on the write channel's drain, so recording of all topics waits
   during it: at most `pause-max` (2 s) per chunk, at most once per `pause-min-gap` (10 s). The chunk sizer aims each
   apply at half the budget left after the fixed per-apply cost (the fastest writing apply so far), never above the
-  proportional fit and at most 75 % of `pause-max`.
+  proportional fit.
 - **Estimate.** `GET /v1/reroute-jobs/estimate?topic=&from=&to=` (or `wholeTopic=true`) returns the window's message
   count and a duration at `joxette.reroute.estimate-messages-per-hour` (350000); the dialog shows it as a line.
 - **Flushes.** Chunk inserts stay inlined, so the job flushes its own tables on the drain too (a flush there can't lose

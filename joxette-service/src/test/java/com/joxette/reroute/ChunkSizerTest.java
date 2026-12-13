@@ -30,8 +30,10 @@ class ChunkSizerTest {
             // floor >= budget: today's formula
             "2000,  2500, 2000, 2000, 50000, 800",
             "2000,  2000, 2000, 2000, 50000, 1000",
-            // floor near the budget: T is capped at 75 % of it (1500 ms), so 2000 msgs at 1900 ms fit 1579
-            "2000,  1900, 1900, 2000, 50000, 1579",
+            // floor near the budget: T = 1950 ms, proportional fit 2000*1950/1900 = 2053
+            "2000,  1900, 1900, 2000, 50000, 2053",
+            // fixed cost above 75 % of the budget must not collapse: f 1600, T 1800, b 0.1 ms -> 2000, fit 1059
+            "1000,  1700, 1600, 2000, 50000, 1059",
     })
     void nextAccountsForFixedApplyCost(int current, long elapsedMs, long floorMs, long budgetMs, int cap, int next) {
         assertThat(ChunkSizer.next(current, Duration.ofMillis(elapsedMs), Duration.ofMillis(floorMs),
@@ -75,5 +77,13 @@ class ChunkSizerTest {
         java.util.List<Integer> sizes = loop(900, 0.1, 100, 15);
         assertThat(sizes).allSatisfy(n -> assertThat(900 + 0.1 * n).isLessThanOrEqualTo(2000.0));
         assertThat(sizes.stream().mapToInt(Integer::intValue).max().getAsInt()).isGreaterThanOrEqualTo(2000);
+    }
+
+    @Test
+    void highFixedCostDoesNotCollapse() {
+        // fixed cost 80 % of the budget: T stays above the floor, so chunks keep growing instead of decaying to 1
+        java.util.List<Integer> sizes = loop(1600, 0.1, 1000, 15);
+        assertThat(sizes).allSatisfy(n -> assertThat(n).isGreaterThanOrEqualTo(1000));
+        assertThat(sizes).allSatisfy(n -> assertThat(1600 + 0.1 * n).isLessThanOrEqualTo(2000.0));
     }
 }
