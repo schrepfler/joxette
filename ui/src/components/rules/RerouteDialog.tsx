@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ModalDialog } from '../ModalDialog'
 import { Button, Input, Notice } from '../../design/primitives'
@@ -16,6 +16,19 @@ export const preLedgerText = (completeFrom: string | null) =>
   `Erasures and truncations made before ${completeFrom ? fmtUtcInstant(completeFrom) : 'the erasure ledger was installed'} are not recorded: `
   + 're-routing this window can re-create entities that were erased or truncated then.'
 export const PRE_LEDGER_CHECK = 'I have repeated those erasure requests or accept the risk.'
+
+/** A full ISO instant with a Z or an offset, as the server's Instant binding needs. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/
+export const ESTIMATE_DEBOUNCE_MS = 400
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms)
+    return () => clearTimeout(t)
+  }, [value, ms])
+  return v
+}
 
 type Range = 'window' | 'all'
 
@@ -51,15 +64,16 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
   const scopeEmpty = !whole && !scope.index && !scope.messageTypes
   const windowIncomplete = !whole && (fromText.trim() === '' || toText.trim() === '')
   const typesList = sourceTypes.split(',').map(t => t.trim()).filter(Boolean)
-  const fromMs = Date.parse(fromText.trim())
-  const toMs = Date.parse(toText.trim())
-  const rangeValid = whole || (!Number.isNaN(fromMs) && !Number.isNaN(toMs) && fromMs < toMs)
-  const estimate = useRerouteEstimate(topic, rangeValid ? {
+  const fromIso = fromText.trim()
+  const toIso = toText.trim()
+  const rangeValid = whole || (ISO_INSTANT.test(fromIso) && ISO_INSTANT.test(toIso) && Date.parse(fromIso) < Date.parse(toIso))
+  const estimateRange = useDebounced(rangeValid ? {
     wholeTopic: whole,
-    from: whole ? undefined : fromText.trim(),
-    to: whole ? undefined : toText.trim(),
+    from: whole ? undefined : fromIso,
+    to: whole ? undefined : toIso,
     sourceTypes: entityOnly && typesList.length > 0 ? typesList : undefined,
-  } : null)
+  } : null, ESTIMATE_DEBOUNCE_MS)
+  const estimate = useRerouteEstimate(topic, estimateRange)
   const blocked = notEmbedded || scopeEmpty || windowIncomplete || (needsConfirm && !confirmed) || start.isPending
 
   function submit() {

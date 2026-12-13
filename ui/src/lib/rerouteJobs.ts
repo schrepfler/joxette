@@ -92,12 +92,12 @@ export function fmtEstimateDuration(seconds: number): string {
 }
 
 export const rerouteApi = {
-  estimate: (topic: string, r: EstimateRange) => {
+  estimate: (topic: string, r: EstimateRange, signal?: AbortSignal) => {
     const q = new URLSearchParams({ topic })
     if (r.wholeTopic) q.set('wholeTopic', 'true')
     else { q.set('from', r.from ?? ''); q.set('to', r.to ?? '') }
     if (r.sourceTypes && r.sourceTypes.length > 0) q.set('sourceTypes', r.sourceTypes.join(','))
-    return call<RerouteEstimate>(`/reroute-jobs/estimate?${q}`)
+    return call<RerouteEstimate>(`/reroute-jobs/estimate?${q}`, { signal })
   },
   list: async (topic: string, limit = 20) => {
     const jobs = await call<RerouteJob[]>(`/reroute-jobs?topic=${encodeURIComponent(topic)}&limit=${limit}`)
@@ -177,7 +177,7 @@ export function useCatalogBackend() {
 export function useRerouteEstimate(topic: string, range: EstimateRange | null) {
   return useQuery({
     queryKey: ['reroute-jobs', 'estimate', topic, range],
-    queryFn: () => rerouteApi.estimate(topic, range as EstimateRange),
+    queryFn: ({ signal }) => rerouteApi.estimate(topic, range as EstimateRange, signal),
     enabled: topic !== '' && range != null,
     retry: false,
     staleTime: 30_000,

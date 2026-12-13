@@ -108,4 +108,17 @@ describe('RerouteDialog', () => {
     await waitFor(() => expect(startButton().disabled).toBe(false))
     expect(screen.queryByText(/at the measured rate/)).toBeNull()
   })
+
+  it('sends the abort signal and asks for no estimate until the instants are full ISO', async () => {
+    const f = setup({ fetchImpl: async url => (url.includes('/reroute-jobs/estimate')
+      ? new Response(JSON.stringify({ messages: 1, estimatedSeconds: 1, messagesPerHour: 1 }), { status: 200 })
+      : new Response(JSON.stringify(job()), { status: 202 })) })
+    await screen.findByText(/at the measured rate/)
+    const calls = () => f.mock.calls.filter(c => String(c[0]).includes('/reroute-jobs/estimate'))
+    expect((calls()[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal)
+    const before = calls().length
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-01' } })
+    await new Promise(r => setTimeout(r, 600))
+    expect(calls().length).toBe(before)
+  })
 })

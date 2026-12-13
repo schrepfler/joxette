@@ -224,12 +224,12 @@ class RerouteJobControllerTest {
         general("2026-11-30 23:59:59+00", 0, 1);
         general("2026-12-01 00:00:00+00", 0, 2);     // from is inclusive
         general("2026-12-01 12:00:00+00", 1, 3);
-        general("2026-12-01 12:00:00+00", 1, 3);     // a duplicate position counts once
+        general("2026-12-01 12:00:00+00", 1, 3);     // an at-least-once duplicate counts (plain count, an estimate)
         general("2026-12-02 00:00:00+00", 0, 4);     // to is exclusive
         estimate("topic=feed.v1&from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z").andExpect(status().isOk())
-                .andExpect(jsonPath("$.messages").value(2)).andExpect(jsonPath("$.estimatedSeconds").value(1))
+                .andExpect(jsonPath("$.messages").value(3)).andExpect(jsonPath("$.estimatedSeconds").value(1))
                 .andExpect(jsonPath("$.messagesPerHour").value(350000));
-        estimate("topic=feed.v1&wholeTopic=true").andExpect(jsonPath("$.messages").value(4));
+        estimate("topic=feed.v1&wholeTopic=true").andExpect(jsonPath("$.messages").value(5));
         estimate("topic=feed.v1&from=2027-01-01T00:00:00Z&to=2027-01-02T00:00:00Z")
                 .andExpect(jsonPath("$.messages").value(0)).andExpect(jsonPath("$.estimatedSeconds").value(0));
     }
@@ -254,6 +254,20 @@ class RerouteJobControllerTest {
         entityRow("entity_extra", "eo", "2026-12-01 10:00:00+00", 0, 1);        // same position as the first: one position
         estimate("topic=eo&wholeTopic=true").andExpect(jsonPath("$.messages").value(1));
         estimate("topic=eo&wholeTopic=true&sourceTypes=extra").andExpect(jsonPath("$.messages").value(2));
+    }
+
+    @Test
+    void estimateOverTheDeadlineIs503() throws Exception {
+        createTables();
+        RerouteEstimator slow = new RerouteEstimator(lake, java.time.Duration.ofNanos(1));
+        RerouteJobService svc = new RerouteJobService(jobs, config, index, router, ledger, availability, props, runner, streams, slow);
+        MockMvc m = MockMvcBuilders.standaloneSetup(new RerouteJobController(svc)).setControllerAdvice(new GlobalExceptionHandler()).build();
+        try {
+            m.perform(get("/reroute-jobs/estimate?topic=feed.v1&wholeTopic=true")).andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.errorCode").value("ERR_UPSTREAM_UNAVAILABLE"));
+        } finally {
+            slow.close();
+        }
     }
 
     @Test
