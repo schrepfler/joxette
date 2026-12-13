@@ -972,6 +972,12 @@ public class JoxetteProperties {
         private Duration conflictBackoff = Duration.ofMillis(200);
         /** How often a waiting job re-checks its condition (rules applied, write sink, locks, cancel). */
         private Duration pollInterval = Duration.ofMillis(200);
+        /**
+         * Rows a job writes to one lake table before it flushes that table's inlined rows to Parquet, as a maintenance
+         * task on the write channel (one more recording pause, spaced by {@code pause-min-gap}); each segment's end
+         * also flushes every table written since its last flush.
+         */
+        private long flushRows = 20_000L;
 
         public Duration getMaxWindow() { return maxWindow; }
         public void setMaxWindow(Duration maxWindow) { this.maxWindow = maxWindow; }
@@ -1018,6 +1024,9 @@ public class JoxetteProperties {
 
         public Duration getPollInterval() { return pollInterval; }
         public void setPollInterval(Duration pollInterval) { this.pollInterval = pollInterval; }
+
+        public long getFlushRows() { return flushRows; }
+        public void setFlushRows(long flushRows) { this.flushRows = flushRows; }
     }
 
     public static class Replay {

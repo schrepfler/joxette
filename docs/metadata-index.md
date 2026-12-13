@@ -463,6 +463,12 @@ recorded earlier.
   topics from what was matched into their entity tables.
 - **Pause.** Each chunk's apply is one maintenance task on the write channel's drain, so recording of all topics waits
   during it: at most `pause-max` (2 s) per chunk, at most once per `pause-min-gap` (10 s).
+- **Flushes.** Chunk inserts stay inlined, so the job flushes its own tables on the drain too (a flush there can't lose
+  a commit conflict to a recorder): a table once the job wrote `joxette.reroute.flush-rows` (20000) rows to it since its
+  last flush, and every table written at each segment's end, before the compaction request. Each flush is one more
+  pause (meter `joxette.reroute.pause{phase=flush}`), spaced by `pause-min-gap` like an apply, under the job's locks
+  (waiting at most `lock-wait`). A flush that can't take the locks, can't be queued or fails is skipped with a WARN:
+  the job goes on and the rows stay inlined, and readable, until a later flush.
 - **Metadata invariant (spec §11.6).** Per chunk, in the same transaction as the entity changes, a general row gets new
   metadata only when the topic's stamp has `written_from` set and every routed type's entity rows equal what the rules
   produce for it; otherwise `metadata` and `ix_stamp` are set NULL (the same effect as the erasure scrub). On a topic

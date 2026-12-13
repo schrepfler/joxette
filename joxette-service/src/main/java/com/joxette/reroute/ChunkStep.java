@@ -18,7 +18,7 @@ import java.util.concurrent.RejectedExecutionException;
  * The chunk loop of one segment (spec 11.5, delta 5.3): per chunk wait the gap, honour a cancel, end
  * {@code SUPERSEDED} once the pinned rules are no longer current, wait for a healthy write sink, read the chunk and
  * compute D, take the locks, apply, release the locks once the outcome is known, write the {@code known_entities}
- * deltas and the progress. Outcomes:
+ * deltas and the progress, then flush the job's tables when one is due ({@link JobFlush}). Outcomes:
  *
  * <ul>
  *   <li>{@code Changed}: re-plan the rest of the segment;</li>
@@ -170,6 +170,7 @@ final class ChunkStep {
         return switch (outcome) {
             case ApplyOutcome.Applied a -> {
                 applied(a, data.sources().size(), chunk, planned, t0);
+                job.flush.flushIfDue(false);
                 yield Result.APPLIED;
             }
             case ApplyOutcome.Changed c -> Result.REPLAN;
@@ -241,6 +242,7 @@ final class ChunkStep {
         t = job.timings.since(Phase.DELTAS, t);
         job.approximate |= d.approximate();
         if (d.stale()) job.markStale("a known_entities delta could not be written");
+        job.flush.rowsWritten(a.changes());   // all rows written, whatever the deltas left out
         ChunkDiff.Counts n = a.changes().counts();
         job.addCounts(RerouteCounts.ofChunk(n, messagesRead));
         s.metrics().chunk(job.topic(), n, Duration.ofNanos(System.nanoTime() - t0));

@@ -561,7 +561,7 @@ public class JoxetteMetrics {
     /** {@code joxette.reroute.pause{topic, phase}}: how long recording waited on a chunk's maintenance task. */
     public Timer reroutePause(String topic, String phase) {
         return Timer.builder("joxette.reroute.pause")
-                .description("Re-route recording pause per chunk apply")
+                .description("Re-route recording pause per chunk apply (phase=apply) or job flush (phase=flush)")
                 .tag("topic", topic)
                 .tag("phase", phase)
                 .register(registry);

@@ -25,7 +25,8 @@ import java.util.function.Consumer;
 /**
  * One run of one re-route job (spec 11.5, 11.10–11.13, delta 5): claim, pin and wait for the rules
  * ({@code WAITING_CONFIG}), then segment by segment: plan, and chunk by chunk ({@link ChunkStep}) apply; after each
- * segment a threshold compaction request; a whole-topic job ends with the per-type {@code known_entities} rebuild.
+ * segment a flush of the job's tables ({@link JobFlush}) and a threshold compaction request; a whole-topic job ends
+ * with the per-type {@code known_entities} rebuild.
  * Every status write is conditional on the row not being terminal, so a cancel the service finished meanwhile wins.
  */
 final class RerouteJobRun {
@@ -81,6 +82,7 @@ final class RerouteJobRun {
     Connection conn;
     ReroutePlanner planner;
     RerouteLocks locks;
+    JobFlush flush;
     Observation observation;
     private long nextApplyNotBefore;
     private long runStartNanos;
@@ -178,6 +180,7 @@ final class RerouteJobRun {
         entityOnly = TopicMode.ENTITY_ONLY.getValue().equals(pinned.mode());
         requireEntityTables();
         locks = new RerouteLocks(s.locks(), lockTargets());
+        flush = new JobFlush(this, routed, lakeTableExists(generalTable()) ? generalTable() : null);
 
         long t = System.nanoTime();
         Instant[] window = window(resuming);
@@ -203,6 +206,7 @@ final class RerouteJobRun {
                     seg.to()), progress.etaSeconds(), progress.lastApplied());
             persist();
             step.runSegment(seg);
+            flush.flushIfDue(true);   // review S7: before the compaction request, so it finds nothing inlined
             long c = System.nanoTime();
             requestCompaction();
             timings.since(RerouteTimings.Phase.COMPACTION_REQUEST, c);

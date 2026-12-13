@@ -1,5 +1,9 @@
 package com.joxette.reroute;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.joxette.compaction.CassetteCatalogStats;
 import com.joxette.compaction.CompactionLockManager;
 import com.joxette.compaction.ThresholdCompactionTrigger;
 import com.joxette.config.JoxetteProperties;
@@ -38,6 +42,7 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -777,6 +782,150 @@ class RerouteRunnerTest {
         assertThat(done.progress().segment().count()).isEqualTo(2);
         assertThat(compactions).containsExactly(List.of("order", "general:" + TOPIC), List.of("order", "general:" + TOPIC));
         assertThat(entityIds()).isEqualTo(r2Ids());
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Review S7: the job flushes its own tables on the write channel
+    // ------------------------------------------------------------------------------------------------------------
+
+    long inlined(String table) {
+        synchronized (conn) {
+            return CassetteCatalogStats.inlinedRowCount(conn, table);
+        }
+    }
+
+    void setInliningRowLimit(int rows) throws SQLException {
+        synchronized (conn) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("CALL lake.set_option('data_inlining_row_limit', " + rows + ")");
+            }
+        }
+    }
+
+    double flushPauses() {
+        var timer = registry.find("joxette.reroute.pause").tags("topic", TOPIC, "phase", "flush").timer();
+        return timer == null ? 0 : timer.count();
+    }
+
+    static ListAppender<ILoggingEvent> jobFlushLog() {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("com.joxette.reroute.JobFlush");
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
+    }
+
+    static void detach(ListAppender<ILoggingEvent> appender) {
+        ((ch.qos.logback.classic.Logger) LoggerFactory.getLogger("com.joxette.reroute.JobFlush"))
+                .detachAppender(appender);
+    }
+
+    static List<String> warnings(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().filter(e -> e.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage).toList();
+    }
+
+    /** Chunks of 12 messages each write more than {@code flush-rows} (10) rows per table: flushed after every chunk. */
+    @Test
+    void flushesTheJobsTablesWhenTheyPassFlushRows() throws Exception {
+        setInliningRowLimit(2000);   // the chunks' inserts stay inlined, as in production
+        // 30 more messages recorded under R1, then R2 again
+        config.upsertSource("order", TOPIC, "both", List.of(new MatcherConfig(null, IdSource.VALUE, "$.orderId")));
+        router.reload();
+        List<ConsumerRecord<String, byte[]>> more = new ArrayList<>();
+        for (int i = 10; i < 40; i++) more.add(rec(i, D0.plusMillis(i), "o" + i, "a" + i));
+        record(more);
+        switchToR2();
+        props.getReroute().setChunkMessages(12);
+        props.getReroute().setFlushRows(10);
+        AtomicReference<Double> pausesAtChunk2 = new AtomicReference<>();
+        runner.afterChunk(j -> {
+            if (j.progress().chunksDone() == 2) pausesAtChunk2.set(flushPauses());
+        });
+        assertThat(inlined("entity_order")).isPositive();
+
+        RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+        assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
+        assertThat(pausesAtChunk2.get()).isGreaterThanOrEqualTo(1.0);   // flushed after the first chunk already
+        assertThat(flushPauses()).isGreaterThanOrEqualTo(1.0);
+        assertThat(inlined("entity_order")).isZero();
+        assertThat(inlined("general_feed")).isZero();
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'a%'")).isEqualTo(36);
+        assertThat(scalar("SELECT count(*) FROM lake.main.entity_order WHERE entity_id LIKE 'o%'")).isZero();
+    }
+
+    /** A recorder appends to the general table throughout: the flushes run on the drain, so none loses a conflict. */
+    @Test
+    void flushesSucceedWhileARecorderWritesTheGeneralTable() throws Exception {
+        setInliningRowLimit(2000);
+        props.getReroute().setFlushRows(3);
+        AtomicInteger stop = new AtomicInteger();
+        AtomicInteger recorded = new AtomicInteger();
+        Thread live = Thread.ofVirtual().start(() -> {
+            for (long i = 1000; stop.get() == 0; i++) {
+                // no altId: R2 routes no entity, so only the general table is written
+                String value = "{\"kind\":\"Live\",\"status\":\"L\"}";
+                try {
+                    record(List.of(new ConsumerRecord<>(TOPIC, 0, i, Instant.now().plus(Duration.ofDays(1)).toEpochMilli(),
+                            TimestampType.CREATE_TIME, -1, -1, "k" + i, value.getBytes(StandardCharsets.UTF_8),
+                            new RecordHeaders(), Optional.empty())));
+                    recorded.incrementAndGet();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+        ListAppender<ILoggingEvent> log = jobFlushLog();
+        try {
+            RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+            stop.set(1);
+            live.join();
+
+            assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
+            assertThat(recorded.get()).isPositive();
+            assertThat(flushPauses()).isGreaterThanOrEqualTo(1.0);
+            assertThat(warnings(log)).isEmpty();
+            assertThat(inlined("entity_order")).isZero();
+            assertThat(entityIds()).isEqualTo(r2Ids());
+        } finally {
+            stop.set(1);
+            detach(log);
+        }
+    }
+
+    /** A held lock outlasting {@code lock-wait} skips the flush: the job succeeds and the rows stay inlined. */
+    @Test
+    void aFlushThatCannotTakeItsLocksIsSkipped() throws Exception {
+        setInliningRowLimit(2000);
+        props.getReroute().setLockWait(Duration.ofMillis(300));
+        AtomicInteger held = new AtomicInteger();
+        runner.afterChunk(j -> {
+            // after the last chunk (offset 6), before the segment-end flush
+            if (j.progress().lastApplied().offset() == 6 && held.get() == 0) {
+                try {
+                    assertThat(locks.tryAcquireExclusive("entity:order")).isTrue();
+                    held.set(1);
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+        ListAppender<ILoggingEvent> log = jobFlushLog();
+        try {
+            RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+
+            assertThat(held.get()).isEqualTo(1);
+            assertThat(done.error()).isNull();
+            assertThat(inlined("entity_order")).isPositive();
+            assertThat(warnings(log)).anyMatch(m -> m.contains("lock"));
+            assertThat(flushPauses()).isZero();
+            assertThat(entityIds()).isEqualTo(r2Ids());
+        } finally {
+            if (held.get() == 1) locks.releaseExclusive("entity:order");
+            detach(log);
+        }
     }
 
     @Test
