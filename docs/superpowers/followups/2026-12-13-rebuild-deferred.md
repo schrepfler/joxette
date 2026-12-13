@@ -11,16 +11,27 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 - S4: the truncate writes its watermark while it holds the locks.
 - S5: snapshot restore leaves `reroute_jobs` alone.
 - S6: the runner uses the job's stored scope.
-- S1, partly: a delete file removed by a concurrent flush is now a retryable conflict on the chunk apply path.
+- S1: every inlined-data flush (threshold, cron/manual, topic compact, both `known_entities` rebuilds) goes through
+  `InlinedFlusher`, which takes each table's compaction lock and skips a held table.
+- S7: the job flushes its own rewritten rows per table on the write channel (`joxette.reroute.flush-rows`, phase `flush`).
+- S8: whole-topic jobs write no deltas for the types their final rebuild covers (and are marked stale when they end
+  early); window jobs write deltas set-based in batches of 500.
+- Small items: conflict messages logged at INFO; startup recovery marks stale interrupted/cancelled jobs with applied
+  chunks or that were rebuilding; the pre-ledger `400` carries a `completeFrom` extension; temp settings keep an
+  operator-set `temp_directory` and never lower a larger `max_temp_directory_size`.
 
-**Open, deferred by ruling.** These are performance items that need re-benchmarking:
-- S1, the rest: flushes still take no table lock, so GDPR deletes and truncates can still be hit.
-- S7: flush the job's rewritten rows through the write channel. With a live recorder the job runs at about 2k msg/min.
-- S8: skip the known_entities deltas for whole-topic jobs and batch them for window jobs. They take 2–58 s per chunk.
+**Open:**
 - The dialog has no estimate or duration line (spec §11.14 / delta §5.6).
-- The benchmark is partial: `chunk-messages` stays at 50 000 without validation, and phase 2 is formally undecided, though the 20k runs measured read + evaluate at about 2 % of job time. See docs/benchmarks/2026-12-12-rebuild.md.
+- The benchmark is partial: `chunk-messages` stays at 50 000 without validation, and phase 2 is formally undecided, though the 20k runs measured read + evaluate at about 2 % of job time. See docs/benchmarks/2026-12-12-rebuild.md (the 2026-12-13 section has the re-measurement).
+- New minors from the follow-up branch:
+  - `InlinedFlusher` is constructed inside its callers, not injectable, so tests can't substitute it.
+  - The stuck-queue stop and the late flush pause have no tests.
+  - The temp-directory check ("is it ours") is a `.tmp` name heuristic.
+  - `withExtension` on a problem detail can overwrite reserved keys.
+  - The temp size is read outside the try/catch.
+- Everything else below stays open as written.
 
-The final review text follows, unchanged. Sections M1 and S2–S6 are kept for context.
+The final review text follows, unchanged. The sections for the fixed items are kept for context.
 
 ---
 
