@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ModalDialog } from '../ModalDialog'
 import { Button, Input, Notice } from '../../design/primitives'
@@ -6,7 +6,7 @@ import { topicsApi } from '../../api/client'
 import { isProblem } from '../../api/ruleEditor'
 import { streamTimelineApi } from '../../api/streamTimeline'
 import { fmtUtcInstant } from '../../lib/utcInstant'
-import { useCatalogBackend, useStartReroute, type StartRerouteBody } from '../../lib/rerouteJobs'
+import { fmtEstimateDuration, useCatalogBackend, useRerouteEstimate, useStartReroute, type StartRerouteBody } from '../../lib/rerouteJobs'
 import { RerouteProgress } from './RerouteProgress'
 
 export const SINGLE_PROCESS_TEXT = 'Rebuilds run only with the embedded catalog for now'
@@ -16,6 +16,19 @@ export const preLedgerText = (completeFrom: string | null) =>
   `Erasures and truncations made before ${completeFrom ? fmtUtcInstant(completeFrom) : 'the erasure ledger was installed'} are not recorded: `
   + 're-routing this window can re-create entities that were erased or truncated then.'
 export const PRE_LEDGER_CHECK = 'I have repeated those erasure requests or accept the risk.'
+
+/** A full ISO instant with a Z or an offset, as the server's Instant binding needs. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/
+export const ESTIMATE_DEBOUNCE_MS = 400
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms)
+    return () => clearTimeout(t)
+  }, [value, ms])
+  return v
+}
 
 type Range = 'window' | 'all'
 
@@ -50,6 +63,19 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
   const entityOnly = topicConfig.data?.mode === 'entity_only'
   const scopeEmpty = !whole && !scope.index && !scope.messageTypes
   const windowIncomplete = !whole && (fromText.trim() === '' || toText.trim() === '')
+  const typesList = sourceTypes.split(',').map(t => t.trim()).filter(Boolean)
+  const fromIso = fromText.trim()
+  const toIso = toText.trim()
+  const rangeValid = whole || (ISO_INSTANT.test(fromIso) && ISO_INSTANT.test(toIso) && Date.parse(fromIso) < Date.parse(toIso))
+  // debounce a primitive: a fresh object each render would re-arm the timer forever
+  const estimateKey = useDebounced(rangeValid ? JSON.stringify({
+    wholeTopic: whole,
+    from: whole ? undefined : fromIso,
+    to: whole ? undefined : toIso,
+    sourceTypes: entityOnly && typesList.length > 0 ? typesList : undefined,
+  }) : null, ESTIMATE_DEBOUNCE_MS)
+  const estimateRange = useMemo(() => (estimateKey == null ? null : JSON.parse(estimateKey)), [estimateKey])
+  const estimate = useRerouteEstimate(topic, estimateRange)
   const blocked = notEmbedded || scopeEmpty || windowIncomplete || (needsConfirm && !confirmed) || start.isPending
 
   function submit() {
@@ -117,6 +143,11 @@ export function RerouteDialog({ topic, from, to, expected, onClose }: {
           <Input label="Also read rows from (entity types, comma separated)" value={sourceTypes} onChange={e => setSourceTypes(e.target.value)} />
           <div className="rl-stat">This topic records entity rows only, so the rebuild reads them instead of general rows.</div>
         </>
+      )}
+      {estimate.data != null && typeof estimate.data.messages === 'number' && (
+        <div className="rl-stat">
+          About {estimate.data.messages.toLocaleString('en-US')} messages, about {fmtEstimateDuration(estimate.data.estimatedSeconds)} at the measured rate.
+        </div>
       )}
       <p>{PAUSE_TEXT} It covers all topics, since the pause is the write channel.</p>
       {needsConfirm && (

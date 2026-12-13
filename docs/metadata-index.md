@@ -462,7 +462,11 @@ recorded earlier.
   at most `max-window-messages` positions). Topics with a raw stream rebuild from the general table; `entity_only`
   topics from what was matched into their entity tables.
 - **Pause.** Each chunk's apply is one maintenance task on the write channel's drain, so recording of all topics waits
-  during it: at most `pause-max` (2 s) per chunk, at most once per `pause-min-gap` (10 s).
+  during it: at most `pause-max` (2 s) per chunk, at most once per `pause-min-gap` (10 s). The chunk sizer aims each
+  apply at half the budget left after the fixed per-apply cost (the fastest writing apply so far), never above the
+  proportional fit.
+- **Estimate.** `GET /v1/reroute-jobs/estimate?topic=&from=&to=` (or `wholeTopic=true`) returns the window's message
+  count and a duration at `joxette.reroute.estimate-messages-per-hour` (350000); the dialog shows it as a line.
 - **Flushes.** Chunk inserts stay inlined, so the job flushes its own tables on the drain too (a flush there can't lose
   a commit conflict to a recorder): a table once the job wrote `joxette.reroute.flush-rows` (20000) rows to it since its
   last flush, and every table written at each segment's end, before the compaction request. Each flush is one more
@@ -470,8 +474,11 @@ recorded earlier.
   (waiting at most `lock-wait`). A flush that can't take the locks, can't be queued or fails is skipped with a WARN:
   the job goes on and the rows stay inlined, and readable, until a later flush. A flush pause is not bounded by `pause-max`: it typically grows with the table's total inlined rows, the
   recorder's included. File fan-out: a flush of an entity table writes up to one Parquet file per (bucket, month)
-  partition it touches, so 20000 rewritten rows can become a few hundred small files; raise `joxette.reroute.flush-rows`
-  for high bucket counts or object storage (the threshold compaction after each segment merges them). Its lock wait does not show `WAITING_LOCK` and does not
+  partition it touches, so 20000 rewritten rows can become a few hundred small files (the threshold compaction after
+  each segment merges them). Keep `joxette.reroute.flush-rows` below `joxette.compaction.threshold.inlined-flush-rows`
+  (50000), or the compaction monitor flushes the job's tables first. On object storage with ~20 ms latency an
+  entity-table job flush pauses recording for 7–24 s whatever the setting (`docs/benchmarks/2026-12-12-rebuild.md`,
+  "Latency profile P1"). Its lock wait does not show `WAITING_LOCK` and does not
   react to cancel. Every other flush path (threshold, cron, manual, topic compact, the `known_entities` rebuilds) takes
   the same table locks (`InlinedFlusher`) and skips a held table.
 - **Metadata invariant (spec §11.6).** Per chunk, in the same transaction as the entity changes, a general row gets new

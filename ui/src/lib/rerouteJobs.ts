@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { API_V1_BASE, configApi } from '../api/client'
 import { ApiProblem, isProblem, type ProblemBody } from '../api/ruleEditor'
 
@@ -77,7 +77,28 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T
 }
 
+/** `GET /reroute-jobs/estimate`. */
+export interface RerouteEstimate { messages: number; estimatedSeconds: number; messagesPerHour: number }
+
+export interface EstimateRange { from?: string; to?: string; wholeTopic: boolean; sourceTypes?: string[] }
+
+/** "5 minutes" under 2 h, else "2.5 hours". */
+export function fmtEstimateDuration(seconds: number): string {
+  if (seconds < 7200) {
+    const m = Math.max(1, Math.round(seconds / 60))
+    return `${m} minute${m === 1 ? '' : 's'}`
+  }
+  return `${(seconds / 3600).toFixed(1)} hours`
+}
+
 export const rerouteApi = {
+  estimate: (topic: string, r: EstimateRange, signal?: AbortSignal) => {
+    const q = new URLSearchParams({ topic })
+    if (r.wholeTopic) q.set('wholeTopic', 'true')
+    else { q.set('from', r.from ?? ''); q.set('to', r.to ?? '') }
+    if (r.sourceTypes && r.sourceTypes.length > 0) q.set('sourceTypes', r.sourceTypes.join(','))
+    return call<RerouteEstimate>(`/reroute-jobs/estimate?${q}`, { signal })
+  },
   list: async (topic: string, limit = 20) => {
     const jobs = await call<RerouteJob[]>(`/reroute-jobs?topic=${encodeURIComponent(topic)}&limit=${limit}`)
     if (!Array.isArray(jobs)) throw new Error('Unexpected answer from GET /reroute-jobs')
@@ -149,5 +170,17 @@ export function useCatalogBackend() {
     queryKey: ['config', 'runtime'],
     queryFn: () => configApi.getRuntime(),
     select: r => (r.deployment as { catalogBackend?: string }).catalogBackend ?? null,
+  })
+}
+
+/** The size of a job over `range`; disabled until the range is valid, no retries (a failure just hides the line). */
+export function useRerouteEstimate(topic: string, range: EstimateRange | null) {
+  return useQuery({
+    queryKey: ['reroute-jobs', 'estimate', topic, range],
+    queryFn: ({ signal }) => rerouteApi.estimate(topic, range as EstimateRange, signal),
+    enabled: topic !== '' && range != null,
+    retry: false,
+    staleTime: 30_000,
+    placeholderData: range != null ? keepPreviousData : undefined,
   })
 }

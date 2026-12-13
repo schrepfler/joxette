@@ -42,6 +42,19 @@ public class RerouteJobController {
         return ResponseEntity.accepted().body(JobView.of(service.submit(body)));
     }
 
+    @Operation(summary = "Estimate a job's size",
+            description = "Source messages (distinct positions for entity_only topics) of the window (or the whole topic) and the time they take at "
+                    + "joxette.reroute.estimate-messages-per-hour. 400 on an invalid window or topic. A read: no API key.")
+    @GetMapping("/estimate")
+    public RerouteJobService.Estimate estimateRerouteJob(@RequestParam String topic,
+                                                         @RequestParam(required = false) Instant from,
+                                                         @RequestParam(required = false) Instant to,
+                                                         @RequestParam(required = false) Boolean wholeTopic,
+                                                         @RequestParam(required = false) List<String> sourceTypes)
+            throws SQLException {
+        return service.estimate(new RerouteRequest(topic, from, to, wholeTopic, null, sourceTypes, null, null));
+    }
+
     @Operation(summary = "Jobs, newest first")
     @GetMapping
     public List<JobView> listRerouteJobs(@RequestParam(required = false) String topic,

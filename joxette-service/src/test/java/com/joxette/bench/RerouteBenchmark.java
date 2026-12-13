@@ -274,7 +274,7 @@ public class RerouteBenchmark {
             Path catalog = dir.resolve("catalog.ducklake");
             if (storage.equals("rustfs")) {
                 store = BenchStore.start();
-                store.apply(LatencyProfile.P0);
+                store.apply(latency());
                 String bucket = store.createBucket("reroute-" + runId.toLowerCase());
                 dataPath = "s3://" + bucket + "/";
             } else if (storage.equals("local")) {
@@ -304,6 +304,7 @@ public class RerouteBenchmark {
             props.getCatalog().setPath(catalog.toString());
             props.getIndex().setEnabled(true);
             props.getSecurity().setErasureLedgerKey(K1);
+            Optional.ofNullable(Long.getLong("bench.flushRows")).ifPresent(props.getReroute()::setFlushRows);
 
             config = new ConfigRepository(conn, props);
             index = new IndexConfigRepository(conn, props);
@@ -386,7 +387,8 @@ public class RerouteBenchmark {
         Map<String, Object> environment() throws SQLException {
             Map<String, Object> env = new LinkedHashMap<>();
             env.put("storage", storage);
-            env.put("dataPath", store == null ? "local directory" : "rustfs 1.0.7 (Testcontainers, Toxiproxy P0)");
+            env.put("dataPath", store == null ? "local directory" : "rustfs 1.0.7 (Testcontainers, Toxiproxy " + latency() + ")");
+            env.put("latency", store == null ? null : latency().name());
             env.put("rows", rows);
             env.put("days", days);
             env.put("duckdb", scalarString("SELECT version()"));
@@ -395,7 +397,8 @@ public class RerouteBenchmark {
             env.put("os", System.getProperty("os.name") + " " + System.getProperty("os.version"));
             JoxetteProperties.Reroute r = props.getReroute();
             env.put("reroute", Map.of("chunkMessages", r.getChunkMessages(), "pauseMax", r.getPauseMax().toString(),
-                    "pauseMinGap", r.getPauseMinGap().toString(), "maxWindowMessages", r.getMaxWindowMessages()));
+                    "pauseMinGap", r.getPauseMinGap().toString(), "maxWindowMessages", r.getMaxWindowMessages(),
+                    "flushRows", r.getFlushRows()));
             env.put("liveRatePerSecond", liveRate());
             env.put("liveBatchMs", liveBatchMs());
             return env;
@@ -859,6 +862,11 @@ public class RerouteBenchmark {
         }
 
         // ---- live recorder ---------------------------------------------------------------------------------------
+
+        /** {@code bench.latency}: the rustfs Toxiproxy profile, P0 (default), P1 or P2. */
+        LatencyProfile latency() {
+            return LatencyProfile.valueOf(System.getProperty("bench.latency", "P0"));
+        }
 
         int liveRate() {
             return Integer.getInteger("bench.liveRate", 20);

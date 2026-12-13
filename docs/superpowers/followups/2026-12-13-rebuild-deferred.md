@@ -24,9 +24,34 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 - F12 (threshold flushes losing commit conflicts to a live recorder) is fixed only for the job's own tables (they flush
   on the drain). Threshold and cron flushes of recorder-written tables still run off the drain: that part stays open.
 
+**Fixed on rebuild-followups-2 (2026-12-13):**
+- An inlined flush that loses a commit conflict is retried (`ee871956`); see the new open item below for why it does
+  not help against a live recorder on latency storage.
+- The dialog now has a duration estimate line (`dc4db10e`, `b6b4fa59`). Known limits: aborting the request in the UI
+  does not stop the server query (bounded to 10 s and 2 slots), and a whole-topic estimate of an `entity_only` topic on
+  large tables may hit the 10 s limit: 503, no line.
+- `chunk-messages` validated (kept at 50 000), `flush-rows` (kept at 20 000) and `estimate-messages-per-hour` (kept at
+  350 000) decided from measurements, including P1 latency (docs/benchmarks/2026-12-12-rebuild.md, "Latency profile P1").
+- The chunk sizer collapsed at P1 (fixed per-apply cost); it now learns the floor (`c5a63a92`, `c16d53cd`).
+- Real-S3 latency is partly closed: P1 (20 ms) is measured; P2 and real S3 are not.
+
 **Open:**
-- The dialog has no estimate or duration line (spec §11.14 / delta §5.6).
-- The benchmark is partial: `chunk-messages` stays at 50 000 without validation, and phase 2 is formally undecided, though the 20k runs measured read + evaluate at about 2 % of job time. See docs/benchmarks/2026-12-12-rebuild.md (the 2026-12-13 section has the re-measurement).
+- Non-pausing flushes cannot win against a live recorder on latency storage (pre-existing, important). Threshold, cron,
+  `POST /cassettes/topics/{topic}/compact` and rebuild flushes take about 50 s at P1 while the recorder commits every
+  ~250 ms, so they lose the commit conflict every time. The conflict retry is now bounded (retried only while the lost
+  attempt took < 2 s and ≤ 10 s in all per table), so a doomed upload is no longer repeated while holding the
+  compaction locks; the root cause remains open. Evidence: run (b), 6 threshold runs of ~230 s that flushed
+  nothing, 1 376 s of `WAITING_LOCK`. Options: run threshold/cron flushes as write-channel maintenance tasks (pausing
+  recording, like `JobFlush`), or
+  find a DuckLake flush that does not conflict with appends.
+- Job flush stall on object storage: 7–24 s per entity flush at P1 (about 20 000 rows into up to one file per
+  (bucket, month)). It would need a bounded or partial flush, or a flush off the pause, which is blocked by the item
+  above.
+- Predictive TooSlow aborts about 27 % of local attempts with the new sizer (29 of 106; the projection comes from
+  early, heavier statements). A TooSlow ceiling in the sizer (do not regrow past about 0.9 × the last TooSlow size,
+  decaying slowly) could recover up to about 25 % throughput. No stall-safety issue.
+- P2 (80 ms) and real S3 are unmeasured, as is a P1 job without a recorder.
+- Phase 2 is formally undecided, though the 20k runs measured read + evaluate at about 2 % of job time.
 - New minors from the follow-up branch:
   - `InlinedFlusher` is constructed inside its callers, not injectable, so tests can't substitute it.
   - The stuck-queue stop and the late flush pause have no tests.
