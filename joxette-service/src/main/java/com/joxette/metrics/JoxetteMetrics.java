@@ -488,6 +488,14 @@ public class JoxetteMetrics {
                 .register(registry);
     }
 
+    /** Recording pause of one inlined-data flush run as a write-channel maintenance task (InlinedFlusher). */
+    public Timer compactionFlushPause() {
+        return Timer.builder("joxette.compaction.flush.pause")
+                .description("Recording pause of an inlined-data flush run on the write channel")
+                .publishPercentiles(0.5, 0.95)
+                .register(registry);
+    }
+
     public Timer compactionDuration() {
         return Timer.builder("joxette.compaction.duration")
                 .description("Compaction run duration")

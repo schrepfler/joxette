@@ -114,7 +114,7 @@ public class CompactionService {
     private final io.micrometer.core.instrument.Counter filesCreatedCounter;
     private final Timer compactionTimer;
     private final CompactionLockManager lockManager;
-    private final InlinedFlusher        flusher;
+    private volatile InlinedFlusher     flusher;
 
     public CompactionService(@Qualifier("compactionDuckDbConnection") Connection duckDB,
                               JoxetteProperties props, ConfigRepository configRepo,
@@ -155,6 +155,12 @@ public class CompactionService {
     }
 
     private volatile ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+    /** The process's shared flusher (paused fallback, {@link InlinedFlusherConfig}); tests keep their own. */
+    @Autowired(required = false)
+    public void setInlinedFlusher(InlinedFlusher flusher) {
+        if (flusher != null) this.flusher = flusher;
+    }
 
     @Autowired(required = false)
     public void setObservationRegistry(ObservationRegistry observationRegistry) {

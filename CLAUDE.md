@@ -381,7 +381,7 @@ joxette:
 
 ### What Gets Compacted
 
-- **Inlined data flush** — `ducklake_flush_inlined_data`: per table in threshold runs (inlined rows > `threshold.inlined-flush-rows`, flush only), for all tables at the end of cron/manual runs; all go through `InlinedFlusher` (per-table compaction lock, a held table is skipped; a flush losing a short commit conflict is retried within the same hold, ≤ 4 attempts, only while each lost attempt took < 2 s and ≤ 10 s in all, a long one is not retried), as do `POST /cassettes/topics/{topic}/compact` (flushes only that topic's general table) and the per-type and full `known_entities` rebuilds
+- **Inlined data flush** — `ducklake_flush_inlined_data`: per table in threshold runs (inlined rows > `threshold.inlined-flush-rows`, flush only), for all tables at the end of cron/manual runs; all go through `InlinedFlusher` (per-table compaction lock, a held table is skipped; a flush losing a short commit conflict is retried within the same hold, ≤ 4 attempts, only while each lost attempt took < 2 s and ≤ 10 s in all; a flush that still loses its conflict runs once more as a write-channel maintenance task, which pauses recording of every topic for that flush so it can't lose to this process's recorders, and a table whose paused flush took ≥ 2 s is flushed paused straight away next time, one whose paused flush was shorter goes back to unpaused flushes; on object storage such a pause lasts seconds to about a minute per table, one table after another in a cron run, and a GDPR erase queued behind it can time out (30 s, `503`, nothing deleted); switch `joxette.compaction.paused-flush-enabled` (default true), timer `joxette.compaction.flush.pause`; one shared `InlinedFlusher` bean), as do `POST /cassettes/topics/{topic}/compact` (flushes only that topic's general table) and the per-type and full `known_entities` rebuilds
 - **General cassette compaction** — off by default, only needed if service restarts leave undersized files
 - **Entity cassette compaction** — most important; merges small files per bucket into larger ones
 
@@ -412,6 +412,7 @@ joxette:
 joxette:
   compaction:
     schedule: "0 3 * * *"
+    paused-flush-enabled: true   # a flush losing to the recorders retries with recording paused
     threshold:
       enabled: true
       check-interval: PT5M
