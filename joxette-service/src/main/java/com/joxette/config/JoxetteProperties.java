@@ -297,6 +297,16 @@ public class JoxetteProperties {
         private int lockTtlMinutes = 240;
 
         /**
+         * Whether an inlined-data flush (threshold, cron/manual, topic compact, {@code known_entities} rebuilds) that
+         * keeps losing its commit conflict to the recorders runs once more as a write-channel maintenance task. That
+         * flush pauses recording of every topic for its whole length (on object storage seconds to about a minute per
+         * table, one table after another) and delays other maintenance work queued behind it (a GDPR erase waits at
+         * most 30 s and then answers 503 with nothing deleted). {@code false}: such a flush gives up and the rows stay
+         * inlined until a flush wins.
+         */
+        private boolean pausedFlushEnabled = true;
+
+        /**
          * How old an instance's {@code InstanceRecord.lastHeartbeat()} must be, in
          * minutes, before {@code CompactionLockManager.cleanLocksForDeadInstances()}
          * treats that instance as dead and reclaims its locks.
@@ -560,6 +570,8 @@ public class JoxetteProperties {
         public void setGeneral(General general) { this.general = general; }
 
         public int getLockTtlMinutes() { return lockTtlMinutes; }
+        public boolean isPausedFlushEnabled() { return pausedFlushEnabled; }
+        public void setPausedFlushEnabled(boolean pausedFlushEnabled) { this.pausedFlushEnabled = pausedFlushEnabled; }
         public void setLockTtlMinutes(int lockTtlMinutes) { this.lockTtlMinutes = lockTtlMinutes; }
 
         public int getDeadInstanceThresholdMinutes() { return deadInstanceThresholdMinutes; }

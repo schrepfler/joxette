@@ -81,7 +81,13 @@ public class CassetteLifecycleService {
     /** Keeps whole-table rewrites apart from compaction, which runs on its own connection. */
     private final CompactionLockManager compactionLocks;
     /** Every inlined flush here goes through it, so a held table lock is never flushed under. */
-    private final InlinedFlusher inlinedFlusher;
+    private volatile InlinedFlusher inlinedFlusher;
+
+    /** The process's shared flusher (paused fallback, {@code InlinedFlusherConfig}); tests keep their own. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setInlinedFlusher(InlinedFlusher flusher) {
+        if (flusher != null) this.inlinedFlusher = flusher;
+    }
     /** Entity truncate with the general rows' index scrub (spec 8.3). */
     private final EntityIndexScrubService indexScrub;
     /** Runs GDPR erasure's lake work on its drain VT, between recorder writes. */

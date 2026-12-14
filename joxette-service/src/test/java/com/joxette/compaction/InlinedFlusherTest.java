@@ -25,9 +25,17 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -211,6 +219,265 @@ class InlinedFlusherTest {
         } finally {
             Thread.interrupted();
         }
+    }
+
+    /** Always loses a commit conflict, each attempt advancing {@code now} by 2 s (a slow loser); counts attempts. */
+    private static InlinedFlusher.FlushCall slowLoser(long[] now, AtomicInteger attempts) {
+        return (c, table) -> {
+            attempts.incrementAndGet();
+            now[0] += 2_000_000_000L;
+            throw new SQLException(CONFLICT);
+        };
+    }
+
+    /** A paused flush that really flushes on {@code conn}, taking {@code tookMs} on the fake clock; counts calls. */
+    private InlinedFlusher.PausedFlush pausedTaking(long[] now, long[] tookMs, AtomicInteger calls) {
+        return table -> {
+            calls.incrementAndGet();
+            now[0] += tookMs[0] * 1_000_000L;
+            return realFlush(conn, table);
+        };
+    }
+
+    @Test
+    void flush_afterASlowLostConflict_flushesWithRecordingPaused_andPausesFirstWhileThatStaysSlow() throws Exception {
+        CompactionLockManager spied = spy(locks);
+        long[] now = {0};
+        long[] tookMs = {3_000};
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger paused = new AtomicInteger();
+        InlinedFlusher flusher = new InlinedFlusher(spied, slowLoser(now, attempts), () -> now[0]);
+        flusher.setPausedFlush(pausedTaking(now, tookMs, paused));
+
+        InlinedFlusher.FlushResult first = flusher.flush(conn, List.of("general_alpha"));
+        assertThat(first.failed()).isEmpty();
+        assertThat(first.rowsFlushed()).isEqualTo(20);
+        assertThat(first.pausedFlushes()).isEqualTo(1);
+        assertThat(attempts).hasValue(1);
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isZero();
+        verify(spied, times(1)).releaseExclusive("topic:general_alpha");
+
+        // the paused flush took 3 s: the next flush pauses straight away, no unpaused attempt
+        exec("INSERT INTO lake.main.general_alpha SELECT now(), i, 0, now() FROM range(20) r(i)");
+        InlinedFlusher.FlushResult second = flusher.flush(conn, List.of("general_alpha"));
+        assertThat(second.rowsFlushed()).isEqualTo(20);
+        assertThat(second.pausedFlushes()).isEqualTo(1);
+        assertThat(attempts).as("no unpaused attempt").hasValue(1);
+
+        // that one was fast: the third goes back to an unpaused attempt first
+        tookMs[0] = 100;
+        exec("INSERT INTO lake.main.general_alpha SELECT now(), i, 0, now() FROM range(20) r(i)");
+        flusher.flush(conn, List.of("general_alpha"));
+        tookMs[0] = 100;
+        exec("INSERT INTO lake.main.general_alpha SELECT now(), i, 0, now() FROM range(20) r(i)");
+        flusher.flush(conn, List.of("general_alpha"));
+        assertThat(attempts).as("unpaused again after a fast paused flush").hasValue(2);
+        assertThat(paused).hasValue(4);
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isZero();
+    }
+
+    @Test
+    void flush_afterFastRetriesRunOut_flushesWithRecordingPaused() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger paused = new AtomicInteger();
+        InlinedFlusher flusher = new InlinedFlusher(locks, failingFirst(Integer.MAX_VALUE, CONFLICT, attempts));
+        flusher.setPausedFlush(pausedTaking(new long[1], new long[1], paused));
+
+        InlinedFlusher.FlushResult result = flusher.flush(conn, List.of("general_alpha"));
+
+        assertThat(attempts).hasValue(InlinedFlusher.MAX_ATTEMPTS);
+        assertThat(result.conflictRetries()).isEqualTo(InlinedFlusher.MAX_ATTEMPTS - 1);
+        assertThat(result.pausedFlushes()).isEqualTo(1);
+        assertThat(result.failed()).isEmpty();
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isZero();
+    }
+
+    @Test
+    void flush_aFailedPausedFlush_leavesTheRowsInlined_andReleasesTheLock() throws Exception {
+        CompactionLockManager spied = spy(locks);
+        long[] now = {0};
+        InlinedFlusher flusher = new InlinedFlusher(spied, slowLoser(now, new AtomicInteger()), () -> now[0]);
+        flusher.setPausedFlush(table -> {
+            throw new SQLException("the paused flush of " + table + " could not be queued: full");
+        });
+
+        InlinedFlusher.FlushResult result = flusher.flush(conn, List.of("general_alpha", "general_beta"));
+
+        assertThat(result.failed()).containsExactly("general_alpha", "general_beta");
+        assertThat(result.pausedFlushes()).as("only paused flushes that ran count").isZero();
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isEqualTo(20);
+        verify(spied, times(1)).releaseExclusive("topic:general_alpha");
+    }
+
+    @Test
+    void flush_aNonConflictError_doesNotFallBackToAPausedFlush() throws Exception {
+        AtomicInteger paused = new AtomicInteger();
+        InlinedFlusher flusher = new InlinedFlusher(locks,
+                failingFirst(Integer.MAX_VALUE, "IO Error: boom", new AtomicInteger()));
+        flusher.setPausedFlush(pausedTaking(new long[1], new long[1], paused));
+
+        InlinedFlusher.FlushResult result = flusher.flush(conn, List.of("general_alpha"));
+
+        assertThat(result.failed()).containsExactly("general_alpha");
+        assertThat(paused).hasValue(0);
+    }
+
+    @Test
+    void viaWriteChannel_flushesOnTheDrain_whenTheUnpausedFlushLoses() throws Exception {
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        channel.start();
+        try {
+            long[] now = {0};
+            InlinedFlusher flusher = new InlinedFlusher(locks, slowLoser(now, new AtomicInteger()), () -> now[0]);
+            flusher.setPausedFlush(InlinedFlusher.viaWriteChannel(channel));
+
+            InlinedFlusher.FlushResult result = flusher.flush(conn, List.of("general_alpha"));
+
+            assertThat(result.failed()).isEmpty();
+            assertThat(result.pausedFlushes()).isEqualTo(1);
+            assertThat(result.rowsFlushed()).isEqualTo(20);
+            assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isZero();
+        } finally {
+            channel.stop();
+        }
+    }
+
+    @Test
+    void viaWriteChannel_aStoppedChannel_failsTheFlush() throws Exception {
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        channel.start();
+        channel.stop();
+        long[] now = {0};
+        InlinedFlusher flusher = new InlinedFlusher(locks, slowLoser(now, new AtomicInteger()), () -> now[0]);
+        flusher.setPausedFlush(InlinedFlusher.viaWriteChannel(channel));
+
+        InlinedFlusher.FlushResult result = flusher.flush(conn, List.of("general_alpha"));
+
+        assertThat(result.failed()).containsExactly("general_alpha");
+        assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isEqualTo(20);
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A started channel whose drain is held by a maintenance task until the returned latch is counted down. */
+    private DuckLakeWriteChannel channelWithBusyDrain(CountDownLatch release, CountDownLatch busy) throws Exception {
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        channel.start();
+        channel.submitMaintenance("hold the drain", c -> {
+            busy.countDown();
+            awaitQuietly(release);
+            return 0L;
+        });
+        assertThat(busy.await(10, TimeUnit.SECONDS)).isTrue();
+        return channel;
+    }
+
+    @Test
+    void awaitPaused_aTaskThatDoesNotStartInTime_isWithdrawn() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        DuckLakeWriteChannel channel = channelWithBusyDrain(release, new CountDownLatch(1));
+        AtomicInteger ran = new AtomicInteger();
+        try {
+            DuckLakeWriteChannel.MaintenanceTask<Long> task = channel.submitMaintenance("flush",
+                    c -> (long) ran.incrementAndGet());
+            assertThatThrownBy(() -> InlinedFlusher.awaitPaused(task, "general_alpha", 200))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("did not start");
+            release.countDown();
+            DuckLakeWriteChannel.MaintenanceTask<Long> probe = channel.submitMaintenance("probe", c -> 1L);
+            assertThat(probe.result().get(10, TimeUnit.SECONDS)).isEqualTo(1L);
+            assertThat(ran).as("withdrawn: never runs").hasValue(0);
+        } finally {
+            release.countDown();
+            channel.stop();
+        }
+    }
+
+    @Test
+    void awaitPaused_interruptedBeforeTheTaskStarts_withdrawsItAndRethrows() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        DuckLakeWriteChannel channel = channelWithBusyDrain(release, new CountDownLatch(1));
+        AtomicInteger ran = new AtomicInteger();
+        try {
+            DuckLakeWriteChannel.MaintenanceTask<Long> task = channel.submitMaintenance("flush",
+                    c -> (long) ran.incrementAndGet());
+            AtomicReference<Throwable> thrown = new AtomicReference<>();
+            Thread waiter = Thread.ofVirtual().start(() -> {
+                try {
+                    InlinedFlusher.awaitPaused(task, "general_alpha", 60_000);
+                } catch (Throwable t) {
+                    thrown.set(t);
+                }
+            });
+            await().atMost(Duration.ofSeconds(10)).until(() -> waiter.getState() == Thread.State.TIMED_WAITING);
+            waiter.interrupt();
+            waiter.join(10_000);
+            assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
+            release.countDown();
+            DuckLakeWriteChannel.MaintenanceTask<Long> probe = channel.submitMaintenance("probe", c -> 1L);
+            assertThat(probe.result().get(10, TimeUnit.SECONDS)).isEqualTo(1L);
+            assertThat(ran).hasValue(0);
+        } finally {
+            release.countDown();
+            channel.stop();
+        }
+    }
+
+    @Test
+    void awaitPaused_interruptedWhileTheTaskRuns_waitsForItsEnd_andRestoresTheFlag() throws Exception {
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        channel.start();
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            DuckLakeWriteChannel.MaintenanceTask<Long> task = channel.submitMaintenance("flush", c -> {
+                running.countDown();
+                awaitQuietly(release);
+                return 7L;
+            });
+            assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+            AtomicLong rows = new AtomicLong(-1);
+            AtomicBoolean flagAfter = new AtomicBoolean();
+            Thread waiter = Thread.ofVirtual().start(() -> {
+                try {
+                    rows.set(InlinedFlusher.awaitPaused(task, "general_alpha", 60_000));
+                    flagAfter.set(Thread.currentThread().isInterrupted());
+                } catch (Exception e) {
+                    rows.set(-2);
+                }
+            });
+            await().atMost(Duration.ofSeconds(10)).until(() -> waiter.getState() == Thread.State.TIMED_WAITING);
+            waiter.interrupt();
+            await().atMost(Duration.ofSeconds(10)).until(() -> waiter.getState() == Thread.State.WAITING);
+            assertThat(waiter.isAlive()).as("still waiting for the running task").isTrue();
+            release.countDown();
+            waiter.join(10_000);
+            assertThat(rows).hasValue(7);
+            assertThat(flagAfter).isTrue();
+        } finally {
+            release.countDown();
+            channel.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void config_pausedFallbackFollowsTheSwitch(boolean enabled) {
+        props.getCompaction().setPausedFlushEnabled(enabled);
+        DuckLakeWriteChannel channel = new DuckLakeWriteChannel(conn, props, new CassetteRecordingBus(props),
+                new JoxetteMetrics(new SimpleMeterRegistry()));
+        InlinedFlusher flusher = new InlinedFlusherConfig().inlinedFlusher(locks, channel,
+                new JoxetteMetrics(new SimpleMeterRegistry()), props);
+        assertThat(flusher.pausedFlush() != null).isEqualTo(enabled);
     }
 
     @Test
