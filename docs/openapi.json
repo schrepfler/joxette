@@ -4701,6 +4701,67 @@
         }
       }
     },
+    "/v1/reroute-jobs/estimate" : {
+      "get" : {
+        "tags" : [ "Reroute" ],
+        "summary" : "Estimate a job's size",
+        "description" : "Source messages (distinct positions for entity_only topics) of the window (or the whole topic) and the time they take at joxette.reroute.estimate-messages-per-hour. 400 on an invalid window or topic. A read: no API key.",
+        "operationId" : "estimateRerouteJob",
+        "parameters" : [ {
+          "name" : "topic",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "wholeTopic",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "name" : "sourceTypes",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Estimate"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/metrics" : {
       "get" : {
         "tags" : [ "Observability" ],
@@ -9295,6 +9356,23 @@
           }
         }
       },
+      "Position" : {
+        "type" : "object",
+        "properties" : {
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "kafkaTimestamp" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
       "RerouteCounts" : {
         "type" : "object",
         "properties" : {
@@ -9407,6 +9485,9 @@
           "etaSeconds" : {
             "type" : "integer",
             "format" : "int64"
+          },
+          "lastApplied" : {
+            "$ref" : "#/components/schemas/Position"
           }
         }
       },
@@ -11968,6 +12049,23 @@
         }
       },
       "StreamingResponseBody" : { },
+      "Estimate" : {
+        "type" : "object",
+        "properties" : {
+          "messages" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "estimatedSeconds" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "messagesPerHour" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
       "InstanceRecord" : {
         "type" : "object",
         "properties" : {
@@ -12548,6 +12646,11 @@
           "index" : {
             "$ref" : "#/components/schemas/IndexSettings",
             "description" : "Metadata index settings (joxette.index.*)"
+          },
+          "catalogBackend" : {
+            "type" : "string",
+            "description" : "Catalog backend detected from the catalog path: embedded | quack | postgresql; re-route jobs run only on embedded",
+            "example" : "embedded"
           }
         }
       },
