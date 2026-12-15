@@ -133,7 +133,7 @@ public class InlinedFlusher {
             try {
                 PausedFlush paused = pausedFlush;
                 if (paused != null && pauseFirst.contains(table)) {
-                    long r = flushPaused(paused, table, failed);
+                    long r = flushPaused(conn, paused, table, failed);
                     if (r >= 0) { rows += r; pausedCount++; }
                 } else {
                     Attempts a = flushUnpaused(conn, table, failed);
@@ -142,7 +142,7 @@ public class InlinedFlusher {
                     interrupted = a.interrupted;
                     if (a.lostConflict) {
                         if (paused != null) {
-                            long r = flushPaused(paused, table, failed);
+                            long r = flushPaused(conn, paused, table, failed);
                             if (r >= 0) { rows += r; pausedCount++; }
                         } else {
                             log.warn("Flushing inlined rows of {} lost a commit conflict; they stay inlined until the "
@@ -214,21 +214,23 @@ public class InlinedFlusher {
      * flushed, or -1 when it didn't run or failed (logged and added to {@code failed}; an interrupt is restored on the
      * thread, and the caller stops).
      */
-    private long flushPaused(PausedFlush paused, String table, List<String> failed) {
+    private long flushPaused(Connection conn, PausedFlush paused, String table, List<String> failed) {
+        // read on the caller's connection before the task is queued, never inside the pause
+        String pending = pendingDeletesNote(conn, table);
         long start = nanoTime.getAsLong();
         try {
             long rows = paused.flush(table);
             long ms = (nanoTime.getAsLong() - start) / 1_000_000;
             if (ms >= RETRY_IF_ATTEMPT_UNDER_MS) {
                 if (pauseFirst.add(table)) {
-                    log.info("Flushed {} inlined rows of {} with recording paused for {} ms; its next flushes pause "
-                            + "straight away", rows, table, ms);
+                    log.info("Flushed {} inlined rows of {} with recording paused for {} ms{}; its next flushes pause "
+                            + "straight away", rows, table, ms, pending);
                 } else {
-                    log.info("Flushed {} inlined rows of {} with recording paused for {} ms", rows, table, ms);
+                    log.info("Flushed {} inlined rows of {} with recording paused for {} ms{}", rows, table, ms, pending);
                 }
             } else {
                 pauseFirst.remove(table);
-                log.debug("Flushed {} inlined rows of {} with recording paused for {} ms", rows, table, ms);
+                log.debug("Flushed {} inlined rows of {} with recording paused for {} ms{}", rows, table, ms, pending);
             }
             return rows;
         } catch (InterruptedException e) {
@@ -242,6 +244,16 @@ public class InlinedFlusher {
             failed.add(table);
             return -1;
         }
+    }
+
+    /**
+     * {@code " (N data files had pending deletes)"} for a flush log line, or {@code ""} when the catalog can't say. A
+     * flush writes one delete file per such data file, one at a time (duckdb/ducklake#2038): the slow part on object
+     * storage.
+     */
+    public static String pendingDeletesNote(Connection conn, String table) {
+        long files = CassetteCatalogStats.pendingDeleteFiles(conn, table);
+        return files < 0 ? "" : " (" + files + " data files had pending deletes)";
     }
 
     /**

@@ -194,6 +194,12 @@ class RetentionScrubTest {
         assertThat(generalMetadata()).isEqualTo(after);
     }
 
+    /** Spec 2026-12-15 §3: the drain fallback rides out a busy drain (paused flushes, rebuild steps) for 3 minutes. */
+    @Test
+    void drainStartWaitIsThreeMinutes() {
+        assertThat(RetentionService.DRAIN_START_TIMEOUT).isEqualTo(Duration.ofMinutes(3));
+    }
+
     @Test
     void scrubClearsIxStamp_onlyOnTheScrubbedRows() throws Exception {
         open(2000, 7, 30);

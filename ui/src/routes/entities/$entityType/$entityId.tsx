@@ -9,6 +9,7 @@ import {
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { JsonView } from '../../../components/JsonView'
 import { ValueCell } from '../../../components/ValueCell'
+import { eraseWithRetry, EraseGaveUp } from '../../../api/eraseRetry'
 import { cassettesApi, entityOutputApi, entitiesApi, streamEntityRecords, type EntityRecord, type Order, type StreamMode, type EntityStreamParams, type PortraitResult } from '../../../api/client'
 import { Layout } from '../../../components/Layout'
 import { LoadingSpinner } from '../../../components/LoadingSpinner'
@@ -203,14 +204,36 @@ function EntityInstancePage() {
     enabled: activeTab === 'portrait',
   })
 
+  // A busy erase is repeated for up to 3 min (eraseRetry.ts); leaving the page stops the retries.
+  const [eraseWaiting, setEraseWaiting] = useState(false)
+  const eraseAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => eraseAbortRef.current?.abort(new DOMException('left the page', 'AbortError')), [])
   const deleteMutation = useMutation({
-    mutationFn: () => cassettesApi.deleteEntity(entityType, entityId),
+    mutationFn: () => {
+      const controller = new AbortController()
+      eraseAbortRef.current = controller
+      return eraseWithRetry(signal => cassettesApi.deleteEntity(entityType, entityId, signal), {
+        signal: controller.signal,
+        onWaiting: () => setEraseWaiting(true),
+      })
+    },
+    onSettled: () => setEraseWaiting(false),
     onSuccess: (d) => {
       void qc.invalidateQueries({ queryKey: ['cassettes', 'entities', entityType] })
       addToast(`Deleted ${d.deleted} records`, 'success')
       void navigate({ to: '/entities/$entityType', params: { entityType } })
     },
-    onError: (e: Error) => addToast(e.message, 'error'),
+    onError: (e: Error) => {
+      if (e.name === 'AbortError') return
+      if (e instanceof EraseGaveUp) {
+        addToast(e.last.reason === 'erasure-running'
+          ? 'The erase is still running and will finish; repeat it later to confirm.'
+          : 'The erase could not finish within 3 minutes because maintenance kept the database busy. Try again later; repeating it is safe.',
+        'error')
+        return
+      }
+      addToast(e.message, 'error')
+    },
   })
 
   function stopStream() {
@@ -373,9 +396,15 @@ function EntityInstancePage() {
             aria-label={`Delete all data for entity ${entityId}`}
             style={{ padding: '0.45rem 1rem', background: '#e53e3e', color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 14 }}
             onClick={() => setDeleteStep(1)}
+            disabled={deleteMutation.isPending}
           >
-            Delete All Data (GDPR)
+            {eraseWaiting ? 'Waiting for maintenance…' : 'Delete All Data (GDPR)'}
           </button>
+          {eraseWaiting && (
+            <p data-testid="erase-waiting" role="status" style={{ margin: 0, maxWidth: 360, fontSize: 12, color: '#4a5568' }}>
+              Joxette is finishing a flush or rebuild step before it can erase this entity. Leaving this page is safe: the erase is recorded and can be repeated.
+            </p>
+          )}
         </div>
       </div>
 

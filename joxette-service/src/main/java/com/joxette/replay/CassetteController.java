@@ -1780,17 +1780,22 @@ public class CassetteController {
                 examples = @ExampleObject(name = "result", value = "{\"deleted\": 17}"))),
         @ApiResponse(responseCode = "400", description = "Invalid entity type name",
             content = @Content(schema = @Schema(type = "string"))),
-        @ApiResponse(responseCode = "409", description = "Nothing was deleted; retry shortly (ERR_CONFLICT). Compaction " +
-                "holds the entity type's cassette or a general table whose index must be cleared; a general table " +
-                "appeared while the delete was starting; or the delete kept conflicting with concurrent writes " +
-                "(commit conflicts after 5 attempts).",
+        @ApiResponse(responseCode = "409", description = "Nothing was deleted; retry shortly (ERR_CONFLICT). With " +
+                "`reason: \"table-locked\"` and `Retry-After: 5`: a compaction lock the erasure needs is held — by a " +
+                "merge of the entity type's cassette or of a general table whose index must be cleared, or by a " +
+                "previous attempt's work that is still running. Without a reason: a general table appeared while the " +
+                "delete was starting, or the delete kept conflicting with concurrent writes (commit conflicts after 5 " +
+                "attempts).",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "503", description = "ERR_UPSTREAM_UNAVAILABLE. With `reason: \"erasure-not-recorded\"`: " +
                 "the erasure could not be recorded in the deletion ledger, so nothing was deleted; repeat the request. " +
-                "Otherwise the write channel couldn't run the erasure: " +
-                "its maintenance queue is full, the work didn't start within 30 s, or the channel is stopped — " +
-                "nothing was changed; or the work is still running after 30 s — it will complete (compaction locks " +
-                "are released when it ends) and repeating the request confirms it and deletes the `known_entities` row.",
+                "The request waits for its work on the write channel at most `joxette.erasure.request-wait` " +
+                "(default 45 s) in all. With `reason: \"maintenance-busy\"` and `Retry-After: 5`: the maintenance " +
+                "queue is full or the work didn't start in time — nothing was changed. With `reason: " +
+                "\"erasure-running\"` and `Retry-After: 5`: the work is still running — it will complete (compaction " +
+                "locks are released when it ends) and repeating the request confirms it and deletes the " +
+                "`known_entities` row. The UI repeats the request on both for up to 3 minutes. Without a reason: the " +
+                "write channel is stopped.",
             content = @Content(mediaType = "application/problem+json", schema = @Schema(type = "object"))),
         @ApiResponse(responseCode = "500", description = "Database error",
             content = @Content(schema = @Schema(type = "string")))

@@ -42,6 +42,8 @@ import java.util.concurrent.TimeoutException;
 final class JobFlush {
 
     private static final Logger log = LoggerFactory.getLogger(JobFlush.class);
+    /** A flush at least this long (queue wait included) is logged at INFO, as {@code InlinedFlusher} does. */
+    private static final long SLOW_FLUSH_MS = 2_000;
 
     private final RerouteJobRun job;
     private final RerouteServices s;
@@ -165,6 +167,8 @@ final class JobFlush {
      */
     private Flushed flush(String table) throws InterruptedException {
         Duration endWait = s.settings().getApplyEndWait();
+        // on the job's own connection, before the task is queued (never inside the pause)
+        String pending = com.joxette.compaction.InlinedFlusher.pendingDeletesNote(job.conn, table);
         long a0 = System.nanoTime();
         DuckLakeWriteChannel.MaintenanceTask<Long> task;
         try {
@@ -179,7 +183,14 @@ final class JobFlush {
             long rows = task.result().get(endWait.toNanos(), TimeUnit.NANOSECONDS);
             since.put(table, 0L);
             retryAt.remove(table);
-            log.debug("Re-route job {}: flushed {} inlined rows of {}", job.jobId, rows, table);
+            long ms = Duration.ofNanos(System.nanoTime() - a0).toMillis();
+            if (ms >= SLOW_FLUSH_MS) {
+                log.info("Re-route job {}: flushed {} inlined rows of {} with recording paused for {} ms{}", job.jobId,
+                        rows, table, ms, pending);
+            } else {
+                log.debug("Re-route job {}: flushed {} inlined rows of {} in {} ms{}", job.jobId, rows, table, ms,
+                        pending);
+            }
             recordPause(a0);
             return new Flushed.Over();
         } catch (TimeoutException e) {

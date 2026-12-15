@@ -23,6 +23,8 @@ public abstract class JoxetteException extends RuntimeException {
     private String reason;
     /** Further problem extensions (e.g. {@code completeFrom}); empty when none. Set before throwing. */
     private final Map<String, Object> extra = new LinkedHashMap<>();
+    /** Sent as the {@code Retry-After} header (whole seconds, rounded up); null when unset. Set before throwing. */
+    private java.time.Duration retryAfter;
 
     protected JoxetteException(HttpStatus status, URI type, String title, String detail, String errorCode) {
         super(detail);
@@ -80,6 +82,16 @@ public abstract class JoxetteException extends RuntimeException {
      */
     public JoxetteException withReason(String reason) {
         this.reason = reason;
+        return this;
+    }
+
+    public java.time.Duration retryAfter() {
+        return retryAfter;
+    }
+
+    /** Asks the client to wait {@code after} before repeating the request ({@code Retry-After}); returns this exception. */
+    public JoxetteException withRetryAfter(java.time.Duration after) {
+        this.retryAfter = Objects.requireNonNull(after, "after");
         return this;
     }
 }

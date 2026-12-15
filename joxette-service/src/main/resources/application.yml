@@ -172,6 +172,10 @@ joxette:
     # max-rewritten-files-per-batch: 8  # caps one ducklake_rewrite_data_files call (max_compacted_files)
     # max-batches-per-run: 1000         # safety cap on rewrite batches per table per run
 
+  # erasure:
+  #   request-wait: 45s   # a GDPR delete waits at most this long, in all, for its lake work on the write channel,
+  #                       # then 503 maintenance-busy / erasure-running + Retry-After (the UI repeats it); keep it
+  #                       # below the idle timeout of any proxy in front (often 60 s)
   compaction:
     schedule: "0 0 3 * * *"
     # lock-ttl-minutes: 240              # default — must comfortably exceed worst-case merge

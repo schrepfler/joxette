@@ -67,6 +67,26 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    void retryAfterIsSentAsWholeSeconds() {
+        JoxetteException ex = new UpstreamUnavailableException("busy").withReason("maintenance-busy")
+                .withRetryAfter(java.time.Duration.ofMillis(4200));
+
+        ResponseEntity<ProblemDetail> response = handler.handleJoxette(ex, new MockHttpServletRequest("DELETE", "/x"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(response.getHeaders().getFirst(org.springframework.http.HttpHeaders.RETRY_AFTER)).isEqualTo("5");
+        assertThat(response.getBody().getProperties().get("reason")).isEqualTo("maintenance-busy");
+    }
+
+    @Test
+    void noRetryAfterHeaderByDefault() {
+        ResponseEntity<ProblemDetail> response =
+                handler.handleJoxette(new UpstreamUnavailableException("down"), new MockHttpServletRequest("GET", "/x"));
+
+        assertThat(response.getHeaders().containsHeader(org.springframework.http.HttpHeaders.RETRY_AFTER)).isFalse();
+    }
+
+    @Test
     void unhandledExceptionMapsToInternalServerError() {
         HttpServletRequest request = new MockHttpServletRequest("GET", "/boom");
         HttpServletResponse response = new MockHttpServletResponse();

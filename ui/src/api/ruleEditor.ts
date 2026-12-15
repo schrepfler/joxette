@@ -10,44 +10,8 @@ const SESSION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 /** A fresh preview session id (one per open editor). */
 export const newPreviewSession = (): string => crypto.randomUUID()
 
-/** An RFC 7807 problem body as `GlobalExceptionHandler` writes it (docs/error-handling.md). */
-export interface ProblemBody {
-  type?: string
-  title?: string
-  status?: number
-  detail?: string
-  errorCode?: string
-  /** Machine-readable sub-case: `superseded`, `sample-expired`, `stamp-not-registered`, `concurrent-write`, ... */
-  reason?: string
-  /** On 412 ERR_PRECONDITION_FAILED (absent for `reason: "concurrent-write"`). */
-  currentVersion?: string
-  /** On the 400 for `confirmPreLedgerErasures`: ISO-8601 instant the erasure ledger became complete (absent when none is installed). */
-  completeFrom?: string
-  errors?: { field: string; message: string }[]
-}
-
-/** A non-2xx answer with its problem body (null when the body was not JSON). */
-export class ApiProblem extends Error {
-  readonly status: number
-  readonly body: ProblemBody | null
-
-  constructor(status: number, body: ProblemBody | null) {
-    super(body?.detail ?? `HTTP ${status}`)
-    this.name = 'ApiProblem'
-    this.status = status
-    this.body = body
-  }
-
-  get errorCode(): string | null { return this.body?.errorCode ?? null }
-  get reason(): string | null { return this.body?.reason ?? null }
-  /** The first `errors[]` field, e.g. `entities.fixture[1].idExpression` or `fields[0].name`. */
-  get field(): string | null { return this.body?.errors?.[0]?.field ?? null }
-  /** The message of that first field error. */
-  get fieldMessage(): string | null { return this.body?.errors?.[0]?.message ?? null }
-}
-
-export const isProblem = (e: unknown, status?: number): e is ApiProblem =>
-  e instanceof ApiProblem && (status === undefined || e.status === status)
+import { ApiProblem, type ProblemBody } from './problem'
+export { ApiProblem, isProblem, type ProblemBody } from './problem'
 
 /** `"abc"` and `W/"abc"` become `abc`. */
 export function parseETag(header: string | null): string | null {

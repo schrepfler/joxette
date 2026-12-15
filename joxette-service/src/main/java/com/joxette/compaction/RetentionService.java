@@ -528,13 +528,17 @@ public class RetentionService {
         this.drainTaskHook = hook;
     }
 
-    /** How long the fallback waits for its turn on the drain before skipping the type for this run. */
-    static final Duration DRAIN_START_TIMEOUT = Duration.ofSeconds(60);
+    /**
+     * How long the fallback waits for its turn on the drain before skipping the type for this run: long enough to ride
+     * out paused flushes and re-route steps queued ahead of it (a flush with pending deletes can pause 10 s or more on
+     * object storage, duckdb/ducklake#2038). Retention runs on its own thread, so no request waits on this.
+     */
+    static final Duration DRAIN_START_TIMEOUT = Duration.ofMinutes(3);
 
     /**
      * Retention's own transaction kept losing commit races to this process's recorders (a topic appended to back to
      * back). Run it once more on the write channel's drain VT, between two batches, where no in-process append can
-     * interleave. Bounded: one try per type per run; not started within {@link #DRAIN_START_TIMEOUT}, or the queue
+     * interleave. Bounded: one try per type per run; not started within {@link #DRAIN_START_TIMEOUT} (3 min), or the queue
      * full, or a conflict there (another process) → the type is skipped this run, nothing changed. A started task is
      * awaited to its end so the compaction locks outlive it; if that wait is interrupted (shutdown), the locks in
      * {@code held} are released when the task ends instead ({@code releaseLater}).

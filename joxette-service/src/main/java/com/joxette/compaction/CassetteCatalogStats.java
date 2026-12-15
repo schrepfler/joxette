@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -85,6 +86,46 @@ public final class CassetteCatalogStats {
     /** Inlined, not yet flushed rows of one cassette table ({@code 0} when none or unreadable). */
     public static long inlinedRowCount(Connection conn, String tableName) {
         return inlinedRowCounts(conn, tableName).getOrDefault(tableName, 0L);
+    }
+
+    /**
+     * Data files of {@code tableName} (bare name, e.g. {@code entity_order}) that carry inlined deletions not yet
+     * flushed: a flush writes one delete file for each, reading the file's existing delete file first, one at a time
+     * (duckdb/ducklake#2038), so this predicts how long it pauses on object storage. Read from the catalog's
+     * {@code ducklake_inlined_delete_<table_id>} table (DuckLake deletes a deletion from it once flushed; embedded
+     * catalog naming). {@code 0} when the table has none or doesn't exist; {@code -1} when the catalog can't be read.
+     */
+    public static long pendingDeleteFiles(Connection conn, String tableName) {
+        try {
+            synchronized (conn) {
+                Long tableId = null;
+                try (PreparedStatement ps = conn.prepareStatement("SELECT table_id FROM " + META + ".ducklake_table t "
+                        + "JOIN " + META + ".ducklake_schema s ON s.schema_id = t.schema_id AND s.end_snapshot IS NULL "
+                        + "WHERE t.end_snapshot IS NULL AND s.schema_name = 'main' AND t.table_name = ?")) {
+                    ps.setString(1, tableName);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) tableId = rs.getLong(1);
+                    }
+                }
+                if (tableId == null) return 0;
+                // created on a table's first inlined deletion; the metadata database is hidden from duckdb_tables()
+                String inlined = "ducklake_inlined_delete_" + tableId;
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT count(DISTINCT file_id) FROM " + META + "." + inlined)) {
+                    return rs.next() ? rs.getLong(1) : 0;
+                } catch (SQLException e) {
+                    if (e.getMessage() != null && e.getMessage().contains("does not exist")) {
+                        DuckDbSession.rollbackQuietly(conn, "cassette stats: no inlined deletions");
+                        return 0;
+                    }
+                    throw e;
+                }
+            }
+        } catch (SQLException e) {
+            log.debug("Could not count pending delete files of {}: {}", tableName, e.getMessage());
+            DuckDbSession.rollbackQuietly(conn, "cassette stats: pending delete files");
+            return -1;
+        }
     }
 
     private static Map<String, Long> inlinedRowCounts(Connection conn, String onlyTable) {
