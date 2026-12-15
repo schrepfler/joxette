@@ -550,9 +550,10 @@ export const cassettesApi = {
   getEntityFileLocation: (entityType: string, entityId: string) =>
     request<EntityFileLocation>(`/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/storage`),
   /** GDPR delete. Throws `ApiProblem` (problem.ts) so callers can read `reason` and `Retry-After` (see `eraseRetry.ts`). */
-  deleteEntity: async (entityType: string, entityId: string): Promise<{ deleted: number }> => {
+  deleteEntity: async (entityType: string, entityId: string, signal?: AbortSignal): Promise<{ deleted: number }> => {
     const res = await fetch(`${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, {
       method: 'DELETE',
+      signal, // aborting is safe: the erase is recorded and idempotent
       headers: { 'Content-Type': 'application/json' },
     })
     if (!res.ok) throw await problemFrom(res)

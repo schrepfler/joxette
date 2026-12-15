@@ -212,7 +212,7 @@ function EntityInstancePage() {
     mutationFn: () => {
       const controller = new AbortController()
       eraseAbortRef.current = controller
-      return eraseWithRetry(() => cassettesApi.deleteEntity(entityType, entityId), {
+      return eraseWithRetry(signal => cassettesApi.deleteEntity(entityType, entityId, signal), {
         signal: controller.signal,
         onWaiting: () => setEraseWaiting(true),
       })

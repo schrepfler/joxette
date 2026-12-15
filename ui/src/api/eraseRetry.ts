@@ -47,21 +47,27 @@ export interface EraseRetryOptions {
  * Runs `attempt`, repeating it while the server answers busy ({@link RETRYABLE_ERASE}), waiting `Retry-After`
  * (default 5 s) between tries. After a busy answer it gives up, with {@link EraseGaveUp}, once
  * {@link ERASE_RETRY_WINDOW_MS} have passed since the first attempt. Any other error is rethrown at once; an aborted
- * `signal` rejects with its reason.
+ * `signal` rejects with its reason, also when an answer arrives after the abort; `attempt` gets the signal.
  */
-export async function eraseWithRetry<T>(attempt: () => Promise<T>, opts: EraseRetryOptions = {}): Promise<T> {
+export async function eraseWithRetry<T>(attempt: (signal?: AbortSignal) => Promise<T>, opts: EraseRetryOptions = {}): Promise<T> {
   const now = opts.now ?? Date.now
   const sleep = opts.sleep ?? abortableSleep
   const start = now()
   for (let attemptNo = 1; ; attemptNo++) {
     if (opts.signal?.aborted) throw opts.signal.reason
+    let result: T
     try {
-      return await attempt()
+      result = await attempt(opts.signal)
     } catch (e) {
+      // aborted meanwhile (the user left): no answer reaches the caller, whatever it was
+      if (opts.signal?.aborted) throw opts.signal.reason
       if (!isRetryable(e)) throw e
       if (now() - start >= ERASE_RETRY_WINDOW_MS) throw new EraseGaveUp(e)
       opts.onWaiting?.(e, attemptNo)
       await sleep((e.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS) * 1000, opts.signal)
+      continue
     }
+    if (opts.signal?.aborted) throw opts.signal.reason
+    return result
   }
 }

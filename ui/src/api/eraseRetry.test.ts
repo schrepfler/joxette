@@ -82,6 +82,26 @@ describe('eraseWithRetry', () => {
     expect(attempt).toHaveBeenCalledTimes(37)
   })
 
+  it.each([
+    ['a success', (resolve: (v: unknown) => void) => resolve({ deleted: 1 })],
+    ['a non-busy error', (_r: unknown, reject: (e: unknown) => void) => reject(new ApiProblem(500, null))],
+  ])('anAnswerAfterAbortRejectsWithTheAbortReason: %s', async (_name, settle) => {
+    // review I1: the user left the page while the DELETE was in flight; its late answer must not reach the page
+    const controller = new AbortController()
+    let finish: (() => void) | undefined
+    const attempt = vi.fn((signal?: AbortSignal) => new Promise((resolve, reject) => {
+      expect(signal).toBe(controller.signal)
+      finish = () => settle(resolve, reject)
+    }))
+    const clock = fakeClock()
+
+    const result = eraseWithRetry(attempt, { now: clock.now, sleep: clock.sleep, signal: controller.signal })
+    controller.abort(new DOMException('left the page', 'AbortError'))
+    finish?.()
+
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('stopsWhenAborted', async () => {
     const controller = new AbortController()
     let t = 0
