@@ -276,6 +276,34 @@ class InlinedFlusherTest {
         assertThat(CassetteCatalogStats.inlinedRowCount(conn, "general_alpha")).isZero();
     }
 
+    /** Spec 2026-12-15 §4: a slow paused flush says how many data files had pending deletes (read before the pause). */
+    @Test
+    void aSlowPausedFlush_logsTheDataFilesWithPendingDeletes() throws Exception {
+        realFlush(conn, "general_alpha");   // one data file
+        exec("DELETE FROM lake.main.general_alpha WHERE kafka_offset < 3");   // inlined deletions on it
+        exec("INSERT INTO lake.main.general_alpha SELECT now(), i, 0, now() FROM range(100, 120) r(i)");
+        long[] now = {0};
+        InlinedFlusher flusher = new InlinedFlusher(locks, slowLoser(now, new AtomicInteger()), () -> now[0]);
+        flusher.setPausedFlush(pausedTaking(now, new long[] {3_000}, new AtomicInteger()));
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(InlinedFlusher.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            flusher.flush(conn, List.of("general_alpha"));
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).filteredOn(e -> e.getLevel() == ch.qos.logback.classic.Level.INFO)
+                .extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .anySatisfy(m -> assertThat(m).contains("with recording paused for 3000 ms")
+                        .contains("(1 data files had pending deletes)"));
+        assertThat(CassetteCatalogStats.pendingDeleteFiles(conn, "general_alpha")).as("flushed").isZero();
+    }
+
     @Test
     void flush_afterFastRetriesRunOut_flushesWithRecordingPaused() throws Exception {
         AtomicInteger attempts = new AtomicInteger();

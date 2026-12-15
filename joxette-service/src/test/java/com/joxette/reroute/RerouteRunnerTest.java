@@ -852,9 +852,25 @@ class RerouteRunnerTest {
             }
         });
         assertThat(inlined("entity_order")).isPositive();
+        ListAppender<ILoggingEvent> log = jobFlushLog();
+        ch.qos.logback.classic.Logger jobFlushLogger =
+                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger("com.joxette.reroute.JobFlush");
+        Level level = jobFlushLogger.getLevel();
+        jobFlushLogger.setLevel(Level.DEBUG);
 
-        RerouteJob done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+        RerouteJob done;
+        try {
+            done = awaitStatus(submit(true), RerouteStatus.SUCCEEDED);
+        } finally {
+            jobFlushLogger.setLevel(level);
+            detach(log);
+        }
 
+        // spec 2026-12-15 §4: each flush line says how many data files had pending deletes (read before the pause)
+        assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage)
+                .filteredOn(m -> m.contains("flushed") && m.contains("inlined rows of"))
+                .isNotEmpty()
+                .allSatisfy(m -> assertThat(m).containsPattern("\\(\\d+ data files had pending deletes\\)"));
         assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
         // flushed after the first chunk already: both tables, each as its own pause (gap, locks, task)
         assertThat(pausesAtChunk2.get()).isGreaterThanOrEqualTo(2.0);
