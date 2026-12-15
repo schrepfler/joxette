@@ -60,7 +60,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         } else {
             log.debug("Joxette client error [{}]: {}", ex.errorCode(), ex.detail());
         }
-        return ResponseEntity.status(ex.status()).body(body);
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(ex.status());
+        if (ex.retryAfter() != null) {
+            long millis = ex.retryAfter().toMillis();
+            response.header(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, (millis + 999) / 1000)));
+        }
+        return response.body(body);
     }
 
     @ExceptionHandler(SQLException.class)
