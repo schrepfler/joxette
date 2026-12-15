@@ -1,3 +1,5 @@
+import { problemFrom } from './problem'
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
 
 /**
@@ -547,8 +549,15 @@ export const cassettesApi = {
     request<CassetteSummary>(`/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/summary${buildQuery(params ?? {})}`),
   getEntityFileLocation: (entityType: string, entityId: string) =>
     request<EntityFileLocation>(`/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}/storage`),
-  deleteEntity: (entityType: string, entityId: string) =>
-    request<{ deleted: number }>(`/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, { method: 'DELETE' }),
+  /** GDPR delete. Throws `ApiProblem` (problem.ts) so callers can read `reason` and `Retry-After` (see `eraseRetry.ts`). */
+  deleteEntity: async (entityType: string, entityId: string): Promise<{ deleted: number }> => {
+    const res = await fetch(`${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(entityId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!res.ok) throw await problemFrom(res)
+    return res.json() as Promise<{ deleted: number }>
+  },
   listSnapshots: () => request<SnapshotInfo[]>('/cassettes/snapshots'),
   createSnapshot: (body?: { name?: string }) =>
     request<SnapshotInfo>('/cassettes/snapshots', { method: 'POST', body: JSON.stringify(body ?? {}) }),
