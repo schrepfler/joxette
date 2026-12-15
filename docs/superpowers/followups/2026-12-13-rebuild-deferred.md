@@ -42,13 +42,15 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
   `joxette.compaction.flush.pause`. Not re-measured at P1 yet.
 
 **Open:**
-- Paused flushes delay other maintenance work: a GDPR erase waits at most 30 s for its write-channel task (start and
-  run), so one queued behind a ~50 s paused flush answers `503` with nothing deleted (retryable); a retention drain
-  fallback waits 60 s. Fix options: let those waits extend while another maintenance task runs, or run erasures ahead.
-- Job flush stall on object storage: 7–24 s per entity flush at P1 (about 20 000 rows into up to one file per
-  (bucket, month)). Since the paused fallback below, threshold, cron and compact flushes of recorder tables pause
-  recording the same way on such storage. Shortening the pause needs a split flush: write the Parquet files off the
-  pause, then commit the swap in a short pause (DuckLake has no such call; it needs a spike).
+- Job flush stall on object storage: 7–24 s per entity flush at P1. Spike 2026-12-15: a flush of appended rows takes
+  ~1 s at P1 (uploads in parallel); the stall is the delete files, written one at a time with a read of any existing
+  one first (6–13 s for 256 partitions). A split flush would not help. Filed upstream as duckdb/ducklake#2038; paused
+  flushes now log how many data files had pending deletes; `FlushProgressCanaryTest` flags a DuckDB/DuckLake change.
+
+**Done 2026-12-15** (spec `docs/superpowers/specs/2026-12-15-maintenance-wait-design.md`):
+- GDPR erase behind paused flushes: one request deadline (`joxette.erasure.request-wait`, 45 s), retryable
+  `503 maintenance-busy` / `503 erasure-running` / `409 table-locked` with `Retry-After: 5`, repeated by the UI for up
+  to 3 min. Retention's drain fallback waits 3 min (was 60 s).
 - Predictive TooSlow aborts about 27 % of local attempts with the new sizer (29 of 106; the projection comes from
   early, heavier statements). A TooSlow ceiling in the sizer (do not regrow past about 0.9 × the last TooSlow size,
   decaying slowly) could recover up to about 25 % throughput. No stall-safety issue.
