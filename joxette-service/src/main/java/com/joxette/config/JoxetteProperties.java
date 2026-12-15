@@ -26,6 +26,7 @@ public class JoxetteProperties {
     private ObjectStore objectStore = new ObjectStore();
     private StorageConsole storageConsole = new StorageConsole();
     private Security security = new Security();
+    private Erasure erasure = new Erasure();
     private Telemetry telemetry = new Telemetry();
     private Index index = new Index();
     private Timeline timeline = new Timeline();
@@ -1379,6 +1380,19 @@ public class JoxetteProperties {
     // Security: API-key auth (mutating endpoints) and cursor signing
     // -----------------------------------------------------------------------
 
+    /** GDPR erasure requests ({@code DELETE /cassettes/entities/{type}/{id}}). */
+    public static class Erasure {
+        /**
+         * The longest one erasure request waits for its lake work on the write channel's drain (queue wait included,
+         * whole request). Then it answers 503 {@code maintenance-busy} / {@code erasure-running} with
+         * {@code Retry-After}, and the UI repeats it. Keep it below the idle timeout of any proxy in front (often 60 s).
+         */
+        private Duration requestWait = Duration.ofSeconds(45);
+
+        public Duration getRequestWait() { return requestWait; }
+        public void setRequestWait(Duration requestWait) { this.requestWait = requestWait; }
+    }
+
     public static class Security {
         /**
          * Shared-secret API key required via the {@code X-API-Key} header on every
@@ -1621,6 +1635,8 @@ public class JoxetteProperties {
     public StorageConsole getStorageConsole() { return storageConsole; }
     public void setStorageConsole(StorageConsole storageConsole) { this.storageConsole = storageConsole; }
 
+    public Erasure getErasure() { return erasure; }
+    public void setErasure(Erasure erasure) { this.erasure = erasure; }
     public Security getSecurity() { return security; }
     public void setSecurity(Security security) { this.security = security; }
 

@@ -117,6 +117,8 @@ public class CassetteLifecycleService {
         this.objectStoragePath    = properties.getCatalog().getObjectStoragePath();
         this.recordingCoordinator = recordingCoordinator;
         this.objectMapper         = objectMapper;
+        Duration wait = properties.getErasure() == null ? null : properties.getErasure().getRequestWait();
+        this.requestWait          = wait != null ? wait : DEFAULT_REQUEST_WAIT;
         Path catalogPath = Path.of(properties.getCatalog().getPath());
         Path parent = catalogPath.getParent();
         this.snapshotsBase = (parent != null ? parent : Path.of(".")).resolve("snapshots");
@@ -369,13 +371,18 @@ public class CassetteLifecycleService {
     /** Attempts of the lake transaction (scrub + delete) before a commit conflict is given up on (409). */
     static final int ERASE_COMMIT_ATTEMPTS = 5;
     private static final long ERASE_RETRY_BASE_DELAY_MS = 100;
-    /** How long the request waits for each piece of lake work queued on the write channel. */
-    static final Duration ERASE_TIMEOUT = Duration.ofSeconds(30);
-    private volatile Duration eraseTimeout = ERASE_TIMEOUT;
+    /**
+     * Default of {@code joxette.erasure.request-wait}: how long one erasure request waits, in all, for its lake work on
+     * the write channel (queue wait included). Below the 60 s idle timeout of common proxies.
+     */
+    static final Duration DEFAULT_REQUEST_WAIT = Duration.ofSeconds(45);
+    /** {@code Retry-After} of the busy answers the UI repeats ({@code maintenance-busy}, {@code erasure-running}, {@code table-locked}). */
+    static final Duration RETRY_AFTER = Duration.ofSeconds(5);
+    private volatile Duration requestWait;
 
-    /** Test seam: how long each queued piece of erasure work is awaited. */
+    /** Test seam: the whole request's wait for its queued erasure work ({@code joxette.erasure.request-wait}). */
     void setEraseTimeout(Duration timeout) {
-        this.eraseTimeout = timeout;
+        this.requestWait = timeout;
     }
 
     /** Test seam: runs first inside each piece of erasure work, once it has started on the drain. */
@@ -415,10 +422,13 @@ public class CassetteLifecycleService {
      * changed). When the first step kept losing commit races (back-to-back appends), the erasure also takes the drain,
      * finding the tables to scrub there.
      *
-     * <p>Each queued piece is awaited for {@link #ERASE_TIMEOUT} (30 s). If it hasn't started by then it is withdrawn and the
-     * request fails with 503 (nothing changed). If it is running, it runs to completion and its compaction locks are
-     * released when it finishes; the request fails with 503, and repeating it (idempotent) confirms the erasure and
-     * deletes {@code known_entities}.
+     * <p>The request has one deadline, {@code joxette.erasure.request-wait} (default 45 s) from its start, shared by
+     * every piece it queues. A piece that hasn't started by then is withdrawn and the request fails with 503
+     * {@code reason: "maintenance-busy"} (nothing changed). One that is running runs to completion and its compaction
+     * locks are released when it finishes; the request fails with 503 {@code reason: "erasure-running"}, and repeating it
+     * (idempotent) confirms the erasure and deletes {@code known_entities}. A compaction lock held by someone else (a
+     * merge, or a previous attempt's still-running work) is 409 {@code reason: "table-locked"}. These three answers carry
+     * {@code Retry-After: 5}; the UI repeats the request on them for up to 3 minutes.
      *
      * <p>{@code known_entities} lives in the main database and DuckDB lets one transaction write to only one attached
      * database, so it is deleted after the lake commit, on the shared connection.
@@ -433,6 +443,7 @@ public class CassetteLifecycleService {
      */
     public long deleteEntityFromCassette(String entityType, String entityId) throws SQLException {
         com.joxette.db.SchemaManager.validateEntityType(entityType);
+        long deadline = System.nanoTime() + requestWait.toNanos();
         // never the id: an erasure must not leave the erased id in the logs
         log.info("GDPR delete: removing an entity of type='{}' from cassette and known_entities", entityType);
         // Spec 11.7: the ledger row goes first, before any lock: a failed delete then only blocks re-creation of an id
@@ -448,7 +459,7 @@ public class CassetteLifecycleService {
         }
         String entityTarget = CompactionLockManager.targetForEntityType(entityType);
         if (!compactionLocks.tryAcquireExclusive(entityTarget)) {
-            throw com.joxette.api.error.ConflictException.compactionInProgress(entityTarget);
+            throw tableLocked(entityTarget);
         }
         List<String> held = new ArrayList<>(List.of(entityTarget));
         boolean[] releaseLater = {false};
@@ -462,16 +473,16 @@ public class CassetteLifecycleService {
                 Set<String> tables = first.conflicted()
                         ? Set.copyOf(onDrain("GDPR delete: general tables of an entity_" + entityType + " id",
                                 conn -> EntityIndexScrubService.generalTablesToScrub(conn, entityType, entityId),
-                                held, releaseLater))
+                                held, releaseLater, deadline))
                         : Set.copyOf(first.tablesToScrub());
                 for (String table : tables) {
                     String target = CompactionLockManager.targetForLakeTable(table).orElseThrow();
                     if (!compactionLocks.tryAcquireExclusive(target)) {
-                        throw com.joxette.api.error.ConflictException.compactionInProgress(target);
+                        throw tableLocked(target);
                     }
                     held.add(target);
                 }
-                rows = eraseFromLake(entityType, entityId, tables, held, releaseLater);
+                rows = eraseFromLake(entityType, entityId, tables, held, releaseLater, deadline);
             }
             synchronized (duckDB) {
                 // known_entities is plain DuckDB (main schema), not DuckLake
@@ -491,7 +502,7 @@ public class CassetteLifecycleService {
 
     /** The scrub and the entity delete in one lake transaction on the drain VT, retried on a commit conflict. */
     private long eraseFromLake(String entityType, String entityId, Set<String> lockedTables, List<String> held,
-                               boolean[] releaseLater) throws SQLException {
+                               boolean[] releaseLater, long deadline) throws SQLException {
         for (int attempt = 1; ; attempt++) {
             try {
                 long[] counts = onDrain("GDPR delete of an entity_" + entityType + " id", conn -> {
@@ -505,7 +516,7 @@ public class CassetteLifecycleService {
                         }
                     });
                     return c;
-                }, held, releaseLater);
+                }, held, releaseLater, deadline);
                 log.info("GDPR delete: type='{}' — {} entity row(s) deleted, index metadata cleared on {} general row(s)",
                         entityType, counts[1], counts[0]);
                 return counts[1];
@@ -533,13 +544,25 @@ public class CassetteLifecycleService {
     private static final java.util.concurrent.Executor LOCK_RELEASE =
             command -> Thread.ofVirtual().name("joxette-lock-release").start(command);
 
+    /** 409 {@code table-locked}: a compaction lock the erasure needs is held; the UI repeats the request. */
+    private static com.joxette.api.error.JoxetteException tableLocked(String target) {
+        return com.joxette.api.error.ConflictException.compactionInProgress(target).withReason("table-locked")
+                .withRetryAfter(RETRY_AFTER);
+    }
+
+    private static com.joxette.api.error.JoxetteException busy(String detail, String reason) {
+        return new com.joxette.api.error.UpstreamUnavailableException(detail).withReason(reason)
+                .withRetryAfter(RETRY_AFTER);
+    }
+
     /**
-     * Runs {@code work} on the write channel's drain VT and waits up to {@link #ERASE_TIMEOUT}. On timeout a task that
-     * hasn't started is withdrawn; a running one keeps going and {@code held} is released when it ends (so the request's
-     * own release is skipped through {@code releaseLater}). Either way the caller gets a 503.
+     * Runs {@code work} on the write channel's drain VT and waits until the request's {@code deadline}
+     * ({@link System#nanoTime()}). Then a task that hasn't started is withdrawn (503 {@code maintenance-busy}); a running
+     * one keeps going and {@code held} is released when it ends (so the request's own release is skipped through
+     * {@code releaseLater}; 503 {@code erasure-running}).
      */
     private <T> T onDrain(String description, DuckDbSession.SqlQuery<T> work, List<String> held,
-                          boolean[] releaseLater) throws SQLException {
+                          boolean[] releaseLater, long deadline) throws SQLException {
         DuckLakeWriteChannel.MaintenanceTask<T> task;
         try {
             task = writeChannel.submitMaintenance(description, conn -> {
@@ -555,24 +578,24 @@ public class CassetteLifecycleService {
         }
         catch (java.util.concurrent.RejectedExecutionException e) {
             throw new com.joxette.api.error.UpstreamUnavailableException(description
-                    + ": the write channel's maintenance queue is full; nothing was changed, retry later", e);
+                    + ": the write channel's maintenance queue is full; nothing was changed, retry later", e)
+                    .withReason("maintenance-busy").withRetryAfter(RETRY_AFTER);
         }
         try {
-            return task.result().get(eraseTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            return task.result().get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (InterruptedException | TimeoutException e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             if (task.cancelIfNotStarted()) {
-                throw new com.joxette.api.error.UpstreamUnavailableException(("%s did not start within %d s (the write "
-                        + "channel is busy); nothing was changed, retry later").formatted(description,
-                        eraseTimeout.toSeconds()));
+                throw busy(("%s did not start within %d s (the write channel is busy); nothing was changed, retry "
+                        + "later").formatted(description, requestWait.toSeconds()), "maintenance-busy");
             }
             // Running: it completes on its own; keep compaction off its tables until then. The release takes the
             // shared connection's monitor, so it runs on its own VT, not on the drain that completes the task.
             releaseLater[0] = true;
             List<String> locks = List.copyOf(held);
             task.result().whenCompleteAsync((r, t) -> locks.forEach(compactionLocks::releaseExclusive), LOCK_RELEASE);
-            throw new com.joxette.api.error.UpstreamUnavailableException(("%s is still running after %d s; it will "
-                    + "complete, repeat the request to confirm").formatted(description, eraseTimeout.toSeconds()));
+            throw busy(("%s is still running after %d s; it will complete, repeat the request to confirm")
+                    .formatted(description, requestWait.toSeconds()), "erasure-running");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof SQLException se) throw se;

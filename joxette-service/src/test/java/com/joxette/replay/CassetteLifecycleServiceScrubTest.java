@@ -546,7 +546,8 @@ class CassetteLifecycleServiceScrubTest {
         service.setEraseTimeout(Duration.ofMillis(300));
         try {
             assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
-                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("did not start");
+                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("did not start")
+                    .satisfies(e -> assertRetryable(e, "maintenance-busy"));
         } finally {
             release.countDown();
         }
@@ -589,7 +590,8 @@ class CassetteLifecycleServiceScrubTest {
             request.interrupt();
             request.join(Duration.ofSeconds(10));
             assertThat(request.isAlive()).isFalse();
-            assertThat(failure.get()).isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("still running");
+            assertThat(failure.get()).isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("still running")
+                    .satisfies(e -> assertRetryable(e, "erasure-running"));
             assertThat(locks.tryAcquireExclusive(entityTarget)).as("held while the work runs").isFalse();
         } finally {
             service.setDrainWorkHook(null);
@@ -631,7 +633,8 @@ class CassetteLifecycleServiceScrubTest {
         String target = CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow();
         assertThat(locks.tryAcquireExclusive(target)).isTrue();
         try {
-            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(ConflictException.class);
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(ConflictException.class)
+                    .satisfies(e -> assertRetryable(e, "table-locked"));
         } finally {
             locks.releaseExclusive(target);
         }
@@ -670,7 +673,8 @@ class CassetteLifecycleServiceScrubTest {
             assertThat(queued).isNotEmpty();
             long start = System.nanoTime();
             assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
-                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("queue is full");
+                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("queue is full")
+                    .satisfies(e -> assertRetryable(e, "maintenance-busy"));
             assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
             for (String target : List.of(CompactionLockManager.targetForEntityType("order"),
                     CompactionLockManager.targetForLakeTable("general_shop_orders_v1").orElseThrow())) {
@@ -683,6 +687,118 @@ class CassetteLifecycleServiceScrubTest {
         for (DuckLakeWriteChannel.MaintenanceTask<Boolean> task : queued) assertThat(task.result().get(10, TimeUnit.SECONDS)).isTrue();
         assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
         assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+    }
+
+    /** A busy answer the UI repeats: the given {@code reason} and {@code Retry-After: 5}. */
+    private static void assertRetryable(Throwable e, String reason) {
+        assertThat(e).isInstanceOf(com.joxette.api.error.JoxetteException.class);
+        com.joxette.api.error.JoxetteException je = (com.joxette.api.error.JoxetteException) e;
+        assertThat(je.reason()).isEqualTo(reason);
+        assertThat(je.retryAfter()).isEqualTo(Duration.ofSeconds(5));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> void sneakyThrow(Throwable t) throws E {
+        throw (E) t;
+    }
+
+    @Test
+    void aMergeHoldingTheEntityTypesLock_isTableLocked() throws Exception {
+        open(2000);
+        fixture();
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        assertThat(locks.tryAcquireExclusive(entityTarget)).isTrue();
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(ConflictException.class)
+                    .satisfies(e -> assertRetryable(e, "table-locked"));
+        } finally {
+            locks.releaseExclusive(entityTarget);
+        }
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
+    }
+
+    /** The erasure's drain work outlives the request deadline: 503 erasure-running, and the work still completes. */
+    @Test
+    void aRunningErasurePastTheDeadline_isErasureRunning() throws Exception {
+        open(2000);
+        fixture();
+        CountDownLatch release = new CountDownLatch(1);
+        service.setDrainWorkHook(() -> awaitQuietly(release));
+        service.setEraseTimeout(Duration.ofMillis(300));
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
+                    .isInstanceOf(UpstreamUnavailableException.class)
+                    .satisfies(e -> assertRetryable(e, "erasure-running"));
+        } finally {
+            service.setDrainWorkHook(null);
+            release.countDown();
+        }
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isZero());
+    }
+
+    /**
+     * Review focus 1: the UI repeats the request while the first attempt's drain work still runs. The repeat finds
+     * the entity type's lock held by that work: 409 table-locked (retryable), and a later repeat succeeds.
+     */
+    @Test
+    void aRetryWhileThePreviousErasureStillRuns_isTableLocked() throws Exception {
+        open(2000);
+        fixture();
+        CountDownLatch release = new CountDownLatch(1);
+        service.setDrainWorkHook(() -> awaitQuietly(release));
+        service.setEraseTimeout(Duration.ofMillis(300));
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
+                    .satisfies(e -> assertRetryable(e, "erasure-running"));
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1")).isInstanceOf(ConflictException.class)
+                    .satisfies(e -> assertRetryable(e, "table-locked"));
+        } finally {
+            service.setDrainWorkHook(null);
+            release.countDown();
+        }
+        service.setEraseTimeout(Duration.ofSeconds(30));
+        String entityTarget = CompactionLockManager.targetForEntityType("order");
+        await().atMost(Duration.ofSeconds(10)).until(() -> {
+            if (!locks.tryAcquireExclusive(entityTarget)) return false;
+            locks.releaseExclusive(entityTarget);
+            return true;
+        });
+        assertThat(service.deleteEntityFromCassette("order", "o-1")).as("the repeat confirms it").isOne();
+    }
+
+    /**
+     * Review focus 2: the drain pieces of one request share its deadline. The first lake attempt takes ~200 ms and loses
+     * a commit conflict; the retry (after 100 ms) only gets what is left of the 400 ms budget, so the request ends
+     * within it. With a per-piece wait the retry would get a fresh 400 ms and finish.
+     */
+    @Test
+    void drainPiecesShareOneRequestDeadline() throws Exception {
+        open(2000);
+        fixture();
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        CountDownLatch never = new CountDownLatch(1);
+        service.setDrainWorkHook(() -> {
+            try {
+                never.await(calls.getAndIncrement() == 0 ? 200 : 600, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (calls.get() == 1) sneakyThrow(new SQLException("TransactionContext Error: Transaction conflict (test)"));
+        });
+        service.setEraseTimeout(Duration.ofMillis(400));
+        long start = System.nanoTime();
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
+                    .isInstanceOf(UpstreamUnavailableException.class)
+                    .satisfies(e -> assertRetryable(e, "erasure-running"));
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(650));
+            assertThat(calls.get()).as("the retry ran").isEqualTo(2);
+        } finally {
+            service.setDrainWorkHook(null);
+        }
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isZero());
     }
 
     static boolean awaitQuietly(CountDownLatch latch) {
