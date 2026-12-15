@@ -563,6 +563,11 @@ public class CassetteLifecycleService {
      */
     private <T> T onDrain(String description, DuckDbSession.SqlQuery<T> work, List<String> held,
                           boolean[] releaseLater, long deadline) throws SQLException {
+        if (deadline - System.nanoTime() <= 0) {
+            // no time left (the steps before took it): don't queue work the request can't wait for
+            throw busy(("%s did not start within %d s (the write channel is busy); nothing was changed, retry later")
+                    .formatted(description, requestWait.toSeconds()), "maintenance-busy");
+        }
         DuckLakeWriteChannel.MaintenanceTask<T> task;
         try {
             task = writeChannel.submitMaintenance(description, conn -> {

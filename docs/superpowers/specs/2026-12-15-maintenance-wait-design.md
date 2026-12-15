@@ -134,6 +134,11 @@ re-route `JobFlush`. A failed read of these numbers is logged at DEBUG and never
 
 ## Risks
 
+- The 45 s bounds the waits for the drain only (and no drain work is queued once it is used up). Two steps run on the
+  request thread outside it: the off-drain first step (`eraseUnlessIndexed`, up to 5 attempts, each scanning the entity
+  table) and the final `known_entities` delete on the shared connection. On slow object storage they can still push a
+  request past a proxy's idle timeout; the erase then completes anyway and repeating it confirms it. (Final review I2.)
+
 - A wedged object-store call on the drain (bounded by `http_timeout=30`) still makes the UI wait; within 3 minutes it
   either clears or the user gets the "try again later" message, as before but later.
 - Under a long rebuild with back-to-back chunk applies, each withdrawn attempt rejoins the end of the queue. A rebuild

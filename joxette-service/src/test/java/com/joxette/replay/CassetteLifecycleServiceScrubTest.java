@@ -717,6 +717,28 @@ class CassetteLifecycleServiceScrubTest {
         assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
     }
 
+    /** Review I2/M2: with no time left when the drain step comes, nothing is queued: 503 maintenance-busy, no change. */
+    @Test
+    void noDrainWorkIsQueuedOnceTheDeadlineHasPassed() throws Exception {
+        open(2000);
+        fixture();
+        java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
+        service.setDrainWorkHook(ran::incrementAndGet);
+        service.setEraseTimeout(Duration.ZERO);
+        try {
+            assertThatThrownBy(() -> service.deleteEntityFromCassette("order", "o-1"))
+                    .isInstanceOf(UpstreamUnavailableException.class)
+                    .satisfies(e -> assertRetryable(e, "maintenance-busy"));
+            // a task queued anyway would run on the idle drain within moments
+            assertThat(writeChannel.submitMaintenance("test: barrier", c -> true).result().get(10, TimeUnit.SECONDS))
+                    .isTrue();
+            assertThat(ran).as("no erasure work reached the drain").hasValue(0);
+        } finally {
+            service.setDrainWorkHook(null);
+        }
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
+    }
+
     /** The erasure's drain work outlives the request deadline: 503 erasure-running, and the work still completes. */
     @Test
     void aRunningErasurePastTheDeadline_isErasureRunning() throws Exception {
