@@ -98,7 +98,9 @@ class FieldSuggestionsValueSampleTest {
             "{\"1st\":1,\"ok\":2}", "{\"n\":{\"x.y\":1,\"ok\":2}}"})
     void skipsKeysThatCannotBeIndexed(String json) throws Exception {
         DuckDBTestSupport.createGeneralCassetteTable(conn, "keys");
-        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_keys VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_keys (recorded_at, kafka_offset, kafka_partition,"
+                + " kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type)"
+                + " VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
             ps.setTimestamp(1, Timestamp.from(T0));
             ps.setTimestamp(2, Timestamp.from(T0));
             ps.setBytes(3, json.getBytes(StandardCharsets.UTF_8));
@@ -150,7 +152,9 @@ class FieldSuggestionsValueSampleTest {
     @Test
     void suggestsKeysValidInIndexExpressions_withinPathLimits() throws Exception {
         DuckDBTestSupport.createGeneralCassetteTable(conn, "mixed");
-        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_mixed VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
+        try (PreparedStatement ps = conn.prepareStatement("INSERT INTO lake.main.general_mixed (recorded_at, kafka_offset, kafka_partition,"
+                + " kafka_timestamp, kafka_key, kafka_value, metadata, headers, message_type)"
+                + " VALUES (?, 1, 0, ?, NULL, ?, NULL, [], NULL)")) {
             ps.setTimestamp(1, Timestamp.from(T0));
             ps.setTimestamp(2, Timestamp.from(T0));
             ps.setBytes(3, "{\"Header\":1,\"_id\":2,\"market-id\":3,\"a\":{\"b\":{\"c\":{\"d\":{\"e\":1}}}}}"
