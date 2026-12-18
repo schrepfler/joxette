@@ -689,6 +689,50 @@ class CassetteLifecycleServiceScrubTest {
         assertThat(service.deleteEntityFromCassette("order", "o-1")).isEqualTo(6);
     }
 
+    /**
+     * Review M6: the request thread is interrupted while it waits to queue its drain work (the queue is full). The
+     * work is withdrawn, so it answers like an interrupted wait for work that never started: 503 maintenance-busy.
+     */
+    @Test
+    void anInterruptWhileQueueing_isMaintenanceBusy_likeAnInterruptedWait() throws Exception {
+        open(2000);
+        fixture();
+        CountDownLatch release = new CountDownLatch(1);
+        List<DuckLakeWriteChannel.MaintenanceTask<Boolean>> queued = new ArrayList<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try {
+            CountDownLatch started = new CountDownLatch(1);
+            writeChannel.submitMaintenance("test: hold the drain", c -> {
+                started.countDown();
+                return awaitQuietly(release);
+            });
+            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            while (true) {
+                try {
+                    queued.add(writeChannel.submitMaintenance("test: filler", c -> true));
+                } catch (RejectedExecutionException full) {
+                    break;
+                }
+            }
+            Thread request = Thread.ofPlatform().start(() -> {
+                Thread.currentThread().interrupt();   // already interrupted when the enqueue starts waiting
+                try {
+                    service.deleteEntityFromCassette("order", "o-1");
+                } catch (Throwable t) {
+                    failure.set(t);
+                }
+            });
+            request.join(Duration.ofSeconds(10));
+            assertThat(request.isAlive()).isFalse();
+        } finally {
+            release.countDown();
+        }
+        assertThat(failure.get()).isInstanceOf(UpstreamUnavailableException.class)
+                .satisfies(e -> assertRetryable(e, "maintenance-busy"));
+        for (DuckLakeWriteChannel.MaintenanceTask<Boolean> task : queued) assertThat(task.result().get(10, TimeUnit.SECONDS)).isTrue();
+        assertThat(count("SELECT count(*) FROM lake.main.entity_order WHERE entity_id = 'o-1'")).isEqualTo(5);
+    }
+
     /** A busy answer the UI repeats: the given {@code reason} and {@code Retry-After: 5}. */
     private static void assertRetryable(Throwable e, String reason) {
         assertThat(e).isInstanceOf(com.joxette.api.error.JoxetteException.class);

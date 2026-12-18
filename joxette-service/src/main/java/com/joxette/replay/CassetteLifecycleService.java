@@ -576,8 +576,11 @@ public class CassetteLifecycleService {
                 return work.run(conn);
             });
         } catch (InterruptedException e) {
+            // interrupted before the work was queued: it was withdrawn, so this answers like an interrupted wait for
+            // work that never started
             Thread.currentThread().interrupt();
-            throw com.joxette.api.error.UpstreamUnavailableException.database(description + " interrupted", e);
+            throw busy(("%s was interrupted before it started; nothing was changed, retry later").formatted(description),
+                    "maintenance-busy");
         } catch (IllegalStateException e) {
             throw com.joxette.api.error.UpstreamUnavailableException.database(description + ": write channel stopped", e);
         }
