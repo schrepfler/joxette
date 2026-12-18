@@ -80,9 +80,12 @@ public final class DuckDBTestSupport {
             if (s3Endpoint != null && !s3Endpoint.isBlank()) {
                 st.execute("INSTALL httpfs");
                 st.execute("LOAD httpfs");
-                st.execute("CREATE SECRET test_s3 (TYPE s3, KEY_ID getenv('S3_KEY'), SECRET getenv('S3_SECRET'),"
-                        + " ENDPOINT '" + s3Endpoint.replace("'", "") + "', URL_STYLE 'path', USE_SSL false,"
-                        + " REGION 'us-east-1')");
+                // getenv() exists only in the DuckDB CLI: read the variables here
+                java.util.function.Function<String, String> lit =
+                        v -> "'" + java.util.Objects.requireNonNull(System.getenv(v), v + " is unset").replace("'", "''") + "'";
+                st.execute("CREATE SECRET test_s3 (TYPE s3, KEY_ID " + lit.apply("S3_KEY") + ", SECRET "
+                        + lit.apply("S3_SECRET") + ", ENDPOINT '" + s3Endpoint.replace("'", "") + "', URL_STYLE 'path',"
+                        + " USE_SSL false, REGION 'us-east-1')");
                 dataPath = "s3://joxette-data/test-" + java.util.UUID.randomUUID() + "/";
             }
             st.execute("ATTACH 'ducklake:" + dir.resolve("catalog.ducklake") + "' AS lake (DATA_PATH '"
