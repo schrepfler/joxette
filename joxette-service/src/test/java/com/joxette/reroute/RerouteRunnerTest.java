@@ -866,11 +866,14 @@ class RerouteRunnerTest {
             detach(log);
         }
 
-        // spec 2026-12-15 §4: each flush line says how many data files had pending deletes (read before the pause)
+        // spec 2026-12-15 §4: each flush line says how many data files had pending deletes (read before the pause);
+        // its time runs from before queueing, so it says the queue wait is included (review M3)
         assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage)
                 .filteredOn(m -> m.contains("flushed") && m.contains("inlined rows of"))
                 .isNotEmpty()
-                .allSatisfy(m -> assertThat(m).containsPattern("\\(\\d+ data files had pending deletes\\)"));
+                .allSatisfy(m -> assertThat(m).containsPattern("\\(\\d+ data files had pending deletes\\)")
+                        .containsPattern("in \\d+ ms, queue wait included")
+                        .doesNotContain("with recording paused for"));
         assertThat(done.progress().chunksDone()).isGreaterThanOrEqualTo(3);
         // flushed after the first chunk already: both tables, each as its own pause (gap, locks, task)
         assertThat(pausesAtChunk2.get()).isGreaterThanOrEqualTo(2.0);

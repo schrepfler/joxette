@@ -184,12 +184,12 @@ final class JobFlush {
             since.put(table, 0L);
             retryAt.remove(table);
             long ms = Duration.ofNanos(System.nanoTime() - a0).toMillis();
+            // ms runs from before queueing: the queue wait is in it, so it is no pure recording-pause time
+            String line = "Re-route job {}: flushed {} inlined rows of {} in {} ms, queue wait included{}";
             if (ms >= SLOW_FLUSH_MS) {
-                log.info("Re-route job {}: flushed {} inlined rows of {} with recording paused for {} ms{}", job.jobId,
-                        rows, table, ms, pending);
+                log.info(line, job.jobId, rows, table, ms, pending);
             } else {
-                log.debug("Re-route job {}: flushed {} inlined rows of {} in {} ms{}", job.jobId, rows, table, ms,
-                        pending);
+                log.debug(line, job.jobId, rows, table, ms, pending);
             }
             recordPause(a0);
             return new Flushed.Over();
