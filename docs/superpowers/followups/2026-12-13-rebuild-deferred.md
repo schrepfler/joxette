@@ -54,7 +54,12 @@ This is the follow-up list from the final review of branch `rebuild-single-proce
 - Predictive TooSlow aborts about 27 % of local attempts with the new sizer (29 of 106; the projection comes from
   early, heavier statements). A TooSlow ceiling in the sizer (do not regrow past about 0.9 × the last TooSlow size,
   decaying slowly) could recover up to about 25 % throughput. No stall-safety issue.
-- P2 (80 ms) and real S3 are unmeasured, as is a P1 job without a recorder.
+- Real S3 is unmeasured, as are a P2 rebuild job and a P1 job without a recorder. Measured at P2 (80 ms ± 20, rustfs
+  through Toxiproxy, 2026-12-18): the #2038 flush repro (256 partitions) takes 0.7 s for appended rows, 23 s for the
+  first delete flush and 45 s for the second (256 GETs + 256 PUTs, one at a time); a GDPR delete of one entity of 1M
+  rows takes 0.3–0.4 s (0.1–0.2 s direct, 0.2–0.3 s at 20 ms), because its deletions stay inlined. So at P2 one
+  pending-delete flush of a wide table can take the whole 45 s erase budget: the erase answers a retryable 503 and
+  the UI repeats it.
 - Phase 2 is formally undecided, though the 20k runs measured read + evaluate at about 2 % of job time.
 - New minors from the follow-up branch:
   - `InlinedFlusher` is constructed inside its callers, not injectable, so tests can't substitute it.
