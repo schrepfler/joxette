@@ -65,14 +65,28 @@ public final class DuckDBTestSupport {
      * {@code lake}, catalog and Parquet files both under {@code dir}. Unlike
      * {@link #newConnection()}, DuckLake-only DDL ({@code PARTITIONED BY},
      * {@code SORTED BY}, table options) and the {@code ducklake_*} functions work here.
+     *
+     * <p>For cost measurements on object storage, {@code -Djoxette.test.s3-endpoint=host:port} puts the Parquet files
+     * in a fresh folder of {@code s3://joxette-data/} at that endpoint instead (path style, no TLS), with the key and
+     * secret from the {@code S3_KEY} / {@code S3_SECRET} environment variables. Meant for one perf test at a time.
      */
     public static Connection newDuckLakeConnection(java.nio.file.Path dir) throws SQLException {
         Connection conn = DriverManager.getConnection("jdbc:duckdb:");
+        String s3Endpoint = System.getProperty("joxette.test.s3-endpoint");
         try (Statement st = conn.createStatement()) {
             st.execute("INSTALL ducklake");
             st.execute("LOAD ducklake");
+            String dataPath = dir.resolve("files") + "/";
+            if (s3Endpoint != null && !s3Endpoint.isBlank()) {
+                st.execute("INSTALL httpfs");
+                st.execute("LOAD httpfs");
+                st.execute("CREATE SECRET test_s3 (TYPE s3, KEY_ID getenv('S3_KEY'), SECRET getenv('S3_SECRET'),"
+                        + " ENDPOINT '" + s3Endpoint.replace("'", "") + "', URL_STYLE 'path', USE_SSL false,"
+                        + " REGION 'us-east-1')");
+                dataPath = "s3://joxette-data/test-" + java.util.UUID.randomUUID() + "/";
+            }
             st.execute("ATTACH 'ducklake:" + dir.resolve("catalog.ducklake") + "' AS lake (DATA_PATH '"
-                    + dir.resolve("files") + "/')");
+                    + dataPath + "')");
         } catch (SQLException e) {
             conn.close();
             throw e;

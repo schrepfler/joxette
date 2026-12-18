@@ -936,7 +936,8 @@ class CassetteLifecycleServiceScrubTest {
 
     /**
      * Cost guard, run with {@code -Djoxette.perf=true}: 1M general rows over 60 days flushed to Parquet, 50,000 orders
-     * of 20 messages each spread over the 60 days; erases one order. Unindexed rows are the baseline.
+     * of 20 messages each spread over the 60 days; erases one order. Unindexed rows are the baseline. With
+     * {@code -Djoxette.test.s3-endpoint} the files go to object storage ({@link DuckDBTestSupport#newDuckLakeConnection}).
      */
     @ParameterizedTest(name = "indexed {0}")
     @ValueSource(booleans = {false, true})
@@ -956,7 +957,9 @@ class CassetteLifecycleServiceScrubTest {
                     + " (i % 50000) % 16, '" + ORDERS + "', i, 0, " + at + ", repeat('x', 200)::BLOB, [] FROM range("
                     + rows + ") r(i)");
         }
+        long flushStart = System.nanoTime();
         DuckDBTestSupport.flushInlinedData(conn);
+        System.out.printf("GDPR scrub cost setup: flush to Parquet %d ms%n", (System.nanoTime() - flushStart) / 1_000_000);
         String files = "SELECT count(*) FROM ducklake_list_files('lake', 'general_shop_orders_v1')";
         long filesBefore = count(files);
 
