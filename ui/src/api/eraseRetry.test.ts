@@ -58,6 +58,7 @@ describe('eraseWithRetry', () => {
     ['503 erasure-not-recorded', new ApiProblem(503, { status: 503, reason: 'erasure-not-recorded' })],
     ['409 without a reason', new ApiProblem(409, { status: 409 })],
     ['500', new ApiProblem(500, null)],
+    ['503 from the server without a reason', new ApiProblem(503, { status: 503, detail: 'database error' })],
     ['a plain Error', new Error('network down')],
   ])('doesNotRetryOtherErrors: %s', async (_name, error) => {
     const clock = fakeClock()
@@ -69,6 +70,22 @@ describe('eraseWithRetry', () => {
     expect(clock.sleep).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['502 from a proxy', new ApiProblem(502, null)],
+    ['503 from a proxy', new ApiProblem(503, null)],
+    ['504 from a proxy', new ApiProblem(504, null)],
+    ['a network failure', new TypeError('Failed to fetch')],
+  ])('retriesAnswersThatDidNotComeFromTheServer: %s', async (_name, error) => {
+    // review M1: the erase may still be running behind the proxy; repeating it is safe
+    const clock = fakeClock()
+    const attempt = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce({ deleted: 1 })
+
+    await expect(eraseWithRetry(attempt, { now: clock.now, sleep: clock.sleep })).resolves.toEqual({ deleted: 1 })
+
+    expect(attempt).toHaveBeenCalledTimes(2)
+    expect(clock.sleeps).toEqual([5000])
+  })
+
   it('givesUpAfterThreeMinutes', async () => {
     const clock = fakeClock()
     const attempt = vi.fn().mockRejectedValue(busy(503, 'maintenance-busy'))
@@ -77,9 +94,9 @@ describe('eraseWithRetry', () => {
 
     await expect(result).rejects.toBeInstanceOf(EraseGaveUp)
     await expect(result).rejects.toMatchObject({ last: { reason: 'maintenance-busy' } })
-    // attempts at 0, 5, ..., 180 s: after a retryable failure it gives up once 3 min have passed
+    // attempts at 0, 5, ..., 175 s: no attempt starts once 3 min have passed (review M5)
     expect(ERASE_RETRY_WINDOW_MS).toBe(180_000)
-    expect(attempt).toHaveBeenCalledTimes(37)
+    expect(attempt).toHaveBeenCalledTimes(36)
   })
 
   it.each([

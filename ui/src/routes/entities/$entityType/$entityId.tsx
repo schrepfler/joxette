@@ -204,7 +204,7 @@ function EntityInstancePage() {
     enabled: activeTab === 'portrait',
   })
 
-  // A busy erase is repeated for up to 3 min (eraseRetry.ts); leaving the page stops the retries.
+  // A busy, proxy-timed-out or unreachable erase is repeated for about 3 min (eraseRetry.ts); leaving the page stops the retries.
   const [eraseWaiting, setEraseWaiting] = useState(false)
   const eraseAbortRef = useRef<AbortController | null>(null)
   useEffect(() => () => eraseAbortRef.current?.abort(new DOMException('left the page', 'AbortError')), [])
@@ -226,9 +226,11 @@ function EntityInstancePage() {
     onError: (e: Error) => {
       if (e.name === 'AbortError') return
       if (e instanceof EraseGaveUp) {
-        addToast(e.last.reason === 'erasure-running'
+        addToast(e.reason === 'erasure-running'
           ? 'The erase is still running and will finish; repeat it later to confirm.'
-          : 'The erase could not finish within 3 minutes because maintenance kept the database busy. Try again later; repeating it is safe.',
+          : e.unreachable
+            ? 'The server did not answer within about 3 minutes; the erase may still have run. Repeat it later to confirm; repeating it is safe.'
+            : 'The erase could not finish within about 3 minutes because maintenance kept the database busy. Try again later; repeating it is safe.',
         'error')
         return
       }

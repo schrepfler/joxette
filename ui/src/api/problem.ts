@@ -40,7 +40,7 @@ export class ApiProblem extends Error {
 export const isProblem = (e: unknown, status?: number): e is ApiProblem =>
   e instanceof ApiProblem && (status === undefined || e.status === status)
 
-/** A failed response as an {@link ApiProblem}: its JSON problem body (null when not JSON) and `Retry-After` seconds. */
+/** A failed response as an {@link ApiProblem}: its JSON problem body (null when not JSON, e.g. a proxy's error page) and `Retry-After` seconds. */
 export async function problemFrom(res: Response): Promise<ApiProblem> {
   const text = await res.text().catch(() => '')
   let body: ProblemBody | null = null
@@ -52,5 +52,9 @@ export async function problemFrom(res: Response): Promise<ApiProblem> {
   }
   const header = res.headers.get('Retry-After')
   const seconds = header !== null && /^\d+$/.test(header.trim()) ? Number(header.trim()) : null
-  return new ApiProblem(res.status, body ?? (text ? { detail: `HTTP ${res.status} ${res.statusText}: ${text}` } : null), seconds)
+  // a non-JSON body (e.g. a proxy's HTML error page) is dropped: the message is `HTTP <status> <statusText>`
+  const statusLine = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`
+  const problem = new ApiProblem(res.status, body, seconds)
+  if (!body?.detail) problem.message = statusLine
+  return problem
 }

@@ -16,12 +16,15 @@ describe('problemFrom', () => {
     expect(p.retryAfterSeconds).toBe(5)
   })
 
-  it('keepsANonJsonBodyAsTheDetail', async () => {
-    const p = await problemFrom(new Response('gateway timeout', { status: 504, statusText: 'Gateway Timeout' }))
+  it('dropsANonJsonBody_soAProxyPageNeverReachesAToast', async () => {
+    // review M1: a proxy's 504 is an HTML page
+    const p = await problemFrom(new Response('<html><body><h1>504 Gateway Time-out</h1></body></html>',
+      { status: 504, statusText: 'Gateway Timeout' }))
 
     expect(p.status).toBe(504)
+    expect(p.body).toBeNull()
     expect(p.reason).toBeNull()
-    expect(p.message).toContain('gateway timeout')
+    expect(p.message).toBe('HTTP 504 Gateway Timeout')
     expect(p.retryAfterSeconds).toBeNull()
   })
 })
