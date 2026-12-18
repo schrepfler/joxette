@@ -78,8 +78,10 @@ class TelemetryQueryClientWedgeTest {
     @Test
     void aQueryQueuedBehindAFailingHolderReattachesAndSucceeds() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
+        // own threads, not the common pool, which other tests in a full suite can keep busy
         try (TelemetryTestServer telemetry = TelemetryTestServer.start(dir);
-             TelemetryQueryClient client = client(telemetry, Duration.ofSeconds(20))) {
+             TelemetryQueryClient client = client(telemetry, Duration.ofSeconds(20));
+             var threads = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             assertThat(client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); })).isEqualTo(1L);
             Object first = client.currentAttachment();
 
@@ -90,12 +92,17 @@ class TelemetryQueryClientWedgeTest {
                     Thread.currentThread().interrupt();
                 }
                 throw new java.sql.SQLException("holder fails");
-            }));
-            var queued = java.util.concurrent.CompletableFuture.supplyAsync(
-                    () -> client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); }));
-            await().atMost(Duration.ofSeconds(10)).until(() -> client.currentLock().isLocked());
-            await().atMost(Duration.ofSeconds(10)).until(() -> client.currentLock().hasQueuedThreads());
-            release.countDown();
+            }), threads);
+            java.util.concurrent.CompletableFuture<Long> queued;
+            try {
+                await().atMost(Duration.ofSeconds(10)).until(() -> client.currentLock().isLocked());
+                // only now: started together, the second query could take the lock first, finish, and never queue
+                queued = java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> client.<Long>query(ONE, rs -> { rs.next(); return rs.getLong(1); }), threads);
+                await().atMost(Duration.ofSeconds(10)).until(() -> client.currentLock().hasQueuedThreads());
+            } finally {
+                release.countDown();   // never leave the holder blocked: closing the executor waits for it
+            }
 
             await().atMost(Duration.ofSeconds(20)).until(queued::isDone);
             assertThat(queued.get()).isEqualTo(1L);
