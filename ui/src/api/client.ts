@@ -143,12 +143,37 @@ export interface SolMatchResponse {
   sequenceLength: number
 }
 
+export type SolSegmentKind = 'prefix' | 'tag' | 'gap' | 'suffix'
+
+/** One pattern-element segment of an example, with recorded and replayed durations. */
+export interface SolSegment {
+  kind: SolSegmentKind
+  label: string | null
+  element: number | null
+  from: number
+  to: number
+  count: number
+  firstTs: string | null
+  lastTs: string | null
+  originalMs: number
+  replayedMs: number
+}
+
 /** One row of the SOL sequence model: a tag (or unnamed gap) and its hit count. */
 export interface SolModelRow {
   label: string | null
   gap: boolean
   count: number
+  kind: SolSegmentKind
+  element: number | null
+  sourceStart: number | null
+  sourceEnd: number | null
+  medianOriginalMs: number | null
+  p90OriginalMs: number | null
 }
+
+export interface SolShare { event: string; count: number; share: number }
+export interface SolNextEvents { element: number; event: string; next: SolShare[] }
 
 /** One example sequence from the batch SOL matcher. Spans index into `events`. */
 export interface SolSequenceExample {
@@ -157,6 +182,10 @@ export interface SolSequenceExample {
   tags: Record<string, SolTagSpan>
   matched: boolean
   truncated: boolean
+  segments: SolSegment[]
+  timestamps: string[]
+  originalTotalMs: number
+  replayedTotalMs: number
 }
 
 /** Aggregate result of POST /cassettes/entities/{type}/sol-examples. */
@@ -165,6 +194,21 @@ export interface SolBatchResult {
   matchedSequences: number
   model: SolModelRow[]
   examples: SolSequenceExample[]
+  originalTotalMs: number
+  replayedTotalMs: number
+  matchOperation: number
+  next: SolNextEvents[]
+}
+
+export interface SolExamplesOptions {
+  from?: string
+  to?: string
+  maxSequences?: number
+  exampleLimit?: number
+  params?: Record<string, unknown>
+  speed?: number
+  messageTypes?: string[]
+  signal?: AbortSignal
 }
 
 export interface EntityInfo {
@@ -393,6 +437,32 @@ export interface ReplayToTopicRequest {
   topicMappings?: Record<string, string>
   /** Partition routing strategy. Defaults to DEFAULT on the server. */
   partitionStrategy?: PartitionStrategy
+}
+
+export interface ReplayTransformConfig {
+  restamp?: boolean
+  fieldSubstitutions?: Record<string, unknown>
+}
+
+/** Body of POST /streams/{id}/replay-to-topic and /replay-estimate. */
+export interface StreamReplayRequest {
+  targetTopic?: string
+  topicMappings?: Record<string, string>
+  partitionStrategy?: PartitionStrategy
+  transforms?: ReplayTransformConfig
+  from?: string
+  to?: string
+  entityId?: string
+  params?: Record<string, unknown>
+}
+
+export interface ReplayEstimate {
+  entities: number
+  messages: number
+  sampledEntities: number
+  sampledMatched: number
+  replayedMs: number
+  sampled: boolean
 }
 
 export interface ReplayProgress {
@@ -656,15 +726,17 @@ export const cassettesApi = {
     ),
 
   /** Run a SOL query across many entity sequences — examples-pane data. */
-  solExamples: (
-    entityType: string,
-    query: string,
-    opts?: { from?: string; to?: string; maxSequences?: number; exampleLimit?: number },
-  ) =>
-    request<SolBatchResult>(
-      `/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`,
-      { method: 'POST', body: JSON.stringify({ query, ...opts }) },
-    ),
+  solExamples: async (entityType: string, query: string, opts: SolExamplesOptions = {}): Promise<SolBatchResult> => {
+    const { signal, ...rest } = opts
+    const res = await fetch(`${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, ...rest }),
+      signal,
+    })
+    if (!res.ok) throw await problemFrom(res)
+    return res.json() as Promise<SolBatchResult>
+  },
 
   /** Dry-run: apply a transform pipeline to the first N records and return before/after pairs. */
   previewTransforms: (req: PreviewTransformsRequest) => {
@@ -752,6 +824,17 @@ export const streamsApi = {
     request<PagedResponse<EntityRecord>>(
       `/streams/${encodeURIComponent(id)}${entityId ? `?entity_id=${encodeURIComponent(entityId)}` : ''}`
     ),
+  /** How many entities/messages a stream replay covers and how long it takes. Throws `ApiProblem`. */
+  estimate: async (id: string, body: StreamReplayRequest, speed: number, signal?: AbortSignal): Promise<ReplayEstimate> => {
+    const res = await fetch(`${API_V1_BASE}/streams/${encodeURIComponent(id)}/replay-estimate?speed=${encodeURIComponent(String(speed))}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+    if (!res.ok) throw await problemFrom(res)
+    return res.json() as Promise<ReplayEstimate>
+  },
 }
 
 // ---- Field suggestions ----
@@ -1057,6 +1140,38 @@ export function streamEntityReplay(
     if (!data) return
     try { callbacks.onProgress(JSON.parse(data) as ReplayProgress) } catch { /* skip malformed */ }
   }, callbacks.onDone, callbacks.onError, ctrl.signal, JSON.stringify(body))
+  return ctrl
+}
+
+/**
+ * Replay a named stream into Kafka on its SOL schedule (SSE of `ReplayProgress`).
+ * A server-side failure after the stream opened arrives as an `event: error` frame
+ * (ProblemDetail JSON): it ends the replay through `onError`, never `onProgress`.
+ */
+export function streamStreamReplay(
+  id: string,
+  speed: number,
+  body: StreamReplayRequest,
+  callbacks: { onProgress: (p: ReplayProgress) => void; onDone: () => void; onError: (e: Error) => void },
+): AbortController {
+  const url = `${API_V1_BASE}/streams/${encodeURIComponent(id)}/replay-to-topic?speed=${encodeURIComponent(String(speed))}`
+  const ctrl = new AbortController()
+  let event = ''
+  let failed = false
+  void streamLines(url, 'text/event-stream', (line) => {
+    if (line === '') { event = ''; return }
+    if (line.startsWith('event:')) { event = line.slice(6).trim(); return }
+    const data = extractData(line, true)
+    if (!data || failed) return
+    if (event === 'error') {
+      failed = true
+      let message = 'Replay failed'
+      try { message = (JSON.parse(data) as { detail?: string }).detail ?? message } catch { message = data }
+      callbacks.onError(new Error(message))
+      return
+    }
+    try { callbacks.onProgress(JSON.parse(data) as ReplayProgress) } catch { /* skip malformed */ }
+  }, () => { if (!failed) callbacks.onDone() }, callbacks.onError, ctrl.signal, JSON.stringify(body))
   return ctrl
 }
 

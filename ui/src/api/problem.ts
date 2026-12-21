@@ -11,6 +11,10 @@ export interface ProblemBody {
   currentVersion?: string
   /** On the 400 for `confirmPreLedgerErasures`: ISO-8601 instant the erasure ledger became complete (absent when none is installed). */
   completeFrom?: string
+  /** On ERR_SOL_PARSE: character offset of the error in the query. */
+  position?: number
+  /** On ERR_SOL_PARAM: the offending parameter name. */
+  param?: string
   errors?: { field: string; message: string }[]
 }
 
@@ -30,6 +34,8 @@ export class ApiProblem extends Error {
   }
 
   get errorCode(): string | null { return this.body?.errorCode ?? null }
+  /** Character offset of a SOL parse error; null when absent. */
+  get position(): number | null { return this.body?.position ?? null }
   get reason(): string | null { return this.body?.reason ?? null }
   /** The first `errors[]` field, e.g. `entities.fixture[1].idExpression` or `fields[0].name`. */
   get field(): string | null { return this.body?.errors?.[0]?.field ?? null }

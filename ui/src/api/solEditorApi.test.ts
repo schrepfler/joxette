@@ -1,0 +1,84 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cassettesApi, streamsApi, streamStreamReplay, type ReplayProgress } from './client'
+import { ApiProblem } from './problem'
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const sse = (text: string) =>
+  new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode(text)); c.close() },
+  }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('cassettesApi.solExamples', () => {
+  it('posts the options and passes the signal through', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, { totalSequences: 0, matchedSequences: 0, model: [], examples: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctrl = new AbortController()
+    await cassettesApi.solExamples('order', 'q', {
+      maxSequences: 500, speed: 2, messageTypes: ['a'], params: { cap: '2s' }, signal: ctrl.signal,
+    })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toMatch(/\/cassettes\/entities\/order\/sol-examples$/)
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body)).toEqual({ query: 'q', maxSequences: 500, speed: 2, messageTypes: ['a'], params: { cap: '2s' } })
+    expect(init.signal).toBe(ctrl.signal)
+  })
+
+  it.each([
+    [{ errorCode: 'ERR_SOL_PARSE', detail: "Expected '>>'", position: 12 }, 12, undefined],
+    [{ errorCode: 'ERR_SOL_PARAM', detail: 'bad', param: 'cap' }, null, 'cap'],
+  ])('rejects a 400 with an ApiProblem', async (body, position, param) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(400, body)))
+    const err = await cassettesApi.solExamples('order', 'q').catch((e) => e)
+    expect(err).toBeInstanceOf(ApiProblem)
+    expect(err.errorCode).toBe(body.errorCode)
+    expect(err.position).toBe(position)
+    expect(err.body.param).toBe(param)
+  })
+})
+
+describe('streamsApi.estimate', () => {
+  it('posts to replay-estimate with the speed', async () => {
+    const est = { entities: 1, messages: 2, sampledEntities: 1, sampledMatched: 1, replayedMs: 5, sampled: false }
+    const fetchMock = vi.fn().mockResolvedValue(json(200, est))
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await streamsApi.estimate('s1', { from: 'a', to: 'b' }, 2)
+    expect(out).toEqual(est)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toMatch(/\/streams\/s1\/replay-estimate\?speed=2$/)
+    expect(JSON.parse(init.body)).toEqual({ from: 'a', to: 'b' })
+  })
+
+  it('throws an ApiProblem on failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(400, { errorCode: 'ERR_VALIDATION', detail: 'no' })))
+    await expect(streamsApi.estimate('s1', {}, 1)).rejects.toBeInstanceOf(ApiProblem)
+  })
+})
+
+describe('streamStreamReplay', () => {
+  const run = (text: string) => new Promise<{ progress: ReplayProgress[]; error: Error | null }>((resolve) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse(text)))
+    const progress: ReplayProgress[] = []
+    streamStreamReplay('s1', 1, {}, {
+      onProgress: (p) => progress.push(p),
+      onDone: () => resolve({ progress, error: null }),
+      onError: (e) => resolve({ progress, error: e }),
+    })
+  })
+  const frame = (n: number) => `data: {"status":"in_progress","targetTopic":"t","sentCount":${n},"errorCount":0}\n\n`
+
+  it('reports progress frames then done, ignoring heartbeats', async () => {
+    const r = await run(`:heartbeat\n\n${frame(1)}:heartbeat\n\n${frame(2)}`)
+    expect(r.error).toBeNull()
+    expect(r.progress.map((p) => p.sentCount)).toEqual([1, 2])
+  })
+
+  it('turns an error frame into onError without onProgress', async () => {
+    const r = await run(`${frame(1)}event: error\ndata: {"detail":"boom","errorCode":"ERR_X"}\n\n`)
+    expect(r.error?.message).toBe('boom')
+    expect(r.progress.map((p) => p.sentCount)).toEqual([1])
+  })
+})

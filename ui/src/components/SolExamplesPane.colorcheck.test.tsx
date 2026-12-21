@@ -34,6 +34,10 @@ describe('SolExamplesPane colors', () => {
       },
       matched: true,
       truncated: false,
+      segments: [],
+      timestamps: [],
+      originalTotalMs: 0,
+      replayedTotalMs: 0,
     }
     const tagColors = buildTagColors(['A', 'B'])
 
