@@ -62,6 +62,25 @@ class EntityRecordAdapterTest {
         assertEquals("ok", adapt("{\"status\":\"ok\"}", new HashMap<>()).dim("status"));
     }
 
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> lenientPayloads() {
+        return java.util.stream.Stream.of(
+                org.junit.jupiter.params.provider.Arguments.of("{\"status\":\"open\",\"score\":NaN}", "score", Double.NaN),
+                org.junit.jupiter.params.provider.Arguments.of("{\"status\":\"open\",\"a\":Infinity}", "a", Double.POSITIVE_INFINITY),
+                org.junit.jupiter.params.provider.Arguments.of("{\"status\":\"open\",\"a\":-Infinity}", "a", Double.NEGATIVE_INFINITY),
+                org.junit.jupiter.params.provider.Arguments.of("{\"status\":\"open\",\"a\":[1,2,],}", "a", List.of(1, 2)));
+    }
+
+    /** DuckDB's JSON reader accepts non-numeric numbers and trailing commas; so does the adapter. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("lenientPayloads")
+    void lenientJsonIsDecoded(String json, String key, Object expected) {
+        Event e = adapt(json, null);
+
+        assertEquals("open", e.dim("status"));
+        assertEquals(expected, e.dim(key));
+        assertNull(e.dim("value_raw"));
+    }
+
     @Test
     void mismatchedExtraDimsSizeThrows() {
         assertThrows(IllegalArgumentException.class,

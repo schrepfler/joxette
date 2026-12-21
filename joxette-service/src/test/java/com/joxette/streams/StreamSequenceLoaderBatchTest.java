@@ -11,6 +11,10 @@ import com.joxette.streams.StreamSequenceLoader.LoadOptions;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
 import com.joxette.streams.StreamSequenceLoader.SequencePage;
 import com.joxette.support.DuckDBTestSupport;
+import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.timeline.CancelToken;
+import com.joxette.timeline.Deadline;
+import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamQueryExecutor;
 import com.sol.model.Event;
 import org.duckdb.DuckDBConnection;
@@ -30,6 +34,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +50,7 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link StreamSequenceLoader}'s batched pages against a real DuckLake: equal, entity by entity, to the per-entity
@@ -318,17 +324,29 @@ class StreamSequenceLoaderBatchTest {
 
     static Stream<Arguments> otherPayloads() {
         return Stream.of(
-                Arguments.of("object", "{\"status\":\"open\",\"amount\":1}".getBytes(StandardCharsets.UTF_8)),
-                Arguments.of("array", "[{\"status\":\"open\"}]".getBytes(StandardCharsets.UTF_8)),
-                Arguments.of("scalar", "42".getBytes(StandardCharsets.UTF_8)),
-                Arguments.of("invalid UTF-8", new byte[] {(byte) 0xFF, (byte) 0xFE, '{', '}'}),
-                Arguments.of("empty", new byte[0]),
-                Arguments.of("malformed JSON", "{\"status\":".getBytes(StandardCharsets.UTF_8)));
+                Arguments.of("object", true, utf8("{\"status\":\"open\",\"amount\":1}")),
+                Arguments.of("array", false, utf8("[{\"status\":\"open\"}]")),
+                Arguments.of("scalar", false, utf8("42")),
+                Arguments.of("invalid UTF-8", false, new byte[] {(byte) 0xFF, (byte) 0xFE, '{', '}'}),
+                Arguments.of("empty", false, new byte[0]),
+                Arguments.of("malformed JSON", false, utf8("{\"status\":")),
+                // accepted by DuckDB's JSON reader beyond strict JSON; the adapter reads them too
+                Arguments.of("NaN elsewhere", true, utf8("{\"status\":\"open\",\"score\":NaN}")),
+                Arguments.of("NaN status", true, utf8("{\"status\":NaN,\"a\":1}")),
+                Arguments.of("Infinity", true, utf8("{\"status\":-Infinity,\"a\":Infinity}")),
+                Arguments.of("trailing commas", true, utf8("{\"status\":[1,2,],\"a\":1,}")),
+                // accepted by DuckDB only (lower case): both loads see the raw value
+                Arguments.of("lower-case nan", false, utf8("{\"status\":nan,\"a\":1}")),
+                Arguments.of("lower-case inf", false, utf8("{\"status\":[inf],\"a\":1}")));
+    }
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
     }
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("otherPayloads")
-    void narrowPlanAdaptsLikeTheFullPayloadForTheNamedKeys(String name, byte[] payload) throws Exception {
+    void narrowPlanAdaptsLikeTheFullPayloadForTheNamedKeys(String name, boolean narrowed, byte[] payload) throws Exception {
         row("n1", "A", "orders.events", 0, 1, T1, R0, payload);
         EntityRecord full = single(SolFieldPlan.FULL);
         EntityRecord narrow = single(STATUS_ONLY);
@@ -344,7 +362,8 @@ class StreamSequenceLoaderBatchTest {
         }
         assertThat(narrowEvent.name()).isEqualTo(fullEvent.name());
         assertThat(narrowEvent.ts()).isEqualTo(fullEvent.ts());
-        if (!name.equals("object")) assertThat(narrow).isEqualTo(full);
+        if (narrowed) assertThat(narrow.value()).isNotEqualTo(full.value());
+        else assertThat(narrow).isEqualTo(full);
     }
 
     @Test
@@ -352,5 +371,110 @@ class StreamSequenceLoaderBatchTest {
         row("n1", "A", "orders.events", 0, 1, T1, R0, null);
 
         assertThat(single(STATUS_ONLY).value()).isNull();
+    }
+
+    // -------------------------------------------------------------------------
+    // Replay loads: retries and budgets
+    // -------------------------------------------------------------------------
+
+    /** Runs statements on the real executor, failing the first {@code failures} with {@code error}. */
+    private final class Flaky implements StreamSequenceLoader.Statements {
+        final List<Duration> budgets = new ArrayList<>();
+        final RuntimeException error;
+        int failures;
+
+        Flaky(int failures, RuntimeException error) {
+            this.failures = failures;
+            this.error = error;
+        }
+
+        @Override
+        public <T> T run(SqlQuery q, StreamQueryExecutor.RowMapper<T> mapper, Duration budget) {
+            budgets.add(budget);
+            if (failures > 0) {
+                failures--;
+                throw error;
+            }
+            return budget == null ? executor.query(q, mapper)
+                    : executor.query(q, mapper, Deadline.in(budget), new CancelToken());
+        }
+    }
+
+    private static RuntimeException failure(String message) {
+        return UpstreamUnavailableException.database("stream query failed", new SQLException(message));
+    }
+
+    private final List<Long> backoffs = new ArrayList<>();
+
+    private StreamSequenceLoader loaderWith(Flaky statements) {
+        return new StreamSequenceLoader(service, statements, backoffs::add);
+    }
+
+    @Test
+    void aTransientObjectStoreErrorIsRetried() throws Exception {
+        baseFixture();
+        LoadOptions o = new LoadOptions(null, null, null);
+        Flaky flaky = new Flaky(2, failure("IO Error: Connection error for HTTP GET to 's3://b/f.parquet'"));
+
+        assertThat(loaderWith(flaky).load(TYPE, "e3", o)).isEqualTo(reference("e3", o));
+        assertThat(backoffs).containsExactly(500L, 1000L);
+    }
+
+    @Test
+    void retriesStopAfterTheObjectStoreBudget() {
+        Flaky flaky = new Flaky(10, failure("IO Error: Timeout was reached"));
+
+        assertThatThrownBy(() -> loaderWith(flaky).loadEntities(TYPE, List.of("e1"), new LoadOptions(null, null, null),
+                SolFieldPlan.FULL)).isInstanceOf(UpstreamUnavailableException.class);
+        assertThat(flaky.budgets).hasSize(4);
+        assertThat(backoffs).containsExactly(500L, 1000L, 2000L);
+    }
+
+    @Test
+    void aNonTransientErrorIsNotRetried() {
+        Flaky flaky = new Flaky(1, failure("Binder Error: Referenced column \"nope\" not found"));
+
+        assertThatThrownBy(() -> loaderWith(flaky).load(TYPE, "e1", new LoadOptions(null, null, null)))
+                .isSameAs(flaky.error);
+        assertThat(flaky.budgets).hasSize(1);
+        assertThat(backoffs).isEmpty();
+    }
+
+    @Test
+    void aReplayLoadIsOneStatementWithAFiveMinuteBudget() throws Exception {
+        baseFixture();
+        Flaky flaky = new Flaky(0, null);
+        StreamSequenceLoader l = loaderWith(flaky);
+        LoadOptions o = new LoadOptions(null, null, null);
+        l.load(TYPE, "e1", o);   // learns the bucket count (4, not the default 256)
+        flaky.budgets.clear();
+
+        assertThat(l.load(TYPE, "e2", o)).isEqualTo(reference("e2", o));
+        assertThat(flaky.budgets).containsExactly(Duration.ofMinutes(5));
+    }
+
+    @Test
+    void aPreviewLoadKeepsTheExecutorBudget() throws Exception {
+        baseFixture();
+        Flaky flaky = new Flaky(0, null);
+
+        loaderWith(flaky).loadEntities(TYPE, List.of("e1", "e2"), new LoadOptions(null, null, null), SolFieldPlan.FULL);
+
+        assertThat(flaky.budgets).isNotEmpty().containsOnlyNulls();
+    }
+
+    @Test
+    void aChangedBucketCountIsPickedUp() throws Exception {
+        baseFixture();
+        Flaky flaky = new Flaky(0, null);
+        StreamSequenceLoader l = loaderWith(flaky);
+        LoadOptions o = new LoadOptions(null, null, null);
+        l.load(TYPE, "e1", o);
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("UPDATE entity_type_configs SET bucket_count = 7 WHERE entity_type = 'order'");
+        }
+        row("e1", "A", "orders.events", 0, 500, T1.plusSeconds(1), R0, "{}".getBytes());   // under the new count
+
+        assertThat(l.load(TYPE, "e1", o)).isEqualTo(reference("e1", o));
     }
 }

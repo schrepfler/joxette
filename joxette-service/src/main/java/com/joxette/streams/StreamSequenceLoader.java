@@ -11,28 +11,39 @@ import com.joxette.replay.MessageRouter;
 import com.joxette.replay.Order;
 import com.joxette.replay.TopicReplayService;
 import com.joxette.replay.transform.TransformPipeline;
+import com.joxette.timeline.CancelToken;
+import com.joxette.timeline.Deadline;
 import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamQueryExecutor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import com.joxette.sol.EntityRecordAdapter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongConsumer;
+import java.util.function.Supplier;
 
 /**
  * The one place a SOL stream's entity sequence is loaded, so the preview and the replay
@@ -80,25 +91,61 @@ public class StreamSequenceLoader {
     /** The payload as JSON, NULL when it is not UTF-8 or not JSON. */
     private static final String PAYLOAD_JSON = "TRY(decode(kafka_value)::JSON)";
     private static final String IS_OBJECT = "coalesce(json_type(" + PAYLOAD_JSON + ") = 'OBJECT', false)";
+    /** The type's configured bucket count (bind: the entity type), defaulting as {@code EntityReplayService} does. */
+    private static final String BUCKET_COUNT =
+            "coalesce((SELECT bucket_count FROM entity_type_configs WHERE entity_type = ?), " + DEFAULT_BUCKETS + ")";
+    /** Dedup OFFSET: one row per (entity, topic, partition, offset), the latest recorded copy. */
+    private static final String QUALIFY_LATEST_COPY =
+            " QUALIFY row_number() OVER (PARTITION BY entity_id, topic, kafka_partition::BIGINT, kafka_offset"
+                    + " ORDER BY recorded_at DESC) = 1";
+    /** A stream replay loads one whole entity in one statement; it gets longer than a preview's statements. */
+    static final Duration REPLAY_LOAD_BUDGET = Duration.ofMinutes(5);
+    private static final Logger log = LoggerFactory.getLogger(StreamSequenceLoader.class);
+
+    /** How the loader runs its statements; a seam for tests. {@code budget} null = the executor's own timeout. */
+    interface Statements {
+        <T> T run(SqlQuery q, StreamQueryExecutor.RowMapper<T> mapper, Duration budget);
+    }
 
     private final EntityReplayService entities;
-    private final StreamQueryExecutor sol;
+    private final Statements statements;
+    private final LongConsumer backoff;
+    /** Last bucket count seen per entity type: the rows statement prunes with it and checks it. */
+    private final Map<String, Integer> bucketCounts = new ConcurrentHashMap<>();
 
     /** Per-entity loads only, through {@link EntityReplayService} (tests); the batched loads need an executor. */
     public StreamSequenceLoader(EntityReplayService entities) {
-        this(entities, null);
+        this(entities, (Statements) null, TopicReplayService::sleepBackoff);
     }
 
     @Autowired
     public StreamSequenceLoader(EntityReplayService entities, @Qualifier("solQueryExecutor") StreamQueryExecutor sol) {
-        this.entities = entities;
-        this.sol = sol;
+        this(entities, sol == null ? null : on(sol), TopicReplayService::sleepBackoff);
     }
 
-    /** Loads one entity's events in ascending order with the identity pipeline. */
+    StreamSequenceLoader(EntityReplayService entities, Statements statements, LongConsumer backoff) {
+        this.entities = entities;
+        this.statements = statements;
+        this.backoff = backoff;
+    }
+
+    private static Statements on(StreamQueryExecutor sol) {
+        return new Statements() {
+            @Override
+            public <T> T run(SqlQuery q, StreamQueryExecutor.RowMapper<T> mapper, Duration budget) {
+                return budget == null ? sol.query(q, mapper) : sol.query(q, mapper, Deadline.in(budget), new CancelToken());
+            }
+        };
+    }
+
+    /**
+     * Loads one entity's events in ascending order with the identity pipeline (the stream replay's load): one statement
+     * with a {@link #REPLAY_LOAD_BUDGET} deadline, retried on transient object-store errors.
+     */
     public List<EntityRecord> load(String entityType, String entityId, LoadOptions o) throws SQLException {
-        if (sol != null) {
-            List<LoadedSequence> loaded = loadEntities(entityType, List.of(entityId), o, SolFieldPlan.FULL);
+        if (statements != null) {
+            List<LoadedSequence> loaded = loadEntities(entityType, List.of(entityId), o, SolFieldPlan.FULL,
+                    REPLAY_LOAD_BUDGET);
             return loaded.isEmpty() ? List.of() : loaded.getFirst().records();
         }
         List<EntityRecord> out = new ArrayList<>();
@@ -123,12 +170,11 @@ public class StreamSequenceLoader {
         }
         inner.append(" ORDER BY entity_id LIMIT ").append(Math.max(pageSize, 0) + 1);
         // The bucket count rides along, so a page stays two statements.
-        String sql = "SELECT entity_id, coalesce((SELECT bucket_count FROM entity_type_configs WHERE entity_type = ?), "
-                + DEFAULT_BUCKETS + ") AS bucket_count FROM (" + inner + ") ORDER BY entity_id";
+        String sql = "SELECT entity_id, " + BUCKET_COUNT + " AS bucket_count FROM (" + inner + ") ORDER BY entity_id";
         record Ids(List<String> ids, int buckets) {}
         Ids found;
         try {
-            found = sol.query(new SqlQuery(sql, binds), rs -> {
+            found = statements.run(new SqlQuery(sql, binds), rs -> {
                 List<String> ids = new ArrayList<>();
                 int buckets = DEFAULT_BUCKETS;
                 while (rs.next()) {
@@ -136,7 +182,7 @@ public class StreamSequenceLoader {
                     buckets = rs.getInt(2);
                 }
                 return new Ids(ids, buckets);
-            });
+            }, null);
         } catch (UpstreamUnavailableException e) {
             if (isMissingTable(e)) return new SequencePage(List.of(), null, false);
             throw e;
@@ -144,31 +190,83 @@ public class StreamSequenceLoader {
         boolean hasMore = found.ids().size() > pageSize;
         List<String> ids = hasMore ? found.ids().subList(0, pageSize) : found.ids();
         if (ids.isEmpty()) return new SequencePage(List.of(), null, false);
-        return new SequencePage(rows(entityType, ids, found.buckets(), o, plan), ids.getLast(), hasMore);
+        bucketCounts.put(entityType, found.buckets());
+        return new SequencePage(rows(entityType, ids, found.buckets(), false, o, plan, null).sequences(),
+                ids.getLast(), hasMore);
     }
 
-    /** The given entities' events, in {@code entityIds} order; entities without events in the window are omitted. */
+    /**
+     * The given entities' events, in {@code entityIds} order; entities without events in the window are omitted.
+     * Retried on transient object-store errors; each statement has the executor's own timeout.
+     */
     public List<LoadedSequence> loadEntities(String entityType, List<String> entityIds, LoadOptions o, SolFieldPlan plan) {
-        String table = table(entityType);
+        return loadEntities(entityType, entityIds, o, plan, null);
+    }
+
+    private List<LoadedSequence> loadEntities(String entityType, List<String> entityIds, LoadOptions o, SolFieldPlan plan,
+                                              Duration budget) {
+        table(entityType);
         if (entityIds.isEmpty()) return List.of();
-        int buckets = sol.query(new SqlQuery(
-                "SELECT bucket_count FROM entity_type_configs WHERE entity_type = ?", List.of(entityType)),
-                rs -> rs.next() ? rs.getInt(1) : DEFAULT_BUCKETS);
-        List<LoadedSequence> loaded;
-        try {
-            loaded = rows(entityType, entityIds, buckets, o, plan);
-        } catch (UpstreamUnavailableException e) {
-            if (isMissingTable(e)) return List.of();
-            throw e;
-        }
+        List<String> ids = List.copyOf(new LinkedHashSet<>(entityIds));
+        List<LoadedSequence> loaded = withObjectStoreRetry("sequence load:" + entityType, () -> {
+            try {
+                return rowsLearningBuckets(entityType, ids, o, plan, budget);
+            } catch (UpstreamUnavailableException e) {
+                if (isMissingTable(e)) return List.of();
+                throw e;
+            }
+        });
         Map<String, LoadedSequence> byId = new LinkedHashMap<>();
         loaded.forEach(s -> byId.put(s.entityId(), s));
         List<LoadedSequence> out = new ArrayList<>();
-        for (String id : new LinkedHashSet<>(entityIds)) {
+        for (String id : ids) {
             LoadedSequence s = byId.get(id);
             if (s != null) out.add(s);
         }
         return out;
+    }
+
+    /**
+     * One statement in the usual case: the rows query prunes to the buckets of the last bucket count seen for the type
+     * and also returns the configured count; only when that differs (first load of a type with a non-default count, or a
+     * changed count) does it run again with the configured one.
+     */
+    private List<LoadedSequence> rowsLearningBuckets(String entityType, List<String> ids, LoadOptions o, SolFieldPlan plan,
+                                                     Duration budget) {
+        int guess = bucketCounts.getOrDefault(entityType, DEFAULT_BUCKETS);
+        Rows rows = rows(entityType, ids, guess, true, o, plan, budget);
+        if (rows.configuredBuckets() != guess) {
+            bucketCounts.put(entityType, rows.configuredBuckets());
+            rows = rows(entityType, ids, rows.configuredBuckets(), true, o, plan, budget);
+        }
+        return rows.sequences();
+    }
+
+    /**
+     * Runs {@code load} again on a transient object-store error, as {@code TopicReplayService.withObjectStoreRetry}
+     * does (same predicate, attempts and backoff), without its shared-connection healing: SOL loads never use it.
+     */
+    private <T> T withObjectStoreRetry(String description, Supplier<T> load) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return load.get();
+            } catch (RuntimeException e) {
+                if (!TopicReplayService.isTransientObjectStoreError(e)
+                        || attempt >= TopicReplayService.OBJECT_STORE_RETRY_ATTEMPTS) {
+                    throw e;
+                }
+                log.warn("{}: transient object-store error on attempt {}/{}, retrying: {}", description, attempt,
+                        TopicReplayService.OBJECT_STORE_RETRY_ATTEMPTS, rootMessage(e));
+                backoff.accept(TopicReplayService.computeBackoffMs(
+                        TopicReplayService.OBJECT_STORE_RETRY_BASE_DELAY_MS, attempt));
+            }
+        }
+    }
+
+    private static String rootMessage(Throwable e) {
+        Throwable t = e;
+        while (t.getCause() != null) t = t.getCause();
+        return String.valueOf(t.getMessage());
     }
 
     /** Distinct entities with at least one event in the window and types; 0 when the table is missing. */
@@ -178,7 +276,7 @@ public class StreamSequenceLoader {
                 .append(" WHERE 1=1");
         appendWindow(sql, binds, o);
         try {
-            return sol.query(new SqlQuery(sql.toString(), binds), rs -> rs.next() ? rs.getLong(1) : 0L);
+            return statements.run(new SqlQuery(sql.toString(), binds), rs -> rs.next() ? rs.getLong(1) : 0L, null);
         } catch (UpstreamUnavailableException e) {
             if (isMissingTable(e)) return 0;
             throw e;
@@ -187,23 +285,31 @@ public class StreamSequenceLoader {
 
     /** The lake's current snapshot id. */
     public long snapshotId() {
-        return sol.query(new SqlQuery("SELECT id FROM lake.current_snapshot()", List.of()), rs -> {
+        return statements.run(new SqlQuery("SELECT id FROM lake.current_snapshot()", List.of()), rs -> {
             if (!rs.next()) throw new SQLException("no current snapshot");
             return rs.getLong(1);
-        });
+        }, null);
     }
 
     // -------------------------------------------------------------------------
     // Rows
     // -------------------------------------------------------------------------
 
+    /** The rows of one load and, when asked for, the type's configured bucket count. */
+    private record Rows(int configuredBuckets, List<LoadedSequence> sequences) {}
+
+    /** A loaded row; {@code needsRaw} when a picked value is JSON that DuckDB reads but the payload mapper rejects. */
+    private record Row(EntityRecord record, boolean needsRaw) {}
+
     /**
      * All events of {@code ids} in one statement, grouped by entity in {@code entity_id} order. Matches the per-entity
      * replay query: window and types in WHERE, then dedup on (topic, partition, offset) keeping the latest recorded
-     * copy, ordered by (kafka_timestamp, recorded_at, topic, partition, offset).
+     * copy, ordered by (kafka_timestamp, recorded_at, topic, partition, offset). Prunes to the buckets of {@code ids}
+     * under {@code bucketCount}; with {@code withConfig} the statement also returns the configured count (one row with
+     * NULL columns when nothing matches).
      */
-    private List<LoadedSequence> rows(String entityType, List<String> ids, int bucketCount, LoadOptions o,
-                                      SolFieldPlan plan) {
+    private Rows rows(String entityType, List<String> ids, int bucketCount, boolean withConfig, LoadOptions o,
+                      SolFieldPlan plan, Duration budget) {
         List<Object> binds = new ArrayList<>();
         StringBuilder sql = new StringBuilder("SELECT entity_id, message_type, topic, kafka_partition, kafka_offset, ")
                 .append("kafka_timestamp, recorded_at, ").append(KafkaKeyText.SQL).append(" AS kafka_key, headers, ");
@@ -221,28 +327,95 @@ public class StreamSequenceLoader {
         } else {
             sql.append("kafka_value");
         }
-        sql.append(" FROM ").append(table(entityType)).append(" WHERE entity_id IN (")
-                .append(String.join(", ", Collections.nCopies(ids.size(), "?"))).append(')');
+        sql.append(" FROM ").append(table(entityType));
+        appendEntityFilter(sql, binds, entityType, ids, bucketCount, o);
+        sql.append(QUALIFY_LATEST_COPY);
+        String order = " ORDER BY entity_id, kafka_timestamp, recorded_at, topic, kafka_partition, kafka_offset";
+        String statement;
+        if (withConfig) {
+            binds.addFirst(entityType);
+            statement = "SELECT cfg.bucket_count AS cfg_buckets, r.* FROM (SELECT " + BUCKET_COUNT
+                    + " AS bucket_count) cfg LEFT JOIN (" + sql + ") r ON true" + order;
+        } else {
+            statement = sql + order;
+        }
+        boolean picks = narrow && !plan.payloadKeys().isEmpty();
+        record Fetched(int configured, List<Row> rows) {}
+        Fetched fetched = statements.run(new SqlQuery(statement, binds), rs -> {
+            int configured = bucketCount;
+            List<Row> out = new ArrayList<>();
+            while (rs.next()) {
+                if (withConfig) configured = rs.getInt("cfg_buckets");
+                if (rs.getString("entity_id") == null) continue;   // the config row of an empty result
+                if (!narrow) {
+                    out.add(new Row(record(rs, encode(rs.getBytes("kafka_value"))), false));
+                } else {
+                    String value = value(rs, plan.payloadKeys(), picks);
+                    out.add(value == null && rs.getBoolean("v_obj")
+                            ? new Row(record(rs, null), true) : new Row(record(rs, value), false));
+                }
+            }
+            return new Fetched(configured, out);
+        }, budget);
+        List<EntityRecord> records = withRawValues(entityType, ids, bucketCount, o, fetched.rows(), budget);
+        Map<String, List<EntityRecord>> byEntity = new LinkedHashMap<>();
+        for (EntityRecord r : records) byEntity.computeIfAbsent(r.entityId(), k -> new ArrayList<>()).add(r);
+        List<LoadedSequence> out = new ArrayList<>(byEntity.size());
+        byEntity.forEach((id, rs) -> out.add(new LoadedSequence(id, rs, ixDims(rs, plan))));
+        return new Rows(fetched.configured(), out);
+    }
+
+    /**
+     * Fills in the raw value of the rows whose narrowed picks the payload mapper can't read (DuckDB accepts a few
+     * spellings Jackson doesn't, such as {@code nan}): the full load would see the raw value there too. Rare, so
+     * one more statement only when there are such rows.
+     */
+    private List<EntityRecord> withRawValues(String entityType, List<String> ids, int bucketCount, LoadOptions o,
+                                             List<Row> rows, Duration budget) {
+        List<Row> missing = rows.stream().filter(Row::needsRaw).toList();
+        if (missing.isEmpty()) return rows.stream().map(Row::record).toList();
+        List<Object> binds = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("SELECT entity_id, topic, kafka_partition, kafka_offset, kafka_value FROM ")
+                .append(table(entityType));
+        appendEntityFilter(sql, binds, entityType, ids, bucketCount, o);
+        sql.append(" AND (");
+        for (int i = 0; i < missing.size(); i++) {
+            EntityRecord r = missing.get(i).record();
+            sql.append(i == 0 ? "" : " OR ").append("(entity_id = ? AND topic = ? AND kafka_partition = ? AND kafka_offset = ?)");
+            binds.addAll(List.of(r.entityId(), r.topic(), r.partition(), r.offset()));
+        }
+        sql.append(')').append(QUALIFY_LATEST_COPY);
+        Map<String, String> raw = statements.run(new SqlQuery(sql.toString(), binds), rs -> {
+            Map<String, String> out = new HashMap<>();
+            while (rs.next()) {
+                out.put(position(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getLong(4)),
+                        encode(rs.getBytes(5)));
+            }
+            return out;
+        }, budget);
+        List<EntityRecord> out = new ArrayList<>(rows.size());
+        for (Row row : rows) {
+            EntityRecord r = row.record();
+            out.add(!row.needsRaw() ? r : new EntityRecord(r.entityId(), r.messageType(), r.topic(), r.partition(),
+                    r.offset(), r.timestamp(), r.recordedAt(), r.key(),
+                    raw.get(position(r.entityId(), r.topic(), r.partition(), r.offset())), r.headers()));
+        }
+        return out;
+    }
+
+    private static String position(String entityId, String topic, int partition, long offset) {
+        return entityId + '\u0000' + topic + '\u0000' + partition + '\u0000' + offset;
+    }
+
+    /** {@code WHERE} the entities of {@code ids}, pruned to their buckets, in the window and types. */
+    private static void appendEntityFilter(StringBuilder sql, List<Object> binds, String entityType, List<String> ids,
+                                           int bucketCount, LoadOptions o) {
+        sql.append(" WHERE entity_id IN (").append(String.join(", ", Collections.nCopies(ids.size(), "?"))).append(')');
         binds.addAll(ids);
         TreeSet<Integer> buckets = new TreeSet<>();
         for (String id : ids) buckets.add(MessageRouter.computeBucket(entityType, id, bucketCount));
         sql.append(" AND bucket IN (").append(String.join(", ", buckets.stream().map(String::valueOf).toList())).append(')');
         appendWindow(sql, binds, o);
-        sql.append(" QUALIFY row_number() OVER (PARTITION BY entity_id, topic, kafka_partition::BIGINT, kafka_offset")
-                .append(" ORDER BY recorded_at DESC) = 1")
-                .append(" ORDER BY entity_id, kafka_timestamp, recorded_at, topic, kafka_partition, kafka_offset");
-        boolean picks = narrow && !plan.payloadKeys().isEmpty();
-        Map<String, List<EntityRecord>> byEntity = sol.query(new SqlQuery(sql.toString(), binds), rs -> {
-            Map<String, List<EntityRecord>> out = new LinkedHashMap<>();
-            while (rs.next()) {
-                EntityRecord r = record(rs, narrow ? value(rs, plan.payloadKeys(), picks) : encode(rs.getBytes("kafka_value")));
-                out.computeIfAbsent(r.entityId(), k -> new ArrayList<>()).add(r);
-            }
-            return out;
-        });
-        List<LoadedSequence> out = new ArrayList<>(byEntity.size());
-        byEntity.forEach((id, records) -> out.add(new LoadedSequence(id, records, ixDims(records, plan))));
-        return out;
     }
 
     /** The {@code ix_} dims of each record: none are read yet (index fields come with {@code IndexFieldColumns}). */
@@ -266,7 +439,10 @@ public class StreamSequenceLoader {
                 headers.isEmpty() ? null : headers);
     }
 
-    /** The narrowed payload: a JSON object of the picked keys present, or the raw value when it is no JSON object. */
+    /**
+     * The narrowed payload: a JSON object of the picked keys present, or the raw value when it is no JSON object;
+     * {@code null} for an object when a picked value is one the payload mapper can't read.
+     */
     private static String value(ResultSet rs, List<String> keys, boolean hasPicks) throws SQLException {
         if (!rs.getBoolean("v_obj")) return encode(rs.getBytes("kafka_value"));
         StringBuilder obj = new StringBuilder("{");
@@ -276,11 +452,22 @@ public class StreamSequenceLoader {
             for (int i = 0; i < keys.size(); i++) {
                 Object v = picked[i];
                 if (v == null) continue;
+                if (!readable(v.toString())) return null;
                 if (obj.length() > 1) obj.append(',');
                 obj.append(JSON.writeValueAsString(keys.get(i))).append(':').append(v);
             }
         }
         return encode(obj.append('}').toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Whether the payload mapper (the adapter's, as lenient as it is) reads {@code json}. */
+    private static boolean readable(String json) {
+        try {
+            EntityRecordAdapter.payloadMapper().readTree(json);
+            return true;
+        } catch (JacksonException e) {
+            return false;
+        }
     }
 
     private static String encode(byte[] bytes) {
