@@ -21,10 +21,57 @@ describe('cassettesApi.solExamples', () => {
       maxSequences: 500, speed: 2, messageTypes: ['a'], params: { cap: '2s' }, signal: ctrl.signal,
     })
     const [url, init] = fetchMock.mock.calls[0]
-    expect(String(url)).toMatch(/\/cassettes\/entities\/order\/sol-examples$/)
+    expect(String(url)).toMatch(/\/cassettes\/entities\/order\/sol-examples\?requestId=[0-9a-f-]{36}$/)
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body)).toEqual({ query: 'q', maxSequences: 500, speed: 2, messageTypes: ['a'], params: { cap: '2s' } })
     expect(init.signal).toBe(ctrl.signal)
+  })
+
+  /** A fetch whose GET-like preview never answers until aborted; cancel POSTs answer 204. */
+  function pendingPreview() {
+    const fn = vi.fn((href: string, init?: RequestInit) => {
+      if (String(href).includes('/timeline/requests/')) return Promise.resolve(new Response(null, { status: 204 }))
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        void resolve
+      })
+    })
+    vi.stubGlobal('fetch', fn)
+    return fn
+  }
+  const requestIdOf = (href: string) => new URL(href).searchParams.get('requestId')
+  const cancels = (fn: ReturnType<typeof vi.fn>) =>
+    fn.mock.calls.filter(([href]) => String(href).includes('/timeline/requests/'))
+
+  it('cancels an aborted preview on the server with the same request id', async () => {
+    const fn = pendingPreview()
+    const ctrl = new AbortController()
+    const pending = cassettesApi.solExamples('order', 'q', { signal: ctrl.signal })
+    const id = requestIdOf(fn.mock.calls[0][0] as string)
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+
+    const sent = cancels(fn)
+    expect(sent).toHaveLength(1)
+    const [href, init] = sent[0] as [string, RequestInit]
+    expect(new URL(href).pathname).toBe(`/v1/timeline/requests/${id}/cancel`)
+    expect(init.method).toBe('POST')
+    expect(init.keepalive).toBe(true)
+  })
+
+  it('sends no cancel once the preview has answered, nor a request id without a signal', async () => {
+    const fetchMock = vi.fn((_href: string, _init?: RequestInit) =>
+      Promise.resolve(json(200, { totalSequences: 0, matchedSequences: 0, model: [], examples: [] })))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctrl = new AbortController()
+    await cassettesApi.solExamples('order', 'q', { signal: ctrl.signal })
+    ctrl.abort()
+    await cassettesApi.solExamples('order', 'q')
+
+    expect(cancels(fetchMock)).toHaveLength(0)
+    expect(requestIdOf(fetchMock.mock.calls[1][0] as string)).toBeNull()
   })
 
   it.each([

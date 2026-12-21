@@ -56,7 +56,7 @@ public class StreamTimelineController {
      * CORS-simple (no preflight per URL).
      */
     public static final String REQUEST_ID_PARAM = "requestId";
-    private static final String REQUEST_ID_DESCRIPTION = "Optional UUID naming this request, so the client can cancel it "
+    public static final String REQUEST_ID_DESCRIPTION = "Optional UUID naming this request, so the client can cancel it "
             + "with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. "
             + "Not part of the query: leave it out of cache keys.";
 
@@ -100,7 +100,7 @@ public class StreamTimelineController {
     }
 
     /** Null when absent; a UUID that round-trips through {@link UUID#fromString}, else 400. */
-    static UUID parseRequestId(String value) {
+    public static UUID parseRequestId(String value) {
         if (value == null) return null;
         try {
             UUID id = UUID.fromString(value);
@@ -315,8 +315,8 @@ public class StreamTimelineController {
     }
 
     @Operation(summary = "Cancel a timeline read",
-            description = "Cancels the running density, events, values, range, fields or header-keys request sent with "
-                    + "requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, "
+            description = "Cancels the running density, events, values, range, fields or header-keys request, or SOL "
+                    + "preview (POST /cassettes/entities/{type}/sol-examples), sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, "
                     + "finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known "
                     + "only to its requester, and cancelling only aborts a read; see docs/security.md).")
     @ApiResponse(responseCode = "204", description = "Always, whether or not a request was cancelled")

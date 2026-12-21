@@ -142,6 +142,13 @@ public class CassetteController {
     private final ReplayTargetTopics        targetTopics;
     private final PortraitService           portraitService;
     private final com.joxette.streams.SolIndexFields solIndexFields;
+    /** SOL previews the browser cancels by request id, as timeline reads ({@code POST /timeline/requests/{id}/cancel}). */
+    private com.joxette.timeline.TimelineRequests timelineRequests = new com.joxette.timeline.TimelineRequests();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTimelineRequests(com.joxette.timeline.TimelineRequests timelineRequests) {
+        if (timelineRequests != null) this.timelineRequests = timelineRequests;
+    }
 
     public CassetteController(
             TopicReplayService topicService,
@@ -2711,11 +2718,14 @@ public class CassetteController {
                       "per-pattern-element `segments` with recorded (`originalMs`) and replayed " +
                       "(`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; " +
                       "model rows carry `kind`, `element`, source range and median/p90 recorded time. " +
-                      "Entities are scanned in pages of 100 by `entity_id`, cached by lake snapshot; " +
-                      "`entityTotal` is the number of entities with events in the window and types."
+                      "Entities are scanned in pages of 100 by `entity_id`, cached for up to " +
+                      "`joxette.sol.preview-cache-max-age` (default 60 s; dropped when the type's rows are erased, " +
+                      "truncated or retained); `entityTotal` is the number of entities with events in the window " +
+                      "and types. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
+        @ApiResponse(responseCode = "503", description = "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out"),
         @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION)"),
         @ApiResponse(responseCode = "404", description = "Entity type not found"),
         @ApiResponse(responseCode = "500", description = "Database error")
@@ -2726,8 +2736,11 @@ public class CassetteController {
     public SolMatchService.SolBatchResult solExamples(
             @Parameter(description = "Entity type name (must match `[a-z][a-z0-9_]*`)", required = true, example = "order")
             @PathVariable String entityType,
-            @Valid @RequestBody SolExamplesRequest req
+            @Valid @RequestBody SolExamplesRequest req,
+            @Parameter(description = com.joxette.timeline.StreamTimelineController.REQUEST_ID_DESCRIPTION)
+            @RequestParam(required = false) String requestId
     ) throws SQLException {
+        java.util.UUID id = com.joxette.timeline.StreamTimelineController.parseRequestId(requestId);
         int maxSequences = req.maxSequences() != null
                 ? Math.min(req.maxSequences(), 5_000) : SolMatchService.DEFAULT_MAX_SEQUENCES;
         int exampleLimit = req.exampleLimit() != null
@@ -2739,9 +2752,9 @@ public class CassetteController {
         var options = new com.joxette.streams.StreamSequenceLoader.LoadOptions(
                 req.from(), req.to(),
                 req.messageTypes() == null || req.messageTypes().isEmpty() ? null : req.messageTypes());
-        return solMatchService.matchAcrossEntities(entityType,
-                com.sol.parser.SolParser.parseProgram(req.query()), req.params(), options, speed,
-                maxSequences, exampleLimit);
+        var program = com.sol.parser.SolParser.parseProgram(req.query());
+        return timelineRequests.run(id, () -> solMatchService.matchAcrossEntities(entityType, program, req.params(),
+                options, speed, maxSequences, exampleLimit));
     }
 
     // =========================================================================

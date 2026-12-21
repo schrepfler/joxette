@@ -10,6 +10,25 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
  */
 export const API_V1_BASE = `${API_BASE}/v1`
 
+/**
+ * The query parameter naming a cancellable read (timeline reads, the SOL preview), so the server can stop it when the
+ * browser abandons it (`POST /timeline/requests/{id}/cancel`). A query parameter, not a header: a custom header would
+ * make every cross-origin request preflighted. Added to the URL after any cache key was derived.
+ */
+export const REQUEST_ID_PARAM = 'requestId'
+
+/**
+ * Tells the server to stop request `id`; best effort. A CORS-simple POST (no body, no headers, so no preflight and no
+ * API key needed), `keepalive` so it outlives a page being left.
+ */
+export function cancelOnServer(id: string): void {
+  try {
+    fetch(`${API_V1_BASE}/timeline/requests/${id}/cancel`, { method: 'POST', keepalive: true }).catch(() => {})
+  } catch {
+    // never let a cancel fail the caller
+  }
+}
+
 // ---- Types ----
 
 export interface TopicConfig {
@@ -778,12 +797,27 @@ export const cassettesApi = {
   /** Run a SOL query across many entity sequences — examples-pane data. */
   solExamples: async (entityType: string, query: string, opts: SolExamplesOptions = {}): Promise<SolBatchResult> => {
     const { signal, ...rest } = opts
-    const res = await fetch(`${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, ...rest }),
-      signal,
-    })
+    let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`
+    // with a signal the request carries an id, and aborting it before the response arrives stops it on the server too
+    let onAbort: (() => void) | null = null
+    if (signal) {
+      const id = crypto.randomUUID()
+      href += `?${REQUEST_ID_PARAM}=${id}`
+      onAbort = () => cancelOnServer(id)
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    let res: Response
+    try {
+      res = await fetch(href, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, ...rest }),
+        signal,
+      })
+    } finally {
+      // the response (or a failure) has arrived: nothing left to cancel
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    }
     if (!res.ok) throw await problemFrom(res)
     return res.json() as Promise<SolBatchResult>
   },

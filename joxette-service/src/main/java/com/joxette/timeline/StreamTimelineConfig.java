@@ -41,6 +41,15 @@ public class StreamTimelineConfig {
         return new StreamQueryExecutor(base, Duration.ofSeconds(30), 2);
     }
 
+    /**
+     * A stream replay's per-entity SOL loads ({@code StreamSequenceLoader#load}): their own two slots, so previews on
+     * {@code solQueryExecutor} can't delay a running replay's sends; each load has the replay's 5 min budget.
+     */
+    @Bean(destroyMethod = "close")
+    public StreamQueryExecutor solReplayQueryExecutor(@Qualifier("streamsDuckDbConnection") Connection base) {
+        return new StreamQueryExecutor(base, com.joxette.streams.StreamSequenceLoader.REPLAY_LOAD_BUDGET, 2);
+    }
+
     /** Timeline reads the browser can cancel by request id. */
     @Bean
     public TimelineRequests timelineRequests() {

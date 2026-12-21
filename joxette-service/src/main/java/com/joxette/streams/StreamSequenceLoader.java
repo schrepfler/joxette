@@ -51,9 +51,10 @@ import java.util.function.Supplier;
  * The one place a SOL stream's entity sequence is loaded, so the preview and the replay
  * cannot disagree about which events a query sees.
  *
- * <p>Batched loads ({@link #loadPage}, {@link #loadEntities}) run on the {@code solQueryExecutor} (per-query
- * duplicates of the streams connection), never on the shared connection: one statement picks a page of entity ids,
- * one more loads all their rows. They return, entity by entity, what {@link EntityReplayService}'s ASC per-entity
+ * <p>Batched loads ({@link #loadPage}, {@link #loadEntities}, {@link #countEntities}: the preview's) run on the
+ * {@code solQueryExecutor}, a stream replay's {@link #load} on the {@code solReplayQueryExecutor} (both per-query
+ * duplicates of the streams connection, never the shared connection), so previews can't hold up a running replay: one
+ * statement picks a page of entity ids, one more loads all their rows. They return, entity by entity, what {@link EntityReplayService}'s ASC per-entity
  * query with dedup {@code OFFSET} returns.
  */
 @Component
@@ -101,7 +102,7 @@ public class StreamSequenceLoader {
             " QUALIFY row_number() OVER (PARTITION BY entity_id, topic, kafka_partition::BIGINT, kafka_offset"
                     + " ORDER BY recorded_at DESC) = 1";
     /** A stream replay loads one whole entity in one statement; it gets longer than a preview's statements. */
-    static final Duration REPLAY_LOAD_BUDGET = Duration.ofMinutes(5);
+    public static final Duration REPLAY_LOAD_BUDGET = Duration.ofMinutes(5);
     private static final Logger log = LoggerFactory.getLogger(StreamSequenceLoader.class);
 
     /** How the loader runs its statements; a seam for tests. {@code budget} null = the executor's own timeout. */
@@ -110,7 +111,10 @@ public class StreamSequenceLoader {
     }
 
     private final EntityReplayService entities;
+    /** The preview's loads. */
     private final Statements statements;
+    /** A stream replay's loads ({@link #load}). */
+    private final Statements replayStatements;
     private final LongConsumer backoff;
     /** The metadata index's stamps; null = {@code ix_} dims always come from the extractor. */
     private final StampRegistry stamps;
@@ -128,20 +132,34 @@ public class StreamSequenceLoader {
         this(entities, sol == null ? null : on(sol), TopicReplayService::sleepBackoff);
     }
 
+    /** One executor for preview and replay loads (tests). */
+    public StreamSequenceLoader(EntityReplayService entities, StreamQueryExecutor sol, StampRegistry stamps,
+                                JoxetteProperties properties) {
+        this(entities, sol, sol, stamps, properties);
+    }
+
     @Autowired
     public StreamSequenceLoader(EntityReplayService entities, @Qualifier("solQueryExecutor") StreamQueryExecutor sol,
+                                @Qualifier("solReplayQueryExecutor") StreamQueryExecutor solReplay,
                                 StampRegistry stamps, JoxetteProperties properties) {
-        this(entities, sol == null ? null : on(sol), TopicReplayService::sleepBackoff, stamps, properties.getIndex());
+        this(entities, sol == null ? null : on(sol), solReplay == null ? null : on(solReplay),
+                TopicReplayService::sleepBackoff, stamps, properties.getIndex());
     }
 
     StreamSequenceLoader(EntityReplayService entities, Statements statements, LongConsumer backoff) {
-        this(entities, statements, backoff, null, null);
+        this(entities, statements, statements, backoff, null, null);
     }
 
     StreamSequenceLoader(EntityReplayService entities, Statements statements, LongConsumer backoff, StampRegistry stamps,
                          JoxetteProperties.Index index) {
+        this(entities, statements, statements, backoff, stamps, index);
+    }
+
+    StreamSequenceLoader(EntityReplayService entities, Statements statements, Statements replayStatements,
+                         LongConsumer backoff, StampRegistry stamps, JoxetteProperties.Index index) {
         this.entities = entities;
         this.statements = statements;
+        this.replayStatements = replayStatements;
         this.backoff = backoff;
         this.stamps = stamps;
         this.index = index;
@@ -170,8 +188,9 @@ public class StreamSequenceLoader {
      */
     public LoadedSequence load(String entityType, String entityId, LoadOptions o, SolFieldPlan plan)
             throws SQLException {
-        if (statements != null) {
-            List<LoadedSequence> loaded = loadEntities(entityType, List.of(entityId), o, plan, REPLAY_LOAD_BUDGET);
+        if (replayStatements != null) {
+            List<LoadedSequence> loaded = loadEntities(replayStatements, entityType, List.of(entityId), o, plan,
+                    REPLAY_LOAD_BUDGET);
             return loaded.isEmpty() ? new LoadedSequence(entityId, List.of(), List.of()) : loaded.getFirst();
         }
         List<EntityRecord> out = new ArrayList<>();
@@ -217,7 +236,7 @@ public class StreamSequenceLoader {
         List<String> ids = hasMore ? found.ids().subList(0, pageSize) : found.ids();
         if (ids.isEmpty()) return new SequencePage(List.of(), null, false);
         bucketCounts.put(entityType, found.buckets());
-        return new SequencePage(rows(entityType, ids, found.buckets(), false, o, plan, null).sequences(),
+        return new SequencePage(rows(statements, entityType, ids, found.buckets(), false, o, plan, null).sequences(),
                 ids.getLast(), hasMore);
     }
 
@@ -226,17 +245,17 @@ public class StreamSequenceLoader {
      * Retried on transient object-store errors; each statement has the executor's own timeout.
      */
     public List<LoadedSequence> loadEntities(String entityType, List<String> entityIds, LoadOptions o, SolFieldPlan plan) {
-        return loadEntities(entityType, entityIds, o, plan, null);
+        return loadEntities(statements, entityType, entityIds, o, plan, null);
     }
 
-    private List<LoadedSequence> loadEntities(String entityType, List<String> entityIds, LoadOptions o, SolFieldPlan plan,
-                                              Duration budget) {
+    private List<LoadedSequence> loadEntities(Statements on, String entityType, List<String> entityIds, LoadOptions o,
+                                              SolFieldPlan plan, Duration budget) {
         table(entityType);
         if (entityIds.isEmpty()) return List.of();
         List<String> ids = List.copyOf(new LinkedHashSet<>(entityIds));
         List<LoadedSequence> loaded = withObjectStoreRetry("sequence load:" + entityType, () -> {
             try {
-                return rowsLearningBuckets(entityType, ids, o, plan, budget);
+                return rowsLearningBuckets(on, entityType, ids, o, plan, budget);
             } catch (UpstreamUnavailableException e) {
                 if (isMissingTable(e)) return List.of();
                 throw e;
@@ -257,13 +276,13 @@ public class StreamSequenceLoader {
      * and also returns the configured count; only when that differs (first load of a type with a non-default count, or a
      * changed count) does it run again with the configured one.
      */
-    private List<LoadedSequence> rowsLearningBuckets(String entityType, List<String> ids, LoadOptions o, SolFieldPlan plan,
-                                                     Duration budget) {
+    private List<LoadedSequence> rowsLearningBuckets(Statements on, String entityType, List<String> ids, LoadOptions o,
+                                                     SolFieldPlan plan, Duration budget) {
         int guess = bucketCounts.getOrDefault(entityType, DEFAULT_BUCKETS);
-        Rows rows = rows(entityType, ids, guess, true, o, plan, budget);
+        Rows rows = rows(on, entityType, ids, guess, true, o, plan, budget);
         if (rows.configuredBuckets() != guess) {
             bucketCounts.put(entityType, rows.configuredBuckets());
-            rows = rows(entityType, ids, rows.configuredBuckets(), true, o, plan, budget);
+            rows = rows(on, entityType, ids, rows.configuredBuckets(), true, o, plan, budget);
         }
         return rows.sequences();
     }
@@ -329,8 +348,8 @@ public class StreamSequenceLoader {
      * under {@code bucketCount}; with {@code withConfig} the statement also returns the configured count (one row with
      * NULL columns when nothing matches).
      */
-    private Rows rows(String entityType, List<String> ids, int bucketCount, boolean withConfig, LoadOptions o,
-                      SolFieldPlan plan, Duration budget) {
+    private Rows rows(Statements on, String entityType, List<String> ids, int bucketCount, boolean withConfig,
+                      LoadOptions o, SolFieldPlan plan, Duration budget) {
         List<Object> binds = new ArrayList<>();
         StringBuilder sql = new StringBuilder("SELECT entity_id, message_type, topic, kafka_partition, kafka_offset, ")
                 .append("kafka_timestamp, recorded_at, ").append(KafkaKeyText.SQL).append(" AS kafka_key, headers, ");
@@ -364,7 +383,7 @@ public class StreamSequenceLoader {
         }
         boolean picks = narrow && !plan.payloadKeys().isEmpty();
         record Fetched(int configured, List<Row> rows) {}
-        Fetched fetched = statements.run(new SqlQuery(statement, binds), rs -> {
+        Fetched fetched = on.run(new SqlQuery(statement, binds), rs -> {
             int configured = bucketCount;
             List<Row> out = new ArrayList<>();
             while (rs.next()) {
@@ -383,7 +402,7 @@ public class StreamSequenceLoader {
             }
             return new Fetched(configured, out);
         }, budget);
-        List<EntityRecord> records = withRawValues(entityType, ids, bucketCount, o, fetched.rows(), budget);
+        List<EntityRecord> records = withRawValues(on, entityType, ids, bucketCount, o, fetched.rows(), budget);
         Map<String, LoadedSequence> byEntity = new LinkedHashMap<>();
         for (int i = 0; i < records.size(); i++) {
             EntityRecord r = records.get(i);
@@ -403,8 +422,8 @@ public class StreamSequenceLoader {
      * spellings Jackson doesn't, such as {@code nan}): the full load would see the raw value there too. Rare, so
      * one more statement only when there are such rows.
      */
-    private List<EntityRecord> withRawValues(String entityType, List<String> ids, int bucketCount, LoadOptions o,
-                                             List<Row> rows, Duration budget) {
+    private List<EntityRecord> withRawValues(Statements on, String entityType, List<String> ids, int bucketCount,
+                                             LoadOptions o, List<Row> rows, Duration budget) {
         List<Row> missing = rows.stream().filter(Row::needsRaw).toList();
         if (missing.isEmpty()) return rows.stream().map(Row::record).toList();
         List<Object> binds = new ArrayList<>();
@@ -418,7 +437,7 @@ public class StreamSequenceLoader {
             binds.addAll(List.of(r.entityId(), r.topic(), r.partition(), r.offset()));
         }
         sql.append(')').append(QUALIFY_LATEST_COPY);
-        Map<String, String> raw = statements.run(new SqlQuery(sql.toString(), binds), rs -> {
+        Map<String, String> raw = on.run(new SqlQuery(sql.toString(), binds), rs -> {
             Map<String, String> out = new HashMap<>();
             while (rs.next()) {
                 out.put(position(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getLong(4)),

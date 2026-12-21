@@ -455,6 +455,28 @@ class StreamSequenceLoaderBatchTest {
         assertThat(flaky.budgets).isNotEmpty().containsOnlyNulls();
     }
 
+    /** Stream replay loads run on their own executor (solReplayQueryExecutor); preview loads never touch it. */
+    @Test
+    void replayLoadsUseTheReplayStatementsAndPreviewLoadsThePreviewOnes() throws Exception {
+        baseFixture();
+        Flaky preview = new Flaky(0, null);
+        Flaky replay = new Flaky(0, null);
+        StreamSequenceLoader l = new StreamSequenceLoader(service, preview, replay, backoffs::add, null, null);
+        LoadOptions o = new LoadOptions(null, null, null);
+
+        assertThat(l.load(TYPE, "e1", o)).isEqualTo(reference("e1", o));
+        l.load(TYPE, "e2", o, SolFieldPlan.FULL);
+        assertThat(preview.budgets).isEmpty();
+        assertThat(replay.budgets).isNotEmpty();
+
+        replay.budgets.clear();
+        l.loadPage(TYPE, o, SolFieldPlan.FULL, null, 100);
+        l.loadEntities(TYPE, List.of("e1"), o, SolFieldPlan.FULL);
+        l.countEntities(TYPE, o);
+        assertThat(replay.budgets).isEmpty();
+        assertThat(preview.budgets).isNotEmpty();
+    }
+
     @Test
     void aChangedBucketCountIsPickedUp() throws Exception {
         baseFixture();
