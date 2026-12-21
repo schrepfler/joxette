@@ -67,12 +67,7 @@ public final class SolFieldRefs {
             }
             case Expr.UnaryOp u -> walk(u.operand(), dims, whole);
             case Expr.FunctionCall f -> f.args().forEach(a -> walk(a, dims, whole));
-            case Expr.ArraySlice a -> {
-                // The parser never builds a DimRef without a dim: a bare Tag[n] / Tag[n:m] is a
-                // slice of events, which can be read whole.
-                whole[0] = true;
-                walk(a.base(), dims, whole);
-            }
+            case Expr.ArraySlice a -> walk(a.base(), dims, whole);
             case Expr.InExpr i -> {
                 walk(i.value(), dims, whole);
                 walk(i.array(), dims, whole);
