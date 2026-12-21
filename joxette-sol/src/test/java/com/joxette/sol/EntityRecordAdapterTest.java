@@ -7,7 +7,9 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -26,5 +28,43 @@ class EntityRecordAdapterTest {
         assertNull(e.dim("pace"));
         assertNull(e.dim("dt"));
         assertEquals("ok", e.dim("status"));
+    }
+
+    private static EntityRecord rec(String json) {
+        String value = json == null ? null : Base64.getUrlEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8));
+        return new EntityRecord("e1", "order_created", "orders", 0, 7,
+                Instant.EPOCH, Instant.EPOCH, null, value, List.of());
+    }
+
+    private static Event adapt(String json, Map<String, Object> extra) {
+        var seq = EntityRecordAdapter.toSequence("e1", List.of(rec(json)), java.util.Collections.singletonList(extra));
+        return seq.events().get(0);
+    }
+
+    @Test
+    void extraDimAppearsOnEvent() {
+        assertEquals("v", adapt("{\"a\":1}", Map.of("ix_x", "v")).dim("ix_x"));
+    }
+
+    @Test
+    void reservedDimBeatsExtraDim() {
+        assertEquals("orders", adapt(null, Map.of("topic", "hijack")).dim("topic"));
+    }
+
+    @Test
+    void extraDimBeatsPayloadKey() {
+        assertEquals("fromIndex", adapt("{\"ix_x\":\"fromPayload\"}", Map.of("ix_x", "fromIndex")).dim("ix_x"));
+    }
+
+    @Test
+    void nullOrEmptyExtraDimsChangeNothing() {
+        assertEquals("ok", adapt("{\"status\":\"ok\"}", null).dim("status"));
+        assertEquals("ok", adapt("{\"status\":\"ok\"}", new HashMap<>()).dim("status"));
+    }
+
+    @Test
+    void mismatchedExtraDimsSizeThrows() {
+        assertThrows(IllegalArgumentException.class,
+                () -> EntityRecordAdapter.toSequence("e1", List.of(rec(null)), List.of()));
     }
 }

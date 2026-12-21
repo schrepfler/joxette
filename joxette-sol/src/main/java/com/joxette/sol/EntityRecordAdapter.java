@@ -31,12 +31,32 @@ public final class EntityRecordAdapter {
     private EntityRecordAdapter() {}
 
     public static Sequence toSequence(String entityId, List<EntityRecord> records) {
-        List<Event> events = records.stream().map(EntityRecordAdapter::toEvent).toList();
+        return toSequence(entityId, records, null);
+    }
+
+    /**
+     * @param extraDims parallel to {@code records}; {@code null} or an empty map means none. Precedence on an
+     *                  event: reserved dims &gt; extra dims &gt; payload keys.
+     */
+    public static Sequence toSequence(String entityId, List<EntityRecord> records,
+                                      List<Map<String, Object>> extraDims) {
+        if (extraDims != null && extraDims.size() != records.size()) {
+            throw new IllegalArgumentException("extraDims size " + extraDims.size()
+                    + " != records size " + records.size());
+        }
+        List<Event> events = new java.util.ArrayList<>(records.size());
+        for (int i = 0; i < records.size(); i++) {
+            events.add(toEvent(records.get(i), extraDims == null ? null : extraDims.get(i)));
+        }
         Map<String, Object> seqDims = Map.of("entity_id", entityId);
         return new Sequence(entityId, events, seqDims);
     }
 
     static Event toEvent(EntityRecord r) {
+        return toEvent(r, null);
+    }
+
+    static Event toEvent(EntityRecord r, Map<String, Object> extra) {
         Map<String, Object> dims = new HashMap<>();
         dims.put("topic",       r.topic());
         dims.put("partition",   r.partition());
@@ -56,6 +76,10 @@ public final class EntityRecordAdapter {
             } catch (Exception ignored) {
                 dims.put("value_raw", r.value());
             }
+        }
+
+        if (extra != null) {
+            extra.forEach((k, v) -> { if (!Event.RESERVED_DIMS.contains(k)) dims.put(k, v); });
         }
 
         String eventName = r.messageType() != null ? r.messageType() : r.topic();
