@@ -83,6 +83,16 @@ use: each event waits its `pace` when set, else `dt / speed` (`dt` recomputed
 from the final order); offsets are the running sum of waits, `total` the last
 offset. `speed` must be a positive finite number.
 
+**Replay to Kafka.** `POST /v1/streams/{id}/replay-to-topic?speed=` replays a
+named stream: per entity session, the bound program runs over the loaded events,
+the final events that map back to a recorded message are kept (synthetic events
+from `replace` are not sent, and are left out before scheduling), and
+`Schedule.of(kept, speed)` gives each one its send time. A `pace` is not scaled by
+`speed`. In a type-wide replay each session starts at its first event's distance
+from the window start, divided by `speed`; sessions interleave by send time. With
+`transforms.restamp`, a sent message's timestamp is the replay's wall-clock start
+plus its scheduled offset. Bad `params` are `400 ERR_SOL_PARAM`.
+
 Copies made by `replace` are separate events: setting a dim on one copy doesn't
 change the other.
 

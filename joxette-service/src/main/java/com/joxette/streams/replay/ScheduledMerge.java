@@ -97,13 +97,20 @@ public final class ScheduledMerge implements Iterator<ScheduledMessage> {
         return heap.poll().msg();
     }
 
-    /** Sends each message at {@code start + offset}; an interrupt stops it and keeps the flag set. */
-    public static void emit(ScheduledMerge m, ReplayClock clock, Consumer<ScheduledMessage> send) {
+    /**
+     * Sends each message at {@code start + offset}; an interrupt stops it and keeps the flag set.
+     * The flag is checked before every send, since {@code sleepUntil} returns without looking at
+     * it when the message is already due (a burst at high speed).
+     */
+    public static void emit(Iterator<ScheduledMessage> m, ReplayClock clock, Consumer<ScheduledMessage> send) {
         long start = clock.nanoTime();
         try {
-            while (m.hasNext()) {
+            while (!Thread.currentThread().isInterrupted() && m.hasNext()) {
                 ScheduledMessage msg = m.next();
                 clock.sleepUntil(start + msg.offset().toNanos());
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
                 send.accept(msg);
             }
         } catch (InterruptedException e) {

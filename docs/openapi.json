@@ -1342,6 +1342,68 @@
         }
       }
     },
+    "/v1/streams/{id}/replay-to-topic" : {
+      "post" : {
+        "tags" : [ "Streams" ],
+        "summary" : "Replay a named stream into Kafka on its SOL schedule (SSE)",
+        "description" : "Loads each entity session of the stream, reshapes it with the stream's SOL program (bound with `params`), and produces the surviving messages at the times the SOL schedule gives them (`pace`, else the recorded gap / `speed`) — the same schedule as the editor preview. Per message, the stream's stored `transform` steps run first, then the request's `transforms` (field substitutions, then restamp = replay start + the message's scheduled offset). The entity is the request's `entityId`, else the stream's; with neither the replay is type-wide and needs a window (`from`/`to`, else the stream's `source.from/to`) of at most 31 days, sessions starting at their first message's offset from `from`. Streams `ReplayProgress` events; the last has `status: completed`. A client disconnect cancels the replay.",
+        "operationId" : "replayStreamToTopic",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "description" : "Stream id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          },
+          "example" : "order-lifecycle"
+        }, {
+          "name" : "speed",
+          "in" : "query",
+          "description" : "Real-time multiplier for recorded gaps (a SOL `pace` is not scaled)",
+          "required" : false,
+          "schema" : {
+            "type" : "number",
+            "format" : "double",
+            "default" : 1.0
+          },
+          "example" : 1.0
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/StreamReplayRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "SSE stream of ReplayProgress events",
+            "content" : {
+              "text/event-stream" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ReplayProgress"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Stream output not `events`, solOutput not `events`, `source.lastN`, `source.dedup` other than offset, type-wide replay without a window of at most 31 days, `speed <= 0`, an `entityId` other than the stream's (ERR_VALIDATION); bad `params` (ERR_SOL_PARAM); a stored SOL text that does not parse (ERR_SOL_PARSE)",
+            "content" : {
+              "application/problem+json" : { }
+            }
+          },
+          "404" : {
+            "description" : "Stream not found",
+            "content" : {
+              "application/problem+json" : { }
+            }
+          }
+        }
+      }
+    },
     "/v1/reroute-jobs" : {
       "get" : {
         "tags" : [ "Reroute" ],
@@ -2828,7 +2890,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Run a SOL query across many entity sequences",
-        "description" : "Scans up to `maxSequences` entities of the given type (one ordered event sequence per entity), executes the SOL query against each, and returns aggregate match statistics — total/matched counts and a pattern-ordered sequence model with per-tag hit counts (including implicit Prefix/Suffix and the unnamed gap regions) — plus up to `exampleLimit` example rows. Each example carries the post-pipeline event names and tag spans indexing into them, ready for the examples-pane visualisation.",
+        "description" : "Scans up to `maxSequences` entities of the given type (one ordered event sequence per entity), executes the SOL query against each, and returns aggregate match statistics — total/matched counts and a pattern-ordered sequence model with per-tag hit counts (including implicit Prefix/Suffix and the unnamed gap regions) — plus up to `exampleLimit` example rows. Each example carries the post-pipeline event names and tag spans indexing into them, ready for the examples-pane visualisation. Each example also carries per-pattern-element `segments` with recorded (`originalMs`) and replayed (`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; model rows carry `kind`, `element`, source range and median/p90 recorded time.",
         "operationId" : "solExamples",
         "parameters" : [ {
           "name" : "entityType",
@@ -9193,6 +9255,162 @@
         },
         "required" : [ "entityType", "id", "name" ]
       },
+      "FieldSubstitution" : {
+        "type" : "object",
+        "description" : "One field-substitution rule for replay-to-topic. Exactly one of `value` (literal) or\n`generate` (auto-generated) must be provided. The substitution is applied to the\nmessage JSON body at the given JSONPath location.\n",
+        "properties" : {
+          "path" : {
+            "type" : "string",
+            "description" : "JSONPath expression identifying the field(s) to replace (e.g. `$.order_id`, `$.metadata.trace_id`).",
+            "example" : "$.order_id"
+          },
+          "value" : {
+            "type" : "string",
+            "description" : "Literal replacement value. Must be null when `generate` is set.",
+            "example" : "test-order-001"
+          },
+          "generate" : {
+            "type" : "string",
+            "description" : "Auto-generation strategy. Currently only `uuid` is supported — a fresh UUID4 is generated per message so downstream systems create new entities rather than colliding with originals. Must be null when `value` is set.",
+            "example" : "uuid"
+          }
+        },
+        "required" : [ "path" ]
+      },
+      "ReplayTransformConfig" : {
+        "type" : "object",
+        "description" : "Optional transforms applied to each message before it is produced to the target topic.\nOmit the entire object (or leave it null) to replay messages verbatim.\n",
+        "example" : {
+          "restamp" : true,
+          "fieldSubstitutions" : [ {
+            "path" : "$.order_id",
+            "generate" : "uuid"
+          }, {
+            "path" : "$.environment",
+            "value" : "staging"
+          } ]
+        },
+        "properties" : {
+          "restamp" : {
+            "type" : "boolean",
+            "default" : false,
+            "description" : "Shift all Kafka timestamps so the first message timestamp = now, preserving\nrelative inter-message timing. Defaults to false.\n"
+          },
+          "fieldSubstitutions" : {
+            "type" : "array",
+            "description" : "Replace field values at JSONPath locations in the message body.\nRules are applied in declaration order. Null or absent means no substitutions.\n",
+            "items" : {
+              "$ref" : "#/components/schemas/FieldSubstitution"
+            }
+          },
+          "identity" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "StreamReplayRequest" : {
+        "type" : "object",
+        "description" : "Replays a named stream into Kafka on its SOL schedule",
+        "example" : {
+          "targetTopic" : "orders-replay",
+          "from" : "2025-01-01T00:00:00Z",
+          "to" : "2025-01-08T00:00:00Z",
+          "params" : {
+            "cap" : "30s"
+          },
+          "transforms" : {
+            "restamp" : true
+          }
+        },
+        "properties" : {
+          "targetTopic" : {
+            "type" : "string",
+            "description" : "Target topic; omit (with no topicMappings) to replay each message to its source topic",
+            "example" : "orders-replay"
+          },
+          "topicMappings" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string"
+            },
+            "description" : "Per-source-topic target overrides; absent topics fall back to targetTopic"
+          },
+          "partitionStrategy" : {
+            "type" : "string",
+            "default" : "DEFAULT",
+            "description" : "DEFAULT | PRESERVE | MODULO",
+            "enum" : [ "DEFAULT", "PRESERVE", "MODULO" ]
+          },
+          "transforms" : {
+            "$ref" : "#/components/schemas/ReplayTransformConfig",
+            "description" : "Applied after the stream's stored transform steps: field substitutions, then restamp (timestamp = replay start + the message's scheduled offset)"
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Window start (inclusive); overrides the stream's source.from. A type-wide replay needs both bounds, at most 31 days apart."
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Window end (inclusive); overrides the stream's source.to"
+          },
+          "entityId" : {
+            "type" : "string",
+            "description" : "Entity to replay when the stream binds none; omit for a type-wide replay. Must equal the stream's entityId when it binds one."
+          },
+          "params" : {
+            "type" : "object",
+            "additionalProperties" : { },
+            "description" : "Values for the SOL program's `param` declarations"
+          }
+        }
+      },
+      "ReplayProgress" : {
+        "type" : "object",
+        "description" : "Progress snapshot for an in-flight or completed replay-to-topic operation",
+        "example" : {
+          "status" : "completed",
+          "targetTopic" : "orders-replay",
+          "sentCount" : 42000,
+          "errorCount" : 0,
+          "currentTimestamp" : "2024-06-01T12:00:00Z"
+        },
+        "properties" : {
+          "status" : {
+            "type" : "string",
+            "description" : "One of: in_progress, completed, failed",
+            "example" : "completed"
+          },
+          "targetTopic" : {
+            "type" : "string",
+            "description" : "Target Kafka topic messages are being produced into",
+            "example" : "orders-replay"
+          },
+          "sentCount" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Number of records successfully sent so far",
+            "example" : 42000
+          },
+          "errorCount" : {
+            "type" : "integer",
+            "format" : "int64",
+            "description" : "Number of records that failed to produce",
+            "example" : 0
+          },
+          "currentTimestamp" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Kafka timestamp of the last record that was attempted",
+            "example" : "2024-06-01T12:00:00Z"
+          },
+          "errorMessage" : {
+            "type" : "string",
+            "description" : "Error detail when status=failed; null otherwise"
+          }
+        }
+      },
       "Expected" : {
         "type" : "object",
         "properties" : {
@@ -10407,28 +10625,6 @@
           }
         }
       },
-      "FieldSubstitution" : {
-        "type" : "object",
-        "description" : "One field-substitution rule for replay-to-topic. Exactly one of `value` (literal) or\n`generate` (auto-generated) must be provided. The substitution is applied to the\nmessage JSON body at the given JSONPath location.\n",
-        "properties" : {
-          "path" : {
-            "type" : "string",
-            "description" : "JSONPath expression identifying the field(s) to replace (e.g. `$.order_id`, `$.metadata.trace_id`).",
-            "example" : "$.order_id"
-          },
-          "value" : {
-            "type" : "string",
-            "description" : "Literal replacement value. Must be null when `generate` is set.",
-            "example" : "test-order-001"
-          },
-          "generate" : {
-            "type" : "string",
-            "description" : "Auto-generation strategy. Currently only `uuid` is supported — a fresh UUID4 is generated per message so downstream systems create new entities rather than colliding with originals. Must be null when `value` is set.",
-            "example" : "uuid"
-          }
-        },
-        "required" : [ "path" ]
-      },
       "ReplayToTopicRequest" : {
         "type" : "object",
         "description" : "Request body for replay-to-topic operations",
@@ -10500,82 +10696,6 @@
             "default" : "DEFAULT",
             "description" : "Controls how source partition numbers are mapped to the target topic.\nDEFAULT (default) — Kafka default partitioner (key-hash or round-robin).\nPRESERVE — carry the exact source partition; requires equal partition counts.\nMODULO — source_partition % target_partition_count.\n",
             "enum" : [ "DEFAULT", "PRESERVE", "MODULO" ]
-          }
-        }
-      },
-      "ReplayTransformConfig" : {
-        "type" : "object",
-        "description" : "Optional transforms applied to each message before it is produced to the target topic.\nOmit the entire object (or leave it null) to replay messages verbatim.\n",
-        "example" : {
-          "restamp" : true,
-          "fieldSubstitutions" : [ {
-            "path" : "$.order_id",
-            "generate" : "uuid"
-          }, {
-            "path" : "$.environment",
-            "value" : "staging"
-          } ]
-        },
-        "properties" : {
-          "restamp" : {
-            "type" : "boolean",
-            "default" : false,
-            "description" : "Shift all Kafka timestamps so the first message timestamp = now, preserving\nrelative inter-message timing. Defaults to false.\n"
-          },
-          "fieldSubstitutions" : {
-            "type" : "array",
-            "description" : "Replace field values at JSONPath locations in the message body.\nRules are applied in declaration order. Null or absent means no substitutions.\n",
-            "items" : {
-              "$ref" : "#/components/schemas/FieldSubstitution"
-            }
-          },
-          "identity" : {
-            "type" : "boolean"
-          }
-        }
-      },
-      "ReplayProgress" : {
-        "type" : "object",
-        "description" : "Progress snapshot for an in-flight or completed replay-to-topic operation",
-        "example" : {
-          "status" : "completed",
-          "targetTopic" : "orders-replay",
-          "sentCount" : 42000,
-          "errorCount" : 0,
-          "currentTimestamp" : "2024-06-01T12:00:00Z"
-        },
-        "properties" : {
-          "status" : {
-            "type" : "string",
-            "description" : "One of: in_progress, completed, failed",
-            "example" : "completed"
-          },
-          "targetTopic" : {
-            "type" : "string",
-            "description" : "Target Kafka topic messages are being produced into",
-            "example" : "orders-replay"
-          },
-          "sentCount" : {
-            "type" : "integer",
-            "format" : "int64",
-            "description" : "Number of records successfully sent so far",
-            "example" : 42000
-          },
-          "errorCount" : {
-            "type" : "integer",
-            "format" : "int64",
-            "description" : "Number of records that failed to produce",
-            "example" : 0
-          },
-          "currentTimestamp" : {
-            "type" : "string",
-            "format" : "date-time",
-            "description" : "Kafka timestamp of the last record that was attempted",
-            "example" : "2024-06-01T12:00:00Z"
-          },
-          "errorMessage" : {
-            "type" : "string",
-            "description" : "Error detail when status=failed; null otherwise"
           }
         }
       },
@@ -11063,6 +11183,23 @@
             "type" : "integer",
             "format" : "int32",
             "description" : "Maximum example rows to return (default 25, cap 200)"
+          },
+          "params" : {
+            "type" : "object",
+            "additionalProperties" : { },
+            "description" : "Values for the query's `param` declarations, by name (a wrong type is 400 ERR_SOL_PARAM)"
+          },
+          "speed" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "Replay speed multiplier for the replayed times (default 1, must be > 0)"
+          },
+          "messageTypes" : {
+            "type" : "array",
+            "description" : "Only load events of these message types",
+            "items" : {
+              "type" : "string"
+            }
           }
         }
       },
@@ -11078,6 +11215,63 @@
           "count" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "element" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "sourceStart" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "sourceEnd" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "medianOriginalMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "p90OriginalMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
+      "NextEvents" : {
+        "type" : "object",
+        "properties" : {
+          "element" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "event" : {
+            "type" : "string"
+          },
+          "next" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Share"
+            }
+          }
+        }
+      },
+      "Share" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "share" : {
+            "type" : "number",
+            "format" : "double"
           }
         }
       },
@@ -11102,6 +11296,24 @@
             "type" : "array",
             "items" : {
               "$ref" : "#/components/schemas/SolSequenceExample"
+            }
+          },
+          "originalTotalMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "replayedTotalMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "matchOperation" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "next" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/NextEvents"
             }
           }
         }
@@ -11129,6 +11341,27 @@
           },
           "truncated" : {
             "type" : "boolean"
+          },
+          "segments" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Segment"
+            }
+          },
+          "timestamps" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "format" : "date-time"
+            }
+          },
+          "originalTotalMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "replayedTotalMs" : {
+            "type" : "integer",
+            "format" : "int64"
           }
         }
       },

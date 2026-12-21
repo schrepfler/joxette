@@ -133,6 +133,30 @@ class ScheduledMergeTest {
     }
 
     @Test
+    void interruptBetweenDueMessagesStopsEmit() {
+        // At high speed every message is already due: sleepUntil returns at once and never
+        // sees the interrupt, so the loop itself must check it.
+        ReplayClock clock = new ReplayClock() {
+            public long nanoTime() {
+                return 0;
+            }
+
+            public void sleepUntil(long n) {}
+        };
+        List<String> sent = new ArrayList<>();
+        ScheduledMerge.emit(new ScheduledMerge(two(), T0, 1.0, 10), clock, x -> {
+            sent.add("x");
+            Thread.currentThread().interrupt();
+        });
+        try {
+            assertThat(sent).hasSize(1);
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void interruptStopsEmit() {
         ReplayClock clock = new ReplayClock() {
             public long nanoTime() {

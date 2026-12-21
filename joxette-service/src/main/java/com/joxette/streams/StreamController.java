@@ -3,6 +3,13 @@ package com.joxette.streams;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.replay.DedupPolicy;
+import com.joxette.replay.ReplayEngine;
+import com.joxette.replay.ReplayProgress;
+import com.joxette.replay.ReplaySseLauncher;
+import com.joxette.replay.ReplayTargetTopics;
+import com.joxette.streams.replay.ReplayClock;
+import com.joxette.streams.replay.StreamReplayRequest;
+import com.joxette.streams.replay.StreamReplayService;
 import com.joxette.replay.ReplayOutputMode;
 import com.joxette.replay.SolOutput;
 import com.joxette.replay.StateFoldStrategy;
@@ -20,7 +27,9 @@ import jakarta.validation.constraints.Pattern;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 
@@ -44,9 +53,16 @@ import java.util.List;
 public class StreamController {
 
     private final StreamDefinitionRepository repository;
+    private final StreamReplayService replayService;
+    private final ReplaySseLauncher sseLauncher;
+    private final ReplayTargetTopics targetTopics;
 
-    public StreamController(StreamDefinitionRepository repository) {
+    public StreamController(StreamDefinitionRepository repository, StreamReplayService replayService,
+                            ReplaySseLauncher sseLauncher, ReplayTargetTopics targetTopics) {
         this.repository = repository;
+        this.replayService = replayService;
+        this.sseLauncher = sseLauncher;
+        this.targetTopics = targetTopics;
     }
 
     // =========================================================================
@@ -159,6 +175,55 @@ public class StreamController {
             throw ResourceNotFoundException.stream(id);
         }
         return ResponseEntity.noContent().build();
+    }
+
+    // =========================================================================
+    // Replay to Kafka
+    // =========================================================================
+
+    @Operation(
+        operationId = "replayStreamToTopic",
+        summary     = "Replay a named stream into Kafka on its SOL schedule (SSE)",
+        description = "Loads each entity session of the stream, reshapes it with the stream's SOL program "
+                + "(bound with `params`), and produces the surviving messages at the times the SOL schedule "
+                + "gives them (`pace`, else the recorded gap / `speed`) — the same schedule as the editor "
+                + "preview. Per message, the stream's stored `transform` steps run first, then the request's "
+                + "`transforms` (field substitutions, then restamp = replay start + the message's scheduled "
+                + "offset). The entity is the request's `entityId`, else the stream's; with neither the "
+                + "replay is type-wide and needs a window (`from`/`to`, else the stream's `source.from/to`) "
+                + "of at most 31 days, sessions starting at their first message's offset from `from`. "
+                + "Streams `ReplayProgress` events; the last has `status: completed`. A client disconnect "
+                + "cancels the replay.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "SSE stream of ReplayProgress events",
+            content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE,
+                schema = @Schema(implementation = ReplayProgress.class))),
+        @ApiResponse(responseCode = "400", description = "Stream output not `events`, solOutput not `events`, "
+                + "`source.lastN`, `source.dedup` other than offset, type-wide replay without a window of at most "
+                + "31 days, `speed <= 0`, an `entityId` other than the stream's (ERR_VALIDATION); bad `params` "
+                + "(ERR_SOL_PARAM); a stored SOL text that does not parse (ERR_SOL_PARSE)",
+            content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE)),
+        @ApiResponse(responseCode = "404", description = "Stream not found",
+            content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE))
+    })
+    @PostMapping(value = "/{id}/replay-to-topic",
+                 produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter replayToTopic(
+            @Parameter(description = "Stream id", required = true, example = "order-lifecycle")
+            @PathVariable String id,
+            @Parameter(description = "Real-time multiplier for recorded gaps (a SOL `pace` is not scaled)",
+                       example = "1.0")
+            @RequestParam(name = "speed", defaultValue = "1.0") double speed,
+            @RequestBody(required = false) StreamReplayRequest req) throws SQLException {
+        StreamDefinition def = repository.findById(id)
+                .orElseThrow(() -> ResourceNotFoundException.stream(id));
+        StreamReplayRequest body = req != null ? req
+                : new StreamReplayRequest(null, null, null, null, null, null, null, null);
+        StreamReplayService.Plan plan = replayService.prepare(def, body, speed);
+        targetTopics.ensureForEntity(plan.request(), def.entityType());
+        String target = ReplayEngine.resolveTargetTopic(plan.request(), def.entityType());
+        return sseLauncher.start("stream:" + id, target,
+                progress -> replayService.execute(plan, ReplayClock.SYSTEM, progress));
     }
 
     // =========================================================================

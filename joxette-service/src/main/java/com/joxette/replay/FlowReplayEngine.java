@@ -2,6 +2,9 @@ package com.joxette.replay;
 
 import com.joxette.replay.sink.RecordSink;
 import com.joxette.replay.sink.SinkException;
+import com.joxette.streams.replay.ReplayClock;
+import com.joxette.streams.replay.ScheduledMerge;
+import com.joxette.streams.replay.ScheduledMessage;
 import com.softwaremill.jox.flows.Flows;
 import com.softwaremill.jox.structured.Scopes;
 import org.slf4j.Logger;
@@ -9,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -147,8 +152,7 @@ public class FlowReplayEngine {
         Instant[] lastTs = {null};
         Instant[] prevTs = {null};
 
-        Map<String, Integer> targetPartitionCounts = new HashMap<>();
-        Map<String, Boolean> preserveValidated     = new HashMap<>();
+        EntityTargets targets = new EntityTargets(req);
 
         MessageTransformer transformer = transformerFor(req);
         log.info("Starting entity replay (flow): type='{}' id='{}' speed={}x", entityType, entityId, speedMultiplier);
@@ -177,25 +181,7 @@ public class FlowReplayEngine {
                     lastTs[0] = r.timestamp();
 
                     String effectiveTopic = ReplayEngine.resolveTargetTopic(req, r.topic());
-                    int targetCount = targetPartitionCounts.computeIfAbsent(
-                            effectiveTopic, partitionCountLookup::apply);
-
-                    if (req.partitionStrategy() == PartitionStrategy.PRESERVE) {
-                        String cacheKey = r.topic() + "->" + effectiveTopic;
-                        if (!preserveValidated.containsKey(cacheKey)) {
-                            int sourceCount = partitionCountLookup.apply(r.topic());
-                            if (sourceCount != targetCount) {
-                                throw new IllegalArgumentException(
-                                        "partitionStrategy=PRESERVE requires equal partition counts: source="
-                                        + sourceCount + " target=" + targetCount
-                                        + " sourceTopic=" + r.topic()
-                                        + " targetTopic=" + effectiveTopic);
-                            }
-                            preserveValidated.put(cacheKey, Boolean.TRUE);
-                        }
-                    }
-
-                    Integer partition = ReplayEngine.resolvePartition(req.partitionStrategy(), r.partition(), targetCount);
+                    Integer partition = targets.partitionFor(r, effectiveTopic);
                     doSend(() -> sink.send(effectiveTopic, partition, r), counts);
                     if (counts[0] % PROGRESS_INTERVAL == 0) {
                         String et = ReplayEngine.resolveTargetTopic(req, entityType);
@@ -214,6 +200,102 @@ public class FlowReplayEngine {
         log.info("Entity replay completed (flow): type='{}' id='{}' target='{}' sent={} errors={}",
                 entityType, entityId, fallbackTarget, counts[0], counts[1]);
         progressSink.accept(progress("completed", fallbackTarget, counts, lastTs[0]));
+    }
+
+    // =========================================================================
+    // Scheduled (SOL stream) replay
+    // =========================================================================
+
+    /**
+     * Sends already-scheduled entity messages, each at replay start + its offset, through the
+     * sink. Per message: the stored transform (may drop or fan out; copies keep the message's
+     * offset), then the request's field substitutions, then restamp, which sets the timestamp
+     * to {@code wallStart} + the offset instead of shifting it. Routing and partitioning are
+     * those of {@link #replayEntity}. An interrupt stops it without a {@code completed} event.
+     */
+    public void sendScheduled(
+            Iterator<ScheduledMessage> messages,
+            ReplayToTopicRequest req,
+            ReplayClock clock,
+            Instant wallStart,
+            Function<EntityRecord, List<EntityRecord>> storedTransform,
+            Consumer<ReplayProgress> progressSink
+    ) {
+        long[]    counts = {0L, 0L};
+        Instant[] lastTs = {null};
+        String[]  lastTarget = {req.targetTopic()};
+        EntityTargets targets = new EntityTargets(req);
+
+        ReplayTransformConfig cfg = req.transforms();
+        boolean restamp = cfg != null && cfg.restamp();
+        MessageTransformer substitutions = cfg == null || cfg.fieldSubstitutions().isEmpty()
+                ? null : new MessageTransformer(new ReplayTransformConfig(false, cfg.fieldSubstitutions()));
+
+        ScheduledMerge.emit(messages, clock, msg -> {
+            for (EntityRecord out : storedTransform.apply(msg.record())) {
+                EntityRecord r = substitutions != null ? substitutions.transform(out) : out;
+                if (restamp) {
+                    r = withTimestamp(r, wallStart.plus(msg.offset()));
+                }
+                EntityRecord send = r;
+                lastTs[0] = send.timestamp();
+                String effectiveTopic = ReplayEngine.resolveTargetTopic(req, send.topic());
+                lastTarget[0] = effectiveTopic;
+                Integer partition = targets.partitionFor(send, effectiveTopic);
+                doSend(() -> sink.send(effectiveTopic, partition, send), counts);
+                if (counts[0] % PROGRESS_INTERVAL == 0) {
+                    progressSink.accept(progress("in_progress", lastTarget[0], counts, lastTs[0]));
+                }
+            }
+        });
+
+        if (Thread.currentThread().isInterrupted()) {
+            log.debug("Scheduled replay interrupted (client disconnected?) after {} sent", counts[0]);
+            return;
+        }
+        log.info("Scheduled replay completed (flow): target='{}' sent={} errors={}",
+                lastTarget[0], counts[0], counts[1]);
+        progressSink.accept(progress("completed", lastTarget[0], counts, lastTs[0]));
+    }
+
+    private static EntityRecord withTimestamp(EntityRecord r, Instant ts) {
+        return new EntityRecord(r.entityId(), r.messageType(), r.topic(), r.partition(), r.offset(),
+                ts, r.recordedAt(), r.key(), r.value(), r.headers());
+    }
+
+    /**
+     * Target partition per entity record: caches partition counts per target topic and checks
+     * once per (source, target) pair that {@code PRESERVE} sees equal counts.
+     */
+    private final class EntityTargets {
+        private final ReplayToTopicRequest req;
+        private final Map<String, Integer> targetPartitionCounts = new HashMap<>();
+        private final Map<String, Boolean> preserveValidated     = new HashMap<>();
+
+        EntityTargets(ReplayToTopicRequest req) {
+            this.req = req;
+        }
+
+        Integer partitionFor(EntityRecord r, String effectiveTopic) {
+            int targetCount = targetPartitionCounts.computeIfAbsent(
+                    effectiveTopic, partitionCountLookup::apply);
+
+            if (req.partitionStrategy() == PartitionStrategy.PRESERVE) {
+                String cacheKey = r.topic() + "->" + effectiveTopic;
+                if (!preserveValidated.containsKey(cacheKey)) {
+                    int sourceCount = partitionCountLookup.apply(r.topic());
+                    if (sourceCount != targetCount) {
+                        throw new IllegalArgumentException(
+                                "partitionStrategy=PRESERVE requires equal partition counts: source="
+                                + sourceCount + " target=" + targetCount
+                                + " sourceTopic=" + r.topic()
+                                + " targetTopic=" + effectiveTopic);
+                    }
+                    preserveValidated.put(cacheKey, Boolean.TRUE);
+                }
+            }
+            return ReplayEngine.resolvePartition(req.partitionStrategy(), r.partition(), targetCount);
+        }
     }
 
     // =========================================================================

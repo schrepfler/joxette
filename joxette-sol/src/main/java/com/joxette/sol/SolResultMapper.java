@@ -50,16 +50,14 @@ public final class SolResultMapper {
     public record Mapped(List<EntityRecord> records, Map<String, Tag> tags) {}
 
     public static Mapped map(SolResult result, List<EntityRecord> originalRecords) {
-        Map<RecordId, EntityRecord> byId = new HashMap<>(originalRecords.size() * 2);
-        for (EntityRecord r : originalRecords) byId.putIfAbsent(new RecordId(r.topic(), r.partition(), r.offset()), r);
+        Map<RecordId, EntityRecord> byId = index(originalRecords);
 
         List<Event> events = result.sequence().events();
         List<EntityRecord> out = new ArrayList<>(events.size());
         // survivorsBefore[i] = number of records emitted for events [0, i)
         int[] survivorsBefore = new int[events.size() + 1];
         for (int i = 0; i < events.size(); i++) {
-            Event e = events.get(i);
-            EntityRecord r = byId.get(new RecordId(e.dim("topic"), toInt(e.dim("partition")), toLong(e.dim("offset"))));
+            EntityRecord r = byId.get(idOf(events.get(i)));
             if (r != null) out.add(r);
             survivorsBefore[i + 1] = out.size();
         }
@@ -72,6 +70,33 @@ public final class SolResultMapper {
             tags.put(entry.getKey(), new Tag(t.name(), from, Math.max(from, to)));
         }
         return new Mapped(out, tags);
+    }
+
+    /** A final-sequence event that has a record, paired with that record. */
+    public record Survivor(Event event, EntityRecord record) {}
+
+    /**
+     * The final sequence's events that map to a record, in sequence order, each with its
+     * record; synthetic events are left out. The same events {@link #map} returns records for.
+     */
+    public static List<Survivor> survivors(SolResult result, List<EntityRecord> originalRecords) {
+        Map<RecordId, EntityRecord> byId = index(originalRecords);
+        List<Survivor> out = new ArrayList<>();
+        for (Event e : result.sequence().events()) {
+            EntityRecord r = byId.get(idOf(e));
+            if (r != null) out.add(new Survivor(e, r));
+        }
+        return out;
+    }
+
+    private static Map<RecordId, EntityRecord> index(List<EntityRecord> records) {
+        Map<RecordId, EntityRecord> byId = new HashMap<>(records.size() * 2);
+        for (EntityRecord r : records) byId.putIfAbsent(new RecordId(r.topic(), r.partition(), r.offset()), r);
+        return byId;
+    }
+
+    private static RecordId idOf(Event e) {
+        return new RecordId(e.dim("topic"), toInt(e.dim("partition")), toLong(e.dim("offset")));
     }
 
     private record RecordId(Object topic, int partition, long offset) {}

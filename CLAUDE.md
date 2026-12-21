@@ -546,6 +546,7 @@ Entity replay shaping params:
 | POST | `/cassettes/{...}/replay` | Same, but schedulable via `start_at`/`start_delay_ms` → `202` + replay id |
 | GET | `/cassettes/scheduled` | List pending/running scheduled replays |
 | DELETE | `/cassettes/scheduled/{id}` | Cancel a pending scheduled replay |
+| POST | `/streams/{id}/replay-to-topic` | Replay a named stream into Kafka on its SOL schedule (SSE of `ReplayProgress`) |
 
 `?speed=` is a real-time multiplier (1.0 = real-time). The `ReplayToTopicRequest` body:
 - `targetTopic` — destination; omit (with no `topicMappings`) for **identity routing** (each record → its original topic)
@@ -553,6 +554,8 @@ Entity replay shaping params:
 - `partitionStrategy` — `DEFAULT` (Kafka partitioner) \| `PRESERVE` (verbatim source partition; requires equal counts) \| `MODULO` (`source % target_count`)
 - `from`/`to`/`partition`/`offsetFrom`/`offsetTo` — record filters (offset/partition filters apply to topic replay only)
 - `transforms` — `restamp` + JSONPath `fieldSubstitutions`
+
+**Named stream replay** (`POST /streams/{id}/replay-to-topic?speed=`, `com.joxette.streams.replay`): body `StreamReplayRequest {targetTopic, topicMappings, partitionStrategy, transforms, from, to, entityId, params}` (routing/partitioning as above). The entity is the request's `entityId`, else the stream's; null = type-wide, which needs a window (request `from`/`to`, each overriding the stream's `source.from/to`, `[from, to]` inclusive) of at most 31 days. Each session loads through `StreamSequenceLoader`, runs the bound SOL program (`params` → `SolProgram.bind`), keeps the events that map back to a record (`SolResultMapper.survivors`; synthetic events are not sent) and is timed with `Schedule.of` (each event waits its `pace`, else recorded gap / `speed`) — the preview's steps. `StreamReplayService` merges sessions lazily (`ScheduledMerge`, pages of 100 session starts by `(firstTs, entityId)`; a type-wide session starts at `(firstTs − from) / speed`, a single entity at once) and `FlowReplayEngine.sendScheduled` sends each message at replay start + its offset: the stream's stored `transform` steps first (with provenance headers; a fan-out copy keeps its offset), then the request's field substitutions, then restamp (timestamp = wall-clock replay start + scheduled offset). Runs through `ReplaySseLauncher` (the `ReplayCoordinatorActor` path; client disconnect cancels; the send loop checks the interrupt before every message). `400 ERR_VALIDATION` (field named): stream `output` not `events`, `solOutput` not `events`, `source.lastN`, `source.dedup` other than `offset`, a missing or > 31-day type-wide window (`from`/`to`), `speed ≤ 0`, an `entityId` other than the one the stream binds; `400 ERR_SOL_PARAM` bad `params`; `404` unknown stream. All checks run before the stream opens.
 
 Routing and partition resolution are pure functions on `ReplayEngine`
 (`resolveTargetTopic`, `resolvePartition`) and the partition count is supplied

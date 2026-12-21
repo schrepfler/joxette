@@ -66,6 +66,20 @@ class SolResultMapperTest {
     }
 
     @Test
+    void survivorsPairEachMappedEventWithItsRecordAndSkipSyntheticOnes() {
+        List<EntityRecord> recs = records("a", "b", "b", "c");
+        SolResult result = SolEngine.execute(SolParser.parse("match A(a) >> B(b)+ >> C(c)\nreplace B with X(b_new)"),
+                EntityRecordAdapter.toSequence("e1", recs));
+
+        List<SolResultMapper.Survivor> survivors = SolResultMapper.survivors(result, recs);
+
+        assertEquals(List.of("a", "c"), survivors.stream().map(s -> s.record().messageType()).toList());
+        assertEquals(List.of("a", "c"), survivors.stream().map(s -> s.event().name()).toList());
+        assertEquals(SolResultMapper.map(result, recs).records(),
+                survivors.stream().map(SolResultMapper.Survivor::record).toList());
+    }
+
+    @Test
     void filterDroppingTheSequence_leavesNoRecordsAndOnlyEmptySpans() {
         SolResultMapper.Mapped mapped = run("match A(a) >> B(b)\nfilter false", records("a", "b"));
 
