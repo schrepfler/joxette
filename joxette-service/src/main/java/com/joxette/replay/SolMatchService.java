@@ -316,9 +316,12 @@ public class SolMatchService {
      * <p>The cursor holds the last entity id of the previous request's last page and is bound to the type, window and
      * message types, not the program: a query edit continues from the same position.
      *
+     * @param query   the text {@code program} was parsed from; with {@code params} and {@code speed} it keys the cached
+     *                partials ({@link #programFingerprint})
+     *
      * @throws com.joxette.api.error.InvalidCursorException a cursor of another type, window or types, or tampered
      */
-    public SolBatchResult previewPage(String entityType, SolProgram program, Map<String, ?> params,
+    public SolBatchResult previewPage(String entityType, String query, SolProgram program, Map<String, ?> params,
                                       LoadOptions options, double speed, String cursor, boolean includeUnmatched)
             throws SQLException {
         if (!(speed > 0) || !Double.isFinite(speed)) {
@@ -331,7 +334,7 @@ public class SolMatchService {
         SolFieldRefs.Refs refs = SolFieldRefs.of(ops);
         Map<String, List<IndexedFieldConfig>> fields = indexFields.fieldsByTopic(entityType);
         PageScan scan = new PageScan(entityType, options, SolFieldPlan.forPreview(refs, fields), ops,
-                ops + "|" + speed, speed);
+                programFingerprint(query, params, speed), speed);
         long entityTotal = pageCache.entityTotal(
                 new TotalKey(entityType, options.from(), options.to(), options.messageTypes()),
                 () -> sequenceLoader.countEntities(entityType, options));
@@ -372,6 +375,57 @@ public class SolMatchService {
         return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
                 merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal, nextCursor,
                 pagesScanned);
+    }
+
+    /**
+     * The key of a program's cached partials: the SHA-256 (hex) of the query text, the parameters sorted by name with
+     * each value's type, and the speed. The text, not the bound operations' printed form, which drops literal types:
+     * {@code = 1} and {@code = '1'} print alike but match differently.
+     */
+    static String programFingerprint(String query, Map<String, ?> params, double speed) {
+        StringBuilder canonical = new StringBuilder();
+        field(canonical, query);
+        canonicalValue(canonical, params == null ? Map.of() : params);
+        field(canonical, Double.toString(speed));
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /** A length-prefixed field, so no text can pose as a separator. */
+    private static void field(StringBuilder out, String text) {
+        out.append(text.length()).append(':').append(text);
+    }
+
+    /** A value with its type: maps sorted by key, lists in order, scalars as type name and text. */
+    private static void canonicalValue(StringBuilder out, Object value) {
+        switch (value) {
+            case null -> out.append('N');
+            case Map<?, ?> map -> {
+                java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+                map.forEach((k, v) -> sorted.put(String.valueOf(k), v));
+                out.append('M').append(sorted.size()).append('{');
+                sorted.forEach((k, v) -> {
+                    field(out, k);
+                    canonicalValue(out, v);
+                });
+                out.append('}');
+            }
+            case List<?> list -> {
+                out.append('L').append(list.size()).append('[');
+                list.forEach(v -> canonicalValue(out, v));
+                out.append(']');
+            }
+            default -> {
+                out.append('S');
+                field(out, value.getClass().getName());
+                field(out, value.toString());
+            }
+        }
     }
 
     /** A page's partial for one program, and where the next page starts. */

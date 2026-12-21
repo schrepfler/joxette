@@ -61,6 +61,8 @@ class SolMatchServicePageTest {
     private final TreeMap<String, List<String>> sequences = new TreeMap<>();
     /** entityId → whether its records carry {@code {"status":"x"}}. */
     private final TreeMap<String, Boolean> flagged = new TreeMap<>();
+    /** When set, every record's value instead of the flagged status. */
+    private String valueJson;
 
     @BeforeEach
     void setUp() {
@@ -108,7 +110,8 @@ class SolMatchServicePageTest {
         List<EntityRecord> records = new ArrayList<>();
         long ts = 0;
         int seed = Math.floorMod(id.hashCode(), 1000);
-        String json = flagged.get(id) ? "{\"status\":\"x\"}" : "{\"status\":\"y\"}";
+        String json = valueJson != null ? valueJson
+                : flagged.get(id) ? "{\"status\":\"x\"}" : "{\"status\":\"y\"}";
         String value = Base64.getUrlEncoder().withoutPadding().encodeToString(json.getBytes(StandardCharsets.UTF_8));
         for (int k = 0; k < names.size(); k++) {
             ts += 1 + (seed * 7L + k * 3L) % 11;
@@ -120,7 +123,7 @@ class SolMatchServicePageTest {
 
     private SolBatchResult page(String query, String cursor, boolean includeUnmatched) {
         try {
-            return service.previewPage("order", SolParser.parseProgram(query), Map.of(), OPTIONS, 2.0, cursor,
+            return service.previewPage("order", query, SolParser.parseProgram(query), Map.of(), OPTIONS, 2.0, cursor,
                     includeUnmatched);
         } catch (SQLException e) {
             throw new IllegalStateException(e);
@@ -249,6 +252,32 @@ class SolMatchServicePageTest {
         page(QUERY, first.nextCursor(), false);
 
         assertThat(loadPageCalls() - pageLoads).isEqualTo(1);   // only the new page
+    }
+
+    /**
+     * Programs that differ only in a literal's type ({@code 1} vs {@code '1'}) print alike, but must not share
+     * partials: each page answers with its own program's totals and rows.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "{\"status\":\"1\"}    | 1    | '1'",
+            "{\"status\":\"true\"} | true | 'true'",
+            "{\"status\":\"null\"} | null | 'null'",
+    })
+    void programsDifferingOnlyInALiteralsTypeDontSharePartials(String json, String typed, String quoted) {
+        entities(150, i -> true);
+        valueJson = json;
+        String a = "match A(home) if A[0].status = " + typed;
+        String b = "match A(home) if A[0].status = " + quoted;
+
+        SolBatchResult first = page(a, null, true);
+        SolBatchResult second = page(b, null, true);
+
+        assertSameTotals(first, countMode(a, 100));
+        assertSameTotals(second, countMode(b, 100));
+        assertThat(first.matchedSequences()).isNotEqualTo(second.matchedSequences());
+        assertThat(second.examples().stream().map(SolSequenceExample::matched).toList())
+                .isEqualTo(countMode(b, 100).examples().stream().map(SolSequenceExample::matched).toList());
     }
 
     @ParameterizedTest

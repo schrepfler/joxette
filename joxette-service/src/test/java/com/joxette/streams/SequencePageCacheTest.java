@@ -248,21 +248,33 @@ class SequencePageCacheTest {
         assertThat(SequencePageCache.weightOf(p)).isEqualTo(200 + ids + 32 + next + 48 + steps);
     }
 
+    /**
+     * A partial outlives the max age: it is dropped only after ten minutes without access (or by an invalidation), so
+     * a scroll after a minute of reading doesn't rescan every earlier page.
+     */
     @Test
-    void aPartialIsScannedOnceUntilOlderThanTheMaxAge() {
+    void aPartialIsKeptWhileReadAndDroppedAfterTenIdleMinutesOrAnInvalidation() {
         SequencePageCache cache = new SequencePageCache(Duration.ofSeconds(60), 1_000_000, nanos::get);
         PartialKey key = new PartialKey(key(null), "ops|1.0");
         AtomicInteger scans = new AtomicInteger();
         Runnable get = () -> cache.partial(key, () -> { scans.incrementAndGet(); return partial(3); });
 
-        get.run();
-        advance(Duration.ofSeconds(59));
-        get.run();
+        get.run();                                      // t0
+        advance(Duration.ofSeconds(50));
+        get.run();                                      // t50
+        advance(Duration.ofSeconds(20));
+        get.run();                                      // t70: past the max age
+        advance(Duration.ofSeconds(60));
+        get.run();                                      // t130
         assertThat(scans).hasValue(1);
 
-        advance(Duration.ofSeconds(2));
-        get.run();
+        advance(Duration.ofMinutes(10).plusSeconds(1));
+        get.run();                                      // ten idle minutes
         assertThat(scans).hasValue(2);
+
+        cache.invalidate("order");
+        get.run();
+        assertThat(scans).hasValue(3);
     }
 
     @Test

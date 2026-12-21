@@ -317,9 +317,11 @@ page instead of a count: it scans pages after the cursor until one has a row (a 
 `examples` with `pagesScanned` and `nextCursor` (omitted after the last page); `maxSequences` and `exampleLimit` are
 ignored. Totals, model, next events and sunburst cover every entity from the start through the last scanned page and
 equal count mode over those entities: each page's scan is kept as a partial in `SequencePageCache`, keyed by the page
-and the program (bound operations + speed), with the page's link to the next one, weighed (ids, next events and
-sunburst steps at 2 bytes per char plus fixed per-item overheads), expired and invalidated like the pages, so a deeper
-request merges cached partials and loads only its new pages. The cursor (`sp1|`, signed like the timeline's) holds the
+and the program (SHA-256 of the query text, the parameters sorted by name with each value's type, and the speed: any
+edit of the text scans anew, and `= 1` and `= '1'` never share), with the page's link to the next one, weighed (ids,
+next events and sunburst steps at 2 bytes per char plus fixed per-item overheads) under the pages' bound and invalidated
+like them, but with no max age: a partial goes only after 10 minutes without access, so a scroll after a minute of
+reading merges cached partials and loads only its new pages (its totals can lag data recorded since its scan meanwhile). The cursor (`sp1|`, signed like the timeline's) holds the
 last entity id and a fingerprint of the type, window and message types, not the program: a query edit continues from
 the same position, and a cursor of another type, window or types is `400 ERR_INVALID_CURSOR`.
 

@@ -2771,7 +2771,7 @@ public class CassetteController {
         var program = com.sol.parser.SolParser.parseProgram(req.query());
         if (Boolean.TRUE.equals(req.paged())) {
             boolean includeUnmatched = Boolean.TRUE.equals(req.includeUnmatched());
-            return timelineRequests.run(id, () -> solMatchService.previewPage(entityType, program, req.params(),
+            return timelineRequests.run(id, () -> solMatchService.previewPage(entityType, req.query(), program, req.params(),
                     options, speed, req.cursor(), includeUnmatched));
         }
         return timelineRequests.run(id, () -> solMatchService.matchAcrossEntities(entityType, program, req.params(),

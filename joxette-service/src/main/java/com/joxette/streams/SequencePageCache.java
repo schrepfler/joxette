@@ -2,6 +2,7 @@ package com.joxette.streams;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.Ticker;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.erasure.EntityRowsRemoved;
@@ -39,7 +40,9 @@ import java.util.function.Supplier;
  * {@link PageLink} of the very page load it was scanned from ({@link PagePartial}), so a deep cursor request merges the
  * earlier pages' partials without reloading them, and the next page always starts where the partial's page ended even
  * once that page has expired and been reloaded with other boundaries. Pages and partials share the one weight bound and
- * expire and are invalidated alike.
+ * are invalidated alike, but a partial has no max age: it goes only after {@link #EXPIRE_AFTER_ACCESS} without use (or
+ * by eviction or invalidation), so a scroll after a minute of reading doesn't rescan every earlier page. Its totals can
+ * then lag data recorded since its scan for as long as the preview keeps reading it.
  *
  * <p>A load runs outside the cache's locks (two requests for the same missing page may both load it), so a slow load
  * never blocks other keys. A load that overlapped an invalidation of its type is returned but not cached.
@@ -56,8 +59,8 @@ public class SequencePageCache {
     }
 
     /**
-     * One page's scan by one program: {@code programFingerprint} is the bound operations' canonical form plus speed,
-     * so whitespace edits that leave the operations alone reuse it.
+     * One page's scan by one program: {@code programFingerprint} is the SHA-256 (hex) of the query text, its bound
+     * parameters (sorted by name, each value with its type) and the speed, so any edit of the text scans anew.
      */
     public record PartialKey(PageKey page, String programFingerprint) {}
 
@@ -102,7 +105,11 @@ public class SequencePageCache {
     static final int LINK_OVERHEAD_BYTES = 64;
 
     private final long maxWeight;
-    /** Pages ({@link PageKey}) and partials ({@link PartialKey}), under one weight bound. */
+    private final Ticker ticker;
+    /**
+     * Pages ({@link PageKey} → {@link TimedPage}) and partials ({@link PartialKey} → {@link PagePartial}), under one
+     * weight bound; {@link EntryExpiry} gives each kind its own expiry.
+     */
     private final Cache<Object, Object> entries;
     private final Cache<TotalKey, Long> totals;
     /** Bumped by every invalidation of a type: a load that saw another value started before it and isn't cached. */
@@ -130,11 +137,11 @@ public class SequencePageCache {
      */
     public SequencePageCache(Duration maxAge, long maxBytes, LongSupplier maxMemory, Ticker ticker) {
         this.maxWeight = Math.min(maxBytes, maxMemory.getAsLong() / HEAP_FRACTION_DIVISOR);
+        this.ticker = ticker;
         this.entries = Caffeine.newBuilder()
                 .maximumWeight(maxWeight)
                 .weigher((Object k, Object v) -> weightOfEntry(v))
-                .expireAfterWrite(maxAge)
-                .expireAfterAccess(EXPIRE_AFTER_ACCESS)
+                .expireAfter(new EntryExpiry(maxAge.toNanos(), EXPIRE_AFTER_ACCESS.toNanos()))
                 .ticker(ticker)
                 .executor(Runnable::run)
                 .build();
@@ -149,10 +156,10 @@ public class SequencePageCache {
 
     /** The cached page for {@code key}, or {@code load}'s (cached unless it throws or overlapped an invalidation). */
     public SequencePage page(PageKey key, Supplier<SequencePage> load) {
-        if (entries.getIfPresent(key) instanceof SequencePage cached) return cached;
+        if (entries.getIfPresent(key) instanceof TimedPage cached) return cached.page();
         long generation = generation(key.entityType());
         SequencePage loaded = load.get();
-        if (generation(key.entityType()) == generation) entries.put(key, loaded);
+        if (generation(key.entityType()) == generation) entries.put(key, new TimedPage(loaded, ticker.read()));
         return loaded;
     }
 
@@ -188,6 +195,39 @@ public class SequencePageCache {
         invalidate(event.entityType());
     }
 
+    /** A cached page and when it was loaded (ticker nanos), which its max age counts from. */
+    private record TimedPage(SequencePage page, long loadedAt) {}
+
+    /**
+     * A page expires {@code maxAge} after its load or {@code idle} after its last access, whichever comes first. A
+     * partial only expires {@code idle} after its last access: it is a scan of a page by one program, cheap to keep and
+     * costly to redo (a deep cursor request merges every earlier page's partial), and it keeps the link of the page it
+     * was scanned from, so it stays consistent on its own; removals reach it through {@link #invalidate}.
+     */
+    private record EntryExpiry(long maxAgeNanos, long idleNanos) implements Expiry<Object, Object> {
+        @Override
+        public long expireAfterCreate(Object key, Object value, long currentTime) {
+            return remaining(value, currentTime);
+        }
+
+        @Override
+        public long expireAfterUpdate(Object key, Object value, long currentTime, long currentDuration) {
+            return remaining(value, currentTime);
+        }
+
+        @Override
+        public long expireAfterRead(Object key, Object value, long currentTime, long currentDuration) {
+            return remaining(value, currentTime);
+        }
+
+        private long remaining(Object value, long now) {
+            if (value instanceof TimedPage p) {
+                return Math.max(0, Math.min(p.loadedAt() + maxAgeNanos - now, idleNanos));
+            }
+            return idleNanos;
+        }
+    }
+
     private static String entityTypeOf(Object key) {
         return switch (key) {
             case PageKey p -> p.entityType();
@@ -198,7 +238,7 @@ public class SequencePageCache {
 
     private static int weightOfEntry(Object value) {
         return switch (value) {
-            case SequencePage p -> weightOf(p);
+            case TimedPage p -> weightOf(p.page());
             case PagePartial p -> weightOf(p.partial()) + LINK_OVERHEAD_BYTES + 2 * len(p.link().lastEntityId());
             default -> throw new IllegalStateException("unexpected value " + value);
         };
