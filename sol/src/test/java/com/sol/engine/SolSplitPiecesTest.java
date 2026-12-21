@@ -4,9 +4,12 @@ import com.sol.engine.SolResult.ElementSpan;
 import com.sol.engine.SolResult.Piece;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import static com.sol.SolFixtures.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -100,5 +103,55 @@ class SolSplitPiecesTest {
             next = p.to();
         }
         assertEquals(r.sequence().size(), next);
+    }
+
+    @Test
+    void filterDroppingEveryMatchLeavesNoSpans() {
+        SolResult r = run(SPLIT_AB + "\nfilter SEQ.split_index = 2", events("x@0 a@1 b@2 x@3 a@4 b@5 x@6 y@7 z@8"));
+
+        assertEquals(List.of("x", "y", "z"), names(r));
+        assertEquals(List.of(), r.occurrenceSpans());
+        assertEquals(List.of(), r.elementSpans());
+    }
+
+    @Test
+    void combineCarriesEveryOccurrenceSpan() {
+        SolResult r = run(SPLIT_AB + "\ncombine", events(XABXABX));
+
+        assertEquals(List.of(
+                        List.of(sp(0, 1, 2), sp(1, 2, 3)),
+                        List.of(sp(0, 4, 5), sp(1, 5, 6))),
+                r.occurrenceSpans());
+        assertEquals(List.of(sp(0, 1, 2), sp(1, 2, 3)), r.elementSpans());
+    }
+
+    @Test
+    void replaceAfterSplitDropsTheChangedOccurrencesSpans() {
+        SolResult r = run(SPLIT_AB + "\nreplace SEQ with Y(y)", events(XABXABX));
+
+        assertEquals(List.of("y", "y", "y", "y", "y"), names(r));
+        assertEquals(List.of(), r.occurrenceSpans());
+        assertEquals(List.of(), r.elementSpans());
+    }
+
+    static Stream<Arguments> piecesOfOneSplitRunOnly() {
+        return Stream.of(
+                Arguments.of("second split over one-event pieces", "match split A(a)\nmatch split B(a)", "a@0 a@1",
+                        List.of(List.of(0, 1), List.of(1, 2)),
+                        List.of(List.of(sp(0, 0, 1)), List.of(sp(0, 1, 2)))),
+                Arguments.of("non-matching pieces of an earlier split stand alone",
+                        SPLIT_AB + "\nmatch split C(x)", XABXABX,
+                        List.of(List.of(0, 1), List.of(1, 3), List.of(3, 4), List.of(4, 6), List.of(6, 7)),
+                        List.of(List.of(sp(0, 0, 1)), List.of(sp(0, 3, 4)), List.of(sp(0, 6, 7)))));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource
+    void piecesOfOneSplitRunOnly(String name, String query, String seq,
+                                 List<List<Integer>> ranges, List<List<ElementSpan>> occurrences) {
+        SolResult r = run(query, events(seq));
+
+        assertEquals(ranges, r.pieces().stream().map(p -> List.of(p.from(), p.to())).toList());
+        assertEquals(occurrences, r.occurrenceSpans());
     }
 }

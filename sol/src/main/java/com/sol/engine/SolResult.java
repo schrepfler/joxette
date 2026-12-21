@@ -15,10 +15,13 @@ import java.util.Map;
  * @param matched         true if the last MATCH / MATCH SPLIT found at least one match
  * @param unexpectedNulls null-cast events recorded during evaluation ("show must go on")
  * @param pieces          contiguous ranges over {@code sequence().events()}, in order, covering every event:
- *                        one per {@code split_index} group of a surviving {@code match split} (the run before a
- *                        match together with the match; the tail is its own piece), else one piece over all
+ *                        one per piece of the last surviving {@code match split} (the run before a match
+ *                        together with the match; the tail is its own piece; a sequence that split didn't
+ *                        cut is its own piece), else one piece over all
  * @param occurrenceSpans when the last match operation was {@code match split}: each surviving occurrence's
- *                        element spans, in order, as indices into {@code sequence().events()}; else empty
+ *                        element spans, in order, as indices into {@code sequence().events()} (kept through
+ *                        {@code combine}; an occurrence whose sub-sequence a later {@code replace} changed is
+ *                        absent, since split spans are not remapped); else empty
  */
 public record SolResult(
         Sequence sequence,
@@ -42,8 +45,9 @@ public record SolResult(
     }
 
     /**
-     * Events {@code [from, to)} of {@link #sequence()} that were one {@code split_index} group,
-     * with that group's sequence dims (hidden {@code #} dims excluded).
+     * Events {@code [from, to)} of {@link #sequence()} that were one piece of a {@code match split},
+     * with that piece's sequence dims (hidden {@code #} dims excluded): the union of its
+     * sub-sequences' dims, the match's winning over the run before it.
      */
     public record Piece(int from, int to, Map<String, Object> dims) {}
 
@@ -51,8 +55,9 @@ public record SolResult(
      * The events one pattern element matched: {@code element} indexes the match
      * operation's {@code pattern()} (anchors included), {@code [from, to)} the final sequence
      * (they follow later replaces; empty after a combine). For {@code match split} they are the
-     * first surviving occurrence's ({@link #occurrenceSpans()}), in the final sequence; a later
-     * {@code replace} does not remap split spans. A zero-count element has {@code from == to}.
+     * first surviving occurrence's ({@link #occurrenceSpans()}), in the final sequence, and empty when
+     * none survives; a {@code replace} that changes a split sub-sequence drops its occurrence instead
+     * of remapping it. A zero-count element has {@code from == to}.
      */
     public record ElementSpan(int element, int from, int to) {}
 
