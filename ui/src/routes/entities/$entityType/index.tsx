@@ -32,7 +32,7 @@ import { SequenceBarcodeView, BarcodeLegend, NumericLegend, BarcodeXModeToggle, 
 import { SunburstChart } from '../../../components/SunburstChart'
 import { SunburstDistributionPanel } from '../../../components/SunburstDistributionPanel'
 import { SolEditor } from '../../../components/SolEditor'
-import { SolExplorerPanel } from '../../../components/SolExplorerPanel'
+import { EntityStreamsCard } from '../../../components/sol-editor/EntityStreamsCard'
 import { useQueries } from '@tanstack/react-query'
 import { matcherLabel } from '../../../lib/matchers'
 
@@ -506,7 +506,7 @@ function EntityTypeDetailPage() {
               <SunburstPanel entityType={entityType} />
             )}
             {knownEntitiesView === 'sol' && (
-              <SolExplorerPanel entityType={entityType} />
+              <EntityStreamsCard entityType={entityType} />
             )}
           </div>
         </>

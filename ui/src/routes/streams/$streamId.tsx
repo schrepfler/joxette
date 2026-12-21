@@ -64,6 +64,16 @@ function StreamDetailPage() {
               <code data-testid="stream-id" style={{ fontSize: 12, color: '#718096' }}>{stream.id}</code>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
+              {stream.sol && (
+                <Link
+                  to="/streams/$streamId/edit"
+                  params={{ streamId }}
+                  data-testid="btn-open-in-editor"
+                  style={{ padding: '0.35rem 0.8rem', background: '#fff', color: '#2b6cb0', border: '1px solid #bee3f8', borderRadius: 4, cursor: 'pointer', fontSize: 13, textDecoration: 'none' }}
+                >
+                  Open in editor
+                </Link>
+              )}
               <button
                 data-testid="btn-edit-stream"
                 aria-label={`Edit stream ${stream.name}`}

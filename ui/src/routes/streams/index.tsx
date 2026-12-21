@@ -42,6 +42,14 @@ function StreamsPage() {
             Stored query definitions over entity event histories — pull or push.
           </p>
         </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+        <Link
+          to="/streams/new"
+          data-testid="btn-new-replay-stream"
+          style={{ padding: '0.45rem 1rem', background: '#fff', color: '#2b6cb0', border: '1px solid #bee3f8', borderRadius: 4, cursor: 'pointer', fontSize: 14, textDecoration: 'none' }}
+        >
+          New replay stream
+        </Link>
         <button
           data-testid="btn-create-stream"
           aria-label="Create a new stream definition"
@@ -50,6 +58,7 @@ function StreamsPage() {
         >
           + New Stream
         </button>
+        </div>
       </div>
 
       {streamsQuery.isLoading && <LoadingSpinner />}

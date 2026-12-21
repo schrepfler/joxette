@@ -260,6 +260,22 @@ The entity matcher editor's hits & misses lanes link to the timeline by matcher 
 Live `/follow` reads the same ids from the bus record's metadata, from an S_T resolved once per session and refreshed
 with its attribution set (registry generation or TTL), never per record.
 
+## Sequence mode (stream editor)
+
+The replay-stream editor (`/streams/new?entityType=<type>`, `/streams/{id}/edit`) is the sequence view of an entity type. It
+reuses none of the timeline endpoints: the preview is `POST /v1/cassettes/entities/{type}/sol-examples` (500 sequences
+scanned, 25 example rows by default, speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request
+aborted; a parse error keeps the last good result, dimmed, with the error. Each example is one row of equal-width chips
+(order matters, time does not) under bars for the pattern elements the server reports in `segments`; a bar shows
+`originalMs → replayedMs` (for example `2s → 0s`). The canvas draws only the visible rows; the hidden list
+`Sequence elements` is the keyboard path (arrow keys move, Enter or the menu key opens the element menu).
+
+Every behaviour change is a SOL edit the user sees in the text; only the View items (fold a gap in every row, open an entity
+or message, replay one entity) change nothing. An element action that rewrites at a `sourceStart/sourceEnd` is disabled
+while the shown result is for an earlier query text. "Replay to topic" runs the saved stream
+(`POST /v1/streams/{id}/replay-estimate`, then `replay-to-topic`), so it is disabled while the text differs from the saved SOL.
+The entity-type page's SOL view and the Streams page link here ("New replay stream", "Open in editor").
+
 ## Known limits
 
 - Exponent doubles in JSON lanes can render differently live (`1.0E21`) than in history (`1e21`).

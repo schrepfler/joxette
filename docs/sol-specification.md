@@ -648,6 +648,10 @@ record by `(topic, partition, offset)`:
 
 ---
 
+## Editor edits
+
+The replay-stream editor (`ui/src/components/sol-editor/solEdits.ts`) changes behaviour only by editing the query text, and writes these lines: "Only sessions with `<event>`" appends `filter '<event>' in SEQ.name` (SOL has no `==`); "Exclude this entity" appends `filter SEQ.entity_id != '<id>'`; a new stream starts with `filter MATCHED`. Timing appends `set X.pace = 0s` (cut), `set X.pace = least(X.dt, 2s)` (cap), `set X.pace = 2s` (fixed) or `set X.pace = X.dt / 10` (speed up), with `after(X)` in place of `X` for "from here on"; "Don't replay the prefix" and "Remove" write `replace PREFIX with null` and `replace X with null`. The engine only tags named elements, so an action on an unnamed element names it in the same edit first: `*` becomes `Gap1()*`, `ev` becomes `Ev(ev)`. Durations are written in the largest exact unit (`1d`, `2h`, `2min`, `2s`, `1.5s`). A value SOL cannot quote (an event name or id with `'`, `\` or `:`) disables the item with a reason instead of being written.
+
 ## Recipe templates
 
 A recipe is a SOL snippet with typed placeholders, saved instance-wide (`/v1/sol-recipes`). The syntax is `{{name:type}}` (double braces, because `{n,m}` is a quantifier); `type` is one of `tag`, `event`, `duration`, `number`, `string`. A name used twice is one placeholder (and must keep one type). Before saving, the server substitutes samples (`tag`→`X`, `event`→`x`, `duration`→`1s`, `number`→`1`, `string`→`'s'`) and parses the result; a parse error is `400 ERR_SOL_PARSE` with a `position` in the substituted text. `appliesTo` says where the editor offers it: `chip, tag, gap, prefix, suffix, row, run`.
