@@ -2619,7 +2619,10 @@ public class CassetteController {
         description = "Loads the full ordered event sequence for the given entity, executes the " +
                       "SOL (Sequence Operations Language) query, and returns the events that " +
                       "survive the pipeline (after MATCH / FILTER / SET / REPLACE / COMBINE). " +
-                      "The `matched` flag is true when the last MATCH found at least one occurrence. " +
+                      "The `matched` flag is true when the last `match` found an occurrence, or, when the last " +
+                      "match operation is `match split`, when one of its occurrences survives every later " +
+                      "operation (FILTER, REPLACE, COMBINE; a REPLACE that rewrites an occurrence keeps it " +
+                      "matched but drops its element spans). " +
                       "`unexpectedNulls` lists any expressions that were null-cast during evaluation."
     )
     @ApiResponses({
@@ -2648,7 +2651,9 @@ public class CassetteController {
         operationId = "solMatchTopic",
         summary     = "Run a SOL query against a topic cassette",
         description = "Loads all messages for the given topic (grouped as a single sequence " +
-                      "ordered by timestamp), executes the SOL query, and returns the surviving events."
+                      "ordered by timestamp), executes the SOL query, and returns the surviving events. " +
+                      "`matched` follows the same rule as for an entity: the last `match` found an occurrence, " +
+                      "or an occurrence of a last `match split` survives every later operation."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "SOL match result"),
