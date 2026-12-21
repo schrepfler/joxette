@@ -87,6 +87,17 @@ public class SecurityConfig {
             this.apiKey = apiKey;
         }
 
+        /**
+         * Runs again on the async dispatch of a streamed response (an {@code SseEmitter},
+         * {@code StreamingResponseBody} or {@code Callable}): sessions are stateless, so without
+         * this the dispatch that completes a POST stream had no authentication and was denied
+         * after the body was already committed. The same header check applies as on the request.
+         */
+        @Override
+        protected boolean shouldNotFilterAsyncDispatch() {
+            return false;
+        }
+
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                          FilterChain chain) throws ServletException, IOException {
