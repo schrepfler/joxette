@@ -119,7 +119,7 @@ class CassetteControllerTransformValidationTest {
                 new StateFoldService(mapper),
                 new DiffService(mapper),
                 new TimelineService(),
-                new PortraitService());
+                new PortraitService(), null);
 
         FormattingConversionService conversion = new FormattingConversionService();
         conversion.addConverter(String.class, Order.class, Order::parse);

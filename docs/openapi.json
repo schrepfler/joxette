@@ -6782,6 +6782,62 @@
         }
       }
     },
+    "/v1/cassettes/entities/{entityType}/sol-fields" : {
+      "get" : {
+        "tags" : [ "Cassette Replay" ],
+        "summary" : "Metadata-index fields of an entity type as SOL names",
+        "description" : "Lists the indexed fields (`ix_<name>`) the entity type's source topics define today, with type, source, expression and the topics defining each. Used for SOL autocomplete. 404 for an unknown entity type.",
+        "operationId" : "getEntitySolFields",
+        "parameters" : [ {
+          "name" : "entityType",
+          "in" : "path",
+          "description" : "Entity type name",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "Index fields, sorted by name",
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "indexFields" : {
+                    "description" : "indexFields",
+                    "value" : {
+                      "indexFields" : [ {
+                        "name" : "ix_amount",
+                        "type" : "double",
+                        "source" : "value",
+                        "expression" : "$.amount",
+                        "topics" : [ "orders.events" ]
+                      } ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Unknown entity type",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "additionalProperties" : {
+                    "type" : "array",
+                    "items" : {
+                      "$ref" : "#/components/schemas/SolIndexField"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/cassettes/entities/{entityType}/search" : {
       "get" : {
         "tags" : [ "Cassette Replay" ],
@@ -13968,6 +14024,29 @@
             "description" : "Per-bucket breakdown, ordered by bucket number",
             "items" : {
               "$ref" : "#/components/schemas/BucketStats"
+            }
+          }
+        }
+      },
+      "SolIndexField" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "source" : {
+            "type" : "string"
+          },
+          "expression" : {
+            "type" : "string"
+          },
+          "topics" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
             }
           }
         }

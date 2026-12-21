@@ -508,6 +508,7 @@ every `Callable`/`WebAsyncTask`, not only NDJSON. A failing SSE stream ends with
 | GET | `/cassettes/entities/{entity_type}/{entity_id}` | `from`, `to`, `limit`, `cursor`, `order`, `follow`, `last_n`, `dedup`, `message_types`, `output`, `state_fold`, `response_format`, `timeline_bucket`, `sol`, `sol_output` | Replay entity cassette |
 | GET | `/cassettes/entities/{entity_type}/{entity_id}/stats` | — | Message count, time range, source topics |
 | GET | `/cassettes/entities/{entity_type}/search` | `from`, `to`, `source_topic`, `min_messages`, `limit` | Find entities matching criteria |
+| GET | `/cassettes/entities/{entity_type}/sol-fields` | — | Metadata-index fields of the type's source topics as SOL names `{indexFields:[{name (`ix_<name>`), type, source, expression, topics}]}`, sorted by name, for editor autocomplete; `404` for an unknown type; no `X-API-Key` |
 | POST | `/cassettes/entities/{entity_type}/batch` | body: `{ids[≤100], from, to, messageTypes, lastN, dedup, output, stateFold, responseFormat, timelineBucket}` | Replay up to 100 entity IDs as one NDJSON stream, grouped by entity |
 
 **Stream timeline** (`com.joxette.timeline`, see [`docs/stream-timeline.md`](docs/stream-timeline.md)):

@@ -109,7 +109,7 @@ class BatchReplayTest {
                 new StateFoldService(objectMapper),
                 new DiffService(objectMapper),
                 new TimelineService(),
-                new PortraitService());
+                new PortraitService(), null);
 
         FormattingConversionService conversion = new FormattingConversionService();
         conversion.addConverter(String.class, Order.class, Order::parse);

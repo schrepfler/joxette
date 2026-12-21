@@ -141,6 +141,7 @@ public class CassetteController {
     private final ReplaySseLauncher         sseLauncher;
     private final ReplayTargetTopics        targetTopics;
     private final PortraitService           portraitService;
+    private final com.joxette.streams.SolIndexFields solIndexFields;
 
     public CassetteController(
             TopicReplayService topicService,
@@ -166,7 +167,8 @@ public class CassetteController {
             StateFoldService stateFoldService,
             DiffService diffService,
             TimelineService timelineService,
-            PortraitService portraitService) {
+            PortraitService portraitService,
+            com.joxette.streams.SolIndexFields solIndexFields) {
         this.topicService             = topicService;
         this.entityService            = entityService;
         this.sseHandler               = sseHandler;
@@ -191,6 +193,7 @@ public class CassetteController {
         this.diffService              = diffService;
         this.timelineService          = timelineService;
         this.portraitService          = portraitService;
+        this.solIndexFields           = solIndexFields;
         this.sseLauncher              = new ReplaySseLauncher(replayCoordinator, actorSystem, vtExecutor);
         this.targetTopics             = new ReplayTargetTopics(kafkaTopicAdmin, configRepository);
     }
@@ -1443,6 +1446,30 @@ public class CassetteController {
             @Parameter(description = "Max messages to sample, 1 to 5000 (400 otherwise)")
             @RequestParam(defaultValue = "500") int limit) {
         return Map.of("fields", fieldSuggestionsService.forEntityType(entityType, limit));
+    }
+
+    @Operation(
+        operationId = "getEntitySolFields",
+        summary = "Metadata-index fields of an entity type as SOL names",
+        description = "Lists the indexed fields (`ix_<name>`) the entity type's source topics define today, " +
+                      "with type, source, expression and the topics defining each. Used for SOL autocomplete. " +
+                      "404 for an unknown entity type."
+    )
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Index fields, sorted by name",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples = @ExampleObject(name = "indexFields", value =
+                    "{\"indexFields\":[{\"name\":\"ix_amount\",\"type\":\"double\",\"source\":\"value\"," +
+                    "\"expression\":\"$.amount\",\"topics\":[\"orders.events\"]}]}"))),
+        @ApiResponse(responseCode = "404", description = "Unknown entity type")
+    })
+    @GetMapping(value = "/entities/{entityType}/sol-fields", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, List<com.joxette.streams.SolIndexFields.SolIndexField>> getEntitySolFields(
+            @Parameter(description = "Entity type name", required = true)
+            @PathVariable String entityType) throws SQLException {
+        configRepository.findEntityType(entityType)
+                .orElseThrow(() -> ResourceNotFoundException.entityType(entityType));
+        return Map.of("indexFields", solIndexFields.describe(entityType));
     }
 
     @Operation(
