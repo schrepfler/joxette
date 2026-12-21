@@ -1,11 +1,11 @@
-// Result tabs of the stream editor (Examples, Sunburst, Barcode), the row layout control and the Replayed/Recorded toggle.
+// Result tabs of the stream editor (Examples, Paths, Barcode), the row layout control and the Replayed/Recorded toggle.
 import type { ReactNode } from 'react'
 import type { LayoutMode, SeqView } from '../stream/sequenceLayout'
 import { btnActive } from './buttonStyles'
 
-export type ResultTab = 'examples' | 'sunburst' | 'barcode'
+export type ResultTab = 'examples' | 'paths' | 'barcode'
 const TABS: { id: ResultTab; label: string }[] = [
-  { id: 'examples', label: 'Examples' }, { id: 'sunburst', label: 'Sunburst' }, { id: 'barcode', label: 'Barcode' },
+  { id: 'examples', label: 'Examples' }, { id: 'paths', label: 'Paths' }, { id: 'barcode', label: 'Barcode' },
 ]
 const VIEWS: { id: SeqView; label: string }[] = [{ id: 'replayed', label: 'Replayed' }, { id: 'recorded', label: 'Recorded' }]
 const LAYOUTS: { id: LayoutMode; label: string }[] = [
@@ -21,7 +21,7 @@ export function ResultTabs(props: {
   /** False hides the Replayed/Recorded toggle (it would change nothing, e.g. over an empty tree). */
   showView?: boolean
   layout: LayoutMode; onLayout(m: LayoutMode): void
-  /** False hides the row layout control (the Sunburst tab has no rows). */
+  /** False hides the row layout control (the Paths tab has no rows). */
   showLayout?: boolean
 }) {
   const { tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true } = props

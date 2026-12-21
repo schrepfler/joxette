@@ -891,7 +891,7 @@ describe('StreamEditor follow-ups', () => {
     await advance(300)
     await act(async () => { calls[0].resolve(result()) })
     expect(viewGroup()).not.toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
     expect(screen.getByText('Matched sequences have no pattern elements to chart')).toBeTruthy()
     expect(screen.queryByText('No sequence matched')).toBeNull()
     expect(viewGroup()).toBeNull()
@@ -908,7 +908,7 @@ describe('StreamEditor follow-ups', () => {
       recorded: sunburstNode({ id: 0, count: 1, children: [sunburstNode({ id: 1, name: 'created', kind: 'event', count: 1 })] }),
     }
     await act(async () => { calls[0].resolve(r) })
-    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
     expect(screen.getByText('Nothing to chart in the replayed sequences — switch to Recorded')).toBeTruthy()
     expect(viewGroup()).not.toBeNull()
     fireEvent.click(within(viewGroup()!).getByRole('button', { name: 'Recorded' }))
@@ -921,7 +921,7 @@ describe('StreamEditor follow-ups', () => {
     const r = result()
     r.matchedSequences = 0
     await act(async () => { calls[0].resolve(r) })
-    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
     expect(screen.getByText('No sequence matched')).toBeTruthy()
   })
 
@@ -961,11 +961,11 @@ describe('StreamEditor sunburst tab', () => {
     within(screen.getByRole('list', { name: 'Sequence elements', hidden: true })).getAllByRole('button', { name, hidden: true })[0]
   const treeItem = (name: RegExp) => within(screen.getByRole('tree', { hidden: true })).getByRole('treeitem', { name, hidden: true })
 
-  async function open(tab: 'Sunburst' | 'Examples' = 'Sunburst') {
+  async function open(tab: 'Paths' | 'Examples' = 'Paths') {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve(withTrees(DEFAULT)) })
-    if (tab === 'Sunburst') fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    if (tab === 'Paths') fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
   }
   const pick = async (name: RegExp) => {
     await advance(0)
@@ -1000,7 +1000,7 @@ describe('StreamEditor sunburst tab', () => {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve({ ...withTrees(DEFAULT), nextCursor: 'c1' }) })
-    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
     treeItem(/^home/).focus()
     fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
     await pick(/Show these 1 in Examples/)
@@ -1026,14 +1026,14 @@ describe('StreamEditor sunburst tab', () => {
   it('showInSunburstSelectsTheNodeAndFocusesIt', async () => {
     await open('Examples')
     fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
-    await pick(/Show in sunburst/)
-    expect(screen.getByRole('tab', { name: 'Sunburst' }).getAttribute('aria-selected')).toBe('true')
+    await pick(/Show in Paths/)
+    expect(screen.getByRole('tab', { name: 'Paths' }).getAttribute('aria-selected')).toBe('true')
     expect(treeItem(/^paid/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^paid/))
   })
 
-  it('showInSunburstZoomsToANodeDeeperThanTheRings', async () => {
-    await setup()
+  it.each([['tree', true], ['radial', false]] as const)('showInPathsRevealsADeepNode in %s (p1 still drawn: %s)', async (chart, p1Drawn) => {
+    await setup(null, chart === 'radial' ? '/streams/new?entityType=order&chart=radial' : undefined)
     await advance(300)
     const r = resultFor(DEFAULT, ['e-1'])
     const ex = r.examples[0]
@@ -1053,9 +1053,11 @@ describe('StreamEditor sunburst tab', () => {
     ex.pathNodes = names.map((_, i) => i + 1)
     await act(async () => { calls[0].resolve(r) })
     fireEvent.keyDown(firstButton(/^created/), { key: 'Enter' })
-    await pick(/Show in sunburst/)
+    await pick(/Show in Paths/)
     expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^created/))
+    // the tree draws 12 levels and keeps the root in view; the radial chart zooms toward the node
+    expect(within(screen.getByRole('tree', { hidden: true })).queryAllByRole('treeitem', { name: /^p1 · /, hidden: true })).toHaveLength(p1Drawn ? 1 : 0)
   })
 
   it('showInSunburstFallsBackToTheKeptAncestorOfAPrunedNode', async () => {
@@ -1067,7 +1069,7 @@ describe('StreamEditor sunburst tab', () => {
     r.examples[0].pathNodes = [2]
     await act(async () => { calls[0].resolve(r) })
     fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
-    await pick(/Show in sunburst/)
+    await pick(/Show in Paths/)
     expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^created/))
   })
@@ -1093,7 +1095,7 @@ describe('StreamEditor sunburst tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
     const bar = Array.from(screen.getByRole('list', { name: 'Sequence elements', hidden: true }).querySelectorAll<HTMLElement>('button[data-key^="bar:1:"]'))[0]
     fireEvent.keyDown(bar, { key: 'Enter' })
-    await pick(/Show in sunburst/)
+    await pick(/Show in Paths/)
     expect(treeItem(/^home/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^home/))
   })
@@ -1161,7 +1163,7 @@ describe('StreamEditor sunburst tab', () => {
     ex.pathNodes = prefix.map((_, i) => i + 1)
     await act(async () => { calls[0].resolve(r) })
     fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
-    await pick(/Show in sunburst/)
+    await pick(/Show in Paths/)
     expect(treeItem(/^p12 /).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^p12 /))
   })
@@ -1204,7 +1206,7 @@ describe('StreamEditor row layout', () => {
     expect(layoutGroup()).toBeTruthy()
     fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
     expect(layoutGroup()).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
     expect(layoutGroup()).toBeNull()
   })
 
@@ -1246,5 +1248,29 @@ describe('StreamEditor row layout', () => {
     await advance(300)
     await act(async () => { calls[calls.length - 1].resolve(prefixed()) })
     expect(prefixFolds()).toHaveLength(2)
+  })
+})
+
+describe('StreamEditor paths tab', () => {
+  it('opensOnTheTreeAndRadialWritesChart', async () => {
+    await setup()
+    await advance(300)
+    const r = resultFor(DEFAULT)
+    const t = () => sunburstNode({ id: 0, count: 1, children: [sunburstNode({ id: 1, name: 'created', kind: 'tag', element: 0, count: 1 })] })
+    r.sunburst = { replayed: t(), recorded: t() }
+    await act(async () => { calls[0].resolve(r) })
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
+    expect(search().get('tab')).toBe('paths')
+    const group = screen.getByRole('group', { name: 'Chart' })
+    expect(within(group).getByRole('button', { name: 'Tree' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('paths-tree-canvas')).toBeTruthy()
+    fireEvent.click(within(group).getByRole('button', { name: 'Radial' }))
+    expect(search().get('chart')).toBe('radial')
+    expect(screen.getByTestId('sunburst-canvas')).toBeTruthy()
+  })
+
+  it('anOldSunburstLinkOpensPaths', async () => {
+    await setup(null, '/streams/new?entityType=order&tab=sunburst')
+    expect(screen.getByRole('tab', { name: 'Paths' }).getAttribute('aria-selected')).toBe('true')
   })
 })

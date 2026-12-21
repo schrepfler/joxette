@@ -17,7 +17,7 @@ export type MenuAction =
   | { type: 'open-message'; entityId: string; index: number }
   | { type: 'open-entity'; entityId: string }
   | { type: 'replay-entity'; entityId: string }
-  | { type: 'show-in'; tab: 'barcode' | 'sunburst'; element: number | null; row: number; segment: number }
+  | { type: 'show-in'; tab: 'barcode' | 'paths'; element: number | null; row: number; segment: number }
 export interface MenuItem {
   id: string
   label: string
@@ -217,8 +217,8 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   }
   return [
     {
-      id: 'show-in-sunburst', label: 'Show in sunburst', group: 'view',
-      action: { type: 'show-in', tab: 'sunburst', element: seg.element, row: el.row, segment: el.segment },
+      id: 'show-in-paths', label: 'Show in Paths', group: 'view',
+      action: { type: 'show-in', tab: 'paths', element: seg.element, row: el.row, segment: el.segment },
     },
     timingItem('timing', 'Timing for this tag…', ctx, ref, 'this'),
     timingItem('timing-from', 'Timing from here on…', ctx, ref, 'from-here'),

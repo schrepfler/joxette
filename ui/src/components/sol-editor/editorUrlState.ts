@@ -3,8 +3,9 @@ import { useRouter } from '@tanstack/react-router'
 import { replaceUrlInPlace } from '../../hooks/replaceUrlInPlace'
 import type { ResultTab } from './ResultTabs'
 import type { LayoutMode } from '../stream/sequenceLayout'
+import type { PathsChart } from '../stream/SunburstCanvas'
 
-/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`). */
+/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`, `chart`). */
 export type EditorUrlState = {
   sol?: string
   speed: number
@@ -15,6 +16,8 @@ export type EditorUrlState = {
   pages: number
   /** How the Examples and Barcode rows are laid out (default `both`: fold the edges and align the first tags). */
   layout: LayoutMode
+  /** The Paths tab's chart (default `tree`). */
+  chart: PathsChart
 }
 
 /** A link longer than this leaves `sol` out. */
@@ -22,15 +25,16 @@ export const MAX_URL_CHARS = 6000
 /** The most pages restored from a link. */
 export const MAX_RESTORED_PAGES = 20
 
-const TABS: readonly ResultTab[] = ['examples', 'sunburst', 'barcode']
+const TABS: readonly ResultTab[] = ['examples', 'paths', 'barcode']
 const LAYOUTS: readonly LayoutMode[] = ['full', 'fold', 'align', 'both']
-const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout'] as const
+const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart'] as const
 
 export function parseEditorSearch(search: string): EditorUrlState {
   const p = new URLSearchParams(search)
   const speed = Number(p.get('speed'))
   const pages = Math.floor(Number(p.get('pages')))
-  const tab = p.get('tab')
+  // `sunburst`: the Paths tab's id before it had two charts; old links still open it
+  const tab = p.get('tab') === 'sunburst' ? 'paths' : p.get('tab')
   const sol = p.get('sol')
   const example = p.get('example')
   const layout = p.get('layout')
@@ -43,6 +47,7 @@ export function parseEditorSearch(search: string): EditorUrlState {
     // not capped here: a write of another key must keep it (the scroll offset was saved under it); restore caps it
     pages: Number.isFinite(pages) && pages >= 1 ? pages : 1,
     layout: LAYOUTS.includes(layout as LayoutMode) ? (layout as LayoutMode) : 'both',
+    chart: p.get('chart') === 'radial' ? 'radial' : 'tree',
   }
 }
 
@@ -61,6 +66,7 @@ export function applyEditorSearch(search: string, s: EditorUrlState): { search: 
     if (s.example) p.set('example', s.example)
     if (s.pages > 1) p.set('pages', String(s.pages))
     if (s.layout !== 'both') p.set('layout', s.layout)
+    if (s.chart !== 'tree') p.set('chart', s.chart)
     const q = p.toString()
     return q ? `?${q}` : ''
   }

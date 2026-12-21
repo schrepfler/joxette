@@ -26,6 +26,8 @@ export const SOL_TAG_PALETTE: SolTagColor[] = [
 
 /** Neutral colour for implicit regions: Prefix, Suffix, unnamed gaps. */
 export const SOL_NEUTRAL: SolTagColor = { strong: '#9a938b', wash: '#ece9e5' }
+/** Suffix events (after a tag) in the paths charts: lighter than prefix events, darker than gaps. */
+export const SOL_SUFFIX_GREY = '#c9c3bc'
 
 const IMPLICIT = new Set(['PREFIX', 'SUFFIX', 'SEQ', 'MATCHED'])
 
