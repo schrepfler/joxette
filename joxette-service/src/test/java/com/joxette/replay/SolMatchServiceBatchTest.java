@@ -167,6 +167,23 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
+    void matchedSequencesFillTheExamplesBeforeUnmatchedOnes() throws SQLException {
+        sequences.put("a1", List.of("click"));
+        sequences.put("a2", List.of("click"));
+        sequences.put("a3", List.of("click"));
+        sequences.put("m1", List.of("home", "search"));
+        sequences.put("m2", List.of("home", "search"));
+        stubEntities("a1", "a2", "a3", "m1", "m2");
+
+        SolBatchResult result = run("match home >> search", Map.of(), 1.0, 100, 3);
+
+        assertThat(result.examples()).extracting(SolSequenceExample::entityId)
+                .containsExactly("m1", "m2", "a1");
+        assertThat(result.examples()).extracting(SolSequenceExample::matched)
+                .containsExactly(true, true, false);
+    }
+
+    @Test
     void longSequencesAreTruncatedAndOutOfRangeSpansDropped() throws SQLException {
         List<String> names = new ArrayList<>();
         for (int i = 0; i < 100; i++) names.add("step");

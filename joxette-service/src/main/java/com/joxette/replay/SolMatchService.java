@@ -233,7 +233,9 @@ public class SolMatchService {
         List<PatternElement> pattern = List.of();
         // slot 0 = prefix, 1..n = pattern elements, n+1 = suffix (sized lazily)
         Map<Integer, List<Long>> slotMs = new java.util.TreeMap<>();
+        // matched sequences are shown first; unmatched ones only fill the slots left over
         List<SolSequenceExample> examples = new ArrayList<>();
+        List<SolSequenceExample> unmatchedExamples = new ArrayList<>();
         SolSunburst.Builder sunburst = new SolSunburst.Builder();
         // element -> event -> following event -> count
         Map<Integer, Map<String, Map<String, Integer>>> nextCounts = new java.util.TreeMap<>();
@@ -278,7 +280,9 @@ public class SolMatchService {
                         slotMs.computeIfAbsent(slot, k -> new ArrayList<>()).add(seg.originalMs());
                     }
                 }
-                boolean wantExample = examples.size() < exampleLimit;
+                boolean wantExample = result.matched()
+                        ? examples.size() < exampleLimit
+                        : unmatchedExamples.size() < exampleLimit;
                 List<Integer> pathNodes = List.of();
                 List<Integer> recordedPathNodes = List.of();
                 List<Integer> sources = List.of();
@@ -298,7 +302,7 @@ public class SolMatchService {
                             SolSunburst.recordedSteps(recorded, sources, timed.segments()), timed.originalTotalMs());
                 }
                 if (wantExample) {
-                    examples.add(toExample(info.entityId(), result, timed, records, sequence,
+                    (result.matched() ? examples : unmatchedExamples).add(toExample(info.entityId(), result, timed, records, sequence,
                             sources, offsetsMs, pathNodes, recordedPathNodes));
                 }
             }
@@ -307,6 +311,10 @@ public class SolMatchService {
 
         SolSunburst.Trees trees = sunburst.build();
         // paths stop at their last node the pruning kept
+        for (SolSequenceExample ex : unmatchedExamples) {
+            if (examples.size() >= exampleLimit) break;
+            examples.add(ex);
+        }
         List<SolSequenceExample> shown = new ArrayList<>(examples.size());
         for (SolSequenceExample ex : examples) {
             shown.add(new SolSequenceExample(ex.entityId(), ex.events(), ex.tags(), ex.matched(), ex.truncated(),

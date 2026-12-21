@@ -264,7 +264,7 @@ with its attribution set (registry generation or TTL), never per record.
 
 The replay-stream editor (`/streams/new?entityType=<type>`, `/streams/{id}/edit`) is the sequence view of an entity type. It
 reuses none of the timeline endpoints: the preview is `POST /v1/cassettes/entities/{type}/sol-examples` (500 sequences
-scanned, 25 example rows by default, speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request
+scanned, 25 example rows by default, matched sequences first, speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request
 aborted; a parse error keeps the last good result, dimmed, with the error. Each example is one row of equal-width chips
 (order matters, time does not) under bars for the pattern elements the server reports in `segments`; a bar shows
 `originalMs → replayedMs` (for example `2s → 0s`). The canvas draws only the visible rows; the hidden list
