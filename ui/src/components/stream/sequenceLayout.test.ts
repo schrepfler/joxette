@@ -64,8 +64,8 @@ describe('layoutSequences', () => {
     for (const row of layout.rows) {
       expect(row.chips).toHaveLength(4)
       const fold = row.chips[2]
-      // duration() prints `2.0 s` and `0.0 ms` (streamDraw), so the fold label uses those forms.
-      expect(fold.label).toBe('⋯ 3 events · 2.0 s → 0.0 ms')
+      // compactDuration prints `2s` and `0s`.
+      expect(fold.label).toBe('⋯ 3 events · 2s → 0s')
       expect(fold.w).toBe(2 * CHIP_W + CHIP_GAP)
       expect(fold.el.kind).toBe('fold')
       expect(row.chips[3].x).toBe(HEADER_W + 4 * STEP)

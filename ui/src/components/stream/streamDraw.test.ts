@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { axisStep, clock, colourIndex, drawLaneDensity, drawLaneMarkers, duration, FADED_ALPHA, rate, readStreamColors, short, softOf, type StreamColors } from './streamDraw'
+import { axisStep, clock, colourIndex, drawLaneDensity, drawLaneMarkers, compactDuration, duration, FADED_ALPHA, rate, readStreamColors, short, softOf, type StreamColors } from './streamDraw'
 import type { DensityBucket, StreamEvent } from '../../api/streamTimeline'
 
 const colors: StreamColors = {
@@ -175,5 +175,14 @@ describe('legend highlight (spec §2)', () => {
     drawLaneMarkers(ctx, { top: 28, height: 44, colour: '#3182ce', buckets: [], colourOf: () => '#000', highlight,
       events: [at(1, 'x'), at(2, 'y'), at(3, null), at(4, 'x')], isDimmed: e => e.offset === 4 }, { t0: 0, t1: 10_000 }, size)
     expect(marks.map(m => m.alpha)).toEqual(alphas)
+  })
+})
+
+describe('compactDuration', () => {
+  it.each([
+    [0, '0s'], [500, '0.5s'], [2000, '2s'], [90_000, '1m30s'], [1_320_000, '22m'],
+    [7_500_000, '2h05m'], [11_400_000, '3h10m'], [90_000_000, '1d1h'],
+  ])('%i ms -> %s', (ms, text) => {
+    expect(compactDuration(ms)).toBe(text)
   })
 })

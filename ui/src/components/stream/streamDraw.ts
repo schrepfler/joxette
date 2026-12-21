@@ -102,6 +102,21 @@ export function duration(ms: number): string {
   return `${ms.toFixed(ms >= 10 ? 0 : 1)} ms`
 }
 
+/** Compact elapsed time for labels: `3h10m`, `22m`, `1m30s`, `0.5s`; at most two units, zero units dropped. */
+export function compactDuration(ms: number): string {
+  if (ms < MINUTE) return `${Number((ms / 1000).toFixed(1))}s`
+  const total = Math.round(ms / 1000)
+  const parts: [number, string][] = [
+    [Math.floor(total / 86400), 'd'], [Math.floor((total % 86400) / 3600), 'h'],
+    [Math.floor((total % 3600) / 60), 'm'], [total % 60, 's'],
+  ]
+  const first = parts.findIndex(([n]) => n > 0)
+  const [lead, next] = [parts[first], parts[first + 1]]
+  let out = `${lead[0]}${lead[1]}`
+  if (next && next[0] > 0) out += `${next[1] === 'h' ? next[0] : String(next[0]).padStart(2, '0')}${next[1]}`
+  return out
+}
+
 export function rate(count: number, spanMs: number): string {
   const perSecond = count / (spanMs / 1000)
   if (perSecond >= 100) return `${int(perSecond)}/s`

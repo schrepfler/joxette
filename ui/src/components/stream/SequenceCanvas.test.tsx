@@ -53,8 +53,8 @@ describe('SequenceCanvas', () => {
     expect(labels).toHaveLength(1 + 4 + 6)
     expect(labels[0]).toBe('entity 12363')
     expect(labels).toContain('search_page, step 2 of 6, entity 12363')
-    // duration() prints `2.0 s` / `0.0 ms`.
-    expect(labels).toContain('gap, 3 events, 2.0 s → 0.0 ms')
+    // compactDuration prints `2s` / `0s`.
+    expect(labels).toContain('gap, 3 events, 2s → 0s')
   })
 
   it('moves focus with the arrows and opens the menu on Enter and Shift+F10', () => {

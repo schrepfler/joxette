@@ -5,7 +5,7 @@
  */
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
-import { duration } from './streamDraw'
+import { compactDuration, duration } from './streamDraw'
 
 export const CHIP_W = 64, CHIP_GAP = 2, CHIP_H = 22, BAR_H = 14, ROW_H = 44, HEADER_W = 120
 
@@ -44,7 +44,7 @@ export function elementKey(e: SeqElement): string {
 const segmentName = (s: SolSegment) => (s.kind === 'tag' && s.label ? s.label : s.kind)
 const colourOf = (s: SolSegment | undefined, tagColors: Record<string, SolTagColor>) =>
   s && s.kind === 'tag' && s.label ? tagColors[s.label] ?? SOL_NEUTRAL : SOL_NEUTRAL
-const timing = (s: SolSegment) => `${duration(s.originalMs)} → ${duration(s.replayedMs)}`
+const timing = (s: SolSegment) => `${compactDuration(s.originalMs)} → ${compactDuration(s.replayedMs)}`
 
 function chipTip(ex: SolSequenceExample, i: number): string {
   const ts = ex.timestamps[i]
