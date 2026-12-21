@@ -66,8 +66,8 @@ export function TimingPanel({ target, scope, query, row, onApply, onCancel }: Ti
 
   return (
     <div role="dialog" aria-label="Timing" className="sol-timing-panel"
-      style={{ background: 'var(--surface-1)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360 }}>
-      <div style={{ color: 'var(--ink-2)', fontSize: 12 }}>{scope === 'this' ? 'This element' : 'From here on'}</div>
+      style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360 }}>
+      <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{scope === 'this' ? 'This element' : 'From here on'}</div>
       <div role="radiogroup" aria-label="Rule" style={{ display: 'grid', gap: 4 }}>
         {RULES.map((r) => (
           <label key={r.kind} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -90,9 +90,9 @@ export function TimingPanel({ target, scope, query, row, onApply, onCancel }: Ti
             style={{ fontFamily: 'var(--font-mono)' }} />
         </label>
       )}
-      {hints && <div style={{ color: 'var(--ink-2)', fontSize: 12 }}>{hints}</div>}
-      {preview && <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-1)' }}>{preview}</code>}
-      {error && <div role="alert" style={{ color: 'var(--signal-error, var(--ink-1))', fontSize: 12 }}>{error}</div>}
+      {hints && <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{hints}</div>}
+      {preview && <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>{preview}</code>}
+      {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" onClick={onCancel}>Cancel</button>
         <button type="button" disabled={error !== null || !edit || isRefusal(edit)}

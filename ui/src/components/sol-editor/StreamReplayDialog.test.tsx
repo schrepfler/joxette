@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReplayEstimate, ReplayProgress, StreamDefinition, StreamReplayRequest } from '../../api/client'
+import { StreamReplayDialog } from './StreamReplayDialog'
+
+interface EstimateCall { body: StreamReplayRequest; speed: number; signal?: AbortSignal; resolve(e: ReplayEstimate): void }
+let estimates: EstimateCall[]
+let replay: { id: string; speed: number; body: StreamReplayRequest; cb: { onProgress(p: ReplayProgress): void; onDone(): void; onError(e: Error): void }; ctrl: AbortController } | null
+
+vi.mock('../../api/client', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../api/client')>()
+  return {
+    ...orig,
+    streamsApi: {
+      ...orig.streamsApi,
+      estimate: vi.fn((_id: string, body: StreamReplayRequest, speed: number, signal?: AbortSignal) =>
+        new Promise<ReplayEstimate>((resolve) => { estimates.push({ body, speed, signal, resolve }) })),
+    },
+    streamStreamReplay: vi.fn((id: string, speed: number, body: StreamReplayRequest, cb: NonNullable<typeof replay>['cb']) => {
+      const ctrl = new AbortController()
+      replay = { id, speed, body, cb, ctrl }
+      return ctrl
+    }),
+  }
+})
+
+const stream: StreamDefinition = {
+  id: 'orders', name: 'Orders', entityType: 'order', sol: 'match a >> * >> b', solOutput: 'events', output: 'events',
+  createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+}
+const est: ReplayEstimate = { entities: 1240, messages: 18300, sampledEntities: 500, sampledMatched: 300, replayedMs: 22 * 60000, sampled: false }
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  estimates = []
+  replay = null
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
+
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const start = () => screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement
+const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement
+const set = (label: string, value: string) => fireEvent.change(field(label), { target: { value } })
+const localIso = (v: string) => new Date(v).toISOString()
+
+function setup(entityId?: string) {
+  const onClose = vi.fn()
+  render(<StreamReplayDialog stream={stream} entityId={entityId} onClose={onClose} />)
+  return { onClose }
+}
+
+describe('StreamReplayDialog', () => {
+  it('has the target, partition strategy, speed, window, restamp and entity id fields', () => {
+    setup()
+    expect(field('Target topic').tagName).toBe('INPUT')
+    const strategies = Array.from((screen.getByLabelText('Partition strategy') as HTMLSelectElement).options).map((o) => o.text)
+    expect(strategies).toEqual(['Default', 'Preserve', 'Modulo'])
+    expect((screen.getByLabelText('Speed') as HTMLSelectElement).value).toBe('1')
+    expect(field('From').type).toBe('datetime-local')
+    expect(field('To').type).toBe('datetime-local')
+    expect(field('Restamp').type).toBe('checkbox')
+    expect(field('Entity id').readOnly).toBe(false)
+  })
+
+  it('prefills the entity id read-only when passed', () => {
+    setup('e-1')
+    expect(field('Entity id').value).toBe('e-1')
+    expect(field('Entity id').readOnly).toBe(true)
+  })
+
+  it.each([
+    ['', ''],
+    ['2026-01-01T00:00', ''],
+    ['2026-01-01T00:00', '2026-02-02T00:00'],
+    ['2026-01-10T00:00', '2026-01-01T00:00'],
+  ])('a type-wide replay from %j to %j disables Start', (from, to) => {
+    setup()
+    set('Target topic', 'out')
+    set('From', from)
+    set('To', to)
+    expect(start().disabled).toBe(true)
+    expect(screen.getByText('Pick a window of at most 31 days')).toBeTruthy()
+  })
+
+  it('estimates valid fields, debounced and aborting the previous request', async () => {
+    setup()
+    set('Target topic', 'out')
+    set('From', '2026-01-01T00:00')
+    set('To', '2026-01-31T00:00')
+    await advance(299)
+    expect(estimates).toHaveLength(0)
+    await advance(1)
+    expect(estimates).toHaveLength(1)
+    expect(estimates[0].body).toMatchObject({ from: localIso('2026-01-01T00:00'), to: localIso('2026-01-31T00:00') })
+    set('To', '2026-01-30T00:00')
+    await advance(300)
+    expect(estimates).toHaveLength(2)
+    expect(estimates[0].signal?.aborted).toBe(true)
+    await act(async () => { estimates[1].resolve(est) })
+    expect(screen.getByText('≈ 1,240 entities · 18,300 messages · replays in ~22m')).toBeTruthy()
+    expect(screen.queryByText(/estimated from/)).toBeNull()
+  })
+
+  it('notes a sampled estimate', async () => {
+    setup('e-1')
+    await advance(300)
+    await act(async () => { estimates[0].resolve({ ...est, sampled: true }) })
+    expect(screen.getByText(/estimated from 500 sessions/)).toBeTruthy()
+  })
+
+  it('starts with restamp, shows progress, and stops', async () => {
+    setup('e-1')
+    set('Target topic', 'out')
+    fireEvent.change(screen.getByLabelText('Partition strategy'), { target: { value: 'MODULO' } })
+    fireEvent.click(field('Restamp'))
+    expect(start().disabled).toBe(false)
+    fireEvent.click(start())
+    expect(replay!.id).toBe('orders')
+    expect(replay!.speed).toBe(1)
+    expect(replay!.body).toEqual({ targetTopic: 'out', partitionStrategy: 'MODULO', entityId: 'e-1', transforms: { restamp: true } })
+    act(() => { replay!.cb.onProgress({ status: 'in_progress', targetTopic: 'out', sentCount: 42, errorCount: 0 }) })
+    expect(screen.getByText(/42 sent/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(replay!.ctrl.signal.aborted).toBe(true)
+  })
+
+  it('sends the window as instants in the local zone', () => {
+    setup()
+    set('Target topic', 'out')
+    set('From', '2026-01-01T00:00')
+    set('To', '2026-01-02T12:30')
+    fireEvent.click(start())
+    expect(replay!.body).toEqual({
+      targetTopic: 'out', partitionStrategy: 'DEFAULT', from: localIso('2026-01-01T00:00'), to: localIso('2026-01-02T12:30'),
+    })
+  })
+
+  it.each([
+    ['HTTP 400: {"title":"Bad Request","detail":"targetTopic: PRESERVE needs equal partition counts"}', 'targetTopic: PRESERVE needs equal partition counts'],
+    ['Replay failed: broker gone', 'Replay failed: broker gone'],
+    ['HTTP 502: <html>bad gateway</html>', 'HTTP 502: <html>bad gateway</html>'],
+  ])('shows an error %j as failed', (raw, shown) => {
+    setup('e-1')
+    fireEvent.click(start())
+    act(() => { replay!.cb.onError(new Error(raw)) })
+    expect(screen.getByRole('alert').textContent).toContain(shown)
+    expect(screen.getByText(/Failed/)).toBeTruthy()
+    expect(start().disabled).toBe(false)
+  })
+})

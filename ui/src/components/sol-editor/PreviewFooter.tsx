@@ -12,7 +12,7 @@ export interface PreviewFooterProps {
 
 export function PreviewFooter({ result, speed, onSpeed, pending }: PreviewFooterProps) {
   return (
-    <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-2)', opacity: pending ? 0.6 : 1 }}>
+    <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
       {result && (
         <span>
           {`${result.totalSequences} sequences · ${result.matchedSequences} matched (would replay) · `}

@@ -28,6 +28,7 @@ import { Route as CatalogIndexRouteImport } from './routes/catalog/index'
 import { Route as BrokersIndexRouteImport } from './routes/brokers/index'
 import { Route as TracesTraceIdRouteImport } from './routes/traces/$traceId'
 import { Route as TopicsTopicRouteImport } from './routes/topics/$topic'
+import { Route as StreamsNewRouteImport } from './routes/streams/new'
 import { Route as StreamsStreamIdRouteImport } from './routes/streams/$streamId'
 import { Route as MetricsPrometheusRouteImport } from './routes/metrics/prometheus'
 import { Route as BrokersBrokerIdRouteImport } from './routes/brokers/$brokerId'
@@ -35,6 +36,7 @@ import { Route as EntitiesEntityTypeIndexRouteImport } from './routes/entities/$
 import { Route as TopicsTopicTimelineRouteImport } from './routes/topics/$topic_.timeline'
 import { Route as TopicsTopicTaggingRouteImport } from './routes/topics/$topic_.tagging'
 import { Route as TopicsTopicIndexFieldsRouteImport } from './routes/topics/$topic_.index-fields'
+import { Route as StreamsStreamIdEditRouteImport } from './routes/streams/$streamId_.edit'
 import { Route as EntitiesEntityTypeTimelineRouteImport } from './routes/entities/$entityType/timeline'
 import { Route as EntitiesEntityTypeEntityIdRouteImport } from './routes/entities/$entityType/$entityId'
 import { Route as TopicsTopicMatchersEntityTypeRouteImport } from './routes/topics/$topic_.matchers.$entityType'
@@ -137,6 +139,11 @@ const TopicsTopicRoute = TopicsTopicRouteImport.update({
   path: '/topics/$topic',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StreamsNewRoute = StreamsNewRouteImport.update({
+  id: '/streams/new',
+  path: '/streams/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const StreamsStreamIdRoute = StreamsStreamIdRouteImport.update({
   id: '/streams/$streamId',
   path: '/streams/$streamId',
@@ -170,6 +177,11 @@ const TopicsTopicTaggingRoute = TopicsTopicTaggingRouteImport.update({
 const TopicsTopicIndexFieldsRoute = TopicsTopicIndexFieldsRouteImport.update({
   id: '/topics/$topic_/index-fields',
   path: '/topics/$topic/index-fields',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StreamsStreamIdEditRoute = StreamsStreamIdEditRouteImport.update({
+  id: '/streams/$streamId_/edit',
+  path: '/streams/$streamId/edit',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EntitiesEntityTypeTimelineRoute =
@@ -216,6 +228,7 @@ export interface FileRoutesByFullPath {
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
+  '/streams/new': typeof StreamsNewRoute
   '/topics/$topic': typeof TopicsTopicRoute
   '/traces/$traceId': typeof TracesTraceIdRoute
   '/brokers/': typeof BrokersIndexRoute
@@ -234,6 +247,7 @@ export interface FileRoutesByFullPath {
   '/traces/': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/entities/$entityType/timeline': typeof EntitiesEntityTypeTimelineRoute
+  '/streams/$streamId/edit': typeof StreamsStreamIdEditRoute
   '/topics/$topic/index-fields': typeof TopicsTopicIndexFieldsRoute
   '/topics/$topic/tagging': typeof TopicsTopicTaggingRoute
   '/topics/$topic/timeline': typeof TopicsTopicTimelineRoute
@@ -250,6 +264,7 @@ export interface FileRoutesByTo {
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
+  '/streams/new': typeof StreamsNewRoute
   '/topics/$topic': typeof TopicsTopicRoute
   '/traces/$traceId': typeof TracesTraceIdRoute
   '/brokers': typeof BrokersIndexRoute
@@ -268,6 +283,7 @@ export interface FileRoutesByTo {
   '/traces': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/entities/$entityType/timeline': typeof EntitiesEntityTypeTimelineRoute
+  '/streams/$streamId/edit': typeof StreamsStreamIdEditRoute
   '/topics/$topic/index-fields': typeof TopicsTopicIndexFieldsRoute
   '/topics/$topic/tagging': typeof TopicsTopicTaggingRoute
   '/topics/$topic/timeline': typeof TopicsTopicTimelineRoute
@@ -285,6 +301,7 @@ export interface FileRoutesById {
   '/brokers/$brokerId': typeof BrokersBrokerIdRoute
   '/metrics/prometheus': typeof MetricsPrometheusRoute
   '/streams/$streamId': typeof StreamsStreamIdRoute
+  '/streams/new': typeof StreamsNewRoute
   '/topics/$topic': typeof TopicsTopicRoute
   '/traces/$traceId': typeof TracesTraceIdRoute
   '/brokers/': typeof BrokersIndexRoute
@@ -303,6 +320,7 @@ export interface FileRoutesById {
   '/traces/': typeof TracesIndexRoute
   '/entities/$entityType/$entityId': typeof EntitiesEntityTypeEntityIdRoute
   '/entities/$entityType/timeline': typeof EntitiesEntityTypeTimelineRoute
+  '/streams/$streamId_/edit': typeof StreamsStreamIdEditRoute
   '/topics/$topic_/index-fields': typeof TopicsTopicIndexFieldsRoute
   '/topics/$topic_/tagging': typeof TopicsTopicTaggingRoute
   '/topics/$topic_/timeline': typeof TopicsTopicTimelineRoute
@@ -321,6 +339,7 @@ export interface FileRouteTypes {
     | '/brokers/$brokerId'
     | '/metrics/prometheus'
     | '/streams/$streamId'
+    | '/streams/new'
     | '/topics/$topic'
     | '/traces/$traceId'
     | '/brokers/'
@@ -339,6 +358,7 @@ export interface FileRouteTypes {
     | '/traces/'
     | '/entities/$entityType/$entityId'
     | '/entities/$entityType/timeline'
+    | '/streams/$streamId/edit'
     | '/topics/$topic/index-fields'
     | '/topics/$topic/tagging'
     | '/topics/$topic/timeline'
@@ -355,6 +375,7 @@ export interface FileRouteTypes {
     | '/brokers/$brokerId'
     | '/metrics/prometheus'
     | '/streams/$streamId'
+    | '/streams/new'
     | '/topics/$topic'
     | '/traces/$traceId'
     | '/brokers'
@@ -373,6 +394,7 @@ export interface FileRouteTypes {
     | '/traces'
     | '/entities/$entityType/$entityId'
     | '/entities/$entityType/timeline'
+    | '/streams/$streamId/edit'
     | '/topics/$topic/index-fields'
     | '/topics/$topic/tagging'
     | '/topics/$topic/timeline'
@@ -389,6 +411,7 @@ export interface FileRouteTypes {
     | '/brokers/$brokerId'
     | '/metrics/prometheus'
     | '/streams/$streamId'
+    | '/streams/new'
     | '/topics/$topic'
     | '/traces/$traceId'
     | '/brokers/'
@@ -407,6 +430,7 @@ export interface FileRouteTypes {
     | '/traces/'
     | '/entities/$entityType/$entityId'
     | '/entities/$entityType/timeline'
+    | '/streams/$streamId_/edit'
     | '/topics/$topic_/index-fields'
     | '/topics/$topic_/tagging'
     | '/topics/$topic_/timeline'
@@ -424,6 +448,7 @@ export interface RootRouteChildren {
   BrokersBrokerIdRoute: typeof BrokersBrokerIdRoute
   MetricsPrometheusRoute: typeof MetricsPrometheusRoute
   StreamsStreamIdRoute: typeof StreamsStreamIdRoute
+  StreamsNewRoute: typeof StreamsNewRoute
   TopicsTopicRoute: typeof TopicsTopicRoute
   TracesTraceIdRoute: typeof TracesTraceIdRoute
   BrokersIndexRoute: typeof BrokersIndexRoute
@@ -442,6 +467,7 @@ export interface RootRouteChildren {
   TracesIndexRoute: typeof TracesIndexRoute
   EntitiesEntityTypeEntityIdRoute: typeof EntitiesEntityTypeEntityIdRoute
   EntitiesEntityTypeTimelineRoute: typeof EntitiesEntityTypeTimelineRoute
+  StreamsStreamIdEditRoute: typeof StreamsStreamIdEditRoute
   TopicsTopicIndexFieldsRoute: typeof TopicsTopicIndexFieldsRoute
   TopicsTopicTaggingRoute: typeof TopicsTopicTaggingRoute
   TopicsTopicTimelineRoute: typeof TopicsTopicTimelineRoute
@@ -587,6 +613,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TopicsTopicRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/streams/new': {
+      id: '/streams/new'
+      path: '/streams/new'
+      fullPath: '/streams/new'
+      preLoaderRoute: typeof StreamsNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/streams/$streamId': {
       id: '/streams/$streamId'
       path: '/streams/$streamId'
@@ -634,6 +667,13 @@ declare module '@tanstack/react-router' {
       path: '/topics/$topic/index-fields'
       fullPath: '/topics/$topic/index-fields'
       preLoaderRoute: typeof TopicsTopicIndexFieldsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/streams/$streamId_/edit': {
+      id: '/streams/$streamId_/edit'
+      path: '/streams/$streamId/edit'
+      fullPath: '/streams/$streamId/edit'
+      preLoaderRoute: typeof StreamsStreamIdEditRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/entities/$entityType/timeline': {
@@ -688,6 +728,7 @@ const rootRouteChildren: RootRouteChildren = {
   BrokersBrokerIdRoute: BrokersBrokerIdRoute,
   MetricsPrometheusRoute: MetricsPrometheusRoute,
   StreamsStreamIdRoute: StreamsStreamIdRoute,
+  StreamsNewRoute: StreamsNewRoute,
   TopicsTopicRoute: TopicsTopicRoute,
   TracesTraceIdRoute: TracesTraceIdRoute,
   BrokersIndexRoute: BrokersIndexRoute,
@@ -706,6 +747,7 @@ const rootRouteChildren: RootRouteChildren = {
   TracesIndexRoute: TracesIndexRoute,
   EntitiesEntityTypeEntityIdRoute: EntitiesEntityTypeEntityIdRoute,
   EntitiesEntityTypeTimelineRoute: EntitiesEntityTypeTimelineRoute,
+  StreamsStreamIdEditRoute: StreamsStreamIdEditRoute,
   TopicsTopicIndexFieldsRoute: TopicsTopicIndexFieldsRoute,
   TopicsTopicTaggingRoute: TopicsTopicTaggingRoute,
   TopicsTopicTimelineRoute: TopicsTopicTimelineRoute,

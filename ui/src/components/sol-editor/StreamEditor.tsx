@@ -1,0 +1,277 @@
+// The replay-stream editor: SOL text on the left with its sequence model, the live preview
+// (ordinal sequence canvas + replay totals) on the right. Every behaviour change edits the SOL text.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate } from '@tanstack/react-router'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  cassettesApi, streamsApi, type CreateStreamRequest, type StreamDefinition, type UpdateStreamRequest,
+} from '../../api/client'
+import { SolEditor, type SolEditorHandle } from '../SolEditor'
+import { ModalDialog } from '../ModalDialog'
+import { useToast } from '../Toast'
+import { buildTagColors, extractPatternTags } from '../sol-colors'
+import { SequenceCanvas } from '../stream/SequenceCanvas'
+import type { SeqElement } from '../stream/sequenceLayout'
+import '../stream/stream.css'
+import { ElementMenu } from './ElementMenu'
+import { menuItems, type MenuContext, type MenuItem } from './elementMenus'
+import { PreviewFooter } from './PreviewFooter'
+import { SequenceModelPanel } from './SequenceModelPanel'
+import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingScope } from './solEdits'
+import { StreamReplayDialog } from './StreamReplayDialog'
+import { TimingPanel } from './TimingPanel'
+import { useAutoquery } from './useAutoquery'
+
+export const SCAN_SIZES = [100, 500, 2000]
+export const EXAMPLE_LIMIT = 25
+export const SAVE_TO_REPLAY = 'Save the stream to replay it'
+export const ID_HINT = 'Use lowercase letters, digits, . _ -'
+const ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/
+
+/** A new stream's SOL: the first two message types SOL can write as pattern events, else placeholders. */
+export function defaultStreamSol(messageTypes: string[]): string {
+  const usable = messageTypes.filter(isPatternEvent)
+  const [a, b] = usable.length >= 2 ? usable : ['event_a', 'event_b']
+  return `match ${a} >> * >> ${b}\nfilter MATCHED`
+}
+
+/** 1-based `line:col` of a character offset. */
+function lineCol(text: string, position: number): string {
+  const pos = Math.max(0, Math.min(position, text.length))
+  const line = text.slice(0, pos).split('\n').length
+  const col = pos - (text.lastIndexOf('\n', pos - 1) + 1) + 1
+  return `${line}:${col}`
+}
+
+type StreamWithTransform = StreamDefinition & { transform?: unknown[] | null }
+
+const btn = {
+  font: 'inherit', fontSize: 13, padding: '4px 12px', border: '1px solid var(--rule)',
+  background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
+} as const
+const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
+
+export function StreamEditor({ entityType, stream }: { entityType: string; stream: StreamDefinition | null }) {
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const { addToast } = useToast()
+  const editorRef = useRef<SolEditorHandle | null>(null)
+
+  const [savedStream, setSavedStream] = useState<StreamDefinition | null>(stream)
+  const [text, setText] = useState<string | null>(stream ? stream.sol ?? '' : null)
+  const [name, setName] = useState(stream?.name ?? '')
+  const [id, setId] = useState('')
+  const [scan, setScan] = useState(500)
+  const [speed, setSpeed] = useState(1)
+  const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
+  const [selected, setSelected] = useState<SeqElement | null>(null)
+  const [menu, setMenu] = useState<{ el: SeqElement; anchor: DOMRect } | null>(null)
+  const [timing, setTiming] = useState<{ target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope } | null>(null)
+  const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
+  const [replay, setReplay] = useState<{ entityId?: string } | null>(null)
+
+  const typesQuery = useQuery({
+    queryKey: ['entity-message-types', entityType],
+    queryFn: () => cassettesApi.getEntityMessageTypes(entityType),
+  })
+  const fieldsQuery = useQuery({
+    queryKey: ['entity-fields', entityType],
+    queryFn: () => cassettesApi.getEntityFields(entityType),
+  })
+
+  // A new stream starts from the entity type's message types once they are known (or failed to load).
+  const typesSettled = typesQuery.isSuccess || typesQuery.isError
+  useEffect(() => {
+    if (text === null && typesSettled) setText(defaultStreamSol(typesQuery.data ?? []))
+  }, [text, typesSettled, typesQuery.data])
+
+  const query = text ?? ''
+  const source = stream?.source ?? null
+  const { result, resultQuery, pending, error, runNow } = useAutoquery({
+    entityType, query, maxSequences: scan, exampleLimit: EXAMPLE_LIMIT, speed,
+    messageTypes: source?.messageTypes, from: source?.from, to: source?.to,
+  })
+
+  const tagColors = useMemo(() => buildTagColors(extractPatternTags(query)), [query])
+  const ctx: MenuContext | null = result ? { query, resultQuery, result, entityType } : null
+
+  const isNew = savedStream === null
+  const idProblem = isNew && id !== '' && !ID_PATTERN.test(id) ? ID_HINT : null
+  const replayBlocked = savedStream === null || query !== (savedStream.sol ?? '')
+
+  const save = useMutation({
+    mutationFn: async (): Promise<StreamDefinition> => {
+      const base = { name: name.trim(), entityType, sol: query, solOutput: 'events', output: 'events' }
+      if (savedStream === null) return streamsApi.create({ id, ...base } satisfies CreateStreamRequest)
+      const prev = savedStream as StreamWithTransform
+      // PUT replaces the whole definition: carry over what this editor does not show.
+      const body = {
+        ...base,
+        ...(prev.entityId ? { entityId: prev.entityId } : {}),
+        ...(prev.source ? { source: prev.source } : {}),
+        ...(prev.transform && prev.transform.length > 0 ? { transform: prev.transform } : {}),
+      } as UpdateStreamRequest
+      return streamsApi.update(savedStream.id, body)
+    },
+    onSuccess: (s) => {
+      const created = savedStream === null
+      setSavedStream({ ...s, sol: s.sol ?? query })
+      void qc.invalidateQueries({ queryKey: ['streams'] })
+      addToast(created ? `Stream "${s.id}" created` : 'Stream saved', 'success')
+      if (created) void navigate({ to: '/streams/$streamId/edit', params: { streamId: s.id }, replace: true })
+    },
+    onError: (e: Error) => addToast(e.message, 'error'),
+  })
+  const saveReason = save.isPending ? 'Saving…'
+    : name.trim() === '' ? 'Enter a name'
+    : isNew && id === '' ? 'Enter an id'
+    : idProblem ?? (query.trim() === '' ? 'Write a query' : null)
+
+  const items: MenuItem[] = menu && ctx
+    ? menuItems(menu.el, ctx, folded).map((i) =>
+      i.action.type === 'replay-entity' && replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i)
+    : []
+
+  const onPick = (item: MenuItem) => {
+    const a = item.action
+    switch (a.type) {
+      case 'edit':
+        if (a.edit.changes.length > 0) editorRef.current?.apply(a.edit.changes)
+        break
+      case 'timing':
+        setTiming({ target: a.target, scope: a.scope })
+        break
+      case 'rename':
+        setRename({ el: a.el, value: a.el.label ?? '' })
+        break
+      case 'fold':
+        setFolded((prev) => {
+          const next = new Set(prev)
+          if (a.folded) next.add(a.element)
+          else next.delete(a.element)
+          return next
+        })
+        break
+      case 'open-message':
+      case 'open-entity':
+        void navigate({ to: '/entities/$entityType/$entityId', params: { entityType, entityId: a.entityId } })
+        break
+      case 'replay-entity':
+        if (!replayBlocked) setReplay({ entityId: a.entityId })
+        break
+    }
+  }
+
+  const timingRow = timing && result
+    ? result.model.find((r) => typeof timing.target === 'string'
+      ? r.kind === timing.target.toLowerCase()
+      : r.sourceStart === timing.target.sourceStart && r.sourceEnd === timing.target.sourceEnd) ?? null
+    : null
+
+  const renameEdit = rename && rename.el.label ? renameTag(query, rename.el.label, rename.value.trim()) : null
+
+  const emptyText = result === null
+    ? error ? 'Fix the query to see examples' : query.trim() === '' ? 'Write a query to see examples' : 'Loading preview…'
+    : result.totalSequences === 0 ? 'No sequences in this window' : 'No sequence matched'
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: 'calc(100vh - 120px)', minHeight: 480 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+        <label style={{ display: 'grid', gap: 2 }}>
+          <span style={hint}>Name</span>
+          <input className="jx-input-box" aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} style={{ minWidth: 220 }} />
+        </label>
+        {isNew && (
+          <label style={{ display: 'grid', gap: 2 }}>
+            <span style={hint}>Id</span>
+            <input className="jx-input-box" aria-label="Id" value={id} onChange={(e) => setId(e.target.value)} aria-invalid={idProblem !== null}
+              style={{ fontFamily: 'var(--font-mono)' }} />
+            {idProblem && <span style={{ ...hint, color: 'var(--signal-error-ink)' }}>{idProblem}</span>}
+          </label>
+        )}
+        <span style={{ ...hint, alignSelf: 'center' }}>{entityType}</span>
+        <label style={{ display: 'grid', gap: 2 }}>
+          <span style={hint}>Scan</span>
+          <select className="jx-input-box" aria-label="Sequences to scan" value={scan} onChange={(e) => setScan(Number(e.target.value))}>
+            {SCAN_SIZES.map((n) => <option key={n} value={n}>{`${n} sequences`}</option>)}
+          </select>
+        </label>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button type="button" style={btn} disabled={saveReason !== null} title={saveReason ?? undefined}
+            onClick={() => save.mutate()}>Save</button>
+          <button type="button" style={btn} disabled={replayBlocked} aria-describedby={replayBlocked ? 'stream-replay-hint' : undefined}
+            onClick={() => setReplay({})}>Replay to topic</button>
+          {replayBlocked && <span id="stream-replay-hint" style={hint}>{SAVE_TO_REPLAY}</span>}
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 2fr) 3fr', gap: 16, flex: 1, minHeight: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'auto' }}>
+          {text === null
+            ? <p style={hint}>Loading message types…</p>
+            : <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={runNow}
+                serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
+                messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} tagColors={tagColors} minHeight={160} />}
+          {error && (
+            <div role="alert" data-testid="sol-error"
+              style={{ fontSize: 13, color: 'var(--signal-error-ink)', border: '1px solid var(--rule)', padding: '4px 8px' }}>
+              {error.position !== null && <span style={{ fontFamily: 'var(--font-mono)' }}>{`${lineCol(query, error.position)} `}</span>}
+              {error.message}
+            </div>
+          )}
+          {timing && (
+            <TimingPanel target={timing.target} scope={timing.scope} query={query} row={timingRow}
+              onApply={(edit) => { editorRef.current?.apply(edit.changes); setTiming(null) }}
+              onCancel={() => setTiming(null)} />
+          )}
+          {ctx && (
+            <div style={{ opacity: pending || error ? 0.6 : 1 }}>
+              <SequenceModelPanel ctx={ctx} tagColors={tagColors}
+                onEdit={(edit) => editorRef.current?.apply(edit.changes)}
+                onTiming={(target, scope) => setTiming({ target, scope })} />
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Examples</div>
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', border: '1px solid var(--rule)' }}>
+            <SequenceCanvas examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
+              dimmed={pending || error !== null} selected={selected} onSelect={setSelected}
+              onMenu={(el, anchor) => { if (ctx) setMenu({ el, anchor }) }} emptyText={emptyText} />
+          </div>
+          <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} />
+        </div>
+      </div>
+
+      {menu && items.length > 0 && (
+        <ElementMenu items={items} anchor={menu.anchor} onPick={onPick} onClose={() => setMenu(null)} />
+      )}
+
+      {rename && (
+        <ModalDialog title="Rename tag" onClose={() => setRename(null)}>
+          <label style={{ display: 'grid', gap: 4 }}>
+            <span>New name</span>
+            <input className="jx-input-box" aria-label="New name" value={rename.value} style={{ fontFamily: 'var(--font-mono)' }}
+              onChange={(e) => setRename({ ...rename, value: e.target.value })} />
+          </label>
+          {renameEdit && isRefusal(renameEdit) && (
+            <p role="alert" style={{ ...hint, color: 'var(--signal-error-ink)' }}>{renameEdit.refused}</p>
+          )}
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
+            <button type="button" style={btn} onClick={() => setRename(null)}>Cancel</button>
+            <button type="button" style={btn} disabled={!renameEdit || isRefusal(renameEdit)}
+              onClick={() => {
+                if (renameEdit && !isRefusal(renameEdit) && renameEdit.changes.length > 0) editorRef.current?.apply(renameEdit.changes)
+                setRename(null)
+              }}>Rename</button>
+          </div>
+        </ModalDialog>
+      )}
+
+      {replay && savedStream && !replayBlocked && (
+        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} onClose={() => setReplay(null)} />
+      )}
+    </div>
+  )
+}

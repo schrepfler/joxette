@@ -22,19 +22,19 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="start" sideOffset={4} onCloseAutoFocus={(e) => e.preventDefault()}
-          style={{ background: 'var(--surface-1)', border: '1px solid var(--rule)', minWidth: 220, zIndex: 50, padding: '4px 0' }}>
+          style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', minWidth: 220, zIndex: 50, padding: '4px 0' }}>
           {groups.map((g, gi) => (
             <DropdownMenu.Group key={g.name}>
               {gi > 0 && <DropdownMenu.Separator style={{ height: 1, background: 'var(--rule)', margin: '4px 0' }} />}
-              <DropdownMenu.Label style={{ padding: '2px 10px', fontSize: 11, color: 'var(--ink-2)' }}>{g.name}</DropdownMenu.Label>
+              <DropdownMenu.Label style={{ padding: '2px 10px', fontSize: 11, color: 'var(--ink-secondary)' }}>{g.name}</DropdownMenu.Label>
               {g.items.map((item) => (
                 <DropdownMenu.Item key={item.id} disabled={item.disabledReason !== undefined} title={item.disabledReason}
                   onSelect={() => onPick(item)}
                   style={{ ...itemStyle, opacity: item.disabledReason ? 0.55 : 1 }}>
                   <span>{item.label}</span>
                   {item.disabledReason
-                    ? <span style={{ fontSize: 11, color: 'var(--ink-2)' }}>{item.disabledReason}</span>
-                    : item.preview && <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-2)' }}>{item.preview}</code>}
+                    ? <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.disabledReason}</span>
+                    : item.preview && <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-secondary)' }}>{item.preview}</code>}
                 </DropdownMenu.Item>
               ))}
             </DropdownMenu.Group>

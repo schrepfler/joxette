@@ -97,6 +97,11 @@ const FUNCTIONS = new Set([
 ]);
 const IDENT = /^[A-Za-z_]\w*$/;
 
+/** Whether `name` can stand as an event in a match pattern (an identifier, not a keyword). */
+export function isPatternEvent(name: string): boolean {
+  return IDENT.test(name) && !KEYWORDS.has(name);
+}
+
 function forbiddenName(name: string): boolean {
   return KEYWORDS.has(name) || IMPLICIT.has(name) || RESERVED_DIMS.has(name) || FUNCTIONS.has(name);
 }
@@ -392,7 +397,7 @@ export function addToPattern(
   where: { kind: 'prefix' | 'suffix' | 'gap'; el?: ElementRef; firstStart?: number; lastEnd?: number },
   event: string,
 ): SolEdit | Refusal {
-  if (!IDENT.test(event) || KEYWORDS.has(event)) {
+  if (!isPatternEvent(event)) {
     return { refused: `SOL can't write "${event}" as an event name in a pattern` };
   }
   if (where.kind === 'gap') {

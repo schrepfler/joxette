@@ -13,7 +13,7 @@ export interface SequenceModelPanelProps {
 
 const btn = {
   font: 'inherit', fontSize: 12, padding: '1px 6px', border: '1px solid var(--rule)',
-  background: 'var(--surface-1)', color: 'var(--ink-1)', cursor: 'pointer',
+  background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
 } as const
 
 function rowName(row: SolModelRow): string {
@@ -25,7 +25,7 @@ function rowName(row: SolModelRow): string {
 export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: SequenceModelPanelProps) {
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
-    return <p style={{ color: 'var(--ink-2)', fontSize: 13 }}>No sequence matched — the model appears once one does</p>
+    return <p style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>No sequence matched — the model appears once one does</p>
   }
   const stale = isStale(ctx)
   return (
@@ -52,8 +52,8 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
           <li key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             <span aria-hidden style={{ width: 8, height: 8, background: color.strong, flex: 'none' }} />
             <span style={{ minWidth: 80, fontFamily: isGap || implicit ? undefined : 'var(--font-mono)' }}>{rowName(row)}</span>
-            <span style={{ color: 'var(--ink-2)' }}>{`~${share}%`}</span>
-            {timing && <span style={{ color: 'var(--ink-2)' }}>{timing}</span>}
+            <span style={{ color: 'var(--ink-secondary)' }}>{`~${share}%`}</span>
+            {timing && <span style={{ color: 'var(--ink-secondary)' }}>{timing}</span>}
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
               {target !== null || reason ? <>
                 {action('Cut', '✂', cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
