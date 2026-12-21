@@ -21,8 +21,11 @@ public record Tag(String name, int from, int to) {
      */
     public static Tag resolve(String name, Sequence seq, java.util.Map<String, Tag> tags) {
         if (name.startsWith("after(") && name.endsWith(")")) {
-            Tag base = resolve(name.substring(6, name.length() - 1), seq, tags);
-            return base == null ? null : new Tag(name, base.to(), seq.size());
+            String baseName = name.substring(6, name.length() - 1);
+            Tag base = resolve(baseName, seq, tags);
+            // A failed match leaves MATCHED as an empty placeholder: nothing comes "after" it.
+            if (base == null || ("MATCHED".equals(baseName) && base.isEmpty())) return null;
+            return new Tag(name, base.to(), seq.size());
         }
         if ("SEQ".equals(name)) return new Tag("SEQ", 0, seq.size());
         return tags.get(name);

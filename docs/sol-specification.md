@@ -128,6 +128,9 @@ Only the **first** occurrence is matched. For all occurrences, use `match split`
 | `start` | Sequence start anchor |
 | `end` | Sequence end anchor |
 
+A tag with an empty event list, `Tag()`, is a **named wildcard**: it matches any
+event and keeps the span, so `Wander()*` names the events between two steps.
+
 #### Quantifiers
 
 Quantifiers follow the tag or event name:

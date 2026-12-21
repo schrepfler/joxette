@@ -468,9 +468,10 @@ public final class ExpressionEvaluator {
     private static Object evalBetween(Expr valueExpr, Expr loExpr, Expr hiExpr, EvalContext ctx) {
         Object val = eval(valueExpr, ctx), lo = eval(loExpr, ctx), hi = eval(hiExpr, ctx);
         if (val == null || lo == null || hi == null) return null;
-        Boolean geLo = (Boolean) compare(">=", val, lo, ctx);
-        Boolean leHi = (Boolean) compare("<=", val, hi, ctx);
-        return geLo == null || leHi == null ? null : geLo && leHi;
+        // Broadcast over a tag's values: (v >= lo) and (v <= hi) per element.
+        Object geLo = compare(">=", val, lo, ctx), leHi = compare("<=", val, hi, ctx);
+        return elementwise("between", geLo, leHi, ctx, (a, b) ->
+                a instanceof Boolean x && b instanceof Boolean y ? (Object) (x && y) : null);
     }
 
     private static Object evalIf(Expr cond, Expr thenExpr, Expr elseExpr, EvalContext ctx) {

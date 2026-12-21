@@ -180,6 +180,7 @@ public final class SolParser {
     }
 
     private void parseEventList(List<String> names, List<String> excluded) {
+        if (ts.peek().equals(")")) return; // Tag() — a named wildcard
         do {
             boolean negate = ts.tryConsume("^");
             String name = ts.next();

@@ -200,7 +200,11 @@ public final class SolEngine {
 
         if (value instanceof List<?> list) {
             int len = to - from;
-            for (int i = 0; i < len && i < list.size(); i++)
+            if (list.size() != len) {
+                ctx.recordNull("set " + target, "length mismatch");
+                return;
+            }
+            for (int i = 0; i < len; i++)
                 setEventDim(seq.get(from + i), dimName, list.get(i), target, ctx);
         } else {
             for (int i = from; i < to; i++)
@@ -268,18 +272,16 @@ public final class SolEngine {
             }
             nulls.addAll(ctx.unexpectedNulls());
             out.add(newSeq);
+            // Keep every other tag pointing at the same events: bounds after the replaced
+            // range move by delta, tags enclosing it grow or shrink with it, and bounds inside
+            // it snap to its edges (a tag wholly inside it becomes empty).
+            int replEnd = tag.from() + replacement.size();
             int delta = replacement.size() - tag.length();
-            if (delta != 0) {
-                // Keep every other tag pointing at the same events: tags after the replaced
-                // range move by delta, and tags enclosing it grow or shrink with it.
-                for (var entry : newTags.entrySet()) {
-                    Tag t = entry.getValue();
-                    if (t.from() >= tag.to()) {
-                        entry.setValue(new Tag(t.name(), t.from() + delta, t.to() + delta));
-                    } else if (t.from() <= tag.from() && t.to() >= tag.to()) {
-                        entry.setValue(new Tag(t.name(), t.from(), t.to() + delta));
-                    }
-                }
+            for (var entry : newTags.entrySet()) {
+                Tag t = entry.getValue();
+                int from = t.from() <= tag.from() ? t.from() : t.from() >= tag.to() ? t.from() + delta : replEnd;
+                int to   = t.to()   <= tag.from() ? t.to()   : t.to()   >= tag.to() ? t.to()   + delta : tag.from();
+                entry.setValue(new Tag(t.name(), from, Math.max(from, to)));
             }
             if (!Tag.isDerived(op.tagName()))
                 newTags.put(op.tagName(), new Tag(op.tagName(), tag.from(), tag.from() + replacement.size()));
@@ -291,7 +293,9 @@ public final class SolEngine {
         if (op.replacements().isEmpty()) return List.of(); // null = remove
 
         List<Event> result = new ArrayList<>();
-        Instant baseTs = tag.isEmpty() ? Instant.now() : seq.get(tag.from()).ts();
+        // An empty range takes its neighbour's time, so a synthetic event adds no replay time.
+        Instant baseTs = !tag.isEmpty() || tag.from() < seq.size() ? seq.get(Math.min(tag.from(), seq.size() - 1)).ts()
+                : tag.from() > 0 ? seq.get(tag.from() - 1).ts() : Instant.now();
 
         for (SolOperation.ReplacementElement elem : op.replacements()) {
             switch (elem) {
