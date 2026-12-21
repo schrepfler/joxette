@@ -194,7 +194,9 @@ public class StreamController {
                 + "`transforms` (field substitutions, then restamp = replay start + the message's scheduled "
                 + "offset). The entity is the request's `entityId`, else the stream's; with neither the "
                 + "replay is type-wide and needs a window (`from`/`to`, else the stream's `source.from/to`) "
-                + "of at most 31 days, sessions starting at their first message's offset from `from`. "
+                + "of at most 31 days, sessions starting at their first message's offset from the earliest session start in the "
+                + "window (so the first message goes out at once). Only rows of the stream's "
+                + "`source.messageTypes` count, for session starts as for the sequences. "
                 + "Streams `ReplayProgress` events; the last has `status: completed`. A client disconnect "
                 + "cancels the replay: while the replay waits for its next message a `:heartbeat` comment is written "
                 + "every 15 s, and a failed write stops it. A failure after the stream opened ends it with an "
@@ -238,7 +240,7 @@ public class StreamController {
         operationId = "estimateStreamReplay",
         summary     = "Estimate how many entities and messages a stream replay covers, and how long it takes",
         description = "Validates exactly like replay-to-topic, then counts the window (`entities`, and `messages` "
-                + "= recorded rows before SOL, both exact) and times the first min(entities, 500) sessions by "
+                + "= recorded rows of the stream's `source.messageTypes` before SOL, both exact) and times the first min(entities, 500) sessions by "
                 + "start on the same schedule the replay uses: `sampledMatched` of the `sampledEntities` examined "
                 + "would send a message, the last one `replayedMs` after the start. `sampled` is true when the "
                 + "window has more than 500 entities. Target fields (`targetTopic`, `topicMappings`, "

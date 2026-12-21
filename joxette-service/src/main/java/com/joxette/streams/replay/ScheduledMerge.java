@@ -25,13 +25,17 @@ public final class ScheduledMerge implements Iterator<ScheduledMessage> {
             .thenComparingInt(Item::index);
 
     private final SessionSource src;
-    private final Instant windowStart;
+    private Instant windowStart;
     private final double speed;
     private final int pageSize;
     private final PriorityQueue<Item> heap = new PriorityQueue<>(ORDER);
     private final ArrayDeque<SessionStart> page = new ArrayDeque<>();
     private boolean exhausted;
 
+    /**
+     * @param windowStart the instant that maps to offset 0; null = the first session's start
+     *                    (the earliest session start, since sources page in start order)
+     */
     public ScheduledMerge(SessionSource src, Instant windowStart, double speed, int pageSize) {
         if (!Double.isFinite(speed) || speed <= 0) {
             throw new IllegalArgumentException("speed must be finite and > 0: " + speed);
@@ -46,6 +50,9 @@ public final class ScheduledMerge implements Iterator<ScheduledMessage> {
     }
 
     private Duration startOffset(SessionStart s) {
+        if (windowStart == null) {
+            windowStart = s.firstTs();
+        }
         Duration d = Duration.between(windowStart, s.firstTs());
         if (d.isNegative()) {
             return Duration.ZERO;

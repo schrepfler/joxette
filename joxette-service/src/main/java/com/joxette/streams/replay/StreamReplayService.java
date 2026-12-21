@@ -54,14 +54,21 @@ import java.util.function.Supplier;
  * and sent by {@link FlowReplayEngine#sendScheduled}.
  *
  * <p>A single-entity replay starts its first message at once. A type-wide replay offsets each
- * session by its first timestamp's distance from the window start (scaled by speed), which is
- * why it needs a bounded window of at most {@link #MAX_WINDOW}.
+ * session by its first timestamp's distance from the earliest session start in the window
+ * (scaled by speed), so the first message goes out at once however late in the window the data
+ * begins; it needs a bounded window of at most {@link #MAX_WINDOW}.
  */
 @Service
 public class StreamReplayService {
 
     public static final Duration MAX_WINDOW = Duration.ofDays(31);
-    static final int PAGE_SIZE = 100;
+    /**
+     * Session starts fetched per page. Each page runs a GROUP BY over the whole window under the
+     * shared connection's lock, so pages are large (a few hundred pages for millions of entities,
+     * not tens of thousands); a page of about 100 B per entry is still one look-ahead page in memory
+     * (about 1 MB).
+     */
+    static final int PAGE_SIZE = 10_000;
 
     /** A validated replay: everything {@link #execute} needs, with the SOL program bound. */
     public record Plan(
@@ -73,10 +80,6 @@ public class StreamReplayService {
             ReplayToTopicRequest request,
             double speed) {
 
-        /** Null for a single-entity replay. */
-        public Instant windowStart() {
-            return entityId == null ? options.from() : null;
-        }
     }
 
     private final StreamSequenceLoader loader;
@@ -199,21 +202,19 @@ public class StreamReplayService {
         long entityCount;
         long messageCount;
         SessionSource base;
-        Instant windowStart;
         if (plan.entityId() != null) {
             entityCount = 1;
             messageCount = loader.load(plan.entityType(), plan.entityId(), plan.options()).size();
             base = new SingleEntity(plan);
-            windowStart = Instant.EPOCH;
         } else {
-            var count = entities.countWindow(plan.entityType(), plan.options().from(), plan.options().to());
+            var count = entities.countWindow(plan.entityType(), plan.options().from(), plan.options().to(),
+                    plan.options().messageTypes());
             entityCount = count.entities();
             messageCount = count.messages();
             base = new TypeWide(plan);
-            windowStart = plan.windowStart();
         }
         Sample sample = new Sample(base);
-        ScheduledMerge merge = new ScheduledMerge(sample, windowStart, plan.speed(), PAGE_SIZE);
+        ScheduledMerge merge = new ScheduledMerge(sample, null, plan.speed(), PAGE_SIZE);
         Duration last = Duration.ZERO;
         while (merge.hasNext()) {
             last = merge.next().offset();
@@ -230,9 +231,9 @@ public class StreamReplayService {
                 .stream().map(ReplayMessage::toEntityRecord).toList();
 
         SessionSource source = plan.entityId() != null ? new SingleEntity(plan) : new TypeWide(plan);
-        // A single entity has one session, started at once: its start and the window start coincide.
-        Instant windowStart = plan.entityId() != null ? Instant.EPOCH : plan.windowStart();
-        ScheduledMerge merge = new ScheduledMerge(source, windowStart, plan.speed(), PAGE_SIZE);
+        // Offsets count from the first (earliest) session start, so the first message goes out at once
+        // (spec §3); a single entity has one session.
+        ScheduledMerge merge = new ScheduledMerge(source, null, plan.speed(), PAGE_SIZE);
         engine.get().sendScheduled(merge, plan.request(), clock, Instant.now(), stored, progress);
     }
 
@@ -334,7 +335,7 @@ public class StreamReplayService {
             List<SessionStart> page;
             try {
                 page = entities.sessionStarts(plan.entityType(), plan.options().from(), plan.options().to(),
-                        after, limit);
+                        plan.options().messageTypes(), after, limit);
             } catch (SQLException e) {
                 throw new IllegalStateException("cannot list sessions of " + plan.entityType(), e);
             }

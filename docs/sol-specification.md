@@ -90,7 +90,10 @@ named stream: per entity session, the bound program runs over the loaded events,
 what follows), and only the events that map back to a recorded message are sent,
 each at its offset in that schedule. A `pace` is not scaled by
 `speed`. In a type-wide replay each session starts at its first event's distance
-from the window start, divided by `speed`; sessions interleave by send time. With
+from the earliest session start in the window (so the first message goes out at
+once), divided by `speed`; sessions interleave by send time. Only rows of the
+stream's `source.messageTypes` count, for session starts and the estimate's
+counts as for the loaded sequences. With
 `transforms.restamp`, a sent message's timestamp is the replay's wall-clock start
 plus its scheduled offset. Bad `params` are `400 ERR_SOL_PARAM`.
 

@@ -20,7 +20,7 @@ import java.util.List;
 @Component
 public class StreamSequenceLoader {
 
-    /** Window and message-type filter of one load; {@code from} inclusive, {@code to} exclusive. */
+    /** Window and message-type filter of one load: the window {@code [from, to]} is inclusive at both ends. */
     public record LoadOptions(Instant from, Instant to, List<String> messageTypes) {
 
         public static LoadOptions of(StreamDefinition.SourceOptions s, Instant fromOverride, Instant toOverride) {

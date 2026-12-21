@@ -87,9 +87,9 @@ class StreamSequenceLoaderTest {
         row("e2", "A", T1.plusSeconds(9));
         row("e3", "A", T1);
 
-        List<SessionStart> p1 = service.sessionStarts(TYPE, null, null, null, 2);
+        List<SessionStart> p1 = service.sessionStarts(TYPE, null, null, null, null, 2);
         assertThat(p1).containsExactly(new SessionStart("e2", T1), new SessionStart("e3", T1));
-        List<SessionStart> p2 = service.sessionStarts(TYPE, null, null, p1.get(1), 2);
+        List<SessionStart> p2 = service.sessionStarts(TYPE, null, null, null, p1.get(1), 2);
         assertThat(p2).containsExactly(new SessionStart("e1", T1.plusSeconds(5)));
     }
 
@@ -102,9 +102,9 @@ class StreamSequenceLoaderTest {
 
         var opts = StreamSequenceLoader.LoadOptions.of(null, T1, to);
         assertThat(loader.load(TYPE, "e2", opts)).hasSize(1);
-        assertThat(service.sessionStarts(TYPE, T1, to, null, 10))
+        assertThat(service.sessionStarts(TYPE, T1, to, null, null, 10))
                 .containsExactly(new SessionStart("e1", T1), new SessionStart("e2", to));
-        assertThat(service.countWindow(TYPE, T1, to)).isEqualTo(new WindowCount(2, 2));
+        assertThat(service.countWindow(TYPE, T1, to, null)).isEqualTo(new WindowCount(2, 2));
     }
 
     @Test
@@ -114,14 +114,28 @@ class StreamSequenceLoaderTest {
         row("e2", "A", T1);
         row("e3", "A", T1.plusSeconds(2));
 
-        assertThat(service.countWindow(TYPE, null, null)).isEqualTo(new WindowCount(3, 4));
-        assertThat(service.countWindow(TYPE, T1.plusSeconds(1), null)).isEqualTo(new WindowCount(2, 2));
+        assertThat(service.countWindow(TYPE, null, null, null)).isEqualTo(new WindowCount(3, 4));
+        assertThat(service.countWindow(TYPE, T1.plusSeconds(1), null, null)).isEqualTo(new WindowCount(2, 2));
+    }
+
+    @Test
+    void sessionStartsAndCountKeepOnlyTheMessageTypes() throws Exception {
+        row("e1", "X", T1);                    // excluded: e1's session starts at its first kept row
+        row("e1", "A", T1.plusSeconds(30));
+        row("e2", "A", T1.plusSeconds(10));
+        row("e3", "X", T1.plusSeconds(1));     // only excluded rows: no session
+        List<String> types = List.of("A");
+
+        assertThat(service.sessionStarts(TYPE, null, null, types, null, 10)).containsExactly(
+                new SessionStart("e2", T1.plusSeconds(10)), new SessionStart("e1", T1.plusSeconds(30)));
+        assertThat(service.countWindow(TYPE, null, null, types)).isEqualTo(new WindowCount(2, 2));
+        assertThat(service.countWindow(TYPE, null, null, null)).isEqualTo(new WindowCount(3, 4));
     }
 
     @Test
     void missingTableIsEmpty() throws Exception {
-        assertThat(service.sessionStarts("nosuch", null, null, null, 5)).isEmpty();
-        assertThat(service.countWindow("nosuch", null, null)).isEqualTo(new WindowCount(0, 0));
+        assertThat(service.sessionStarts("nosuch", null, null, null, null, 5)).isEmpty();
+        assertThat(service.countWindow("nosuch", null, null, null)).isEqualTo(new WindowCount(0, 0));
     }
 
     static Stream<StreamDefinition.SourceOptions> rejected() {

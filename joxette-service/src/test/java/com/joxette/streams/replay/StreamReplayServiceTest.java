@@ -248,6 +248,24 @@ class StreamReplayServiceTest {
     }
 
     @Test
+    void typeWideStartsAtTheEarliestSessionNotTheWindowStart() throws Exception {
+        // Window Dec 1-31, data from Dec 15: the idle 14 days are not waited out.
+        Instant dec1 = Instant.parse("2025-12-01T00:00:00Z");
+        Instant dec15 = Instant.parse("2025-12-15T00:00:00Z");
+        row("e1", "a", dec15);
+        row("e1", "b", dec15.plusSeconds(10));
+        row("e2", "a", dec15.plusSeconds(4));
+        StreamReplayRequest r = req(null, dec1, dec1.plus(Duration.ofDays(30)), null, null);
+        FakeClock clock = new FakeClock();
+
+        run(def(null, null), r, clock);
+        var e = service.estimate(def(null, null), r, 1.0);
+
+        assertThat(clock.sleeps).containsExactly(Duration.ZERO, Duration.ofSeconds(4), Duration.ofSeconds(10));
+        assertThat(e.replayedMs()).isEqualTo(10_000);
+    }
+
+    @Test
     void storedTransformRunsBeforeRequestTransforms() throws Exception {
         row("e1", "a", T0);
         List<TransformStep> stored = List.of(new SetConstantStep("$.value.env", StringNode.valueOf("a")));

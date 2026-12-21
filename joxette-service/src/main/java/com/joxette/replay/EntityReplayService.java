@@ -659,20 +659,21 @@ public class EntityReplayService implements EntityCassetteSource {
     }
 
     /**
-     * Entities with at least one message in {@code [from, to]} (null = unbounded), ordered
+     * Entities with at least one message in {@code [from, to]} (null = unbounded) whose type is one
+     * of {@code messageTypes} (null/empty = all; the stream loader's filter), ordered
      * by (first timestamp in the window, entity id) ascending, keyset-paged after
      * {@code after} ({@code null} = from the beginning). A missing entity table gives an
      * empty list.
      */
     public List<SessionStart> sessionStarts(
-            String entityType, Instant from, Instant to, SessionStart after, int limit
+            String entityType, Instant from, Instant to, List<String> messageTypes, SessionStart after, int limit
     ) throws SQLException {
         validateEntityType(entityType);
         List<Object> binds = new ArrayList<>();
         StringBuilder sql = new StringBuilder(
                 "SELECT entity_id, MIN(kafka_timestamp) AS first_ts FROM lake.main.entity_")
                 .append(entityType).append(" WHERE 1=1");
-        appendWindow(sql, binds, from, to);
+        appendWindow(sql, binds, from, to, messageTypes);
         sql.append(" GROUP BY entity_id");
         if (after != null) {
             sql.append(" HAVING (MIN(kafka_timestamp) > ? OR (MIN(kafka_timestamp) = ? AND entity_id > ?))");
@@ -695,14 +696,18 @@ public class EntityReplayService implements EntityCassetteSource {
         }
     }
 
-    /** Distinct entities and rows in {@code [from, to]} (null = unbounded); (0, 0) when the table is missing. */
-    public WindowCount countWindow(String entityType, Instant from, Instant to) throws SQLException {
+    /**
+     * Distinct entities and rows in {@code [from, to]} (null = unbounded) of the given
+     * {@code messageTypes} (null/empty = all); (0, 0) when the table is missing.
+     */
+    public WindowCount countWindow(String entityType, Instant from, Instant to, List<String> messageTypes)
+            throws SQLException {
         validateEntityType(entityType);
         List<Object> binds = new ArrayList<>();
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(DISTINCT entity_id) AS entities, COUNT(*) AS messages FROM lake.main.entity_")
                 .append(entityType).append(" WHERE 1=1");
-        appendWindow(sql, binds, from, to);
+        appendWindow(sql, binds, from, to, messageTypes);
         synchronized (duckDB) {
             try {
                 var r = dsl.fetchOne(sql.toString(), binds.toArray());
@@ -716,7 +721,15 @@ public class EntityReplayService implements EntityCassetteSource {
         }
     }
 
-    private static void appendWindow(StringBuilder sql, List<Object> binds, Instant from, Instant to) {
+    /** {@code messageTypes} null/empty = all; else {@code message_type IN (…)}, as {@link #streamEntityEvents} filters. */
+    private static void appendWindow(StringBuilder sql, List<Object> binds, Instant from, Instant to,
+                                     List<String> messageTypes) {
+        if (messageTypes != null && !messageTypes.isEmpty()) {
+            sql.append(" AND message_type IN (")
+                    .append(String.join(", ", java.util.Collections.nCopies(messageTypes.size(), "?")))
+                    .append(')');
+            binds.addAll(messageTypes);
+        }
         if (from != null) {
             sql.append(" AND kafka_timestamp >= ?");
             binds.add(OffsetDateTime.ofInstant(from, ZoneOffset.UTC));
