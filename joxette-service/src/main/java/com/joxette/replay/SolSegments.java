@@ -4,6 +4,7 @@ import com.sol.engine.Schedule;
 import com.sol.engine.SolOperation;
 import com.sol.engine.SolOperation.PatternElement;
 import com.sol.engine.SolResult;
+import com.joxette.sol.SolResultMapper.RecordId;
 import com.sol.model.Event;
 
 import java.time.Duration;
@@ -58,19 +59,17 @@ public final class SolSegments {
         }
 
         // recorded gap per original record, keyed by position
-        Map<String, Long> gaps = new HashMap<>();
+        Map<RecordId, Long> gaps = new HashMap<>();
         for (int i = 0; i < original.size(); i++) {
             EntityRecord r = original.get(i);
             long gap = i == 0 ? 0 : Math.max(0,
                     Duration.between(original.get(i - 1).timestamp(), r.timestamp()).toMillis());
-            gaps.put(key(r.topic(), r.partition(), r.offset()), gap);
+            gaps.put(RecordId.of(r), gap);
         }
         long[] orig = new long[events.size()];
         for (int i = 0; i < events.size(); i++) {
-            Event e = events.get(i);
-            if (e.dim("topic") != null && e.dim("partition") != null && e.dim("offset") != null) {
-                orig[i] = gaps.getOrDefault(key(e.dim("topic"), e.dim("partition"), e.dim("offset")), 0L);
-            }
+            RecordId id = RecordId.of(events.get(i));
+            if (id != null) orig[i] = gaps.getOrDefault(id, 0L);
         }
 
         List<SolResult.ElementSpan> spans = result.elementSpans().stream()
@@ -109,8 +108,4 @@ public final class SolSegments {
     }
 
     private static int clamp(int v, int n) { return Math.max(0, Math.min(v, n)); }
-
-    private static String key(Object topic, Object partition, Object offset) {
-        return topic + "/" + partition + "/" + offset;
-    }
 }

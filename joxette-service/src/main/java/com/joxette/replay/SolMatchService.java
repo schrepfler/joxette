@@ -8,9 +8,11 @@ import com.sol.engine.SolOperation.PatternElement;
 import com.sol.parser.SolProgram;
 import com.joxette.sol.EntityRecordAdapter;
 import com.joxette.sol.SolResultMapper;
+import com.joxette.sol.SolResultMapper.RecordId;
 import com.sol.engine.SolEngine;
 import com.sol.engine.SolOperation;
 import com.sol.engine.SolResult;
+import com.sol.model.Event;
 import com.sol.model.Sequence;
 import com.sol.parser.SolParseException;
 import com.sol.parser.SolParser;
@@ -258,7 +260,7 @@ public class SolMatchService {
                     matchedCount++;
                     originalSum += timed.originalTotalMs();
                     replayedSum += timed.replayedTotalMs();
-                    List<com.sol.model.Event> evs = result.sequence().events();
+                    List<Event> evs = result.sequence().events();
                     for (SolSegments.Segment seg : timed.segments()) {
                         if (seg.element() != null) {
                             for (int k = seg.from(); k < seg.to() && k < evs.size(); k++) {
@@ -286,13 +288,14 @@ public class SolMatchService {
                     offsetsMs = fullOffsets(result, timed);
                 }
                 if (result.matched()) {
-                    List<com.sol.model.Event> evs = result.sequence().events();
+                    List<Event> evs = result.sequence().events();
                     List<RecordedEvent> recorded = fullRecorded(sequence, records);
-                    List<String> names = evs.stream().map(com.sol.model.Event::name).toList();
+                    List<String> names = evs.stream().map(Event::name).toList();
                     pathNodes = sunburst.addReplayed(SolSunburst.replayedSteps(names, timed.timestamps(),
-                            timed.segments(), offsetsMs, recorded.get(0).ts()));
+                            timed.segments(), offsetsMs, recorded.get(0).ts()),
+                            timed.originalTotalMs(), timed.replayedTotalMs());
                     recordedPathNodes = sunburst.addRecorded(
-                            SolSunburst.recordedSteps(recorded, sources, timed.segments()));
+                            SolSunburst.recordedSteps(recorded, sources, timed.segments()), timed.originalTotalMs());
                 }
                 if (wantExample) {
                     examples.add(toExample(info.entityId(), result, timed, records, sequence,
@@ -318,7 +321,7 @@ public class SolMatchService {
     }
 
     private static List<RecordedEvent> fullRecorded(Sequence original, List<EntityRecord> records) {
-        List<com.sol.model.Event> origEvents = original.events();
+        List<Event> origEvents = original.events();
         List<RecordedEvent> recorded = new ArrayList<>(records.size());
         for (int j = 0; j < records.size(); j++) {
             EntityRecord r = records.get(j);
@@ -329,17 +332,13 @@ public class SolMatchService {
 
     /** Reshaped event i -> index of the first record with its (topic, partition, offset); null if synthetic. */
     private static List<Integer> fullSources(SolResult result, List<EntityRecord> records) {
-        Map<String, Integer> byId = new java.util.HashMap<>();
-        for (int j = 0; j < records.size(); j++) {
-            EntityRecord r = records.get(j);
-            byId.putIfAbsent(r.topic() + "/" + r.partition() + "/" + r.offset(), j);
-        }
-        List<com.sol.model.Event> evs = result.sequence().events();
+        Map<RecordId, Integer> byId = new java.util.HashMap<>();
+        for (int j = 0; j < records.size(); j++) byId.putIfAbsent(RecordId.of(records.get(j)), j);
+        List<Event> evs = result.sequence().events();
         List<Integer> sources = new ArrayList<>(evs.size());
-        for (com.sol.model.Event e : evs) {
-            Object t = e.dim("topic"), p = e.dim("partition"), o = e.dim("offset");
-            sources.add(t == null || p == null || o == null ? null
-                    : byId.get(t + "/" + ((Number) p).intValue() + "/" + ((Number) o).longValue()));
+        for (Event e : evs) {
+            RecordId id = RecordId.of(e);
+            sources.add(id == null ? null : byId.get(id));
         }
         return sources;
     }
@@ -382,7 +381,7 @@ public class SolMatchService {
                                                 List<Integer> fullSources, List<Long> fullOffsets,
                                                 List<Integer> pathNodes, List<Integer> recordedPathNodes) {
         List<String> names = result.sequence().events().stream()
-                .map(com.sol.model.Event::name)
+                .map(Event::name)
                 .toList();
         boolean truncated = names.size() > MAX_EXAMPLE_EVENTS;
         if (truncated) names = names.subList(0, MAX_EXAMPLE_EVENTS);

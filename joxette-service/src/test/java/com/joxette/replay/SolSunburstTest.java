@@ -59,8 +59,8 @@ class SolSunburstTest {
     @Test
     void sharedPrefixesMergeAndCount() {
         var b = new SolSunburst.Builder();
-        List<Integer> p1 = b.addReplayed(tags("home", "\u22EF", "search"));
-        List<Integer> p2 = b.addReplayed(tags("home", "search"));
+        List<Integer> p1 = b.addReplayed(tags("home", "\u22EF", "search"), 0, 0);
+        List<Integer> p2 = b.addReplayed(tags("home", "search"), 0, 0);
         Node root = b.build().replayed();
         assertThat(root.id()).isZero();
         assertThat(root.count()).isEqualTo(2);
@@ -79,7 +79,7 @@ class SolSunburstTest {
     @Test
     void reachesCountsTagsAtOrAfter() {
         var b = new SolSunburst.Builder();
-        b.addReplayed(tags("home", "\u22EF", "search"));
+        b.addReplayed(tags("home", "\u22EF", "search"), 0, 0);
         Node root = b.build().replayed();
         Node home = child(root, "home");
         assertThat(home.reaches()).isEqualTo(Map.of("home", 1, "search", 1));
@@ -114,22 +114,46 @@ class SolSunburstTest {
         var b = new SolSunburst.Builder();
         List<Step> steps = new ArrayList<>();
         for (int i = 0; i < length; i++) steps.add(step("e" + i, "event", null, i));
-        assertThat(b.addReplayed(steps)).hasSize(Math.min(length, 12));
+        assertThat(b.addReplayed(steps, 0, 0)).hasSize(Math.min(length, 12));
     }
 
     @Test
     void timesSumOverSequences() {
         var b = new SolSunburst.Builder();
-        b.addReplayed(List.of(step("home", "tag", "home", 1000)));
-        b.addReplayed(List.of(step("home", "tag", "home", 3000)));
-        b.addRecorded(List.of(new Step("home", "tag", 0, "home", 1000, null)));
-        b.addRecorded(List.of(new Step("home", "tag", 0, "home", 3000, null)));
+        b.addReplayed(List.of(step("home", "tag", "home", 1000)), 0, 0);
+        b.addReplayed(List.of(step("home", "tag", "home", 3000)), 0, 0);
+        b.addRecorded(List.of(new Step("home", "tag", 0, "home", 1000, null)), 0);
+        b.addRecorded(List.of(new Step("home", "tag", 0, "home", 3000, null)), 0);
         var trees = b.build();
         assertThat(child(trees.replayed(), "home").originalMsSum()).isEqualTo(4000);
         assertThat(child(trees.replayed(), "home").replayedMsSum()).isEqualTo(4000);
         assertThat(child(trees.recorded(), "home").originalMsSum()).isEqualTo(4000);
         assertThat(child(trees.recorded(), "home").replayedMsSum()).isNull();
         assertThat(trees.recorded().replayedMsSum()).isNull();
+    }
+
+    @Test
+    void rootTimesSumTheSequenceTotals() {
+        var b = new SolSunburst.Builder();
+        // The last steps (1000, 2000) are not the sequences' totals.
+        b.addReplayed(List.of(step("home", "tag", "home", 1000)), 5000, 2500);
+        b.addReplayed(List.of(step("home", "tag", "home", 2000)), 7000, 3500);
+        b.addRecorded(List.of(new Step("home", "tag", 0, "home", 1000, null)), 5000);
+        b.addRecorded(List.of(new Step("home", "tag", 0, "home", 2000, null)), 7000);
+        var trees = b.build();
+        assertThat(trees.replayed().originalMsSum()).isEqualTo(12000);
+        assertThat(trees.replayed().replayedMsSum()).isEqualTo(6000);
+        assertThat(trees.recorded().originalMsSum()).isEqualTo(12000);
+        assertThat(trees.recorded().replayedMsSum()).isNull();
+        assertThat(child(trees.replayed(), "home").originalMsSum()).isEqualTo(3000);
+    }
+
+    @Test
+    void reachesAreSortedByTagName() {
+        var b = new SolSunburst.Builder();
+        b.addReplayed(tags("zeta", "mid", "alpha", "beta", "omega", "gamma"), 0, 0);
+        Node root = b.build().replayed();
+        assertThat(root.reaches().keySet()).containsExactly("alpha", "beta", "gamma", "mid", "omega", "zeta");
     }
 
     private static int size(Node n) {
@@ -142,8 +166,8 @@ class SolSunburstTest {
     void sliversArePrunedSoTheTreeStaysSmall() {
         var b = new SolSunburst.Builder();
         for (int i = 0; i < 5000; i++) {
-            b.addReplayed(List.of(step("home", "tag", "home", 0), step("x" + i, "event", null, 0)));
-            b.addRecorded(List.of(step("home", "tag", "home", 0), step("x" + i, "event", null, 0)));
+            b.addReplayed(List.of(step("home", "tag", "home", 0), step("x" + i, "event", null, 0)), 0, 0);
+            b.addRecorded(List.of(step("home", "tag", "home", 0), step("x" + i, "event", null, 0)), 0);
         }
         var trees = b.build();
         // Every kept node has count >= ceil(5000 * 0.5 / 360) = 7 and the counts on one depth sum
@@ -159,11 +183,11 @@ class SolSunburstTest {
     @Test
     void prunedPathsAreTruncatedToTheLastKeptNode() {
         var b = new SolSunburst.Builder();
-        List<Integer> rare = b.addReplayed(tags("home", "rare", "deep"));
-        List<Integer> recRare = b.addRecorded(tags("home", "rare"));
+        List<Integer> rare = b.addReplayed(tags("home", "rare", "deep"), 0, 0);
+        List<Integer> recRare = b.addRecorded(tags("home", "rare"), 0);
         for (int i = 0; i < 720; i++) {
-            b.addReplayed(tags("home", "common"));
-            b.addRecorded(tags("home", "common"));
+            b.addReplayed(tags("home", "common"), 0, 0);
+            b.addRecorded(tags("home", "common"), 0);
         }
         var trees = b.build();
         Node home = child(trees.replayed(), "home");
@@ -177,8 +201,8 @@ class SolSunburstTest {
     @Test
     void smallTreesKeepEveryNode() {
         var b = new SolSunburst.Builder();
-        List<Integer> p = b.addReplayed(tags("home", "a", "b"));
-        b.addReplayed(tags("home", "c"));
+        List<Integer> p = b.addReplayed(tags("home", "a", "b"), 0, 0);
+        b.addReplayed(tags("home", "c"), 0, 0);
         b.build();
         assertThat(b.keptReplayed(p)).isEqualTo(p);
     }

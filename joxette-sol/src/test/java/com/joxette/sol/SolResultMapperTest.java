@@ -5,14 +5,19 @@ import com.sol.engine.SolEngine;
 import com.sol.engine.SolResult;
 import com.sol.model.Tag;
 import com.sol.parser.SolParser;
+import com.sol.model.Event;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -108,5 +113,23 @@ class SolResultMapperTest {
         List<EntityRecord> recs = records("a", "b");
         var mapped = run("match A(a) >> B(b)\nreplace A with N(new_event)", recs);
         assertEquals(List.of(recs.get(1)), mapped.records());
+    }
+
+    @Test
+    void recordIdOfAnEventMatchesItsRecord() {
+        EntityRecord r = records("a").get(0);
+        Event e = EntityRecordAdapter.toSequence("e1", List.of(r)).events().get(0);
+        assertEquals(SolResultMapper.RecordId.of(r), SolResultMapper.RecordId.of(e));
+        // Long and Integer dims name the same position.
+        Event widened = new Event("a", Instant.EPOCH, Map.of("topic", "t", "partition", 0L, "offset", 0));
+        assertEquals(SolResultMapper.RecordId.of(r), SolResultMapper.RecordId.of(widened));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"topic", "partition", "offset"})
+    void recordIdOfAnEventMissingADimIsNull(String missing) {
+        Map<String, Object> dims = new HashMap<>(Map.of("topic", "t", "partition", 0, "offset", 0L));
+        dims.remove(missing);
+        assertNull(SolResultMapper.RecordId.of(new Event("x", Instant.EPOCH, dims)));
     }
 }

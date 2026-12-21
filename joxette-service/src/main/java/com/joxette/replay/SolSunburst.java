@@ -5,6 +5,7 @@ import com.joxette.replay.SolMatchService.RecordedEvent;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -120,13 +121,17 @@ public final class SolSunburst {
         private int replayedIds = 0;
         private int recordedIds = 0;
 
-        /** Node ids along the path, root excluded, at most {@link #MAX_DEPTH}. */
-        public List<Integer> addReplayed(List<Step> steps) {
-            return add(replayed, steps, true, () -> ++replayedIds);
+        /**
+         * Adds one matched sequence's replayed path; the root's sums add the sequence's totals.
+         * Node ids along the path, root excluded, at most {@link #MAX_DEPTH}.
+         */
+        public List<Integer> addReplayed(List<Step> steps, long originalTotalMs, long replayedTotalMs) {
+            return add(replayed, steps, originalTotalMs, replayedTotalMs, () -> ++replayedIds);
         }
 
-        public List<Integer> addRecorded(List<Step> steps) {
-            return add(recorded, steps, false, () -> ++recordedIds);
+        /** As {@link #addReplayed}, for the recorded path; the recorded tree has no replayed time. */
+        public List<Integer> addRecorded(List<Step> steps, long originalTotalMs) {
+            return add(recorded, steps, originalTotalMs, null, () -> ++recordedIds);
         }
 
         private Set<Integer> keptReplayed;
@@ -160,7 +165,7 @@ public final class SolSunburst {
             return n == path.size() ? path : List.copyOf(path.subList(0, n));
         }
 
-        private static List<Integer> add(MNode root, List<Step> steps, boolean timed,
+        private static List<Integer> add(MNode root, List<Step> steps, long originalTotalMs, Long replayedTotalMs,
                                          java.util.function.IntSupplier nextId) {
             // suffix sets of tag labels: tags at or after each position
             int n = steps.size();
@@ -173,8 +178,7 @@ public final class SolSunburst {
                 if (steps.get(i).tag() != null) run.add(steps.get(i).tag());
                 after.set(i, run);
             }
-            Step last = n == 0 ? null : steps.get(n - 1);
-            root.hit(last == null ? 0 : last.originalMs(), last == null ? null : last.replayedMs(), after.get(0));
+            root.hit(originalTotalMs, replayedTotalMs, after.get(0));
             List<Integer> ids = new ArrayList<>();
             MNode cur = root;
             for (int i = 0; i < n && i < MAX_DEPTH; i++) {
@@ -205,7 +209,6 @@ public final class SolSunburst {
         int count;
         long originalMsSum;
         long replayedMsSum;
-        boolean hasReplayed;
         final Map<String, Integer> reaches = new TreeMap<>();
         final Map<String, MNode> children = new LinkedHashMap<>();
 
@@ -216,7 +219,7 @@ public final class SolSunburst {
         void hit(long originalMs, Long replayedMs, Set<String> tags) {
             count++;
             originalMsSum += originalMs;
-            if (replayedMs != null) { replayedMsSum += replayedMs; hasReplayed = true; }
+            if (replayedMs != null) replayedMsSum += replayedMs;
             for (String t : tags) reaches.merge(t, 1, Integer::sum);
         }
 
@@ -226,8 +229,9 @@ public final class SolSunburst {
             for (MNode c : children.values()) {
                 if (c.count >= minCount) kids.add(c.freeze(timed, minCount, kept));
             }
+            // Sorted by tag name, so the payload is stable.
             return new Node(id, name, kind, element, count, originalMsSum,
-                    timed ? replayedMsSum : null, Map.copyOf(reaches), List.copyOf(kids));
+                    timed ? replayedMsSum : null, Collections.unmodifiableMap(new TreeMap<>(reaches)), List.copyOf(kids));
         }
     }
 }

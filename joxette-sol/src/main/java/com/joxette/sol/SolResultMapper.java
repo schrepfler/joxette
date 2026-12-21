@@ -91,7 +91,7 @@ public final class SolResultMapper {
 
     private static Map<RecordId, EntityRecord> index(List<EntityRecord> records) {
         Map<RecordId, EntityRecord> byId = new HashMap<>(records.size() * 2);
-        for (EntityRecord r : records) byId.putIfAbsent(new RecordId(r.topic(), r.partition(), r.offset()), r);
+        for (EntityRecord r : records) byId.putIfAbsent(RecordId.of(r), r);
         return byId;
     }
 
@@ -99,7 +99,23 @@ public final class SolResultMapper {
         return new RecordId(e.dim("topic"), toInt(e.dim("partition")), toLong(e.dim("offset")));
     }
 
-    private record RecordId(Object topic, int partition, long offset) {}
+    /**
+     * A record's position, {@code (topic, partition, offset)}: the key that ties an event of a
+     * SOL sequence back to the record it came from.
+     */
+    public record RecordId(Object topic, int partition, long offset) {
+
+        public static RecordId of(EntityRecord r) {
+            return new RecordId(r.topic(), r.partition(), r.offset());
+        }
+
+        /** The position an event carries in its dims; null when any of the three is missing (a synthetic event). */
+        public static RecordId of(Event e) {
+            Object topic = e.dim("topic"), partition = e.dim("partition"), offset = e.dim("offset");
+            if (topic == null || partition == null || offset == null) return null;
+            return new RecordId(topic, toInt(partition), toLong(offset));
+        }
+    }
 
     /**
      * Returns the tag names (from the final tag map) that cover the given
