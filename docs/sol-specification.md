@@ -85,9 +85,10 @@ offset. `speed` must be a positive finite number.
 
 **Replay to Kafka.** `POST /v1/streams/{id}/replay-to-topic?speed=` replays a
 named stream: per entity session, the bound program runs over the loaded events,
-the final events that map back to a recorded message are kept (synthetic events
-from `replace` are not sent, and are left out before scheduling), and
-`Schedule.of(kept, speed)` gives each one its send time. A `pace` is not scaled by
+`Schedule.of(final events, speed)` times all of them as the preview does
+(synthetic events from `replace` included, so a `pace` set on one still delays
+what follows), and only the events that map back to a recorded message are sent,
+each at its offset in that schedule. A `pace` is not scaled by
 `speed`. In a type-wide replay each session starts at its first event's distance
 from the window start, divided by `speed`; sessions interleave by send time. With
 `transforms.restamp`, a sent message's timestamp is the replay's wall-clock start

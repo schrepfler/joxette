@@ -36,6 +36,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -48,7 +49,7 @@ import java.util.function.Supplier;
  *
  * <p>Each entity session is loaded through {@link StreamSequenceLoader}, reshaped by the
  * stream's bound SOL program, mapped back to its records ({@link SolResultMapper}; synthetic
- * events are dropped) and timed with {@link Schedule#of} — the same steps as the editor
+ * events are timed but not sent) and timed with {@link Schedule#of} over all final events — the same steps as the editor
  * preview, so the two cannot disagree. Sessions are merged lazily by {@link ScheduledMerge}
  * and sent by {@link FlowReplayEngine#sendScheduled}.
  *
@@ -203,11 +204,18 @@ public class StreamReplayService {
             return List.of();
         }
         var result = SolEngine.execute(plan.operations(), EntityRecordAdapter.toSequence(entityId, records));
+        // Time every final event, synthetic ones included (their pace still counts), exactly as
+        // the preview does; then send only the events that map back to a record.
+        List<Event> events = result.sequence().events();
+        Schedule schedule = Schedule.of(events, plan.speed());
+        Map<Event, Duration> offsets = new IdentityHashMap<>(events.size() * 2);
+        for (int i = 0; i < events.size(); i++) {
+            offsets.put(events.get(i), schedule.offsets().get(i));
+        }
         List<Survivor> kept = SolResultMapper.survivors(result, records);
-        Schedule schedule = Schedule.of(kept.stream().map(Survivor::event).toList(), plan.speed());
         List<ScheduledMessage> out = new ArrayList<>(kept.size());
-        for (int i = 0; i < kept.size(); i++) {
-            out.add(new ScheduledMessage(kept.get(i).record(), startOffset.plus(schedule.offsets().get(i))));
+        for (Survivor s : kept) {
+            out.add(new ScheduledMessage(s.record(), startOffset.plus(offsets.get(s.event()))));
         }
         return out;
     }

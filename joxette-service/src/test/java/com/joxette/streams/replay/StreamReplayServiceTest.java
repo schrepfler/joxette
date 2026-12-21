@@ -23,7 +23,11 @@ import com.joxette.streams.StreamDefinition;
 import com.joxette.streams.StreamDefinition.SourceOptions;
 import com.joxette.streams.StreamSequenceLoader;
 import com.joxette.support.DuckDBTestSupport;
+import com.joxette.replay.SolSegments;
+import com.joxette.sol.EntityRecordAdapter;
+import com.sol.engine.SolEngine;
 import com.sol.parser.SolParamException;
+import com.sol.parser.SolParser;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
@@ -61,6 +65,7 @@ class StreamReplayServiceTest {
     private Connection duckDB;
     private CapturingSink sink;
     private StreamReplayService service;
+    private StreamSequenceLoader loader;
     private long offset;
 
     @BeforeEach
@@ -71,7 +76,8 @@ class StreamReplayServiceTest {
                 new com.joxette.config.JoxetteProperties());
         sink = new CapturingSink();
         FlowReplayEngine engine = new FlowReplayEngine(null, null, sink, t -> 1);
-        service = new StreamReplayService(new StreamSequenceLoader(entities), entities,
+        loader = new StreamSequenceLoader(entities);
+        service = new StreamReplayService(loader, entities,
                 new ReplayMetadataInjector(), () -> engine);
     }
 
@@ -173,6 +179,28 @@ class StreamReplayServiceTest {
         assertThat(sink.sent).extracting(Sent::topic).containsOnly("target");
         assertThat(progress.getLast().status()).isEqualTo("completed");
         assertThat(progress.getLast().sentCount()).isEqualTo(2);
+    }
+
+    @Test
+    void syntheticPaceCountsLikeInThePreview() throws Exception {
+        // P is synthetic (no record): it is not sent, but its pace still delays b, exactly as the
+        // preview (SolSegments.compute) times it.
+        // After the replace, tag A covers [a, pause]; A[1] is the synthetic pause.
+        String sol = "match A(a) >> B(b)\nreplace A with A >> P(pause)\nset A[1].pace = 5s";
+        row("e1", "a", T0);
+        row("e1", "b", T0.plusSeconds(60));
+        FakeClock clock = new FakeClock();
+
+        run(def("e1", sol), req(null), clock);
+
+        assertThat(sink.sent).extracting(Sent::type).containsExactly("a", "b");
+        assertThat(clock.sleeps).containsExactly(Duration.ZERO, Duration.ofSeconds(65));
+
+        List<EntityRecord> records = loader.load(TYPE, "e1", StreamSequenceLoader.LoadOptions.of(null, null, null));
+        var ops = SolParser.parse(sol);
+        var result = SolEngine.execute(ops, EntityRecordAdapter.toSequence("e1", records));
+        var timed = SolSegments.compute(records, result, SolSegments.patternOf(ops.get(result.matchOperation())), 1.0);
+        assertThat(Duration.ofMillis(timed.replayedTotalMs())).isEqualTo(clock.sleeps.getLast());
     }
 
     @Test
