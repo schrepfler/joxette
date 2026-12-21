@@ -3,7 +3,7 @@ import { sunburstNode as n } from '../sol-editor/testFixtures'
 import { SOL_NEUTRAL, SOL_SUFFIX_GREY } from '../sol-colors'
 import { colourIndex } from './streamDraw'
 import {
-  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
+  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
 } from './sunburstLayout'
 
 const tree = () => n({
@@ -214,5 +214,20 @@ describe('revealNode with a depth limit', () => {
   it('keepsTheFocusWhenTheTreeDrawsTwelveLevels', () => {
     expect(revealNode(chain(10), 10, 0, 12)).toEqual({ focus: 0, node: 10 })
     expect(revealNode(chain(10), 10, 0)).toEqual({ focus: 10 - MAX_RINGS, node: 10 })
+  })
+})
+
+describe('radialLabelRoom', () => {
+  const arc = (a0: number, a1: number, r0 = 40, r1 = 80) => ({ node: n({ id: 1 }), path: [], depth: 1, a0, a1, r0, r1 })
+  it('at the side of the circle horizontal text crosses the ring, so the ring width bounds it', () => {
+    // centred at 90°: the text runs radially
+    expect(radialLabelRoom(arc(Math.PI / 4, 3 * Math.PI / 4))).toBeCloseTo(40 * 0.9)
+  })
+  it('at the top the text runs along the arc, so the chord at mid-radius bounds it', () => {
+    const a = arc(-0.2, 0.2)
+    expect(radialLabelRoom(a)).toBeCloseTo(0.4 * 60 * 0.9)
+  })
+  it('a thin ring has no room', () => {
+    expect(radialLabelRoom(arc(0, Math.PI, 40, 50))).toBe(0)
   })
 })

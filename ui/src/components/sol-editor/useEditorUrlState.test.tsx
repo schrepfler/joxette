@@ -38,10 +38,10 @@ describe('useEditorUrlState', () => {
     expect(omitted).toBe(true)
     expect(router.history.location.search).not.toContain('sol=')
 
-    act(() => setter(s => ({ ...s, tab: 'sunburst' })))
+    act(() => setter(s => ({ ...s, tab: 'paths' })))
     expect(omitted).toBe(true)
     expect(latest.sol).toBeUndefined()
-    expect(latest.tab).toBe('sunburst')
+    expect(latest.tab).toBe('paths')
 
     act(() => setter(s => ({ ...s, sol: 'a >> b' })))
     expect(omitted).toBe(false)

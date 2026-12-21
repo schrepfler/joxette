@@ -297,7 +297,8 @@
 .sb-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .sb-chip { padding: 1px 6px; border: 1px solid var(--rule); background: var(--surface-raised); color: var(--ink-primary); }
 .sb-stage { position: relative; display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; overflow: hidden; }
-.sb-canvas { cursor: default; }
+/* In flow (not .sv-canvas's absolute inset), so the stage's flex centring places it. */
+.sb-canvas { cursor: default; position: relative; inset: auto; flex: none; }
 .sb-charts { display: inline-flex; gap: 4px; }
 /* The paths tree fills the stage's height and scrolls sideways when its columns need more than the width. */
 .sb-tree-scroll { max-width: 100%; max-height: 100%; overflow-x: auto; overflow-y: hidden; }

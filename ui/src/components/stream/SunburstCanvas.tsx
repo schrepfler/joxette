@@ -9,7 +9,7 @@ import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamC
 import { AXIS_H, AXIS_W, LABEL_MIN_H, MAX_COLUMNS, cellRect, fitLabel, hitCell, layoutTree } from './pathsTree'
 import { btnActive } from '../sol-editor/buttonStyles'
 import {
-  MAX_RINGS, afterTag, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode, type SunArc,
+  MAX_RINGS, afterTag, arcFill, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode, type SunArc,
   type SunColourMode,
 } from './sunburstLayout'
 
@@ -36,8 +36,7 @@ export type PathsChart = 'tree' | 'radial'
 const CHARTS: { id: PathsChart; label: string }[] = [{ id: 'tree', label: 'Tree' }, { id: 'radial', label: 'Radial' }]
 /** Height kept free for the tree's horizontal scrollbar when it is wider than the panel. */
 const SCROLLBAR_H = 14
-/** Radial arc labels need at least this ring width. */
-const RADIAL_LABEL_MIN = 14
+
 
 const MAX_DIAMETER = 640
 const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
@@ -242,10 +241,10 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
       ctx.strokeStyle = colors.bg
       ctx.lineWidth = 1
       ctx.stroke()
-      // a horizontal label at the centroid, when the ring is wide enough and the arc's chord holds it
+      // a horizontal label at the centroid, when the arc holds it
       const mid = (arc.r0 + arc.r1) / 2
-      if (arc.r1 - arc.r0 >= RADIAL_LABEL_MIN) {
-        const room = Math.min((arc.a1 - arc.a0) * mid * 0.9, arc.r1 - arc.r0 + 40)
+      const room = radialLabelRoom(arc)
+      if (room > 0) {
         const t = fitLabel(arc.node.name, room, s => ctx.measureText(s).width)
         if (t) {
           const th = (arc.a0 + arc.a1) / 2
@@ -487,7 +486,7 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
               </span>
             ) : mode === 'tag' ? tagNames.map(t => (
               <span key={t} className="sb-legend-item">
-                <span className="sb-swatch" style={{ background: tagColors[t].strong }} />{t}
+                <span className="sb-swatch" style={{ background: t === 'SUFFIX' ? SOL_SUFFIX_GREY : tagColors[t].strong }} />{t}
               </span>
             )) : null}
           </div>

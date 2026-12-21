@@ -234,11 +234,11 @@ test('the entity-type page links its SOL view to the editor', async ({ page }) =
   await expect(page.getByTestId('sequence-root')).toBeVisible()
 })
 
-test('sunburst: keep only this path writes the SOL and re-queries; the panel has a bounded height', async ({ page }) => {
+test('paths, radial: keep only this path writes the SOL and re-queries; the panel has a bounded height', async ({ page }) => {
   const m = await setup(page)
-  await page.goto('/streams/new?entityType=order')
+  await page.goto('/streams/new?entityType=order&chart=radial')
   await expect.poll(() => m.examples.length).toBe(1)
-  await page.getByRole('tab', { name: 'Sunburst' }).click()
+  await page.getByRole('tab', { name: 'Paths' }).click()
   await expect(page.getByTestId('sunburst-canvas')).toBeVisible()
 
   const root = (await page.getByTestId('sunburst-root').boundingBox())!
@@ -359,4 +359,32 @@ test('under align, a reload restores the scroll offset the align scroll would ot
   await expect.poll(() => m.examples.length).toBe(4)
   await expect.poll(() => rowsDrawn(page)).toBe('60')
   await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
+})
+
+test('paths, tree: the default chart, centred, and keep only this path works from it', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order&tab=sunburst')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await expect(page.getByRole('tab', { name: 'Paths' })).toHaveAttribute('aria-selected', 'true')
+  const canvas = page.getByTestId('paths-tree-canvas')
+  await expect(canvas).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Chart' }).getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true')
+  const c = (await canvas.boundingBox())!
+  const panel = (await page.getByRole('tabpanel').boundingBox())!
+  expect(Math.abs((c.x + c.width / 2) - (panel.x + panel.width / 2))).toBeLessThanOrEqual(2)
+
+  await page.getByRole('treeitem', { name: /^home · / }).focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('menuitem', { name: /Keep only this path/ }).click()
+  await expect.poll(editorText.bind(null, page)).toContain('match start >> home')
+  await expect(page).toHaveURL(/[?&]tab=paths(&|$)/)
+})
+
+test('paths: the radial chart sits in the middle of its panel', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order&tab=paths&chart=radial')
+  await expect.poll(() => m.examples.length).toBe(1)
+  const c = (await page.getByTestId('sunburst-canvas').boundingBox())!
+  const panel = (await page.getByRole('tabpanel').boundingBox())!
+  expect(Math.abs((c.x + c.width / 2) - (panel.x + panel.width / 2))).toBeLessThanOrEqual(2)
 })

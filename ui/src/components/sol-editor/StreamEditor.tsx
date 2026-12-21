@@ -11,9 +11,10 @@ import { ModalDialog } from '../ModalDialog'
 import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
-import { SunburstCanvas } from '../stream/SunburstCanvas'
+import { SunburstCanvas, type PathsChart } from '../stream/SunburstCanvas'
 import type { LayoutMode, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
-import { findPath, revealNode } from '../stream/sunburstLayout'
+import { MAX_RINGS, findPath, revealNode } from '../stream/sunburstLayout'
+import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
@@ -142,7 +143,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [pathFilter, setPathFilter] = useState<number | null>(null)
   const sunRef = useRef<{ focusNode(id: number | null): void } | null>(null)
   /** Set by a show-in pick: where keyboard focus goes once the menu has closed and the target view is shown. */
-  const focusAfterShow = useRef<{ tab: 'barcode' | 'sunburst'; node: number | null; element: number | null; row: number; segment: number } | null>(null)
+  const focusAfterShow = useRef<{ tab: 'barcode' | 'paths'; node: number | null; element: number | null; row: number; segment: number } | null>(null)
 
   const typesQuery = useQuery({
     queryKey: ['entity-message-types', entityType],
@@ -328,6 +329,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     shownEdgeKey.current = edgeKey
     setOpenEdges((prev) => (prev.size === 0 ? prev : new Set()))
   }, [edgeKey])
+  const setChart = (chart: PathsChart) => setUrl((s) => (s.chart === chart ? s : { ...s, chart }))
   const setLayout = (mode: LayoutMode) => setUrl((s) => (s.layout === mode ? s : { ...s, layout: mode }))
   const setSpeed = (v: number) => setUrl((s) => ({ ...s, speed: v, example: undefined }))
   const setUnmatched = (on: boolean) => setUrl((s) => ({ ...s, unmatched: on, example: undefined, pages: 1 }))
@@ -376,7 +378,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     if (shown) {
       focusAfterShow.current = null
       returnTo.current = null
-      if (shown.tab === 'sunburst') sunRef.current?.focusNode(shown.node)
+      if (shown.tab === 'paths') sunRef.current?.focusNode(shown.node)
       else {
         // The first highlighted item: the first shown example with a segment of that pattern element.
         const order = rows ?? result?.examples.map((_, i) => i) ?? []
@@ -508,10 +510,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           setHighlight(a.tab === 'barcode' ? a.element : null)
           const example = result?.examples[a.row]
           // A pruned path gives its deepest kept node; the zoom moves to wherever that node is drawn.
-          const target = a.tab === 'sunburst' && example ? nodeForSegment(example, a.segment, view, { orAncestor: true }) : null
-          const shown = target === null ? null : revealNode(tree, target, sunFocus)
+          const target = a.tab === 'paths' && example ? nodeForSegment(example, a.segment, view, { orAncestor: true }) : null
+          const shown = target === null ? null : revealNode(tree, target, sunFocus, url.chart === 'tree' ? MAX_COLUMNS : MAX_RINGS)
           const node = shown?.node ?? null
-          if (a.tab === 'sunburst') {
+          if (a.tab === 'paths') {
             setSunSelected(node)
             if (shown) setSunFocus(shown.focus)
           }
@@ -632,12 +634,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
             </div>
           )}
-          <ResultTabs tab={tab} view={view} showView={!(tab === 'sunburst' && bothEmpty)}
-            layout={url.layout} onLayout={setLayout} showLayout={tab !== 'sunburst'}
+          <ResultTabs tab={tab} view={view} showView={!(tab === 'paths' && bothEmpty)}
+            layout={url.layout} onLayout={setLayout} showLayout={tab !== 'paths'}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
-            {tab === 'sunburst' && (
-              <SunburstCanvas handleRef={sunRef} root={tree} tagColors={tagColors} dimmed={pending || error !== null}
+            {tab === 'paths' && (
+              <SunburstCanvas handleRef={sunRef} chart={url.chart} onChart={setChart} root={tree} tagColors={tagColors} dimmed={pending || error !== null}
                 selected={sunSelected} onSelect={setSunSelected} focus={sunFocus} onFocus={setSunFocus}
                 onMenu={(id, anchor) => {
                   if (!ctx) return
@@ -647,13 +649,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                   setSunMenu({ id, anchor })
                 }} emptyText={sunEmptyText} />
             )}
-            {tab !== 'sunburst' && rows !== undefined && filterName !== null && (
+            {tab !== 'paths' && rows !== undefined && filterName !== null && (
               <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
                 {`${rows.length} of ${result?.examples.length ?? 0} examples pass through ${filterName} · `}
                 <button type="button" style={btnCompact} onClick={() => setPathFilter(null)}>Show all</button>
               </div>
             )}
-            {tab !== 'sunburst' && (
+            {tab !== 'paths' && (
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
                 dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={tab === 'barcode' ? highlight : null}

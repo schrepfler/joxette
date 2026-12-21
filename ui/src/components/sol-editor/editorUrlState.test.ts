@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { applyEditorSearch, parseEditorSearch, type EditorUrlState } from './editorUrlState'
 
-const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both' }
+const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both', chart: 'tree' }
 
 describe('editorUrlState', () => {
   it('round-trips every key, including multi-line SOL with >>, quotes and unicode', () => {
     const s: EditorUrlState = {
       sol: "a >> b\n  where x = 'é ✓' // note\n>> c{2,3}",
-      speed: 2.5, unmatched: true, tab: 'sunburst', example: 'order-17', pages: 4, layout: 'align',
+      speed: 2.5, unmatched: true, tab: 'paths', example: 'order-17', pages: 4, layout: 'align', chart: 'radial',
     }
     const { search, solOmitted } = applyEditorSearch('', s)
     expect(solOmitted).toBe(false)
@@ -58,6 +58,22 @@ describe('editorUrlState', () => {
 
   it('reads an unknown layout as both', () => {
     expect(parseEditorSearch('?layout=zzz').layout).toBe('both')
+  })
+
+  it('reads an old tab=sunburst link as paths and writes tab=paths', () => {
+    const s = parseEditorSearch('?tab=sunburst&speed=2')
+    expect(s.tab).toBe('paths')
+    expect(new URLSearchParams(applyEditorSearch('?tab=sunburst&speed=2', s).search).get('tab')).toBe('paths')
+  })
+
+  it.each([['?chart=radial', 'radial'], ['?chart=tree', 'tree'], ['?chart=zzz', 'tree'], ['', 'tree']] as const)(
+    'parses %s as chart=%s', (search, chart) => {
+      expect(parseEditorSearch(search).chart).toBe(chart)
+    })
+
+  it('writes chart only when it is radial', () => {
+    expect(new URLSearchParams(applyEditorSearch('', { ...DEFAULTS, chart: 'radial' }).search).get('chart')).toBe('radial')
+    expect(new URLSearchParams(applyEditorSearch('?chart=radial', DEFAULTS).search).has('chart')).toBe(false)
   })
 
   it('still parses /streams/new?entityType=x as defaults', () => {

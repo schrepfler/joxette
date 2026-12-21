@@ -141,6 +141,13 @@ describe('SunburstCanvas tree chart', () => {
     return { clientX: r.x + r.w / 2, clientY: r.y + r.h / 2 }
   }
 
+  it('theLegendShowsTheSuffixGrey', () => {
+    setup({ chart: 'tree', tagColors: buildTagColors(['a', 'SUFFIX']) })
+    const swatch = (name: string) => Array.from(document.querySelectorAll('.sb-legend-item'))
+      .find(i => i.textContent === name)!.querySelector<HTMLElement>('.sb-swatch')!.style.background
+    expect(swatch('SUFFIX')).toBe('rgb(201, 195, 188)')
+  })
+
   it('chartGroupSwitchesBetweenTreeAndRadial', () => {
     const onChart = vi.fn()
     const { view, props } = setup({ chart: 'tree', onChart })

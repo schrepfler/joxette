@@ -306,7 +306,7 @@ so Back to the editor shows the same rows without a request, and a cached previe
 **URL.** The editor's query object lives in the URL, written with `replace` (editing, switching tabs or selecting an
 example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
 throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
-query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
+query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`paths` | `barcode`; an old `sunburst` link opens Paths), `chart=radial` (the Paths chart; the default `tree` is left out), `example` (the selected entity id; cleared when
 the query text, speed or toggle change, or when it isn't among the loaded rows), `layout` (`full` | `fold` | `align`;
 the default `both` and unknown values are left out) and `pages` (pages loaded; a refresh or
 shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
@@ -351,7 +351,7 @@ The entity-type page's SOL view and the Streams page link here ("New replay stre
 
 ### Result tabs
 
-The result area has three tabs, Examples (chips), Sunburst and Barcode, and a Replayed/Recorded toggle. Replayed shows the
+The result area has three tabs, Examples (chips), Paths and Barcode, and a Replayed/Recorded toggle. Replayed shows the
 events after the query's `replace`/`filter`/`set` steps. Recorded shows the records the loader returned (at most 80 per
 example, `recordedTruncated` otherwise): a record the query removed is drawn faded with a strike line and its menu offers only
 "Open message"; a record that maps to several reshaped events is shown once, on its first copy. "Removed" comes from the
@@ -376,12 +376,23 @@ Opened edges are per session, not in the URL, and fold again on a new query obje
 In the hidden `Sequence elements` list, Space selects a row or element (the session panel follows the row) and
 Enter or the menu key opens its menu. Time is drawn to scale only in the session panel.
 
-**Sunburst.** One tree of the matched sequences (the ones that replay, depth at most 12), per view. Each pattern element (tag, or
+**Paths.** A `Tree | Radial` switch (`role="group"` "Chart", default Tree, URL `chart=radial`) draws the same tree two
+ways. **Tree** (sideways, like Motif's common-paths view): column 0 is the zoom focus (`START` at the root), then one column
+per step, up to 12; each bar is as tall as its share of the focus's sequences (bars under 1 px are not drawn), with its name
+inside when it is at least 14 px tall (truncated with `…`); a step axis on top and a count axis (0 … focus count) on the left;
+columns are at least 72 px wide and the chart scrolls sideways beyond that; clicking column 0 zooms out. **Radial** is the
+sunburst below (8 rings), with horizontal labels on arcs that hold them. In both, when colouring by tag, prefix events are
+grey and suffix events (after a tag on their path, also above the zoom focus) a lighter grey; both charts are centred in the
+panel. Selection, zoom, hover, the breadcrumb, the hidden list and the node menus are shared: switching chart keeps them, and
+a selected node the new chart can't draw at that zoom is revealed. "Show in Paths" reveals within 12 levels in Tree, 8 in
+Radial.
+
+**Radial.** One tree of the matched sequences (the ones that replay, depth at most 12), per view. Each pattern element (tag, or
 an unnamed gap, named `⋯`) is one node; prefix and suffix events are one node each; in the Recorded tree a run of recorded events
 that map into one element folds into that element's node, every other record (removed ones too) is its own node. The server
 prunes each child narrower than 0.5° of the full circle (`count < max(1, ceil(rootCount × 0.5 / 360))`, the client's
 `MIN_ARC_RAD`) with its subtree; parents keep their counts, so the pruned share shows as a gap, and an example's
-`pathNodes`/`recordedPathNodes` stop at its last kept node ("Show in sunburst" on a pruned node selects that ancestor, and
+`pathNodes`/`recordedPathNodes` stop at its last kept node ("Show in Paths" on a pruned node selects that ancestor, and
 zooms to wherever the node is drawn: past the 8 rings or too thin at the current zoom). Colour modes: by tag, by event (each
 event name its own colour), and "chance of reaching" a tag (the share of sequences whose path has that tag at or after the node). The tree is a
 canvas mirrored by the hidden `Sequence tree` (arrow keys, Enter or the menu key, `+`/`-` to zoom). When sequences matched but

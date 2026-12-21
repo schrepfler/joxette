@@ -150,6 +150,23 @@ export function moveArc(
   return next?.node.id ?? currentId
 }
 
+/** Radial arc labels need at least this ring width. */
+export const RADIAL_LABEL_MIN = 14
+
+/**
+ * The widest horizontal label an arc holds at its centroid: the text crosses the ring by |sin θ| of its width and runs
+ * along the arc by |cos θ|, so it must fit both the ring width and the chord at mid-radius (each with a 10 % margin).
+ */
+export function radialLabelRoom(arc: SunArc): number {
+  const ring = arc.r1 - arc.r0
+  if (ring < RADIAL_LABEL_MIN) return 0
+  const th = (arc.a0 + arc.a1) / 2
+  const chord = (arc.a1 - arc.a0) * (arc.r0 + arc.r1) / 2
+  const across = Math.abs(Math.sin(th))
+  const along = Math.abs(Math.cos(th))
+  return Math.min(across > 1e-9 ? ring * 0.9 / across : Infinity, along > 1e-9 ? chord * 0.9 / along : Infinity)
+}
+
 export function nodeLabel(node: SolSunburstNode, total: number): string {
   const pct = total > 0 ? Math.round(node.count / total * 100) : 0
   return `${node.name} · ${node.count} ${node.count === 1 ? 'sequence' : 'sequences'} · ${pct}%`

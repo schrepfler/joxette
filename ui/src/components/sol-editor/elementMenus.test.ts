@@ -81,7 +81,7 @@ describe('menuItems', () => {
 
   it('offers a tag bar timing, rename (named only) and removal', () => {
     const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
-    expect(items.map((i) => i.label)).toEqual(['Show in sunburst', 'Timing for this tag…', 'Timing from here on…', 'Rename tag', 'Remove from pattern'])
+    expect(items.map((i) => i.label)).toEqual(['Show in Paths', 'Timing for this tag…', 'Timing from here on…', 'Rename tag', 'Remove from pattern'])
     expect(byLabel(items, 'Rename tag').disabledReason).toBe('Name the element first')
     const named = ctx({ query: 'match Search_page(search_page) >> * >> checkout', resultQuery: 'match Search_page(search_page) >> * >> checkout',
       result: result([row('tag', 'Search_page', 0, 6, 33), MODEL[1], MODEL[2]]) })
@@ -107,8 +107,8 @@ describe('menuItems', () => {
 describe('show-in and recorded items', () => {
   it('tagBarOffersShowInSunburst', () => {
     const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
-    expect(byLabel(items, 'Show in sunburst')).toMatchObject({
-      group: 'view', action: { type: 'show-in', tab: 'sunburst', element: 0, row: 0, segment: 1 },
+    expect(byLabel(items, 'Show in Paths')).toMatchObject({
+      group: 'view', action: { type: 'show-in', tab: 'paths', element: 0, row: 0, segment: 1 },
     })
     expect(items.some((i) => i.label === 'Show its events in Barcode')).toBe(false)
   })
