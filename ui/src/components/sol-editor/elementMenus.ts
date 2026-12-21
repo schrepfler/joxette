@@ -205,18 +205,45 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   ]
 }
 
-/** The sunburst node a segment maps to: element segments after the prefix events, prefix/suffix by their first event. */
+const isElementSeg = (s: { kind: string }) => s.kind === 'tag' || s.kind === 'gap'
+
+/**
+ * The sunburst node a segment maps to. Replayed: events of prefix/suffix segments are nodes of their own, an element
+ * segment with events is one node, empty ones are absent. Recorded: mirrors the server's `SolSunburst.recordedSteps`
+ * (each record without a reshaped copy is its own node; runs mapping into one element segment fold into it).
+ */
 export function nodeForSegment(example: SolSequenceExample, segment: number, view: SeqView): number | null {
-  const path = view === 'replayed' ? example.pathNodes : example.recordedPathNodes
   const seg = example.segments[segment]
-  if (!seg || path.length === 0) return null
-  const isElement = (s: { kind: string }) => s.kind === 'tag' || s.kind === 'gap'
-  const prefixEvents = example.segments.filter((s) => s.kind === 'prefix').reduce((n, s) => n + (s.to - s.from), 0)
+  if (!seg) return null
+  const path = view === 'replayed' ? example.pathNodes : example.recordedPathNodes
+  const segs = example.segments
   let position: number
-  if (seg.kind === 'prefix') position = example.segments.slice(0, segment).filter((s) => s.kind === 'prefix').reduce((n, s) => n + (s.to - s.from), 0)
-  else if (seg.kind === 'suffix') {
-    position = prefixEvents + example.segments.filter(isElement).length
-      + example.segments.slice(0, segment).filter((s) => s.kind === 'suffix').reduce((n, s) => n + (s.to - s.from), 0)
-  } else position = prefixEvents + example.segments.slice(0, segment).filter(isElement).length
+  if (view === 'replayed') {
+    const nonEmpty = (s: typeof seg) => !isElementSeg(s) || s.to > s.from
+    if (!nonEmpty(seg)) return null
+    position = segs.slice(0, segment).reduce((n, s) => n + (isElementSeg(s) ? (s.to > s.from ? 1 : 0) : s.to - s.from), 0)
+  } else {
+    const total = example.recorded.length
+    const segOf = new Map<number, number>()
+    const seen = new Set<number>()
+    example.sources.forEach((j, i) => {
+      if (j === null || !seen.add(j)) return
+      const s = segs.findIndex((x) => i >= x.from && i < x.to)
+      if (s >= 0 && isElementSeg(segs[s])) segOf.set(j, s)
+    })
+    // Build the server's step list as markers: a segment index (folded element) or a recorded index.
+    const steps: { seg?: number; rec?: number }[] = []
+    for (let j = 0; j < total;) {
+      const s = segOf.get(j)
+      if (s === undefined) { steps.push({ rec: j }); j++; continue }
+      let end = j
+      while (end + 1 < total && segOf.get(end + 1) === s) end++
+      steps.push({ seg: s })
+      j = end + 1
+    }
+    const target = isElementSeg(seg) ? { seg: segment } : { rec: example.sources[seg.from] ?? undefined }
+    position = steps.findIndex((st) => (target.seg !== undefined ? st.seg === target.seg : target.rec !== undefined && st.rec === target.rec))
+    if (position < 0) return null
+  }
   return path[position] ?? null
 }

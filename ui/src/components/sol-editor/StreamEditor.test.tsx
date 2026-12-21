@@ -7,6 +7,13 @@ import { cassettesApi, streamsApi, type SolBatchResult, type SolModelRow, type S
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
+import { createElement } from 'react'
+
+const seenRows = vi.hoisted(() => ({ list: [] as (number[] | undefined)[] }))
+vi.mock('../stream/SequenceCanvas', async (orig) => {
+  const m = await orig<typeof import('../stream/SequenceCanvas')>()
+  return { ...m, SequenceCanvas: (p: Parameters<typeof m.SequenceCanvas>[0]) => { seenRows.list.push(p.rows); return createElement(m.SequenceCanvas, p) } }
+})
 import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
@@ -527,5 +534,61 @@ describe('StreamEditor sunburst tab', () => {
     await pick(/Show its events in Barcode/)
     const list = screen.getByRole('list', { name: 'Sequence elements', hidden: true })
     expect(list.contains(document.activeElement)).toBe(true)
+  })
+
+  const barOfRow = (row: number, label: RegExp) => {
+    const list = screen.getByRole('list', { name: 'Sequence elements', hidden: true })
+    return Array.from(list.querySelectorAll<HTMLElement>(`button[data-row="${row}"]`)).find((b) => label.test(b.getAttribute('aria-label') ?? ''))!
+  }
+
+  it('showInSunburstResetsAZoomThatHidesTheNode', async () => {
+    await open()
+    treeItem(/^created/).focus()
+    fireEvent.keyDown(treeItem(/^created/), { key: '+' })
+    expect(screen.queryByRole('treeitem', { name: /^home/, hidden: true })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
+    const bar = Array.from(screen.getByRole('list', { name: 'Sequence elements', hidden: true }).querySelectorAll<HTMLElement>('button[data-key^="bar:1:"]'))[0]
+    fireEvent.keyDown(bar, { key: 'Enter' })
+    await pick(/Show in sunburst/)
+    expect(treeItem(/^home/).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(treeItem(/^home/))
+  })
+
+  it('showInBarcodeFocusesTheFirstHighlightedItem', async () => {
+    await open('Examples')
+    fireEvent.keyDown(barOfRow(1, /^gap/) ?? firstButton(/^gap/), { key: 'Enter' })
+    await pick(/Show its events in Barcode/)
+    expect((document.activeElement as HTMLElement).getAttribute('data-key')).toBe('bar:0:1')
+  })
+
+  it('aNewResultResetsTheSunburstSelectionAndZoom', async () => {
+    await open()
+    treeItem(/^created/).focus()
+    fireEvent.keyDown(treeItem(/^created/), { key: ' ' })
+    expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('true')
+    fireEvent.keyDown(treeItem(/^created/), { key: '+' })
+    expect(screen.queryByRole('treeitem', { name: /^home/, hidden: true })).toBeNull()
+    const q = 'match created >> * >> paid\nfilter MATCHED\n'
+    type(q)
+    await advance(300)
+    await act(async () => { calls[1].resolve(withTrees(q)) })
+    expect(treeItem(/^home/)).toBeTruthy() // zoom back at the root
+    expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('examplesRowsKeepTheirIdentityUntilTheFilterChanges', async () => {
+    await open()
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    const filtered = seenRows.list[seenRows.list.length - 1]
+    expect(filtered).toEqual([1])
+    fireEvent.keyDown(listButton('entity e-2'), { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' }) })
+    await advance(0)
+    expect(seenRows.list[seenRows.list.length - 1]).toBe(filtered)
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(seenRows.list[seenRows.list.length - 1]).toBeUndefined()
   })
 })

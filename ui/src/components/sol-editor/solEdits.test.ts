@@ -267,6 +267,10 @@ describe('keepOnlyPath', () => {
       'match start >> home >> product_view >> search_page >> Wander()* >> checkout'],
     ['a path ending inside the prefix', [ev('home')], [0, 1, 2],
       'match start >> home >> * >> search_page >> Wander()* >> checkout'],
+    ['a skipped empty gap', [tag('search_page', 0), tag('checkout', 2)], [0, 1, 2],
+      'match start >> search_page >> Wander()* >> checkout'],
+    ['a suffix after a skipped element', [tag('search_page', 0), tag('checkout', 2), ev('payment')], [0, 1, 2],
+      'match start >> search_page >> Wander()* >> checkout >> payment'],
     ['suffix events after every element',
       [tag('search_page', 0), gap(1), tag('checkout', 2), ev('payment')], [0, 1, 2],
       'match start >> search_page >> Wander()* >> checkout >> payment'],
@@ -279,6 +283,14 @@ describe('keepOnlyPath', () => {
       .toEqual({ refused: "This path's order differs from the pattern" });
   });
 
+  it.each([
+    'replace PREFIX with null', 'replace  SUFFIX  with null',
+  ])('refuses while the query reshapes the prefix or suffix: %s', (line) => {
+    const q = `${Q1}\n${line}`;
+    expect(keepOnlyPath(q, [ev('home')], { ...span(q), elements: [0, 1, 2] }))
+      .toEqual({ refused: 'Not available while the query reshapes the prefix or suffix' });
+  });
+
   it('refuses a query with two matches', () => {
     const q = `${Q1}\nmatch a >> b`;
     expect(keepOnlyPath(q, [ev('home')], { ...span(q), elements: [0, 1, 2] })).toEqual({ refused: 'Only for queries with one match' });
@@ -287,6 +299,12 @@ describe('keepOnlyPath', () => {
   it('refuses an event SOL cannot write', () => {
     expect(keepOnlyPath(Q1, [ev('urn:order')], { ...span(Q1), elements: [0, 1, 2] }))
       .toEqual({ refused: '"urn:order" can\'t be written as a pattern event' });
+  });
+
+  it('writes nothing when the query already is the path', () => {
+    const q = 'match start >> search_page >> checkout';
+    const out = keepOnlyPath(q, [tag('search_page', 0), tag('checkout', 1)], { firstStart: q.indexOf('search_page'), lastEnd: q.length, elements: [0, 1] });
+    expect(out).toEqual({ changes: [] });
   });
 
   it('writes start only once', () => {

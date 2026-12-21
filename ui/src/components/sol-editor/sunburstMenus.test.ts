@@ -77,4 +77,19 @@ describe('sunburstMenuItems', () => {
     expect(byLabel(sunburstMenuItems(3, ctx(), 'replayed', 3), 'Zoom out').action).toEqual({ type: 'zoom', id: 2 })
     expect(byLabel(sunburstMenuItems(1, ctx(), 'replayed', 1), 'Zoom out').action).toEqual({ type: 'zoom', id: 0 })
   })
+
+  it('keepOnlyPathDisabledWhenNothingWouldChange', () => {
+    const q = 'match start >> search_page >> * >> checkout'
+    const c = ctx({ query: q, resultQuery: q, result: { ...result(), model: [row('tag', 'search_page', 0, 15, 26), row('gap', null, 1, 30, 31), row('tag', 'checkout', 2, 35, 43)] } })
+    const t = c.result.sunburst.replayed
+    t.children = [sunburstNode({ id: 2, name: 'search_page', kind: 'tag', element: 0, count: 2, children: [
+      sunburstNode({ id: 3, name: '⋯', kind: 'gap', element: 1, count: 2, children: [
+        sunburstNode({ id: 4, name: 'checkout', kind: 'tag', element: 2, count: 2 })] })] })]
+    expect(byLabel(sunburstMenuItems(4, c, 'replayed', 0), 'Keep only this path').disabledReason).toBe('Already narrowed to this path')
+  })
+
+  it('leafOffersNoZoomIn', () => {
+    expect(sunburstMenuItems(5, ctx(), 'replayed', 0).some((i) => i.label === 'Zoom in')).toBe(false)
+    expect(sunburstMenuItems(5, ctx(), 'replayed', 5).some((i) => i.label === 'Zoom out')).toBe(true)
+  })
 })

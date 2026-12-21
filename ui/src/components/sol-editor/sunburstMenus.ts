@@ -6,7 +6,7 @@ import {
   disabled, elementRefFor, solItem, timingItem,
   type MenuAction, type MenuContext, type MenuItem,
 } from './elementMenus'
-import { keepOnlyPath, type PathStep } from './solEdits'
+import { isRefusal, keepOnlyPath, type PathStep } from './solEdits'
 
 export type SunMenuAction = MenuAction | { type: 'zoom'; id: number } | { type: 'filter-examples'; id: number }
 export interface SunMenuItem extends Omit<MenuItem, 'action'> { action: SunMenuAction }
@@ -47,18 +47,21 @@ export function sunburstMenuItems(nodeId: number, ctx: MenuContext, view: SeqVie
     const steps: PathStep[] = path.map((n) => ({
       name: n.name, kind: n.kind === 'tag' || n.kind === 'gap' ? n.kind : 'event', element: n.element,
     }))
-    items.push(solItem('keep-path', 'Keep only this path', ctx, true, () => keepOnlyPath(ctx.query, steps, {
-      firstStart: Math.min(...ranged.map((r) => r.sourceStart!)),
-      lastEnd: Math.max(...ranged.map((r) => r.sourceEnd!)),
-      elements: ranged.filter((r) => r.element !== null).map((r) => r.element!),
-    }), ranged.length === 0))
+    items.push(solItem('keep-path', 'Keep only this path', ctx, true, () => {
+      const edit = keepOnlyPath(ctx.query, steps, {
+        firstStart: Math.min(...ranged.map((r) => r.sourceStart!)),
+        lastEnd: Math.max(...ranged.map((r) => r.sourceEnd!)),
+        elements: ranged.filter((r) => r.element !== null).map((r) => r.element!),
+      })
+      return !isRefusal(edit) && edit.changes.length === 0 ? { refused: 'Already narrowed to this path' } : edit
+    }, ranged.length === 0))
   }
 
   if (nodeId === focus) {
     const focusPath = findPath(root, focus) ?? []
     items.push({ id: 'zoom', label: 'Zoom out', group: 'view',
       action: { type: 'zoom', id: focusPath.length >= 2 ? focusPath[focusPath.length - 2].id : root.id } })
-  } else {
+  } else if (node.children.length > 0) {
     items.push({ id: 'zoom', label: 'Zoom in', group: 'view', action: { type: 'zoom', id: nodeId } })
   }
   return items

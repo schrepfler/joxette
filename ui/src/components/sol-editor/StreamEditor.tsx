@@ -94,7 +94,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [pathFilter, setPathFilter] = useState<number | null>(null)
   const sunRef = useRef<{ focusNode(id: number | null): void } | null>(null)
   /** Set by a show-in pick: where keyboard focus goes once the menu has closed and the target view is shown. */
-  const focusAfterShow = useRef<{ tab: 'barcode' | 'sunburst'; node: number | null; row: number; segment: number } | null>(null)
+  const focusAfterShow = useRef<{ tab: 'barcode' | 'sunburst'; node: number | null; element: number | null; row: number; segment: number } | null>(null)
 
   const typesQuery = useQuery({
     queryKey: ['entity-message-types', entityType],
@@ -132,6 +132,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     setSelected(null)
     setHighlight(null)
     setPathFilter(null)
+    // Node ids are renumbered per result.
+    setSunSelected(null)
+    setSunFocus(0)
     setTiming((t) => {
       if (!t || typeof t.target === 'string' || !result) return t
       const ref = t.element === null
@@ -150,7 +153,16 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       focusAfterShow.current = null
       returnTo.current = null
       if (shown.tab === 'sunburst') sunRef.current?.focusNode(shown.node)
-      else canvasRef.current?.focusElement({ kind: 'bar', row: shown.row, segment: shown.segment })
+      else {
+        // The first highlighted item: the first shown example with a segment of that pattern element.
+        const order = rows ?? result?.examples.map((_, i) => i) ?? []
+        let target = { row: shown.row, segment: shown.segment }
+        for (const row of order) {
+          const segment = shown.element === null ? -1 : result?.examples[row]?.segments.findIndex((sg) => sg.element === shown.element) ?? -1
+          if (segment >= 0) { target = { row, segment }; break }
+        }
+        canvasRef.current?.focusElement({ kind: 'bar', ...target })
+      }
       return
     }
     const to = returnTo.current
@@ -258,8 +270,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           setHighlight(a.tab === 'barcode' ? a.element : null)
           const example = result?.examples[a.row]
           const node = a.tab === 'sunburst' && example ? nodeForSegment(example, a.segment, view) : null
-          if (a.tab === 'sunburst') setSunSelected(node)
-          focusAfterShow.current = { tab: a.tab, node, row: a.row, segment: a.segment }
+          if (a.tab === 'sunburst') {
+            setSunSelected(node)
+            // A zoom into another branch would hide the node.
+            if (node !== null && sunFocus !== 0 && !findPath(tree, node)?.some((n) => n.id === sunFocus)) setSunFocus(0)
+          }
+          focusAfterShow.current = { tab: a.tab, node, element: a.element, row: a.row, segment: a.segment }
         }
         break
       case 'zoom':

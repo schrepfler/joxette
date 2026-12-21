@@ -454,6 +454,9 @@ export function keepOnlyPath(
   pattern: { firstStart: number; lastEnd: number; elements: number[] },
 ): SolEdit | Refusal {
   if (patternsOf(query).length !== 1) return { refused: 'Only for queries with one match' };
+  const reshaped = statements(query, scan(query)).some(
+    (st) => st.keyword === 'replace' && (st.toks[1]?.text === 'PREFIX' || st.toks[1]?.text === 'SUFFIX'));
+  if (reshaped) return { refused: 'Not available while the query reshapes the prefix or suffix' };
   const prefix: string[] = [];
   const suffix: string[] = [];
   const elements: number[] = [];
@@ -466,8 +469,9 @@ export function keepOnlyPath(
     }
   }
   const orderRefusal = { refused: "This path's order differs from the pattern" };
-  const consecutive = elements.every((e, i) => e === pattern.elements[i]);
-  if (!consecutive || (suffix.length > 0 && elements.length !== pattern.elements.length)) return orderRefusal;
+  // An element that matched no events is absent from the path: the elements only need to ascend in pattern order.
+  const order = elements.map((e) => pattern.elements.indexOf(e));
+  if (order.some((o, i) => o < 0 || (i > 0 && o <= order[i - 1]))) return orderRefusal;
   if (path.length === 0) return { changes: [] };
 
   const hasStart = /\bstart\s*>>\s*$/.test(query.slice(0, pattern.firstStart));

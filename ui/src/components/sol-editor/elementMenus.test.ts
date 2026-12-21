@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
 import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext } from './elementMenus'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number): SolSegment => ({
@@ -142,11 +142,30 @@ describe('nodeForSegment', () => {
     ex.recordedPathNodes = [20, 21, 22, 23, 24, 25]
     expect(nodeForSegment(ex, 1, 'replayed')).toBe(12)
     expect(nodeForSegment(ex, 3, 'replayed')).toBe(14)
-    expect(nodeForSegment(ex, 3, 'recorded')).toBe(24)
     expect(nodeForSegment(ex, 0, 'replayed')).toBe(10)
     expect(nodeForSegment(ex, 4, 'replayed')).toBe(15)
     expect(nodeForSegment(ex, 9, 'replayed')).toBeNull()
     ex.pathNodes = []
     expect(nodeForSegment(ex, 1, 'replayed')).toBeNull()
+  })
+
+  it('recordedViewMirrorsTheServersRecordedSteps', () => {
+    // replace PREFIX with null: no reshaped prefix, two recorded prefix events, then the tag.
+    const ex = example('o1')
+    ex.events = ['a']
+    ex.segments = [seg('tag', 'a', 0, 0, 1)]
+    ex.recorded = recordedOf(['p1', 'p2', 'a'])
+    ex.sources = [2]
+    ex.pathNodes = [10]
+    ex.recordedPathNodes = [20, 21, 22]
+    expect(nodeForSegment(ex, 0, 'recorded')).toBe(22)
+    expect(nodeForSegment(ex, 0, 'replayed')).toBe(10)
+  })
+
+  it('replayedViewSkipsEmptyElementSegments', () => {
+    const ex = example('o1')
+    ex.segments = [seg('tag', 'a', 0, 0, 1), seg('gap', null, 1, 1, 1), seg('tag', 'b', 2, 1, 2)]
+    ex.pathNodes = [10, 11]
+    expect(nodeForSegment(ex, 2, 'replayed')).toBe(11)
   })
 })
