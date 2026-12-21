@@ -253,21 +253,9 @@ public class SolMatchService {
                 new TotalKey(entityType, options.from(), options.to(), options.messageTypes()),
                 () -> sequenceLoader.countEntities(entityType, options));
 
+        // each page scans into a partial; their merge gives the totals one scan would
+        List<SolScanPartial> partials = new ArrayList<>();
         int total = 0;
-        int matchedCount = 0;
-        long originalSum = 0;
-        long replayedSum = 0;
-        int matchOp = -1;
-        List<PatternElement> pattern = List.of();
-        // slot 0 = prefix, 1..n = pattern elements, n+1 = suffix (sized lazily)
-        Map<Integer, List<Long>> slotMs = new java.util.TreeMap<>();
-        // matched sequences are shown first; unmatched ones only fill the slots left over
-        List<String> matchedExamples = new ArrayList<>();
-        List<String> unmatchedExamples = new ArrayList<>();
-        SolSunburst.Builder sunburst = new SolSunburst.Builder();
-        // element -> event -> following event -> count
-        Map<Integer, Map<String, Map<String, Integer>>> nextCounts = new java.util.TreeMap<>();
-
         String after = null;
         while (total < maxSequences) {
             String afterId = after;
@@ -275,68 +263,50 @@ public class SolMatchService {
                     new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(),
                             afterId),
                     () -> sequenceLoader.loadPage(entityType, options, plan, afterId, PAGE_SIZE));
-            for (LoadedSequence loaded : page.sequences()) {
-                if (total >= maxSequences) break;
-                List<EntityRecord> records = loaded.records();
-                if (records.isEmpty()) continue;
-                total++;
-
-                Sequence sequence = EntityRecordAdapter.toSequence(loaded.entityId(), records, loaded.ixDims());
-                SolResult result = SolEngine.execute(ops, sequence);
-                if (result.matchOperation() >= 0) {
-                    matchOp = result.matchOperation();
-                    pattern = SolSegments.patternOf(ops.get(matchOp));
-                }
-                SolSegments.Timed timed = SolSegments.compute(records, result, pattern, speed);
-                if (result.matched()) {
-                    matchedCount++;
-                    originalSum += timed.originalTotalMs();
-                    replayedSum += timed.replayedTotalMs();
-                    List<Event> evs = result.sequence().events();
-                    for (SolSegments.Segment seg : timed.segments()) {
-                        if (seg.element() != null) {
-                            for (int k = seg.from(); k < seg.to() && k < evs.size(); k++) {
-                                String following = k + 1 < evs.size() ? evs.get(k + 1).name() : "(end)";
-                                nextCounts.computeIfAbsent(seg.element(), x -> new java.util.TreeMap<>())
-                                        .computeIfAbsent(evs.get(k).name(), x -> new java.util.TreeMap<>())
-                                        .merge(following, 1, Integer::sum);
-                            }
-                        }
-                        int slot = switch (seg.kind()) {
-                            case "prefix" -> 0;
-                            case "suffix" -> Integer.MAX_VALUE;
-                            default -> seg.element() + 1;
-                        };
-                        slotMs.computeIfAbsent(slot, k -> new ArrayList<>()).add(seg.originalMs());
-                    }
-                    Paths paths = paths(result, timed, records, sequence);
-                    sunburst.addReplayed(paths.replayed(), timed.originalTotalMs(), timed.replayedTotalMs());
-                    sunburst.addRecorded(paths.recorded(), timed.originalTotalMs());
-                }
-                List<String> candidates = result.matched() ? matchedExamples : unmatchedExamples;
-                if (candidates.size() < exampleLimit) candidates.add(loaded.entityId());
-            }
+            SolScanPartial partial = SolScanPartial.scan(upTo(page.sequences(), maxSequences - total), ops, speed);
+            partials.add(partial);
+            total += partial.scanned();
             if (!page.hasMore()) break;
             after = page.lastEntityId();
         }
-
+        SolScanPartial.Merged merged = SolScanPartial.merge(partials);
+        SolSunburst.Builder sunburst = merged.sunburst();
         SolSunburst.Trees trees = sunburst.build();
-        List<String> chosen = new ArrayList<>(matchedExamples);
-        for (String id : unmatchedExamples) {
-            if (chosen.size() >= exampleLimit) break;
-            chosen.add(id);
+
+        // matched sequences are shown first; unmatched ones only fill the slots left over
+        List<String> chosen = new ArrayList<>();
+        for (SolScanPartial p : partials) {
+            for (String id : p.matchedIds()) {
+                if (chosen.size() >= exampleLimit) break;
+                chosen.add(id);
+            }
+        }
+        for (SolScanPartial p : partials) {
+            for (String id : p.unmatchedIds()) {
+                if (chosen.size() >= exampleLimit) break;
+                chosen.add(id);
+            }
         }
         List<SolSequenceExample> examples = new ArrayList<>(chosen.size());
         if (!chosen.isEmpty()) {
             SolFieldPlan full = SolFieldPlan.forReplay(refs, fields);
             for (LoadedSequence loaded : sequenceLoader.loadEntities(entityType, chosen, options, full)) {
                 if (loaded.records().isEmpty()) continue;
-                examples.add(fullExample(loaded, ops, pattern, speed, sunburst));
+                examples.add(fullExample(loaded, ops, merged.pattern(), speed, sunburst));
             }
         }
-        return new SolBatchResult(total, matchedCount,
-                buildModel(pattern, matchedCount, slotMs), examples, originalSum, replayedSum, matchOp,
-                buildNext(nextCounts), trees, entityTotal);
+        return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
+                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal);
+    }
+
+    /** The leading sequences of {@code page} that hold at most {@code limit} non-empty ones. */
+    private static List<LoadedSequence> upTo(List<LoadedSequence> page, int limit) {
+        int nonEmpty = 0;
+        for (int i = 0; i < page.size(); i++) {
+            if (page.get(i).records().isEmpty()) continue;
+            if (nonEmpty++ == limit) return page.subList(0, i);
+        }
+        return page;
     }
 
     /** One example, from a run of the program on the entity's full records; paths stop at their last kept node. */
@@ -363,9 +333,9 @@ public class SolMatchService {
     }
 
     /** A matched sequence's replayed and recorded sunburst paths. */
-    private record Paths(List<SolSunburst.Step> replayed, List<SolSunburst.Step> recorded) {}
+    record Paths(List<SolSunburst.Step> replayed, List<SolSunburst.Step> recorded) {}
 
-    private static Paths paths(SolResult result, SolSegments.Timed timed, List<EntityRecord> records,
+    static Paths paths(SolResult result, SolSegments.Timed timed, List<EntityRecord> records,
                                Sequence sequence) {
         List<Integer> sources = fullSources(result, records);
         List<Long> offsetsMs = fullOffsets(result, timed);
@@ -409,7 +379,7 @@ public class SolMatchService {
     private static final int NEXT_PER_EVENT = 5;
     private static final int NEXT_EVENTS_PER_ELEMENT = 20;
 
-    private static List<NextEvents> buildNext(Map<Integer, Map<String, Map<String, Integer>>> counts) {
+    static List<NextEvents> buildNext(Map<Integer, Map<String, Map<String, Integer>>> counts) {
         List<NextEvents> out = new ArrayList<>();
         counts.forEach((element, byEvent) -> {
             List<Map.Entry<String, Map<String, Integer>>> events = new ArrayList<>(byEvent.entrySet());
@@ -479,7 +449,7 @@ public class SolMatchService {
         return kept;
     }
 
-    private static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
+    static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
                                              Map<Integer, List<Long>> slotMs) {
         if (matched == 0 || pattern.isEmpty() || slotMs.isEmpty()) return List.of();
         List<ModelRow> rows = new ArrayList<>();
