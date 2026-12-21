@@ -200,6 +200,18 @@ export interface SolSequenceExample {
 export interface SolRecordedEvent { event: string; ts: string; topic: string; partition: number; offset: number }
 
 /** Aggregate result of POST /cassettes/entities/{type}/sol-examples. */
+export interface SolSunburstNode {
+  id: number
+  name: string
+  kind: 'root' | 'event' | 'tag' | 'gap'
+  element: number | null
+  count: number
+  originalMsSum: number
+  replayedMsSum: number | null
+  reaches: Record<string, number>
+  children: SolSunburstNode[]
+}
+
 export interface SolBatchResult {
   totalSequences: number
   matchedSequences: number
@@ -209,6 +221,7 @@ export interface SolBatchResult {
   replayedTotalMs: number
   matchOperation: number
   next: SolNextEvents[]
+  sunburst: { replayed: SolSunburstNode; recorded: SolSunburstNode }
 }
 
 export interface SolExamplesOptions {

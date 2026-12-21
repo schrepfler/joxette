@@ -7,7 +7,7 @@ import { cassettesApi, streamsApi, type SolBatchResult, type SolModelRow, type S
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
-import { EXAMPLE_EXTRAS } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS } from './testFixtures'
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
@@ -39,7 +39,7 @@ const result = (entityIds: string[] = ['e-1']): SolBatchResult => ({
     segments: [seg('tag', 'created', 0, 0, 1), seg('gap', null, 1, 1, 2), seg('tag', 'paid', 2, 2, 3)],
     timestamps: [], originalTotalMs: 1000, replayedTotalMs: 1000, ...EXAMPLE_EXTRAS,
   })),
-  originalTotalMs: 1000, replayedTotalMs: 1000, matchOperation: 0, next: [],
+  originalTotalMs: 1000, replayedTotalMs: 1000, matchOperation: 0, next: [], sunburst: EMPTY_SUNBURST,
 })
 
 const saved: StreamDefinition = {

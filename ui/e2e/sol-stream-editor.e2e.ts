@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { EMPTY_SUNBURST } from '../src/components/sol-editor/testFixtures'
 
 const API = 'http://localhost:8080'
 // Mirrors src/components/stream/sequenceLayout.ts (importing it would pull in client.ts, which needs Vite's import.meta.env).
@@ -34,7 +35,7 @@ function examplesFor(query: string) {
       originalTotalMs: 3000, replayedTotalMs: 3000,
       recorded: [], recordedTruncated: false, sources: [], offsetsMs: [], pathNodes: [], recordedPathNodes: [],
     }],
-    originalTotalMs: 3000, replayedTotalMs: 3000, matchOperation: 1, next: [],
+    originalTotalMs: 3000, replayedTotalMs: 3000, matchOperation: 1, next: [], sunburst: EMPTY_SUNBURST,
   }
 }
 

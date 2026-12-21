@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
 import { elementRefFor, menuItems, STALE_REASON, type MenuContext } from './elementMenus'
-import { EXAMPLE_EXTRAS } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number): SolSegment => ({
@@ -17,7 +17,7 @@ const row = (kind: SolModelRow['kind'], label: string | null, element: number, s
 })
 const result = (model: SolModelRow[], ids = ['o1']): SolBatchResult => ({
   totalSequences: 1, matchedSequences: 1, model, examples: ids.map(example),
-  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [],
+  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [], sunburst: EMPTY_SUNBURST,
 })
 const MODEL = [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)]
 const ctx = (over: Partial<MenuContext> = {}): MenuContext => ({

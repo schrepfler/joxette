@@ -124,6 +124,22 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
+    void sunburstCoversMatchedSequencesOnly() throws SQLException {
+        sequences.put("e1", List.of("home", "click", "search"));
+        sequences.put("e2", List.of("click"));
+        stubEntities("e1", "e2");
+
+        SolBatchResult result = run("match home >> * >> search", Map.of(), 1.0, 100, 25);
+
+        assertThat(result.sunburst().replayed().count()).isEqualTo(1);
+        assertThat(result.sunburst().recorded().count()).isEqualTo(1);
+        assertThat(result.examples().get(0).pathNodes()).hasSize(3);
+        assertThat(result.examples().get(0).recordedPathNodes()).hasSize(3);
+        assertThat(result.examples().get(1).pathNodes()).isEmpty();
+        assertThat(result.examples().get(1).recordedPathNodes()).isEmpty();
+    }
+
+    @Test
     void nextEventsPerElement() throws SQLException {
         sequences.put("e1", List.of("a", "b", "c"));
         sequences.put("e2", List.of("a", "b", "d"));
@@ -237,8 +253,8 @@ class SolMatchServiceBatchTest {
         assertThat(ex.sources()).containsExactly(0, 1, 2);
         assertThat(ex.offsetsMs()).containsExactly(0L, 1000L, 2000L);
         assertThat(ex.recordedTruncated()).isFalse();
-        assertThat(ex.pathNodes()).isEmpty();
-        assertThat(ex.recordedPathNodes()).isEmpty();
+        assertThat(ex.pathNodes()).hasSize(3);
+        assertThat(ex.recordedPathNodes()).hasSize(3);
     }
 
     @Test
