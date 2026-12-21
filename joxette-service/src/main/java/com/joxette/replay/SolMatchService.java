@@ -5,6 +5,8 @@ import com.joxette.replay.CassetteRecord.Header;
 import com.joxette.index.IndexedFieldConfig;
 import com.joxette.streams.SequencePageCache;
 import com.joxette.streams.SequencePageCache.PageKey;
+import com.joxette.streams.SequencePageCache.PageLink;
+import com.joxette.streams.SequencePageCache.PartialKey;
 import com.joxette.streams.SequencePageCache.TotalKey;
 import com.joxette.streams.SolFieldPlan;
 import com.joxette.streams.SolIndexFields;
@@ -40,6 +42,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Runs a SOL (Sequence Operations Language) query over an entity cassette.
@@ -296,7 +299,160 @@ public class SolMatchService {
             }
         }
         return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
-                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal);
+                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal, null, null);
+    }
+
+    /** Pages one page-mode request scans at most while they hold no row. */
+    static final int MAX_PAGES_PER_REQUEST = 10;
+
+    /**
+     * One page-mode request of the preview: scans pages of {@value #PAGE_SIZE} entities after {@code cursor} (from the
+     * start when null) until one holds a row (a matched entity, or any entity with {@code includeUnmatched}),
+     * {@value #MAX_PAGES_PER_REQUEST} pages are scanned, or the window ends. Examples are that page's rows (matched
+     * ones first), each from a run on the entity's full records. Totals, model, next events and sunburst are over every
+     * page from the start up to the last one scanned: each page's {@link SolScanPartial} is cached per program
+     * ({@link SequencePageCache#partial}) and merged, so they equal count mode over the same entities.
+     *
+     * <p>The cursor holds the last entity id of the previous request's last page and is bound to the type, window and
+     * message types, not the program: a query edit continues from the same position.
+     *
+     * @throws com.joxette.api.error.InvalidCursorException a cursor of another type, window or types, or tampered
+     */
+    public SolBatchResult previewPage(String entityType, SolProgram program, Map<String, ?> params,
+                                      LoadOptions options, double speed, String cursor, boolean includeUnmatched)
+            throws SQLException {
+        if (!(speed > 0) || !Double.isFinite(speed)) {
+            throw ValidationException.field("speed", "must be greater than 0");
+        }
+        String windowFingerprint = PreviewCursor.fingerprint(entityType, options.from(), options.to(),
+                options.messageTypes());
+        String start = cursor == null ? null : PreviewCursor.decode(cursor, windowFingerprint).lastEntityId();
+        List<SolOperation> ops = program.bind(params == null ? Map.of() : params);
+        SolFieldRefs.Refs refs = SolFieldRefs.of(ops);
+        Map<String, List<IndexedFieldConfig>> fields = indexFields.fieldsByTopic(entityType);
+        PageScan scan = new PageScan(entityType, options, SolFieldPlan.forPreview(refs, fields), ops,
+                ops + "|" + speed, speed);
+        long entityTotal = pageCache.entityTotal(
+                new TotalKey(entityType, options.from(), options.to(), options.messageTypes()),
+                () -> sequenceLoader.countEntities(entityType, options));
+
+        List<SolScanPartial> partials = start == null ? new ArrayList<>() : scan.upTo(start);
+        List<String> rows = List.of();
+        PageLink last;
+        int pagesScanned = 0;
+        String after = start;
+        while (true) {
+            Scanned page = scan.page(after);
+            partials.add(page.partial());
+            pagesScanned++;
+            last = page.link();
+            if (includeUnmatched) {
+                rows = new ArrayList<>(page.partial().matchedIds());
+                rows.addAll(page.partial().unmatchedIds());
+            } else {
+                rows = page.partial().matchedIds();
+            }
+            if (!rows.isEmpty() || !last.hasMore() || pagesScanned >= MAX_PAGES_PER_REQUEST) break;
+            after = last.lastEntityId();
+        }
+        SolScanPartial.Merged merged = SolScanPartial.merge(partials);
+        SolSunburst.Builder sunburst = merged.sunburst();
+        SolSunburst.Trees trees = sunburst.build();
+
+        List<SolSequenceExample> examples = new ArrayList<>(rows.size());
+        if (!rows.isEmpty()) {
+            SolFieldPlan full = SolFieldPlan.forReplay(refs, fields);
+            for (LoadedSequence loaded : sequenceLoader.loadEntities(entityType, rows, options, full)) {
+                if (loaded.records().isEmpty()) continue;
+                examples.add(fullExample(loaded, ops, merged.pattern(), speed, sunburst));
+            }
+        }
+        String nextCursor = last.hasMore()
+                ? new PreviewCursor(last.lastEntityId(), windowFingerprint).encode() : null;
+        return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
+                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal, nextCursor,
+                pagesScanned);
+    }
+
+    /** A page's partial for one program, and where the next page starts. */
+    private record Scanned(SolScanPartial partial, PageLink link) {}
+
+    /** Scans pages of one page-mode request through the page cache. */
+    private final class PageScan {
+        private final String entityType;
+        private final LoadOptions options;
+        private final SolFieldPlan plan;
+        private final List<SolOperation> ops;
+        private final String programFingerprint;
+        private final double speed;
+
+        PageScan(String entityType, LoadOptions options, SolFieldPlan plan, List<SolOperation> ops,
+                 String programFingerprint, double speed) {
+            this.entityType = entityType;
+            this.options = options;
+            this.plan = plan;
+            this.ops = ops;
+            this.programFingerprint = programFingerprint;
+            this.speed = speed;
+        }
+
+        private PageKey key(String after) {
+            return new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(), after);
+        }
+
+        private SequencePage load(PageKey key) {
+            return pageCache.page(key, () -> sequenceLoader.loadPage(entityType, options, plan, key.afterEntityId(),
+                    PAGE_SIZE));
+        }
+
+        /** The page after {@code after}: its partial (cached or scanned) and link, loading the page only if needed. */
+        Scanned page(String after) {
+            PageKey key = key(after);
+            SequencePage[] loaded = new SequencePage[1];
+            Supplier<SequencePage> page = () -> loaded[0] != null ? loaded[0] : (loaded[0] = load(key));
+            SolScanPartial partial = pageCache.partial(new PartialKey(key, programFingerprint),
+                    () -> SolScanPartial.scan(page.get().sequences(), ops, speed));
+            PageLink link = loaded[0] != null ? PageLink.of(loaded[0]) : pageCache.link(key);
+            if (link == null) link = PageLink.of(page.get());
+            return new Scanned(partial, link);
+        }
+
+        /**
+         * The partials of the pages from the start through the one ending at {@code until}. Should the pages have
+         * shifted since (entities recorded or removed), the page that crosses {@code until} is scanned only up to it,
+         * so no entity is counted twice.
+         */
+        List<SolScanPartial> upTo(String until) {
+            List<SolScanPartial> out = new ArrayList<>();
+            String after = null;
+            while (true) {
+                Scanned s = page(after);
+                if (s.link().lastEntityId() == null) return out;
+                if (compareIds(s.link().lastEntityId(), until) > 0) {
+                    List<LoadedSequence> head = load(key(after)).sequences().stream()
+                            .filter(q -> compareIds(q.entityId(), until) <= 0).toList();
+                    out.add(SolScanPartial.scan(head, ops, speed));
+                    return out;
+                }
+                out.add(s.partial());
+                if (s.link().lastEntityId().equals(until) || !s.link().hasMore()) return out;
+                after = s.link().lastEntityId();
+            }
+        }
+    }
+
+    /** Entity ids in the catalog's order: VARCHAR compares by UTF-8 bytes, i.e. by code point. */
+    static int compareIds(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int ca = a.codePointAt(i);
+            int cb = b.codePointAt(j);
+            if (ca != cb) return Integer.compare(ca, cb);
+            i += Character.charCount(ca);
+            j += Character.charCount(cb);
+        }
+        return Boolean.compare(i < a.length(), j < b.length());
     }
 
     /** The leading sequences of {@code page} that hold at most {@code limit} non-empty ones. */
@@ -530,7 +686,13 @@ public class SolMatchService {
             List<NextEvents> next,
             SolSunburst.Trees sunburst,
             /** Entities with events in the window and types, of which {@code totalSequences} were scanned. */
-            long entityTotal
+            long entityTotal,
+            /** Page mode: the cursor of the next page, null after the last; absent in count mode. */
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String nextCursor,
+            /** Page mode: pages this request scanned (more than one when it skipped pages without rows). */
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            Integer pagesScanned
     ) {}
 
     /** What follows {@code event} inside pattern {@code element}'s segment, over matched sequences. */

@@ -2,7 +2,11 @@ package com.joxette.streams;
 
 import com.joxette.erasure.EntityRowsRemoved;
 import com.joxette.replay.EntityRecord;
+import com.joxette.replay.SolScanPartial;
+import com.joxette.replay.SolSunburst;
 import com.joxette.streams.SequencePageCache.PageKey;
+import com.joxette.streams.SequencePageCache.PageLink;
+import com.joxette.streams.SequencePageCache.PartialKey;
 import com.joxette.streams.SequencePageCache.TotalKey;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
 import com.joxette.streams.StreamSequenceLoader.SequencePage;
@@ -209,6 +213,113 @@ class SequencePageCacheTest {
         cache.page(key(null), () -> { loads.incrementAndGet(); return page(1, 1); });
 
         assertThat(loads).hasValue(2);
+    }
+
+    private static SolScanPartial partial(int matchedIds) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < matchedIds; i++) ids.add("e" + i);
+        return new SolScanPartial(matchedIds, matchedIds, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), ids,
+                List.of());
+    }
+
+    /**
+     * 200 per partial, 48 + 2 per char per id, 32 per slot duration, 32 + 2 per char per next count, 48 per sunburst
+     * add and 64 + 2 per char of name, kind and tag per step.
+     */
+    @Test
+    void aPartialWeighsItsIdsCountsAndSunburstSteps() {
+        SolSunburst.Step home = new SolSunburst.Step("home", "tag", 0, "H", 5, 3L);
+        SolSunburst.Step end = new SolSunburst.Step("search", "suffix", null, null, 0, null);
+        SolScanPartial p = new SolScanPartial(3, 2, 10, 5, 0, List.of(), 
+                List.of(new SolScanPartial.SlotDuration(0, 5)),
+                List.of(new SolScanPartial.NextCount(0, "home", "click", 2)),
+                List.of(new SolScanPartial.SunburstAdd(List.of(home, end), List.of(home), 10, 5)),
+                List.of("e1", "e22"), List.of("e333"));
+
+        int ids = 3 * 48 + 2 * (2 + 3 + 4);
+        int next = 32 + 2 * (4 + 5);
+        int steps = 3 * 64 + 2 * ((4 + 3 + 1) + (6 + 6) + (4 + 3 + 1));
+        assertThat(SequencePageCache.weightOf(p)).isEqualTo(200 + ids + 32 + next + 48 + steps);
+    }
+
+    @Test
+    void aPartialIsScannedOnceUntilOlderThanTheMaxAge() {
+        SequencePageCache cache = new SequencePageCache(Duration.ofSeconds(60), 1_000_000, nanos::get);
+        PartialKey key = new PartialKey(key(null), "ops|1.0");
+        AtomicInteger scans = new AtomicInteger();
+        Runnable get = () -> cache.partial(key, () -> { scans.incrementAndGet(); return partial(3); });
+
+        get.run();
+        advance(Duration.ofSeconds(59));
+        get.run();
+        assertThat(scans).hasValue(1);
+
+        advance(Duration.ofSeconds(2));
+        get.run();
+        assertThat(scans).hasValue(2);
+    }
+
+    @Test
+    void partialsAreKeyedByProgram() {
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
+        AtomicInteger scans = new AtomicInteger();
+
+        cache.partial(new PartialKey(key(null), "a|1.0"), () -> { scans.incrementAndGet(); return partial(1); });
+        cache.partial(new PartialKey(key(null), "b|1.0"), () -> { scans.incrementAndGet(); return partial(1); });
+        cache.partial(new PartialKey(key(null), "a|1.0"), () -> { scans.incrementAndGet(); return partial(1); });
+
+        assertThat(scans).hasValue(2);
+    }
+
+    @Test
+    void removedEntityRowsDropThatTypesPartialsAndLinks() {
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
+        AtomicInteger orderScans = new AtomicInteger();
+        AtomicInteger userScans = new AtomicInteger();
+        Runnable order = () -> cache.partial(new PartialKey(key("order", null), "p"),
+                () -> { orderScans.incrementAndGet(); return partial(1); });
+        Runnable user = () -> cache.partial(new PartialKey(key("user", null), "p"),
+                () -> { userScans.incrementAndGet(); return partial(1); });
+        cache.page(key("order", null), () -> page(1, 1));
+        order.run();
+        user.run();
+        assertThat(cache.link(key("order", null))).isEqualTo(new PageLink("e1", false));
+
+        cache.onEntityRowsRemoved(new EntityRowsRemoved("order"));
+        order.run();
+        user.run();
+
+        assertThat(orderScans).hasValue(2);
+        assertThat(userScans).hasValue(1);
+        assertThat(cache.link(key("order", null))).isNull();
+    }
+
+    @Test
+    void aScanOverlappingAnInvalidationIsNotCached() {
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
+        PartialKey key = new PartialKey(key(null), "p");
+        AtomicInteger scans = new AtomicInteger();
+
+        cache.partial(key, () -> {
+            scans.incrementAndGet();
+            cache.invalidate("order");
+            return partial(1);
+        });
+        cache.partial(key, () -> { scans.incrementAndGet(); return partial(1); });
+
+        assertThat(scans).hasValue(2);
+    }
+
+    @Test
+    void pagesAndPartialsShareOneWeightBound() {
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
+        cache.page(key(null), () -> page(1, 10));
+        cache.partial(new PartialKey(key(null), "p"), () -> partial(2));
+        cache.cleanUp();
+
+        long link = SequencePageCache.LINK_OVERHEAD_BYTES + 2 * 2;
+        assertThat(cache.weightedSize())
+                .isEqualTo(SequencePageCache.weightOf(page(1, 10)) + SequencePageCache.weightOf(partial(2)) + link);
     }
 
     private void advance(Duration d) {

@@ -2702,7 +2702,18 @@ public class CassetteController {
             Double speed,
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "Only load events of these message types")
-            List<String> messageTypes
+            List<String> messageTypes,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Page mode: return one cursor page of rows plus running totals (`maxSequences` and " +
+                              "`exampleLimit` are ignored)")
+            Boolean paged,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Page mode: the previous response's `nextCursor` (omit for the first page); a cursor " +
+                              "of another type, window or message types is 400 ERR_INVALID_CURSOR")
+            String cursor,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Page mode: unmatched entities are rows too, after the page's matched ones")
+            Boolean includeUnmatched
     ) {}
 
     @Operation(
@@ -2721,12 +2732,17 @@ public class CassetteController {
                       "Entities are scanned in pages of 100 by `entity_id`, cached for up to " +
                       "`joxette.sol.preview-cache-max-age` (default 60 s; dropped when the type's rows are erased, " +
                       "truncated or retained); `entityTotal` is the number of entities with events in the window " +
-                      "and types. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request."
+                      "and types. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request. " +
+                      "With `paged: true` the request is one cursor page: it scans pages after `cursor` until one " +
+                      "holds a row (a matched entity, or any with `includeUnmatched`), 10 pages are scanned or the " +
+                      "window ends; `examples` are that page's rows, the totals cover every entity from the start " +
+                      "through the last scanned page, and `nextCursor` (omitted after the last page) and " +
+                      "`pagesScanned` are added."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
         @ApiResponse(responseCode = "503", description = "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out"),
-        @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION)"),
+        @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION), a page-mode cursor of another query (ERR_INVALID_CURSOR)"),
         @ApiResponse(responseCode = "404", description = "Entity type not found"),
         @ApiResponse(responseCode = "500", description = "Database error")
     })
@@ -2753,6 +2769,11 @@ public class CassetteController {
                 req.from(), req.to(),
                 req.messageTypes() == null || req.messageTypes().isEmpty() ? null : req.messageTypes());
         var program = com.sol.parser.SolParser.parseProgram(req.query());
+        if (Boolean.TRUE.equals(req.paged())) {
+            boolean includeUnmatched = Boolean.TRUE.equals(req.includeUnmatched());
+            return timelineRequests.run(id, () -> solMatchService.previewPage(entityType, program, req.params(),
+                    options, speed, req.cursor(), includeUnmatched));
+        }
         return timelineRequests.run(id, () -> solMatchService.matchAcrossEntities(entityType, program, req.params(),
                 options, speed, maxSequences, exampleLimit));
     }

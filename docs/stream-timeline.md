@@ -284,6 +284,18 @@ entities' full records. The result's `entityTotal` is the number of entities wit
 (`totalSequences` of them were scanned). "Load next 100" stops at the server's cap of 5000 scanned entities. Measured
 2026-12-21 on local data: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
 
+**Page mode.** With `paged: true` (and, after the first page, the previous response's `cursor`) a request is one cursor
+page instead of a count: it scans pages after the cursor until one has a row (a matched entity, or any entity with
+`includeUnmatched`, matched ones first), 10 pages are scanned, or the window ends, and returns that page's rows as
+`examples` with `pagesScanned` and `nextCursor` (omitted after the last page); `maxSequences` and `exampleLimit` are
+ignored. Totals, model, next events and sunburst cover every entity from the start through the last scanned page and
+equal count mode over those entities: each page's scan is kept as a partial in `SequencePageCache`, keyed by the page
+and the program (bound operations + speed), with the page's link to the next one, weighed (ids, next events and
+sunburst steps at 2 bytes per char plus fixed per-item overheads), expired and invalidated like the pages, so a deeper
+request merges cached partials and loads only its new pages. The cursor (`sp1|`, signed like the timeline's) holds the
+last entity id and a fingerprint of the type, window and message types, not the program: a query edit continues from
+the same position, and a cursor of another type, window or types is `400 ERR_INVALID_CURSOR`.
+
 Preview loads (page scans, the entity count, the examples' full-record reload) run on `solQueryExecutor` (30 s including
 the queue wait, 2 slots, `503` on timeout), never on the shared connection. Each preview request carries a `requestId`
 like the timeline reads, and the editor posts `POST /v1/timeline/requests/{id}/cancel` when a newer keystroke supersedes it,
