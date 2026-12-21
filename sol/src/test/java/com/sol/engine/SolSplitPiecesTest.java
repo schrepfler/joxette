@@ -132,6 +132,8 @@ class SolSplitPiecesTest {
         assertEquals(List.of("y", "y", "y", "y", "y"), names(r));
         assertEquals(List.of(), r.occurrenceSpans());
         assertEquals(List.of(), r.elementSpans());
+        // the rewritten occurrences still survive, as a plain match stays matched after a replace
+        assertTrue(r.matched());
     }
 
     static Stream<Arguments> piecesOfOneSplitRunOnly() {

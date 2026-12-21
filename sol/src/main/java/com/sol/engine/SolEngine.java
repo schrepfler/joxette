@@ -29,6 +29,11 @@ public final class SolEngine {
      * sequence, relative to its start ({@code List<List<ElementSpan>>}). Cleared by a replace that changes it.
      */
     private static final String OCCURRENCE_SPANS_DIM = SPAN_PREFIX + "spans";
+    /**
+     * Hidden sequence dim after {@code match split}: set on each matched sub-sequence and kept by replace and combine,
+     * so a split matched when a surviving sequence carries it, whether or not its spans could be kept.
+     */
+    private static final String OCCURRED_DIM = SPAN_PREFIX + "occurred";
     /** Hidden sequence dim after {@code match split}: the piece (prefix + match, or tail) a sub-sequence belongs to. */
     private static final String PIECE_DIM = SPAN_PREFIX + "piece";
 
@@ -51,7 +56,10 @@ public final class SolEngine {
             spansOut.clear();
             // A new match replaces earlier occurrences; only a new split replaces the pieces.
             if (op instanceof MatchSplitOp) state.sequences().forEach(SolEngine::stripHiddenDims);
-            if (op instanceof MatchOp) state.sequences().forEach(q -> q.dims().remove(OCCURRENCE_SPANS_DIM));
+            if (op instanceof MatchOp) state.sequences().forEach(q -> {
+                q.dims().remove(OCCURRENCE_SPANS_DIM);
+                q.dims().remove(OCCURRED_DIM);
+            });
             state = switch (op) {
                 case MatchOp m      -> applyMatch(m, state, false, spansOut);
                 case MatchSplitOp m -> applyMatch(new MatchOp(m.pattern(), m.condition()), state, true, spansOut);
@@ -90,6 +98,7 @@ public final class SolEngine {
         List<SolResult.Piece> pieces = new ArrayList<>();
         List<List<SolResult.ElementSpan>> occurrenceSpans = new ArrayList<>();
         boolean splitSurvives = state.sequences().stream().anyMatch(q -> q.dims().containsKey("split_index"));
+        boolean occurrenceSurvives = state.sequences().stream().anyMatch(q -> q.dims().containsKey(OCCURRED_DIM));
         int offset = 0;
         Object prevPiece = null;
         for (Sequence seq : state.sequences()) {
@@ -128,8 +137,8 @@ public final class SolEngine {
                     Collections.unmodifiableMap(new LinkedHashMap<>(finalSeq.dims()))));
         if (lastMatchSplit) {
             elementSpans = occurrenceSpans.isEmpty() ? List.of() : occurrenceSpans.getFirst();
-            // A split sets no MATCHED tag: it matched when an occurrence survives every later operation.
-            matched = !occurrenceSpans.isEmpty();
+            // A split sets no MATCHED tag: it matched when an occurrence's sequence survives every later operation.
+            matched = occurrenceSurvives;
         }
 
         Map<String, Tag> visibleTags = new LinkedHashMap<>();
@@ -208,7 +217,8 @@ public final class SolEngine {
                                 .toList();
                         Sequence matched = subseq(seq, occ.startIndex(), occ.endIndex(),
                                 Map.of("split_index", (long) i, "split_count", (long) splitCount,
-                                        PIECE_DIM, piece, OCCURRENCE_SPANS_DIM, List.of(relative)));
+                                        PIECE_DIM, piece, OCCURRENCE_SPANS_DIM, List.of(relative),
+                                        OCCURRED_DIM, Boolean.TRUE));
                         out.add(matched);
                         prev = occ.endIndex();
                     }
@@ -427,6 +437,8 @@ public final class SolEngine {
             offset += s.size();
         }
         if (!occurrences.isEmpty()) commonDims.put(OCCURRENCE_SPANS_DIM, List.copyOf(occurrences));
+        if (state.sequences().stream().anyMatch(q -> q.dims().containsKey(OCCURRED_DIM)))
+            commonDims.put(OCCURRED_DIM, Boolean.TRUE);
 
         Sequence combined = new Sequence(state.sequences().getFirst().id(), merged, commonDims);
 
