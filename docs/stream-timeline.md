@@ -277,7 +277,13 @@ window, message types, that field plan and the lake snapshot id (`SequencePageCa
 `maxSequences`, reuses the pages already loaded; any commit to the lake starts a new snapshot and so new pages. Counts,
 the model, next events and the sunburst come from the pages; the example rows are run again on their entities' full
 records. The result's `entityTotal` is the number of entities with events in the window and types (`totalSequences` of
-them were scanned).
+them were scanned). Measured 2026-12-21 on local data: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
+
+Loads run on `solQueryExecutor` (30 s including the queue wait, 2 slots, `503` on timeout), never on the shared connection.
+A replay's load of one entity or a page keeps `solQueryExecutor` but waits up to 5 minutes and retries transient
+object-store errors; a preview does neither. Two caveats: a cached page is keyed by the snapshot at the time of the
+request, so a commit during a long scan can leave `entityTotal` and the pages from slightly different snapshots; and a
+repeated request still runs one small full-record load for its examples.
 
 Every behaviour change is a SOL edit the user sees in the text; only the View items (fold a gap in every row, open an entity
 or message, replay one entity) change nothing. An element action that rewrites at a `sourceStart/sourceEnd` is disabled

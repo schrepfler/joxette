@@ -124,7 +124,10 @@ a wavy error squiggle only in compressed screenshots.
 
 Gaps, most important first, each with the direction we are looking at:
 
-1. **Preview speed.** Motif updates as you type; ours takes ~12 s for 100 sequences and
+1. **Preview speed. Done 2026-12-21** (`sol-preview-batched-loading`: pages of 100 entities in one batched
+   query on `solQueryExecutor`, narrow field plan, snapshot-keyed page cache; warm 100 sequences 0.21 s, 500 sequences
+   0.34 s warm and 2.6 s cold, was ~12 s and 78 s–2.5 min; see `docs/benchmarks/2026-12-21-sol-preview-loading.md`).
+   Text below is the analysis that led to it. Motif updates as you type; ours takes ~12 s for 100 sequences and
    78 s–2.5 min for 500, so live preview doesn't work on real data. Measured: 18 of 20 stack samples
    during a 100-sequence preview were in `DuckDBNative.duckdb_jdbc_execute` under
    `EntityReplayService.queryEntityEvents`; the SOL engine and JSON parsing barely appear.

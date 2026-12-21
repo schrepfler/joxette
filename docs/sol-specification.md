@@ -112,6 +112,27 @@ replace A with null       // remove the original: order b, c, a; a.dt = 0s
 `entity_id`, `message_type`, `dt` and `pace` are reserved: in Joxette they always
 win over a payload field of the same name.
 
+### Index fields
+
+Fields of the metadata index (`docs/metadata-index.md`, `/v1/topics/{topic}/index`) are available as event dims named
+`ix_<name>`, where `<name>` is the indexed field's configured name (for example `Fix.ix_marketSetFixtureId`,
+`filter 1 in SEQ.ix_retry`). `GET /v1/cassettes/entities/{type}/sol-fields` lists the names a type's source topics define,
+with their types, for editor completion.
+
+- **Precedence** on one event: reserved dims above, then `ix_` dims, then payload top-level keys. A payload key that is
+  literally named `ix_foo` loses to an index field `foo`.
+- **Absent when undefined:** an `ix_` name that none of the type's source topics defines, or a topic that doesn't define
+  it, is an absent dim (null) on that event, never an error. Using a field in the query does not make the query depend on
+  the topic setup beyond that.
+- **Exactness:** the value is what `com.joxette.index.FieldExtractor` computes from the record. Rows whose stored
+  metadata has a compatible stamp read it from the index; every other row (older stamp, nothing indexed, table without
+  VARIANT `metadata`, `joxette.index.read-enabled=false`) computes it from the record, so the answer never depends on the
+  index (`MetadataIndexReadExactnessTest`). Only the speed differs.
+- **Narrow loads:** the preview loads only the payload keys and `ix_` fields the query references. A payload that is not
+  valid JSON for DuckDB's reader but is for the Java parser (`NaN`/`Infinity`, trailing commas) is read the same way on both
+  paths. Two cases still differ between the narrow and the full load: a payload with duplicate keys (DuckDB keeps the first,
+  the full parse the last), and lower-case `nan`/`inf` in a key the query does not read.
+
 ---
 
 ## Operations
