@@ -162,6 +162,11 @@ the entity type page at `/entities/<type>/timeline` (locked, one panel, no summa
 "Entity type" row on `/timeline`. Fit works for it like any other source: `/timeline/range?entityType=<type>` spans
 every entity of the type.
 
+The SOL editor's field menus use these reads, with no endpoint of their own: `GET /v1/timeline/fields?entityType=<t>` lists
+payload paths, and `GET /v1/timeline/values?entityType=<t>&dim=json:<path>&filter=only:messageType:<event>` lists a path's
+values for one event (`only:topic:<event>` when events are named by topic). What follows each event comes from the SOL batch
+preview's `next`.
+
 A locked single-source timeline (topic, entity, entity type pages) opens on the shared time window. If its first load
 shows no events, it runs Fit once, exactly as the Fit button does (Back returns to the previous window); it never
 repeats that for the source, and does nothing when Fit finds no range (a source with no rows, a 404 or 503 range).

@@ -259,6 +259,20 @@ class StreamTimelineIT {
     }
 
     @Test
+    void valuesFilteredByMessageTypeOnAnEntityTypeSource() {
+        // the SOL editor's value menu: an entity-type source narrowed to one event (message type)
+        JsonNode matching = get("/v1/timeline/values", Map.of("entityType", List.of(ENTITY), "dim", List.of("key"),
+                "filter", List.of("only:messageType:order"), "from", List.of(from.toString()), "to", List.of(to.toString())));
+        List<String> keys = new ArrayList<>();
+        matching.get("values").forEach(v -> keys.add(v.get("value").asText()));
+        assertThat(keys).containsExactlyInAnyOrder("o-1", "o-2", "o-3");
+
+        JsonNode other = get("/v1/timeline/values", Map.of("entityType", List.of(ENTITY), "dim", List.of("key"),
+                "filter", List.of("only:messageType:nothing"), "from", List.of(from.toString()), "to", List.of(to.toString())));
+        assertThat(other.get("values")).isEmpty();
+    }
+
+    @Test
     void rejectsUnknownTopicsAndBadPaths() {
         assertThatThrownBy(() -> get("/v1/timeline/density", Map.of("topics", List.of("stl.nope"), "step", List.of("60"))))
                 .isInstanceOf(HttpClientErrorException.NotFound.class);

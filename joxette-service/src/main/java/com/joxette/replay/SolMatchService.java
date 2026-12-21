@@ -235,6 +235,8 @@ public class SolMatchService {
         // slot 0 = prefix, 1..n = pattern elements, n+1 = suffix (sized lazily)
         Map<Integer, List<Long>> slotMs = new java.util.TreeMap<>();
         List<SolSequenceExample> examples = new ArrayList<>();
+        // element -> event -> following event -> count
+        Map<Integer, Map<String, Map<String, Integer>>> nextCounts = new java.util.TreeMap<>();
 
         String cursor = null;
         outer:
@@ -258,7 +260,16 @@ public class SolMatchService {
                     matchedCount++;
                     originalSum += timed.originalTotalMs();
                     replayedSum += timed.replayedTotalMs();
+                    List<com.sol.model.Event> evs = result.sequence().events();
                     for (SolSegments.Segment seg : timed.segments()) {
+                        if (seg.element() != null) {
+                            for (int k = seg.from(); k < seg.to() && k < evs.size(); k++) {
+                                String following = k + 1 < evs.size() ? evs.get(k + 1).name() : "(end)";
+                                nextCounts.computeIfAbsent(seg.element(), x -> new java.util.TreeMap<>())
+                                        .computeIfAbsent(evs.get(k).name(), x -> new java.util.TreeMap<>())
+                                        .merge(following, 1, Integer::sum);
+                            }
+                        }
                         int slot = switch (seg.kind()) {
                             case "prefix" -> 0;
                             case "suffix" -> Integer.MAX_VALUE;
@@ -275,7 +286,33 @@ public class SolMatchService {
         } while (cursor != null && total < maxSequences);
 
         return new SolBatchResult(total, matchedCount,
-                buildModel(pattern, matchedCount, slotMs), examples, originalSum, replayedSum, matchOp);
+                buildModel(pattern, matchedCount, slotMs), examples, originalSum, replayedSum, matchOp,
+                buildNext(nextCounts));
+    }
+
+    private static final int NEXT_PER_EVENT = 5;
+    private static final int NEXT_EVENTS_PER_ELEMENT = 20;
+
+    private static List<NextEvents> buildNext(Map<Integer, Map<String, Map<String, Integer>>> counts) {
+        List<NextEvents> out = new ArrayList<>();
+        counts.forEach((element, byEvent) -> {
+            List<Map.Entry<String, Map<String, Integer>>> events = new ArrayList<>(byEvent.entrySet());
+            events.sort(java.util.Comparator
+                    .<Map.Entry<String, Map<String, Integer>>>comparingInt(
+                            e -> -e.getValue().values().stream().mapToInt(Integer::intValue).sum())
+                    .thenComparing(Map.Entry::getKey));
+            for (var e : events.subList(0, Math.min(NEXT_EVENTS_PER_ELEMENT, events.size()))) {
+                int total = e.getValue().values().stream().mapToInt(Integer::intValue).sum();
+                List<Share> shares = e.getValue().entrySet().stream()
+                        .sorted(Map.Entry.<String, Integer>comparingByValue().reversed()
+                                .thenComparing(Map.Entry::getKey))
+                        .limit(NEXT_PER_EVENT)
+                        .map(n -> new Share(n.getKey(), n.getValue(), (double) n.getValue() / total))
+                        .toList();
+                out.add(new NextEvents(element, e.getKey(), shares));
+            }
+        });
+        return out;
     }
 
     /** One example row: post-pipeline event names + spans indexing into them. */
@@ -362,8 +399,15 @@ public class SolMatchService {
             List<SolSequenceExample> examples,
             long originalTotalMs,
             long replayedTotalMs,
-            int matchOperation
+            int matchOperation,
+            List<NextEvents> next
     ) {}
+
+    /** What follows {@code event} inside pattern {@code element}'s segment, over matched sequences. */
+    public record NextEvents(int element, String event, List<Share> next) {}
+
+    /** One following event with its count and share of all follow-ups of that (element, event). */
+    public record Share(String event, int count, double share) {}
 
     /** A tag's half-open index range within the sequence. */
     public record TagSpan(int from, int to) {

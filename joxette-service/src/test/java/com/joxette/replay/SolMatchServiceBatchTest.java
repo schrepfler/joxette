@@ -124,6 +124,20 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
+    void nextEventsPerElement() throws SQLException {
+        sequences.put("e1", List.of("a", "b", "c"));
+        sequences.put("e2", List.of("a", "b", "d"));
+        stubEntities("e1", "e2");
+
+        SolBatchResult result = run("match A(a) >> B(b) >> *", Map.of(), 1.0, 100, 25);
+
+        SolMatchService.NextEvents b = result.next().stream()
+                .filter(n -> n.element() == 1 && n.event().equals("b")).findFirst().orElseThrow();
+        assertThat(b.next()).containsExactly(
+                new SolMatchService.Share("c", 1, 0.5), new SolMatchService.Share("d", 1, 0.5));
+    }
+
+    @Test
     void respectsMaxSequencesAndExampleLimit() throws SQLException {
         sequences.put("e1", List.of("home", "search"));
         sequences.put("e2", List.of("home", "search"));
