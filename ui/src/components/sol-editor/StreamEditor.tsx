@@ -36,6 +36,10 @@ const ID_PATTERN = /^[a-z][a-z0-9_-]*$/
 
 export const boundReason = (entityId: string) => `This stream replays only entity ${entityId}`
 export const UNSAVED = 'unsaved changes'
+/** The query text reaches the URL this long after the last keystroke. */
+export const SOL_URL_DEBOUNCE_MS = 300
+/** Preview requests per query object without a user scroll (the first page included) before "Keep scanning". */
+export const AUTO_REQUESTS = 4
 export const SOL_OMITTED = 'Query too long to keep in the link — a refresh reverts to the saved query'
 /** sessionStorage key of the rows' scroll offset for one editor URL. */
 export const scrollKey = (pathAndSearch: string) => `sol-preview-scroll:${pathAndSearch}`
@@ -54,6 +58,18 @@ function readScroll(key: string): number | null {
     const n = v === null ? NaN : Number(v)
     return Number.isFinite(n) ? n : null
   } catch { return null }
+}
+
+/** `id`'s node in `from`, found again in `to` by its path of (kind, name, element); null when gone. */
+export function samePath(from: SolSunburstNode, id: number, to: SolSunburstNode): number | null {
+  const path = findPath(from, id)
+  if (!path) return null
+  let cur: SolSunburstNode | undefined = to
+  for (const step of path) {
+    cur = cur?.children.find((c) => c.kind === step.kind && c.name === step.name && c.element === step.element)
+    if (!cur) return null
+  }
+  return cur?.id ?? null
 }
 
 /** A new stream's SOL: the first two message types SOL can write as pattern events, else placeholders. */
@@ -152,8 +168,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const query = text ?? ''
   const source = stream?.source ?? null
 
-  // The text goes in the URL unless it is the saved (or generated) query. A changed text is a new query object: the
-  // selected example goes. `sol: ''` (not undefined) so the "too long for the link" flag is recomputed too.
+  // The text goes in the URL unless it is the saved (or generated) query, 300 ms after the last change (browsers throttle
+  // history.replaceState: Safari throws past 100 calls in 10 s). A changed text is a new query object: the selected
+  // example goes at once. `sol: ''` (not undefined) so the "too long for the link" flag is recomputed too.
   const baseline = savedStream ? savedStream.sol ?? '' : defaultText
   const writtenText = useRef(text)
   useEffect(() => {
@@ -161,8 +178,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     // null → first text (a new stream's generated query) is the start, not an edit: a linked `example` stays
     const changed = writtenText.current !== null && writtenText.current !== text
     writtenText.current = text
+    if (changed) setUrl((s) => (s.example === undefined ? s : { ...s, example: undefined }))
     const sol = baseline !== null && text === baseline ? '' : text
-    setUrl((s) => ({ ...s, sol, ...(changed ? { example: undefined } : {}) }))
+    const t = setTimeout(() => setUrl((s) => ({ ...s, sol })), SOL_URL_DEBOUNCE_MS)
+    return () => clearTimeout(t)
   }, [text, baseline, setUrl])
 
   // Window and message types come from the saved stream, not the URL; a change of them is a new key (page 1).
@@ -217,12 +236,39 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     storeScroll(scrollKey(`${router.history.location.pathname}${router.history.location.search}`), top, lastScrollKey)
   }, [router])
   const { fetchMore, hasMore, fetchingMore } = preview
-  const onReachEnd = useCallback(() => { if (!restoring) fetchMore() }, [restoring, fetchMore])
-  // A page without rows (the server gives up after 10 empty pages) has nothing to scroll: keep scanning.
+  // ---- automatic loading, bounded: one scroll = one request ----
+  // Requests started without a user scroll (the first page, a row-less page's continuation, filling the viewport)
+  // count per query object; after AUTO_REQUESTS the editor stops and offers "Keep scanning". A user scroll to the end
+  // always loads, and starts the count again, as does the button or a new query object.
+  const autoKey = JSON.stringify([entityType, query, speed, url.unmatched, source?.from ?? null, source?.to ?? null,
+    source?.messageTypes ?? null])
+  const autoCount = useRef({ key: autoKey, n: 1 })
+  const [autoStopped, setAutoStopped] = useState<string | null>(null)
+  if (autoCount.current.key !== autoKey) autoCount.current = { key: autoKey, n: 1 }
+  const canLoad = !restoring && hasMore && !fetchingMore && !pending && error === null
+  const loadAuto = () => {
+    if (!canLoad) return
+    if (autoCount.current.n >= AUTO_REQUESTS) {
+      setAutoStopped(autoKey)
+      return
+    }
+    autoCount.current.n++
+    fetchMore()
+  }
+  const loadByUser = () => {
+    if (!canLoad) return
+    autoCount.current = { key: autoKey, n: 1 }
+    setAutoStopped(null)
+    fetchMore()
+  }
+  const onReachEnd = (reason: 'scroll' | 'auto') => { if (reason === 'scroll') loadByUser(); else loadAuto() }
+  // A page without rows (the server gives up after 10 empty pages) has nothing to scroll: keep scanning (bounded).
   const rowCount = preview.rows.length
   useEffect(() => {
-    if (!restoring && rowCount === 0 && hasMore && !fetchingMore && error === null) fetchMore()
-  }, [restoring, rowCount, hasMore, fetchingMore, pagesLoaded, error, fetchMore])
+    if (rowCount === 0) loadAuto()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canLoad, rowCount, pagesLoaded])
+  const keepScanning = autoStopped === autoKey && canLoad ? loadByUser : undefined
 
   // ---- the selected example (URL `example`, an entity id) ----
   const exampleRow = url.example && examples ? examples.findIndex((ex) => ex.entityId === url.example) : -1
@@ -261,7 +307,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     const appended = result !== null && before.length > 0 && result.examples.length >= before.length
       && before.every((ex, i) => result.examples[i] === ex)
     setSunMenu(null)
-    setPathFilter(null)
+    // An appended page rebuilds the tree: the filter follows its node by path, and goes when the path is pruned away.
+    setPathFilter((f) => f === null || !appended || !prev ? null : samePath(prev.sunburst[view], f, result!.sunburst[view]))
     if (!appended) {
       setMenu(null)
       setSelectedRaw(null)
@@ -277,6 +324,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         ? null : elementRefFor({ query: '', resultQuery: null, result, entityType }, t.element)
       return ref ? { ...t, target: ref } : null
     })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, entityType])
 
   // Where keyboard focus goes back to once the menu and whatever it opened are closed.
@@ -574,7 +622,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
           <PreviewFooter result={result} rowCount={rowCount}
             atEnd={result !== null && !hasMore && !pending && !fetchingMore && error === null}
-            speed={speed} onSpeed={setSpeed} pending={pending} unmatched={url.unmatched} onUnmatched={setUnmatched} />
+            speed={speed} onSpeed={setSpeed} pending={pending} unmatched={url.unmatched} onUnmatched={setUnmatched}
+            onKeepScanning={keepScanning} />
         </div>
       </div>
 

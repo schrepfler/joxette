@@ -201,7 +201,7 @@ describe('StreamEditor', () => {
     expect(calls[0].query).toBe(draft)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
     expect(streamsApi.update).toHaveBeenCalledWith('orders', expect.objectContaining({ sol: draft }))
-    await advance(0)
+    await advance(300)
     expect(search().has('sol')).toBe(false)
     expect(search().get('tab')).toBe('barcode')
     expect(screen.queryByText('unsaved changes')).toBeNull()
@@ -211,16 +211,36 @@ describe('StreamEditor', () => {
     await setup(saved)
     expect(search().has('sol')).toBe(false)
     type('match created >> paid')
+    await advance(300)
     expect(search().get('sol')).toBe('match created >> paid')
     expect(screen.getByText('unsaved changes')).toBeTruthy()
     type(DEFAULT)
+    await advance(300)
     expect(search().has('sol')).toBe(false)
+  })
+
+  it('rapid typing writes sol to the URL once, after the debounce; the example goes at once', async () => {
+    await setup(saved, '/streams/orders/edit?example=e1')
+    const replace = vi.spyOn(nav.router.history, 'replace')
+    type('match created')
+    expect(search().has('example')).toBe(false)
+    await advance(100)
+    type('match created >>')
+    await advance(100)
+    type('match created >> paid')
+    await advance(299)
+    expect(search().has('sol')).toBe(false)
+    await advance(1)
+    expect(search().get('sol')).toBe('match created >> paid')
+    const solWrites = replace.mock.calls.filter(([href]) => String(href).includes('sol='))
+    expect(solWrites).toHaveLength(1)
   })
 
   it('a query too long for the link says so and stays in the editor', async () => {
     await setup(saved)
     const long = `match created >> paid\nfilter MATCHED${' '.repeat(7000)}`
     type(long)
+    await advance(300)
     expect(search().has('sol')).toBe(false)
     expect(screen.getByText('Query too long to keep in the link — a refresh reverts to the saved query')).toBeTruthy()
     expect(text()).toBe(long)
@@ -277,6 +297,7 @@ describe('StreamEditor', () => {
     fireEvent.scroll(scroller)
     expect(sessionStorage.getItem('sol-preview-scroll:/streams/orders/edit')).toBe('100')
     type('match created >> paid')
+    await advance(300)
     const key = `sol-preview-scroll:/streams/orders/edit?sol=${new URLSearchParams({ x: 'match created >> paid' }).toString().slice(2)}`
     expect(sessionStorage.getItem(key)).toBe('100')
     expect(sessionStorage.getItem('sol-preview-scroll:/streams/orders/edit')).toBeNull()
@@ -302,6 +323,64 @@ describe('StreamEditor', () => {
     await advance(0)
     expect(calls).toHaveLength(2)
     expect(screen.getByTestId('preview-status').textContent).toBe('no matches in 1500 entities scanned')
+  })
+
+  const keepScanning = () => screen.queryByRole('button', { name: 'Keep scanning' })
+  /** Resolves every open call with `page(i)` until no new call starts. */
+  async function answerAll(page: (i: number) => SolBatchResult) {
+    for (let i = 0; i < 40 && i < calls.length; i++) {
+      await act(async () => { calls[i].resolve(page(i)) })
+      await advance(0)
+    }
+  }
+  const empty = (i: number): SolBatchResult => ({ ...result([]), totalSequences: (i + 1) * 1000, entityTotal: 50_000, nextCursor: `c${i + 1}` })
+  const oneRow = (i: number): SolBatchResult => ({ ...result([`e-${i}`]), entityTotal: 50_000, nextCursor: `c${i + 1}` })
+
+  it('a query matching nothing stops after 4 requests and offers Keep scanning for 4 more', async () => {
+    await setup(saved)
+    await advance(300)
+    await answerAll(empty)
+    expect(calls).toHaveLength(4)
+    expect(screen.getByTestId('preview-status').textContent).toMatch(/^4000 of 50000 entities scanned · 0 matched/)
+    act(() => { fireEvent.click(keepScanning()!) })
+    await advance(0)
+    await answerAll(empty)
+    expect(calls).toHaveLength(8)
+    expect(calls[7].opts.cursor).toBe('c7')
+    expect(keepScanning()).toBeTruthy()
+  })
+
+  it('filling the viewport stops after 4 requests; a user scroll to the end loads and resets the count', async () => {
+    await setup(saved)
+    await advance(300)
+    await answerAll(oneRow)
+    expect(calls).toHaveLength(4)
+    expect(keepScanning()).toBeTruthy()
+    const scroller = screen.getByTestId('sequence-scroll')
+    scroller.scrollTop = 1
+    fireEvent.scroll(scroller)
+    await advance(0)
+    expect(calls).toHaveLength(5)
+    expect(calls[4].opts.cursor).toBe('c4')
+    expect(keepScanning()).toBeNull()
+    await answerAll(oneRow)
+    expect(calls).toHaveLength(8)
+    expect(keepScanning()).toBeTruthy()
+  })
+
+  it('a new query object starts a new count', async () => {
+    await setup(saved)
+    await advance(300)
+    await answerAll(empty)
+    expect(calls).toHaveLength(4)
+    type('match created >> paid')
+    await advance(300)
+    expect(calls).toHaveLength(5)
+    expect(calls[4].opts.cursor ?? null).toBeNull()
+    expect(keepScanning()).toBeNull()
+    await answerAll(empty)
+    expect(calls).toHaveLength(8)
+    expect(keepScanning()).toBeTruthy()
   })
 
   it('Ctrl-Enter on an unchanged query reloads it from page 1', async () => {
@@ -834,6 +913,33 @@ describe('StreamEditor sunburst tab', () => {
     expect(screen.queryByTestId('example-filter')).toBeNull()
     expect(listButton('entity e-1')).toBeTruthy()
     expect(listButton('entity e-2')).toBeTruthy()
+  })
+
+  it('showInExamplesKeepsItsFilterAcrossAppendedPages', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve({ ...withTrees(DEFAULT), nextCursor: 'c1' }) })
+    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    // one filtered row: the end is in view, so the next page loads
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    const next = withTrees(DEFAULT)
+    next.examples = [{ ...next.examples[1], entityId: 'e-3' }]
+    next.sunburst.replayed.children.push(sunburstNode({ id: 5, name: 'search', kind: 'event', count: 1 }))
+    next.nextCursor = 'c2'
+    await act(async () => { calls[1].resolve(next) })
+    expect(screen.getByTestId('example-filter').textContent).toBe('2 of 3 examples pass through home · Show all')
+    expect(listButton('entity e-3')).toBeTruthy()
+    // a page whose tree no longer has the path clears the filter
+    await advance(0)
+    const gone = withTrees(DEFAULT)
+    gone.examples = [{ ...gone.examples[0], entityId: 'e-4' }]
+    gone.sunburst.replayed.children = gone.sunburst.replayed.children.filter((c) => c.name !== 'home')
+    await act(async () => { calls[2].resolve(gone) })
+    expect(screen.queryByTestId('example-filter')).toBeNull()
   })
 
   it('showInSunburstSelectsTheNodeAndFocusesIt', async () => {

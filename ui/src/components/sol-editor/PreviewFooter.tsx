@@ -1,4 +1,5 @@
 import type { SolBatchResult } from '../../api/client'
+import { btn, btnCompact } from './buttonStyles'
 import { compactDuration } from '../stream/streamDraw'
 
 export const SPEEDS = [0.5, 1, 2, 5, 10]
@@ -16,6 +17,8 @@ export interface PreviewFooterProps {
   /** Unmatched entities are rows too. */
   unmatched: boolean
   onUnmatched(on: boolean): void
+  /** Automatic loading stopped: the button allows another round. */
+  onKeepScanning?: () => void
 }
 
 /** The status line: "N of M entities scanned · K matched", "all M entities scanned · …", or "no matches in N …". */
@@ -26,10 +29,13 @@ export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: b
     + `${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`
 }
 
-export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched }: PreviewFooterProps) {
+export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning }: PreviewFooterProps) {
   return (
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
       {result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed)}</span>}
+      {result && onKeepScanning && !atEnd && (
+        <button type="button" style={{ ...btn, ...btnCompact }} onClick={onKeepScanning}>Keep scanning</button>
+      )}
       <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
         <input type="checkbox" checked={unmatched} onChange={(e) => onUnmatched(e.target.checked)} />
         Include unmatched

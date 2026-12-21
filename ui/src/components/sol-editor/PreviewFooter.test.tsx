@@ -52,4 +52,15 @@ describe('PreviewFooter', () => {
     rerender(<PreviewFooter {...props({ onUnmatched, unmatched: true })} />)
     expect((screen.getByRole('checkbox', { name: 'Include unmatched' }) as HTMLInputElement).checked).toBe(true)
   })
+
+  it('offers Keep scanning only when given and not at the end', () => {
+    const onKeepScanning = vi.fn()
+    const { rerender } = render(<PreviewFooter {...props()} />)
+    expect(screen.queryByRole('button', { name: 'Keep scanning' })).toBeNull()
+    rerender(<PreviewFooter {...props({ onKeepScanning })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keep scanning' }))
+    expect(onKeepScanning).toHaveBeenCalledTimes(1)
+    rerender(<PreviewFooter {...props({ onKeepScanning, atEnd: true })} />)
+    expect(screen.queryByRole('button', { name: 'Keep scanning' })).toBeNull()
+  })
 })

@@ -163,6 +163,7 @@ describe('SequenceCanvas', () => {
     expect(onReachEnd).not.toHaveBeenCalled()
     scrollTo(height - 400 - 399)
     expect(onReachEnd).toHaveBeenCalledTimes(1)
+    expect(onReachEnd).toHaveBeenLastCalledWith('scroll')
     scrollTo(height - 400)
     scrollTo(height - 400 - 10)
     expect(onReachEnd).toHaveBeenCalledTimes(1)
@@ -174,6 +175,20 @@ describe('SequenceCanvas', () => {
     view.rerender(<SequenceCanvas examples={more} tagColors={tagColors} folded={new Set()} dimmed={false}
       selected={null} onSelect={() => {}} onMenu={() => {}} emptyText="x" onReachEnd={onReachEnd} />)
     expect(onReachEnd).toHaveBeenCalledTimes(3)
+    expect(onReachEnd).toHaveBeenLastCalledWith('auto')
+    // a user scroll after an automatic call fires once more, as a scroll
+    scrollTo(height - 400 + ROW_H - 1)
+    expect(onReachEnd).toHaveBeenCalledTimes(4)
+    expect(onReachEnd).toHaveBeenLastCalledWith('scroll')
+    scrollTo(height - 400 + ROW_H - 2)
+    expect(onReachEnd).toHaveBeenCalledTimes(4)
+  })
+
+  it('a short list fires onReachEnd at once as automatic', () => {
+    const onReachEnd = vi.fn()
+    setup({ examples: [example('e1')], onReachEnd })
+    expect(onReachEnd).toHaveBeenCalledTimes(1)
+    expect(onReachEnd).toHaveBeenLastCalledWith('auto')
   })
 
   it('restores a scroll offset through its handle and reports scrolling', () => {

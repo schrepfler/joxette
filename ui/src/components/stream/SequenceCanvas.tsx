@@ -35,9 +35,10 @@ export interface SequenceCanvasProps {
   highlight?: number | null
   /**
    * The scroller came within one viewport height of the bottom. Fires once per approach: again only after scrolling
-   * away and back, or when new examples arrive.
+   * away and back, or when new examples arrive. `scroll`: a user scroll brought the end into view (also a scroll while
+   * still near the end after an `auto` call); `auto`: it was in view already (mount, new examples, resize).
    */
-  onReachEnd?: () => void
+  onReachEnd?: (reason: 'scroll' | 'auto') => void
   /** The rows' vertical scroll offset, on every scroll. */
   onScrollTop?: (top: number) => void
 }
@@ -173,8 +174,15 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   const nearEnd = !empty && size.h > 0 && layout.height - (scroll.top + size.h) <= size.h
   const reachArmed = useRef(true)
   const reachExamples = useRef(examples)
+  /** A user scroll event since the last run of the effect below. */
+  const userScrolled = useRef(false)
+  /** The last call was `auto`: a user scroll near the end may still ask once, as a scroll. */
+  const lastReachAuto = useRef(false)
   useEffect(() => {
-    if (reachExamples.current !== examples) {
+    const fresh = reachExamples.current !== examples
+    const scrolled = userScrolled.current
+    userScrolled.current = false
+    if (fresh) {
       reachExamples.current = examples
       reachArmed.current = true
     }
@@ -182,11 +190,14 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       reachArmed.current = true
       return
     }
+    if (!reachArmed.current && scrolled && lastReachAuto.current && !fresh) reachArmed.current = true
     if (reachArmed.current) {
       reachArmed.current = false
-      propsRef.current.onReachEnd?.()
+      const reason = scrolled && !fresh ? 'scroll' : 'auto'
+      lastReachAuto.current = reason === 'auto'
+      propsRef.current.onReachEnd?.(reason)
     }
-  }, [nearEnd, examples])
+  }, [nearEnd, examples, scroll])
 
   // ---- base layer: only the rows and chips intersecting the viewport ----------------------------
   useEffect(() => {
@@ -419,7 +430,9 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
           <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll" data-scroll-restoration-id="sol-preview-rows"
             onScroll={e => {
               const t = e.currentTarget
-              setScroll(s => (s.top === t.scrollTop && s.left === t.scrollLeft ? s : { top: t.scrollTop, left: t.scrollLeft }))
+              userScrolled.current = true
+              // a new object even when unchanged: the end-of-rows effect sees every user scroll
+              setScroll({ top: t.scrollTop, left: t.scrollLeft })
               propsRef.current.onScrollTop?.(t.scrollTop)
             }}>
             <div className="sq-spacer" style={{ width: layout.width, height: layout.height }}>

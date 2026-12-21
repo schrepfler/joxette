@@ -286,17 +286,22 @@ entities' full records. The result's `entityTotal` is the number of entities wit
 
 **Scrolling.** The editor loads the preview a page at a time (`useStreamPreview`, a TanStack `useInfiniteQuery` keyed by
 entity type, query text, speed, the unmatched toggle and the saved stream's window and message types): scrolling the
-Examples or Barcode rows to within one viewport height of the bottom loads the next page, as does a page whose end is
-already in view; a response without rows (10 empty pages scanned) loads the next one by itself. There is no scan limit:
-it ends when every entity in the window has been scanned. The status line reads "N of M entities scanned · K matched",
+Examples or Barcode rows to within one viewport height of the bottom loads the next page (one scroll, one request).
+Loading without a scroll is bounded: a page whose end is already in view, or a response without rows (10 empty pages
+scanned), loads the next one by itself, but at most 4 requests per query object run without a user scroll (the first
+page included); then the editor stops and the status line offers "Keep scanning" (4 more). A user scroll that reaches
+the end, the button, or a new query object (text, speed, toggle, window, types) starts the count again. So a query that
+matches nothing, typical halfway through typing a tag, costs at most 4 requests (each up to 10 pages) on the server's 2
+preview slots. There is no scan limit otherwise: it ends when every entity in the window has been scanned. The status line reads "N of M entities scanned · K matched",
 then "all M entities scanned · K matched", or "no matches in N entities scanned" when the end came without a row.
 "Include unmatched" (`includeUnmatched`) adds the scanned unmatched entities as rows and starts again at page 1.
 Ctrl/Cmd-Enter reloads the query from page 1 even when its text is unchanged. Loaded pages stay cached for 30 minutes,
-so Back to the editor shows the same rows without a request.
+so Back to the editor shows the same rows without a request. A sunburst "Show these in Examples" filter follows its node across appended pages
+(found again by its path of kind, name and element) and goes only when that path is pruned from the new tree.
 
 **URL.** The editor's query object lives in the URL, written with `replace` (editing, switching tabs or selecting an
-example never adds a history entry): `sol` (the query text, left out when it is the saved query, or a new stream's
-generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
+example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
+throttle `history.replaceState`; left out when it is the saved query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
 the query text, speed or toggle change, or when it isn't among the loaded rows) and `pages` (pages loaded; a refresh or
 shared link loads that many again, at most 20, then puts the rows back at the scroll offset saved in sessionStorage under
 `sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
