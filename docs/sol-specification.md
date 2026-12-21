@@ -77,6 +77,12 @@ Two event dims control how a sequence is replayed.
   leaves the dim unchanged. `pace` stays with its event through later operations,
   and a copied event (`replace X with X >> X`) carries its own `pace`.
 
+**Schedule.** `Schedule.of(events, speed)` turns the final events into replay
+times, and is the one function both the editor preview and the replay to Kafka
+use: each event waits its `pace` when set, else `dt / speed` (`dt` recomputed
+from the final order); offsets are the running sum of waits, `total` the last
+offset. `speed` must be a positive finite number.
+
 Copies made by `replace` are separate events: setting a dim on one copy doesn't
 change the other.
 
