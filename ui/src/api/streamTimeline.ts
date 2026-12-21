@@ -1,4 +1,4 @@
-import { API_V1_BASE, type Header } from './client'
+import { API_V1_BASE, REQUEST_ID_PARAM, cancelOnServer, type Header } from './client'
 import { markStreamAvailable, markStreamUnavailable } from '../stores/streamStatus'
 
 /** The lane of a NULL dimension value; the backend uses the same literal. */
@@ -175,24 +175,8 @@ function url(path: string, params: [string, string][]): string {
   return u.toString()
 }
 
-/**
- * Names a timeline read so the server can stop it when the browser abandons it (`POST /timeline/requests/{id}/cancel`).
- * A query parameter, not a header: a custom header would make every cross-origin GET preflighted. Added to the URL here,
- * after any cache key was derived, so it never reaches query keys.
- */
-export const REQUEST_ID_PARAM = 'requestId'
-
-/**
- * Tells the server to stop request `id`; best effort. A CORS-simple POST (no body, no headers, so no preflight and no
- * API key needed), `keepalive` so it outlives a page being left.
- */
-function cancelOnServer(id: string): void {
-  try {
-    fetch(`${API_V1_BASE}/timeline/requests/${id}/cancel`, { method: 'POST', keepalive: true }).catch(() => {})
-  } catch {
-    // never let a cancel fail the caller
-  }
-}
+/** Names a timeline read so the server can stop it when the browser abandons it (see {@link REQUEST_ID_PARAM}). */
+export { REQUEST_ID_PARAM }
 
 /**
  * `quiet`: a suggestion read, whose success or failure says nothing about the stream's availability. `cancellable`:

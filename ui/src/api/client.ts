@@ -10,6 +10,25 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
  */
 export const API_V1_BASE = `${API_BASE}/v1`
 
+/**
+ * The query parameter naming a cancellable read (timeline reads, the SOL preview), so the server can stop it when the
+ * browser abandons it (`POST /timeline/requests/{id}/cancel`). A query parameter, not a header: a custom header would
+ * make every cross-origin request preflighted. Added to the URL after any cache key was derived.
+ */
+export const REQUEST_ID_PARAM = 'requestId'
+
+/**
+ * Tells the server to stop request `id`; best effort. A CORS-simple POST (no body, no headers, so no preflight and no
+ * API key needed), `keepalive` so it outlives a page being left.
+ */
+export function cancelOnServer(id: string): void {
+  try {
+    fetch(`${API_V1_BASE}/timeline/requests/${id}/cancel`, { method: 'POST', keepalive: true }).catch(() => {})
+  } catch {
+    // never let a cancel fail the caller
+  }
+}
+
 // ---- Types ----
 
 export interface TopicConfig {
@@ -214,8 +233,47 @@ export interface SolSunburstNode {
   children: SolSunburstNode[]
 }
 
+/** An `ix_` index field SOL can read for an entity type (`GET /cassettes/entities/{type}/sol-fields`). */
+export interface SolIndexField {
+  /** Already `ix_`-prefixed. */
+  name: string
+  type: string
+  source: string
+  expression: string
+  topics: string[]
+}
+
+async function postSolExamples(entityType: string, body: object, signal?: AbortSignal): Promise<SolBatchResult> {
+  let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`
+  // with a signal the request carries an id, and aborting it before the response arrives stops it on the server too
+  let onAbort: (() => void) | null = null
+  if (signal) {
+    const id = crypto.randomUUID()
+    href += `?${REQUEST_ID_PARAM}=${id}`
+    onAbort = () => cancelOnServer(id)
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+  let res: Response
+  try {
+    res = await fetch(href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } finally {
+    // the response (or a failure) has arrived: nothing left to cancel
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  }
+  if (!res.ok) throw await problemFrom(res)
+  return res.json() as Promise<SolBatchResult>
+}
+
 export interface SolBatchResult {
+  /** Entities scanned. */
   totalSequences: number
+  /** Distinct entities with events in the window and message types. */
+  entityTotal: number
   matchedSequences: number
   model: SolModelRow[]
   examples: SolSequenceExample[]
@@ -224,6 +282,22 @@ export interface SolBatchResult {
   matchOperation: number
   next: SolNextEvents[]
   sunburst: { replayed: SolSunburstNode; recorded: SolSunburstNode }
+  /** Page mode: the cursor of the next page; missing or null after the last page. */
+  nextCursor?: string | null
+  /** Page mode: pages scanned by this request (always present there). */
+  pagesScanned?: number | null
+}
+
+/** Body of a page-mode `sol-examples` request. */
+export interface SolExamplesPageBody {
+  query: string
+  from?: string
+  to?: string
+  params?: Record<string, unknown>
+  speed?: number
+  messageTypes?: string[]
+  cursor?: string | null
+  includeUnmatched?: boolean
 }
 
 export interface SolExamplesOptions {
@@ -693,6 +767,10 @@ export const cassettesApi = {
     request<{ fields: string[] }>(`/cassettes/entities/${encodeURIComponent(entityType)}/fields?limit=${limit}`)
       .then(r => r.fields),
 
+  getEntitySolFields: (entityType: string) =>
+    request<{ indexFields: SolIndexField[] }>(`/cassettes/entities/${encodeURIComponent(entityType)}/sol-fields`)
+      .then(r => r.indexFields ?? []),
+
   getTopicMessageTypes: (topic: string, limit = 500) =>
     request<{ messageTypes: string[] }>(`/cassettes/topics/${encodeURIComponent(topic)}/message-types?limit=${limit}`)
       .then(r => r.messageTypes),
@@ -761,15 +839,12 @@ export const cassettesApi = {
   /** Run a SOL query across many entity sequences — examples-pane data. */
   solExamples: async (entityType: string, query: string, opts: SolExamplesOptions = {}): Promise<SolBatchResult> => {
     const { signal, ...rest } = opts
-    const res = await fetch(`${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, ...rest }),
-      signal,
-    })
-    if (!res.ok) throw await problemFrom(res)
-    return res.json() as Promise<SolBatchResult>
+    return postSolExamples(entityType, { query, ...rest }, signal)
   },
+
+  /** One cursor page of the SOL preview (`paged: true`); an omitted `cursor` starts at the first entity. */
+  solExamplesPage: (entityType: string, body: SolExamplesPageBody, signal?: AbortSignal): Promise<SolBatchResult> =>
+    postSolExamples(entityType, { ...body, cursor: body.cursor ?? undefined, paged: true }, signal),
 
   /** Dry-run: apply a transform pipeline to the first N records and return before/after pairs. */
   previewTransforms: (req: PreviewTransformsRequest) => {

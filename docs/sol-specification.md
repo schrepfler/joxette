@@ -112,6 +112,33 @@ replace A with null       // remove the original: order b, c, a; a.dt = 0s
 `entity_id`, `message_type`, `dt` and `pace` are reserved: in Joxette they always
 win over a payload field of the same name.
 
+### Index fields
+
+Fields of the metadata index (`docs/metadata-index.md`, `/v1/topics/{topic}/index`) are available as event dims named
+`ix_<name>`, where `<name>` is the indexed field's configured name (for example `Fix.ix_marketSetFixtureId`,
+`filter 1 in SEQ.ix_retry`). `GET /v1/cassettes/entities/{type}/sol-fields` lists the names a type's source topics define,
+with their types, for editor completion.
+
+- **Precedence** on one event: reserved dims above, then `ix_` dims, then payload top-level keys. A payload key that is
+  literally named `ix_foo` loses to an index field `foo`.
+- **Absent when undefined:** an `ix_` name that none of the type's source topics defines, or a topic that doesn't define
+  it, is an absent dim (null) on that event, never an error. Using a field in the query does not make the query depend on
+  the topic setup beyond that.
+- **Exactness:** the value is what `com.joxette.index.FieldExtractor` computes from the record. Rows whose stored
+  metadata has a compatible stamp read it from the index; every other row (older stamp, nothing indexed, table without
+  VARIANT `metadata`, `joxette.index.read-enabled=false`) computes it from the record, so the answer never depends on the
+  index (`MetadataIndexReadExactnessTest`). Only the speed differs.
+- **Narrow loads:** the preview loads only the payload keys and `ix_` fields the query references. A payload that is not
+  valid JSON for DuckDB's reader but is for the Java parser (`NaN`/`Infinity`, trailing commas) is read the same way on both
+  paths. Three cases still differ between the preview's narrow load and the full load the replay and the example rows use:
+  - a payload with duplicate keys (DuckDB keeps the first, the full parse the last);
+  - a payload key literally named `ix_<name>` when no index field `<name>` exists: the narrow load treats every `ix_`
+    reference as an index field and doesn't load that key, so the preview's counts see the dim as absent, while the
+    replay and the example rows see the payload key;
+  - lower-case `nan`, `inf` or `infinity`, or `-NaN`, in a key the query does not read: the narrow load (DuckDB's reader)
+    accepts the payload and keeps the keys the query reads, the full parse rejects the whole payload, so the preview's
+    counts can differ from what the replay matches.
+
 ---
 
 ## Operations
@@ -498,12 +525,16 @@ An unknown name or a value of another type is rejected (`SolParamException`).
 |-------------|-------------|
 | `+, -, *, /, ^` | Arithmetic |
 | `abs(v)` | Absolute value (scalar or array) |
+| `is_nan(v)` | True when `v` is NaN, or a string spelling NaN in any case (`nan`, `NaN`, `-NaN`). False for other values, null stays null, element-wise on arrays |
+| `is_inf(v)` | True when `v` is positive or negative infinity, or a string spelling it in any case (`inf`, `Infinity`, `-INF`, `+infinity`). Same rules as `is_nan` |
 | `ceiling(v)` | Ceiling |
 | `floor(v)` | Floor |
 | `round(v)` | Round |
 | `log(v)` | Log base 10 |
 | `rand(max?)` | Random float 0.0–1.0 |
 | `least(a, b)` / `greatest(a, b)` | Smaller / larger of two values of one kind (numbers, durations, timestamps), element-wise. Not the same as the `min`/`max` aggregates over one array |
+
+`is_nan`/`is_inf` exist because comparisons can't find these values: `v = NaN` is never true (NaN equals nothing, itself included). They see what the payload parser produced: a bare `NaN`, `Infinity` or `-Infinity` becomes a number, a quoted `"nan"` stays a string, and both are found. A bare lower-case `nan` or `inf` makes the whole payload unreadable to the parser, so the event has only `value_raw` and no field to test.
 
 **Broadcasting.** When an operand is a tag's per-event values (`X.dt`), the
 operator applies to each event: list ∘ scalar, scalar ∘ list, or two lists of

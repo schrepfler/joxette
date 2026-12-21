@@ -60,7 +60,7 @@ import static com.joxette.replay.TopicReplayService.normalizeTopicName;
  * stop recording before restoring.
  */
 @Service
-public class CassetteLifecycleService {
+public class CassetteLifecycleService implements org.springframework.context.ApplicationEventPublisherAware {
 
     private static final Logger log = LoggerFactory.getLogger(CassetteLifecycleService.class);
 
@@ -98,6 +98,14 @@ public class CassetteLifecycleService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setErasureLedger(com.joxette.erasure.ErasureLedger erasureLedger) {
         this.erasureLedger = erasureLedger;
+    }
+
+    /** Tells caches of the type's rows (SOL preview pages) when a GDPR delete ends; null without Spring. */
+    private volatile org.springframework.context.ApplicationEventPublisher events;
+
+    @Override
+    public void setApplicationEventPublisher(org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
     }
 
     public CassetteLifecycleService(Connection duckDB, JoxetteProperties properties,
@@ -497,6 +505,8 @@ public class CassetteLifecycleService {
             return rows;
         } finally {
             if (!releaseLater[0]) held.forEach(compactionLocks::releaseExclusive);
+            // successful or not: a failed or still-running erasure may commit (its repeat publishes again)
+            com.joxette.erasure.EntityRowsRemoved.publish(events, entityType);
         }
     }
 

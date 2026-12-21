@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
-import { SequenceCanvas, type SequenceCanvasProps } from './SequenceCanvas'
+import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
 import { CHIP_GAP, CHIP_TOP, CHIP_W, HEADER_W, ROW_H } from './sequenceLayout'
 import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
 
@@ -148,5 +148,60 @@ describe('SequenceCanvas', () => {
   it('omitsDataHighlightWithoutOne', () => {
     setup({ highlight: null })
     expect(screen.getByTestId('sequence-root').dataset.highlight).toBeUndefined()
+  })
+
+  it('calls onReachEnd once per approach to the bottom, and again when new rows arrive', () => {
+    const examples = Array.from({ length: 50 }, (_, i) => example(`e${i}`))
+    const onReachEnd = vi.fn()
+    const { view } = setup({ examples, onReachEnd })
+    const scroller = screen.getByTestId('sequence-scroll')
+    expect(scroller.dataset.scrollRestorationId).toBe('sol-preview-rows')
+    const scrollTo = (top: number) => { scroller.scrollTop = top; fireEvent.scroll(scroller) }
+    // 50 rows × ROW_H, viewport 400: "near" = within one viewport height of the bottom
+    const height = 50 * ROW_H
+    scrollTo(height - 400 - 401)
+    expect(onReachEnd).not.toHaveBeenCalled()
+    scrollTo(height - 400 - 399)
+    expect(onReachEnd).toHaveBeenCalledTimes(1)
+    expect(onReachEnd).toHaveBeenLastCalledWith('scroll')
+    scrollTo(height - 400)
+    scrollTo(height - 400 - 10)
+    expect(onReachEnd).toHaveBeenCalledTimes(1)
+    scrollTo(0)
+    scrollTo(height - 400)
+    expect(onReachEnd).toHaveBeenCalledTimes(2)
+    // new rows while still near the end: once more
+    const more = [...examples, example('e50')]
+    view.rerender(<SequenceCanvas examples={more} tagColors={tagColors} folded={new Set()} dimmed={false}
+      selected={null} onSelect={() => {}} onMenu={() => {}} emptyText="x" onReachEnd={onReachEnd} />)
+    expect(onReachEnd).toHaveBeenCalledTimes(3)
+    expect(onReachEnd).toHaveBeenLastCalledWith('auto')
+    // a user scroll after an automatic call fires once more, as a scroll
+    scrollTo(height - 400 + ROW_H - 1)
+    expect(onReachEnd).toHaveBeenCalledTimes(4)
+    expect(onReachEnd).toHaveBeenLastCalledWith('scroll')
+    scrollTo(height - 400 + ROW_H - 2)
+    expect(onReachEnd).toHaveBeenCalledTimes(4)
+  })
+
+  it('a short list fires onReachEnd at once as automatic', () => {
+    const onReachEnd = vi.fn()
+    setup({ examples: [example('e1')], onReachEnd })
+    expect(onReachEnd).toHaveBeenCalledTimes(1)
+    expect(onReachEnd).toHaveBeenLastCalledWith('auto')
+  })
+
+  it('restores a scroll offset through its handle and reports scrolling', () => {
+    const examples = Array.from({ length: 50 }, (_, i) => example(`e${i}`))
+    const handle: { current: SequenceCanvasHandle | null } = { current: null }
+    const onScrollTop = vi.fn()
+    setup({ examples, handleRef: handle, onScrollTop })
+    act(() => handle.current!.restoreScroll(300))
+    const scroller = screen.getByTestId('sequence-scroll')
+    expect(scroller.scrollTop).toBe(300)
+    expect(screen.getByTestId('sequence-canvas').dataset.firstRow).toBe(String(Math.floor(300 / ROW_H)))
+    scroller.scrollTop = 120
+    fireEvent.scroll(scroller)
+    expect(onScrollTop).toHaveBeenLastCalledWith(120)
   })
 })

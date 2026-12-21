@@ -141,6 +141,14 @@ public class CassetteController {
     private final ReplaySseLauncher         sseLauncher;
     private final ReplayTargetTopics        targetTopics;
     private final PortraitService           portraitService;
+    private final com.joxette.streams.SolIndexFields solIndexFields;
+    /** SOL previews the browser cancels by request id, as timeline reads ({@code POST /timeline/requests/{id}/cancel}). */
+    private com.joxette.timeline.TimelineRequests timelineRequests = new com.joxette.timeline.TimelineRequests();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTimelineRequests(com.joxette.timeline.TimelineRequests timelineRequests) {
+        if (timelineRequests != null) this.timelineRequests = timelineRequests;
+    }
 
     public CassetteController(
             TopicReplayService topicService,
@@ -166,7 +174,8 @@ public class CassetteController {
             StateFoldService stateFoldService,
             DiffService diffService,
             TimelineService timelineService,
-            PortraitService portraitService) {
+            PortraitService portraitService,
+            com.joxette.streams.SolIndexFields solIndexFields) {
         this.topicService             = topicService;
         this.entityService            = entityService;
         this.sseHandler               = sseHandler;
@@ -191,6 +200,7 @@ public class CassetteController {
         this.diffService              = diffService;
         this.timelineService          = timelineService;
         this.portraitService          = portraitService;
+        this.solIndexFields           = solIndexFields;
         this.sseLauncher              = new ReplaySseLauncher(replayCoordinator, actorSystem, vtExecutor);
         this.targetTopics             = new ReplayTargetTopics(kafkaTopicAdmin, configRepository);
     }
@@ -1446,6 +1456,30 @@ public class CassetteController {
     }
 
     @Operation(
+        operationId = "getEntitySolFields",
+        summary = "Metadata-index fields of an entity type as SOL names",
+        description = "Lists the indexed fields (`ix_<name>`) the entity type's source topics define today, " +
+                      "with type, source, expression and the topics defining each. Used for SOL autocomplete. " +
+                      "404 for an unknown entity type."
+    )
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Index fields, sorted by name",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                examples = @ExampleObject(name = "indexFields", value =
+                    "{\"indexFields\":[{\"name\":\"ix_amount\",\"type\":\"double\",\"source\":\"value\"," +
+                    "\"expression\":\"$.amount\",\"topics\":[\"orders.events\"]}]}"))),
+        @ApiResponse(responseCode = "404", description = "Unknown entity type")
+    })
+    @GetMapping(value = "/entities/{entityType}/sol-fields", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, List<com.joxette.streams.SolIndexFields.SolIndexField>> getEntitySolFields(
+            @Parameter(description = "Entity type name", required = true)
+            @PathVariable String entityType) throws SQLException {
+        configRepository.findEntityType(entityType)
+                .orElseThrow(() -> ResourceNotFoundException.entityType(entityType));
+        return Map.of("indexFields", solIndexFields.describe(entityType));
+    }
+
+    @Operation(
         operationId = "getEntityMessageTypes",
         summary = "Distinct message_type values for an entity cassette",
         description = "Returns the set of distinct message_type labels recorded for this entity type. " +
@@ -2668,7 +2702,18 @@ public class CassetteController {
             Double speed,
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "Only load events of these message types")
-            List<String> messageTypes
+            List<String> messageTypes,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Page mode: return one cursor page of rows plus running totals (`maxSequences` and " +
+                              "`exampleLimit` are ignored)")
+            Boolean paged,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Page mode: the previous response's `nextCursor` (omit for the first page); a cursor " +
+                              "of another type, window or message types is 400 ERR_INVALID_CURSOR")
+            String cursor,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Page mode: unmatched entities are rows too, after the page's matched ones")
+            Boolean includeUnmatched
     ) {}
 
     @Operation(
@@ -2683,11 +2728,21 @@ public class CassetteController {
                       "into them, ready for the examples-pane visualisation. Each example also carries " +
                       "per-pattern-element `segments` with recorded (`originalMs`) and replayed " +
                       "(`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; " +
-                      "model rows carry `kind`, `element`, source range and median/p90 recorded time."
+                      "model rows carry `kind`, `element`, source range and median/p90 recorded time. " +
+                      "Entities are scanned in pages of 100 by `entity_id`, cached for up to " +
+                      "`joxette.sol.preview-cache-max-age` (default 60 s; dropped when the type's rows are erased, " +
+                      "truncated or retained); `entityTotal` is the number of entities with events in the window " +
+                      "and types. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request. " +
+                      "With `paged: true` the request is one cursor page: it scans pages after `cursor` until one " +
+                      "holds a row (a matched entity, or any with `includeUnmatched`), 10 pages are scanned or the " +
+                      "window ends; `examples` are that page's rows, the totals cover every entity from the start " +
+                      "through the last scanned page, and `nextCursor` (omitted after the last page) and " +
+                      "`pagesScanned` are added."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
-        @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION)"),
+        @ApiResponse(responseCode = "503", description = "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out"),
+        @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION), a page-mode cursor of another query (ERR_INVALID_CURSOR)"),
         @ApiResponse(responseCode = "404", description = "Entity type not found"),
         @ApiResponse(responseCode = "500", description = "Database error")
     })
@@ -2697,8 +2752,11 @@ public class CassetteController {
     public SolMatchService.SolBatchResult solExamples(
             @Parameter(description = "Entity type name (must match `[a-z][a-z0-9_]*`)", required = true, example = "order")
             @PathVariable String entityType,
-            @Valid @RequestBody SolExamplesRequest req
+            @Valid @RequestBody SolExamplesRequest req,
+            @Parameter(description = com.joxette.timeline.StreamTimelineController.REQUEST_ID_DESCRIPTION)
+            @RequestParam(required = false) String requestId
     ) throws SQLException {
+        java.util.UUID id = com.joxette.timeline.StreamTimelineController.parseRequestId(requestId);
         int maxSequences = req.maxSequences() != null
                 ? Math.min(req.maxSequences(), 5_000) : SolMatchService.DEFAULT_MAX_SEQUENCES;
         int exampleLimit = req.exampleLimit() != null
@@ -2710,9 +2768,14 @@ public class CassetteController {
         var options = new com.joxette.streams.StreamSequenceLoader.LoadOptions(
                 req.from(), req.to(),
                 req.messageTypes() == null || req.messageTypes().isEmpty() ? null : req.messageTypes());
-        return solMatchService.matchAcrossEntities(entityType,
-                com.sol.parser.SolParser.parseProgram(req.query()), req.params(), options, speed,
-                maxSequences, exampleLimit);
+        var program = com.sol.parser.SolParser.parseProgram(req.query());
+        if (Boolean.TRUE.equals(req.paged())) {
+            boolean includeUnmatched = Boolean.TRUE.equals(req.includeUnmatched());
+            return timelineRequests.run(id, () -> solMatchService.previewPage(entityType, req.query(), program, req.params(),
+                    options, speed, req.cursor(), includeUnmatched));
+        }
+        return timelineRequests.run(id, () -> solMatchService.matchAcrossEntities(entityType, program, req.params(),
+                options, speed, maxSequences, exampleLimit));
     }
 
     // =========================================================================

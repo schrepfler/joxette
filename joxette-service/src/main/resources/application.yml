@@ -281,6 +281,11 @@ joxette:
   timeline:
     # server-timing: false   # true adds Server-Timing: wait, query, build, serialize to the JSON timeline reads (docs/stream-timeline.md)
 
+  sol:
+    # preview-cache-max-age: 60s     # a cached SOL preview page / entity total is reused this long after its load;
+    #                                # erasure, truncate, type delete and retention drop the type's entries at once
+    # preview-cache-max-bytes: 256MB # preview page cache bound (estimated heap); at most 10 % of the max heap
+
   cors:
     allowed-origins:
       - http://localhost:5173

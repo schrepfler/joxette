@@ -280,7 +280,7 @@
   clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* Ordinal sequence canvas (SequenceCanvas): a scroll container, a spacer the layout's size, a sticky stage the viewport's size. */
-.sq-root { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.sq-root { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; }
 .sq-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; }
 .sq-spacer { position: relative; }
 .sq-stage { position: sticky; top: 0; left: 0; }

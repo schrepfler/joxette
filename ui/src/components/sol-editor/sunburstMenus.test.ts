@@ -24,7 +24,7 @@ const row = (kind: SolModelRow['kind'], label: string | null, element: number, s
   label, gap: kind === 'gap', count: 1, kind, element, sourceStart: s, sourceEnd: e, medianOriginalMs: null, p90OriginalMs: null,
 })
 const result = (): SolBatchResult => ({
-  totalSequences: 3, matchedSequences: 3,
+  totalSequences: 3, entityTotal: 3, matchedSequences: 3,
   model: [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)],
   examples: [example('a', [1, 2, 3, 4, 5]), example('b', [1, 2, 3, 4]), example('c', [6])],
   originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [], sunburst: { replayed: tree(), recorded: tree() },

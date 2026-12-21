@@ -263,12 +263,84 @@ with its attribution set (registry generation or TTL), never per record.
 ## Sequence mode (stream editor)
 
 The replay-stream editor (`/streams/new?entityType=<type>`, `/streams/{id}/edit`) is the sequence view of an entity type. It
-reuses none of the timeline endpoints: the preview is `POST /v1/cassettes/entities/{type}/sol-examples` (500 sequences
-scanned, 25 example rows by default, speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request
-aborted; a parse error keeps the last good result, dimmed, with the error. Each example is one row of equal-width chips
+reuses none of the timeline endpoints: the preview is `POST /v1/cassettes/entities/{type}/sol-examples` in page mode
+(below; speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request aborted; a parse error keeps
+the last good result, dimmed, with the error. Each example is one row of equal-width chips
 (order matters, time does not) under bars for the pattern elements the server reports in `segments`; a bar shows
 `originalMs → replayedMs` (for example `2s → 0s`). The canvas draws only the visible rows; the hidden list
 `Sequence elements` is the keyboard path (arrow keys move, Enter or the menu key opens the element menu).
+
+The preview scans entities in pages of 100 (by `entity_id`, only entities with events in the window and message types),
+each loaded with only the payload keys and `ix_` fields the query references, and caches every page by entity type,
+window, message types, that field plan and the page start (`SequencePageCache`). A keystroke that changes the query but
+not the fields it references, or a larger `maxSequences`, reuses the pages already loaded. A cached page or entity total
+is reused while younger than `joxette.sol.preview-cache-max-age` (default 60 s) from when it was loaded, so the preview can
+lag recording by up to that long; a GDPR entity delete, entity truncate, entity-type delete or entity retention run in this
+process drops every entry of the type at once (another node's are seen once the entries expire). Idle entries go after 10
+minutes; the cache holds at most `joxette.sol.preview-cache-max-bytes` (default 256 MB) or 10 % of the max heap,
+whichever is smaller, of estimated heap (value, key, headers, ids and `ix_` dims at 2 bytes per char, plus 300 bytes per
+record). Counts, the model, next events and the sunburst come from the pages; the example rows are run again on their
+entities' full records. The result's `entityTotal` is the number of entities with events in the window and types
+(`totalSequences` of them were scanned); count mode (no `paged`) caps `maxSequences` at 5000. Measured
+2026-12-21 on local data: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
+
+**Scrolling.** The editor loads the preview a page at a time (`useStreamPreview`, a TanStack `useInfiniteQuery` keyed by
+entity type, query text, speed, the unmatched toggle and the saved stream's window and message types): scrolling the
+Examples or Barcode rows to within one viewport height of the bottom loads the next page (one scroll, one request).
+Loading without a scroll is bounded: a page whose end is already in view, or a response without rows (10 empty pages
+scanned), loads the next one by itself, but at most 4 requests per query object run without a user scroll (the first
+page included); then the editor stops and the status line offers "Keep scanning" (4 more). A user scroll that reaches
+the end, the button, or a new query object (text after its debounce, speed, toggle, window, types) starts the count
+again. A next page that fails leaves the loaded rows as they are (not dimmed, no error banner) and stops loading: the
+status line says "Couldn't load more" with a Retry button, which asks for that page again and, once it loads, lets
+scrolling continue. So a query that
+matches nothing, typical halfway through typing a tag, costs at most 4 requests (each up to 10 pages) on the server's 2
+preview slots. There is no scan limit otherwise: it ends when every entity in the window has been scanned. The status line reads "N of M entities scanned · K matched",
+then "all M entities scanned · K matched", or "no matches in N entities scanned" when the end came without a row.
+"Include unmatched" (`includeUnmatched`) adds the scanned unmatched entities as rows and starts again at page 1.
+Ctrl/Cmd-Enter reloads the query from page 1 even when its text is unchanged. Loaded pages stay cached for 30 minutes,
+so Back to the editor shows the same rows without a request, and a cached preview is never refetched on its own
+(Ctrl/Cmd-Enter is the refresh). A sunburst "Show these in Examples" filter follows its node across appended pages
+(found again by its path of kind, name and element) and goes only when that path is pruned from the new tree.
+
+**URL.** The editor's query object lives in the URL, written with `replace` (editing, switching tabs or selecting an
+example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
+throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
+query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
+the query text, speed or toggle change, or when it isn't among the loaded rows) and `pages` (pages loaded; a refresh or
+shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
+then puts the rows back at the scroll offset saved in sessionStorage under
+`sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
+editor shows "unsaved changes"; Save drops it from the URL. Saving a new stream opens `/streams/{id}/edit` with the same
+`speed`, `unmatched`, `tab`, `example` and `pages`. A link that would pass 6000 characters leaves `sol` out and
+the editor says "Query too long to keep in the link — a refresh reverts to the saved query". The window and message
+types come from the saved stream, never from the URL. **Privacy:** the SOL text in a link reaches the browser history,
+anything the link is shared through, and the access logs of every server or proxy it passes; it carries whatever
+literals the query holds (ids, field values). No redaction is applied.
+
+**Page mode.** With `paged: true` (and, after the first page, the previous response's `cursor`) a request is one cursor
+page instead of a count: it scans pages after the cursor until one has a row (a matched entity, or any entity with
+`includeUnmatched`, matched ones first), 10 pages are scanned, or the window ends, and returns that page's rows as
+`examples` with `pagesScanned` and `nextCursor` (omitted after the last page); `maxSequences` and `exampleLimit` are
+ignored. Totals, model, next events and sunburst cover every entity from the start through the last scanned page and
+equal count mode over those entities: each page's scan is kept as a partial in `SequencePageCache`, keyed by the page
+and the program (SHA-256 of the query text, the parameters sorted by name with each value's type, and the speed: any
+edit of the text scans anew, and `= 1` and `= '1'` never share), with the page's link to the next one, weighed (ids,
+next events and sunburst steps at 2 bytes per char plus fixed per-item overheads) under the pages' bound and invalidated
+like them, but with no max age: a partial goes only after 10 minutes without access, so a scroll after a minute of
+reading merges cached partials and loads only its new pages (its totals can lag data recorded since its scan meanwhile). The cursor (`sp1|`, signed like the timeline's) holds the
+last entity id and a fingerprint of the type, window and message types, not the program: a query edit continues from
+the same position, and a cursor of another type, window or types is `400 ERR_INVALID_CURSOR`.
+
+Preview loads (page scans, the entity count, the examples' full-record reload) run on `solQueryExecutor` (30 s including
+the queue wait, 2 slots, `503` on timeout), never on the shared connection. Each preview request carries a `requestId`
+like the timeline reads, and the editor posts `POST /v1/timeline/requests/{id}/cancel` when a newer keystroke supersedes it,
+so an abandoned preview stops (`503 ERR_REQUEST_CANCELLED`) and frees its slot. A stream replay's single-entity loads run on
+their own `solReplayQueryExecutor` (2 slots), so previews never delay a running replay: each load has 5 minutes per
+attempt and up to 4 attempts. Entity loads, the preview's example reload included, retry transient object-store errors;
+page scans and counts don't. Two caveats: an entry younger than the max age is reused even if recording added entities
+since, so `entityTotal` and the pages may come from slightly different moments; and a repeated request still runs one
+small full-record load for its examples.
 
 Every behaviour change is a SOL edit the user sees in the text; only the View items (fold a gap in every row, open an entity
 or message, replay one entity) change nothing. An element action that rewrites at a `sourceStart/sourceEnd` is disabled

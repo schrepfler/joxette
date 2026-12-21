@@ -30,6 +30,7 @@ public class JoxetteProperties {
     private Telemetry telemetry = new Telemetry();
     private Index index = new Index();
     private Timeline timeline = new Timeline();
+    private Sol sol = new Sol();
     private Reroute reroute = new Reroute();
 
     /**
@@ -1681,6 +1682,29 @@ public class JoxetteProperties {
         public boolean isServerTiming() { return serverTiming; }
         public void setServerTiming(boolean serverTiming) { this.serverTiming = serverTiming; }
     }
+
+    /** SOL stream editor options ({@code joxette.sol.*}). */
+    public static class Sol {
+        /**
+         * How long a loaded SOL preview page (and entity total) is reused, from when it was loaded. Within it the
+         * preview doesn't see newly recorded data; erasures, truncates, entity-type deletes and retention runs of this
+         * process drop the type's entries at once. Default 60 s.
+         */
+        private Duration previewCacheMaxAge = Duration.ofSeconds(60);
+        /**
+         * Upper bound of the preview page cache (estimated heap); the effective bound is the smaller of this and 10 % of
+         * the JVM's max heap. Default 256 MB.
+         */
+        private DataSize previewCacheMaxBytes = DataSize.ofMegabytes(256);
+
+        public Duration getPreviewCacheMaxAge() { return previewCacheMaxAge; }
+        public void setPreviewCacheMaxAge(Duration previewCacheMaxAge) { this.previewCacheMaxAge = previewCacheMaxAge; }
+        public DataSize getPreviewCacheMaxBytes() { return previewCacheMaxBytes; }
+        public void setPreviewCacheMaxBytes(DataSize previewCacheMaxBytes) { this.previewCacheMaxBytes = previewCacheMaxBytes; }
+    }
+
+    public Sol getSol() { return sol; }
+    public void setSol(Sol sol) { this.sol = sol == null ? new Sol() : sol; }
 
     public Telemetry getTelemetry() { return telemetry; }
     public void setTelemetry(Telemetry telemetry) { this.telemetry = telemetry; }

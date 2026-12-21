@@ -134,6 +134,34 @@ public final class SolSunburst {
             return add(recorded, steps, originalTotalMs, null, () -> ++recordedIds);
         }
 
+        /**
+         * Node ids along {@code steps} in the replayed tree without counting it: the path stops before the first step
+         * no added sequence took.
+         */
+        public List<Integer> findReplayed(List<Step> steps) {
+            return find(replayed, steps);
+        }
+
+        /** As {@link #findReplayed}, in the recorded tree. */
+        public List<Integer> findRecorded(List<Step> steps) {
+            return find(recorded, steps);
+        }
+
+        private static List<Integer> find(MNode root, List<Step> steps) {
+            List<Integer> ids = new ArrayList<>();
+            MNode cur = root;
+            for (int i = 0; i < steps.size() && i < MAX_DEPTH; i++) {
+                cur = cur.children.get(key(steps.get(i)));
+                if (cur == null) break;
+                ids.add(cur.id);
+            }
+            return ids;
+        }
+
+        private static String key(Step s) {
+            return s.kind() + "|" + s.name() + "|" + s.element();
+        }
+
         private Set<Integer> keptReplayed;
         private Set<Integer> keptRecorded;
 
@@ -183,7 +211,7 @@ public final class SolSunburst {
             MNode cur = root;
             for (int i = 0; i < n && i < MAX_DEPTH; i++) {
                 Step s = steps.get(i);
-                String key = s.kind() + "|" + s.name() + "|" + s.element();
+                String key = key(s);
                 MNode child = cur.children.get(key);
                 if (child == null) {
                     child = new MNode(nextId.getAsInt(), s.name(), s.kind(), s.element());

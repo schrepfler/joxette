@@ -77,6 +77,19 @@ class SolSunburstTest {
     }
 
     @Test
+    void findLooksUpAPathWithoutCountingItAndStopsAtTheFirstUnknownStep() {
+        var b = new SolSunburst.Builder();
+        List<Integer> added = b.addReplayed(tags("home", "\u22EF", "search"), 0, 0);
+        List<Integer> recorded = b.addRecorded(tags("home", "search"), 0);
+
+        assertThat(b.findReplayed(tags("home", "\u22EF", "search"))).isEqualTo(added);
+        assertThat(b.findReplayed(tags("home", "search"))).containsExactly(added.getFirst());
+        assertThat(b.findReplayed(tags("away"))).isEmpty();
+        assertThat(b.findRecorded(tags("home", "search"))).isEqualTo(recorded);
+        assertThat(b.build().replayed().count()).isEqualTo(1);
+    }
+
+    @Test
     void reachesCountsTagsAtOrAfter() {
         var b = new SolSunburst.Builder();
         b.addReplayed(tags("home", "\u22EF", "search"), 0, 0);

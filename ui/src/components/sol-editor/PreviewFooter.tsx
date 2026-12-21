@@ -1,25 +1,55 @@
 import type { SolBatchResult } from '../../api/client'
+import { btn, btnCompact } from './buttonStyles'
 import { compactDuration } from '../stream/streamDraw'
 
 export const SPEEDS = [0.5, 1, 2, 5, 10]
 
 export interface PreviewFooterProps {
+  /** The last loaded page: its totals cover every page so far. */
   result: SolBatchResult | null
+  /** Example rows loaded so far. */
+  rowCount: number
+  /** Every entity in the window has been scanned. */
+  atEnd: boolean
   speed: number
   onSpeed(s: number): void
   pending: boolean
+  /** Unmatched entities are rows too. */
+  unmatched: boolean
+  onUnmatched(on: boolean): void
+  /** Automatic loading stopped: the button allows another round. */
+  onKeepScanning?: () => void
+  /** Why the next page failed to load; shown with a Retry button (`onRetry`). */
+  moreError?: string | null
+  onRetry?: () => void
 }
 
-export function PreviewFooter({ result, speed, onSpeed, pending }: PreviewFooterProps) {
+/** The status line: "N of M entities scanned · K matched", "all M entities scanned · …", or "no matches in N …". */
+export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: boolean, speed: number): string {
+  if (atEnd && rowCount === 0) return `no matches in ${result.totalSequences} entities scanned`
+  const scanned = atEnd ? `all ${result.totalSequences} entities scanned` : `${result.totalSequences} of ${result.entityTotal} entities scanned`
+  return `${scanned} · ${result.matchedSequences} matched · `
+    + `${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`
+}
+
+export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry }: PreviewFooterProps) {
   return (
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
-      {result && (
-        <span>
-          {`${result.totalSequences} sequences · ${result.matchedSequences} matched (would replay) · `}
-          {`${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`}
+      {result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed)}</span>}
+      {result && onKeepScanning && !atEnd && (
+        <button type="button" style={{ ...btn, ...btnCompact }} onClick={onKeepScanning}>Keep scanning</button>
+      )}
+      {onRetry && (
+        <span role="status" data-testid="preview-more-error" style={{ color: 'var(--signal-error-ink)' }}>
+          {`Couldn't load more${moreError ? `: ${moreError}` : ''} `}
+          <button type="button" style={{ ...btn, ...btnCompact }} onClick={onRetry}>Retry</button>
         </span>
       )}
-      <label style={{ marginLeft: 'auto' }}>
+      <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <input type="checkbox" checked={unmatched} onChange={(e) => onUnmatched(e.target.checked)} />
+        Include unmatched
+      </label>
+      <label>
         Speed{' '}
         <select value={speed} onChange={(e) => onSpeed(Number(e.target.value))}>
           {SPEEDS.map((s) => <option key={s} value={s}>{`×${s}`}</option>)}

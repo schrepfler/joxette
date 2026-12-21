@@ -107,3 +107,106 @@ Code / tests:
 - Duplicated fetch boilerplate; a non-2xx before the stream opens is a raw `Error`.
 - Dead regex clause; thin `waitFor` margin; stale-check tests have gaps.
 - e2e copies layout constants and asserts little of the request bodies.
+
+## Gap analysis against Motif (2026-12-21)
+
+Compared on local data (entity type `fixture`, 100 and 500 sequences) against frames of
+`motif-docs-wayback/Autoquery-4.mp4` and `motif-introduction.mp4` (Examples with tag bars
+and the sequence model at 0:15 of Autoquery; Barcode with A/B colouring, a hover tooltip and the Path panel at
+3:30 of the introduction). Already on par: two-panel layout, live run on edit, equal-width
+chips with tag header bars, tag colours shared by editor, model, rows, sunburst, barcode
+and session bands, event-name completion, status line. Beyond Motif on purpose: timing
+actions, Replayed/Recorded, the session panel with dry-run log and durations.
+
+Not a gap: the editor's tag marks are already a solid 2 px underline plus wash
+(`SolEditor.tsx` `tagTokenDecorations`), as in Motif, which also gives a tag red. They read as
+a wavy error squiggle only in compressed screenshots.
+
+Gaps, most important first, each with the direction we are looking at:
+
+1. **Preview speed. Done 2026-12-21** (`sol-preview-batched-loading`: pages of 100 entities in one batched
+   query on `solQueryExecutor`, narrow field plan, snapshot-keyed page cache; warm 100 sequences 0.21 s, 500 sequences
+   0.34 s warm and 2.6 s cold, was ~12 s and 78 s–2.5 min; see `docs/benchmarks/2026-12-21-sol-preview-loading.md`).
+   Text below is the analysis that led to it. Motif updates as you type; ours takes ~12 s for 100 sequences and
+   78 s–2.5 min for 500, so live preview doesn't work on real data. Measured: 18 of 20 stack samples
+   during a 100-sequence preview were in `DuckDBNative.duckdb_jdbc_execute` under
+   `EntityReplayService.queryEntityEvents`; the SOL engine and JSON parsing barely appear.
+   `SolMatchService.matchAcrossEntities` lists entities from `known_entities` (pages of 100) and runs one
+   bucket-pruned query per entity through `StreamSequenceLoader.load`, sequentially, on the
+   shared connection under `synchronized (duckDB)`: ~120 ms each against object storage,
+   reading full `kafka_value` blobs (the first 100 entities: ~15k messages, 2–5 MB per entity).
+   The UI re-sends the whole preview on every edit, so each keystroke pays the load again.
+   Directions:
+   - (a) one batched load per page of entities (`entity_id IN (…)` with the matching bucket
+     list, one ordered scan, split per entity in Java), on a per-request `duplicate()`
+     connection instead of the shared lock (like the timeline reads);
+   - (b) cache the loaded sequences per (entity type, window, message types, sample size)
+     for a short time, so an edit to the SOL text re-runs only the engine (milliseconds);
+     bounded by bytes, keyed so a new recording or a deletion invalidates it;
+   - (c) load what SOL needs (names, timestamps, positions, the dimensions the query
+     reads) and fetch values for the shown examples only;
+   - (d) sample instead of taking the first N by id (Motif samples), and show the sample
+     size in the status line.
+   Measured on a read-only copy of the local catalog (DuckDB 2.0.1 CLI, 8 threads, rustfs on
+   localhost, no added latency; `entity_fixture`: 739k rows, 863 MB, 5364 entities, 256
+   buckets; warm, cold within 10 %):
+
+   | Query | Rows | Time |
+   |---|---|---|
+   | One entity, full columns, bucket-pruned (today, ×N) | 397 | 0.14 s |
+   | 100 entities, full columns, one query | 14,947 (110 MB values) | 0.19 s |
+   | 100 entities, names + timestamps + positions, `list() … GROUP BY entity_id` | 14,947 | 0.08 s |
+   | 500 entities, same | 98,296 | 0.12 s |
+   | Whole table, names + timestamps | 738,791 (5364 sequences) | 0.13 s |
+   | Prefilter: entities with both `coverage` and `fixture` | 939 | 0.11 s |
+   | Prefilter: `coverage` before a later `fixture` (`string_agg` + regex) | 664 | 0.12 s |
+
+   Not measured yet: moving those rows through JDBC into Java and running the engine on
+   them, and latency to real S3 (one parallel scan should hide most of it, unlike N
+   sequential queries).
+   Pushing down to DuckDB, in order of safety: build the sequences there (narrow `list()`
+   per entity); extract only the payload fields the program reads (`kafka_value->>'$.f'`,
+   found by walking the parsed program) instead of decoding whole values; a conservative
+   prefilter derived from the pattern (event names that every match must contain, in order)
+   to skip entities that cannot match, with the Java engine still deciding every match.
+   Compiling all of SOL to SQL is not proposed: `if`/`set`/`replace`/`filter` and the timing
+   rules would be implemented twice, against the anti-goal that preview and replay never
+   disagree.
+   Contract to keep: preview and replay load through the same function
+   (`StreamSequenceLoader`), so a batched path must return exactly the same events.
+2. **The match is off-screen in Examples.** Rows start at the first prefix event; with
+   prefixes of hundreds of `marketSet` events the tagged part is beyond the right edge (the
+   gap fold exists only for `*` elements, and only when the user folds it). Directions:
+   fold Prefix and Suffix by default past a few chips (same fold chip, "⋯ 268 · 2d6h"), or
+   align rows on the first tag (Motif's Barcode has an alignment control), or both.
+3. **Barcode means something else in Motif.** Motif's Barcode is a sideways tree of the
+   common paths: one column per step (axis 0…12, START … CONTINUE/END), bar height
+   proportional to the sequences taking that path, names inside the bars, a count axis,
+   hover with counts (and an A/B difference with "colour by compare"), a Path side panel.
+   Ours is one small cell per event, one row per sequence; our Sunburst is the radial form
+   of Motif's tree but has no labels on arcs, Prefix and Suffix in the same grey, no hover
+   counts, and sits left-aligned in its panel. Direction: a sideways tree layout as a
+   second mode of the Sunburst tab (same `SolSunburst` tree from the server, new layout),
+   labels inside wide-enough cells, hover counts, centring fix; distinct greys for Prefix
+   and Suffix in both modes. Keep our per-sequence Barcode (it shows where in each row the
+   match sits) but consider renaming it to avoid the clash.
+4. **Row styling.** Motif draws a small coloured label with a thin line above a tag and
+   leaves Prefix and `*` nearly unmarked; it has taller rows, larger chips, column headers
+   ("Actor user_id | Sequence") and dimension columns (`split_index`, `split_count` after
+   `match split`). Ours draws full labelled bars for prefix and every gap. Direction:
+   lighter bars for Prefix/Suffix/unnamed gaps, column headers, dimension columns for
+   split sequences (check what ours shows after `match split` first).
+5. **Sequence model.** Motif: a vertical chain with arrows between steps, `*` shown as
+   "Unnamed Tag", Prefix ~0% when prefixes are empty, and per-step focus, dimension and
+   outcome icons. Ours: a flat list where every row shows the same ~24% here. Direction:
+   decide what the percentage means (share of sequences in which the step is non-empty)
+   and lay the list out as a chain; focus = highlight in Examples/Sunburst.
+6. **Left-panel tools.** Missing: Events and Dimensions sub-tabs (catalog of event names
+   and fields, which the UI already fetches for completion), Add recipe (phase 5), Shuffle
+   sample (needs 1d), query history (Motif's clock icon), a View options side panel
+   (colour by events or tags, alignment, path details).
+7. **Other Motif tabs.** Outcome, Table, Plot, Graph are outside the spec. A Table tab (one
+   row per sequence with its fields and durations) is the cheapest and most useful.
+
+Also seen in the same run, not Motif-related: Play at ×1 over sessions spanning days
+(3316 h) shows nothing moving; a default speed fitted to the session length would help.

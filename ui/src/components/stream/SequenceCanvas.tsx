@@ -33,11 +33,21 @@ export interface SequenceCanvasProps {
   rows?: number[]
   /** A pattern element: chips and bars of other segments are drawn faded. */
   highlight?: number | null
+  /**
+   * The scroller came within one viewport height of the bottom. Fires once per approach: again only after scrolling
+   * away and back, or when new examples arrive. `scroll`: a user scroll brought the end into view (also a scroll while
+   * still near the end after an `auto` call); `auto`: it was in view already (mount, new examples, resize).
+   */
+  onReachEnd?: (reason: 'scroll' | 'auto') => void
+  /** The rows' vertical scroll offset, on every scroll. */
+  onScrollTop?: (top: number) => void
 }
 
 export interface SequenceCanvasHandle {
   /** Focuses `e`'s list item when it still exists, else the list's tabbable item. */
   focusElement(e: SeqElement | null): void
+  /** Scrolls the rows to `top` (a saved offset). */
+  restoreScroll(top: number): void
 }
 
 type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'
@@ -159,6 +169,35 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   }, [stageW, stageH, size.dpr])
 
   const [firstRow, lastRow] = visibleRows(layout, scroll.top, size.h)
+
+  // ---- end of the rows: once per approach, re-armed by scrolling away or by new examples -------------
+  const nearEnd = !empty && size.h > 0 && layout.height - (scroll.top + size.h) <= size.h
+  const reachArmed = useRef(true)
+  const reachExamples = useRef(examples)
+  /** A user scroll event since the last run of the effect below. */
+  const userScrolled = useRef(false)
+  /** The last call was `auto`: a user scroll near the end may still ask once, as a scroll. */
+  const lastReachAuto = useRef(false)
+  useEffect(() => {
+    const fresh = reachExamples.current !== examples
+    const scrolled = userScrolled.current
+    userScrolled.current = false
+    if (fresh) {
+      reachExamples.current = examples
+      reachArmed.current = true
+    }
+    if (!nearEnd) {
+      reachArmed.current = true
+      return
+    }
+    if (!reachArmed.current && scrolled && lastReachAuto.current && !fresh) reachArmed.current = true
+    if (reachArmed.current) {
+      reachArmed.current = false
+      const reason = scrolled && !fresh ? 'scroll' : 'auto'
+      lastReachAuto.current = reason === 'auto'
+      propsRef.current.onReachEnd?.(reason)
+    }
+  }, [nearEnd, examples, scroll])
 
   // ---- base layer: only the rows and chips intersecting the viewport ----------------------------
   useEffect(() => {
@@ -345,6 +384,13 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         list.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus()
       }
     },
+    restoreScroll(top) {
+      const el = scrollRef.current
+      if (!el) return
+      el.scrollTop = top
+      const t = el.scrollTop
+      setScroll(s => (s.top === t ? s : { ...s, top: t }))
+    },
   }), [layout])
 
   // After a render that brought the target row into the list, move DOM focus to it.
@@ -381,10 +427,13 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       data-highlight={typeof highlight === 'number' ? String(highlight) : undefined}>
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
-          <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll"
+          <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll" data-scroll-restoration-id="sol-preview-rows"
             onScroll={e => {
               const t = e.currentTarget
-              setScroll(s => (s.top === t.scrollTop && s.left === t.scrollLeft ? s : { top: t.scrollTop, left: t.scrollLeft }))
+              userScrolled.current = true
+              // a new object even when unchanged: the end-of-rows effect sees every user scroll
+              setScroll({ top: t.scrollTop, left: t.scrollLeft })
+              propsRef.current.onScrollTop?.(t.scrollTop)
             }}>
             <div className="sq-spacer" style={{ width: layout.width, height: layout.height }}>
               <div className="sq-stage" style={{ width: stageW, height: stageH }}>

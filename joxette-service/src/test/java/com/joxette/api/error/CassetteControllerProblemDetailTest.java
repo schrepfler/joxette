@@ -83,7 +83,7 @@ class CassetteControllerProblemDetailTest {
                 new com.joxette.replay.StateFoldService(mapper),
                 new com.joxette.replay.DiffService(mapper),
                 new com.joxette.replay.TimelineService(),
-                new com.joxette.replay.PortraitService());
+                new com.joxette.replay.PortraitService(), null);
 
         // Register the Order converter so `?order=asc|desc` binding matches production.
         FormattingConversionService conversion = new FormattingConversionService();

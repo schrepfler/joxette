@@ -263,6 +263,13 @@ by default, reads change nothing until `joxette.index.enabled` is turned on. Whi
 never loads the stamp registry and every statement is today's; turning writes off therefore also stops reads from using
 rows indexed earlier (same answers, decoded).
 
+The SOL preview and replay (`StreamSequenceLoader`) are readers too: `ix_<name>` dims (`docs/sol-specification.md`, "Index
+fields") read the same arms as the timeline (arm I from the members for rows with a compatible stamp, arm F computes
+them from the record with `FieldExtractor`), on their own pool (`solQueryExecutor`, per-query `duplicate()`s of
+`streamsDuckDbConnection`, 30 s with the queue wait, 2 slots). Resolving the current stamps may refresh the registry on
+the calling thread through the timeline's pool (10 s, outside the SOL deadline and retry). With either switch off every SOL
+row takes arm F.
+
 With both on, density and values read indexed members instead of decoding the value, header or key, for rows whose
 stamp is compatible (spec 7.4, 8.2); every other row decodes as before, so answers don't change. Per query kind
 (`docs/benchmarks/2026-12-11-index-read-cost.md`): entity hide/only filters stay bucket-pruned entity-table probes

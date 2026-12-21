@@ -16,7 +16,7 @@ const row = (kind: SolModelRow['kind'], label: string | null, element: number, s
   label, gap: kind === 'gap', count: 1, kind, element, sourceStart, sourceEnd, medianOriginalMs: null, p90OriginalMs: null,
 })
 const result = (model: SolModelRow[], ids = ['o1']): SolBatchResult => ({
-  totalSequences: 1, matchedSequences: 1, model, examples: ids.map(example),
+  totalSequences: 1, entityTotal: 1, matchedSequences: 1, model, examples: ids.map(example),
   originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [], sunburst: EMPTY_SUNBURST,
 })
 const MODEL = [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)]

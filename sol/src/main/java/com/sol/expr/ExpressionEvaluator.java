@@ -324,6 +324,8 @@ public final class ExpressionEvaluator {
                     case "strlen"   -> fnStr(evaled, ctx, s -> (Object)(long) s.length());
                     case "now"      -> Instant.now();
                     case "abs"      -> fnAbs(evaled, ctx);
+                    case "is_nan"   -> fnSpecial(evaled, ExpressionEvaluator::isNan);
+                    case "is_inf"   -> fnSpecial(evaled, ExpressionEvaluator::isInf);
                     case "round"    -> fnMath(evaled, ctx, Math::rint);
                     case "floor"    -> fnMath(evaled, ctx, Math::floor);
                     case "ceiling"  -> fnMath(evaled, ctx, Math::ceil);
@@ -415,6 +417,42 @@ public final class ExpressionEvaluator {
             case List<?> l -> l.stream().map(e -> e == null ? null : Math.abs(toDouble(e))).toList();
             case Object v  -> Math.abs(toDouble(v));
         };
+    }
+
+    /**
+     * {@code is_nan(v)} / {@code is_inf(v)}: true for a NaN / infinite number, or a string spelling one in any case
+     * ({@code nan}, {@code -NaN}, {@code inf}, {@code +Infinity}). Null stays null; an array is tested element-wise.
+     */
+    private static Object fnSpecial(List<Object> args, java.util.function.Predicate<Object> test) {
+        if (args.isEmpty()) return null;
+        return switch (args.getFirst()) {
+            case null      -> null;
+            case List<?> l -> l.stream().map(e -> e == null ? null : (Object) test.test(e)).toList();
+            case Object v  -> test.test(v);
+        };
+    }
+
+    private static boolean isNan(Object v) {
+        return switch (v) {
+            case Double d -> d.isNaN();
+            case Float f  -> f.isNaN();
+            case String s -> "nan".equals(unsigned(s));
+            default       -> false;
+        };
+    }
+
+    private static boolean isInf(Object v) {
+        return switch (v) {
+            case Double d -> d.isInfinite();
+            case Float f  -> f.isInfinite();
+            case String s -> { String u = unsigned(s); yield "inf".equals(u) || "infinity".equals(u); }
+            default       -> false;
+        };
+    }
+
+    private static String unsigned(String s) {
+        String t = s.strip().toLowerCase(java.util.Locale.ROOT);
+        return t.startsWith("+") || t.startsWith("-") ? t.substring(1) : t;
     }
 
     private static Object fnMath(List<Object> args, EvalContext ctx,

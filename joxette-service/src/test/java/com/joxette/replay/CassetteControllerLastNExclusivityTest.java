@@ -79,7 +79,7 @@ class CassetteControllerLastNExclusivityTest {
                 new StateFoldService(mapper),
                 new DiffService(mapper),
                 new TimelineService(),
-                new PortraitService());
+                new PortraitService(), null);
 
         DefaultFormattingConversionService conversion = new DefaultFormattingConversionService();
         conversion.addConverter(String.class, Order.class, Order::parse);

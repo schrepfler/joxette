@@ -554,8 +554,8 @@ public class TopicReplayService implements CassetteSource {
     // Package-visible helpers (used by EntityReplayService)
     // -------------------------------------------------------------------------
 
-    static final int OBJECT_STORE_RETRY_ATTEMPTS = 4;
-    private static final long OBJECT_STORE_RETRY_BASE_DELAY_MS = 500;
+    public static final int OBJECT_STORE_RETRY_ATTEMPTS = 4;
+    public static final long OBJECT_STORE_RETRY_BASE_DELAY_MS = 500;
 
     /**
      * Fail-fast gate shared by every {@code withObjectStoreRetry} call: opened once a
@@ -668,7 +668,7 @@ public class TopicReplayService implements CassetteSource {
      * {@code baseDelayMs * 2^(attempt-1)} — e.g. with the default 500ms base,
      * 500ms / 1s / 2s between the 4 attempts (~3.5s of total patience).
      */
-    static long computeBackoffMs(long baseDelayMs, int attempt) {
+    public static long computeBackoffMs(long baseDelayMs, int attempt) {
         return baseDelayMs * (1L << (attempt - 1));
     }
 
@@ -686,7 +686,7 @@ public class TopicReplayService implements CassetteSource {
      * that transaction back on the way out of the failing attempt, so retrying is both
      * safe and the right thing to do.
      */
-    private static boolean isTransientObjectStoreError(Throwable e) {
+    public static boolean isTransientObjectStoreError(Throwable e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             String msg = t.getMessage();
             if (msg != null && msg.contains("IO Error")) return true;
@@ -694,7 +694,7 @@ public class TopicReplayService implements CassetteSource {
         return DuckDbErrors.isAbortedTransaction(e);
     }
 
-    private static void sleepBackoff(long delayMs) {
+    public static void sleepBackoff(long delayMs) {
         if (delayMs <= 0) return;
         try {
             Thread.sleep(delayMs);

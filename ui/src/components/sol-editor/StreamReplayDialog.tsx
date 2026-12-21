@@ -7,6 +7,7 @@ import {
 import { ModalDialog } from '../ModalDialog'
 import { compactDuration } from '../stream/streamDraw'
 import { SPEEDS } from './PreviewFooter'
+import { btn } from './buttonStyles'
 
 export const WINDOW_HINT = 'Pick a window of at most 31 days'
 const MAX_WINDOW_MS = 31 * 86_400_000
@@ -200,10 +201,10 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose
         {failure && <p role="alert" style={{ margin: 0, fontSize: 13, color: 'var(--signal-error-ink)' }}>{failure}</p>}
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button type="button" onClick={onClose}>Close</button>
+          <button type="button" style={btn} onClick={onClose}>Close</button>
           {running
-            ? <button type="button" onClick={stop}>Stop</button>
-            : <button type="button" disabled={startReason !== null} title={startReason ?? undefined} onClick={start}>Start</button>}
+            ? <button type="button" style={btn} onClick={stop}>Stop</button>
+            : <button type="button" style={btn} disabled={startReason !== null} title={startReason ?? undefined} onClick={start}>Start</button>}
         </div>
       </div>
     </ModalDialog>

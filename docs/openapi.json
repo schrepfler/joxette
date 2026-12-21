@@ -1329,7 +1329,7 @@
       "post" : {
         "tags" : [ "Stream Timeline" ],
         "summary" : "Cancel a timeline read",
-        "description" : "Cancels the running density, events, values, range, fields or header-keys request sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
+        "description" : "Cancels the running density, events, values, range, fields or header-keys request, or SOL preview (POST /cassettes/entities/{type}/sol-examples), sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
         "operationId" : "cancelRequest",
         "parameters" : [ {
           "name" : "id",
@@ -3085,7 +3085,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Run a SOL query across many entity sequences",
-        "description" : "Scans up to `maxSequences` entities of the given type (one ordered event sequence per entity), executes the SOL query against each, and returns aggregate match statistics — total/matched counts and a pattern-ordered sequence model with per-tag hit counts (including implicit Prefix/Suffix and the unnamed gap regions) — plus up to `exampleLimit` example rows. Each example carries the post-pipeline event names and tag spans indexing into them, ready for the examples-pane visualisation. Each example also carries per-pattern-element `segments` with recorded (`originalMs`) and replayed (`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; model rows carry `kind`, `element`, source range and median/p90 recorded time.",
+        "description" : "Scans up to `maxSequences` entities of the given type (one ordered event sequence per entity), executes the SOL query against each, and returns aggregate match statistics — total/matched counts and a pattern-ordered sequence model with per-tag hit counts (including implicit Prefix/Suffix and the unnamed gap regions) — plus up to `exampleLimit` example rows. Each example carries the post-pipeline event names and tag spans indexing into them, ready for the examples-pane visualisation. Each example also carries per-pattern-element `segments` with recorded (`originalMs`) and replayed (`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; model rows carry `kind`, `element`, source range and median/p90 recorded time. Entities are scanned in pages of 100 by `entity_id`, cached for up to `joxette.sol.preview-cache-max-age` (default 60 s; dropped when the type's rows are erased, truncated or retained); `entityTotal` is the number of entities with events in the window and types. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request. With `paged: true` the request is one cursor page: it scans pages after `cursor` until one holds a row (a matched entity, or any with `includeUnmatched`), 10 pages are scanned or the window ends; `examples` are that page's rows, the totals cover every entity from the start through the last scanned page, and `nextCursor` (omitted after the last page) and `pagesScanned` are added.",
         "operationId" : "solExamples",
         "parameters" : [ {
           "name" : "entityType",
@@ -3096,6 +3096,14 @@
             "type" : "string"
           },
           "example" : "order"
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "requestBody" : {
           "content" : {
@@ -3118,8 +3126,18 @@
               }
             }
           },
+          "503" : {
+            "description" : "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolBatchResult"
+                }
+              }
+            }
+          },
           "400" : {
-            "description" : "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION)",
+            "description" : "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION), a page-mode cursor of another query (ERR_INVALID_CURSOR)",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -6775,6 +6793,62 @@
               "application/json" : {
                 "schema" : {
                   "type" : "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cassettes/entities/{entityType}/sol-fields" : {
+      "get" : {
+        "tags" : [ "Cassette Replay" ],
+        "summary" : "Metadata-index fields of an entity type as SOL names",
+        "description" : "Lists the indexed fields (`ix_<name>`) the entity type's source topics define today, with type, source, expression and the topics defining each. Used for SOL autocomplete. 404 for an unknown entity type.",
+        "operationId" : "getEntitySolFields",
+        "parameters" : [ {
+          "name" : "entityType",
+          "in" : "path",
+          "description" : "Entity type name",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "Index fields, sorted by name",
+            "content" : {
+              "application/json" : {
+                "examples" : {
+                  "indexFields" : {
+                    "description" : "indexFields",
+                    "value" : {
+                      "indexFields" : [ {
+                        "name" : "ix_amount",
+                        "type" : "double",
+                        "source" : "value",
+                        "expression" : "$.amount",
+                        "topics" : [ "orders.events" ]
+                      } ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Unknown entity type",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "object",
+                  "additionalProperties" : {
+                    "type" : "array",
+                    "items" : {
+                      "$ref" : "#/components/schemas/SolIndexField"
+                    }
+                  }
                 }
               }
             }
@@ -11517,6 +11591,18 @@
             "items" : {
               "type" : "string"
             }
+          },
+          "paged" : {
+            "type" : "boolean",
+            "description" : "Page mode: return one cursor page of rows plus running totals (`maxSequences` and `exampleLimit` are ignored)"
+          },
+          "cursor" : {
+            "type" : "string",
+            "description" : "Page mode: the previous response's `nextCursor` (omit for the first page); a cursor of another type, window or message types is 400 ERR_INVALID_CURSOR"
+          },
+          "includeUnmatched" : {
+            "type" : "boolean",
+            "description" : "Page mode: unmatched entities are rows too, after the page's matched ones"
           }
         },
         "required" : [ "query" ]
@@ -11577,6 +11663,73 @@
           }
         }
       },
+      "Node" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "element" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "originalMsSum" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "replayedMsSum" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "reaches" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "integer",
+              "format" : "int32"
+            }
+          },
+          "children" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Node"
+            }
+          }
+        }
+      },
+      "RecordedEvent" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "type" : "string"
+          },
+          "ts" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "topic" : {
+            "type" : "string"
+          },
+          "partition" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        }
+      },
       "Share" : {
         "type" : "object",
         "properties" : {
@@ -11633,6 +11786,20 @@
             "items" : {
               "$ref" : "#/components/schemas/NextEvents"
             }
+          },
+          "sunburst" : {
+            "$ref" : "#/components/schemas/Trees"
+          },
+          "entityTotal" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "nextCursor" : {
+            "type" : "string"
+          },
+          "pagesScanned" : {
+            "type" : "integer",
+            "format" : "int32"
           }
         }
       },
@@ -11680,6 +11847,60 @@
           "replayedTotalMs" : {
             "type" : "integer",
             "format" : "int64"
+          },
+          "recorded" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/RecordedEvent"
+            }
+          },
+          "recordedTruncated" : {
+            "type" : "boolean"
+          },
+          "sources" : {
+            "type" : "array",
+            "items" : {
+              "type" : "integer",
+              "format" : "int32"
+            }
+          },
+          "offsetsMs" : {
+            "type" : "array",
+            "items" : {
+              "type" : "integer",
+              "format" : "int64"
+            }
+          },
+          "pathNodes" : {
+            "type" : "array",
+            "items" : {
+              "type" : "integer",
+              "format" : "int32"
+            }
+          },
+          "recordedPathNodes" : {
+            "type" : "array",
+            "items" : {
+              "type" : "integer",
+              "format" : "int32"
+            }
+          },
+          "recordedKept" : {
+            "type" : "array",
+            "items" : {
+              "type" : "boolean"
+            }
+          }
+        }
+      },
+      "Trees" : {
+        "type" : "object",
+        "properties" : {
+          "replayed" : {
+            "$ref" : "#/components/schemas/Node"
+          },
+          "recorded" : {
+            "$ref" : "#/components/schemas/Node"
           }
         }
       },
@@ -13840,6 +14061,29 @@
             "description" : "Per-bucket breakdown, ordered by bucket number",
             "items" : {
               "$ref" : "#/components/schemas/BucketStats"
+            }
+          }
+        }
+      },
+      "SolIndexField" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          },
+          "source" : {
+            "type" : "string"
+          },
+          "expression" : {
+            "type" : "string"
+          },
+          "topics" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
             }
           }
         }

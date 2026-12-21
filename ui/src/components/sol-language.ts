@@ -21,6 +21,7 @@ import {
 } from '@codemirror/autocomplete'
 import { linter, type Diagnostic } from '@codemirror/lint'
 import { hoverTooltip, type Tooltip } from '@codemirror/view'
+import type { SolIndexField } from '../api/client'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
 
@@ -47,6 +48,8 @@ const FUNCTION_SIGS: Record<string, FnSig> = {
   coalesce:       { params: ['...values'],                   returns: 'any',      desc: 'First non-null value' },
   now:            { params: [],                              returns: 'timestamp', desc: 'Current timestamp' },
   abs:            { params: ['number'],                      returns: 'number',   desc: 'Absolute value' },
+  is_nan:         { params: ['value'],                       returns: 'boolean',  desc: 'True for NaN, or a string spelling it in any case (nan, -NaN); element-wise on arrays' },
+  is_inf:         { params: ['value'],                       returns: 'boolean',  desc: 'True for ±Infinity, or a string spelling it in any case (inf, -Infinity); element-wise on arrays' },
   round:          { params: ['number', 'decimals?'],         returns: 'number',   desc: 'Round to N decimal places' },
   floor:          { params: ['number'],                      returns: 'number',   desc: 'Round down' },
   ceiling:        { params: ['number'],                      returns: 'number',   desc: 'Round up' },
@@ -238,7 +241,7 @@ const TIMING_COMPLETIONS: Completion[] = [
   { label: 'pace', type: 'property', detail: 'replay wait before this event', boost: 4 },
 ]
 
-export function makeCompletionProvider(messageTypes: string[], fieldPaths: string[]) {
+export function makeCompletionProvider(messageTypes: string[], fieldPaths: string[], indexFields: SolIndexField[] = []) {
   // Build completions from live data
   const typeCompletions: Completion[] = messageTypes.map(name => ({
     label: name, type: 'variable', detail: 'event type', boost: 3,
@@ -256,6 +259,11 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
       label: p.replace(/^\$\.value\./, ''), type: 'property',
       detail: p, boost: 3,
     }))
+
+  // Index fields are plain dims in SOL: `A.ix_name`, or `ix_name` in an expression
+  const indexFieldCompletions: Completion[] = indexFields.map(f => ({
+    label: f.name, type: 'property', detail: `indexed ${f.type} · ${f.expression}`, boost: 4,
+  }))
 
   return (ctx: CompletionContext): CompletionResult | null => {
     const word = ctx.matchBefore(/[\w$.]*/)
@@ -294,10 +302,10 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
         pool = typeCompletions
         break
       case 'tag-field':
-        pool = [...TIMING_COMPLETIONS, ...bareFieldCompletions, ...fieldPathCompletions]
+        pool = [...TIMING_COMPLETIONS, ...indexFieldCompletions, ...bareFieldCompletions, ...fieldPathCompletions]
         break
       case 'expression':
-        pool = [...fieldPathCompletions, ...FUNCTION_COMPLETIONS, ...TAG_COMPLETIONS, ...OPERATOR_COMPLETIONS]
+        pool = [...indexFieldCompletions, ...fieldPathCompletions, ...FUNCTION_COMPLETIONS, ...TAG_COMPLETIONS, ...OPERATOR_COMPLETIONS]
         break
       case 'general':
       default:
@@ -308,6 +316,7 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
           ...FUNCTION_COMPLETIONS,
           ...OPERATOR_COMPLETIONS,
           ...RECIPE_SNIPPETS,
+          ...indexFieldCompletions,
           ...fieldPathCompletions,
         ]
         break
@@ -441,15 +450,18 @@ export interface SolLanguageOptions {
   messageTypes?: string[]
   /** Full JSONPath field suggestions ($.value.x, $.key, …) — for expression autocompletion */
   fieldPaths?: string[]
+  /** `ix_` index fields of the entity type */
+  indexFields?: SolIndexField[]
 }
 
 export function solLanguage(opts: SolLanguageOptions = {}): LanguageSupport {
   const messageTypes = opts.messageTypes ?? []
   const fieldPaths   = opts.fieldPaths   ?? []
+  const indexFields  = opts.indexFields  ?? []
 
   return new LanguageSupport(solStreamLanguage, [
     autocompletion({
-      override: [makeCompletionProvider(messageTypes, fieldPaths)],
+      override: [makeCompletionProvider(messageTypes, fieldPaths, indexFields)],
       activateOnTyping: true,
       maxRenderedOptions: 30,
     }),
