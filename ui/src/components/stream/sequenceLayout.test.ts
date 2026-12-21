@@ -215,6 +215,21 @@ describe('row subsets, recorded view and barcode', () => {
     expect(row.chips.filter(c => c.removed)).toHaveLength(79)
   })
 
+  it('recordedViewKeepsARecordWhoseOnlyCopyIsPastTheCap', () => {
+    // 10 synthetic events after e0 push record 70's copy to index 80, past the shown events.
+    const names = Array.from({ length: 80 }, (_, i) => `e${i}`)
+    const sources = [0, ...Array.from({ length: 10 }, () => null), ...Array.from({ length: 69 }, (_, i) => i + 1)]
+    const ex = { ...withRecorded(names, sources, [seg('tag', 'home', 0, 0, 80)], sources.map(() => 'x')),
+      recordedKept: names.map(() => true) }
+    const row = layoutSequences([ex], tc, none, { view: 'recorded' }).rows[0]
+    expect(row.chips[70].removed).toBe(false)
+    expect(row.chips[70].el).toMatchObject({ kind: 'chip', index: -1, recorded: 70 })
+    expect(row.chips[70].ariaLabel).not.toContain('removed')
+    expect(row.chips.filter(c => c.removed)).toHaveLength(0)
+    const flagged = { ...ex, recordedKept: names.map((_, j) => j !== 5) }
+    expect(layoutSequences([flagged], tc, none, { view: 'recorded' }).rows[0].chips.map(c => c.removed).indexOf(true)).toBe(5)
+  })
+
   it('barcodeMetricsDrawNoLabelsAndNarrowCells', () => {
     const layout = layoutSequences([example('1'), example('2')], colors, none, { metrics: BARCODE_METRICS })
     const [a, b] = layout.rows[0].chips

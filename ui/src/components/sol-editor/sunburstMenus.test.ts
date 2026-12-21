@@ -42,8 +42,8 @@ describe('sunburstMenuItems', () => {
   })
 
   it('prefixEventNodeTimesThePrefix', () => {
-    expect(byLabel(sunburstMenuItems(1, ctx(), 'replayed', 0), /^Timing for home/).action).toEqual({ type: 'timing', target: 'PREFIX', scope: 'this' })
-    expect(byLabel(sunburstMenuItems(5, ctx(), 'replayed', 0), /^Timing for payment/).action).toEqual({ type: 'timing', target: 'SUFFIX', scope: 'this' })
+    expect(byLabel(sunburstMenuItems(1, ctx(), 'replayed', 0), 'Timing for the prefix…').action).toEqual({ type: 'timing', target: 'PREFIX', scope: 'this' })
+    expect(byLabel(sunburstMenuItems(5, ctx(), 'replayed', 0), 'Timing for the suffix…').action).toEqual({ type: 'timing', target: 'SUFFIX', scope: 'this' })
     expect(sunburstMenuItems(1, ctx(), 'recorded', 0).some((i) => i.label.startsWith('Timing'))).toBe(false)
   })
 
@@ -72,10 +72,18 @@ describe('sunburstMenuItems', () => {
       .toBe('None of the shown examples pass through here')
   })
 
-  it('focusNodeOffersZoomOut', () => {
-    expect(byLabel(sunburstMenuItems(3, ctx(), 'replayed', 0), 'Zoom in').action).toEqual({ type: 'zoom', id: 3 })
-    expect(byLabel(sunburstMenuItems(3, ctx(), 'replayed', 3), 'Zoom out').action).toEqual({ type: 'zoom', id: 2 })
-    expect(byLabel(sunburstMenuItems(1, ctx(), 'replayed', 1), 'Zoom out').action).toEqual({ type: 'zoom', id: 0 })
+  it.each([
+    // [node, focus, zoom in?, zoom out to]
+    [3, 0, 3, null],      // at the root: zoom in only
+    [4, 3, 4, 2],         // zoomed into the gap: a drawn child zooms in, and any node zooms out to the focus's parent
+    [5, 3, null, 2],      // a leaf never zooms in, but zooms out while zoomed
+    [2, 1, 2, 0],         // zoomed one level: zoom out goes to the root
+  ])('zoomItems node %i focus %i', (node, focus, zoomIn, zoomOut) => {
+    const items = sunburstMenuItems(node, ctx(), 'replayed', focus)
+    const zin = items.find((i) => i.label === 'Zoom in')
+    const zout = items.find((i) => i.label === 'Zoom out')
+    expect(zin?.action ?? null).toEqual(zoomIn === null ? null : { type: 'zoom', id: zoomIn })
+    expect(zout?.action ?? null).toEqual(zoomOut === null ? null : { type: 'zoom', id: zoomOut })
   })
 
   it('keepOnlyPathDisabledWhenNothingWouldChange', () => {
@@ -90,6 +98,6 @@ describe('sunburstMenuItems', () => {
 
   it('leafOffersNoZoomIn', () => {
     expect(sunburstMenuItems(5, ctx(), 'replayed', 0).some((i) => i.label === 'Zoom in')).toBe(false)
-    expect(sunburstMenuItems(5, ctx(), 'replayed', 5).some((i) => i.label === 'Zoom out')).toBe(true)
+    expect(sunburstMenuItems(5, ctx(), 'replayed', 0).some((i) => i.label === 'Zoom out')).toBe(false)
   })
 })

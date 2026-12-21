@@ -26,12 +26,13 @@ export function sunburstMenuItems(nodeId: number, ctx: MenuContext, view: SeqVie
   const node = path[path.length - 1]
   const items: SunMenuItem[] = []
 
-  const timingLabel = `Timing for ${node.name}…`
   if (isElementNode(node) && node.element !== null) {
-    items.push(timingItem('timing', timingLabel, ctx, elementRefFor(ctx, node.element), 'this'))
+    items.push(timingItem('timing', `Timing for ${node.name}…`, ctx, elementRefFor(ctx, node.element), 'this'))
   } else if (node.kind === 'event' && view === 'replayed') {
+    // The rule applies to the whole prefix or suffix, not to this event.
     const afterElement = path.slice(0, -1).some(isElementNode)
-    items.push(timingItem('timing', timingLabel, ctx, afterElement ? 'SUFFIX' : 'PREFIX', 'this'))
+    items.push(timingItem('timing', afterElement ? 'Timing for the suffix…' : 'Timing for the prefix…', ctx,
+      afterElement ? 'SUFFIX' : 'PREFIX', 'this'))
   }
 
   const k = ctx.result.examples.filter((ex) => pathOf(ex, view).includes(nodeId)).length
@@ -57,12 +58,14 @@ export function sunburstMenuItems(nodeId: number, ctx: MenuContext, view: SeqVie
     }, ranged.length === 0))
   }
 
-  if (nodeId === focus) {
+  // The centre (the focus) is never a hit or list item, so zooming out is offered on every node while zoomed.
+  if (node.children.length > 0 && nodeId !== focus) {
+    items.push({ id: 'zoom-in', label: 'Zoom in', group: 'view', action: { type: 'zoom', id: nodeId } })
+  }
+  if (focus !== root.id) {
     const focusPath = findPath(root, focus) ?? []
-    items.push({ id: 'zoom', label: 'Zoom out', group: 'view',
+    items.push({ id: 'zoom-out', label: 'Zoom out', group: 'view',
       action: { type: 'zoom', id: focusPath.length >= 2 ? focusPath[focusPath.length - 2].id : root.id } })
-  } else if (node.children.length > 0) {
-    items.push({ id: 'zoom', label: 'Zoom in', group: 'view', action: { type: 'zoom', id: nodeId } })
   }
   return items
 }

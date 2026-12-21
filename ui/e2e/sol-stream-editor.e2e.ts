@@ -38,6 +38,7 @@ function examplesFor(query: string) {
     timestamps: iso([0, 1, 2, 3]), originalTotalMs: 3000, replayedTotalMs: 3000,
     recorded: rec(['search', 'view', 'noise', 'view', 'paid']), recordedTruncated: false,
     sources: [0, 1, 3, 4], offsetsMs: [0, 1000, 2000, 3000], pathNodes: [5, 6, 7], recordedPathNodes: [8, 9, 10, 11],
+    recordedKept: [true, true, false, true, true],
   }
   const o2 = {
     entityId: 'o-2', events: ['home', 'search', 'view', 'paid'], tags: {}, matched: true, truncated: false,
@@ -45,6 +46,7 @@ function examplesFor(query: string) {
     timestamps: iso([0, 1, 2, 3]), originalTotalMs: 4000, replayedTotalMs: 4000,
     recorded: rec(['home', 'search', 'view', 'paid']), recordedTruncated: false,
     sources: [0, 1, 2, 3], offsetsMs: [0, 1000, 2000, 3000], pathNodes: [1, 2, 3, 4], recordedPathNodes: [12, 13, 14],
+    recordedKept: [true, true, true, true],
   }
   return {
     totalSequences: 10, matchedSequences: 2,

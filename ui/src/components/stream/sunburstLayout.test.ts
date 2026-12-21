@@ -3,7 +3,7 @@ import { sunburstNode as n } from '../sol-editor/testFixtures'
 import { SOL_NEUTRAL } from '../sol-colors'
 import { colourIndex } from './streamDraw'
 import {
-  CENTRE_FRACTION, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel,
+  CENTRE_FRACTION, MAX_RINGS, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
 } from './sunburstLayout'
 
 const tree = () => n({
@@ -101,5 +101,63 @@ describe('sunburstLayout', () => {
     [n({ name: 'z', count: 0 }), 0, 'z · 0 sequences · 0%'],
   ])('nodeLabel %#', (node, total, label) => {
     expect(nodeLabel(node, total)).toBe(label)
+  })
+})
+
+/** A chain root(0) > 1 > 2 > … > depth, each count 1. */
+const chain = (depth: number) => {
+  let node = n({ id: depth, name: `e${depth}`, kind: 'event', count: 1 })
+  for (let id = depth - 1; id >= 1; id--) node = n({ id, name: `e${id}`, kind: 'event', count: 1, children: [node] })
+  return n({ id: 0, count: 1, children: [node] })
+}
+const drawn = (root: ReturnType<typeof n>, focus: number, id: number) =>
+  layoutSunburst(root, focus, 100).arcs.some((a) => a.node.id === id)
+
+describe('revealNode', () => {
+  it('keepsTheFocusWhenTheNodeIsDrawn', () => {
+    expect(revealNode(tree(), 3, 0)).toEqual({ focus: 0, node: 3 })
+  })
+
+  it('zoomsToTheAncestorMaxRingsAboveADeepNode', () => {
+    const root = chain(10)
+    expect(drawn(root, 0, 10)).toBe(false)
+    const r = revealNode(root, 10, 0)
+    expect(r).toEqual({ focus: 10 - MAX_RINGS, node: 10 })
+    expect(drawn(root, r.focus, 10)).toBe(true)
+  })
+
+  it('leavesAZoomIntoAnotherBranch', () => {
+    expect(revealNode(tree(), 2, 1)).toEqual({ focus: 0, node: 2 })
+  })
+
+  it('zoomsTowardTheParentUntilASliverIsDrawn', () => {
+    // 1 of 1000 sequences: 0.36° at the root, under MIN_ARC_RAD; its child fills the circle around it.
+    const root = n({ id: 0, count: 1000, children: [
+      n({ id: 1, name: 'big', kind: 'event', count: 999 }),
+      n({ id: 2, name: 'thin', kind: 'event', count: 1, children: [n({ id: 3, name: 'leaf', kind: 'tag', count: 1 })] }),
+    ] })
+    expect(drawn(root, 0, 3)).toBe(false)
+    const r = revealNode(root, 3, 0)
+    expect(r).toEqual({ focus: 2, node: 3 })
+    expect(drawn(root, r.focus, 3)).toBe(true)
+  })
+
+  it('fallsBackToTheParentWhenEvenItsParentCannotDrawIt', () => {
+    // 1 of 1000 under its parent: a sliver even with the focus on the parent.
+    const root = n({ id: 0, count: 1000, children: [
+      n({ id: 1, name: 'p', kind: 'event', count: 1000, children: [
+        n({ id: 2, name: 'big', kind: 'event', count: 999 }),
+        n({ id: 3, name: 'thin', kind: 'event', count: 1 }),
+      ] }),
+    ] })
+    expect(revealNode(root, 3, 0)).toEqual({ focus: 0, node: 1 })
+  })
+
+  it('givesNoNodeForASliverUnderTheRoot', () => {
+    const root = n({ id: 0, count: 1000, children: [
+      n({ id: 1, name: 'big', kind: 'event', count: 999 }), n({ id: 2, name: 'thin', kind: 'event', count: 1 }),
+    ] })
+    expect(revealNode(root, 2, 0)).toEqual({ focus: 0, node: null })
+    expect(revealNode(root, 99, 0)).toEqual({ focus: 0, node: null })
   })
 })

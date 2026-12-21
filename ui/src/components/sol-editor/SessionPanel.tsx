@@ -169,12 +169,13 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
             </tr>
           </thead>
           <tbody>
+            {/* `count` is the whole segment, past the 80-event cap too; an unmatched example has only its shown events. */}
             {bands.map((b, i) => {
               const seg = b.segment === null ? null : ex.segments[b.segment]
               return (
                 <tr key={i} style={{ borderTop: '1px solid var(--rule)' }}>
                   <td style={cell}>{b.label}</td>
-                  <td style={cell}>{seg ? seg.to - seg.from : ex.events.length}</td>
+                  <td style={cell}>{seg ? seg.count : ex.events.length}</td>
                   <td style={cell}>{compactDuration(b.rec1 - b.rec0)}</td>
                   <td style={cell}>{compactDuration(b.rep1 - b.rep0)}</td>
                 </tr>
@@ -182,7 +183,7 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
             })}
             <tr style={{ borderTop: '1px solid var(--rule)', fontWeight: 600 }}>
               <td style={cell}>Total</td>
-              <td style={cell}>{bands.reduce((n, b) => n + (b.segment === null ? ex.events.length : ex.segments[b.segment].to - ex.segments[b.segment].from), 0)}</td>
+              <td style={cell}>{bands.reduce((n, b) => n + (b.segment === null ? ex.events.length : ex.segments[b.segment].count), 0)}</td>
               <td style={cell}>{compactDuration(ex.originalTotalMs)}</td>
               <td style={cell}>{compactDuration(ex.replayedTotalMs)}</td>
             </tr>

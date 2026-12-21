@@ -212,7 +212,9 @@ const isElementSeg = (s: { kind: string }) => s.kind === 'tag' || s.kind === 'ga
  * segment with events is one node, empty ones are absent. Recorded: mirrors the server's `SolSunburst.recordedSteps`
  * (each record without a reshaped copy is its own node; runs mapping into one element segment fold into it).
  */
-export function nodeForSegment(example: SolSequenceExample, segment: number, view: SeqView): number | null {
+export function nodeForSegment(
+  example: SolSequenceExample, segment: number, view: SeqView, opts: { orAncestor?: boolean } = {},
+): number | null {
   const seg = example.segments[segment]
   if (!seg) return null
   const path = view === 'replayed' ? example.pathNodes : example.recordedPathNodes
@@ -245,5 +247,7 @@ export function nodeForSegment(example: SolSequenceExample, segment: number, vie
     position = steps.findIndex((st) => (target.seg !== undefined ? st.seg === target.seg : target.rec !== undefined && st.rec === target.rec))
     if (position < 0) return null
   }
+  // A path the server pruned (or cut at depth 12) stops early: its last node is the target's deepest shown ancestor.
+  if (opts.orAncestor && position >= path.length) return path.length > 0 ? path[path.length - 1] : null
   return path[position] ?? null
 }

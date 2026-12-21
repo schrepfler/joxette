@@ -7,6 +7,14 @@ import { dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type
 const seg = (
   kind: SolSegment['kind'], label: string | null, element: number | null, originalMs: number, replayedMs: number,
 ): SolSegment => ({ kind, label, element, from: 0, to: 0, count: 0, firstTs: null, lastTs: null, originalMs, replayedMs })
+/** A segment over reshaped events [from, to); `count` defaults to the shown events (larger = cut by the cap). */
+const span = (
+  kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
+  originalMs: number, replayedMs: number, count = to - from,
+): SolSegment => ({ kind, label, element, from, to, count, firstTs: null, lastTs: null, originalMs, replayedMs })
+/** Recorded events at the given ms offsets from 2026-01-01T00:00:00Z. */
+const recordedAtMs = (offsets: number[]) =>
+  offsets.map((ms, i) => ({ event: `r${i}`, ts: new Date(Date.parse('2026-01-01T00:00:00Z') + ms).toISOString(), topic: 't', partition: 0, offset: i }))
 
 const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => ({
   entityId: 'o1', events: [], tags: {}, matched: true, truncated: false, segments: [], timestamps: [],
@@ -22,7 +30,7 @@ const CUT_SEGMENTS = [
 
 describe('warpBands', () => {
   it('lays segments end to end on both tracks', () => {
-    const bands = warpBands(example({ segments: CUT_SEGMENTS }), {})
+    const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), {})
     expect(bands.map((b) => b.rec0)).toEqual([0, 2000, 62000])
     expect(bands.map((b) => b.rec1)).toEqual([2000, 62000, 63000])
     expect(bands.map((b) => b.rep0)).toEqual([0, 2000, 2000])
@@ -31,13 +39,13 @@ describe('warpBands', () => {
 
   it('labels prefix, gap and tag bands and colours only tags from tagColors', () => {
     const tagColors = { checkout: SOL_TAG_PALETTE[1] }
-    const bands = warpBands(example({ segments: CUT_SEGMENTS }), tagColors)
+    const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), tagColors)
     expect(bands.map((b) => b.label)).toEqual(['Prefix', '⋯', 'checkout'])
     expect(bands.map((b) => b.colour)).toEqual([SOL_NEUTRAL, SOL_NEUTRAL, SOL_TAG_PALETTE[1]])
   })
 
   it('sets segment to the index of the segment in ex.segments', () => {
-    const bands = warpBands(example({ segments: CUT_SEGMENTS }), {})
+    const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), {})
     expect(bands.map((b) => b.segment)).toEqual([0, 1, 2])
   })
 
@@ -49,20 +57,94 @@ describe('warpBands', () => {
   })
 })
 
+describe('warpBands from recorded timestamps', () => {
+  it('starts the first band at the kept record after a dropped prefix', () => {
+    // replace PREFIX with null: p0@0 and p1@5s are gone, a@10s and b@12s replay.
+    const ex = example({
+      events: ['a', 'b'], recorded: recordedAtMs([0, 5000, 10000, 12000]), sources: [2, 3],
+      segments: [span('tag', 'a', 0, 0, 1, 5000, 0), span('gap', null, 1, 1, 2, 2000, 2000)],
+      originalTotalMs: 12000, replayedTotalMs: 2000,
+    })
+    const bands = warpBands(ex, {})
+    expect(bands.map((b) => [b.rec0, b.rec1])).toEqual([[10000, 10000], [10000, 12000]])
+    expect(bands.map((b) => [b.rep0, b.rep1])).toEqual([[0, 0], [0, 2000]])
+  })
+
+  it('counts a copied record once', () => {
+    // match a >> X(x) >> y / replace X with X >> X: x@3s is replayed twice.
+    const ex = example({
+      events: ['a', 'x', 'x', 'y'], recorded: recordedAtMs([0, 3000, 4000]), sources: [0, 1, 1, 2],
+      segments: [span('prefix', null, null, 0, 1, 0, 0), span('tag', 'X', 1, 1, 3, 6000, 3000), span('suffix', null, null, 3, 4, 1000, 1000)],
+      originalTotalMs: 4000, replayedTotalMs: 4000,
+    })
+    const bands = warpBands(ex, {})
+    expect(bands.map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [3000, 3000], [4000, 4000]])
+    expect(bands.reduce((n, b) => n + b.rec1 - b.rec0, 0)).toBeLessThanOrEqual(ex.originalTotalMs)
+  })
+
+  it('keeps a truncated example within the recorded total', () => {
+    // 80 of 101 records shown; the gap runs past the cap (count 60 > 40 shown).
+    const offsets = Array.from({ length: 80 }, (_, i) => i * 1000)
+    const ex = example({
+      events: offsets.map(() => 'e'), recorded: recordedAtMs(offsets), recordedTruncated: true, truncated: true,
+      sources: offsets.map((_, i) => i),
+      segments: [span('prefix', null, null, 0, 40, 39000, 39000), span('gap', null, 1, 40, 80, 70000, 0, 60)],
+      originalTotalMs: 100000, replayedTotalMs: 39000,
+    })
+    const bands = warpBands(ex, {})
+    expect(bands[0]).toMatchObject({ rec0: 0, rec1: 39000 })
+    expect(bands[1]).toMatchObject({ rec0: 39000, rec1: 100000 })
+    for (const b of bands) {
+      expect(b.rec0).toBeGreaterThanOrEqual(0)
+      expect(b.rec1).toBeLessThanOrEqual(ex.originalTotalMs)
+      expect(b.rec1).toBeGreaterThanOrEqual(b.rec0)
+    }
+  })
+
+  it('falls back to recorded gaps for a synthetic event', () => {
+    const ex = example({
+      events: ['a', 'n', 'b'], recorded: recordedAtMs([0, 3000]), sources: [0, null, 1],
+      segments: [span('tag', 'a', 0, 0, 1, 0, 0), span('tag', 'N', 1, 1, 2, 0, 500), span('tag', 'b', 2, 2, 3, 3000, 3000)],
+      originalTotalMs: 3000, replayedTotalMs: 3500,
+    })
+    expect(warpBands(ex, {}).map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [0, 0], [3000, 3000]])
+  })
+
+  it('maps the playhead in a cut band to that band\'s recorded end', () => {
+    // a@0, then a cut gap c1@1s c2@50s (paced to 0), then b@51s.
+    const ex = example({
+      events: ['a', 'c1', 'c2', 'b'], recorded: recordedAtMs([0, 1000, 50000, 51000]), sources: [0, 1, 2, 3],
+      segments: [span('prefix', null, null, 0, 1, 0, 2000), span('gap', null, 1, 1, 3, 50000, 0), span('tag', 'b', 2, 3, 4, 1000, 1000)],
+      originalTotalMs: 51000, replayedTotalMs: 3000,
+    })
+    const bands = warpBands(ex, {})
+    expect(bands[1]).toMatchObject({ rec0: 0, rec1: 50000, rep0: 2000, rep1: 2000 })
+    expect(bands[2].rec0).toBe(51000)
+    expect(recordedAt(bands, 2000)).toBe(50000)
+    let prev = -Infinity
+    for (let t = 0; t <= 3000; t += 50) {
+      const r = recordedAt(bands, t)
+      expect(Number.isFinite(r)).toBe(true)
+      expect(r).toBeGreaterThanOrEqual(prev)
+      prev = r
+    }
+  })
+})
+
 describe('recordedAt', () => {
   it('maps the replayed playhead to the recorded position inside a band', () => {
-    const bands = warpBands(example({ segments: CUT_SEGMENTS }), {})
+    const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), {})
     expect(recordedAt(bands, 1000)).toBe(1000)
     expect(recordedAt(bands, 2500)).toBe(62500)
   })
 
   it('maps a cut band to its recorded end', () => {
-    const bands = warpBands(example({ segments: CUT_SEGMENTS }), {})
+    const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), {})
     expect(recordedAt(bands, 2000)).toBe(62000)
   })
 
   it('clamps to the ends of the session', () => {
-    const bands = warpBands(example({ segments: CUT_SEGMENTS }), {})
+    const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), {})
     expect(recordedAt(bands, -5)).toBe(0)
     expect(recordedAt(bands, 99_999)).toBe(63000)
   })

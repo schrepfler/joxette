@@ -4,7 +4,7 @@ import type { SolRecordedEvent, SolSequenceExample, SolSegment } from '../../api
 import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
 import { compactDuration } from '../stream/streamDraw'
 
-/** One segment laid end to end on both tracks; all edges in ms from the session's start. */
+/** One segment on both tracks; all edges in ms from the session's start (see `warpBands`). */
 export interface WarpBand {
   /** The segment's index in `ex.segments`; null for the Session band of an unmatched example. */
   segment: number | null
@@ -16,22 +16,57 @@ export interface WarpBand {
   rep1: number
 }
 
+/**
+ * One band per segment. Replayed edges are laid end to end (`replayedMs`). Recorded edges come from the
+ * recorded timestamps, from the first record's ts: a prefix, tag or suffix spans its first to its last sourced
+ * event; a gap also covers the time since the record before its first event (the interval its `originalMs`
+ * sums). An edge with no record to read (a synthetic event, a record past the cap, a segment cut by the cap)
+ * falls back to the previous edge plus `originalMs`. Edges never decrease and stay within
+ * [0, originalTotalMs]; recorded time no band covers (removed records) is left unbanded.
+ */
 export function warpBands(ex: SolSequenceExample, tagColors: Record<string, SolTagColor>): WarpBand[] {
+  const recTotal = Math.max(ex.originalTotalMs, 0)
   if (ex.segments.length === 0) {
     return [{
       segment: null, label: 'Session', colour: SOL_NEUTRAL,
-      rec0: 0, rec1: ex.originalTotalMs, rep0: 0, rep1: ex.replayedTotalMs,
+      rec0: 0, rec1: recTotal, rep0: 0, rep1: ex.replayedTotalMs,
     }]
   }
+  const origin = ex.recorded.length > 0 ? Date.parse(ex.recorded[0].ts) : NaN
+  const recordAt = (j: number): number | undefined => {
+    const r = ex.recorded[j]
+    const ms = r ? Date.parse(r.ts) - origin : NaN
+    return Number.isFinite(ms) ? ms : undefined
+  }
+  const sourceOf = (i: number): number | undefined => {
+    const j = ex.sources[i]
+    return j === null || j === undefined || j >= ex.recorded.length ? undefined : j
+  }
+  const clamp = (ms: number, lo: number) => Math.min(Math.max(ms, lo, 0), recTotal)
+
   const bands: WarpBand[] = []
-  let rec = 0
+  let prev = 0
   let rep = 0
   ex.segments.forEach((seg, i) => {
+    const first = sourceOf(seg.from)
+    const start = first === undefined ? undefined
+      : seg.kind === 'gap' ? (first > 0 ? recordAt(first - 1) : 0) : recordAt(first)
+    // A segment cut by the cap ends past the shown events: its last record is unknown.
+    const cut = seg.count > seg.to - seg.from
+    let end: number | undefined
+    if (!cut) {
+      for (let k = Math.min(seg.to, ex.events.length) - 1; k >= seg.from && end === undefined; k--) {
+        const j = sourceOf(k)
+        if (j !== undefined) end = recordAt(j)
+      }
+    }
+    const rec0 = clamp(start ?? prev, prev)
+    const rec1 = clamp(end ?? rec0 + seg.originalMs, rec0)
     bands.push({
       segment: i, label: bandLabel(seg), colour: bandColour(seg, tagColors),
-      rec0: rec, rec1: rec + seg.originalMs, rep0: rep, rep1: rep + seg.replayedMs,
+      rec0, rec1, rep0: rep, rep1: rep + seg.replayedMs,
     })
-    rec += seg.originalMs
+    prev = rec1
     rep += seg.replayedMs
   })
   return bands
@@ -52,18 +87,24 @@ function bandColour(seg: SolSegment, tagColors: Record<string, SolTagColor>): So
 
 /**
  * Maps a replayed playhead to a recorded position. Inside a band it is linear; at a shared
- * edge the later band wins, so a zero-width (cut) band resolves to its recorded end.
+ * edge a zero-width (cut) band wins and resolves to its recorded end, else the later band wins.
  */
 export function recordedAt(bands: WarpBand[], replayedMs: number): number {
   if (bands.length === 0) return 0
   const total = bands[bands.length - 1].rep1
   const t = Math.min(Math.max(replayedMs, 0), total)
   let hit: WarpBand | null = null
+  let cut: WarpBand | null = null
   for (const b of bands) {
-    if (t >= b.rep0 && t <= b.rep1) hit = b
+    if (t >= b.rep0 && t <= b.rep1) {
+      if (b.rep1 <= b.rep0) cut = b
+      else hit = b
+    }
   }
+  // Recorded edges may leave unbanded time between bands, so a cut band at the playhead wins over its
+  // neighbours: its recorded end lies between theirs, which keeps the mapping monotonic.
+  if (cut) return cut.rec1
   if (!hit) return bands[bands.length - 1].rec1
-  if (hit.rep1 <= hit.rep0) return hit.rec1
   return hit.rec0 + ((t - hit.rep0) / (hit.rep1 - hit.rep0)) * (hit.rec1 - hit.rec0)
 }
 

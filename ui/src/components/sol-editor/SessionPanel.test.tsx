@@ -11,11 +11,15 @@ const seg = (
   kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number, originalMs: number, replayedMs: number,
 ): SolSegment => ({ kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs, replayedMs })
 
+/** Recorded a@0 b@2s (prefix), c@62s (gap), d@62s e@63s (checkout): bands 0–2s, 2s–62s, 62s–63s. */
+const RECORDED = [0, 2000, 62000, 62000, 63000].map((ms, i) => ({
+  ...recordedOf(['a', 'b', 'c', 'd', 'e'])[i], ts: new Date(Date.parse('2026-01-01T00:00:00Z') + ms).toISOString(),
+}))
 const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => ({
-  entityId: 'o1', events: ['a', 'b', 'c'], tags: {}, matched: true, truncated: false,
-  segments: [seg('prefix', null, null, 0, 1, 2000, 2000), seg('gap', null, 1, 1, 2, 60000, 0), seg('tag', 'checkout', 2, 2, 3, 1000, 1000)],
+  entityId: 'o1', events: ['a', 'b', 'c', 'd', 'e'], tags: {}, matched: true, truncated: false,
+  segments: [seg('prefix', null, null, 0, 2, 2000, 2000), seg('gap', null, 1, 2, 3, 60000, 0), seg('tag', 'checkout', 2, 3, 5, 1000, 1000)],
   timestamps: [], originalTotalMs: 63000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS,
-  recorded: recordedOf(['a', 'b', 'c']), sources: [0, 1, 2], offsetsMs: [0, 2000, 2500], ...over,
+  recorded: RECORDED, sources: [0, 1, 2, 3, 4], offsetsMs: [0, 1000, 2000, 2000, 2500], ...over,
 })
 const tagColors = { checkout: SOL_TAG_PALETTE[1] }
 const show = (examples: SolSequenceExample[], row: number | 'merged' = 0, onRow = vi.fn(), dimmed = false) =>
@@ -47,11 +51,25 @@ describe('SessionPanel', () => {
     const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
       .map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))
     expect(rows).toEqual([
-      ['Prefix', '1', '2s', '2s'],
+      ['Prefix', '2', '2s', '2s'],
       ['⋯', '1', '1m', '0s'],
-      ['checkout', '1', '1s', '1s'],
-      ['Total', '3', '1m03s', '3s'],
+      ['checkout', '2', '1s', '1s'],
+      ['Total', '5', '1m03s', '3s'],
     ])
+  })
+
+  it('segmentTableCountsEventsPastTheCap', () => {
+    // The gap runs past the 80 shown events: 40 shown of 60.
+    const offsets = Array.from({ length: 80 }, (_, i) => i * 1000)
+    const recorded = recordedOf(offsets.map(() => 'e'))
+    show([example({
+      events: offsets.map(() => 'e'), truncated: true, recorded, sources: offsets.map((_, i) => i), offsetsMs: offsets,
+      segments: [seg('prefix', null, null, 0, 40, 39000, 39000), { ...seg('gap', null, 1, 40, 80, 60000, 40000), count: 60 }],
+      originalTotalMs: 100000, replayedTotalMs: 79000,
+    })])
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+      .map((r) => within(r).getAllByRole('cell')[1].textContent)
+    expect(rows).toEqual(['40', '60', '100'])
   })
 
   it('rangeSeeksAndMovesTheRecordedLine', () => {
@@ -99,7 +117,7 @@ describe('SessionPanel', () => {
   })
 
   it('mergedModeListsEveryEntity', () => {
-    const e1 = example()
+    const e1 = example({ events: ['a', 'b', 'c'], sources: [0, 1, 2], offsetsMs: [0, 2000, 2500], recorded: recordedOf(['a', 'b', 'c']) })
     const e2 = example({ entityId: 'o2', events: ['x', 'y'], sources: [0, 1], offsetsMs: [0, 500], recorded: recordedOf(['x', 'y']) })
     show([e1, e2], 'merged')
     expect(screen.getAllByText('All 2, merged').map((n) => n.tagName)).toContain('STRONG')

@@ -469,6 +469,29 @@ describe('StreamEditor result tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
     expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
   })
+
+  it('switchingTheViewClearsTheSelectionAndHighlight', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
+    fireEvent.click(listButton(/^gap/))
+    expect(listButton(/^gap/).getAttribute('aria-current')).toBe('true')
+    const viewButton = (name: string) =>
+      within(screen.getByRole('group', { name: 'Sequence view' })).getByRole('button', { name })
+    fireEvent.click(viewButton('Recorded'))
+    fireEvent.click(viewButton('Replayed'))
+    expect(listButton(/^gap/).getAttribute('aria-current')).toBeNull()
+
+    fireEvent.keyDown(listButton(/^gap/), { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Show its events in Barcode/ })) })
+    await advance(0)
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
+    fireEvent.click(viewButton('Recorded'))
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    fireEvent.click(viewButton('Replayed'))
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+  })
 })
 
 describe('StreamEditor sunburst tab', () => {
@@ -536,6 +559,46 @@ describe('StreamEditor sunburst tab', () => {
     expect(screen.getByRole('tab', { name: 'Sunburst' }).getAttribute('aria-selected')).toBe('true')
     expect(treeItem(/^paid/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^paid/))
+  })
+
+  it('showInSunburstZoomsToANodeDeeperThanTheRings', async () => {
+    await setup()
+    await advance(300)
+    const r = resultFor(DEFAULT, ['e-1'])
+    const ex = r.examples[0]
+    const prefix = Array.from({ length: 9 }, (_, i) => `p${i + 1}`)
+    ex.events = [...prefix, 'created', 'x', 'paid']
+    ex.segments = [{ ...seg('prefix', null, null, 0, 9) }, seg('tag', 'created', 0, 9, 10), seg('gap', null, 1, 10, 11), seg('tag', 'paid', 2, 11, 12)]
+    // root > p1 > … > p9 > created (depth 10) > gap > paid (depth 12)
+    const names = [...prefix, 'created', '⋯', 'paid']
+    let node = sunburstNode({ id: 12, name: 'paid', kind: 'tag', element: 2, count: 1 })
+    for (let id = 11; id >= 1; id--) {
+      const name = names[id - 1]
+      const kind = id <= 9 ? 'event' : id === 10 ? 'tag' : 'gap'
+      node = sunburstNode({ id, name, kind, element: id === 10 ? 0 : id === 11 ? 1 : null, count: 1, children: [node] })
+    }
+    const tree = () => sunburstNode({ id: 0, count: 1, children: [structuredClone(node)] })
+    r.sunburst = { replayed: tree(), recorded: tree() }
+    ex.pathNodes = names.map((_, i) => i + 1)
+    await act(async () => { calls[0].resolve(r) })
+    fireEvent.keyDown(firstButton(/^created/), { key: 'Enter' })
+    await pick(/Show in sunburst/)
+    expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(treeItem(/^created/))
+  })
+
+  it('showInSunburstFallsBackToTheKeptAncestorOfAPrunedNode', async () => {
+    await setup()
+    await advance(300)
+    const r = withTrees(DEFAULT)
+    // the server pruned gap > paid: e-1's path stops at created
+    r.sunburst.replayed.children[1].children = []
+    r.examples[0].pathNodes = [2]
+    await act(async () => { calls[0].resolve(r) })
+    fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
+    await pick(/Show in sunburst/)
+    expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(treeItem(/^created/))
   })
 
   it('showInBarcodeMovesFocusIntoTheBarcodeList', async () => {

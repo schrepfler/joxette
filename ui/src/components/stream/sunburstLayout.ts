@@ -64,6 +64,29 @@ export function layoutSunburst(root: SolSunburstNode, focusId: number, radius: n
   return { centre, arcs, radius }
 }
 
+const isDrawn = (root: SolSunburstNode, focusId: number, id: number) =>
+  layoutSunburst(root, focusId, 1).arcs.some(a => a.node.id === id)
+
+/**
+ * The zoom focus that draws `nodeId`, and the node to select there. Keeps `focus` when the node is already
+ * drawn; otherwise starts at its ancestor `MAX_RINGS` levels up (the root when that is ≤ 0) and zooms toward
+ * its parent until its arc is drawn. A node too thin to draw even around its parent gives way to the parent
+ * (and so on up); `node` is null when nothing on the path can be drawn or the id is not in the tree.
+ */
+export function revealNode(root: SolSunburstNode, nodeId: number, focus: number): { focus: number; node: number | null } {
+  const path = findPath(root, nodeId)
+  if (!path || path.length === 0) return { focus, node: null }
+  if (isDrawn(root, focus, nodeId)) return { focus, node: nodeId }
+  // path[k - 1] is the ancestor at depth k; depth 0 is the root.
+  const ancestorAt = (depth: number) => (depth <= 0 ? root : path[depth - 1])
+  for (let depth = Math.max(0, path.length - MAX_RINGS); depth < path.length; depth++) {
+    const candidate = ancestorAt(depth).id
+    if (isDrawn(root, candidate, nodeId)) return { focus: candidate, node: nodeId }
+  }
+  if (path.length === 1) return { focus, node: null }
+  return revealNode(root, path[path.length - 2].id, focus)
+}
+
 export function hitArc(layout: SunburstLayout, x: number, y: number): SunArc | 'centre' | null {
   const r = Math.hypot(x, y)
   if (r > layout.radius) return null

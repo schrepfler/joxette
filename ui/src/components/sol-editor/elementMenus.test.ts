@@ -162,6 +162,17 @@ describe('nodeForSegment', () => {
     expect(nodeForSegment(ex, 0, 'replayed')).toBe(10)
   })
 
+  it('prunedPathFallsBackToTheDeepestKeptAncestor', () => {
+    const ex = example('o1')
+    ex.pathNodes = [10, 11]   // the server pruned the gap's node and below
+    expect(nodeForSegment(ex, 2, 'replayed')).toBeNull()
+    expect(nodeForSegment(ex, 2, 'replayed', { orAncestor: true })).toBe(11)
+    expect(nodeForSegment(ex, 3, 'replayed', { orAncestor: true })).toBe(11)
+    expect(nodeForSegment(ex, 1, 'replayed', { orAncestor: true })).toBe(11)
+    ex.pathNodes = []
+    expect(nodeForSegment(ex, 2, 'replayed', { orAncestor: true })).toBeNull()
+  })
+
   it('replayedViewSkipsEmptyElementSegments', () => {
     const ex = example('o1')
     ex.segments = [seg('tag', 'a', 0, 0, 1), seg('gap', null, 1, 1, 1), seg('tag', 'b', 2, 1, 2)]

@@ -13,7 +13,7 @@ import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas } from '../stream/SunburstCanvas'
 import type { SeqElement, SeqView } from '../stream/sequenceLayout'
-import { findPath } from '../stream/sunburstLayout'
+import { findPath, revealNode } from '../stream/sunburstLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext } from './elementMenus'
@@ -277,11 +277,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           setSelected(null)
           setHighlight(a.tab === 'barcode' ? a.element : null)
           const example = result?.examples[a.row]
-          const node = a.tab === 'sunburst' && example ? nodeForSegment(example, a.segment, view) : null
+          // A pruned path gives its deepest kept node; the zoom moves to wherever that node is drawn.
+          const target = a.tab === 'sunburst' && example ? nodeForSegment(example, a.segment, view, { orAncestor: true }) : null
+          const shown = target === null ? null : revealNode(tree, target, sunFocus)
+          const node = shown?.node ?? null
           if (a.tab === 'sunburst') {
             setSunSelected(node)
-            // A zoom into another branch would hide the node.
-            if (node !== null && sunFocus !== 0 && !findPath(tree, node)?.some((n) => n.id === sunFocus)) setSunFocus(0)
+            if (shown) setSunFocus(shown.focus)
           }
           focusAfterShow.current = { tab: a.tab, node, element: a.element, row: a.row, segment: a.segment }
         }
@@ -394,7 +396,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             </div>
           )}
           <ResultTabs tab={tab} view={view}
-            onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0) }}
+            onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
             {tab === 'sunburst' && (
               <SunburstCanvas handleRef={sunRef} root={tree} tagColors={tagColors} dimmed={pending || error !== null}

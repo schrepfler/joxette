@@ -95,9 +95,12 @@ function cellsOf(ex: SolSequenceExample, view: SeqView): Cell[] {
   })
   return rec.map((r, j) => {
     const i = first[j]
+    // `recordedKept` covers every reshaped event, past the cap too: a kept record with no shown copy
+    // (index -1) is drawn as kept. Without the flag (an older payload) only shown copies count.
+    const kept = ex.recordedKept?.[j]
     return {
       event: r.event, ts: r.ts, prevTs: j > 0 ? rec[j - 1].ts : undefined, cover: i >= 0 ? cover[i] : -1,
-      index: i, recorded: j, removed: i < 0,
+      index: i, recorded: j, removed: kept === undefined ? i < 0 : !kept,
     }
   })
 }

@@ -195,6 +195,8 @@ export interface SolSequenceExample {
   offsetsMs: number[]
   pathNodes: number[]
   recordedPathNodes: number[]
+  /** Per shown recorded record: whether any reshaped event (the full list, past the cap too) replays it. */
+  recordedKept: boolean[]
 }
 
 export interface SolRecordedEvent { event: string; ts: string; topic: string; partition: number; offset: number }
