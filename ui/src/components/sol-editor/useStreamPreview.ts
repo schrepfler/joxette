@@ -106,10 +106,10 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
     placeholderData: keepPreviousData,
     enabled: enabled && debounced.trim() !== '',
     gcTime: PREVIEW_GC_MS,
-    // a preview is a snapshot: no refetch on remount, focus or reconnect while it is cached (Back reuses it). A stale
-    // one isn't refetched on remount either: that would reload every cached page at once; Ctrl/Cmd-Enter reloads.
-    staleTime: PREVIEW_GC_MS,
-    refetchOnMount: false,
+    // a preview is a snapshot: never stale while cached (gcTime evicts it), so remounting, switching back to a key,
+    // focus or reconnect never reload its pages (that would refetch every cached page at once); Ctrl/Cmd-Enter
+    // (resetQueries) is the explicit reload.
+    staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,

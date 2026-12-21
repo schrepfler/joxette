@@ -304,6 +304,25 @@ describe('useStreamPreview', () => {
     expect(ids(r.current.rows)).toEqual(['a', 'b'])
   })
 
+  it('does not refetch a stale cached key when the editor switches back to it', async () => {
+    const { result: r, rerender } = render()
+    await advance(0)
+    await settle(calls[0], page(['a'], 'c1'))
+    act(() => r.current.fetchMore())
+    await advance(0)
+    await settle(calls[1], page(['b'], 'c2'))
+    await advance(31 * 60_000)                  // key A observed past its stale time
+
+    rerender({ ...base, speed: 2 })
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    await settle(calls[2], page(['x']))
+    rerender(base)                              // back to key A, still cached
+    await advance(PREVIEW_DEBOUNCE_MS * 2)
+    expect(calls).toHaveLength(3)
+    expect(ids(r.current.rows)).toEqual(['a', 'b'])
+  })
+
   it('runNow on an unchanged query reloads from page 1; on a changed one it skips the debounce', async () => {
     const { result: r, rerender } = render()
     await advance(0)
