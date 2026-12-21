@@ -212,7 +212,7 @@ test('sunburst: keep only this path writes the SOL and re-queries; the panel has
   const root = (await page.getByTestId('sunburst-root').boundingBox())!
   const viewport = page.viewportSize()!
   expect(root.height).toBeGreaterThan(0)
-  expect(root.height).toBeLessThan(viewport.height)
+  expect(root.height).toBeLessThanOrEqual(Math.min(viewport.height, 720))
 
   await page.getByRole('treeitem', { name: /^home · / }).focus()
   await page.keyboard.press('Enter')

@@ -33,7 +33,8 @@ export type SeqElement =
   /** `piece`: set on the second and later bars of a segment a removed record split (the run's first recorded index). */
   | { kind: 'bar'; row: number; segment: number; piece?: number }
   | { kind: 'chip'; row: number; segment: number; index: number; recorded?: number }
-  | { kind: 'fold'; row: number; segment: number }
+  /** `piece`: as for bars, set on the second and later folds of a segment a removed record split. */
+  | { kind: 'fold'; row: number; segment: number; piece?: number }
 
 export interface LaidChip {
   x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; tip: string
@@ -52,7 +53,7 @@ export function elementKey(e: SeqElement): string {
     case 'row': return `row:${e.row}`
     case 'bar': return `bar:${e.row}:${e.segment}${e.piece !== undefined ? `:p${e.piece}` : ''}`
     case 'chip': return `chip:${e.row}:${e.segment}:${e.index}${e.recorded !== undefined ? `:r${e.recorded}` : ''}`
-    case 'fold': return `fold:${e.row}:${e.segment}`
+    case 'fold': return `fold:${e.row}:${e.segment}${e.piece !== undefined ? `:p${e.piece}` : ''}`
   }
 }
 
@@ -119,15 +120,20 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     let x = m.headerW
     let i = 0
     const barred = new Set<number>()
+    const folds = new Set<number>()
     while (i < n) {
       const si = cells[i].cover
       const s = ex.segments[si]
       if (s && s.element !== null && s.kind === 'gap' && folded.has(s.element)) {
         const label = `⋯ ${s.count} events · ${timing(s)}`
+        const piece = cells[i].recorded ?? cells[i].index
         chips.push({
-          x, w: m.foldW, label, colour: SOL_NEUTRAL, el: { kind: 'fold', row: r, segment: si }, tip: label,
+          x, w: m.foldW, label, colour: SOL_NEUTRAL,
+          el: folds.has(si) ? { kind: 'fold', row: r, segment: si, piece } : { kind: 'fold', row: r, segment: si },
+          tip: label,
           ariaLabel: `folded gap, ${s.count} events, ${timing(s)}, entity ${ex.entityId}`, removed: false,
         })
+        folds.add(si)
         x += m.foldW + m.chipGap
         while (i < n && cells[i].cover === si) i++
         continue

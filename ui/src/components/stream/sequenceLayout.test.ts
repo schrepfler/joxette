@@ -171,6 +171,18 @@ describe('row subsets, recorded view and barcode', () => {
     expect(elementOrder(layout, 0).map(elementKey).filter(k => k.startsWith('bar:'))).toEqual(keys)
   })
 
+  it('recordedViewGivesEverySplitFoldAUniqueKey', () => {
+    const ex = withRecorded(['search', 'view', 'noise', 'view', 'paid'], [0, 1, 3, 4],
+      [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 3), seg('tag', 'paid', 2, 3, 4)], ['search', 'view', 'view', 'paid'])
+    const layout = layoutSequences([ex], tc, new Set([1]), { view: 'recorded' })
+    const folds = layout.rows[0].chips.filter(c => c.el.kind === 'fold')
+    expect(folds).toHaveLength(2)
+    const keys = folds.map(c => elementKey(c.el))
+    expect(new Set(keys).size).toBe(2)
+    expect(keys[0]).toBe('fold:0:1')
+    expect(new Set(elementOrder(layout, 0).map(elementKey)).size).toBe(elementOrder(layout, 0).length)
+  })
+
   it('recordedViewShowsRemovedEvents', () => {
     const ex = withRecorded(['home', 'click', 'click', 'search'], [0, 3],
       [seg('tag', 'home', 0, 0, 1), seg('tag', 'search', 1, 1, 2)], ['home', 'search'])
