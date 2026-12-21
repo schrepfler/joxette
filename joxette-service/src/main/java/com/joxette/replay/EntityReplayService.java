@@ -659,7 +659,7 @@ public class EntityReplayService implements EntityCassetteSource {
     }
 
     /**
-     * Entities with at least one message in {@code [from, to)} (null = unbounded), ordered
+     * Entities with at least one message in {@code [from, to]} (null = unbounded), ordered
      * by (first timestamp in the window, entity id) ascending, keyset-paged after
      * {@code after} ({@code null} = from the beginning). A missing entity table gives an
      * empty list.
@@ -695,7 +695,7 @@ public class EntityReplayService implements EntityCassetteSource {
         }
     }
 
-    /** Distinct entities and rows in {@code [from, to)} (null = unbounded); (0, 0) when the table is missing. */
+    /** Distinct entities and rows in {@code [from, to]} (null = unbounded); (0, 0) when the table is missing. */
     public WindowCount countWindow(String entityType, Instant from, Instant to) throws SQLException {
         validateEntityType(entityType);
         List<Object> binds = new ArrayList<>();
@@ -722,7 +722,7 @@ public class EntityReplayService implements EntityCassetteSource {
             binds.add(OffsetDateTime.ofInstant(from, ZoneOffset.UTC));
         }
         if (to != null) {
-            sql.append(" AND kafka_timestamp < ?");
+            sql.append(" AND kafka_timestamp <= ?");
             binds.add(OffsetDateTime.ofInstant(to, ZoneOffset.UTC));
         }
     }

@@ -94,12 +94,17 @@ class StreamSequenceLoaderTest {
     }
 
     @Test
-    void sessionStartsRespectHalfOpenWindow() throws Exception {
+    void windowToIsInclusiveForLoadSessionStartsAndCount() throws Exception {
+        Instant to = T1.plusSeconds(10);
         row("e1", "A", T1);
-        row("e2", "A", T1.plusSeconds(10));
+        row("e2", "A", to);
+        row("e2", "A", to.plusSeconds(1));
 
-        assertThat(service.sessionStarts(TYPE, T1, T1.plusSeconds(10), null, 10))
-                .containsExactly(new SessionStart("e1", T1));
+        var opts = StreamSequenceLoader.LoadOptions.of(null, T1, to);
+        assertThat(loader.load(TYPE, "e2", opts)).hasSize(1);
+        assertThat(service.sessionStarts(TYPE, T1, to, null, 10))
+                .containsExactly(new SessionStart("e1", T1), new SessionStart("e2", to));
+        assertThat(service.countWindow(TYPE, T1, to)).isEqualTo(new WindowCount(2, 2));
     }
 
     @Test
