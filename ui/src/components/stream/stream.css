@@ -287,3 +287,19 @@
 .sq-stage .sv-canvas { cursor: default; }
 .sq-empty { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 80px; padding: 16px;
   color: var(--ink-secondary); font-size: 0.8125rem; }
+
+/* Sunburst canvas (SunburstCanvas): toolbar, breadcrumb, square stage, legend. */
+.sb-root { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 6px; }
+.sb-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 0.75rem; color: var(--ink-secondary); }
+.sb-field { display: inline-flex; gap: 6px; align-items: center; }
+.sb-breadcrumb { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 22px; font-family: var(--font-mono);
+  font-size: 0.75rem; color: var(--ink-secondary); }
+.sb-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.sb-chip { padding: 1px 6px; border: 1px solid var(--rule); background: var(--surface-raised); color: var(--ink-primary); }
+.sb-stage { position: relative; display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; overflow: hidden; }
+.sb-canvas { cursor: default; }
+.sb-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.75rem; color: var(--ink-secondary); }
+.sb-legend-item { display: inline-flex; gap: 4px; align-items: center; }
+.sb-swatch { width: 10px; height: 10px; display: inline-block; }
+.sb-ramp { display: inline-flex; gap: 6px; align-items: center; }
+.sb-ramp-bar { width: 120px; height: 8px; display: inline-block; border: 1px solid var(--rule); }

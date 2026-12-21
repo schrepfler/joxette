@@ -1,0 +1,356 @@
+// Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
+// Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
+// Modified for Joxette: a square sunburst of a sequence tree reusing SequenceCanvas's resize/DPR handling, theme reads and
+// hidden-list keyboard pattern; arcs are hit-tested on the canvas and mirrored by a visually hidden tree for assistive technology.
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import type { SolSunburstNode } from '../../api/client'
+import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
+import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamColors } from './streamDraw'
+import {
+  arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, type SunArc, type SunColourMode,
+} from './sunburstLayout'
+
+export interface SunburstCanvasProps {
+  root: SolSunburstNode
+  tagColors: Record<string, SolTagColor>
+  /** Pending autoquery or a stale error: drawn faded, exposed as `data-dimmed`. */
+  dimmed: boolean
+  selected: number | null
+  onSelect(id: number | null): void
+  /** The node drawn at the centre (zoom). */
+  focus: number
+  onFocus(id: number): void
+  /** Right-click, Enter, Shift+F10 or the ContextMenu key; `anchor` in client coordinates. */
+  onMenu(nodeId: number, anchor: DOMRect): void
+  emptyText: string
+  handleRef?: Ref<{ focusNode(id: number | null): void }>
+}
+
+const MAX_DIAMETER = 640
+const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
+type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'
+
+const readMono = () => getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'ui-monospace, monospace'
+
+function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
+  if (typeof DOMRect === 'function') return new DOMRect(x, y, w, h)
+  return { x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h, toJSON: () => ({}) } as DOMRect
+}
+
+const plural = (n: number) => (n === 1 ? 'sequence' : 'sequences')
+
+export function SunburstCanvas(props: SunburstCanvasProps) {
+  const { root, tagColors, dimmed, selected, focus } = props
+  const stageRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const [size, setSize] = useState<Size>({ w: 0, h: 0, dpr: 1 })
+  const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
+  const [mode, setMode] = useState<SunColourMode>('tag')
+  const tagNames = Object.keys(tagColors)
+  const [target, setTarget] = useState<string | null>(null)
+  const [hoverId, setHoverId] = useState<number | null>(null)
+  const [listFocusId, setListFocusId] = useState<number | null>(null)
+  const [listFocused, setListFocused] = useState(false)
+  const pendingFocus = useRef<number | null>(null)
+  const propsRef = useRef(props)
+  propsRef.current = props
+  const empty = root.count <= 0 || root.children.length === 0
+
+  const diameter = Math.max(0, Math.min(size.w, size.h > 0 ? size.h : size.w, MAX_DIAMETER))
+  const radius = diameter / 2
+  const layout = useMemo(() => layoutSunburst(root, focus, radius), [root, focus, radius])
+  const effTarget = target && tagColors[target] ? target : (tagNames[0] ?? null)
+
+  // SequenceCanvas: size follows the container; backing store in device pixels; a DPR change re-measures.
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const measure = () => {
+      const box = el.getBoundingClientRect()
+      const dpr = window.devicePixelRatio || 1
+      setSize(prev => {
+        const next = { w: Math.max(0, Math.floor(box.width)), h: Math.max(0, Math.floor(box.height)), dpr }
+        return prev.w === next.w && prev.h === next.h && prev.dpr === next.dpr ? prev : next
+      })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    let mq: MediaQueryList | undefined
+    const onDpr = () => {
+      measure()
+      watchDpr()
+    }
+    const watchDpr = () => {
+      mq?.removeEventListener?.('change', onDpr)
+      mq = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      mq?.addEventListener?.('change', onDpr)
+    }
+    watchDpr()
+    return () => {
+      ro.disconnect()
+      mq?.removeEventListener?.('change', onDpr)
+    }
+  }, [empty])
+
+  useEffect(() => {
+    const reread = () => setTheme({ colors: readStreamColors(), mono: readMono() })
+    const mo = new MutationObserver(reread)
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] })
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    mq?.addEventListener?.('change', reread)
+    return () => {
+      mo.disconnect()
+      mq?.removeEventListener?.('change', reread)
+    }
+  }, [])
+
+  // Ids that no longer exist in a new tree are dropped.
+  useEffect(() => {
+    if (selected !== null && findPath(root, selected) === null) propsRef.current.onSelect(null)
+    if (focus !== root.id && findPath(root, focus) === null) propsRef.current.onFocus(0)
+  }, [root, selected, focus])
+
+  const hoverArc = layout.arcs.find(a => a.node.id === hoverId) ?? null
+  const selectedArc = layout.arcs.find(a => a.node.id === selected) ?? null
+  const focusedArc = listFocused ? layout.arcs.find(a => a.node.id === listFocusId) ?? null : null
+
+  // ---- drawing ------------------------------------------------------------------------------------
+  useEffect(() => {
+    const c = canvasRef.current
+    if (!c) return
+    c.width = Math.round(diameter * size.dpr)
+    c.height = Math.round(diameter * size.dpr)
+    const ctx = c.getContext('2d')
+    if (!ctx || diameter === 0) return
+    ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
+    const { colors, mono } = theme
+    const base = dimmed ? FADED_ALPHA : 1
+    ctx.clearRect(0, 0, diameter, diameter)
+    ctx.save()
+    ctx.translate(radius, radius)
+    const hotPath = hoverArc ? new Set(hoverArc.path) : null
+    const sector = (arc: SunArc) => {
+      ctx.beginPath()
+      ctx.arc(0, 0, arc.r1, arc.a0 - Math.PI / 2, arc.a1 - Math.PI / 2)
+      ctx.arc(0, 0, arc.r0, arc.a1 - Math.PI / 2, arc.a0 - Math.PI / 2, true)
+      ctx.closePath()
+    }
+    for (const arc of layout.arcs) {
+      ctx.globalAlpha = (hotPath && !hotPath.has(arc.node) ? FADED_ALPHA : 1) * base
+      sector(arc)
+      ctx.fillStyle = arcFill(arc, mode, tagColors, colors.palette, effTarget)
+      ctx.fill()
+      ctx.strokeStyle = colors.bg
+      ctx.lineWidth = 1
+      ctx.stroke()
+    }
+    ctx.globalAlpha = 1
+    const ring = (arc: SunArc | null, colour: string, width: number, dash: number[]) => {
+      if (!arc) return
+      sector(arc)
+      ctx.strokeStyle = colour
+      ctx.lineWidth = width
+      ctx.setLineDash(dash)
+      ctx.stroke()
+      ctx.setLineDash([])
+    }
+    ring(selectedArc, colors.accent, 2, [])
+    ring(focusedArc, colors.accent, 2, [4, 2])
+    // The centre: the zoomed node, or the whole tree.
+    ctx.beginPath()
+    ctx.arc(0, 0, radius * 0.16, 0, Math.PI * 2)
+    ctx.fillStyle = colors.surface
+    ctx.globalAlpha = base
+    ctx.fill()
+    ctx.strokeStyle = colors.grid
+    ctx.stroke()
+    ctx.globalAlpha = 1
+    ctx.fillStyle = colors.text
+    ctx.font = `600 11px ${mono}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(String(layout.centre.count), 0, 0)
+    ctx.restore()
+  }, [layout, mode, effTarget, tagColors, theme, size.dpr, diameter, radius, dimmed, hoverArc, selectedArc, focusedArc])
+
+  // ---- pointer ------------------------------------------------------------------------------------
+  const pick = (e: { clientX: number; clientY: number }): SunArc | 'centre' | null => {
+    const box = canvasRef.current!.getBoundingClientRect()
+    return hitArc(layout, e.clientX - box.left - box.width / 2, e.clientY - box.top - box.height / 2)
+  }
+
+  const zoomOut = () => {
+    if (layout.centre.id === root.id) return
+    const path = findPath(root, layout.centre.id) ?? []
+    propsRef.current.onFocus(path.length >= 2 ? path[path.length - 2].id : root.id)
+  }
+
+  const centroid = (arc: SunArc): DOMRect => {
+    const box = canvasRef.current?.getBoundingClientRect()
+    const th = (arc.a0 + arc.a1) / 2
+    const r = (arc.r0 + arc.r1) / 2
+    const cx = (box?.left ?? 0) + (box?.width ?? 0) / 2
+    const cy = (box?.top ?? 0) + (box?.height ?? 0) / 2
+    return toDomRect(cx + r * Math.sin(th), cy - r * Math.cos(th), 1, 1)
+  }
+
+  // ---- keyboard: the hidden tree ----------------------------------------------------------------
+  const tabbableId = layout.arcs.some(a => a.node.id === listFocusId) ? listFocusId
+    : selectedArc ? selectedArc.node.id : layout.arcs[0]?.node.id ?? null
+
+  const onItemKeyDown = (ev: React.KeyboardEvent<HTMLLIElement>, arc: SunArc) => {
+    if (NAV_KEYS.has(ev.key)) {
+      ev.preventDefault()
+      const next = moveArc(layout, arc.node.id, ev.key as NavKey)
+      if (next !== layout.centre.id && layout.arcs.some(a => a.node.id === next)) {
+        pendingFocus.current = next
+        setListFocusId(next)
+      }
+    } else if (ev.key === 'Enter' || ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) {
+      ev.preventDefault()
+      propsRef.current.onMenu(arc.node.id, centroid(arc))
+    } else if (ev.key === ' ') {
+      ev.preventDefault()
+      propsRef.current.onSelect(arc.node.id)
+    } else if (ev.key === '+' || ev.key === '=') {
+      ev.preventDefault()
+      if (arc.node.children.length > 0) propsRef.current.onFocus(arc.node.id)
+    } else if (ev.key === '-') {
+      ev.preventDefault()
+      zoomOut()
+    }
+  }
+
+  useImperativeHandle(props.handleRef, () => ({
+    focusNode(id) {
+      const list = listRef.current
+      if (!list) return
+      const item = id === null ? null : list.querySelector<HTMLElement>(`[data-id="${id}"]`)
+      if (item) {
+        setListFocusId(id)
+        item.focus()
+      } else if (id !== null && findPath(root, id) !== null) {
+        pendingFocus.current = id
+        setListFocusId(id)
+      } else {
+        list.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
+      }
+    },
+  }), [root])
+
+  useLayoutEffect(() => {
+    const id = pendingFocus.current
+    if (id === null) return
+    const item = listRef.current?.querySelector<HTMLElement>(`[data-id="${id}"]`)
+    if (item) {
+      pendingFocus.current = null
+      if (document.activeElement !== item) item.focus()
+    }
+  })
+
+  // ---- breadcrumb -------------------------------------------------------------------------------
+  const crumbPath = hoverArc ? hoverArc.path : selected !== null ? findPath(root, selected) : null
+  const crumbNode = crumbPath ? (crumbPath.length ? crumbPath[crumbPath.length - 1] : root) : null
+  const share = crumbNode && root.count > 0 ? Math.round(crumbNode.count / root.count * 100) : 0
+
+  return (
+    <div className="sb-root" data-testid="sunburst-root" data-dimmed={dimmed ? 'true' : 'false'}>
+      {empty ? <div className="sq-empty">{props.emptyText}</div> : (
+        <>
+          <div className="sb-toolbar">
+            <label className="sb-field">Colour by
+              <select value={mode} onChange={e => setMode(e.target.value as SunColourMode)}>
+                <option value="tag">Tag</option>
+                <option value="event">Event</option>
+                <option value="reach" disabled={tagNames.length === 0}>Chance of reaching…</option>
+              </select>
+            </label>
+            {mode === 'reach' && (
+              <label className="sb-field">Target tag
+                <select value={effTarget ?? ''} onChange={e => setTarget(e.target.value)}>
+                  {tagNames.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="sb-breadcrumb" data-testid="sunburst-breadcrumb" aria-live="polite">
+            {crumbNode && crumbPath && (
+              <>
+                <span className="sb-chips">
+                  {crumbPath.map(n => <span key={n.id} className="sb-chip">{n.name}</span>)}
+                </span>
+                <span className="sb-stat">{crumbNode.count} {plural(crumbNode.count)} · {share}% of {root.count}</span>
+                {crumbNode.count > 0 && (
+                  <span className="sb-stat">
+                    recorded {compactDuration(crumbNode.originalMsSum / crumbNode.count)}
+                    {crumbNode.replayedMsSum !== null && ` → replayed ${compactDuration(crumbNode.replayedMsSum / crumbNode.count)}`}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+          <div ref={stageRef} className="sb-stage">
+            <canvas ref={canvasRef} className="sv-canvas sb-canvas" data-testid="sunburst-canvas" aria-hidden="true"
+              style={{ width: diameter, height: diameter }}
+              onClick={e => {
+                const hit = pick(e)
+                if (hit === 'centre') zoomOut()
+                else propsRef.current.onSelect(hit ? hit.node.id : null)
+              }}
+              onDoubleClick={e => {
+                const hit = pick(e)
+                if (hit && hit !== 'centre') propsRef.current.onFocus(hit.node.id)
+              }}
+              onContextMenu={e => {
+                e.preventDefault()
+                const hit = pick(e)
+                if (hit && hit !== 'centre') propsRef.current.onMenu(hit.node.id, centroid(hit))
+              }}
+              onPointerMove={e => {
+                const hit = pick(e)
+                setHoverId(hit && hit !== 'centre' ? hit.node.id : null)
+              }}
+              onPointerLeave={() => setHoverId(null)} />
+          </div>
+          <div className="sb-legend">
+            {mode === 'reach' && effTarget ? (
+              <span className="sb-ramp" aria-label={`Chance of reaching ${effTarget}`}>
+                <span>0%</span>
+                <span className="sb-ramp-bar"
+                  style={{ background: `linear-gradient(to right, ${SOL_NEUTRAL.wash}, ${tagColors[effTarget].strong})` }} />
+                <span>100%</span>
+              </span>
+            ) : mode === 'tag' ? tagNames.map(t => (
+              <span key={t} className="sb-legend-item">
+                <span className="sb-swatch" style={{ background: tagColors[t].strong }} />{t}
+              </span>
+            )) : null}
+          </div>
+          <ul ref={listRef} className="sv-visually-hidden" role="tree" aria-label="Sequence tree"
+            onFocus={() => setListFocused(true)} onBlur={() => setListFocused(false)}>
+            {layout.arcs.map(arc => {
+              const id = arc.node.id
+              return (
+                <li key={id} role="treeitem" data-id={id} aria-level={arc.depth}
+                  aria-label={nodeLabel(arc.node, root.count)}
+                  aria-selected={id === selected}
+                  tabIndex={id === tabbableId ? 0 : -1}
+                  onFocus={() => setListFocusId(id)}
+                  onClick={() => propsRef.current.onSelect(id)}
+                  onKeyDown={ev => onItemKeyDown(ev, arc)}
+                  onContextMenu={ev => {
+                    ev.preventDefault()
+                    propsRef.current.onMenu(id, centroid(arc))
+                  }}>
+                  {nodeLabel(arc.node, root.count)}
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+    </div>
+  )
+}
