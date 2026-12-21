@@ -243,6 +243,32 @@ export interface SolIndexField {
   topics: string[]
 }
 
+async function postSolExamples(entityType: string, body: object, signal?: AbortSignal): Promise<SolBatchResult> {
+  let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`
+  // with a signal the request carries an id, and aborting it before the response arrives stops it on the server too
+  let onAbort: (() => void) | null = null
+  if (signal) {
+    const id = crypto.randomUUID()
+    href += `?${REQUEST_ID_PARAM}=${id}`
+    onAbort = () => cancelOnServer(id)
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
+  let res: Response
+  try {
+    res = await fetch(href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } finally {
+    // the response (or a failure) has arrived: nothing left to cancel
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  }
+  if (!res.ok) throw await problemFrom(res)
+  return res.json() as Promise<SolBatchResult>
+}
+
 export interface SolBatchResult {
   /** Entities scanned. */
   totalSequences: number
@@ -256,6 +282,22 @@ export interface SolBatchResult {
   matchOperation: number
   next: SolNextEvents[]
   sunburst: { replayed: SolSunburstNode; recorded: SolSunburstNode }
+  /** Page mode: the cursor of the next page; missing or null after the last page. */
+  nextCursor?: string | null
+  /** Page mode: pages scanned by this request (always present there). */
+  pagesScanned?: number | null
+}
+
+/** Body of a page-mode `sol-examples` request. */
+export interface SolExamplesPageBody {
+  query: string
+  from?: string
+  to?: string
+  params?: Record<string, unknown>
+  speed?: number
+  messageTypes?: string[]
+  cursor?: string | null
+  includeUnmatched?: boolean
 }
 
 export interface SolExamplesOptions {
@@ -797,30 +839,12 @@ export const cassettesApi = {
   /** Run a SOL query across many entity sequences — examples-pane data. */
   solExamples: async (entityType: string, query: string, opts: SolExamplesOptions = {}): Promise<SolBatchResult> => {
     const { signal, ...rest } = opts
-    let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`
-    // with a signal the request carries an id, and aborting it before the response arrives stops it on the server too
-    let onAbort: (() => void) | null = null
-    if (signal) {
-      const id = crypto.randomUUID()
-      href += `?${REQUEST_ID_PARAM}=${id}`
-      onAbort = () => cancelOnServer(id)
-      signal.addEventListener('abort', onAbort, { once: true })
-    }
-    let res: Response
-    try {
-      res = await fetch(href, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, ...rest }),
-        signal,
-      })
-    } finally {
-      // the response (or a failure) has arrived: nothing left to cancel
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
-    }
-    if (!res.ok) throw await problemFrom(res)
-    return res.json() as Promise<SolBatchResult>
+    return postSolExamples(entityType, { query, ...rest }, signal)
   },
+
+  /** One cursor page of the SOL preview (`paged: true`); an omitted `cursor` starts at the first entity. */
+  solExamplesPage: (entityType: string, body: SolExamplesPageBody, signal?: AbortSignal): Promise<SolBatchResult> =>
+    postSolExamples(entityType, { ...body, cursor: body.cursor ?? undefined, paged: true }, signal),
 
   /** Dry-run: apply a transform pipeline to the first N records and return before/after pairs. */
   previewTransforms: (req: PreviewTransformsRequest) => {

@@ -12,6 +12,25 @@ const sse = (text: string) =>
 
 afterEach(() => vi.unstubAllGlobals())
 
+describe('cassettesApi.solExamplesPage', () => {
+  it('posts paged mode with the cursor, a request id for the signal, and rejects a bad cursor', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json(200, { totalSequences: 100, pagesScanned: 1, nextCursor: 'sp1|x', examples: [] }))
+      .mockResolvedValueOnce(json(400, { errorCode: 'ERR_INVALID_CURSOR', detail: 'bad' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctrl = new AbortController()
+    const res = await cassettesApi.solExamplesPage('order', { query: 'q', cursor: null, includeUnmatched: true }, ctrl.signal)
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toMatch(/\/cassettes\/entities\/order\/sol-examples\?requestId=[0-9a-f-]{36}$/)
+    expect(JSON.parse(init.body)).toEqual({ query: 'q', includeUnmatched: true, paged: true })
+    expect(res.nextCursor).toBe('sp1|x')
+    const err = await cassettesApi.solExamplesPage('order', { query: 'q', cursor: 'zz' }).catch((e) => e)
+    expect(err).toBeInstanceOf(ApiProblem)
+    expect(err.errorCode).toBe('ERR_INVALID_CURSOR')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ query: 'q', cursor: 'zz', paged: true })
+  })
+})
+
 describe('cassettesApi.solExamples', () => {
   it('posts the options and passes the signal through', async () => {
     const fetchMock = vi.fn().mockResolvedValue(json(200, { totalSequences: 0, matchedSequences: 0, model: [], examples: [] }))

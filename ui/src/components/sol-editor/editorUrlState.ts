@@ -1,0 +1,81 @@
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useRouter } from '@tanstack/react-router'
+import { replaceUrlInPlace } from '../../hooks/replaceUrlInPlace'
+import type { ResultTab } from './ResultTabs'
+
+/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`). */
+export type EditorUrlState = {
+  sol?: string
+  speed: number
+  unmatched: boolean
+  tab: ResultTab
+  example?: string
+  /** How many preview pages are loaded; a refresh or shared link refetches that many. */
+  pages: number
+}
+
+/** A link longer than this leaves `sol` out. */
+export const MAX_URL_CHARS = 6000
+/** The most pages restored from a link. */
+export const MAX_RESTORED_PAGES = 20
+
+const TABS: readonly ResultTab[] = ['examples', 'sunburst', 'barcode']
+const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages'] as const
+
+export function parseEditorSearch(search: string): EditorUrlState {
+  const p = new URLSearchParams(search)
+  const speed = Number(p.get('speed'))
+  const pages = Math.floor(Number(p.get('pages')))
+  const tab = p.get('tab')
+  const sol = p.get('sol')
+  const example = p.get('example')
+  return {
+    ...(sol ? { sol } : {}),
+    speed: p.has('speed') && Number.isFinite(speed) && speed > 0 ? speed : 1,
+    unmatched: p.get('unmatched') === 'true',
+    tab: TABS.includes(tab as ResultTab) ? (tab as ResultTab) : 'examples',
+    ...(example ? { example } : {}),
+    pages: Number.isFinite(pages) && pages >= 1 ? Math.min(pages, MAX_RESTORED_PAGES) : 1,
+  }
+}
+
+/**
+ * Writes `s` over the editor's keys in `search`, dropping defaults and keeping every other param. `sol` is left
+ * out (`solOmitted`) when the result would pass {@link MAX_URL_CHARS}.
+ */
+export function applyEditorSearch(search: string, s: EditorUrlState): { search: string; solOmitted: boolean } {
+  const build = (withSol: boolean): string => {
+    const p = new URLSearchParams(search)
+    for (const k of KEYS) p.delete(k)
+    if (withSol && s.sol) p.set('sol', s.sol)
+    if (s.speed !== 1) p.set('speed', String(s.speed))
+    if (s.unmatched) p.set('unmatched', 'true')
+    if (s.tab !== 'examples') p.set('tab', s.tab)
+    if (s.example) p.set('example', s.example)
+    if (s.pages > 1) p.set('pages', String(s.pages))
+    const q = p.toString()
+    return q ? `?${q}` : ''
+  }
+  const full = build(true)
+  if (!s.sol || full.length <= MAX_URL_CHARS) return { search: full, solOmitted: false }
+  return { search: build(false), solOmitted: true }
+}
+
+/**
+ * The editor's URL state: read from the history's raw search string, written with `replace` (no history entries
+ * while editing). `update` reads the live location, so back-to-back updates compose.
+ */
+export function useEditorUrlState(): [EditorUrlState, (update: (s: EditorUrlState) => EditorUrlState) => void, { solOmitted: boolean }] {
+  const router = useRouter()
+  const raw = useSyncExternalStore(cb => router.history.subscribe(cb), () => router.history.location.search)
+  const state = useMemo(() => parseEditorSearch(raw), [raw])
+  const [solOmitted, setSolOmitted] = useState(false)
+  const set = useCallback((update: (s: EditorUrlState) => EditorUrlState) => {
+    const loc = router.history.location
+    const { search, solOmitted: omitted } = applyEditorSearch(loc.search, update(parseEditorSearch(loc.search)))
+    setSolOmitted(omitted)
+    if (search !== loc.search) replaceUrlInPlace(router, `${loc.pathname}${search}${loc.hash}`)
+  }, [router])
+  // The URL cannot say that `sol` was left out, so the last write reports it.
+  return [state, set, { solOmitted }]
+}

@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest'
+import { applyEditorSearch, parseEditorSearch, type EditorUrlState } from './editorUrlState'
+
+const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1 }
+
+describe('editorUrlState', () => {
+  it('round-trips every key, including multi-line SOL with >>, quotes and unicode', () => {
+    const s: EditorUrlState = {
+      sol: "a >> b\n  where x = 'é ✓' // note\n>> c{2,3}",
+      speed: 2.5, unmatched: true, tab: 'sunburst', example: 'order-17', pages: 4,
+    }
+    const { search, solOmitted } = applyEditorSearch('', s)
+    expect(solOmitted).toBe(false)
+    expect(parseEditorSearch(search)).toEqual(s)
+  })
+
+  it('writes nothing for the defaults', () => {
+    expect(applyEditorSearch('', DEFAULTS)).toEqual({ search: '', solOmitted: false })
+    expect(parseEditorSearch('')).toEqual(DEFAULTS)
+  })
+
+  it.each([
+    ['?pages=50', 20], ['?pages=20', 20], ['?pages=7', 7], ['?pages=0', 1], ['?pages=-3', 1], ['?pages=x', 1],
+  ])('parses %s as pages=%d', (search, pages) => {
+    expect(parseEditorSearch(search).pages).toBe(pages)
+  })
+
+  it.each([['?speed=0'], ['?speed=-1'], ['?speed=abc'], ['?tab=nope']])('ignores a bad value in %s', (search) => {
+    expect(parseEditorSearch(search)).toEqual(DEFAULTS)
+  })
+
+  it('leaves sol out and reports it when the link would exceed 6000 characters', () => {
+    const { search, solOmitted } = applyEditorSearch('?sol=old', { ...DEFAULTS, sol: 'a >> b '.repeat(1000), pages: 3 })
+    expect(solOmitted).toBe(true)
+    expect(new URLSearchParams(search).has('sol')).toBe(false)
+    expect(search).toBe('?pages=3')
+  })
+
+  it('keeps unknown params and removes keys that return to their default', () => {
+    const first = applyEditorSearch('?entityType=order&from=2025-01-01', { ...DEFAULTS, tab: 'barcode' }).search
+    expect(new URLSearchParams(first).get('entityType')).toBe('order')
+    expect(new URLSearchParams(first).get('from')).toBe('2025-01-01')
+    expect(new URLSearchParams(first).get('tab')).toBe('barcode')
+    const second = applyEditorSearch(first, DEFAULTS).search
+    expect(second).toBe('?entityType=order&from=2025-01-01')
+  })
+
+  it('still parses /streams/new?entityType=x as defaults', () => {
+    expect(parseEditorSearch('?entityType=x')).toEqual(DEFAULTS)
+  })
+})
