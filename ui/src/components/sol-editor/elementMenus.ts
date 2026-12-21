@@ -16,6 +16,7 @@ export type MenuAction =
   | { type: 'open-message'; entityId: string; index: number }
   | { type: 'open-entity'; entityId: string }
   | { type: 'replay-entity'; entityId: string }
+  | { type: 'show-in'; tab: 'barcode' | 'sunburst'; element: number | null; row: number; segment: number }
 export interface MenuItem {
   id: string
   label: string
@@ -116,6 +117,12 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   const openMessage = (index: number): MenuItem => ({
     id: 'open-message', label: 'Open message', group: 'view', action: { type: 'open-message', entityId, index },
   })
+  // A recorded chip: a removed one has no reshaped copy; any other gets the items of its reshaped chip.
+  if (el.kind === 'chip' && el.recorded !== undefined) {
+    if (el.index < 0) return [openMessage(el.recorded)]
+    const { recorded: _recorded, ...reshaped } = el
+    return menuItems(reshaped, ctx, folded)
+  }
   if (el.kind === 'chip' && !seg) return [openMessage(el.index)]
   if (!seg) return []
 
@@ -174,9 +181,17 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
       action: { type: 'fold', element: el0 ?? -1, folded: !isFolded },
       ...(el0 === null ? { disabledReason: NO_POSITION_REASON } : {}),
     }
-    return [foldItem, ...gapItems(ctx, seg.element)]
+    const showIn: MenuItem = {
+      id: 'show-in-barcode', label: 'Show its events in Barcode', group: 'view',
+      action: { type: 'show-in', tab: 'barcode', element: el0, row: el.row, segment: el.segment },
+    }
+    return [foldItem, showIn, ...gapItems(ctx, seg.element)]
   }
   return [
+    {
+      id: 'show-in-sunburst', label: 'Show in sunburst', group: 'view',
+      action: { type: 'show-in', tab: 'sunburst', element: seg.element, row: el.row, segment: el.segment },
+    },
     timingItem('timing', 'Timing for this tag…', ctx, ref, 'this'),
     timingItem('timing-from', 'Timing from here on…', ctx, ref, 'from-here'),
     ref === null

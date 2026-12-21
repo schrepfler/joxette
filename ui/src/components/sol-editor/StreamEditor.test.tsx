@@ -7,7 +7,7 @@ import { cassettesApi, streamsApi, type SolBatchResult, type SolModelRow, type S
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
@@ -413,3 +413,43 @@ describe('StreamEditor final fixes', () => {
   })
 })
 
+describe('StreamEditor result tabs', () => {
+  const lists = () => screen.getAllByRole('list', { name: 'Sequence elements', hidden: true })
+
+  it('barcodeTabShowsTheSameExamples', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    expect(screen.getByRole('tab', { name: 'Examples' }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
+    expect(lists()).toHaveLength(1)
+    expect(listButton('entity e-1')).toBeTruthy()
+  })
+
+  it('recordedToggleRedrawsRows', async () => {
+    await setup()
+    await advance(300)
+    const r = result()
+    r.examples[0].recorded = recordedOf(['created', 'dropped', 'x', 'paid'])
+    r.examples[0].sources = [0, 2, 3]
+    await act(async () => { calls[0].resolve(r) })
+    expect(screen.queryByRole('button', { name: /^dropped,/, hidden: true })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
+    expect(listButton(/^dropped, step 2 of 4.*removed by the query/)).toBeTruthy()
+  })
+
+  it('showInBarcodeHighlightsTheGap', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
+    fireEvent.keyDown(listButton(/^gap/), { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Show its events in Barcode/ })) })
+    await advance(0)
+    expect(screen.getByRole('tab', { name: 'Barcode' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+  })
+})

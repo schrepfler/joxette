@@ -28,7 +28,7 @@ const byLabel = (items: ReturnType<typeof menuItems>, label: string) => items.fi
 describe('menuItems', () => {
   it('offers a gap fold its items in order', () => {
     const items = menuItems({ kind: 'fold', row: 0, segment: 2 }, ctx(), new Set([1]))
-    expect(items.map((i) => i.label)).toEqual(['Expand in every row', 'Timing for this gap…', 'Name this gap'])
+    expect(items.map((i) => i.label)).toEqual(['Expand in every row', 'Show its events in Barcode', 'Timing for this gap…', 'Name this gap'])
     expect(items[0]).toMatchObject({ group: 'view', action: { type: 'fold', element: 1, folded: false } })
     expect(byLabel(items, 'Name this gap').preview).toBe('match search_page >> Gap1()* >> checkout')
     expect(menuItems({ kind: 'bar', row: 0, segment: 2 }, ctx(), new Set())[0].label).toBe('Fold in every row')
@@ -76,12 +76,12 @@ describe('menuItems', () => {
     const noPos = ctx({ result: result([row('tag', 'search_page', 0, null, null), MODEL[1], MODEL[2]]) })
     expect(elementRefFor(noPos, 0)).toBeNull()
     const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, noPos, new Set())
-    expect(items.map((i) => i.disabledReason)).toEqual(Array(4).fill('This element has no position in the query'))
+    expect(items.filter((i) => i.group === 'sol').map((i) => i.disabledReason)).toEqual(Array(4).fill('This element has no position in the query'))
   })
 
   it('offers a tag bar timing, rename (named only) and removal', () => {
     const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
-    expect(items.map((i) => i.label)).toEqual(['Timing for this tag…', 'Timing from here on…', 'Rename tag', 'Remove from pattern'])
+    expect(items.map((i) => i.label)).toEqual(['Show in sunburst', 'Timing for this tag…', 'Timing from here on…', 'Rename tag', 'Remove from pattern'])
     expect(byLabel(items, 'Rename tag').disabledReason).toBe('Name the element first')
     const named = ctx({ query: 'match Search_page(search_page) >> * >> checkout', resultQuery: 'match Search_page(search_page) >> * >> checkout',
       result: result([row('tag', 'Search_page', 0, 6, 33), MODEL[1], MODEL[2]]) })
@@ -101,5 +101,35 @@ describe('menuItems', () => {
   it('adds a prefix chip before the first element', () => {
     const items = menuItems({ kind: 'chip', row: 0, segment: 0, index: 0 }, ctx(), new Set())
     expect(byLabel(items, 'Add to pattern here').action).toEqual({ type: 'edit', edit: { changes: [{ from: 6, to: 6, insert: 'home >> * >> ' }] } })
+  })
+})
+
+describe('show-in and recorded items', () => {
+  it('tagBarOffersShowInSunburst', () => {
+    const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
+    expect(byLabel(items, 'Show in sunburst')).toMatchObject({
+      group: 'view', action: { type: 'show-in', tab: 'sunburst', element: 0, row: 0, segment: 1 },
+    })
+    expect(items.some((i) => i.label === 'Show its events in Barcode')).toBe(false)
+  })
+
+  it('gapOffersShowInBarcode', () => {
+    for (const kind of ['bar', 'fold'] as const) {
+      const items = menuItems({ kind, row: 0, segment: 2 }, ctx(), new Set())
+      expect(byLabel(items, 'Show its events in Barcode')).toMatchObject({
+        group: 'view', action: { type: 'show-in', tab: 'barcode', element: 1, row: 0, segment: 2 },
+      })
+    }
+  })
+
+  it('removedRecordedChipOnlyOpensMessage', () => {
+    const items = menuItems({ kind: 'chip', row: 0, segment: -1, index: -1, recorded: 1 }, ctx(), new Set())
+    expect(items.map((i) => i.label)).toEqual(['Open message'])
+  })
+
+  it('recordedChipGetsTheReshapedChipItems', () => {
+    const rec = menuItems({ kind: 'chip', row: 0, segment: 2, index: 3, recorded: 4 }, ctx(), new Set())
+    const plain = menuItems({ kind: 'chip', row: 0, segment: 2, index: 3 }, ctx(), new Set())
+    expect(rec.map((i) => i.label)).toEqual(plain.map((i) => i.label))
   })
 })

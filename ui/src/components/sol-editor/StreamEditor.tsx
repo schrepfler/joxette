@@ -11,11 +11,12 @@ import { ModalDialog } from '../ModalDialog'
 import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
-import type { SeqElement } from '../stream/sequenceLayout'
+import type { SeqElement, SeqView } from '../stream/sequenceLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { elementRefFor, menuItems, type MenuContext, type MenuItem } from './elementMenus'
 import { PreviewFooter } from './PreviewFooter'
+import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SequenceModelPanel } from './SequenceModelPanel'
 import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
@@ -76,6 +77,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   } | null>(null)
   const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
   const [replay, setReplay] = useState<{ entityId?: string } | null>(null)
+  const [tab, setTab] = useState<ResultTab>('examples')
+  const [view, setView] = useState<SeqView>('replayed')
+  /** The pattern element the Barcode tab draws in full colour (set by "Show its events in Barcode"). */
+  const [highlight, setHighlight] = useState<number | null>(null)
 
   const typesQuery = useQuery({
     queryKey: ['entity-message-types', entityType],
@@ -110,6 +115,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     shownResult.current = result
     setMenu(null)
     setSelected(null)
+    setHighlight(null)
     setTiming((t) => {
       if (!t || typeof t.target === 'string' || !result) return t
       const ref = t.element === null
@@ -218,6 +224,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         // A new tab: the draft here is unsaved and must survive.
         window.open(`/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(a.entityId)}`, '_blank', 'noopener')
         break
+      case 'show-in':
+        setTab(a.tab)
+        setSelected(null)
+        setHighlight(a.tab === 'barcode' ? a.element : null)
+        break
       case 'replay-entity':
         if (!replayBlocked && (boundEntity === null || a.entityId === boundEntity)) {
           const entityId = a.entityId
@@ -308,17 +319,20 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
             </div>
           )}
-          <div style={{ fontSize: 13, fontWeight: 600 }}>Examples</div>
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', border: '1px solid var(--rule)' }}>
-            <SequenceCanvas handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
-              dimmed={pending || error !== null} selected={selected} onSelect={setSelected}
-              onMenu={(el, anchor) => {
-                if (!ctx) return
-                returnTo.current = { el }
-                afterMenu.current = null
-                setMenu({ el, anchor })
-              }} emptyText={emptyText} />
-          </div>
+          <ResultTabs tab={tab} view={view} onView={setView}
+            onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
+            {tab !== 'sunburst' && (
+              <SequenceCanvas handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
+                dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
+                density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={tab === 'barcode' ? highlight : null}
+                onMenu={(el, anchor) => {
+                  if (!ctx) return
+                  returnTo.current = { el }
+                  afterMenu.current = null
+                  setMenu({ el, anchor })
+                }} emptyText={emptyText} />
+            )}
+          </ResultTabs>
           <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} />
         </div>
       </div>
