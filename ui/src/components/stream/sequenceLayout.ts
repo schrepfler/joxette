@@ -30,7 +30,8 @@ export const CHIP_TOP = CHIP_METRICS.chipTop
 
 export type SeqElement =
   | { kind: 'row'; row: number }
-  | { kind: 'bar'; row: number; segment: number }
+  /** `piece`: set on the second and later bars of a segment a removed record split (the run's first recorded index). */
+  | { kind: 'bar'; row: number; segment: number; piece?: number }
   | { kind: 'chip'; row: number; segment: number; index: number; recorded?: number }
   | { kind: 'fold'; row: number; segment: number }
 
@@ -49,7 +50,7 @@ export interface SequenceLayout { rows: LaidRow[]; width: number; height: number
 export function elementKey(e: SeqElement): string {
   switch (e.kind) {
     case 'row': return `row:${e.row}`
-    case 'bar': return `bar:${e.row}:${e.segment}`
+    case 'bar': return `bar:${e.row}:${e.segment}${e.piece !== undefined ? `:p${e.piece}` : ''}`
     case 'chip': return `chip:${e.row}:${e.segment}:${e.index}${e.recorded !== undefined ? `:r${e.recorded}` : ''}`
     case 'fold': return `fold:${e.row}:${e.segment}`
   }
@@ -117,6 +118,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     const bars: LaidBar[] = []
     let x = m.headerW
     let i = 0
+    const barred = new Set<number>()
     while (i < n) {
       const si = cells[i].cover
       const s = ex.segments[si]
@@ -131,6 +133,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
         continue
       }
       const start = x
+      const runFirst = cells[i].recorded ?? cells[i].index
       do {
         const c = cells[i]
         const el: SeqElement = { kind: 'chip', row: r, segment: si, index: c.index }
@@ -146,8 +149,10 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
       if (s) {
         bars.push({
           x: start, w: x - m.chipGap - start, label: segmentName(s), colour: colourOf(s, tagColors),
-          el: { kind: 'bar', row: r, segment: si }, ariaLabel: `${segmentName(s)}, ${s.count} events, ${timing(s)}`,
+          el: barred.has(si) ? { kind: 'bar', row: r, segment: si, piece: runFirst } : { kind: 'bar', row: r, segment: si },
+          ariaLabel: `${segmentName(s)}, ${s.count} events, ${timing(s)}`,
         })
+        barred.add(si)
       }
     }
     width = Math.max(width, x)

@@ -156,6 +156,21 @@ describe('row subsets, recorded view and barcode', () => {
     expect(rectOf(layout, { kind: 'row', row: 0 }).y).toBe(ROW_H)
   })
 
+  it('recordedViewGivesEverySplitBarAUniqueKey', () => {
+    // search, view, (removed), view, paid: the removed record splits the gap segment into two runs.
+    const ex = withRecorded(['search', 'view', 'noise', 'view', 'paid'], [0, 1, 3, 4],
+      [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 3), seg('tag', 'paid', 2, 3, 4)], ['search', 'view', 'view', 'paid'])
+    const layout = layoutSequences([ex], tc, none, { view: 'recorded' })
+    const bars = layout.rows[0].bars
+    expect(bars).toHaveLength(4)
+    const keys = bars.map(b => elementKey(b.el))
+    expect(new Set(keys).size).toBe(4)
+    // The first piece keeps the plain key; every piece stays reachable through elementOrder and hit-testing.
+    expect(keys).toContain('bar:0:1')
+    expect(bars.filter(b => b.el.kind === 'bar' && b.el.segment === 1)).toHaveLength(2)
+    expect(elementOrder(layout, 0).map(elementKey).filter(k => k.startsWith('bar:'))).toEqual(keys)
+  })
+
   it('recordedViewShowsRemovedEvents', () => {
     const ex = withRecorded(['home', 'click', 'click', 'search'], [0, 3],
       [seg('tag', 'home', 0, 0, 1), seg('tag', 'search', 1, 1, 2)], ['home', 'search'])
