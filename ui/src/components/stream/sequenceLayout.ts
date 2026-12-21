@@ -19,7 +19,20 @@ export const BARCODE_METRICS: SeqMetrics = {
   chipW: 6, chipGap: 1, chipH: 8, barH: 3, barTop: 1, chipTop: 5, rowH: 14, headerW: 120, foldW: 13, labels: false,
 }
 export type SeqView = 'replayed' | 'recorded'
-export interface LayoutOptions { view?: SeqView; metrics?: SeqMetrics; rows?: number[] }
+/** `full`: every event; `fold`: long leading/trailing untagged runs fold; `align`: first tags share a column; `both`. */
+export type LayoutMode = 'full' | 'fold' | 'align' | 'both'
+export type SeqEdge = 'prefix' | 'suffix'
+/** An edge run folds when the events it would hide exceed this. */
+export const FOLD_MIN = 3
+/** `both`: events kept visible just before the first tag. */
+export const CONTEXT = 2
+export interface LayoutOptions {
+  view?: SeqView; metrics?: SeqMetrics; rows?: number[]
+  /** Default `full`. */
+  mode?: LayoutMode
+  /** Edges the user unfolded (all rows). */
+  openEdges?: ReadonlySet<SeqEdge>
+}
 
 export const CHIP_W = CHIP_METRICS.chipW, CHIP_GAP = CHIP_METRICS.chipGap, CHIP_H = CHIP_METRICS.chipH
 export const BAR_H = CHIP_METRICS.barH, ROW_H = CHIP_METRICS.rowH, HEADER_W = CHIP_METRICS.headerW
@@ -33,8 +46,9 @@ export type SeqElement =
   /** `piece`: set on the second and later bars of a segment a removed record split (the run's first recorded index). */
   | { kind: 'bar'; row: number; segment: number; piece?: number }
   | { kind: 'chip'; row: number; segment: number; index: number; recorded?: number }
-  /** `piece`: as for bars, set on the second and later folds of a segment a removed record split. */
-  | { kind: 'fold'; row: number; segment: number; piece?: number }
+  /** `piece`: as for bars, set on the second and later folds of a segment a removed record split.
+   *  `edge`: a folded leading (prefix) or trailing (suffix) untagged run; its `segment` is -1. */
+  | { kind: 'fold'; row: number; segment: number; piece?: number; edge?: SeqEdge }
 
 export interface LaidChip {
   x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; tip: string
@@ -46,14 +60,16 @@ export interface LaidChip {
 export interface LaidBar { x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; ariaLabel: string }
 /** `example` is the example index the row shows; `y` follows its position in the laid list. */
 export interface LaidRow { y: number; example: number; entityId: string; bars: LaidBar[]; chips: LaidChip[] }
-export interface SequenceLayout { rows: LaidRow[]; width: number; height: number; metrics: SeqMetrics }
+/** `alignX`: the shared first-tag column (content x), null when the mode doesn't align or no row has a visible tag. */
+export interface SequenceLayout { rows: LaidRow[]; width: number; height: number; metrics: SeqMetrics; alignX: number | null }
 
 export function elementKey(e: SeqElement): string {
   switch (e.kind) {
     case 'row': return `row:${e.row}`
     case 'bar': return `bar:${e.row}:${e.segment}${e.piece !== undefined ? `:p${e.piece}` : ''}`
     case 'chip': return `chip:${e.row}:${e.segment}:${e.index}${e.recorded !== undefined ? `:r${e.recorded}` : ''}`
-    case 'fold': return `fold:${e.row}:${e.segment}${e.piece !== undefined ? `:p${e.piece}` : ''}`
+    case 'fold':
+      return `fold:${e.row}:${e.segment}${e.piece !== undefined ? `:p${e.piece}` : ''}${e.edge ? `:e${e.edge}` : ''}`
   }
 }
 
@@ -111,8 +127,15 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
   const view = opts.view ?? 'replayed'
   const step = m.chipW + m.chipGap
   const order = opts.rows ?? examples.map((_, i) => i)
+  const mode = opts.mode ?? 'full'
+  const folding = mode === 'fold' || mode === 'both'
+  const aligning = mode === 'align' || mode === 'both'
+  const open = opts.openEdges ?? new Set<SeqEdge>()
   let width = 0
   const rows: LaidRow[] = []
+  /** Per laid row: x of its first tag chip (null: no visible tag) and its right end. */
+  const tagXs: (number | null)[] = []
+  const ends: number[] = []
   order.forEach((r, pos) => {
     const ex = examples[r]
     if (!ex) return
@@ -124,7 +147,35 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     let i = 0
     const barred = new Set<number>()
     const folds = new Set<number>()
+    // The leading and trailing untagged runs: cells before the first / after the last tag-covered cell.
+    const isTag = (c: Cell) => ex.segments[c.cover]?.kind === 'tag'
+    const ft = cells.findIndex(isTag)
+    let lt = -1
+    for (let k = n - 1; k >= 0 && ft >= 0; k--) if (isTag(cells[k])) { lt = k; break }
+    const prefixEnd = folding && ft >= 0 && !open.has('prefix') && ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) > FOLD_MIN
+      ? ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) : 0
+    // Only a run of prefix/suffix (or uncovered) cells is an edge: past the event cap the trailing run can be a gap
+    // whose closing tag wasn't returned, and that stays a gap (its own fold, its own menu).
+    const edgeOnly = (kind: SeqEdge, from: number, to: number) => {
+      for (let k = from; k < to; k++) { const sk = ex.segments[cells[k].cover]?.kind; if (sk !== undefined && sk !== kind) return false }
+      return true
+    }
+    const suffixFrom = folding && lt >= 0 && !open.has('suffix') && n - lt - 1 > FOLD_MIN && edgeOnly('suffix', lt + 1, n) ? lt + 1 : n
+    const edgeFold = (edge: SeqEdge, from: number, to: number) => {
+      const count = to - from
+      const span = Date.parse(cells[to - 1].ts ?? '') - Date.parse(cells[from].ts ?? '')
+      const events = `${count} ${count === 1 ? 'event' : 'events'}`
+      const label = Number.isFinite(span) ? `⋯ ${events} · ${compactDuration(span)}` : `⋯ ${events}`
+      chips.push({
+        x, w: m.foldW, label, colour: SOL_NEUTRAL, el: { kind: 'fold', row: r, segment: -1, edge }, tip: label,
+        ariaLabel: `folded ${edge}, ${events}, entity ${ex.entityId}`, removed: false,
+      })
+      x += m.foldW + m.chipGap
+    }
+    let tagX: number | null = null
+    if (prefixEnd > 0) { edgeFold('prefix', 0, prefixEnd); i = prefixEnd }
     while (i < n) {
+      if (i === suffixFrom) { edgeFold('suffix', i, n); break }
       const si = cells[i].cover
       const s = ex.segments[si]
       if (s && s.element !== null && s.kind === 'gap' && folded.has(s.element)) {
@@ -150,6 +201,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
       const runFirst = cells[i].recorded ?? cells[i].index
       do {
         const c = cells[i]
+        if (i === ft) tagX = x
         const el: SeqElement = { kind: 'chip', row: r, segment: si, index: c.index }
         if (c.recorded !== undefined) el.recorded = c.recorded
         chips.push({
@@ -159,7 +211,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
         })
         x += step
         i++
-      } while (i < n && cells[i].cover === si)
+      } while (i < n && i !== suffixFrom && cells[i].cover === si)
       if (s) {
         bars.push({
           x: start, w: x - m.chipGap - start, label: segmentName(s), colour: colourOf(s, tagColors),
@@ -171,8 +223,24 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     }
     width = Math.max(width, x)
     rows.push({ y: pos * m.rowH, example: r, entityId: ex.entityId, bars, chips })
+    tagXs.push(tagX)
+    ends.push(x)
   })
-  return { rows, width, height: rows.length * m.rowH, metrics: m }
+  let alignX: number | null = null
+  if (aligning) {
+    for (const t of tagXs) if (t !== null) alignX = Math.max(alignX ?? t, t)
+    if (alignX !== null) {
+      rows.forEach((row, k) => {
+        const t = tagXs[k]
+        if (t === null || t === alignX) return
+        const d = alignX! - t
+        row.chips.forEach(c => { c.x += d })
+        row.bars.forEach(b => { b.x += d })
+        width = Math.max(width, ends[k] + d)
+      })
+    }
+  }
+  return { rows, width, height: rows.length * m.rowH, metrics: m, alignX }
 }
 
 const rowOf = (layout: SequenceLayout, example: number) => layout.rows.find(r => r.example === example)

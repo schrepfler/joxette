@@ -8,8 +8,10 @@ afterEach(cleanup)
 const setup = (over: Partial<Parameters<typeof ResultTabs>[0]> = {}) => {
   const onTab = vi.fn()
   const onView = vi.fn()
-  render(<ResultTabs tab="examples" onTab={onTab} view="replayed" onView={onView} {...over}><p>panel</p></ResultTabs>)
-  return { onTab, onView }
+  const onLayout = vi.fn()
+  render(<ResultTabs tab="examples" onTab={onTab} view="replayed" onView={onView} layout="both" onLayout={onLayout}
+    {...over}><p>panel</p></ResultTabs>)
+  return { onTab, onView, onLayout }
 }
 
 describe('ResultTabs', () => {
@@ -53,5 +55,27 @@ describe('ResultTabs', () => {
     expect(screen.getByRole('button', { name: 'Recorded' }).getAttribute('aria-pressed')).toBe('false')
     fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
     expect(onView).toHaveBeenCalledWith('recorded')
+  })
+
+  it('layoutGroupReportsMode', () => {
+    const { onLayout } = setup()
+    const group = screen.getByRole('group', { name: 'Row layout' })
+    const buttons = Array.from(group.querySelectorAll('button'))
+    expect(buttons.map((b) => b.textContent)).toEqual(['Full', 'Fold', 'Align', 'Fold + align'])
+    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'true'])
+    fireEvent.click(screen.getByRole('button', { name: 'Align' }))
+    expect(onLayout).toHaveBeenCalledWith('align')
+  })
+
+  it('layoutGroupComesBeforeTheViewGroup', () => {
+    setup()
+    const layout = screen.getByRole('group', { name: 'Row layout' })
+    const view = screen.getByRole('group', { name: 'Sequence view' })
+    expect(layout.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('hidesTheLayoutGroupWhenAskedTo', () => {
+    setup({ showLayout: false })
+    expect(screen.queryByRole('group', { name: 'Row layout' })).toBeNull()
   })
 })

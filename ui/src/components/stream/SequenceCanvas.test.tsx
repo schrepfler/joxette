@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
-import { CHIP_GAP, CHIP_TOP, CHIP_W, HEADER_W, ROW_H } from './sequenceLayout'
+import { CHIP_GAP, CHIP_METRICS, CHIP_TOP, CHIP_W, CONTEXT, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
 import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
@@ -203,5 +203,83 @@ describe('SequenceCanvas', () => {
     scroller.scrollTop = 120
     fireEvent.scroll(scroller)
     expect(onScrollTop).toHaveBeenLastCalledWith(120)
+  })
+
+  describe('align scroll', () => {
+    /** An example whose first tag follows `pre` prefix events. */
+    const long = (entityId: string, pre: number): SolSequenceExample => {
+      const events = [...Array.from({ length: pre }, (_, i) => `p${i}`), 'search_page', 'checkout']
+      return {
+        entityId, events, tags: {}, matched: true, truncated: false,
+        segments: [seg('prefix', null, null, 0, pre), seg('tag', 'search_page', 0, pre, pre + 1), seg('tag', 'checkout', 1, pre + 1, pre + 2)],
+        timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
+      }
+    }
+    /** `both`: one fold chip plus the context left of the column; `align`: three chips. */
+    const target = (alignX: number, mode: SequenceCanvasProps['mode'] = 'align') => Math.max(0, alignX - HEADER_W
+      - (mode === 'both' ? CHIP_METRICS.foldW + CHIP_GAP + CONTEXT * (CHIP_W + CHIP_GAP) : 3 * (CHIP_W + CHIP_GAP)))
+    const alignOf = (examples: SolSequenceExample[], mode: SequenceCanvasProps['mode']) =>
+      layoutSequences(examples, tagColors, new Set(), { mode }).alignX!
+    const scroller = () => screen.getByTestId('sequence-scroll')
+
+    it('scrollsToTheAlignColumnOnANewResult', () => {
+      const examples = [long('a', 300), long('b', 1)]
+      setup({ examples, mode: 'both' })
+      expect(target(alignOf(examples, 'both'), 'both')).toBe(0)
+      // the fold chip of row a and its two context chips stay in view
+      setup({ examples, mode: 'align' })
+      expect(target(alignOf(examples, 'align'))).toBeGreaterThan(0)
+      expect(screen.getAllByTestId('sequence-scroll')[1].scrollLeft).toBe(target(alignOf(examples, 'align')))
+      cleanup()
+      setup({ examples: [long('a', 300), long('b', 100)], mode: 'both' })
+      expect(scroller().scrollLeft).toBe(target(alignOf([long('a', 300), long('b', 100)], 'both'), 'both'))
+    })
+
+    it('scrollsToTheAlignColumnWhenTheModeChanges', () => {
+      const examples = [long('a', 30), long('b', 1)]
+      const { view, onSelect, onMenu } = setup({ examples, mode: 'full' })
+      expect(scroller().scrollLeft).toBe(0)
+      view.rerender(<SequenceCanvas examples={examples} tagColors={tagColors} folded={new Set()} dimmed={false} selected={null}
+        onSelect={onSelect} onMenu={onMenu} emptyText="" mode="align" />)
+      expect(scroller().scrollLeft).toBe(target(alignOf(examples, 'align')))
+    })
+
+    it('keepsTheViewportAnchoredWhenAnAppendedPageMovesTheAlignColumn', () => {
+      const first = [long('a', 10)]
+      const { view, onSelect, onMenu } = setup({ examples: first, mode: 'align' })
+      const before = scroller().scrollLeft
+      const appended = [...first, long('b', 20)]
+      const d = alignOf(appended, 'align') - alignOf(first, 'align')
+      expect(d).toBeGreaterThan(0)
+      view.rerender(<SequenceCanvas examples={appended} tagColors={tagColors} folded={new Set()} dimmed={false} selected={null}
+        onSelect={onSelect} onMenu={onMenu} emptyText="" mode="align" />)
+      expect(scroller().scrollLeft).toBe(before + d)
+    })
+
+    it('aRestoredOffsetWinsOverTheInitialAlignScroll', () => {
+      const many = Array.from({ length: 50 }, (_, i) => long(`e${i}`, 300))
+      const handle: { current: SequenceCanvasHandle | null } = { current: null }
+      const { view, onSelect, onMenu } = setup({ examples: many, mode: 'both', handleRef: handle })
+      act(() => handle.current!.restoreScroll(300))
+      const onScrollTop = vi.fn()
+      view.rerender(<SequenceCanvas examples={many} onScrollTop={onScrollTop} tagColors={tagColors} folded={new Set()} dimmed={false} selected={null}
+        onSelect={onSelect} onMenu={onMenu} emptyText="" mode="align" handleRef={handle} />)
+      expect(scroller().scrollTop).toBe(300)
+      expect(scroller().scrollLeft).toBe(target(alignOf(many, 'align')))
+      // the browser's scroll event for that horizontal move is no vertical scroll: nothing saved over the offset
+      fireEvent.scroll(scroller())
+      expect(onScrollTop).not.toHaveBeenCalled()
+      expect(screen.getByTestId('sequence-canvas').dataset.firstRow).toBe(String(Math.floor(300 / ROW_H)))
+    })
+
+    it('aHorizontalScrollIsNoUserScrollForTheEndOfTheRows', () => {
+      const onReachEnd = vi.fn()
+      setup({ examples: [long('a', 300)], mode: 'align', onReachEnd })
+      expect(onReachEnd).toHaveBeenCalledTimes(1)
+      expect(onReachEnd).toHaveBeenLastCalledWith('auto')
+      scroller().scrollLeft += 66
+      fireEvent.scroll(scroller())
+      expect(onReachEnd).toHaveBeenCalledTimes(1)
+    })
   })
 })

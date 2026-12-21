@@ -1,7 +1,7 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
 import type { SolBatchResult, SolSequenceExample } from '../../api/client'
-import type { SeqElement, SeqView } from '../stream/sequenceLayout'
+import type { LayoutMode, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
 import {
   addToPattern, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
   removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
@@ -13,6 +13,7 @@ export type MenuAction =
   | { type: 'timing'; target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope }
   | { type: 'rename'; el: ElementRef }
   | { type: 'fold'; element: number; folded: boolean }
+  | { type: 'foldEdge'; edge: SeqEdge; folded: boolean }
   | { type: 'open-message'; entityId: string; index: number }
   | { type: 'open-entity'; entityId: string }
   | { type: 'replay-entity'; entityId: string }
@@ -105,7 +106,15 @@ function gapItems(ctx: MenuContext, element: number | null): MenuItem[] {
   ]
 }
 
-export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<number>): MenuItem[] {
+/** The row layout a menu is opened over: which mode, and which edge folds the user opened. */
+export interface MenuLayout { mode: LayoutMode; openEdges: ReadonlySet<SeqEdge> }
+
+const foldsEdges = (layout: MenuLayout | undefined) => layout?.mode === 'fold' || layout?.mode === 'both'
+const edgeItem = (edge: SeqEdge, fold: boolean): MenuItem => ({
+  id: 'fold-edge', label: `${fold ? 'Fold' : 'Unfold'} ${edge}`, group: 'view', action: { type: 'foldEdge', edge, folded: fold },
+})
+
+export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<number>, layout?: MenuLayout): MenuItem[] {
   const example = ctx.result.examples[el.row]
   if (!example) return []
   const entityId = example.entityId
@@ -126,7 +135,17 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   if (el.kind === 'chip' && el.recorded !== undefined) {
     if (el.index < 0) return [openMessage(el.recorded)]
     const { recorded: _recorded, ...reshaped } = el
-    return menuItems(reshaped, ctx, folded)
+    return menuItems(reshaped, ctx, folded, layout)
+  }
+  // An edge fold: unfold it in every row, then the items of its prefix or suffix.
+  if (el.kind === 'fold' && el.edge !== undefined) {
+    const special = el.edge === 'prefix' ? 'PREFIX' : 'SUFFIX'
+    const items: MenuItem[] = [edgeItem(el.edge, false), timingItem('timing', 'Timing…', ctx, special, 'this')]
+    if (el.edge === 'prefix') {
+      items.push({ id: 'drop-prefix', label: "Don't replay the prefix", group: 'sol', preview: 'replace PREFIX with null',
+        action: { type: 'edit', edit: dropPrefix(ctx.query) } })
+    }
+    return items
   }
   if (el.kind === 'chip' && !seg) return [openMessage(el.index)]
   if (!seg) return []
@@ -135,6 +154,8 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
 
   if (seg.kind === 'prefix' || seg.kind === 'suffix') {
     const special = seg.kind === 'prefix' ? 'PREFIX' : 'SUFFIX'
+    // An edge the user unfolded folds again from any of its bars or chips (only while the mode folds edges).
+    const refold = foldsEdges(layout) && layout!.openEdges.has(seg.kind) ? [edgeItem(seg.kind, true)] : []
     if (el.kind === 'chip') {
       const event = example.events[el.index]
       const ranged = ctx.result.model.filter((r) => r.sourceStart !== null && r.sourceEnd !== null)
@@ -148,9 +169,10 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
         solItem('only-sessions', `Only sessions with ${event}`, ctx, false, () => onlySessionsWith(ctx.query, event)),
         disabled('remove-events', `Remove ${event} events`, NOT_SINGLE_EVENT),
         timingItem('timing', `Timing for ${event}…`, ctx, special, 'this'),
+        ...refold,
       ]
     }
-    const items: MenuItem[] = [timingItem('timing', 'Timing…', ctx, special, 'this')]
+    const items: MenuItem[] = [...refold, timingItem('timing', 'Timing…', ctx, special, 'this')]
     if (seg.kind === 'prefix') {
       items.push({ id: 'drop-prefix', label: "Don't replay the prefix", group: 'sol', preview: 'replace PREFIX with null',
         action: { type: 'edit', edit: dropPrefix(ctx.query) } })

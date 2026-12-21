@@ -2,8 +2,9 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { replaceUrlInPlace } from '../../hooks/replaceUrlInPlace'
 import type { ResultTab } from './ResultTabs'
+import type { LayoutMode } from '../stream/sequenceLayout'
 
-/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`). */
+/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`). */
 export type EditorUrlState = {
   sol?: string
   speed: number
@@ -12,6 +13,8 @@ export type EditorUrlState = {
   example?: string
   /** How many preview pages are loaded; a refresh or shared link refetches that many. */
   pages: number
+  /** How the Examples and Barcode rows are laid out (default `both`: fold the edges and align the first tags). */
+  layout: LayoutMode
 }
 
 /** A link longer than this leaves `sol` out. */
@@ -20,7 +23,8 @@ export const MAX_URL_CHARS = 6000
 export const MAX_RESTORED_PAGES = 20
 
 const TABS: readonly ResultTab[] = ['examples', 'sunburst', 'barcode']
-const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages'] as const
+const LAYOUTS: readonly LayoutMode[] = ['full', 'fold', 'align', 'both']
+const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout'] as const
 
 export function parseEditorSearch(search: string): EditorUrlState {
   const p = new URLSearchParams(search)
@@ -29,6 +33,7 @@ export function parseEditorSearch(search: string): EditorUrlState {
   const tab = p.get('tab')
   const sol = p.get('sol')
   const example = p.get('example')
+  const layout = p.get('layout')
   return {
     ...(sol ? { sol } : {}),
     speed: p.has('speed') && Number.isFinite(speed) && speed > 0 ? speed : 1,
@@ -37,6 +42,7 @@ export function parseEditorSearch(search: string): EditorUrlState {
     ...(example ? { example } : {}),
     // not capped here: a write of another key must keep it (the scroll offset was saved under it); restore caps it
     pages: Number.isFinite(pages) && pages >= 1 ? pages : 1,
+    layout: LAYOUTS.includes(layout as LayoutMode) ? (layout as LayoutMode) : 'both',
   }
 }
 
@@ -54,6 +60,7 @@ export function applyEditorSearch(search: string, s: EditorUrlState): { search: 
     if (s.tab !== 'examples') p.set('tab', s.tab)
     if (s.example) p.set('example', s.example)
     if (s.pages > 1) p.set('pages', String(s.pages))
+    if (s.layout !== 'both') p.set('layout', s.layout)
     const q = p.toString()
     return q ? `?${q}` : ''
   }

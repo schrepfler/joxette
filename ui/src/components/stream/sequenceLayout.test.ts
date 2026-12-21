@@ -87,7 +87,7 @@ describe('layoutSequences', () => {
   })
 
   it('returns an empty layout for zero examples', () => {
-    expect(layoutSequences([], colors, none)).toEqual({ rows: [], width: 0, height: 0, metrics: CHIP_METRICS })
+    expect(layoutSequences([], colors, none)).toEqual({ rows: [], width: 0, height: 0, metrics: CHIP_METRICS, alignX: null })
   })
 })
 
@@ -264,5 +264,135 @@ describe('row subsets, recorded view and barcode', () => {
     expect(layout.rows[1].y).toBe(14)
     expect(hitTest(layout, 10, 14 + 6)).toEqual({ kind: 'row', row: 1 })
     expect(hitTest(layout, b.x + 1, 6)).toEqual(b.el)
+  })
+})
+
+describe('layout modes', () => {
+  const tc = buildTagColors(['A', 'B'])
+  /** `pre` prefix events, tags A×a then B×b, `suf` suffix events; one second apart. */
+  function shaped(id: string, pre: number, suf: number, a = 2, b = 1): SolSequenceExample {
+    const events = [
+      ...Array.from({ length: pre }, (_, i) => `p${i}`), ...Array(a).fill('A'), ...Array(b).fill('B'),
+      ...Array.from({ length: suf }, (_, i) => `s${i}`),
+    ]
+    const segments: SolSegment[] = []
+    if (pre > 0) segments.push(seg('prefix', null, null, 0, pre))
+    segments.push(seg('tag', 'A', 0, pre, pre + a), seg('tag', 'B', 1, pre + a, pre + a + b))
+    if (suf > 0) segments.push(seg('suffix', null, null, pre + a + b, events.length))
+    return {
+      ...example(id), events, segments,
+      timestamps: events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()),
+    }
+  }
+  const labels = (ex: SolSequenceExample[], opts: Parameters<typeof layoutSequences>[3], r = 0) =>
+    layoutSequences(ex, tc, none, opts).rows[r].chips.map(c => (c.el.kind === 'fold' ? `fold:${c.label}` : c.label))
+  const firstTagX = (l: ReturnType<typeof layoutSequences>, r: number) => l.rows[r].chips.find(c => c.label === 'A')!.x
+
+  it('fullModeIsUnchanged', () => {
+    const exs = [example('1'), shaped('2', 5, 4)]
+    expect(layoutSequences(exs, colors, none, { mode: 'full' })).toEqual(layoutSequences(exs, colors, none))
+    expect(layoutSequences(exs, colors, none).alignX).toBeNull()
+  })
+
+  it('neverFoldsAGapAsTheSuffixWhenTheLaterTagIsPastTheCap', () => {
+    // A, then a gap running to the end of the returned events: tag B lies past the server's event cap.
+    const ex = shaped('e', 0, 0, 2, 0)
+    ex.events = ['A', 'A', ...Array.from({ length: 10 }, (_, i) => `g${i}`)]
+    ex.segments = [seg('tag', 'A', 0, 0, 2), seg('gap', null, 1, 2, 12)]
+    ex.timestamps = ex.events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString())
+    const chips = layoutSequences([ex], tc, none, { mode: 'both' }).rows[0].chips
+    expect(chips.some(c => c.el.kind === 'fold' && c.el.edge !== undefined)).toBe(false)
+    // the user's own gap fold still applies
+    const gapFolded = layoutSequences([ex], tc, new Set([1]), { mode: 'both' }).rows[0].chips
+    expect(gapFolded.filter(c => c.el.kind === 'fold').map(c => c.el.kind === 'fold' && c.el.edge)).toEqual([undefined])
+  })
+
+  it('foldsALongPrefixAndSuffix', () => {
+    const l = layoutSequences([shaped('e', 312, 40)], tc, none, { mode: 'fold' })
+    const chips = l.rows[0].chips
+    expect(chips.map(c => c.el.kind === 'fold' ? 'fold' : c.label)).toEqual(['fold', 'A', 'A', 'B', 'fold'])
+    expect(chips[0].label).toMatch(/^⋯ 312 events · /)
+    expect(chips[4].label).toMatch(/^⋯ 40 events · /)
+    expect(chips[0].el).toEqual({ kind: 'fold', row: 0, segment: -1, edge: 'prefix' })
+    expect(chips[4].el).toEqual({ kind: 'fold', row: 0, segment: -1, edge: 'suffix' })
+    expect(chips[0].w).toBe(CHIP_METRICS.foldW)
+    expect(chips[0].ariaLabel).toBe('folded prefix, 312 events, entity e')
+    expect(elementKey(chips[0].el)).toBe('fold:0:-1:eprefix')
+    // Header bars cover only drawn chips: no prefix/suffix bar, tag bars start after the fold.
+    expect(l.rows[0].bars.map(b => b.label)).toEqual(['A', 'B'])
+    expect(l.rows[0].bars[0].x).toBe(chips[1].x)
+  })
+
+  it.each([
+    ['fold', 3, ['p0', 'p1', 'p2', 'A']],
+    ['fold', 4, ['fold:⋯ 4 events · 3s', 'A']],
+    ['both', 5, ['p0', 'p1', 'p2', 'p3', 'p4', 'A']],
+    ['both', 6, ['fold:⋯ 4 events · 3s', 'p4', 'p5', 'A']],
+  ] as const)('foldThreshold %s prefix %i', (mode, pre, head) => {
+    const got = labels([shaped('e', pre, 0)], { mode })
+    expect(got.slice(0, head.length)).toEqual(head)
+  })
+
+  it('openEdgesUnfold', () => {
+    const got = labels([shaped('e', 5, 5)], { mode: 'fold', openEdges: new Set(['prefix'] as const) })
+    expect(got.slice(0, 5)).toEqual(['p0', 'p1', 'p2', 'p3', 'p4'])
+    expect(got[got.length - 1]).toMatch(/^fold:⋯ 5 events/)
+  })
+
+  it.each(['align', 'both'] as const)('alignsFirstTags %s', (mode) => {
+    const l = layoutSequences([shaped('a', 0, 0), shaped('b', 1, 0), shaped('c', 40, 0)], tc, none, { mode })
+    const xs = [0, 1, 2].map(r => firstTagX(l, r))
+    expect(new Set(xs).size).toBe(1)
+    expect(l.alignX).toBe(xs[0])
+    expect(l.width).toBeGreaterThanOrEqual(l.alignX! + 3 * STEP)
+    // bars move with their chips
+    expect(l.rows[0].bars[0].x).toBe(xs[0])
+  })
+
+  it('unmatchedRowsAreFull', () => {
+    const plain = { ...example('u'), segments: [] as SolSegment[] }
+    const both = layoutSequences([plain, shaped('m', 10, 0)], tc, none, { mode: 'both' })
+    const full = layoutSequences([plain], tc, none)
+    expect(both.rows[0].chips).toEqual(full.rows[0].chips)
+    expect(both.alignX).toBe(firstTagX(both, 1))
+    expect(layoutSequences([plain], tc, none, { mode: 'both' }).alignX).toBeNull()
+  })
+
+  it('recordedPrefixWithRemovedRecords', () => {
+    // recorded: n0 n1 x(removed) n2 n3 n4 A B; replayed drops x.
+    const names = ['n0', 'n1', 'x', 'n2', 'n3', 'n4', 'A', 'B']
+    const events = ['n0', 'n1', 'n2', 'n3', 'n4', 'A', 'B']
+    const ex: SolSequenceExample = {
+      ...example('r'), events, sources: [0, 1, 3, 4, 5, 6, 7], recorded: recordedOf(names),
+      segments: [seg('prefix', null, null, 0, 5), seg('tag', 'A', 0, 5, 6), seg('tag', 'B', 1, 6, 7)],
+      timestamps: events.map(() => '2026-01-01T00:00:00Z'),
+    }
+    const chips = layoutSequences([ex], tc, none, { view: 'recorded', mode: 'fold' }).rows[0].chips
+    const folds = chips.filter(c => c.el.kind === 'fold')
+    expect(folds).toHaveLength(1)
+    expect(folds[0].label).toMatch(/^⋯ 6 events · /)
+    expect(chips.map(c => c.label).slice(1)).toEqual(['A', 'B'])
+  })
+
+  it('tagPastTheEventCap', () => {
+    const ex = shaped('cap', 10, 0)
+    const capped = { ...ex, events: ex.events.slice(0, 10), timestamps: ex.timestamps.slice(0, 10) }
+    const l = layoutSequences([capped], tc, none, { mode: 'both' })
+    expect(l.rows[0].chips).toEqual(layoutSequences([capped], tc, none).rows[0].chips)
+    expect(l.alignX).toBeNull()
+  })
+
+  it('edgeFoldsAreFocusableAndHitTested', () => {
+    const l = layoutSequences([shaped('e', 10, 10)], tc, none, { mode: 'fold' })
+    const fold = l.rows[0].chips[0].el
+    const r = rectOf(l, fold)
+    expect(hitTest(l, r.x + 1, r.y + 1)).toEqual(fold)
+    expect(moveFocus(l, fold, 'ArrowRight')).toMatchObject({ kind: 'bar' })
+    expect(moveFocus(l, fold, 'End')).toEqual({ kind: 'fold', row: 0, segment: -1, edge: 'suffix' })
+  })
+
+  it('barcodeMetrics', () => {
+    const l = layoutSequences([shaped('e', 20, 0)], tc, none, { mode: 'both', metrics: BARCODE_METRICS })
+    expect(l.rows[0].chips[0].w).toBe(13)
   })
 })

@@ -79,7 +79,18 @@ function pagedFor(query: string, cursor: string | null) {
   }
 }
 
-async function setup(page: Page, opts: { paged?: boolean } = {}): Promise<Mock> {
+/** `ex` (o-2: one prefix event, then search, view, paid) with `n` prefix events. */
+function withPrefix(ex: ReturnType<typeof examplesFor>['examples'][number], n: number) {
+  const pre = Array.from({ length: n }, (_, i) => `p${i}`)
+  const events = [...pre, 'search', 'view', 'paid']
+  return {
+    ...ex, events, timestamps: iso(events.map((_, i) => i % 60)),
+    segments: [seg('prefix', null, null, 0, n), seg('tag', 'search', 0, n, n + 1), seg('gap', null, 1, n + 1, n + 2), seg('tag', 'paid', 2, n + 2, n + 3)],
+    recorded: rec(events), sources: events.map((_, i) => i), offsetsMs: events.map((_, i) => i * 1000), recordedKept: events.map(() => true),
+  }
+}
+
+async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number } = {}): Promise<Mock> {
   const m: Mock = { examples: [], creates: [], updates: [], estimates: [], replays: [] }
   const t0 = Date.now()
   let stored: Record<string, unknown> | null = null
@@ -93,7 +104,9 @@ async function setup(page: Page, opts: { paged?: boolean } = {}): Promise<Mock> 
   await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
     const { query, cursor } = r.request().postDataJSON() as { query: string; cursor?: string | null }
     m.examples.push({ query, at: Date.now() - t0, cursor: cursor ?? null })
-    return r.fulfill({ json: opts.paged ? pagedFor(query, cursor ?? null) : examplesFor(query) })
+    const json = opts.paged ? pagedFor(query, cursor ?? null) : examplesFor(query)
+    if (opts.longPrefix) json.examples[1] = withPrefix(json.examples[1], opts.longPrefix)
+    return r.fulfill({ json })
   })
   await page.route(`${API}/v1/streams**`, async (r) => {
     const req = r.request()
@@ -172,8 +185,9 @@ test('stream editor: preview, edits, keyboard, save and replay', async ({ page }
 
   // Right-click the gap bar; the menu offers its timing.
   const box = (await page.getByTestId('sequence-canvas').boundingBox())!
-  // search chip at HEADER_W (64 wide), the gap's bar starts one step later.
-  await page.mouse.click(box.x + HEADER_W + CHIP_STEP + 20, box.y + BAR_TOP + 5, { button: 'right' })
+  // Fold + align (the default) lines o-1's search up with o-2's, after o-2's one prefix event: search chip at
+  // HEADER_W + one step (64 wide), the gap's bar starts one step later.
+  await page.mouse.click(box.x + HEADER_W + 2 * CHIP_STEP + 20, box.y + BAR_TOP + 5, { button: 'right' })
   await page.getByRole('menuitem', { name: /Timing for this gap/ }).click()
   const panel = page.getByRole('dialog', { name: 'Timing' })
   await panel.getByRole('radio', { name: 'Cap at' }).check()
@@ -309,4 +323,40 @@ test('a pasted link with sol= previews that query', async ({ page }) => {
   expect(m.examples[0].query).toBe(sol)
   expect(await editorText(page)).toContain('match paid >> * >> search')
   await expect(page.getByRole('tab', { name: 'Barcode' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('fold + align keeps the first tag of a long-prefix row in view; Full scrolls it out', async ({ page }) => {
+  const m = await setup(page, { longPrefix: 300 })
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  const canvas = page.getByTestId('sequence-canvas')
+  await expect(canvas).toHaveAttribute('data-align-x', /\d+/)
+  const alignX = Number(await canvas.getAttribute('data-align-x'))
+  const view = () => scroller(page).evaluate((el) => ({ left: el.scrollLeft, width: el.clientWidth }))
+  await expect.poll(async () => { const v = await view(); return alignX >= v.left + HEADER_W && alignX + CHIP_STEP <= v.left + v.width }).toBe(true)
+
+  await page.getByRole('group', { name: 'Row layout' }).getByRole('button', { name: 'Full', exact: true }).click()
+  await expect(page).toHaveURL(/[?&]layout=full(&|$)/)
+  await expect(canvas).not.toHaveAttribute('data-align-x')
+  const v = await view()
+  // o-2's first tag now follows its 300 prefix chips
+  expect(v.left + v.width).toBeLessThan(HEADER_W + 300 * CHIP_STEP)
+})
+
+test('under align, a reload restores the scroll offset the align scroll would otherwise overwrite', async ({ page }) => {
+  const m = await setup(page, { paged: true, longPrefix: 300 })
+  await page.goto('/streams/new?entityType=order&layout=align')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+  await scroller(page).evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await expect.poll(() => m.examples.length).toBe(2)
+  await expect(page).toHaveURL(/[?&]pages=2(&|$)/)
+  await scroller(page).evaluate((el) => { el.scrollTop = 600; el.dispatchEvent(new Event('scroll')) })
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
+
+  // a reload refetches page by page: page 1's align scroll fires a scroll event before the offset is restored
+  await page.reload()
+  await expect.poll(() => m.examples.length).toBe(4)
+  await expect.poll(() => rowsDrawn(page)).toBe('60')
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
 })

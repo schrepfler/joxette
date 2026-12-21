@@ -125,7 +125,7 @@ a wavy error squiggle only in compressed screenshots.
 Gaps, most important first, each with the direction we are looking at:
 
 1. **Preview speed. Done 2026-12-21** (`sol-preview-batched-loading`: pages of 100 entities in one batched
-   query on `solQueryExecutor`, narrow field plan, snapshot-keyed page cache; warm 100 sequences 0.21 s, 500 sequences
+   query on `solQueryExecutor`, narrow field plan, page cache (pages expire 60 s after load, per-page partials after 10 min unread, both dropped on erasure); cursor scrolling replaced "Load next 100" (`sol-preview-cursor-scroll`); warm 100 sequences 0.21 s, 500 sequences
    0.34 s warm and 2.6 s cold, was ~12 s and 78 s–2.5 min; see `docs/benchmarks/2026-12-21-sol-preview-loading.md`).
    Text below is the analysis that led to it. Motif updates as you type; ours takes ~12 s for 100 sequences and
    78 s–2.5 min for 500, so live preview doesn't work on real data. Measured: 18 of 20 stack samples
@@ -210,3 +210,49 @@ Gaps, most important first, each with the direction we are looking at:
 
 Also seen in the same run, not Motif-related: Play at ×1 over sessions spanning days
 (3316 h) shows nothing moving; a default speed fitted to the session length would help.
+
+## Deferred minors — preview batched loading (2026-12-21)
+
+Server (`StreamSequenceLoader`, `SolFieldPlan`, `IndexFieldColumns`, `SequencePageCache`, `SolIndexFields`):
+- A payload key literally named `ix_foo` with no index field of that name is never fetched in the narrow plan, so narrow and full loads diverge for it (document or fetch it).
+- Lower-case `nan`/`inf` in a payload key the query doesn't read still diverges: the full load keeps only `value_raw`, the narrow load keeps the picked fields.
+- `SolFieldPlan.key()` separators could collide with odd payload keys; a `listSources` failure surfaces as `IllegalStateException`.
+- `loadPage` / `countEntities` don't retry transient object-store errors (entity loads do).
+- `TRY(decode(...)::JSON)` is evaluated up to 4× per row; the arm-I predicate repeats ~7× per row with its own binds; the `needsRaw` re-read builds one OR clause per affected row; `java.sql.Array` isn't freed.
+- A narrow plan with any VALUE-source `ix_` field loads the full `kafka_value` for every arm-F row (could be limited to topics with a VALUE field).
+- `stamps.current()` may refresh on the caller thread through the timeline's executor (10 s, outside the SOL budget and retry).
+- Concurrent identical page loads both hit storage (check-then-put); revisit with Caffeine `AsyncCache`. The same race can cache pre-erasure data for ≤ 60 s in a microsecond window (re-check the generation after `put`).
+- An erasure that outlives its request (503 `erasure-running` not repeated, an interrupted retention drain) invalidates the cache before its commit; publish `EntityRowsRemoved` again when the drain completes.
+- A snapshot restore doesn't invalidate the preview cache.
+- `replay-estimate` runs on `solReplayQueryExecutor` and can delay a running replay.
+- `pageSize <= 0` isn't validated; a missing entity table logs a WARN with SQL before the loader swallows it.
+- `SolIndexFields` wraps `SQLException` as `IllegalStateException` (generic 500); `sol-fields` OpenAPI: 404 schema inferred wrongly, 200 has none.
+- The single-entity replay estimate does an extra full load to count messages (pre-existing); a `statements == null` fallback returns empty `ix_` dims silently.
+
+UI:
+- A late `sol-fields` response rebuilds the CodeMirror state and drops undo history.
+- `sol-fields` 404 is retried 3× by React Query.
+
+Tests and docs:
+- No walker test reaches `IfExpr` (unreachable from the parser); `SolFieldPlanTest` doesn't assert `ixByTopic` for whole events + `ix_`, nor `key()` changing with an expression; exactness test lacks a KEY-source field and an explicit JSON null; no tests for `loadEntities` on a missing table or for keys needing escaping; the one-arg test constructor leaves the SOL executor null; no test for full-run vs narrow-run disagreement in examples; no `ix_` completion assertion in the e2e.
+- `docs/stream-timeline.md` executor paragraph should state exactly which loads retry (replay single-entity 5 min per attempt; preview example reloads retry; page scans and counts don't); the benchmark doc cites the follow-ups doc for numbers that are in the design spec; the SOL spec doesn't explain arm I/F.
+
+## Deferred minors — preview cursor scroll (2026-12-21)
+
+Server (`SolScanPartial`, `PreviewCursor`, `SolMatchService.previewPage`, `SequencePageCache`):
+- Each cached partial keeps the replayed/recorded sunburst steps of its matched sequences (≤ 100 per page); measure.
+- `PreviewCursor.decode` turns a missing signing key (`IllegalStateException`) into a 400 invalid-cursor; no test edits the payload while keeping the old signature.
+- A blank `cursor` is a 400 while a missing one is the first page; `cursor`/`includeUnmatched` without `paged` silently run count mode.
+- Cosmetic: misaligned continuation lines in `SolMatchService`, a stray blank line in `SequencePageCache`, a stale "links" test name.
+
+UI (`editorUrlState`, `useStreamPreview`, `StreamEditor`, `SequenceCanvas`):
+- After a refresh, the saved scroll offset can be applied to a different query's rows (it is re-saved under the new key).
+- A cursor rejected during restore brings back only page 1; restore after a failed first page applies to whichever query succeeds first.
+- The "query omitted from the link" notice is lost on reload; clearing `sol` with `undefined` while omitted leaves the notice on (the editor clears with `''`).
+- Restoring or clamping `scrollTop` fires a scroll event counted as a user scroll (≤ 1 extra request, resets the auto-load count).
+- `navigate({ href })` on stream creation round-trips the search through the router's JSON parser (an `example` id like `1.50` becomes `1.5`, selection lost); the router also canonicalises number-like values on first mount.
+- The unmount flush of the pending `sol` write compares only the pathname; a link click within 300 ms of typing loses the last edit in the old history entry.
+- Unknown URL params are re-encoded (`%20` → `+`); the 6000-character limit counts only the search string.
+- Refs assigned during render; one committed frame shows neither pending nor error; `setScroll` re-renders on every scroll event.
+- The sunburst filter misses earlier pages' examples for a node that was pruned when those pages were built (pre-existing `pathNodes` cut).
+- ESLint isn't installed in `ui/`, so the `exhaustive-deps` suppressions are unchecked; URL round-trip tests lack `& # + %`; the unmount test doesn't assert the in-flight request was aborted.
