@@ -2,6 +2,8 @@ package com.joxette.streams;
 
 import com.joxette.api.error.UpstreamUnavailableException;
 import com.joxette.api.error.ValidationException;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.index.StampRegistry;
 import com.joxette.replay.CassetteRecord;
 import com.joxette.replay.DedupPolicy;
 import com.joxette.replay.EntityRecord;
@@ -110,6 +112,9 @@ public class StreamSequenceLoader {
     private final EntityReplayService entities;
     private final Statements statements;
     private final LongConsumer backoff;
+    /** The metadata index's stamps; null = {@code ix_} dims always come from the extractor. */
+    private final StampRegistry stamps;
+    private final JoxetteProperties.Index index;
     /** Last bucket count seen per entity type: the rows statement prunes with it and checks it. */
     private final Map<String, Integer> bucketCounts = new ConcurrentHashMap<>();
 
@@ -118,15 +123,28 @@ public class StreamSequenceLoader {
         this(entities, (Statements) null, TopicReplayService::sleepBackoff);
     }
 
-    @Autowired
-    public StreamSequenceLoader(EntityReplayService entities, @Qualifier("solQueryExecutor") StreamQueryExecutor sol) {
+    /** Without the index: {@code ix_} dims always come from the extractor (tests). */
+    public StreamSequenceLoader(EntityReplayService entities, StreamQueryExecutor sol) {
         this(entities, sol == null ? null : on(sol), TopicReplayService::sleepBackoff);
     }
 
+    @Autowired
+    public StreamSequenceLoader(EntityReplayService entities, @Qualifier("solQueryExecutor") StreamQueryExecutor sol,
+                                StampRegistry stamps, JoxetteProperties properties) {
+        this(entities, sol == null ? null : on(sol), TopicReplayService::sleepBackoff, stamps, properties.getIndex());
+    }
+
     StreamSequenceLoader(EntityReplayService entities, Statements statements, LongConsumer backoff) {
+        this(entities, statements, backoff, null, null);
+    }
+
+    StreamSequenceLoader(EntityReplayService entities, Statements statements, LongConsumer backoff, StampRegistry stamps,
+                         JoxetteProperties.Index index) {
         this.entities = entities;
         this.statements = statements;
         this.backoff = backoff;
+        this.stamps = stamps;
+        this.index = index;
     }
 
     private static Statements on(StreamQueryExecutor sol) {
@@ -298,8 +316,11 @@ public class StreamSequenceLoader {
     /** The rows of one load and, when asked for, the type's configured bucket count. */
     private record Rows(int configuredBuckets, List<LoadedSequence> sequences) {}
 
-    /** A loaded row; {@code needsRaw} when a picked value is JSON that DuckDB reads but the payload mapper rejects. */
-    private record Row(EntityRecord record, boolean needsRaw) {}
+    /**
+     * A loaded row and its {@code ix_} dims; {@code needsRaw} when a picked value is JSON that DuckDB reads but the
+     * payload mapper rejects.
+     */
+    private record Row(EntityRecord record, boolean needsRaw, Map<String, Object> ixDims) {}
 
     /**
      * All events of {@code ids} in one statement, grouped by entity in {@code entity_id} order. Matches the per-entity
@@ -327,6 +348,8 @@ public class StreamSequenceLoader {
         } else {
             sql.append("kafka_value");
         }
+        IndexFieldColumns ix = IndexFieldColumns.of(plan, "entity_" + entityType, indexSnapshot());
+        ix.appendColumns(sql, binds);
         sql.append(" FROM ").append(table(entityType));
         appendEntityFilter(sql, binds, entityType, ids, bucketCount, o);
         sql.append(QUALIFY_LATEST_COPY);
@@ -348,20 +371,30 @@ public class StreamSequenceLoader {
                 if (withConfig) configured = rs.getInt("cfg_buckets");
                 if (rs.getString("entity_id") == null) continue;   // the config row of an empty result
                 if (!narrow) {
-                    out.add(new Row(record(rs, encode(rs.getBytes("kafka_value"))), false));
+                    byte[] raw = rs.getBytes("kafka_value");
+                    EntityRecord r = record(rs, encode(raw));
+                    out.add(new Row(r, false, ixDims(ix, rs, r, raw)));
                 } else {
                     String value = value(rs, plan.payloadKeys(), picks);
-                    out.add(value == null && rs.getBoolean("v_obj")
-                            ? new Row(record(rs, null), true) : new Row(record(rs, value), false));
+                    boolean needsRaw = value == null && rs.getBoolean("v_obj");
+                    EntityRecord r = record(rs, needsRaw ? null : value);
+                    out.add(new Row(r, needsRaw, ixDims(ix, rs, r, null)));
                 }
             }
             return new Fetched(configured, out);
         }, budget);
         List<EntityRecord> records = withRawValues(entityType, ids, bucketCount, o, fetched.rows(), budget);
-        Map<String, List<EntityRecord>> byEntity = new LinkedHashMap<>();
-        for (EntityRecord r : records) byEntity.computeIfAbsent(r.entityId(), k -> new ArrayList<>()).add(r);
+        Map<String, LoadedSequence> byEntity = new LinkedHashMap<>();
+        for (int i = 0; i < records.size(); i++) {
+            EntityRecord r = records.get(i);
+            LoadedSequence s = byEntity.computeIfAbsent(r.entityId(),
+                    k -> new LoadedSequence(k, new ArrayList<>(), new ArrayList<>()));
+            s.records().add(r);
+            s.ixDims().add(fetched.rows().get(i).ixDims());
+        }
         List<LoadedSequence> out = new ArrayList<>(byEntity.size());
-        byEntity.forEach((id, rs) -> out.add(new LoadedSequence(id, rs, ixDims(rs, plan))));
+        byEntity.values().forEach(s -> out.add(new LoadedSequence(s.entityId(), List.copyOf(s.records()),
+                Collections.unmodifiableList(s.ixDims()))));
         return new Rows(fetched.configured(), out);
     }
 
@@ -418,9 +451,19 @@ public class StreamSequenceLoader {
         appendWindow(sql, binds, o);
     }
 
-    /** The {@code ix_} dims of each record: none are read yet (index fields come with {@code IndexFieldColumns}). */
-    private static List<Map<String, Object>> ixDims(List<EntityRecord> records, SolFieldPlan plan) {
-        return Collections.nCopies(records.size(), Map.of());
+    /** A row's {@code ix_} dims; {@code raw} is its whole value when the projection loaded it (full plan). */
+    private static Map<String, Object> ixDims(IndexFieldColumns ix, ResultSet rs, EntityRecord r, byte[] raw)
+            throws SQLException {
+        return ix.any() ? ix.dims(rs, r, raw) : Map.of();
+    }
+
+    /**
+     * The registry snapshot {@code ix_} dims may read the index under, or null (every row through the extractor):
+     * reads need both {@code joxette.index.enabled} and {@code joxette.index.read-enabled}, as the timeline's do.
+     */
+    private StampRegistry.Snapshot indexSnapshot() {
+        if (stamps == null || index == null || !index.isEnabled() || !index.isReadEnabled()) return null;
+        return stamps.current();
     }
 
     /** As the per-entity replay returns it (through {@code ReplayMessage}): no headers is {@code null}, not empty. */
