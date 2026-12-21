@@ -8,6 +8,7 @@ import com.sol.model.Event;
 import com.sol.model.Sequence;
 import com.sol.model.Tag;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -28,6 +29,7 @@ public final class SolEngine {
         // Captured right after each MATCH rather than read off the final MATCHED tag:
         // a later REPLACE can shrink MATCHED to nothing without undoing the match.
         boolean matched = false;
+        recomputeDt(input);
 
         for (SolOperation op : operations) {
             state = switch (op) {
@@ -46,6 +48,7 @@ public final class SolEngine {
                     state.sequences().stream().filter(Objects::nonNull).toList(),
                     state.tags(),
                     state.nulls());
+            state.sequences().forEach(SolEngine::recomputeDt);
         }
 
         // Collapse multiple sequences (after split+combine) back into one for result.
@@ -60,6 +63,7 @@ public final class SolEngine {
                     : input.dims();
             finalSeq = mergeTo(input.id(), state.sequences(), finalDims);
         }
+        recomputeDt(finalSeq);
 
         return new SolResult(finalSeq, state.tags(), matched, List.copyOf(state.nulls()));
     }
@@ -149,13 +153,14 @@ public final class SolEngine {
         for (Sequence seq : state.sequences()) {
             EvalContext ctx = new EvalContext(seq, state.tags());
             Object value = ExpressionEvaluator.eval(op.expression(), ctx);
+            applySetTarget(op.target(), value, seq, state.tags(), ctx);
             nulls.addAll(ctx.unexpectedNulls());
-            applySetTarget(op.target(), value, seq, state.tags());
         }
         return new State(state.sequences(), state.tags(), nulls);
     }
 
-    private static void applySetTarget(String target, Object value, Sequence seq, Map<String, Tag> tags) {
+    private static void applySetTarget(String target, Object value, Sequence seq, Map<String, Tag> tags,
+                                       EvalContext ctx) {
         // "seq_dim" — sequence-level dimension
         if (!target.contains(".")) {
             seq.setDim(target, value);
@@ -179,16 +184,42 @@ public final class SolEngine {
             to   = tag.from() + bounds[1];
         }
 
-        switch (value) {
-            case List<?> list -> {
-                int len = to - from;
-                for (int i = 0; i < len && i < list.size(); i++)
-                    seq.get(from + i).setDim(dimName, list.get(i));
+        if (value instanceof List<?> list) {
+            int len = to - from;
+            for (int i = 0; i < len && i < list.size(); i++)
+                setEventDim(seq.get(from + i), dimName, list.get(i), target, ctx);
+        } else {
+            for (int i = from; i < to; i++)
+                setEventDim(seq.get(i), dimName, value, target, ctx);
+        }
+    }
+
+    /** Writes one event dim; {@code pace} is coerced to a non-negative Duration (null = unset). */
+    private static void setEventDim(Event e, String dim, Object value, String target, EvalContext ctx) {
+        if (!Event.DIM_PACE.equals(dim)) {
+            e.setDim(dim, value);
+            return;
+        }
+        Duration pace = switch (value) {
+            case null       -> null;
+            case Duration d -> d;
+            case Number n   -> Duration.ofMillis(Math.round(n.doubleValue()));
+            default         -> {
+                ctx.recordNull("set " + target, "pace must be a Duration or a number of milliseconds, got "
+                        + value.getClass().getSimpleName());
+                yield e.dim(dim) instanceof Duration old ? old : null;
             }
-            default -> {
-                for (int i = from; i < to; i++)
-                    seq.get(i).setDim(dimName, value);
-            }
+        };
+        e.setDim(dim, pace == null || !pace.isNegative() ? pace : Duration.ZERO);
+    }
+
+    /** {@code dt[0] = 0}, {@code dt[i] = max(0, ts[i] - ts[i-1])} over the sequence as it stands. */
+    private static void recomputeDt(Sequence seq) {
+        Instant prev = null;
+        for (Event e : seq.events()) {
+            Duration dt = prev == null || e.ts() == null ? Duration.ZERO : Duration.between(prev, e.ts());
+            e.setDim(Event.DIM_DT, dt.isNegative() ? Duration.ZERO : dt);
+            if (e.ts() != null) prev = e.ts();
         }
     }
 
@@ -197,6 +228,7 @@ public final class SolEngine {
     // -----------------------------------------------------------------------
 
     private static State applyReplace(ReplaceOp op, State state) {
+        List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
         List<Sequence> out = new ArrayList<>();
         Map<String, Tag> newTags = new LinkedHashMap<>(state.tags());
 
@@ -218,8 +250,9 @@ public final class SolEngine {
             EvalContext ctx = new EvalContext(newSeq, newTags);
             for (var entry : op.dimAssignments().entrySet()) {
                 Object v = ExpressionEvaluator.eval(entry.getValue(), ctx);
-                applySetTarget(entry.getKey(), v, newSeq, newTags);
+                applySetTarget(entry.getKey(), v, newSeq, newTags, ctx);
             }
+            nulls.addAll(ctx.unexpectedNulls());
             out.add(newSeq);
             int delta = replacement.size() - tag.length();
             if (delta != 0) {
@@ -236,7 +269,7 @@ public final class SolEngine {
             }
             newTags.put(op.tagName(), new Tag(op.tagName(), tag.from(), tag.from() + replacement.size()));
         }
-        return new State(out, newTags, state.nulls());
+        return new State(out, newTags, nulls);
     }
 
     private static List<Event> buildReplacement(ReplaceOp op, Tag tag, Sequence seq, Map<String, Tag> tags) {
@@ -251,7 +284,8 @@ public final class SolEngine {
                         result.add(new Event(eventName, baseTs));
                 case SolOperation.ReplacementElement.CopyTag(var newTagName, var srcTagName) -> {
                     Tag src = tags.get(srcTagName);
-                    if (src != null) result.addAll(src.events(seq));
+                    if (src != null)
+                        for (Event e : src.events(seq)) result.add(new Event(e.name(), e.ts(), e.dims()));
                 }
             }
         }

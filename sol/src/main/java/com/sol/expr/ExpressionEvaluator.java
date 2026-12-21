@@ -198,8 +198,9 @@ public final class ExpressionEvaluator {
                 default        -> ctx.recordNull("not", "non-boolean operand");
             };
             case "-" -> switch (v) {
-                case Number n -> -n.doubleValue();
-                default       -> ctx.recordNull("negate", "non-numeric operand");
+                case Number n   -> -n.doubleValue();
+                case Duration d -> d.negated();
+                default         -> ctx.recordNull("negate", "non-numeric operand");
             };
             default -> ctx.recordNull("unary '" + op + "'", "unknown operator");
         };

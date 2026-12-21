@@ -50,6 +50,37 @@ Labels assigned to one or more consecutive events within a sequence by a MATCH o
 | `start` | Sequence boundary anchor (before first event) |
 | `end` | Sequence boundary anchor (after last event) |
 
+### Timing
+
+Two event dims control how a sequence is replayed.
+
+- **`dt`** (delta t, read-only) — the time since the previous event of the
+  sequence *as it stands*: `dt[0] = 0s`, `dt[i] = max(0, ts[i] − ts[i−1])`, a
+  Duration. The engine recomputes it before the first operation, after every
+  operation, and on the final sequence. Removing events never shortens a replay
+  ("keep the clock"): the next kept event's `dt` spans the removed ones. An event
+  moved before an earlier-timestamped one gets `dt = 0s`.
+- **`pace`** — the replay wait before this event, set only by SOL
+  (`set Tag.pace = …`). A Duration or a number of milliseconds; negative becomes
+  `0s`, `null` unsets it. Any other value is recorded as an unexpected null and
+  leaves the dim unchanged. `pace` stays with its event through later operations,
+  and a copied event (`replace X with X >> X`) carries its own `pace`.
+
+Copies made by `replace` are separate events: setting a dim on one copy doesn't
+change the other.
+
+```
+match A(a) >> B(b) >> C(c)
+replace C with C >> A     // copy A after C
+replace A with null       // remove the original: order b, c, a; a.dt = 0s
+```
+
+### Reserved dims
+
+`name`, `ts`, `topic`, `partition`, `offset`, `recorded_at`, `key`,
+`entity_id`, `message_type`, `dt` and `pace` are reserved: in Joxette they always
+win over a payload field of the same name.
+
 ---
 
 ## Operations
