@@ -74,4 +74,25 @@ class SolResultMapperTest {
             assertEquals(0, e.getValue().length(), e.getKey() + " must be empty");
         }
     }
+
+    @Test
+    void duplicateEmitsTheRecordTwice() {
+        List<EntityRecord> recs = records("a");
+        var mapped = run("match A(a)\nreplace A with A >> A", recs);
+        assertEquals(List.of(recs.get(0), recs.get(0)), mapped.records());
+    }
+
+    @Test
+    void moveEmitsTheRecordAtItsNewPosition() {
+        List<EntityRecord> recs = records("a", "b", "c");
+        var mapped = run("match A(a) >> B(b) >> C(c)\nreplace C with C >> A\nreplace A with null", recs);
+        assertEquals(List.of(recs.get(1), recs.get(2), recs.get(0)), mapped.records());
+    }
+
+    @Test
+    void syntheticEventsAreNotEmitted() {
+        List<EntityRecord> recs = records("a", "b");
+        var mapped = run("match A(a) >> B(b)\nreplace A with N(new_event)", recs);
+        assertEquals(List.of(recs.get(1)), mapped.records());
+    }
 }

@@ -51,7 +51,8 @@ public final class EntityRecordAdapter {
             try {
                 byte[] bytes = Base64.getUrlDecoder().decode(r.value());
                 Map<String, Object> valueMap = MAPPER.readValue(bytes, MAP_TYPE);
-                dims.putAll(valueMap);
+                // Reserved dims (record position, engine timing) always win over payload fields.
+                valueMap.forEach((k, v) -> { if (!Event.RESERVED_DIMS.contains(k)) dims.put(k, v); });
             } catch (Exception ignored) {
                 dims.put("value_raw", r.value());
             }

@@ -596,6 +596,21 @@ Four sources of unexpected nulls:
 | Event dimension | Any field from the message `value` JSON |
 | General cassette | No natural sequence grouping; SOL applies after grouping by `(partition, offset)` run |
 
+**Reserved dims win.** The adapter merges the decoded value's top-level fields
+into event dims, except fields named like a reserved dim (`name`, `ts`, `topic`,
+`partition`, `offset`, `recorded_at`, `key`, `entity_id`, `message_type`, `dt`,
+`pace`): a payload `offset` or `pace` never replaces the record's position or
+changes replay timing.
+
+**Events back to records.** After the pipeline, each event maps back to its
+record by `(topic, partition, offset)`:
+- a copied event is sent once per copy, so `replace X with X >> X` sends X's
+  messages twice;
+- a move is `replace Y with Y >> X` followed by `replace X with null`, in that
+  order (X's tag still points at the original until it is removed); the record
+  is sent at its new position;
+- synthetic events (`replace X with N(new_event)`) have no record and are not sent.
+
 ### Implementation Approach for Joxette
 
 1. **Query layer**: Translate a SOL query into a plan that:
