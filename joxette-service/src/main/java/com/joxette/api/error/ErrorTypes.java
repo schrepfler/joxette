@@ -22,6 +22,8 @@ public final class ErrorTypes {
     public static final URI SNAPSHOT_VERIFICATION_FAILED =
             URI.create("https://joxette.dev/problems/snapshot-verification-failed");
     public static final URI STREAM_INTERRUPTED   = URI.create("https://joxette.dev/problems/stream-interrupted");
+    public static final URI SOL_PARSE            = URI.create("https://joxette.dev/problems/sol-parse");
+    public static final URI SOL_PARAM            = URI.create("https://joxette.dev/problems/sol-param");
 
     private ErrorTypes() {}
 }

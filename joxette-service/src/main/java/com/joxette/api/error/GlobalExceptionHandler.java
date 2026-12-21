@@ -21,6 +21,9 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import com.sol.parser.SolParamException;
+import com.sol.parser.SolParseException;
+
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +69,28 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             response.header(HttpHeaders.RETRY_AFTER, Long.toString(Math.max(1, (millis + 999) / 1000)));
         }
         return response.body(body);
+    }
+
+    @ExceptionHandler(SolParseException.class)
+    public ResponseEntity<ProblemDetail> handleSolParse(SolParseException ex, HttpServletRequest request) {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+        body.setType(ErrorTypes.SOL_PARSE);
+        body.setTitle("SOL Parse Error");
+        decorate(body, ErrorCodes.SOL_PARSE, request.getRequestURI());
+        body.setProperty("position", ex.position());
+        log.debug("SOL parse error at {}: {}", ex.position(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+    }
+
+    @ExceptionHandler(SolParamException.class)
+    public ResponseEntity<ProblemDetail> handleSolParam(SolParamException ex, HttpServletRequest request) {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+        body.setType(ErrorTypes.SOL_PARAM);
+        body.setTitle("SOL Parameter Error");
+        decorate(body, ErrorCodes.SOL_PARAM, request.getRequestURI());
+        body.setProperty("param", ex.name());
+        log.debug("SOL parameter error [{}]: {}", ex.name(), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }
 
     @ExceptionHandler(SQLException.class)

@@ -40,7 +40,15 @@ public final class SolParser {
     /** Parses a SOL text into its parameter declarations and (unbound) operations. */
     public static SolProgram parseProgram(String query) {
         SolParser p = new SolParser(query);
-        List<SolOperation> ops = p.parseOperations();
+        List<SolOperation> ops;
+        try {
+            ops = p.parseOperations();
+        } catch (SolParseException e) {
+            if (e.position() >= 0) throw e;
+            SolParseException positioned = new SolParseException(e.getMessage(), p.ts.peekStart());
+            positioned.initCause(e.getCause());
+            throw positioned;
+        }
         return new SolProgram(List.copyOf(p.params), ops);
     }
 

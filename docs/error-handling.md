@@ -87,6 +87,8 @@ Content-Type: application/problem+json
 | `ERR_REQUEST_CANCELLED`    | `https://joxette.dev/problems/request-cancelled`         | 503   | The client cancelled the request (`POST /v1/timeline/requests/{id}/cancel`). Joxette has no 499; the body is best effort, the client has gone. Logged at DEBUG. |
 | `ERR_SNAPSHOT_VERIFICATION_FAILED` | `https://joxette.dev/problems/snapshot-verification-failed` | 409 | Snapshot restore completed but restored row counts did not match `snapshots.row_counts`; the catalog was already overwritten (no rollback) — backing Parquet file(s) may be corrupted or truncated. |
 | `ERR_STREAM_INTERRUPTED`   | `https://joxette.dev/problems/stream-interrupted`        | 503   | Streaming frames only: the server ended a stream before it finished (`joxette.replay.stream-timeout` elapsed, or the streaming thread was interrupted). The `detail` says which. Records already received are valid; resume after the last one. |
+| `ERR_SOL_PARSE`            | `https://joxette.dev/problems/sol-parse`                 | 400   | A SOL query does not parse. Extension `position`: character offset in the query where parsing stopped (start of the offending token, or the end of the last token at end of input), `-1` when unknown. |
+| `ERR_SOL_PARAM`            | `https://joxette.dev/problems/sol-param`                 | 400   | A SOL parameter override does not match the declared `param`s (unknown name, wrong type). Extension `param`: the offending parameter name. |
 | `ERR_INTERNAL`             | `https://joxette.dev/problems/internal`                  | 500   | Uncaught exception; the cause is logged, not returned.             |
 
 ---

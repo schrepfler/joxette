@@ -77,9 +77,11 @@ final class TokenStream {
     }
 
     void consume(String expected) {
-        String tok = next();
+        if (!hasMore()) throw new SolParseException("Unexpected end of input");
+        String tok = peek();
         if (!tok.equals(expected))
-            throw new SolParseException("Expected '" + expected + "' but got '" + tok + "'");
+            throw new SolParseException("Expected '" + expected + "' but got '" + tok + "'", peekStart());
+        pos++;
     }
 
     boolean tryConsume(String expected) {

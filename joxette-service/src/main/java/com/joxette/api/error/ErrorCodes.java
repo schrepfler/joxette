@@ -22,6 +22,8 @@ public final class ErrorCodes {
     public static final String REQUEST_CANCELLED    = "ERR_REQUEST_CANCELLED";
     public static final String SNAPSHOT_VERIFICATION_FAILED = "ERR_SNAPSHOT_VERIFICATION_FAILED";
     public static final String STREAM_INTERRUPTED   = "ERR_STREAM_INTERRUPTED";
+    public static final String SOL_PARSE            = "ERR_SOL_PARSE";
+    public static final String SOL_PARAM            = "ERR_SOL_PARAM";
 
     private ErrorCodes() {}
 }
