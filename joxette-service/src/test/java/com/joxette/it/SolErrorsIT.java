@@ -1,6 +1,8 @@
 package com.joxette.it;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.MediaType;
@@ -21,19 +23,23 @@ class SolErrorsIT {
 
     private final RestClient rest = RestClient.create();
 
-    @Test
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "match A(a >> B(b)|10",
+            "'match A(a)\nfilter A[x].y = 1'|20",
+            "'match A(a){99999999999}'|11"})
     @SuppressWarnings("unchecked")
-    void parseErrorIsPositioned400() {
+    void parseErrorIsPositioned400(String query, int position) {
         Map<String, Object> body = rest.post()
                 .uri("http://localhost:" + port + "/v1/cassettes/entities/order/sol-examples")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("query", "match A(a >> B(b)"))
+                .body(Map.of("query", query))
                 .exchange((req, res) -> {
                     assertThat(res.getStatusCode().value()).isEqualTo(400);
                     return res.bodyTo(Map.class);
                 });
         assertThat(body.get("errorCode")).isEqualTo("ERR_SOL_PARSE");
-        assertThat(body.get("position")).isEqualTo(10);
+        assertThat(body.get("position")).isEqualTo(position);
         assertThat(body.get("type")).isEqualTo("https://joxette.dev/problems/sol-parse");
     }
 

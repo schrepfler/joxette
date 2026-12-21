@@ -201,6 +201,8 @@ Tags act as arrays of matched events. Python-style slicing:
 | `Tag.dim_name` | Broadcast: list of `dim_name` values for all events in Tag |
 | `position(Tag)` | Index of Tag's first event within the full sequence |
 
+Indexes, slice bounds and quantifier bounds (`{n}`, `{n,m}`) are integer literals; an index or slice bound may be negative (counted from the end), a quantifier bound may not. Anything else (`Tag[x]`, `Tag[]`, `Tag[1.5]`, an out-of-range number) is a parse error (`400 ERR_SOL_PARSE` with its position), as is an integer literal outside the 64-bit range.
+
 #### Examples
 
 ```

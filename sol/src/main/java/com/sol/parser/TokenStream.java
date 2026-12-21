@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
  *   <li>Quoted strings {@code 'value'} (kept verbatim, including spaces and {@code //})</li>
  *   <li>Multi-char operators: {@code >>}, {@code <=}, {@code >=}, {@code !=}</li>
  *   <li>Decimal numbers {@code 1.5}, {@code 5.5s}</li>
- *   <li>Single-char operators / punctuation: {@code ( ) [ ] { } , . ^ * + ? / = < > -}</li>
+ *   <li>Single-char operators / punctuation: {@code ( ) [ ] { } , . ^ * + ? / = < > - | :}</li>
  *   <li>Identifiers / keywords / numbers (anything else non-whitespace)</li>
  * </ul>
  *
@@ -27,8 +27,8 @@ final class TokenStream {
             + "|(//[^\\n]*)"            // 2 comment (skipped)
             + "|(>>|<=|>=|!="           // 3 multi-char operators
             + "|\\d+\\.\\d+[A-Za-z]*"   //   decimal number, optionally with a duration suffix
-            + "|[()\\[\\]{},\\.^*+?/=<>\\-|]"        // single-char punctuation
-            + "|[^\\s()\\[\\]{},\\.^*+?/=<>\\-|']+)" // word token
+            + "|[()\\[\\]{},\\.^*+?/=<>\\-|:]"        // single-char punctuation
+            + "|[^\\s()\\[\\]{},\\.^*+?/=<>\\-|:']+)" // word token
     );
 
     private record Token(String text, int start, int end) {}

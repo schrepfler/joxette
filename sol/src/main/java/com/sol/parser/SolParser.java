@@ -48,6 +48,11 @@ public final class SolParser {
             SolParseException positioned = new SolParseException(e.getMessage(), p.ts.peekStart());
             positioned.initCause(e.getCause());
             throw positioned;
+        } catch (NumberFormatException | ArithmeticException e) {
+            // backstop: numbers are validated where they are read, this keeps a missed one a 400
+            SolParseException positioned = new SolParseException("invalid number: " + e.getMessage(), p.ts.lastEnd());
+            positioned.initCause(e);
+            throw positioned;
         }
         return new SolProgram(List.copyOf(p.params), ops);
     }
@@ -202,22 +207,44 @@ public final class SolParser {
         if (ts.tryConsume("?")) return Quantifier.ZERO_ONE;
         if (ts.peek().equals("{")) {
             ts.consume("{");
-            String inner = ts.nextUntil("}");
+            Integer lo = optionalInt("}", ",", false, "quantifier bound");
+            Quantifier q;
+            if (ts.tryConsume(",")) {
+                Integer hi = optionalInt("}", null, false, "quantifier bound");
+                q = new Quantifier(lo == null ? 0 : lo, hi == null ? -1 : hi);
+            } else {
+                if (lo == null) throw new SolParseException("expected a quantifier bound", ts.peekStart());
+                q = new Quantifier(lo, lo);
+            }
             ts.consume("}");
-            return parseQuantifierBraces(inner.trim());
+            return q;
         }
         return Quantifier.ONE;
     }
 
-    private Quantifier parseQuantifierBraces(String s) {
-        if (s.contains(",")) {
-            String[] parts = s.split(",", 2);
-            int lo = parts[0].isBlank() ? 0 : Integer.parseInt(parts[0].trim());
-            int hi = parts[1].isBlank() ? -1 : Integer.parseInt(parts[1].trim());
-            return new Quantifier(lo, hi);
+    /**
+     * Reads an optional integer (an optional {@code -} token when {@code signed}, then digits), or
+     * returns null when the next token is one of the two terminators.
+     *
+     * @throws SolParseException at the offending token when it is not a valid {@code int}
+     */
+    private Integer optionalInt(String end, String sep, boolean signed, String what) {
+        String tok = ts.peek();
+        if (tok.equals(end) || (sep != null && tok.equals(sep))) return null;
+        int start = ts.peekStart();
+        boolean negative = signed && ts.tryConsume("-");
+        String digits = ts.peek();
+        if (!digits.matches("\\d+")) {
+            throw new SolParseException("expected an integer " + what + " but got '" + (ts.hasMore() ? digits : "end of input") + "'",
+                    negative ? ts.peekStart() : start);
         }
-        int n = Integer.parseInt(s);
-        return new Quantifier(n, n);
+        try {
+            int v = Integer.parseInt(negative ? "-" + digits : digits);
+            ts.next();
+            return v;
+        } catch (NumberFormatException e) {
+            throw new SolParseException(what + " out of range: " + (negative ? "-" : "") + digits, start);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -441,8 +468,12 @@ public final class SolParser {
                 String sfx = ts.peek();
                 Duration dur = parseDurationSuffix(n, sfx);
                 if (dur != null) { ts.next(); return new Expr.Literal(dur); }
-                return n.contains(".") ? new Expr.Literal(Double.parseDouble(n))
-                                       : new Expr.Literal(Long.parseLong(n));
+                if (n.contains(".")) return new Expr.Literal(Double.parseDouble(n));
+                try {
+                    return new Expr.Literal(Long.parseLong(n));
+                } catch (NumberFormatException e) {
+                    throw new SolParseException("integer out of range: " + n, ts.lastEnd() - n.length());
+                }
             }
         }
 
@@ -476,29 +507,29 @@ public final class SolParser {
             }
 
             // Tag[n].dim or Tag.dim or Tag[n:m].dim
-            Integer sliceFrom = null, sliceTo = null;
+            Integer sliceFrom = null, sliceTo = null, index = null;
             boolean hasSlice = false;
             if (ts.peek().equals("[")) {
                 ts.consume("[");
-                String inner = ts.nextUntil("]");
-                ts.consume("]");
+                Integer first = optionalInt("]", ":", true, "index");
                 hasSlice = true;
-                if (inner.contains(":")) {
-                    String[] parts = inner.split(":", 2);
-                    sliceFrom = parts[0].isBlank() ? null : Integer.parseInt(parts[0].trim());
-                    sliceTo   = parts[1].isBlank() ? null : Integer.parseInt(parts[1].trim());
+                if (ts.tryConsume(":")) {
+                    sliceFrom = first;
+                    sliceTo   = optionalInt("]", null, true, "index");
+                    if (sliceFrom != null && sliceTo != null && sliceTo == sliceFrom + 1) index = sliceFrom; // Tag[n:n+1].dim
                 } else {
-                    sliceFrom = Integer.parseInt(inner.trim());
-                    sliceTo   = sliceFrom + 1;
+                    if (first == null) throw new SolParseException("expected an index", ts.peekStart());
+                    index     = first;
+                    sliceFrom = first;
+                    sliceTo   = first == -1 ? null : first + 1; // Tag[-1] runs to the end
                 }
+                ts.consume("]");
             }
 
             if (ts.peek().equals(".")) {
                 ts.consume(".");
                 String dim = ts.next();
-                Integer idx = (hasSlice && Objects.equals(sliceTo, sliceFrom != null ? sliceFrom + 1 : null))
-                        ? sliceFrom : null;
-                return new Expr.DimRef(name, idx, dim);
+                return new Expr.DimRef(name, index, dim);
             }
 
             if (hasSlice) {
