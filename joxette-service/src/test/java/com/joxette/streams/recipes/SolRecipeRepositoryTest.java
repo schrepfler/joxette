@@ -4,7 +4,12 @@ import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.support.DuckDBTestSupport;
+import com.sol.engine.SolEngine;
+import com.sol.engine.SolResult;
+import com.sol.model.Event;
+import com.sol.model.Sequence;
 import com.sol.parser.SolParseException;
+import com.sol.parser.SolParser;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
@@ -14,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
+import java.time.Instant;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -114,6 +120,20 @@ class SolRecipeRepositoryTest {
             case "validation" -> assertThatThrownBy(() -> SolRecipe.validate(template, applies)).isInstanceOf(ValidationException.class);
             default -> SolRecipe.validate(template, applies);
         }
+    }
+
+    @Test
+    void splitOnGapBuiltInSplitsBeforeTheFirstEventAfterTheGap() {
+        String template = BuiltInRecipes.find("builtin-split-on-gap").orElseThrow().template();
+        String query = template.replace("{{gap:duration}}", "10s") + "\ncombine";
+        List<Event> events = new java.util.ArrayList<>();
+        for (String spec : "a@0 b@1 c@2 d@100 e@101".split(" ")) {
+            String[] p = spec.split("@");
+            events.add(new Event(p[0], Instant.ofEpochSecond(Long.parseLong(p[1]))));
+        }
+        SolResult result = SolEngine.execute(SolParser.parse(query), new Sequence("s", events));
+        assertThat(result.elementSpans()).first().extracting(SolResult.ElementSpan::from).isEqualTo(3);
+        assertThat(result.sequence().dims()).containsEntry("split_count", 1L);
     }
 
     @Test

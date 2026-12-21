@@ -258,9 +258,10 @@ match split Session()+
 // Split on every event (one sub-sequence per event)
 match split Event()
 
-// Split by name pattern
+// Split by name pattern (index the tag: an index-less `Event.name` is a list,
+// and a list is not a boolean, so the condition would never hold)
 match split Event()
-  if Event.name like '%checkout%'
+  if Event[0].name like '%checkout%'
 ```
 
 ---
@@ -653,9 +654,9 @@ Built-ins (read-only):
 | `builtin-cap-pauses` | `set {{target:tag}}.pace = least({{target:tag}}.dt, {{cap:duration}})` |
 | `builtin-fixed-wait` | `set {{target:tag}}.pace = {{wait:duration}}` |
 | `builtin-remove-events` | `replace {{target:tag}} with null` |
-| `builtin-split-on-gap` | `match split Event() if Event.dt > {{gap:duration}}` |
+| `builtin-split-on-gap` | `match split Event() if Event[0].dt > {{gap:duration}}` |
 
-"Remove consecutive repeats" is not offered: SOL has no back-references to say "same as the previous event". The split-on-gap built-in uses `Event.dt` because the parser does not accept a negative tag index (`Session[-1]`, used by the sessionization examples above) in a condition.
+"Remove consecutive repeats" is not offered: SOL has no back-references to say "same as the previous event". The split-on-gap built-in indexes its tag (`Event[0].dt`): an index-less `Event.dt` broadcasts to a list, and a list in a condition is never true, so the split would never happen.
 
 ## Quick Reference Examples
 
