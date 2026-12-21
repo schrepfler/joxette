@@ -1,0 +1,104 @@
+package com.sol.engine;
+
+import com.sol.engine.SolResult.ElementSpan;
+import com.sol.engine.SolResult.Piece;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.util.List;
+
+import static com.sol.SolFixtures.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class SolSplitPiecesTest {
+
+    private static final String XABXABX = "x@0 a@1 b@2 x@3 a@4 b@5 x@6";
+    private static final String SPLIT_AB = "match split A(a) >> B(b)";
+
+    private static ElementSpan sp(int e, int from, int to) { return new ElementSpan(e, from, to); }
+
+    /** Piece range plus its split_index / split_count, the dims these tests compare. */
+    private static List<Object> shape(Piece p) {
+        return List.of(p.from(), p.to(), p.dims().get("split_index"), p.dims().get("split_count"));
+    }
+
+    @Test
+    void splitPiecesGroupTheRunBeforeEachMatchWithIt() {
+        SolResult r = run(SPLIT_AB, events(XABXABX));
+
+        assertEquals(List.of(
+                        List.of(0, 3, 0L, 2L),
+                        List.of(3, 6, 1L, 2L),
+                        List.of(6, 7, 2L, 2L)),
+                r.pieces().stream().map(SolSplitPiecesTest::shape).toList());
+        assertEquals(List.of(
+                        List.of(sp(0, 1, 2), sp(1, 2, 3)),
+                        List.of(sp(0, 4, 5), sp(1, 5, 6))),
+                r.occurrenceSpans());
+        assertEquals(r.occurrenceSpans().getFirst(), r.elementSpans());
+    }
+
+    @Test
+    void filterDroppingTheFirstPieceKeepsSpansOnTheirEvents() {
+        SolResult r = run(SPLIT_AB + "\nfilter SEQ.split_index > 0", events(XABXABX));
+
+        assertEquals(List.of("x", "a", "b", "x"), names(r));
+        assertEquals(List.of(sp(0, 1, 2), sp(1, 2, 3)), r.elementSpans());
+        assertEquals(List.of(List.of(sp(0, 1, 2), sp(1, 2, 3))), r.occurrenceSpans());
+        assertEquals(List.of(List.of(0, 3, 1L, 2L), List.of(3, 4, 2L, 2L)),
+                r.pieces().stream().map(SolSplitPiecesTest::shape).toList());
+    }
+
+    @Test
+    void noSplitGivesOnePieceWithTheFinalDims() {
+        SolResult r = run("match A(a)\nset tagged = 1", events(XABXABX));
+
+        assertEquals(List.of(new Piece(0, 7, r.sequence().dims())), r.pieces());
+        assertEquals(1L, ((Number) r.pieces().getFirst().dims().get("tagged")).longValue());
+        assertEquals(List.of(), r.occurrenceSpans());
+    }
+
+    @Test
+    void combineAfterSplitGivesOnePiece() {
+        SolResult r = run(SPLIT_AB + "\ncombine total = SEQ.split_count", events(XABXABX));
+
+        assertEquals(List.of(new Piece(0, 7, r.sequence().dims())), r.pieces());
+        assertEquals(2L, ((Number) r.sequence().dim("total")).longValue());
+    }
+
+    @Test
+    void aLaterPlainMatchClearsOccurrenceSpans() {
+        SolResult r = run(SPLIT_AB + "\nmatch X(x)", events(XABXABX));
+
+        assertEquals(List.of(), r.occurrenceSpans());
+        assertEquals(3, r.pieces().size());
+    }
+
+    @ParameterizedTest(name = "{0} over {1}")
+    @CsvSource(delimiter = '|', value = {
+            "match split A(a) >> B(b)                        | x@0 a@1 b@2 x@3 a@4 b@5 x@6",
+            "match split A(a)                             | a@0",
+            "match split A(a)\\ncombine                    | a@0 a@1",
+            "match split A(a) >> B(b)\\nfilter SEQ.split_index = 1 | x@0 a@1 b@2 x@3 a@4 b@5 x@6",
+            "match split A(a)\\nmatch split B(a)           | a@0 a@1"})
+    void hiddenDimsNeverLeak(String query, String seq) {
+        SolResult r = run(query.replace("\\n", "\n"), events(seq));
+
+        assertTrue(r.sequence().dims().keySet().stream().noneMatch(k -> k.startsWith("#")),
+                r.sequence().dims().toString());
+        for (Piece p : r.pieces())
+            assertTrue(p.dims().keySet().stream().noneMatch(k -> k.startsWith("#")), p.dims().toString());
+    }
+
+    @Test
+    void piecesCoverEveryEventInOrder() {
+        SolResult r = run(SPLIT_AB, events(XABXABX));
+        int next = 0;
+        for (Piece p : r.pieces()) {
+            assertEquals(next, p.from());
+            next = p.to();
+        }
+        assertEquals(r.sequence().size(), next);
+    }
+}

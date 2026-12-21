@@ -14,6 +14,11 @@ import java.util.Map;
  * @param tags            tags that remain after the final operation
  * @param matched         true if the last MATCH / MATCH SPLIT found at least one match
  * @param unexpectedNulls null-cast events recorded during evaluation ("show must go on")
+ * @param pieces          contiguous ranges over {@code sequence().events()}, in order, covering every event:
+ *                        one per {@code split_index} group of a surviving {@code match split} (the run before a
+ *                        match together with the match; the tail is its own piece), else one piece over all
+ * @param occurrenceSpans when the last match operation was {@code match split}: each surviving occurrence's
+ *                        element spans, in order, as indices into {@code sequence().events()}; else empty
  */
 public record SolResult(
         Sequence sequence,
@@ -21,7 +26,9 @@ public record SolResult(
         boolean matched,
         List<UnexpectedNull> unexpectedNulls,
         int matchOperation,
-        List<ElementSpan> elementSpans
+        List<ElementSpan> elementSpans,
+        List<Piece> pieces,
+        List<List<ElementSpan>> occurrenceSpans
 ) {
 
     public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
@@ -29,11 +36,23 @@ public record SolResult(
         this(sequence, tags, matched, unexpectedNulls, -1, List.of());
     }
 
+    public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
+                     List<UnexpectedNull> unexpectedNulls, int matchOperation, List<ElementSpan> elementSpans) {
+        this(sequence, tags, matched, unexpectedNulls, matchOperation, elementSpans, List.of(), List.of());
+    }
+
+    /**
+     * Events {@code [from, to)} of {@link #sequence()} that were one {@code split_index} group,
+     * with that group's sequence dims (hidden {@code #} dims excluded).
+     */
+    public record Piece(int from, int to, Map<String, Object> dims) {}
+
     /**
      * The events one pattern element matched: {@code element} indexes the match
      * operation's {@code pattern()} (anchors included), {@code [from, to)} the final sequence
      * (they follow later replaces; empty after a combine). For {@code match split} they are the
-     * first occurrence's, in the sequence as it stood right after the match. A zero-count element has {@code from == to}.
+     * first surviving occurrence's ({@link #occurrenceSpans()}), in the final sequence; a later
+     * {@code replace} does not remap split spans. A zero-count element has {@code from == to}.
      */
     public record ElementSpan(int element, int from, int to) {}
 
