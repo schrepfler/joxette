@@ -2,6 +2,9 @@ package com.joxette.replay;
 
 import com.joxette.replay.SolMatchService.SolBatchResult;
 import com.joxette.replay.SolMatchService.SolSequenceExample;
+import com.joxette.streams.StreamSequenceLoader;
+import com.joxette.streams.StreamSequenceLoader.LoadOptions;
+import com.sol.parser.SolParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -44,17 +47,22 @@ class SolMatchServiceBatchTest {
     @BeforeEach
     void setUp() throws SQLException {
         replay = mock(EntityReplayService.class);
-        service = new SolMatchService(replay);
+        StreamSequenceLoader loader = mock(StreamSequenceLoader.class);
+        service = new SolMatchService(replay, loader);
 
-        doAnswer(inv -> {
+        when(loader.load(eq("order"), anyString(), any())).thenAnswer(inv -> {
             String entityId = inv.getArgument(1);
-            Consumer<EntityRecord> sink = inv.getArgument(4);
             List<String> names = sequences.getOrDefault(entityId, List.of());
-            for (int i = 0; i < names.size(); i++) {
-                sink.accept(record(entityId, names.get(i), i));
-            }
-            return null;
-        }).when(replay).streamEntityEvents(eq("order"), anyString(), isNull(), isNull(), any());
+            List<EntityRecord> out = new ArrayList<>();
+            for (int i = 0; i < names.size(); i++) out.add(record(entityId, names.get(i), i));
+            return out;
+        });
+    }
+
+    private SolBatchResult run(String query, Map<String, Object> params, double speed, int max, int ex)
+            throws SQLException {
+        return service.matchAcrossEntities("order", SolParser.parseProgram(query), params,
+                new LoadOptions(null, null, null), speed, max, ex);
     }
 
     private void stubEntities(String... ids) throws SQLException {
@@ -79,8 +87,7 @@ class SolMatchServiceBatchTest {
         sequences.put("e4", List.of("click", "click"));                    // unmatched
         stubEntities("e1", "e2", "e3", "e4");
 
-        SolBatchResult result = service.matchAcrossEntities(
-                "order", "match home >> * >> search", null, null, 100, 25);
+        SolBatchResult result = run("match home >> * >> search", Map.of(), 1.0, 100, 25);
 
         assertThat(result.totalSequences()).isEqualTo(4);
         assertThat(result.matchedSequences()).isEqualTo(3);
@@ -98,8 +105,7 @@ class SolMatchServiceBatchTest {
         sequences.put("e4", List.of("click", "click"));
         stubEntities("e1", "e4");
 
-        SolBatchResult result = service.matchAcrossEntities(
-                "order", "match home >> * >> search", null, null, 100, 25);
+        SolBatchResult result = run("match home >> * >> search", Map.of(), 1.0, 100, 25);
 
         assertThat(result.examples()).hasSize(2);
         SolSequenceExample matched = result.examples().get(0);
@@ -124,8 +130,7 @@ class SolMatchServiceBatchTest {
         sequences.put("e3", List.of("home", "search"));
         stubEntities("e1", "e2", "e3");
 
-        SolBatchResult result = service.matchAcrossEntities(
-                "order", "match home", null, null, 2, 1);
+        SolBatchResult result = run("match home", Map.of(), 1.0, 2, 1);
 
         assertThat(result.totalSequences()).isEqualTo(2);   // maxSequences cap
         assertThat(result.examples()).hasSize(1);           // exampleLimit cap
@@ -139,8 +144,7 @@ class SolMatchServiceBatchTest {
         sequences.put("e1", names);
         stubEntities("e1");
 
-        SolBatchResult result = service.matchAcrossEntities(
-                "order", "match finale", null, null, 100, 25);
+        SolBatchResult result = run("match finale", Map.of(), 1.0, 100, 25);
 
         SolSequenceExample ex = result.examples().get(0);
         assertThat(ex.truncated()).isTrue();
@@ -151,5 +155,53 @@ class SolMatchServiceBatchTest {
         assertThat(result.model()).anySatisfy(r -> {
             if (!r.gap() && "finale".equals(r.label())) assertThat(r.count()).isEqualTo(1);
         });
+    }
+
+    @Test
+    void modelRowsCarryElementPositionAndTiming() throws SQLException {
+        sequences.put("e1", List.of("z", "a", "x", "y", "b", "w"));
+        sequences.put("e2", List.of("a", "b"));
+        stubEntities("e1", "e2");
+
+        SolBatchResult r = run("match A(a) >> * >> B(b)", Map.of(), 1.0, 100, 25);
+
+        assertThat(r.model()).extracting(SolMatchService.ModelRow::kind)
+                .containsExactly("prefix", "tag", "gap", "tag", "suffix");
+        var a = r.model().get(1);
+        assertThat(a.label()).isEqualTo("A");
+        assertThat(a.element()).isZero();
+        assertThat(a.sourceStart()).isEqualTo(6);
+        assertThat(a.sourceEnd()).isEqualTo(10);
+        assertThat(a.count()).isEqualTo(2);
+        assertThat(a.medianOriginalMs()).isEqualTo(0L);
+        assertThat(a.p90OriginalMs()).isEqualTo(1000L);
+        var gap = r.model().get(2);
+        assertThat(gap.gap()).isTrue();
+        assertThat(gap.element()).isEqualTo(1);
+        assertThat(gap.count()).isEqualTo(1);
+        assertThat(gap.medianOriginalMs()).isEqualTo(2000L);
+        assertThat(r.model().get(3).count()).isEqualTo(2);
+        assertThat(r.model().get(0).count()).isEqualTo(1);
+        assertThat(r.model().get(4).count()).isEqualTo(1);
+        assertThat(r.matchOperation()).isZero();
+    }
+
+    @Test
+    void paramsAreBound() throws SQLException {
+        sequences.put("e1", List.of("a", "b"));
+        stubEntities("e1");
+        String q = "param cap = 5s\nmatch A(a) >> B(b)\nset B.pace = $cap";
+
+        assertThat(run(q, Map.of(), 1.0, 10, 5).replayedTotalMs()).isEqualTo(5000);
+        assertThat(run(q, Map.of("cap", "1s"), 1.0, 10, 5).replayedTotalMs()).isEqualTo(1000);
+    }
+
+    @Test
+    void speedHalvesReplayedTime() throws SQLException {
+        sequences.put("e1", List.of("a", "x", "x", "x", "b"));
+        stubEntities("e1");
+
+        assertThat(run("match A(a)", Map.of(), 1.0, 10, 5).replayedTotalMs()).isEqualTo(4000);
+        assertThat(run("match A(a)", Map.of(), 2.0, 10, 5).replayedTotalMs()).isEqualTo(2000);
     }
 }

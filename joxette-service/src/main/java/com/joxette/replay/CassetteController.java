@@ -2701,7 +2701,16 @@ public class CassetteController {
             Integer maxSequences,
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "Maximum example rows to return (default 25, cap 200)")
-            Integer exampleLimit
+            Integer exampleLimit,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Values for the query's `param` declarations, by name (a wrong type is 400 ERR_SOL_PARAM)")
+            Map<String, Object> params,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Replay speed multiplier for the replayed times (default 1, must be > 0)")
+            Double speed,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Only load events of these message types")
+            List<String> messageTypes
     ) {}
 
     @Operation(
@@ -2713,7 +2722,10 @@ public class CassetteController {
                       "sequence model with per-tag hit counts (including implicit Prefix/Suffix " +
                       "and the unnamed gap regions) — plus up to `exampleLimit` example rows. " +
                       "Each example carries the post-pipeline event names and tag spans indexing " +
-                      "into them, ready for the examples-pane visualisation."
+                      "into them, ready for the examples-pane visualisation. Each example also carries " +
+                      "per-pattern-element `segments` with recorded (`originalMs`) and replayed " +
+                      "(`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; " +
+                      "model rows carry `kind`, `element`, source range and median/p90 recorded time."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
@@ -2733,8 +2745,16 @@ public class CassetteController {
                 ? Math.min(req.maxSequences(), 5_000) : SolMatchService.DEFAULT_MAX_SEQUENCES;
         int exampleLimit = req.exampleLimit() != null
                 ? Math.min(req.exampleLimit(), 200) : SolMatchService.DEFAULT_EXAMPLE_LIMIT;
-        return solMatchService.matchAcrossEntities(
-                entityType, req.query(), req.from(), req.to(), maxSequences, exampleLimit);
+        double speed = req.speed() != null ? req.speed() : 1.0;
+        if (!(speed > 0) || !Double.isFinite(speed)) {
+            throw com.joxette.api.error.ValidationException.field("speed", "must be greater than 0");
+        }
+        var options = new com.joxette.streams.StreamSequenceLoader.LoadOptions(
+                req.from(), req.to(),
+                req.messageTypes() == null || req.messageTypes().isEmpty() ? null : req.messageTypes());
+        return solMatchService.matchAcrossEntities(entityType,
+                com.sol.parser.SolParser.parseProgram(req.query()), req.params(), options, speed,
+                maxSequences, exampleLimit);
     }
 
     // =========================================================================

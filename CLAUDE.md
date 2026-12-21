@@ -567,6 +567,7 @@ of Spring/Kafka. See [`docs/replay-pipeline.puml`](docs/replay-pipeline.puml).
 | POST | `/cassettes/entities/{entity_type}/match-sequences` | Sequence match over an entity (`entityId` param) |
 | POST | `/cassettes/topics/{topic}/sol-match` | Run a SOL query over a topic's messages |
 | POST | `/cassettes/entities/{entity_type}/{entity_id}/sol-match` | Run a SOL query over an entity's event sequence |
+| POST | `/cassettes/entities/{entity_type}/sol-examples` | Batch preview over up to `maxSequences` entities (each loaded through `StreamSequenceLoader`). Body `{query, from, to, maxSequences, exampleLimit, params, speed (default 1, >0 else 400), messageTypes}`; `params` bind the query's `param` declarations (`400 ERR_SOL_PARAM`). Each example carries per-pattern-element `segments` (`kind` prefix/tag/gap/suffix, `element`, post-pipeline `from`/`to`, `originalMs` recorded time, `replayedMs` via `Schedule.of` at `speed`), `timestamps`, `originalTotalMs`, `replayedTotalMs`; the result adds the sums and `matchOperation`; model rows add `kind`, `element`, `sourceStart`/`sourceEnd`, `medianOriginalMs`/`p90OriginalMs` (nearest-rank) |
 
 ### Cassette Lifecycle Management
 

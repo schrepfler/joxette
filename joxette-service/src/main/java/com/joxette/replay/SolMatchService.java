@@ -1,6 +1,11 @@
 package com.joxette.replay;
 
+import com.joxette.api.error.ValidationException;
 import com.joxette.replay.CassetteRecord.Header;
+import com.joxette.streams.StreamSequenceLoader;
+import com.joxette.streams.StreamSequenceLoader.LoadOptions;
+import com.sol.engine.SolOperation.PatternElement;
+import com.sol.parser.SolProgram;
 import com.joxette.sol.EntityRecordAdapter;
 import com.joxette.sol.SolResultMapper;
 import com.sol.engine.SolEngine;
@@ -39,9 +44,11 @@ public class SolMatchService {
     private static final Logger log = LoggerFactory.getLogger(SolMatchService.class);
 
     private final EntityReplayService entityReplayService;
+    private final StreamSequenceLoader sequenceLoader;
 
-    public SolMatchService(EntityReplayService entityReplayService) {
+    public SolMatchService(EntityReplayService entityReplayService, StreamSequenceLoader sequenceLoader) {
         this.entityReplayService = entityReplayService;
+        this.sequenceLoader = sequenceLoader;
     }
 
     /**
@@ -195,42 +202,38 @@ public class SolMatchService {
             java.util.Set.of("SEQ", "MATCHED", "PREFIX", "SUFFIX");
 
     /**
-     * Runs a SOL query across many entity sequences of one type — one sequence
-     * per entity ID, in entity-listing order — and aggregates per-tag match
-     * statistics plus a bounded set of example rows for the UI's examples pane.
+     * Runs a SOL program across many entity sequences of one type (one per entity ID, in
+     * entity-listing order, each loaded through {@link StreamSequenceLoader}) and aggregates
+     * per-pattern-element statistics plus a bounded set of example rows.
      *
-     * <p>Each sequence is loaded, executed independently, and contributes to:
-     * <ul>
-     *   <li>{@code totalSequences} / {@code matchedSequences} counters;</li>
-     *   <li>per-tag counts ({@code model}) in pattern order, including implicit
-     *       {@code Prefix}/{@code Suffix} rows and the unnamed gap regions between
-     *       consecutive user tags (the {@code *} wildcards);</li>
-     *   <li>up to {@code exampleLimit} examples carrying the post-pipeline event
-     *       names and tag spans (spans index into {@code events}).</li>
-     * </ul>
+     * <p>Model rows follow the last match operation's pattern: Prefix, each non-anchor
+     * element, Suffix. A row's count is the number of matched sequences where that
+     * element's segment is non-empty; median/p90 are over those segments' recorded time.
      */
     public SolBatchResult matchAcrossEntities(
             String entityType,
-            String query,
-            Instant from,
-            Instant to,
+            SolProgram program,
+            Map<String, ?> params,
+            LoadOptions options,
+            double speed,
             int maxSequences,
             int exampleLimit
     ) throws SQLException {
-        log.debug("SOL batch entity={} maxSequences={} exampleLimit={} from={} to={} query={}",
-                entityType, maxSequences, exampleLimit, from, to, query);
-        List<SolOperation> ops = SolParser.parse(query);
+        if (!(speed > 0) || !Double.isFinite(speed)) {
+            throw ValidationException.field("speed", "must be greater than 0");
+        }
+        log.debug("SOL batch entity={} maxSequences={} exampleLimit={} speed={}",
+                entityType, maxSequences, exampleLimit, speed);
+        List<SolOperation> ops = program.bind(params == null ? Map.of() : params);
 
         int total = 0;
         int matchedCount = 0;
-        int prefixCount = 0;
-        int suffixCount = 0;
-        // User-tag name → number of sequences where the tag matched non-empty.
-        // LinkedHashMap: first-seen order == pattern order (engine emits user tags
-        // in match order ahead of the implicit tags).
-        Map<String, Integer> tagCounts = new LinkedHashMap<>();
-        // "tagA→tagB" → sequences with a non-empty gap between those adjacent tags.
-        Map<String, Integer> gapCounts = new LinkedHashMap<>();
+        long originalSum = 0;
+        long replayedSum = 0;
+        int matchOp = -1;
+        List<PatternElement> pattern = List.of();
+        // slot 0 = prefix, 1..n = pattern elements, n+1 = suffix (sized lazily)
+        Map<Integer, List<Long>> slotMs = new java.util.TreeMap<>();
         List<SolSequenceExample> examples = new ArrayList<>();
 
         String cursor = null;
@@ -240,49 +243,50 @@ public class SolMatchService {
                     entityType, 100, cursor, EntityReplayService.EntitySortBy.id);
             for (EntityInfo info : page.data()) {
                 if (total >= maxSequences) break outer;
-                List<EntityRecord> records = new ArrayList<>();
-                entityReplayService.streamEntityEvents(entityType, info.entityId(), from, to, records::add);
+                List<EntityRecord> records = sequenceLoader.load(entityType, info.entityId(), options);
                 if (records.isEmpty()) continue;
                 total++;
 
                 Sequence sequence = EntityRecordAdapter.toSequence(info.entityId(), records);
                 SolResult result = SolEngine.execute(ops, sequence);
-                if (result.matched()) matchedCount++;
-
-                List<Map.Entry<String, Tag>> userTags = result.tags().entrySet().stream()
-                        .filter(e -> !IMPLICIT_TAGS.contains(e.getKey()))
-                        .filter(e -> !e.getValue().isEmpty())
-                        .toList();
-                for (var e : userTags) tagCounts.merge(e.getKey(), 1, Integer::sum);
-                if (result.tags().containsKey("PREFIX")) prefixCount++;
-                if (result.tags().containsKey("SUFFIX")) suffixCount++;
-                for (int i = 0; i + 1 < userTags.size(); i++) {
-                    Tag a = userTags.get(i).getValue();
-                    Tag b = userTags.get(i + 1).getValue();
-                    if (b.from() > a.to()) {
-                        gapCounts.merge(userTags.get(i).getKey() + "→" + userTags.get(i + 1).getKey(),
-                                1, Integer::sum);
+                if (result.matchOperation() >= 0) {
+                    matchOp = result.matchOperation();
+                    pattern = SolSegments.patternOf(ops.get(matchOp));
+                }
+                SolSegments.Timed timed = SolSegments.compute(records, result, pattern, speed);
+                if (result.matched()) {
+                    matchedCount++;
+                    originalSum += timed.originalTotalMs();
+                    replayedSum += timed.replayedTotalMs();
+                    for (SolSegments.Segment seg : timed.segments()) {
+                        int slot = switch (seg.kind()) {
+                            case "prefix" -> 0;
+                            case "suffix" -> Integer.MAX_VALUE;
+                            default -> seg.element() + 1;
+                        };
+                        slotMs.computeIfAbsent(slot, k -> new ArrayList<>()).add(seg.originalMs());
                     }
                 }
-
                 if (examples.size() < exampleLimit) {
-                    examples.add(toExample(info.entityId(), result));
+                    examples.add(toExample(info.entityId(), result, timed));
                 }
             }
             cursor = page.hasMore() ? page.nextCursor() : null;
         } while (cursor != null && total < maxSequences);
 
         return new SolBatchResult(total, matchedCount,
-                buildModel(tagCounts, gapCounts, prefixCount, suffixCount), examples);
+                buildModel(pattern, matchedCount, slotMs), examples, originalSum, replayedSum, matchOp);
     }
 
     /** One example row: post-pipeline event names + spans indexing into them. */
-    private static SolSequenceExample toExample(String entityId, SolResult result) {
+    private static SolSequenceExample toExample(String entityId, SolResult result, SolSegments.Timed timed) {
         List<String> names = result.sequence().events().stream()
                 .map(com.sol.model.Event::name)
                 .toList();
         boolean truncated = names.size() > MAX_EXAMPLE_EVENTS;
         if (truncated) names = names.subList(0, MAX_EXAMPLE_EVENTS);
+        List<Instant> timestamps = timed.timestamps().size() > MAX_EXAMPLE_EVENTS
+                ? timed.timestamps().subList(0, MAX_EXAMPLE_EVENTS) : timed.timestamps();
 
         Map<String, TagSpan> spans = new LinkedHashMap<>();
         for (Map.Entry<String, Tag> e : result.tags().entrySet()) {
@@ -292,34 +296,50 @@ public class SolMatchService {
             if (t.isEmpty() || t.from() >= MAX_EXAMPLE_EVENTS) continue;
             spans.put(name, new TagSpan(t.from(), Math.min(t.to(), MAX_EXAMPLE_EVENTS)));
         }
-        return new SolSequenceExample(entityId, names, spans, result.matched(), truncated);
+        return new SolSequenceExample(entityId, names, spans, result.matched(), truncated,
+                timed.segments(), timestamps, timed.originalTotalMs(), timed.replayedTotalMs());
     }
 
-    /**
-     * Pattern-ordered model rows: Prefix, then each user tag interleaved with the
-     * unnamed gap regions between adjacent tags, then Suffix. Empty when no tag
-     * matched anywhere (nothing to model).
-     */
-    private static List<ModelRow> buildModel(Map<String, Integer> tagCounts,
-                                             Map<String, Integer> gapCounts,
-                                             int prefixCount, int suffixCount) {
-        if (tagCounts.isEmpty()) return List.of();
+    private static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
+                                             Map<Integer, List<Long>> slotMs) {
+        if (matched == 0 || pattern.isEmpty() || slotMs.isEmpty()) return List.of();
         List<ModelRow> rows = new ArrayList<>();
-        rows.add(new ModelRow("Prefix", false, prefixCount));
-        List<String> names = List.copyOf(tagCounts.keySet());
-        for (int i = 0; i < names.size(); i++) {
-            rows.add(new ModelRow(names.get(i), false, tagCounts.get(names.get(i))));
-            if (i + 1 < names.size()) {
-                int gap = gapCounts.getOrDefault(names.get(i) + "→" + names.get(i + 1), 0);
-                rows.add(new ModelRow(null, true, gap));
-            }
+        rows.add(row("Prefix", "prefix", null, null, null, slotMs.get(0)));
+        for (int i = 0; i < pattern.size(); i++) {
+            PatternElement el = pattern.get(i);
+            if (el.isStartAnchor() || el.isEndAnchor()) continue;
+            boolean tag = el.tagName() != null || el.eventNames().size() == 1 && el.excluded().isEmpty();
+            String label = el.tagName() != null ? el.tagName() : tag ? el.eventNames().get(0) : null;
+            rows.add(row(label, tag ? "tag" : "gap", i,
+                    el.range() == null ? null : el.range().start(),
+                    el.range() == null ? null : el.range().end(), slotMs.get(i + 1)));
         }
-        rows.add(new ModelRow("Suffix", false, suffixCount));
+        rows.add(row("Suffix", "suffix", null, null, null, slotMs.get(Integer.MAX_VALUE)));
         return rows;
     }
 
-    /** One row of the sequence model: a tag (or unnamed gap) and how many sequences hit it. */
-    public record ModelRow(String label, boolean gap, int count) {}
+    private static ModelRow row(String label, String kind, Integer element, Integer start, Integer end,
+                                List<Long> ms) {
+        if (ms == null || ms.isEmpty()) {
+            return new ModelRow(label, "gap".equals(kind), 0, kind, element, start, end, null, null);
+        }
+        List<Long> sorted = ms.stream().sorted().toList();
+        return new ModelRow(label, "gap".equals(kind), sorted.size(), kind, element, start, end,
+                nearestRank(sorted, 0.5), nearestRank(sorted, 0.9));
+    }
+
+    private static long nearestRank(List<Long> sorted, double p) {
+        int rank = (int) Math.ceil(p * sorted.size());
+        return sorted.get(Math.max(1, rank) - 1);
+    }
+
+    /**
+     * One row of the sequence model: a pattern element (or Prefix/Suffix) and how many
+     * sequences have a non-empty segment for it.
+     */
+    public record ModelRow(String label, boolean gap, int count, String kind, Integer element,
+                           Integer sourceStart, Integer sourceEnd,
+                           Long medianOriginalMs, Long p90OriginalMs) {}
 
     /** One example sequence for the examples pane. Spans index into {@code events}. */
     public record SolSequenceExample(
@@ -327,7 +347,11 @@ public class SolMatchService {
             List<String> events,
             Map<String, TagSpan> tags,
             boolean matched,
-            boolean truncated
+            boolean truncated,
+            List<SolSegments.Segment> segments,
+            List<Instant> timestamps,
+            long originalTotalMs,
+            long replayedTotalMs
     ) {}
 
     /** Aggregate result of {@link #matchAcrossEntities}. */
@@ -335,7 +359,10 @@ public class SolMatchService {
             int totalSequences,
             int matchedSequences,
             List<ModelRow> model,
-            List<SolSequenceExample> examples
+            List<SolSequenceExample> examples,
+            long originalTotalMs,
+            long replayedTotalMs,
+            int matchOperation
     ) {}
 
     /** A tag's half-open index range within the sequence. */
