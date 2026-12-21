@@ -6,6 +6,7 @@ import com.joxette.replay.SolScanPartial;
 import com.joxette.replay.SolSunburst;
 import com.joxette.streams.SequencePageCache.PageKey;
 import com.joxette.streams.SequencePageCache.PageLink;
+import com.joxette.streams.SequencePageCache.PagePartial;
 import com.joxette.streams.SequencePageCache.PartialKey;
 import com.joxette.streams.SequencePageCache.TotalKey;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
@@ -215,11 +216,16 @@ class SequencePageCacheTest {
         assertThat(loads).hasValue(2);
     }
 
-    private static SolScanPartial partial(int matchedIds) {
+    private static SolScanPartial scanPartial(int matchedIds) {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < matchedIds; i++) ids.add("e" + i);
         return new SolScanPartial(matchedIds, matchedIds, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), ids,
                 List.of());
+    }
+
+    /** A partial of {@code matchedIds} ids with the link of the page it was scanned from. */
+    private static PagePartial partial(int matchedIds) {
+        return new PagePartial(scanPartial(matchedIds), new PageLink("e9", true));
     }
 
     /**
@@ -280,10 +286,8 @@ class SequencePageCacheTest {
                 () -> { orderScans.incrementAndGet(); return partial(1); });
         Runnable user = () -> cache.partial(new PartialKey(key("user", null), "p"),
                 () -> { userScans.incrementAndGet(); return partial(1); });
-        cache.page(key("order", null), () -> page(1, 1));
         order.run();
         user.run();
-        assertThat(cache.link(key("order", null))).isEqualTo(new PageLink("e1", false));
 
         cache.onEntityRowsRemoved(new EntityRowsRemoved("order"));
         order.run();
@@ -291,7 +295,6 @@ class SequencePageCacheTest {
 
         assertThat(orderScans).hasValue(2);
         assertThat(userScans).hasValue(1);
-        assertThat(cache.link(key("order", null))).isNull();
     }
 
     @Test
@@ -319,7 +322,23 @@ class SequencePageCacheTest {
 
         long link = SequencePageCache.LINK_OVERHEAD_BYTES + 2 * 2;
         assertThat(cache.weightedSize())
-                .isEqualTo(SequencePageCache.weightOf(page(1, 10)) + SequencePageCache.weightOf(partial(2)) + link);
+                .isEqualTo(SequencePageCache.weightOf(page(1, 10)) + SequencePageCache.weightOf(scanPartial(2)) + link);
+    }
+
+    /** A partial keeps the link of the load it was scanned from, even once that page has expired and been reloaded. */
+    @Test
+    void aPartialKeepsTheLinkOfThePageItWasScannedFrom() {
+        SequencePageCache cache = new SequencePageCache(Duration.ofSeconds(60), 1_000_000, nanos::get);
+        PartialKey key = new PartialKey(key(null), "p");
+        cache.page(key(null), () -> page(1, 1));
+        advance(Duration.ofSeconds(50));
+        cache.partial(key, () -> new PagePartial(scanPartial(1), new PageLink("e1", true)));
+        advance(Duration.ofSeconds(20));                // the page has expired, the partial has not
+
+        cache.page(key(null), () -> new SequencePage(List.of(), "e0", true));
+
+        assertThat(cache.partial(key, () -> { throw new AssertionError("rescanned"); }).link())
+                .isEqualTo(new PageLink("e1", true));
     }
 
     private void advance(Duration d) {

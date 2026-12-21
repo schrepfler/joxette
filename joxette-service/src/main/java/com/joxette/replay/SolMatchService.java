@@ -6,6 +6,7 @@ import com.joxette.index.IndexedFieldConfig;
 import com.joxette.streams.SequencePageCache;
 import com.joxette.streams.SequencePageCache.PageKey;
 import com.joxette.streams.SequencePageCache.PageLink;
+import com.joxette.streams.SequencePageCache.PagePartial;
 import com.joxette.streams.SequencePageCache.PartialKey;
 import com.joxette.streams.SequencePageCache.TotalKey;
 import com.joxette.streams.SolFieldPlan;
@@ -42,7 +43,6 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
  * Runs a SOL (Sequence Operations Language) query over an entity cassette.
@@ -405,16 +405,17 @@ public class SolMatchService {
                     PAGE_SIZE));
         }
 
-        /** The page after {@code after}: its partial (cached or scanned) and link, loading the page only if needed. */
+        /**
+         * The page after {@code after}: its partial and the link of the page load it was scanned from, both cached
+         * together, so they always describe the same entities; the page is loaded only when the partial is missing.
+         */
         Scanned page(String after) {
             PageKey key = key(after);
-            SequencePage[] loaded = new SequencePage[1];
-            Supplier<SequencePage> page = () -> loaded[0] != null ? loaded[0] : (loaded[0] = load(key));
-            SolScanPartial partial = pageCache.partial(new PartialKey(key, programFingerprint),
-                    () -> SolScanPartial.scan(page.get().sequences(), ops, speed));
-            PageLink link = loaded[0] != null ? PageLink.of(loaded[0]) : pageCache.link(key);
-            if (link == null) link = PageLink.of(page.get());
-            return new Scanned(partial, link);
+            PagePartial cached = pageCache.partial(new PartialKey(key, programFingerprint), () -> {
+                SequencePage page = load(key);
+                return new PagePartial(SolScanPartial.scan(page.sequences(), ops, speed), PageLink.of(page));
+            });
+            return new Scanned(cached.partial(), cached.link());
         }
 
         /**

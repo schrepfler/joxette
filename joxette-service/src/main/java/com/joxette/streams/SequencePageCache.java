@@ -35,9 +35,11 @@ import java.util.function.Supplier;
  * {@link #EXPIRE_AFTER_ACCESS} without use. Pages are bounded by an estimate of their heap size ({@link #weightOf}) of
  * at most the smaller of {@code joxette.sol.preview-cache-max-bytes} (default 256 MB) and 10 % of the max heap.
  *
- * <p>Page mode also caches each page's {@link SolScanPartial} per program ({@link PartialKey}) and each page's
- * {@link PageLink} (where the next page starts), so a deep cursor request merges the earlier pages' partials without
- * reloading them. Pages, partials and links share the one weight bound and expire and are invalidated alike.
+ * <p>Page mode also caches each page's {@link SolScanPartial} per program ({@link PartialKey}) together with the
+ * {@link PageLink} of the very page load it was scanned from ({@link PagePartial}), so a deep cursor request merges the
+ * earlier pages' partials without reloading them, and the next page always starts where the partial's page ended even
+ * once that page has expired and been reloaded with other boundaries. Pages and partials share the one weight bound and
+ * expire and are invalidated alike.
  *
  * <p>A load runs outside the cache's locks (two requests for the same missing page may both load it), so a slow load
  * never blocks other keys. A load that overlapped an invalidation of its type is returned but not cached.
@@ -66,8 +68,8 @@ public class SequencePageCache {
         }
     }
 
-    /** The cache key of a page's {@link PageLink}. */
-    private record LinkKey(PageKey page) {}
+    /** A page's partial for one program and the link of the page load it was scanned from. */
+    public record PagePartial(SolScanPartial partial, PageLink link) {}
 
     /** One {@link StreamSequenceLoader#countEntities}. */
     public record TotalKey(String entityType, Instant from, Instant to, List<String> messageTypes) {
@@ -100,7 +102,7 @@ public class SequencePageCache {
     static final int LINK_OVERHEAD_BYTES = 64;
 
     private final long maxWeight;
-    /** Pages ({@link PageKey}), partials ({@link PartialKey}) and links ({@link LinkKey}), under one weight bound. */
+    /** Pages ({@link PageKey}) and partials ({@link PartialKey}), under one weight bound. */
     private final Cache<Object, Object> entries;
     private final Cache<TotalKey, Long> totals;
     /** Bumped by every invalidation of a type: a load that saw another value started before it and isn't cached. */
@@ -150,26 +152,19 @@ public class SequencePageCache {
         if (entries.getIfPresent(key) instanceof SequencePage cached) return cached;
         long generation = generation(key.entityType());
         SequencePage loaded = load.get();
-        if (generation(key.entityType()) == generation) {
-            entries.put(key, loaded);
-            entries.put(new LinkKey(key), PageLink.of(loaded));
-        }
+        if (generation(key.entityType()) == generation) entries.put(key, loaded);
         return loaded;
     }
 
     /** The cached partial for {@code key}, or {@code scan}'s (cached unless it throws or overlapped an invalidation). */
-    public SolScanPartial partial(PartialKey key, Supplier<SolScanPartial> scan) {
-        if (entries.getIfPresent(key) instanceof SolScanPartial cached) return cached;
+    public PagePartial partial(PartialKey key, Supplier<PagePartial> scan) {
+        if (entries.getIfPresent(key) instanceof PagePartial cached) return cached;
         long generation = generation(key.page().entityType());
-        SolScanPartial scanned = scan.get();
+        PagePartial scanned = scan.get();
         if (generation(key.page().entityType()) == generation) entries.put(key, scanned);
         return scanned;
     }
 
-    /** The link of {@code key}'s page, recorded when it was loaded; null when no longer cached. */
-    public PageLink link(PageKey key) {
-        return entries.getIfPresent(new LinkKey(key)) instanceof PageLink link ? link : null;
-    }
 
     /** The cached total for {@code key}, or {@code count}'s (cached unless it throws or overlapped an invalidation). */
     public long entityTotal(TotalKey key, LongSupplier count) {
@@ -197,7 +192,6 @@ public class SequencePageCache {
         return switch (key) {
             case PageKey p -> p.entityType();
             case PartialKey p -> p.page().entityType();
-            case LinkKey l -> l.page().entityType();
             default -> throw new IllegalStateException("unexpected key " + key);
         };
     }
@@ -205,8 +199,7 @@ public class SequencePageCache {
     private static int weightOfEntry(Object value) {
         return switch (value) {
             case SequencePage p -> weightOf(p);
-            case SolScanPartial p -> weightOf(p);
-            case PageLink l -> LINK_OVERHEAD_BYTES + 2 * len(l.lastEntityId());
+            case PagePartial p -> weightOf(p.partial()) + LINK_OVERHEAD_BYTES + 2 * len(p.link().lastEntityId());
             default -> throw new IllegalStateException("unexpected value " + value);
         };
     }

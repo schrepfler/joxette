@@ -1,6 +1,5 @@
 package com.joxette.replay;
 
-import com.github.benmanes.caffeine.cache.Ticker;
 import com.joxette.api.error.InvalidCursorException;
 import com.joxette.replay.SolMatchService.SolBatchResult;
 import com.joxette.replay.SolMatchService.SolSequenceExample;
@@ -19,6 +18,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.SQLException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.ArrayList;
@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntPredicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -51,6 +52,8 @@ class SolMatchServicePageTest {
     private static final String QUERY = "match H(home) >> C(click)* >> search";
     private static final LoadOptions OPTIONS = new LoadOptions(null, null, null);
 
+    /** The page cache's clock (max age 60 s). */
+    private final AtomicLong nanos = new AtomicLong();
     private StreamSequenceLoader loader;
     private SolMatchService service;
 
@@ -65,7 +68,7 @@ class SolMatchServicePageTest {
         SolIndexFields indexFields = mock(SolIndexFields.class);
         when(indexFields.fieldsByTopic("order")).thenReturn(Map.of());
         service = new SolMatchService(mock(EntityReplayService.class), loader, indexFields,
-                new SequencePageCache(64L << 20, Ticker.systemTicker()));
+                new SequencePageCache(Duration.ofSeconds(60), 64L << 20, nanos::get));
 
         when(loader.countEntities(eq("order"), any())).thenAnswer(inv -> (long) sequences.size());
         when(loader.loadPage(eq("order"), any(), any(), nullable(String.class), anyInt())).thenAnswer(inv -> {
@@ -104,7 +107,7 @@ class SolMatchServicePageTest {
         List<String> names = sequences.get(id);
         List<EntityRecord> records = new ArrayList<>();
         long ts = 0;
-        int seed = Integer.parseInt(id.substring(1));
+        int seed = Math.floorMod(id.hashCode(), 1000);
         String json = flagged.get(id) ? "{\"status\":\"x\"}" : "{\"status\":\"y\"}";
         String value = Base64.getUrlEncoder().withoutPadding().encodeToString(json.getBytes(StandardCharsets.UTF_8));
         for (int k = 0; k < names.size(); k++) {
@@ -261,6 +264,65 @@ class SolMatchServicePageTest {
     private int loadPageCalls() {
         return (int) mockingDetails(loader).getInvocations().stream()
                 .filter(i -> i.getMethod().getName().equals("loadPage")).count();
+    }
+
+    /**
+     * Program B's partial of page 1 is scanned at t50 from the page loaded at t0; at t70 the page has expired but the
+     * partial has not, and an entity recorded since sorts before the page's old last id. The next page must start after
+     * the id the partial ends at, or entities are counted and shown twice.
+     */
+    @Test
+    void aPartialOutlivingItsPageKeepsItsOwnBoundary() {
+        entities(250, i -> true);
+        String b = "match A(home) >> * >> search";
+
+        page(QUERY, null, false);                       // t0: page 1 loaded
+        advance(Duration.ofSeconds(50));
+        page(b, null, false);                           // t50: B's partial of page 1, from the cached page
+        advance(Duration.ofSeconds(20));                // t70: page 1 expired, B's partial not
+        sequences.put("e0050a", List.of("home", "search"));
+        flagged.put("e0050a", true);
+
+        List<String> rows = new ArrayList<>();
+        int total = 0;
+        String cursor = null;
+        do {
+            SolBatchResult r = page(b, cursor, false);
+            rows.addAll(ids(r));
+            total = r.totalSequences();
+            cursor = r.nextCursor();
+        } while (cursor != null);
+
+        assertThat(rows).doesNotHaveDuplicates();
+        assertThat(total).isEqualTo(rows.size());       // every scanned entity matches: nothing counted twice
+    }
+
+    /**
+     * An entity whose loaded records are empty (none of its events in the message types) is neither scanned, counted
+     * nor a row, in page mode as in count mode: pages 1..n equal count mode over their non-empty sequences.
+     */
+    @Test
+    void anEmptySequenceIsSkippedAsInCountMode() {
+        entities(250, i -> i % 3 != 1);
+        sequences.put("e0050", List.of());
+        sequences.put("e0120", List.of());
+
+        SolBatchResult first = page(QUERY, null, true);
+        assertThat(first.totalSequences()).isEqualTo(99);
+        assertThat(ids(first)).hasSize(99).doesNotContain("e0050");
+        assertSameTotals(first, countMode(QUERY, 99));
+
+        SolBatchResult second = page(QUERY, first.nextCursor(), true);
+        assertThat(ids(second)).doesNotContain("e0120");
+        assertSameTotals(second, countMode(QUERY, 198));
+
+        SolBatchResult third = page(QUERY, second.nextCursor(), true);
+        assertThat(third.nextCursor()).isNull();
+        assertSameTotals(third, countMode(QUERY, 248));
+    }
+
+    private void advance(Duration d) {
+        nanos.addAndGet(d.toNanos());
     }
 
     @Test
