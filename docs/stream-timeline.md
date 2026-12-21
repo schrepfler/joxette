@@ -295,33 +295,38 @@ prunes each child narrower than 0.5° of the full circle (`count < max(1, ceil(r
 `pathNodes`/`recordedPathNodes` stop at its last kept node ("Show in sunburst" on a pruned node selects that ancestor, and
 zooms to wherever the node is drawn: past the 8 rings or too thin at the current zoom). Colour modes: by tag, by event (each
 event name its own colour), and "chance of reaching" a tag (the share of sequences whose path has that tag at or after the node). The tree is a
-canvas mirrored by the hidden `Sequence tree` (arrow keys, Enter or the menu key, `+`/`-` to zoom). Node menus: timing for the
+canvas mirrored by the hidden `Sequence tree` (arrow keys, Enter or the menu key, `+`/`-` to zoom). When sequences matched but
+none has a pattern element to chart, it says "Matched sequences have no pattern elements to chart", and the Replayed/Recorded
+toggle is hidden there (both trees are empty). Node menus: timing for the
 node's element ("Timing for the prefix…"/"…suffix…" on a prefix or suffix event), "Show these k in Examples" (filters Examples and Barcode to the example rows through the node, banner
 `k of n examples pass through <name> · Show all`; it cannot reach sessions outside the examples shown), "Zoom in" (a node with
 children), "Zoom out" (any node while zoomed; the centre is not a node), and
 "Keep only this path". That item edits the SOL: it writes `start >> <prefix events> >>` before the first pattern element and
 ` >> <suffix events>` after the last (a path that ends inside the prefix gets `start >> e1 >> * >> `). It is available in
 Replayed only (disabled with "Switch to Replayed to keep a path" in Recorded) and refuses with: "Only for queries with one
-match", "This path's order differs from the pattern", `"<name>" can't be written as a pattern event`, "Not available while the
+match", "This path's order differs from the pattern", "This path starts after the pattern's first element" (that element matched
+nothing, so there is no place for the prefix), `"<name>" can't be written as a pattern event`, "Not available while the
 query reshapes the prefix or suffix"; when it would change nothing it is disabled with "Already narrowed to this path".
 SOL-editing items are disabled while the preview is stale. "Drop this path" is deferred (phase 5): SOL has no direct "not this
 prefix" form, so it would need a second `match` and move the sequence model off the editor's pattern.
 
 **Session panel.** Under the tabs, for one example or all of them merged. A recorded and a replayed track are joined by warp
-bands. Replayed edges are laid end to end (`replayedMs`). Recorded edges come from the recorded timestamps: a prefix, tag or
-suffix band spans its first to its last replayed record, a gap band also the time since the record before its first event;
-where there is no record to read (a synthetic event, past the cap) the edge falls back to the previous edge plus `originalMs`;
-edges never decrease and stay within the session's recorded span. So a removed record's time, or a copy's second pass, is
-not counted: recorded time no band covers is drawn as bare track. A cut segment narrows to a point on the replayed track; an
-unmatched example is one band. The playhead is a range input over the replayed track (drag or arrow keys
+bands. Replayed edges are laid end to end (`replayedMs`). Recorded edges come from the recorded timestamps: every band (prefix,
+tag, gap or suffix) starts at the record just before its first replayed record (at 0 when that is the first record) and ends at
+its last replayed record, so `A >> * >> B` over A@0, x@1s, y@2s, B@5s gives 0–0, 0–2s and 2s–5s; an element that matched no
+events is a zero-width band at the previous edge; where there is no record to read (only synthetic events, past the cap) the
+edge falls back to the previous edge plus `originalMs`; edges never decrease and stay within the session's recorded span. A
+copy's second pass is not counted, and bare track is time no kept event covers (a dropped prefix up to the first kept record's
+predecessor, removed records). A cut segment narrows to a point on the replayed track; an unmatched example is one band.
+Hovering the playhead names the replayed band under the pointer and its replayed duration (the range input's tooltip). The playhead is a range input over the replayed track (drag or arrow keys
 of 100 ms, Page keys of 1 s; the end is reachable) and maps back to a recorded position by the band it is in (inside a cut band, the
 band's recorded end). Play runs 1:1 in wall time over the replayed schedule (which already includes `speed`) and is disabled
 with "Nothing to play: the replay takes 0s" when the replay takes 0s. The dry-run log shows the last three events at the
 playhead and the next one, each as `topic p<partition> #<offset> → <topic>`, `sent`, `not-sent` (a synthetic event, "synthetic
 — not sent") or `sent` with "beyond the shown events" (past the 80-record cap). The `→ <topic>` is identity routing: the replay
 dialog's topic mappings and partition strategy are not applied, so a replay with other routing names the source topic here. The
-segment table lists Segment, Events (each segment's full `count`, past the cap too), Recorded (the band's width), Replayed and
-a Total row. Merged mode lays every session on one timeline, each shifted by its start relative to the earliest (over
+segment table lists Segment, Events (each segment's full `count`, past the cap too), Recorded (the band's width), Replayed, an
+Uncovered row (the recorded time no band covers) when there is any, so the Recorded column sums to the Total, and a Total row. Merged mode lays every session on one timeline, each shifted by its start relative to the earliest (over
 `speed`), synthetic events left out; it covers every shown example and ignores the sunburst's path filter. Switching
 Replayed/Recorded clears the selection, the Barcode highlight, the path filter and the sunburst zoom.
 
