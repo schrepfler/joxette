@@ -26,6 +26,7 @@ final class TokenStream {
             + "|<="             // le
             + "|>="             // ge
             + "|!="             // ne
+            + "|\\d+\\.\\d+[A-Za-z]*"  // decimal number, optionally with a duration suffix
             + "|[()\\[\\]{},\\.^*+?/=<>\\-|]"  // single-char punctuation
             + "|[^\\s()\\[\\]{},\\.^*+?/=<>\\-|]+"  // word token
     );

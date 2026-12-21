@@ -383,7 +383,7 @@ combine
 
 | Operator | Description |
 |----------|-------------|
-| `=, !=, <, >, <=, >=` | Standard comparisons |
+| `=, !=, <, >, <=, >=` | Standard comparisons. `<, >, <=, >=` broadcast over a tag's values (see Mathematical) and compare numbers by value |
 | `v between a and b` | Range test (inclusive) |
 | `v in array` | Array membership |
 
@@ -422,6 +422,28 @@ combine
 | `round(v)` | Round |
 | `log(v)` | Log base 10 |
 | `rand(max?)` | Random float 0.0–1.0 |
+| `least(a, b)` / `greatest(a, b)` | Smaller / larger of two values of one kind (numbers, durations, timestamps), element-wise. Not the same as the `min`/`max` aggregates over one array |
+
+**Broadcasting.** When an operand is a tag's per-event values (`X.dt`), the
+operator applies to each event: list ∘ scalar, scalar ∘ list, or two lists of
+the same length. A null element gives a null element. Two lists of different
+lengths give null, recorded as `length mismatch`. So
+`set X.pace = least(X.dt, 2s)` and `set X.pace = X.dt / 10` set each event.
+
+**Types.**
+
+| Left | Op | Right | Result |
+|---|---|---|---|
+| Duration | `+ -` | Duration | Duration |
+| Duration | `* /` | number | Duration |
+| number | `*` | Duration | Duration |
+| Duration | `/` | Duration | number (ratio) |
+| number | `+ - * / ^` | number | number |
+| timestamp | `-` | timestamp | Duration |
+| timestamp | `+ -` | Duration | timestamp |
+
+Any other combination (a string, `2s + 1`) is null, recorded as an unexpected
+null whose reason starts with `type error:`. Division by zero is null too.
 
 ### Aggregations (operate on arrays / tags)
 

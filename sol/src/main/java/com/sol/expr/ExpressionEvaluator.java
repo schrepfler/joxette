@@ -131,44 +131,118 @@ public final class ExpressionEvaluator {
         };
     }
 
+    /**
+     * Applies a binary scalar function, broadcasting over list operands (a tag's per-event
+     * values): list ∘ scalar, scalar ∘ list and list ∘ list of equal length. A null element
+     * gives a null element; lists of different lengths give a recorded null.
+     */
+    private static Object elementwise(String where, Object l, Object r, EvalContext ctx,
+                                      java.util.function.BinaryOperator<Object> scalar) {
+        boolean ll = l instanceof List<?>, rl = r instanceof List<?>;
+        if (!ll && !rl) return l == null || r == null ? null : scalar.apply(l, r);
+        List<?> left = ll ? (List<?>) l : null, right = rl ? (List<?>) r : null;
+        if (ll && rl && left.size() != right.size()) return ctx.recordNull(where, "length mismatch");
+        int n = ll ? left.size() : right.size();
+        List<Object> out = new java.util.ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            Object a = ll ? left.get(i) : l, b = rl ? right.get(i) : r;
+            out.add(a == null || b == null ? null : scalar.apply(a, b));
+        }
+        return out;
+    }
+
+    private static Object typeError(String where, String op, Object l, Object r, EvalContext ctx) {
+        return ctx.recordNull(where, "type error: cannot apply '" + op + "' to "
+                + l.getClass().getSimpleName() + " and " + r.getClass().getSimpleName());
+    }
+
     private static Object compare(String op, Object l, Object r, EvalContext ctx) {
-        if (l == null || r == null) return null;
-        return switch (l) {
-            case Comparable<?> lc when r instanceof Comparable<?> -> {
-                @SuppressWarnings("unchecked")
-                int cmp = ((Comparable<Object>) lc).compareTo(r);
-                yield switch (op) {
-                    case "<"  -> cmp < 0;
-                    case ">"  -> cmp > 0;
-                    case "<=" -> cmp <= 0;
-                    case ">=" -> cmp >= 0;
-                    default   -> null;
-                };
-            }
-            default -> ctx.recordNull("compare '" + op + "'",
-                                      "non-comparable types: " + l.getClass().getSimpleName());
+        return elementwise("compare '" + op + "'", l, r, ctx, (a, b) -> compareScalar(op, a, b, ctx));
+    }
+
+    private static Object compareScalar(String op, Object l, Object r, EvalContext ctx) {
+        Integer cmp = compareValues(l, r);
+        if (cmp == null)
+            return ctx.recordNull("compare '" + op + "'",
+                                  "non-comparable types: " + l.getClass().getSimpleName());
+        return switch (op) {
+            case "<"  -> cmp < 0;
+            case ">"  -> cmp > 0;
+            case "<=" -> cmp <= 0;
+            case ">=" -> cmp >= 0;
+            default   -> null;
         };
     }
 
+    /** Orders two values of one kind (numbers compare by value); null when they can't be ordered. */
+    private static Integer compareValues(Object l, Object r) {
+        if (l instanceof Number ln && r instanceof Number rn)
+            return Double.compare(ln.doubleValue(), rn.doubleValue());
+        if (l instanceof Comparable<?> lc && l.getClass() == r.getClass()) {
+            @SuppressWarnings("unchecked")
+            int cmp = ((Comparable<Object>) lc).compareTo(r);
+            return cmp;
+        }
+        return null;
+    }
+
     private static Object arithmetic(String op, Object l, Object r, EvalContext ctx) {
-        if (l == null || r == null) return null;
-        // Temporal arithmetic resolved before numeric fallthrough
+        return elementwise("arithmetic '" + op + "'", l, r, ctx, (a, b) -> arithmeticScalar(op, a, b, ctx));
+    }
+
+    private static Object arithmeticScalar(String op, Object l, Object r, EvalContext ctx) {
+        String where = "arithmetic '" + op + "'";
         if (l instanceof Instant li) {
             if (op.equals("-") && r instanceof Instant ri) return Duration.between(ri, li);
             if (op.equals("+") && r instanceof Duration d)  return li.plus(d);
             if (op.equals("-") && r instanceof Duration d)  return li.minus(d);
+            return typeError(where, op, l, r, ctx);
         }
+        if (l instanceof Duration ld && r instanceof Duration rd) {
+            return switch (op) {
+                case "+" -> ld.plus(rd);
+                case "-" -> ld.minus(rd);
+                case "/" -> rd.isZero() ? ctx.recordNull("division", "division by zero")
+                                        : (double) ld.toNanos() / rd.toNanos();
+                default  -> typeError(where, op, l, r, ctx);
+            };
+        }
+        if (l instanceof Duration ld && r instanceof Number rn) {
+            double n = rn.doubleValue();
+            return switch (op) {
+                case "*" -> Duration.ofNanos(Math.round(ld.toNanos() * n));
+                case "/" -> n == 0 ? ctx.recordNull("division", "division by zero")
+                                   : Duration.ofNanos(Math.round(ld.toNanos() / n));
+                default  -> typeError(where, op, l, r, ctx);
+            };
+        }
+        if (l instanceof Number ln && r instanceof Duration rd) {
+            return op.equals("*") ? Duration.ofNanos(Math.round(rd.toNanos() * ln.doubleValue()))
+                                  : typeError(where, op, l, r, ctx);
+        }
+        if (!(l instanceof Number ln) || !(r instanceof Number rn)) return typeError(where, op, l, r, ctx);
+        double a = ln.doubleValue(), b = rn.doubleValue();
         return switch (op) {
-            case "+" -> toDouble(l) + toDouble(r);
-            case "-" -> toDouble(l) - toDouble(r);
-            case "*" -> toDouble(l) * toDouble(r);
-            case "/" -> {
-                double rd = toDouble(r);
-                yield rd == 0 ? ctx.recordNull("division", "division by zero") : toDouble(l) / rd;
-            }
-            case "^" -> Math.pow(toDouble(l), toDouble(r));
-            default  -> ctx.recordNull("arithmetic '" + op + "'", "unknown operator");
+            case "+" -> a + b;
+            case "-" -> a - b;
+            case "*" -> a * b;
+            case "/" -> b == 0 ? ctx.recordNull("division", "division by zero") : a / b;
+            case "^" -> Math.pow(a, b);
+            default  -> ctx.recordNull(where, "unknown operator");
         };
+    }
+
+    /** Element-wise {@code least}/{@code greatest} of two operands of one kind. */
+    private static Object fnLeastGreatest(String fn, List<Object> args, EvalContext ctx) {
+        if (args.size() != 2) return ctx.recordNull(fn + "()", "expected 2 arguments");
+        return elementwise(fn + "()", args.get(0), args.get(1), ctx, (a, b) -> {
+            Integer cmp = compareValues(a, b);
+            boolean sameKind = (a instanceof Number && b instanceof Number) || a.getClass() == b.getClass();
+            if (cmp == null || !sameKind)
+                return ctx.recordNull(fn + "()", "type error: " + fn + " needs operands of one kind, got "
+                        + a.getClass().getSimpleName() + " and " + b.getClass().getSimpleName());
+            return fn.equals("least") ? (cmp <= 0 ? a : b) : (cmp >= 0 ? a : b);
+        });
     }
 
     private static Object evalLike(Object val, Object pat, EvalContext ctx) {
@@ -235,6 +309,8 @@ public final class ExpressionEvaluator {
                     case "sum"      -> fnSum(evaled, ctx);
                     case "min"      -> fnMin(evaled, ctx);
                     case "max"      -> fnMax(evaled, ctx);
+                    case "least"    -> fnLeastGreatest("least", evaled, ctx);
+                    case "greatest" -> fnLeastGreatest("greatest", evaled, ctx);
                     case "avg"      -> fnAvg(evaled, ctx);
                     case "any"      -> fnAny(evaled, ctx);
                     case "all"      -> fnAll(evaled, ctx);
