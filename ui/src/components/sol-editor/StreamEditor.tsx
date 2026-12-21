@@ -316,8 +316,21 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // so does a change of split view while an example is selected.
   const exampleRevealed = useRef(false)
   const revealedSplit = useRef<SplitView | null>(null)
-  // Recorded rows don't map onto pieces: that view lays them as Off (the canvas and the row plan must agree).
-  const split: SplitView = view === 'recorded' ? 'off' : url.split
+  // Same array while nothing changes: SequenceCanvas relayouts whenever `rows` changes identity.
+  const rows = useMemo(
+    () => pathFilter === null || !result ? undefined
+      : result.examples.flatMap((ex, i) => (pathOf(ex, view).includes(pathFilter) ? [i] : [])),
+    [result, view, pathFilter])
+  /** The examples the rows show (the path filter's, else all). */
+  const shown = useMemo(() => {
+    const all = result?.examples ?? []
+    return rows === undefined ? all : rows.map((i) => all[i])
+  }, [result, rows])
+  const hasPieces = shown.some((ex) => (ex.pieces?.length ?? 0) > 1)
+  // The split view in effect: Off in the Recorded view (recorded rows don't map onto pieces) and while no shown example
+  // has pieces (the Split group is hidden then, so `split` from the URL must not act; the URL keeps it). The canvas, the
+  // row plan and the reveal effect all use this one.
+  const split: SplitView = view === 'recorded' || !hasPieces ? 'off' : url.split
   useEffect(() => {
     if (restoring) return
     const first = !exampleRevealed.current
@@ -408,7 +421,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         for (const [row, ref] of planRef.current.entries()) {
           const ex = result?.examples[ref.example]
           const segment = shown.element === null || !ex ? -1 : ex.segments.findIndex((sg) => sg.element === shown.element)
-          const pc = ref.piece === null ? null : ex?.pieces[ref.piece]
+          const pc = ref.piece === null ? null : ex?.pieces?.[ref.piece]
           if (segment >= 0 && (!pc || (ex!.segments[segment].from >= pc.from && ex!.segments[segment].from < pc.to))) {
             target = { row, segment }
             break
@@ -476,17 +489,6 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       // Only a parse error of this exact text: a run still pending for newer text does not block.
       : error?.code === 'ERR_SOL_PARSE' && errorQuery === query ? error.message : null)
 
-  // Same array while nothing changes: SequenceCanvas relayouts whenever `rows` changes identity.
-  const rows = useMemo(
-    () => pathFilter === null || !result ? undefined
-      : result.examples.flatMap((ex, i) => (pathOf(ex, view).includes(pathFilter) ? [i] : [])),
-    [result, view, pathFilter])
-  /** The examples the rows show (the path filter's, else all). */
-  const shown = useMemo(() => {
-    const all = result?.examples ?? []
-    return rows === undefined ? all : rows.map((i) => all[i])
-  }, [result, rows])
-  const hasPieces = shown.some((ex) => (ex.pieces?.length ?? 0) > 1)
   // Rows mode: the count line says how many piece rows the shown entities make (cut pieces included, as the engine
   // counts them); the totals after it still count entities.
   const pieceCount = split === 'rows' && hasPieces && tab !== 'paths'

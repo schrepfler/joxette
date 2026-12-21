@@ -104,6 +104,25 @@ describe('menuItems', () => {
   })
 })
 
+describe('a later occurrence of an element occurrence 0 skipped', () => {
+  it('itsBarResolvesToTheOccurrencesElement', () => {
+    // occurrence 0 took no events for the gap (element 1): no segment; occurrence 1's gap took `g`
+    const ex: SolSequenceExample = withWholePiece({
+      ...example('o1'), events: ['search_page', 'checkout', 'search_page', 'g', 'checkout', 's'],
+      segments: [seg('tag', 'search_page', 0, 0, 1), seg('tag', 'checkout', 2, 1, 2), seg('suffix', null, null, 2, 6)],
+      occurrences: [
+        { occurrence: 1, kind: 'tag', label: 'search_page', element: 0, from: 2, to: 3 },
+        { occurrence: 1, kind: 'gap', label: null, element: 1, from: 3, to: 4 },
+        { occurrence: 1, kind: 'tag', label: 'checkout', element: 2, from: 4, to: 5 },
+      ],
+    })
+    const c = ctx({ result: { ...result(MODEL), examples: [ex] } })
+    const items = menuItems({ kind: 'bar', row: 0, segment: 3, occurrence: 1 }, c, new Set())
+    expect(items.map((i) => i.label).slice(0, 2)).toEqual(['Fold in every row', 'Show its events in Barcode'])
+    expect(items[0]).toMatchObject({ action: { type: 'fold', element: 1, folded: true } })
+  })
+})
+
 describe('show-in and recorded items', () => {
   it('mapsTheLaidRowToItsExampleThroughTheLayoutRows', () => {
     const two = ctx({ result: result(MODEL, ['o1', 'o2']) })

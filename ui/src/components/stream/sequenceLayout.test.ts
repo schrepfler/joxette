@@ -4,7 +4,7 @@ import { SOL_NEUTRAL, buildTagColors } from '../sol-colors'
 import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from '../sol-editor/testFixtures'
 import {
   BARCODE_METRICS, BAR_H, CHIP_GAP, CHIP_METRICS, CHIP_W, HEADER_W, ROW_H, elementKey, elementOrder, fieldColumns, firstRowOf,
-  hitTest, layoutSequences, moveFocus, rectOf, remapRow, rowHeaderW, type SeqElement, type SplitView,
+  hitTest, layoutSequences, moveFocus, rectOf, remapRow, rowHeaderW, segmentAt, type SeqElement, type SplitView,
 } from './sequenceLayout'
 
 const STEP = CHIP_W + CHIP_GAP
@@ -358,6 +358,22 @@ describe('layout modes', () => {
     expect(layoutSequences([plain], tc, none, { mode: 'both' }).alignX).toBeNull()
   })
 
+  it.each(['fold', 'both'] as const)('foldsOnlyThePrefixBeforeAGapKindFirstElement %s', (mode) => {
+    // `match (a|b) >> C(c)` over x×6, a, c: the first element is gap-kind, so the run before the first tag is mixed
+    const events = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5', 'a', 'c']
+    const ex: SolSequenceExample = {
+      ...example('g'), events, timestamps: events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()),
+      segments: [seg('prefix', null, null, 0, 6), seg('gap', null, 0, 6, 7), seg('tag', 'C', 1, 7, 8)],
+    }
+    const chips = layoutSequences([ex], tc, none, { mode }).rows[0].chips
+    const folded = mode === 'fold' ? 6 : 5
+    expect(chips[0].el).toEqual({ kind: 'fold', row: 0, segment: -1, edge: 'prefix' })
+    expect(chips[0].label).toMatch(new RegExp(`^⋯ ${folded} events · `))
+    // the gap element's chip stays visible
+    expect(chips.slice(1).map(c => c.label)).toEqual([...events.slice(folded, 6), 'a', 'c'])
+    expect(chips.find(c => c.label === 'a')!.el).toMatchObject({ kind: 'chip', segment: 1 })
+  })
+
   it('recordedPrefixWithRemovedRecords', () => {
     // recorded: n0 n1 x(removed) n2 n3 n4 A B; replayed drops x.
     const names = ['n0', 'n1', 'x', 'n2', 'n3', 'n4', 'A', 'B']
@@ -536,6 +552,42 @@ describe('split occurrences, label tabs and pieces', () => {
     expect(l.rows[1].chips.some(c => c.el.kind === 'fold')).toBe(false)
   })
 
+  it.each(['fold', 'both'] as const)('rowsModeLaysAnUnmatchedExampleInFull %s', (mode) => {
+    const plain = withWholePiece({ ...example('u'), segments: [] as SolSegment[], matched: false })
+    const rows = layoutSequences([plain], tc, none, { split: 'rows', mode }).rows
+    expect(rows).toHaveLength(1)
+    expect(rows[0].chips).toEqual(layoutSequences([plain], tc, none, { split: 'dividers', mode }).rows[0].chips)
+    expect(rows[0].chips.map(c => c.label)).toEqual(plain.events)
+  })
+
+  it('laysALaterOccurrenceOfAnElementOccurrenceZeroSkipped', () => {
+    // `A >> * >> C`: occurrence 0's gap took no events (no segment); occurrence 1's gap took `g`
+    const events = ['A', 'C', 'A', 'g', 'C', 's']
+    const ex = withWholePiece({
+      ...example('z'), events, timestamps: ts(events.length),
+      segments: [seg('tag', 'A', 0, 0, 1), seg('tag', 'C', 2, 1, 2), seg('suffix', null, null, 2, 6)],
+      occurrences: [
+        { occurrence: 1, kind: 'tag', label: 'A', element: 0, from: 2, to: 3 },
+        { occurrence: 1, kind: 'gap', label: null, element: 1, from: 3, to: 4 },
+        { occurrence: 1, kind: 'tag', label: 'C', element: 2, from: 4, to: 5 },
+      ],
+    })
+    const row = layoutSequences([ex], tc, none).rows[0]
+    // a segment index past occurrence 0's that resolves to the occurrence's element
+    expect(row.chips[3].el).toEqual({ kind: 'chip', row: 0, segment: 3, index: 3, occurrence: 1 })
+    expect(segmentAt(ex, 3)).toMatchObject({ kind: 'gap', label: null, element: 1, from: 3, to: 4 })
+    expect(segmentAt(ex, 1)).toBe(ex.segments[1])
+    expect(segmentAt(ex, 4)).toBeUndefined()
+    const gap = row.bars.find(b => b.el.kind === 'bar' && b.el.segment === 3)!
+    expect(gap).toMatchObject({ label: 'gap', x: row.chips[3].x, w: CHIP_W, tag: false })
+    expect(elementKey(gap.el)).toBe('bar:0:3:o1')
+    expect(gap.ariaLabel).toBe('gap, 1 event, occurrence 2')
+    expect(row.bars.filter(b => b.label === 'suffix').map(b => b.x)).toEqual([row.chips[5].x])
+    // folding element 1 folds it too
+    const folded = layoutSequences([ex], tc, new Set([1])).rows[0].chips
+    expect(folded[3].el).toEqual({ kind: 'fold', row: 0, segment: 3 })
+  })
+
   it.each(['fold', 'both'] as const)('rowsModeFoldsATaglessPieceAsASuffix %s', (mode) => {
     const events = ['A', 's0', 's1', 's2', 's3', 's4']
     const ex = withWholePiece({
@@ -580,8 +632,8 @@ describe('split occurrences, label tabs and pieces', () => {
     expect(fieldColumns([ex, example('2')], split)).toEqual({ shown, more })
   })
 
-  it('fieldColumnsSkipEntityId', () => {
-    const ex = { ...example('1'), fields: { entity_id: 'x', n: 1 } }
+  it('fieldColumnsSkipEntityIdAndHashFields', () => {
+    const ex = { ...example('1'), fields: { entity_id: 'x', n: 1, '#spans': 2 } }
     expect(fieldColumns([ex], 'dividers')).toEqual({ shown: ['n'], more: [] })
   })
 

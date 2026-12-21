@@ -1371,6 +1371,51 @@ describe('StreamEditor split pieces', () => {
     expect(text()).toBe(`${DEFAULT}\nfilter SEQ.entity_id != 'e-2'`)
   })
 
+  it('splitRowsInTheUrlActsAsOffForAnUnsplitQuery', async () => {
+    await setup(null, '/streams/new?entityType=order&split=rows')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1', 'e-2'], 1)) })
+    expect(splitGroup()).toBeNull()
+    // one row per example, no "piece 1 of 1"; the URL keeps the user's choice for a later split query
+    expect(seenRows.last?.split).toBe('off')
+    expect(listButton(/^entity e-2/).getAttribute('aria-label')).not.toContain('piece')
+    expect(listButton(/^entity e-2/).getAttribute('data-row')).toBe('1')
+    expect(search().get('split')).toBe('rows')
+  })
+
+  it('togglingTheViewOfAnUnsplitQueryDoesNotScrollToTheExample', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `e-${i}`)
+    await setup(null, '/streams/new?entityType=order&example=e-20')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(ids, 1)) })
+    await advance(0)
+    const scroller = screen.getByTestId('sequence-scroll')
+    expect(scroller.scrollTop).toBeGreaterThan(0)
+    scroller.scrollTop = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
+    await advance(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Replayed' }))
+    await advance(0)
+    expect(scroller.scrollTop).toBe(0)
+  })
+
+  it('rowsModeShowInToleratesAnExampleWithoutPieces', async () => {
+    await setup(null, '/streams/new?entityType=order&split=rows')
+    await advance(300)
+    const r = split(['e-1'], 3)
+    // an older payload's example (no `pieces`) laid first, next to a split one
+    const { pieces: _pieces, ...old } = resultFor(DEFAULT).examples[0]
+    r.examples = [{ ...old, entityId: 'e-old' } as typeof r.examples[0], ...r.examples]
+    await act(async () => { calls[0].resolve(r) })
+    const gaps = within(screen.getByRole('list', { name: 'Sequence elements', hidden: true })).getAllByRole('button', { name: /^gap/, hidden: true })
+    fireEvent.keyDown(gaps[0], { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Show its events in Barcode/ })) })
+    await advance(0)
+    expect(screen.getByRole('tab', { name: 'Barcode' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
+  })
+
   it('anExampleLinkScrollsToTheEntitysFirstPiece', async () => {
     const ids = Array.from({ length: 30 }, (_, i) => `e-${i}`)
     await setup(null, '/streams/new?entityType=order&split=rows&example=e-20')

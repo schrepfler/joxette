@@ -214,11 +214,15 @@ describe('SequenceCanvas', () => {
   })
 
   describe('headerRowNamesTheColumns', () => {
-    const cells = () => within(screen.getByTestId('seq-header')).getAllByRole('columnheader').map(c => c.textContent)
+    // visual only (no grid around it for row/columnheader roles): the hidden list's row labels carry the fields
+    const cells = () => [...screen.getByTestId('seq-header').querySelectorAll('.sq-hcell')].map(c => c.textContent)
 
     it('names the entity, the split_count field and the sequence in dividers mode', () => {
       setup({ examples: [split('e1')], split: 'dividers' })
-      expect(screen.getByTestId('seq-header').getAttribute('role')).toBe('row')
+      const header = screen.getByTestId('seq-header')
+      expect(header.getAttribute('aria-hidden')).toBe('true')
+      expect(header.querySelectorAll('[role]')).toHaveLength(0)
+      expect(header.getAttribute('role')).toBeNull()
       expect(cells()).toEqual(['Entity', 'split_count', 'Sequence'])
     })
 

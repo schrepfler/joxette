@@ -1,7 +1,7 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
 import type { SolBatchResult, SolSequenceExample } from '../../api/client'
-import type { LayoutMode, RowRef, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
+import { segmentAt, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
 import {
   addToPattern, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
   removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
@@ -132,7 +132,8 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
     ]
   }
 
-  const seg = example.segments[el.segment]
+  // a later occurrence's element occurrence 0 took no events for resolves past `segments` (see `segmentAt`)
+  const seg = segmentAt(example, el.segment)
   const openMessage = (index: number): MenuItem => ({
     id: 'open-message', label: 'Open message', group: 'view', action: { type: 'open-message', entityId, index },
   })

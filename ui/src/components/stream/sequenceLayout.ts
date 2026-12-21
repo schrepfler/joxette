@@ -131,7 +131,8 @@ export function rowPlan(examples: SolSequenceExample[], opts: Pick<LayoutOptions
   })
 }
 
-const NO_COLUMN = new Set(['entity_id', '#'])
+/** Not field columns: the entity id (the entity column shows it) and internal `#` fields. */
+const isColumn = (k: string) => k !== 'entity_id' && !k.startsWith('#')
 /**
  * The field columns: every field name of the shown examples (in rows mode their pieces' too), sorted; `split_index`
  * then `split_count` first in rows mode, `split_count` first in dividers mode; at most 4 shown, the rest in `more`.
@@ -144,7 +145,7 @@ export function fieldColumns(examples: SolSequenceExample[], split: SplitView): 
   }
   // Rows: split_index, split_count first; dividers: split_count first, so it is always a shown column.
   const rank = (k: string) => (split === 'off' ? 2 : split === 'rows' && k === 'split_index' ? 0 : k === 'split_count' ? 1 : 2)
-  const all = [...names].filter(k => !NO_COLUMN.has(k)).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
+  const all = [...names].filter(isColumn).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
   return { shown: all.slice(0, 4), more: all.slice(4) }
 }
 
@@ -172,6 +173,34 @@ export function elementKey(e: SeqElement): string {
   }
 }
 
+/**
+ * Segments for the pattern elements that took no events in occurrence 0 (the server drops empty segments) but did in a
+ * later `match split` occurrence, one per such element from its first such occurrence, in occurrence order. They follow
+ * `ex.segments`: segment index `ex.segments.length + j` is the j-th (see `segmentAt`). Timings are 0 (none is known).
+ */
+function occurrenceSegments(ex: SolSequenceExample): SolSegment[] {
+  const out: SolSegment[] = []
+  const have = new Set(ex.segments.map(s => s.element))
+  for (const o of ex.occurrences ?? []) {
+    if (o.occurrence < 1 || have.has(o.element)) continue
+    have.add(o.element)
+    out.push({
+      kind: o.kind, label: o.label, element: o.element, from: o.from, to: o.to, count: o.to - o.from,
+      firstTs: null, lastTs: null, originalMs: 0, replayedMs: 0,
+    })
+  }
+  return out
+}
+
+/**
+ * The segment a laid element's `segment` index names: `ex.segments[i]`, or past those, a segment made from a later
+ * occurrence of an element occurrence 0 has no segment for; undefined when none.
+ */
+export function segmentAt(ex: SolSequenceExample, i: number): SolSegment | undefined {
+  if (i < 0) return undefined
+  return i < ex.segments.length ? ex.segments[i] : occurrenceSegments(ex)[i - ex.segments.length]
+}
+
 const occ = (k: number | undefined) => (k !== undefined ? `:o${k}` : '')
 const segmentName = (s: SolSegment) => (s.kind === 'tag' && s.label ? s.label : s.kind)
 const colourOf = (s: SolSegment | undefined, tagColors: Record<string, SolTagColor>) =>
@@ -193,7 +222,8 @@ interface Cell {
   occ: number
 }
 
-function cellsOf(ex: SolSequenceExample, view: SeqView): Cell[] {
+/** `segs`: `ex.segments` then its `occurrenceSegments`. */
+function cellsOf(ex: SolSequenceExample, view: SeqView, segs: readonly SolSegment[]): Cell[] {
   const n = ex.events.length
   // The segment covering each returned event (-1: none, drawn neutral).
   const cover = new Array<number>(n).fill(-1)
@@ -201,10 +231,11 @@ function cellsOf(ex: SolSequenceExample, view: SeqView): Cell[] {
     for (let i = Math.max(0, s.from); i < Math.min(n, s.to); i++) cover[i] = si
   })
   if (view === 'replayed') {
-    // Later occurrences take over the suffix (or gap) events they cover, as their element's occurrence-0 segment.
+    // Later occurrences take over the suffix (or gap) events they cover, as their element's occurrence-0 segment (or,
+    // for an element occurrence 0 took no events for, its occurrence segment).
     const occ = new Array<number>(n).fill(0)
     for (const o of ex.occurrences ?? []) {
-      const si = ex.segments.findIndex(s => s.element === o.element)
+      const si = segs.findIndex(s => s.element === o.element)
       if (si < 0 || o.occurrence < 1) continue
       for (let i = Math.max(0, o.from); i < Math.min(n, o.to); i++) { cover[i] = si; occ[i] = o.occurrence }
     }
@@ -250,7 +281,8 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
   const ends: number[] = []
   plan.forEach(({ example: r, piece }, pos) => {
     const ex = examples[r]
-    const all = cellsOf(ex, view)
+    const segs = view === 'replayed' ? [...ex.segments, ...occurrenceSegments(ex)] : ex.segments
+    const all = cellsOf(ex, view, segs)
     const pc = piece === null ? null : ex.pieces?.[piece]
     // Rows mode: only the piece's events; every index below is local to `cells`.
     const cells = pc ? all.slice(Math.max(0, pc.from), Math.min(all.length, pc.to)) : all
@@ -266,7 +298,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     /** Per cell: the x of the chip or fold showing it. */
     const cellX = new Array<number>(n).fill(-1)
     // The leading and trailing untagged runs: cells before the first / after the last tag-covered cell.
-    const isTag = (c: Cell) => ex.segments[c.cover]?.kind === 'tag'
+    const isTag = (c: Cell) => segs[c.cover]?.kind === 'tag'
     const ft = cells.findIndex(isTag)
     let lt = -1
     for (let k = n - 1; k >= 0 && ft >= 0; k--) if (isTag(cells[k])) { lt = k; break }
@@ -275,20 +307,28 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     const edgeOnly = (kind: SeqEdge, from: number, to: number) => {
       for (let k = from; k < to; k++) {
         if (cells[k].occ > 0) return false
-        const sk = ex.segments[cells[k].cover]?.kind
+        const sk = segs[cells[k].cover]?.kind
         if (sk !== undefined && sk !== kind) return false
       }
       return true
     }
-    // The leading run before the first tag. In a piece row after the first it is the suffix of occurrence 0 (the events
-    // between two matches): it folds as a suffix edge, opened with the suffix. A mixed run doesn't fold.
+    // The leading run before the first tag (`both`: but its context): its first cells up to the first that isn't of the
+    // edge's kind fold, when more than FOLD_MIN. A gap-kind first element (`(a|b)`, `*`) stays out of the fold. In a
+    // piece row after the first the run is the suffix of occurrence 0 (the events between two matches): it folds as a
+    // suffix edge, opened with the suffix; the longer of the two runs wins, the prefix on a tie.
     const leadEnd = folding && ft >= 0 ? ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) : 0
-    const leadEdge: SeqEdge | null = leadEnd <= FOLD_MIN ? null
-      : edgeOnly('prefix', 0, leadEnd) ? 'prefix' : edgeOnly('suffix', 0, leadEnd) ? 'suffix' : null
-    const prefixEnd = leadEdge !== null && !open.has(leadEdge) ? leadEnd : 0
-    // The trailing run after the last tag; a tagless piece row (the tail) is all trailing run, as dividers mode folds it.
-    // An unsplit tagless row (unmatched) never folds.
-    const trailFrom = lt >= 0 ? lt + 1 : pc && ft < 0 ? 0 : n
+    const edgeRun = (kind: SeqEdge) => {
+      let k = 0
+      while (k < leadEnd && edgeOnly(kind, k, k + 1)) k++
+      return k
+    }
+    const preRun = edgeRun('prefix'), sufRun = edgeRun('suffix')
+    const leadEdge: SeqEdge | null = Math.max(preRun, sufRun) <= FOLD_MIN ? null : preRun >= sufRun ? 'prefix' : 'suffix'
+    const leadRun = leadEdge === 'prefix' ? preRun : sufRun
+    const prefixEnd = leadEdge !== null && !open.has(leadEdge) ? leadRun : 0
+    // The trailing run after the last tag; a tagless piece row of a split example (the tail) is all trailing run, as
+    // dividers mode folds it. A tagless row of an unsplit example (unmatched, one piece) never folds.
+    const trailFrom = lt >= 0 ? lt + 1 : pc && ft < 0 && (ex.pieces?.length ?? 0) > 1 ? 0 : n
     const suffixFrom = folding && trailFrom < n && !open.has('suffix') && n - trailFrom > FOLD_MIN && edgeOnly('suffix', trailFrom, n)
       ? trailFrom : n
     const edgeFold = (edge: SeqEdge, from: number, to: number, piece?: number) => {
@@ -313,7 +353,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
       if (i === suffixFrom) { edgeFold('suffix', i, n, leadEdge === 'suffix' && prefixEnd > 0 ? cells[i].index : undefined); break }
       const si = cells[i].cover
       const k = cells[i].occ
-      const s = ex.segments[si]
+      const s = segs[si]
       const runKey = `${si}:${k}`
       if (s && s.element !== null && s.kind === 'gap' && folded.has(s.element)) {
         const piece = cells[i].recorded ?? cells[i].index

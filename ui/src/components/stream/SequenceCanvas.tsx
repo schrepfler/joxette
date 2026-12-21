@@ -8,7 +8,7 @@ import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
   BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, fieldColumns, fieldText, firstRowOf, hitTest, layoutSequences, moveFocus,
-  rectOf, remapRow, rowHeaderW, type LaidBar, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics,
+  rectOf, remapRow, rowHeaderW, segmentAt, type LaidBar, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics,
   type SeqView, type SequenceLayout, type SplitView,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
@@ -279,7 +279,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     ctx.textBaseline = 'middle'
     const left = scroll.left
     const base = dimmed ? FADED_ALPHA : 1
-    const elementOf = (row: LaidRow, segment: number) => examples[row.example]?.segments[segment]?.element ?? null
+    const elementOf = (row: LaidRow, segment: number) => (examples[row.example] ? segmentAt(examples[row.example], segment)?.element ?? null : null)
     const alphaFor = (row: LaidRow, el: SeqElement, removed: boolean) => {
       if (removed) return FADED_ALPHA * base
       if (typeof highlight !== 'number' || (el.kind !== 'bar' && el.kind !== 'chip' && el.kind !== 'fold')) return base
@@ -551,15 +551,16 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       data-highlight={typeof highlight === 'number' ? String(highlight) : undefined}>
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
-          <div className="sq-header" role="row" data-testid="seq-header">
-            <span role="columnheader" className="sq-hcell" style={{ width: m.headerW }}>Entity</span>
+          {/* Visual only: the hidden list below labels each row with its entity and fields. */}
+          <div className="sq-header" aria-hidden="true" data-testid="seq-header">
+            <span className="sq-hcell" style={{ width: m.headerW }}>Entity</span>
             {layout.fields.map(f => (
-              <span key={f} role="columnheader" className="sq-hcell sq-hfield" style={{ width: m.fieldW }} title={f}>{f}</span>
+              <span key={f} className="sq-hcell sq-hfield" style={{ width: m.fieldW }} title={f}>{f}</span>
             ))}
             {columns.more.length > 0 && (
-              <span role="columnheader" className="sq-hcell sq-hmore" title={columns.more.join(', ')}>+{columns.more.length}</span>
+              <span className="sq-hcell sq-hmore" title={columns.more.join(', ')}>+{columns.more.length}</span>
             )}
-            <span role="columnheader" className="sq-hcell sq-hseq">Sequence</span>
+            <span className="sq-hcell sq-hseq">Sequence</span>
           </div>
           <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll" data-scroll-restoration-id="sol-preview-rows"
             onScroll={e => {
