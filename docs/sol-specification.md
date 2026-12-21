@@ -525,12 +525,16 @@ An unknown name or a value of another type is rejected (`SolParamException`).
 |-------------|-------------|
 | `+, -, *, /, ^` | Arithmetic |
 | `abs(v)` | Absolute value (scalar or array) |
+| `is_nan(v)` | True when `v` is NaN, or a string spelling NaN in any case (`nan`, `NaN`, `-NaN`). False for other values, null stays null, element-wise on arrays |
+| `is_inf(v)` | True when `v` is positive or negative infinity, or a string spelling it in any case (`inf`, `Infinity`, `-INF`, `+infinity`). Same rules as `is_nan` |
 | `ceiling(v)` | Ceiling |
 | `floor(v)` | Floor |
 | `round(v)` | Round |
 | `log(v)` | Log base 10 |
 | `rand(max?)` | Random float 0.0–1.0 |
 | `least(a, b)` / `greatest(a, b)` | Smaller / larger of two values of one kind (numbers, durations, timestamps), element-wise. Not the same as the `min`/`max` aggregates over one array |
+
+`is_nan`/`is_inf` exist because comparisons can't find these values: `v = NaN` is never true (NaN equals nothing, itself included). They see what the payload parser produced: a bare `NaN`, `Infinity` or `-Infinity` becomes a number, a quoted `"nan"` stays a string, and both are found. A bare lower-case `nan` or `inf` makes the whole payload unreadable to the parser, so the event has only `value_raw` and no field to test.
 
 **Broadcasting.** When an operand is a tag's per-event values (`X.dt`), the
 operator applies to each event: list ∘ scalar, scalar ∘ list, or two lists of

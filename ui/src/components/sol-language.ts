@@ -48,6 +48,8 @@ const FUNCTION_SIGS: Record<string, FnSig> = {
   coalesce:       { params: ['...values'],                   returns: 'any',      desc: 'First non-null value' },
   now:            { params: [],                              returns: 'timestamp', desc: 'Current timestamp' },
   abs:            { params: ['number'],                      returns: 'number',   desc: 'Absolute value' },
+  is_nan:         { params: ['value'],                       returns: 'boolean',  desc: 'True for NaN, or a string spelling it in any case (nan, -NaN); element-wise on arrays' },
+  is_inf:         { params: ['value'],                       returns: 'boolean',  desc: 'True for ±Infinity, or a string spelling it in any case (inf, -Infinity); element-wise on arrays' },
   round:          { params: ['number', 'decimals?'],         returns: 'number',   desc: 'Round to N decimal places' },
   floor:          { params: ['number'],                      returns: 'number',   desc: 'Round down' },
   ceiling:        { params: ['number'],                      returns: 'number',   desc: 'Round up' },
