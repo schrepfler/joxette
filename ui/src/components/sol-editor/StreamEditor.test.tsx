@@ -14,7 +14,7 @@ vi.mock('../stream/SequenceCanvas', async (orig) => {
   const m = await orig<typeof import('../stream/SequenceCanvas')>()
   return { ...m, SequenceCanvas: (p: Parameters<typeof m.SequenceCanvas>[0]) => { seenRows.list.push(p.rows); return createElement(m.SequenceCanvas, p) } }
 })
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, wholePiece, recordedOf, sunburstNode } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
 const nav = vi.hoisted(() => ({ router: null as unknown as FakeRouter }))
@@ -53,10 +53,10 @@ const seg = (kind: 'prefix' | 'tag' | 'gap' | 'suffix', label: string | null, el
 
 const result = (entityIds: string[] = ['e-1']): SolBatchResult => ({
   totalSequences: entityIds.length, entityTotal: 5364, matchedSequences: entityIds.length, model: entityIds.length ? model() : [],
-  examples: entityIds.map((entityId) => ({
+  examples: entityIds.map((entityId) => withWholePiece({
     entityId, events: ['created', 'x', 'paid'], tags: {}, matched: true, truncated: false,
     segments: [seg('tag', 'created', 0, 0, 1), seg('gap', null, 1, 1, 2), seg('tag', 'paid', 2, 2, 3)],
-    timestamps: [], originalTotalMs: 1000, replayedTotalMs: 1000, ...EXAMPLE_EXTRAS, pieces: wholePiece(3),
+    timestamps: [], originalTotalMs: 1000, replayedTotalMs: 1000, ...EXAMPLE_EXTRAS,
   })),
   originalTotalMs: 1000, replayedTotalMs: 1000, matchOperation: 0, next: [], sunburst: EMPTY_SUNBURST,
 })

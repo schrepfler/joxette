@@ -378,9 +378,12 @@ class SolMatchServicePageTest {
         sequences.put("e0", List.of("x", "a", "b", "x", "a", "b", "x"));
         flagged.put("e0", true);
 
-        // a split result reports matched=false (the engine sets MATCHED only for a plain match): list it as unmatched
-        SolSequenceExample ex = page("match split A(a) >> B(b)", null, true).examples().getFirst();
+        SolSequenceExample ex = page("match split A(a) >> B(b)", null, false).examples().getFirst();
 
+        assertThat(ex.matched()).isTrue();
+        assertThat(ex.segments()).filteredOn(s -> s.kind().equals("tag"))
+                .extracting(SolSegments.Segment::label, SolSegments.Segment::from, SolSegments.Segment::to)
+                .containsExactly(tuple("A", 1, 2), tuple("B", 2, 3));
         assertThat(ex.fields()).containsEntry("split_count", 2L).doesNotContainKey("entity_id");
         assertThat(ex.pieces()).extracting(SolMatchService.PieceView::from, SolMatchService.PieceView::to)
                 .containsExactly(tuple(0, 3), tuple(3, 6), tuple(6, 7));
@@ -400,12 +403,25 @@ class SolMatchServicePageTest {
         sequences.put("e0", names);
         flagged.put("e0", true);
 
-        // a split result reports matched=false (the engine sets MATCHED only for a plain match): list it as unmatched
-        SolSequenceExample ex = page("match split A(a) >> B(b)", null, true).examples().getFirst();
+        SolSequenceExample ex = page("match split A(a) >> B(b)", null, false).examples().getFirst();
 
+        assertThat(ex.matched()).isTrue();
         assertThat(ex.pieces()).extracting(SolMatchService.PieceView::from, SolMatchService.PieceView::to)
                 .containsExactly(tuple(0, 2), tuple(2, SolMatchService.MAX_EXAMPLE_EVENTS));
         assertThat(ex.piecesCut()).isEqualTo(1);
         assertThat(ex.occurrences()).isEmpty();
+    }
+
+    @Test
+    void fieldValuesAreNumbersBooleansAndStringsOrText() {
+        sequences.put("e0", List.of("a", "b"));
+        flagged.put("e0", true);
+
+        SolSequenceExample ex = page("match A(a)\nset n = 2\nset s = 'x'\nset on = true\nset d = 1s", null, false)
+                .examples().getFirst();
+
+        assertThat(ex.fields()).containsEntry("n", 2L).containsEntry("s", "x").containsEntry("on", true)
+                .containsEntry("d", "PT1S").doesNotContainKey("entity_id");
+        assertThat(ex.pieces().getFirst().fields()).containsEntry("d", "PT1S");
     }
 }

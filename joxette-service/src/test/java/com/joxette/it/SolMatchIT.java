@@ -139,10 +139,10 @@ class SolMatchIT {
 
             Arguments.of(
                 "match split + combine — counts occurrences of browse",
-                // split + combine: combine merges sub-sequence dims back into full sequence
-                // matched=false (tags cleared by combine); original records preserved
+                // split + combine: combine merges sub-sequence dims back into full sequence;
+                // matched: an occurrence survives the combine; original records preserved
                 "match split B(browse)+\ncombine count = max(split_index)",
-                false,  // combine clears tags → matched=false
+                true,
                 4       // combine preserves original sequence length
             ),
 
@@ -153,7 +153,7 @@ class SolMatchIT {
             Arguments.of(
                 "match split on purchase — splits before purchase, produces 2 sub-sequences recombined to 4",
                 "match split P(purchase)\ncombine",
-                false,   // combine clears tags
+                true,    // the purchase occurrence survives the combine
                 4        // all 4 events survive
             ),
 
@@ -168,7 +168,7 @@ class SolMatchIT {
                 "match split multiple occurrences — split before login and purchase",
                 // login(0) and purchase(2) each match; three segments: [](empty), [login,browse], [purchase,logout]
                 "match split (login | purchase)\ncombine",
-                false,
+                true,
                 4
             ),
 
@@ -179,7 +179,7 @@ class SolMatchIT {
             Arguments.of(
                 "combine aggregation with max — adds seq dim without trimming events",
                 "match split B(browse)+\ncombine total = max(split_index)",
-                false,
+                true,
                 4
             ),
 
@@ -405,7 +405,7 @@ class SolMatchIT {
 
         SolMatchResponse result = post(query);
 
-        assertThat(result.matched()).isFalse(); // combine clears tags
+        assertThat(result.matched()).isTrue(); // the occurrences survive the combine
         assertThat(result.records()).hasSize(4);
         List<String> types = result.records().stream().map(r -> r.messageType()).toList();
         assertThat(types).containsExactly("login", "browse", "purchase", "logout");
@@ -421,7 +421,7 @@ class SolMatchIT {
         SolMatchResponse result = post(query);
 
         assertThat(result.records()).hasSize(4);
-        assertThat(result.matched()).isFalse();
+        assertThat(result.matched()).isTrue();
     }
 
     // -------------------------------------------------------------------------

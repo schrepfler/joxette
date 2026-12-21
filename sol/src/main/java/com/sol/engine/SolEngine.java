@@ -126,8 +126,11 @@ public final class SolEngine {
         if (!splitSurvives)
             pieces = List.of(new SolResult.Piece(0, finalSeq.size(),
                     Collections.unmodifiableMap(new LinkedHashMap<>(finalSeq.dims()))));
-        if (lastMatchSplit)
+        if (lastMatchSplit) {
             elementSpans = occurrenceSpans.isEmpty() ? List.of() : occurrenceSpans.getFirst();
+            // A split sets no MATCHED tag: it matched when an occurrence survives every later operation.
+            matched = !occurrenceSpans.isEmpty();
+        }
 
         Map<String, Tag> visibleTags = new LinkedHashMap<>();
         List<SolResult.ElementSpan> hidden = new ArrayList<>();

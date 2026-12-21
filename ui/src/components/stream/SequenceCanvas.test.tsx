@@ -5,18 +5,18 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
 import { CHIP_GAP, CHIP_METRICS, CHIP_TOP, CHIP_W, CONTEXT, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
-import { EXAMPLE_EXTRAS, wholePiece, recordedOf } from '../sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
   originalMs = 0, replayedMs = 0): SolSegment => ({
   kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs, replayedMs,
 })
 
-const example = (entityId: string): SolSequenceExample => ({
+const example = (entityId: string): SolSequenceExample => withWholePiece({
   entityId, events: ['home', 'search_page', 'a', 'b', 'c', 'checkout'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5, 2000, 0),
     seg('tag', 'checkout', 2, 5, 6)],
-  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(6),
+  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
 })
 
 const tagColors = buildTagColors(['search_page', 'checkout'])
@@ -209,11 +209,11 @@ describe('SequenceCanvas', () => {
     /** An example whose first tag follows `pre` prefix events. */
     const long = (entityId: string, pre: number): SolSequenceExample => {
       const events = [...Array.from({ length: pre }, (_, i) => `p${i}`), 'search_page', 'checkout']
-      return {
+      return withWholePiece({
         entityId, events, tags: {}, matched: true, truncated: false,
         segments: [seg('prefix', null, null, 0, pre), seg('tag', 'search_page', 0, pre, pre + 1), seg('tag', 'checkout', 1, pre + 1, pre + 2)],
-        timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(events.length),
-      }
+        timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
+      })
     }
     /** `both`: one fold chip plus the context left of the column; `align`: three chips. */
     const target = (alignX: number, mode: SequenceCanvasProps['mode'] = 'align') => Math.max(0, alignX - HEADER_W

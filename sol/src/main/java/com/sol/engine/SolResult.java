@@ -12,7 +12,8 @@ import java.util.Map;
  *
  * @param sequence        the transformed sequence (events + dims after all operations)
  * @param tags            tags that remain after the final operation
- * @param matched         true if the last MATCH / MATCH SPLIT found at least one match
+ * @param matched         true if the last MATCH found a match, or the last MATCH SPLIT has an occurrence that
+ *                        survives every later operation (i.e. {@code occurrenceSpans} is non-empty)
  * @param unexpectedNulls null-cast events recorded during evaluation ("show must go on")
  * @param pieces          contiguous ranges over {@code sequence().events()}, in order, covering every event:
  *                        one per piece of the last surviving {@code match split} (the run before a match

@@ -652,9 +652,9 @@ public class SolMatchService {
         List<PieceView> pieces = new ArrayList<>();
         for (SolResult.Piece p : allPieces) {
             if (p.from() >= MAX_EXAMPLE_EVENTS) continue;
-            pieces.add(new PieceView(p.from(), Math.min(p.to(), MAX_EXAMPLE_EVENTS), withoutEntityId(p.dims())));
+            pieces.add(new PieceView(p.from(), Math.min(p.to(), MAX_EXAMPLE_EVENTS), fieldsOf(p.dims())));
         }
-        Map<String, Object> fields = withoutEntityId(result.sequence().dims());
+        Map<String, Object> fields = fieldsOf(result.sequence().dims());
         if (allPieces.size() > 1 && allPieces.getFirst().dims().containsKey("split_count")) {
             fields.put("split_count", allPieces.getFirst().dims().get("split_count"));
         }
@@ -670,11 +670,15 @@ public class SolMatchService {
                 fields, pieces, allPieces.size() - pieces.size(), occurrences);
     }
 
-    /** A copy of {@code dims} without {@code entity_id} (the Entity column shows it) and hidden {@code #} keys. */
-    private static Map<String, Object> withoutEntityId(Map<String, Object> dims) {
+    /**
+     * {@code dims} as example fields: without {@code entity_id} (the Entity column shows it) and hidden {@code #}
+     * keys; numbers, booleans and strings as they are, any other value (duration, instant, list…) as its text.
+     */
+    private static Map<String, Object> fieldsOf(Map<String, Object> dims) {
         Map<String, Object> out = new LinkedHashMap<>();
         dims.forEach((k, v) -> {
-            if (!k.equals("entity_id") && !k.startsWith("#")) out.put(k, v);
+            if (k.equals("entity_id") || k.startsWith("#")) return;
+            out.put(k, v == null || v instanceof Number || v instanceof Boolean || v instanceof String ? v : v.toString());
         });
         return out;
     }

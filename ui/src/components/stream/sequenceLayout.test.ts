@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, buildTagColors } from '../sol-colors'
-import { EXAMPLE_EXTRAS, wholePiece, recordedOf } from '../sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from '../sol-editor/testFixtures'
 import {
   BARCODE_METRICS, BAR_H, CHIP_GAP, CHIP_METRICS, CHIP_W, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
   type SeqElement,
@@ -16,7 +16,7 @@ const seg = (kind: SolSegment['kind'], label: string | null, element: number | n
 
 function example(entityId: string, opts: { events?: string[]; truncated?: boolean } = {}): SolSequenceExample {
   const events = opts.events ?? ['home', 'search_page', 'a', 'b', 'c', 'checkout']
-  return {
+  return withWholePiece({
     entityId, events, tags: {}, matched: true, truncated: opts.truncated ?? false,
     segments: [
       seg('prefix', null, null, 0, 1),
@@ -25,8 +25,8 @@ function example(entityId: string, opts: { events?: string[]; truncated?: boolea
       seg('tag', 'checkout', 2, 5, 6),
     ],
     timestamps: events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()),
-    originalTotalMs: 5000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS, pieces: wholePiece(events.length),
-  }
+    originalTotalMs: 5000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS,
+  })
 }
 
 const colors = buildTagColors(['search_page', 'checkout'])

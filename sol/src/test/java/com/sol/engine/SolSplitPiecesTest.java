@@ -154,4 +154,16 @@ class SolSplitPiecesTest {
         assertEquals(ranges, r.pieces().stream().map(p -> List.of(p.from(), p.to())).toList());
         assertEquals(occurrences, r.occurrenceSpans());
     }
+
+    @ParameterizedTest(name = "{0} over {1} -> matched={2}")
+    @CsvSource(delimiter = '|', value = {
+            "match split A(a) >> B(b)                              | x@0 a@1 b@2 x@3 a@4 b@5 x@6         | true",
+            "match split Z(z)                                      | x@0 a@1 b@2                         | false",
+            "match split A(a) >> B(b)\\nfilter SEQ.split_index = 2 | x@0 a@1 b@2 x@3 a@4 b@5 x@6 y@7 z@8 | false"})
+    void splitMatchesWhenAnOccurrenceSurvives(String query, String seq, boolean matched) {
+        SolResult r = run(query.replace("\\n", "\n"), events(seq));
+
+        assertEquals(matched, r.matched());
+        assertEquals(matched, !r.occurrenceSpans().isEmpty());
+    }
 }
