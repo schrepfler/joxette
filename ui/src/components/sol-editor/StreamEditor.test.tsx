@@ -250,7 +250,7 @@ describe('StreamEditor', () => {
     const path = '/streams/orders/edit?pages=50'
     sessionStorage.setItem(`sol-preview-scroll:/streams/orders/edit?pages=20`, '200')
     await setup(saved, path)
-    // a parsed pages=50 is capped at 20 and written back as such on the first page
+    // pages=50 restores at most 20 pages, written back as pages=20 once restored
     await advance(300)
     for (let i = 0; i < 25 && calls.length > i; i++) {
       const ids = Array.from({ length: 30 }, (_, j) => `e-${i}-${j}`)
@@ -381,6 +381,87 @@ describe('StreamEditor', () => {
     await answerAll(empty)
     expect(calls).toHaveLength(8)
     expect(keepScanning()).toBeTruthy()
+  })
+
+  it('a failed next page keeps the rows undimmed and offers Retry, which appends it and re-arms scrolling', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve({ ...result(Array.from({ length: 30 }, (_, i) => `e-${i}`)), nextCursor: 'c1' }) })
+    const scroller = screen.getByTestId('sequence-scroll')
+    scroller.scrollTop = 30 * 44 - 400
+    fireEvent.scroll(scroller)
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    await act(async () => { calls[1].reject(new ApiProblem(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'busy' })) })
+    await advance(0)
+    expect(screen.getByTestId('sequence-root').getAttribute('data-dimmed')).toBe('false')
+    expect(screen.queryByTestId('sol-error')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.scroll(scroller)
+    await advance(0)
+    expect(calls).toHaveLength(2)                 // no automatic retry
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    expect(calls[2].opts.cursor).toBe('c1')
+    await act(async () => { calls[2].resolve({ ...result(Array.from({ length: 30 }, (_, i) => `f-${i}`)), nextCursor: 'c2' }) })
+    await advance(0)
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(search().get('pages')).toBe('2')
+    scroller.scrollTop = 60 * 44 - 400
+    fireEvent.scroll(scroller)
+    await advance(0)
+    expect(calls).toHaveLength(4)
+    expect(calls[3].opts.cursor).toBe('c2')
+  })
+
+  it('typing a character and deleting it again keeps the automatic request count', async () => {
+    await setup(saved)
+    await advance(300)
+    await answerAll(empty)
+    expect(calls).toHaveLength(4)
+    expect(keepScanning()).toBeTruthy()
+    type(`${DEFAULT} `)
+    await advance(100)
+    type(DEFAULT)
+    await advance(300)
+    await answerAll(empty)
+    expect(calls).toHaveLength(4)
+    expect(keepScanning()).toBeTruthy()
+  })
+
+  it('creating a stream keeps speed, unmatched, tab, example and pages, not sol', async () => {
+    const sol = encodeURIComponent('match created >> paid')
+    await setup(null, `/streams/new?entityType=order&sol=${sol}&speed=2&unmatched=true&tab=barcode&example=e2&pages=3`)
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Order flow' } })
+    fireEvent.change(screen.getByLabelText('Id'), { target: { value: 'order-flow' } })
+    expect(text()).toBe('match created >> paid')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    expect(navigate).toHaveBeenCalledTimes(1)
+    const opts = navigate.mock.calls[0][0] as { href: string; replace: boolean }
+    expect(opts.replace).toBe(true)
+    const href = new URL(opts.href, 'http://x')
+    expect(href.pathname).toBe('/streams/order-flow/edit')
+    expect(Object.fromEntries(href.searchParams)).toEqual(
+      { speed: '2', unmatched: 'true', tab: 'barcode', example: 'e2', pages: '3' })
+  })
+
+  it('leaving within the debounce still writes the last edit to the URL', async () => {
+    await setup(saved)
+    type('match created >> paid')
+    await advance(100)
+    expect(search().has('sol')).toBe(false)
+    cleanup()
+    expect(search().get('sol')).toBe('match created >> paid')
+  })
+
+  it('pagehide within the debounce writes the last edit to the URL', async () => {
+    await setup(saved)
+    type('match created >> paid')
+    await advance(100)
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    expect(search().get('sol')).toBe('match created >> paid')
   })
 
   it('Ctrl-Enter on an unchanged query reloads it from page 1', async () => {

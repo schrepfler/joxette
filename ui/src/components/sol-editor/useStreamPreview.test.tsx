@@ -157,6 +157,29 @@ describe('useStreamPreview', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('a failed next page is a retryable moreError, not an error; retryMore appends it', async () => {
+    const { result: r } = render()
+    await advance(0)
+    await settle(calls[0], page(['a'], 'c1'))
+    act(() => r.current.fetchMore())
+    await advance(0)
+    await fail(calls[1], new ApiProblem(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'busy' }))
+    expect(r.current.error).toBeNull()
+    expect(r.current.pending).toBe(false)
+    expect(r.current.moreError).toMatchObject({ message: 'busy' })
+    expect(ids(r.current.rows)).toEqual(['a'])
+    expect(r.current.hasMore).toBe(true)
+
+    act(() => r.current.retryMore())
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    expect(calls[2].body.cursor).toBe('c1')
+    await settle(calls[2], page(['b']))
+    expect(ids(r.current.rows)).toEqual(['a', 'b'])
+    expect(r.current.moreError).toBeNull()
+    expect(r.current.error).toBeNull()
+  })
+
   it('does not fetch while disabled', async () => {
     render({ ...base, enabled: false })
     await advance(PREVIEW_DEBOUNCE_MS * 2)
@@ -263,6 +286,22 @@ describe('useStreamPreview', () => {
     expect(seen[0]).toEqual(['a', 'b'])
     await advance(PREVIEW_DEBOUNCE_MS * 2)
     expect(calls).toHaveLength(2)
+  })
+
+  it('does not refetch a stale cached query on remount', async () => {
+    const first = render()
+    await advance(0)
+    await settle(calls[0], page(['a'], 'c1'))
+    act(() => first.result.current.fetchMore())
+    await advance(0)
+    await settle(calls[1], page(['b'], 'c2'))
+    await advance(31 * 60_000)                  // the data is past its stale time, still cached (observed)
+    first.unmount()
+
+    const { result: r } = render()
+    await advance(PREVIEW_DEBOUNCE_MS * 2)
+    expect(calls).toHaveLength(2)
+    expect(ids(r.current.rows)).toEqual(['a', 'b'])
   })
 
   it('runNow on an unchanged query reloads from page 1; on a changed one it skips the debounce', async () => {

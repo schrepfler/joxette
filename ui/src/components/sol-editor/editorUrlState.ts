@@ -35,7 +35,8 @@ export function parseEditorSearch(search: string): EditorUrlState {
     unmatched: p.get('unmatched') === 'true',
     tab: TABS.includes(tab as ResultTab) ? (tab as ResultTab) : 'examples',
     ...(example ? { example } : {}),
-    pages: Number.isFinite(pages) && pages >= 1 ? Math.min(pages, MAX_RESTORED_PAGES) : 1,
+    // not capped here: a write of another key must keep it (the scroll offset was saved under it); restore caps it
+    pages: Number.isFinite(pages) && pages >= 1 ? pages : 1,
   }
 }
 

@@ -27,12 +27,19 @@ export interface StreamPreviewState {
   pending: boolean
   /** A next page is loading. */
   fetchingMore: boolean
+  /** A first page (or a reset) failed: the rows shown are an older query's. */
   error: PreviewError | null
   /** The exact query text `error` came from. */
   errorQuery: string | null
+  /** A next page failed: the rows loaded so far stay current, and `retryMore` asks for that page again. */
+  moreError: PreviewError | null
+  /** The query text the preview is keyed on (the text after its debounce). */
+  debouncedQuery: string
   hasMore: boolean
   /** Loads the next page unless one is loading or there is none. */
   fetchMore(): void
+  /** Asks for the failed next page again. */
+  retryMore(): void
   /** Pages loaded for the current query (0 while a changed query's first page loads). */
   pagesLoaded: number
   /** Loads pages one after another until `min(pages, 20)` are loaded or the last page is reached. */
@@ -99,8 +106,10 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
     placeholderData: keepPreviousData,
     enabled: enabled && debounced.trim() !== '',
     gcTime: PREVIEW_GC_MS,
-    // a preview is a snapshot: no refetch on remount, focus or reconnect while it is cached (Back reuses it)
+    // a preview is a snapshot: no refetch on remount, focus or reconnect while it is cached (Back reuses it). A stale
+    // one isn't refetched on remount either: that would reload every cached page at once; Ctrl/Cmd-Enter reloads.
     staleTime: PREVIEW_GC_MS,
+    refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -113,16 +122,24 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invalidCursor, queryClient, keyHash])
 
-  // the error stays (with its text) until a newer success or a blank query, as the editor marks it against its text
+  // the error stays (with its text) until a newer success or a blank query, as the editor marks it against its text;
+  // a failed next page leaves the loaded rows current: it is a `moreError` until a retry (or another page) succeeds
   const [shownError, setShownError] = useState<{ error: PreviewError; query: string } | null>(null)
+  const [moreError, setMoreError] = useState<{ error: PreviewError; keyHash: string } | null>(null)
   useEffect(() => {
-    if (q.isError && !isInvalidCursor(q.error)) setShownError({ error: toPreviewError(q.error), query: queryKey[2].query })
+    if (!q.isError || isInvalidCursor(q.error)) return
+    if (q.isFetchNextPageError) setMoreError({ error: toPreviewError(q.error), keyHash })
+    else setShownError({ error: toPreviewError(q.error), query: queryKey[2].query })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q.errorUpdatedAt, q.isError])
   useEffect(() => {
-    if (q.isSuccess && !q.isPlaceholderData) setShownError(null)
+    if (q.isSuccess && !q.isPlaceholderData) {
+      setShownError(null)
+      setMoreError(null)
+    }
+  // `data` too: two successes within one clock tick share a `dataUpdatedAt`, an appended page never shares `data`
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q.dataUpdatedAt, q.isPlaceholderData])
+  }, [q.dataUpdatedAt, q.data, q.isPlaceholderData])
   useEffect(() => { if (blank) setShownError(null) }, [blank])
 
   // a failed new key has no data (placeholders only cover loading): keep showing the last data, as before the change
@@ -184,8 +201,13 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
     fetchingMore: q.isFetchingNextPage,
     error: blank ? null : shownError?.error ?? null,
     errorQuery: blank ? null : shownError?.query ?? null,
+    // only the current key's, and only while it is not being fetched again
+    moreError: !blank && moreError?.keyHash === keyHash && !q.isFetching ? moreError.error : null,
+    debouncedQuery: debounced,
     hasMore,
     fetchMore,
+    // the failed page's cursor is still the next page param: fetching the next page asks for it again
+    retryMore: fetchMore,
     pagesLoaded,
     restore,
     runNow,

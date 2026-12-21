@@ -26,7 +26,7 @@ import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { TimingPanel } from './TimingPanel'
 import { useStreamPreview } from './useStreamPreview'
-import { useEditorUrlState } from './editorUrlState'
+import { applyEditorSearch, parseEditorSearch, useEditorUrlState } from './editorUrlState'
 import { btn, btnCompact } from './buttonStyles'
 
 export const SAVE_TO_REPLAY = 'Save the stream to replay it'
@@ -173,6 +173,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // example goes at once. `sol: ''` (not undefined) so the "too long for the link" flag is recomputed too.
   const baseline = savedStream ? savedStream.sol ?? '' : defaultText
   const writtenText = useRef(text)
+  /** The `sol` waiting for its debounce: written at once when the editor goes or the page is hidden. */
+  const pendingSol = useRef<string | null>(null)
   useEffect(() => {
     if (text === null) return
     // null → first text (a new stream's generated query) is the start, not an edit: a linked `example` stays
@@ -180,9 +182,29 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     writtenText.current = text
     if (changed) setUrl((s) => (s.example === undefined ? s : { ...s, example: undefined }))
     const sol = baseline !== null && text === baseline ? '' : text
-    const t = setTimeout(() => setUrl((s) => ({ ...s, sol })), SOL_URL_DEBOUNCE_MS)
+    pendingSol.current = sol
+    const t = setTimeout(() => {
+      pendingSol.current = null
+      setUrl((s) => ({ ...s, sol }))
+    }, SOL_URL_DEBOUNCE_MS)
     return () => clearTimeout(t)
   }, [text, baseline, setUrl])
+  // Leaving or refreshing within the debounce keeps the last edit: flushed on pagehide and on unmount, but only onto
+  // this editor's own page (a navigation away has already moved the location when the editor unmounts).
+  const editorPath = useRef(router.history.location.pathname)
+  useEffect(() => {
+    const flush = () => {
+      const sol = pendingSol.current
+      pendingSol.current = null
+      if (sol === null || router.history.location.pathname !== editorPath.current) return
+      setUrl((s) => ({ ...s, sol }))
+    }
+    window.addEventListener('pagehide', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      flush()
+    }
+  }, [router, setUrl])
 
   // Window and message types come from the saved stream, not the URL; a change of them is a new key (page 1).
   const preview = useStreamPreview({
@@ -190,7 +212,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
     enabled: true,
   })
-  const { resultQuery, pending, error, errorQuery, runNow } = preview
+  const { resultQuery, pending, error, errorQuery, moreError, runNow } = preview
   // Every loaded page's rows under the last page's totals: row indices stay stable as pages are appended.
   const result = useMemo(
     () => preview.result ? { ...preview.result, examples: preview.rows } : null, [preview.result, preview.rows])
@@ -240,12 +262,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // Requests started without a user scroll (the first page, a row-less page's continuation, filling the viewport)
   // count per query object; after AUTO_REQUESTS the editor stops and offers "Keep scanning". A user scroll to the end
   // always loads, and starts the count again, as does the button or a new query object.
-  const autoKey = JSON.stringify([entityType, query, speed, url.unmatched, source?.from ?? null, source?.to ?? null,
-    source?.messageTypes ?? null])
+  // keyed on the text the preview runs (after its debounce): typing and undoing a character is no new query object
+  const autoKey = JSON.stringify([entityType, preview.debouncedQuery, speed, url.unmatched, source?.from ?? null,
+    source?.to ?? null, source?.messageTypes ?? null])
   const autoCount = useRef({ key: autoKey, n: 1 })
   const [autoStopped, setAutoStopped] = useState<string | null>(null)
   if (autoCount.current.key !== autoKey) autoCount.current = { key: autoKey, n: 1 }
-  const canLoad = !restoring && hasMore && !fetchingMore && !pending && error === null
+  // a failed next page stops automatic loading until its Retry succeeds
+  const canLoad = !restoring && hasMore && !fetchingMore && !pending && error === null && moreError === null
   const loadAuto = () => {
     if (!canLoad) return
     if (autoCount.current.n >= AUTO_REQUESTS) {
@@ -269,6 +293,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canLoad, rowCount, pagesLoaded])
   const keepScanning = autoStopped === autoKey && canLoad ? loadByUser : undefined
+  const retryMore = () => {
+    autoCount.current = { key: autoKey, n: 1 }
+    setAutoStopped(null)
+    preview.retryMore()
+  }
 
   // ---- the selected example (URL `example`, an entity id) ----
   const exampleRow = url.example && examples ? examples.findIndex((ex) => ex.entityId === url.example) : -1
@@ -392,7 +421,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       setSavedStream({ ...s, sol: s.sol ?? query })
       void qc.invalidateQueries({ queryKey: ['streams'] })
       addToast(created ? `Stream "${s.id}" created` : 'Stream saved', 'success')
-      if (created) void navigate({ to: '/streams/$streamId/edit', params: { streamId: s.id }, replace: true })
+      // the new page keeps the preview's settings (speed, unmatched, tab, example, pages); its saved text is the query
+      if (created) {
+        const { search } = applyEditorSearch('', { ...parseEditorSearch(router.history.location.search), sol: undefined })
+        void navigate({ href: `/streams/${encodeURIComponent(s.id)}/edit${search}`, replace: true })
+      }
     },
     onError: (e: Error) => addToast(e.message, 'error'),
   })
@@ -623,7 +656,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           <PreviewFooter result={result} rowCount={rowCount}
             atEnd={result !== null && !hasMore && !pending && !fetchingMore && error === null}
             speed={speed} onSpeed={setSpeed} pending={pending} unmatched={url.unmatched} onUnmatched={setUnmatched}
-            onKeepScanning={keepScanning} />
+            onKeepScanning={keepScanning}
+            moreError={moreError?.message ?? null} onRetry={moreError ? retryMore : undefined} />
         </div>
       </div>
 

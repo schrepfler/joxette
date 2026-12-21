@@ -290,22 +290,29 @@ Examples or Barcode rows to within one viewport height of the bottom loads the n
 Loading without a scroll is bounded: a page whose end is already in view, or a response without rows (10 empty pages
 scanned), loads the next one by itself, but at most 4 requests per query object run without a user scroll (the first
 page included); then the editor stops and the status line offers "Keep scanning" (4 more). A user scroll that reaches
-the end, the button, or a new query object (text, speed, toggle, window, types) starts the count again. So a query that
+the end, the button, or a new query object (text after its debounce, speed, toggle, window, types) starts the count
+again. A next page that fails leaves the loaded rows as they are (not dimmed, no error banner) and stops loading: the
+status line says "Couldn't load more" with a Retry button, which asks for that page again and, once it loads, lets
+scrolling continue. So a query that
 matches nothing, typical halfway through typing a tag, costs at most 4 requests (each up to 10 pages) on the server's 2
 preview slots. There is no scan limit otherwise: it ends when every entity in the window has been scanned. The status line reads "N of M entities scanned · K matched",
 then "all M entities scanned · K matched", or "no matches in N entities scanned" when the end came without a row.
 "Include unmatched" (`includeUnmatched`) adds the scanned unmatched entities as rows and starts again at page 1.
 Ctrl/Cmd-Enter reloads the query from page 1 even when its text is unchanged. Loaded pages stay cached for 30 minutes,
-so Back to the editor shows the same rows without a request. A sunburst "Show these in Examples" filter follows its node across appended pages
+so Back to the editor shows the same rows without a request, and a cached preview is never refetched on its own
+(Ctrl/Cmd-Enter is the refresh). A sunburst "Show these in Examples" filter follows its node across appended pages
 (found again by its path of kind, name and element) and goes only when that path is pruned from the new tree.
 
 **URL.** The editor's query object lives in the URL, written with `replace` (editing, switching tabs or selecting an
 example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
-throttle `history.replaceState`; left out when it is the saved query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
+throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
+query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
 the query text, speed or toggle change, or when it isn't among the loaded rows) and `pages` (pages loaded; a refresh or
-shared link loads that many again, at most 20, then puts the rows back at the scroll offset saved in sessionStorage under
+shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
+then puts the rows back at the scroll offset saved in sessionStorage under
 `sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
-editor shows "unsaved changes"; Save drops it from the URL. A link that would pass 6000 characters leaves `sol` out and
+editor shows "unsaved changes"; Save drops it from the URL. Saving a new stream opens `/streams/{id}/edit` with the same
+`speed`, `unmatched`, `tab`, `example` and `pages`. A link that would pass 6000 characters leaves `sol` out and
 the editor says "Query too long to keep in the link — a refresh reverts to the saved query". The window and message
 types come from the saved stream, never from the URL. **Privacy:** the SOL text in a link reaches the browser history,
 anything the link is shared through, and the access logs of every server or proxy it passes; it carries whatever

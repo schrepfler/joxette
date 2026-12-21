@@ -20,9 +20,14 @@ describe('editorUrlState', () => {
   })
 
   it.each([
-    ['?pages=50', 20], ['?pages=20', 20], ['?pages=7', 7], ['?pages=0', 1], ['?pages=-3', 1], ['?pages=x', 1],
+    ['?pages=50', 50], ['?pages=20', 20], ['?pages=7', 7], ['?pages=0', 1], ['?pages=-3', 1], ['?pages=x', 1],
   ])('parses %s as pages=%d', (search, pages) => {
     expect(parseEditorSearch(search).pages).toBe(pages)
+  })
+
+  it('a write of another key keeps pages above the restore cap', () => {
+    const { search } = applyEditorSearch('?pages=30', { ...parseEditorSearch('?pages=30'), tab: 'barcode' })
+    expect(new URLSearchParams(search).get('pages')).toBe('30')
   })
 
   it.each([['?speed=0'], ['?speed=-1'], ['?speed=abc'], ['?tab=nope']])('ignores a bad value in %s', (search) => {

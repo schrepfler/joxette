@@ -19,6 +19,9 @@ export interface PreviewFooterProps {
   onUnmatched(on: boolean): void
   /** Automatic loading stopped: the button allows another round. */
   onKeepScanning?: () => void
+  /** Why the next page failed to load; shown with a Retry button (`onRetry`). */
+  moreError?: string | null
+  onRetry?: () => void
 }
 
 /** The status line: "N of M entities scanned · K matched", "all M entities scanned · …", or "no matches in N …". */
@@ -29,12 +32,18 @@ export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: b
     + `${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`
 }
 
-export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning }: PreviewFooterProps) {
+export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry }: PreviewFooterProps) {
   return (
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
       {result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed)}</span>}
       {result && onKeepScanning && !atEnd && (
         <button type="button" style={{ ...btn, ...btnCompact }} onClick={onKeepScanning}>Keep scanning</button>
+      )}
+      {onRetry && (
+        <span role="status" data-testid="preview-more-error" style={{ color: 'var(--signal-error-ink)' }}>
+          {`Couldn't load more${moreError ? `: ${moreError}` : ''} `}
+          <button type="button" style={{ ...btn, ...btnCompact }} onClick={onRetry}>Retry</button>
+        </span>
       )}
       <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
         <input type="checkbox" checked={unmatched} onChange={(e) => onUnmatched(e.target.checked)} />
