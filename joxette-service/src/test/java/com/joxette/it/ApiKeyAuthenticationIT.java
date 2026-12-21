@@ -1,5 +1,10 @@
 package com.joxette.it;
 
+import com.joxette.support.DuckDBTestSupport;
+import org.springframework.beans.factory.annotation.Autowired;
+import java.sql.Connection;
+import java.util.List;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.joxette.api.error.ErrorCodes;
@@ -50,6 +55,9 @@ class ApiKeyAuthenticationIT {
 
     @LocalServerPort
     private int port;
+
+    @Autowired
+    private Connection duckDB;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -178,6 +186,38 @@ class ApiKeyAuthenticationIT {
         String[] parts = request.split(" ", 2);
         String body = parts[1].equals("/entities") ? "{\"type\":\"nokey\",\"buckets\":256}" : null;
         assertRejected(mutate(HttpMethod.valueOf(parts[0]), parts[1], null, body), parts[1]);
+    }
+
+    /**
+     * A POST SSE stream completes on an async dispatch; with stateless sessions that dispatch
+     * must be authenticated again from the same header, or it is denied after the body is
+     * committed and the client sees a broken stream instead of the final event.
+     */
+    @Test
+    void postSseStream_withKeyCompletes_withoutKeyIsRejectedUpFront() throws Exception {
+        DuckDBTestSupport.createEntityTable(duckDB, "sse_auth");
+        String stream = "{\"id\":\"sse-auth\",\"name\":\"SSE auth\",\"entityType\":\"sse_auth\","
+                + "\"entityId\":\"nobody\"}";
+        mutate(HttpMethod.DELETE, "/streams/sse-auth", API_KEY, null);
+        assertThat(mutate(HttpMethod.POST, "/streams", API_KEY, stream).getStatusCode())
+                .isEqualTo(HttpStatus.CREATED);
+
+        String replay = "/streams/sse-auth/replay-to-topic";
+        String body = "{\"targetTopic\":\"sse-auth-target\"}";
+        assertRejected(mutate(HttpMethod.POST, replay, null, body), replay);
+
+        ResponseEntity<String> ok = nonThrowingRestClient().post()
+                .uri(url(replay))
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .header("X-API-Key", API_KEY)
+                .body(body)
+                .retrieve()
+                .toEntity(String.class);
+        assertThat(ok.getStatusCode()).isEqualTo(HttpStatus.OK);
+        List<String> events = ok.getBody().lines().filter(l -> l.startsWith("data:")).toList();
+        assertThat(events).isNotEmpty();
+        assertThat(events.getLast()).contains("\"status\":\"completed\"");
     }
 
     private void createEntityType(String type) {
