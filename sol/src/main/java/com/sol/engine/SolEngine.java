@@ -22,6 +22,9 @@ import java.util.*;
  */
 public final class SolEngine {
 
+    /** Hidden tag names holding element spans; the parser cannot produce {@code #}. */
+    private static final String SPAN_PREFIX = "#";
+
     private SolEngine() {}
 
     public static SolResult execute(List<SolOperation> operations, Sequence input) {
@@ -31,6 +34,7 @@ public final class SolEngine {
         boolean matched = false;
         int matchOperation = -1;
         List<SolResult.ElementSpan> elementSpans = List.of();
+        boolean spansHidden = false;
         recomputeDt(input);
 
         List<SolResult.ElementSpan> spansOut = new ArrayList<>();
@@ -48,7 +52,19 @@ public final class SolEngine {
             if (op instanceof MatchOp || op instanceof MatchSplitOp) {
                 matched = state.tags().containsKey("MATCHED") && !state.tags().get("MATCHED").isEmpty();
                 matchOperation = opIndex;
-                elementSpans = List.copyOf(spansOut);
+                if (op instanceof MatchOp) {
+                    // Kept as hidden tags so later operations (replace) remap them with the rest.
+                    elementSpans = List.of();
+                    spansHidden = true;
+                    Map<String, Tag> withSpans = new LinkedHashMap<>(state.tags());
+                    for (SolResult.ElementSpan sp : spansOut)
+                        withSpans.put(SPAN_PREFIX + sp.element(), new Tag(SPAN_PREFIX + sp.element(), sp.from(), sp.to()));
+                    state = new State(state.sequences(), withSpans, state.nulls());
+                } else {
+                    // match split keeps the first occurrence's spans, original indices
+                    elementSpans = List.copyOf(spansOut);
+                    spansHidden = false;
+                }
             }
             // Drop sequences that were filtered to null
             state = new State(
@@ -72,7 +88,23 @@ public final class SolEngine {
         }
         recomputeDt(finalSeq);
 
-        return new SolResult(finalSeq, state.tags(), matched, List.copyOf(state.nulls()),
+        Map<String, Tag> visibleTags = new LinkedHashMap<>();
+        List<SolResult.ElementSpan> hidden = new ArrayList<>();
+        for (var e : state.tags().entrySet()) {
+            if (e.getKey().startsWith(SPAN_PREFIX)) {
+                hidden.add(new SolResult.ElementSpan(
+                        Integer.parseInt(e.getKey().substring(SPAN_PREFIX.length())),
+                        e.getValue().from(), e.getValue().to()));
+            } else {
+                visibleTags.put(e.getKey(), e.getValue());
+            }
+        }
+        if (spansHidden) {
+            hidden.sort(java.util.Comparator.comparingInt(SolResult.ElementSpan::element));
+            elementSpans = List.copyOf(hidden);
+        }
+
+        return new SolResult(finalSeq, visibleTags, matched, List.copyOf(state.nulls()),
                 matchOperation, elementSpans);
     }
 

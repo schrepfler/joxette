@@ -31,8 +31,9 @@ public record SolResult(
 
     /**
      * The events one pattern element matched: {@code element} indexes the match
-     * operation's {@code pattern()} (anchors included), {@code [from, to)} the sequence as it
-     * stood right after that match. A zero-count element has {@code from == to}.
+     * operation's {@code pattern()} (anchors included), {@code [from, to)} the final sequence
+     * (they follow later replaces; empty after a combine). For {@code match split} they are the
+     * first occurrence's, in the sequence as it stood right after the match. A zero-count element has {@code from == to}.
      */
     public record ElementSpan(int element, int from, int to) {}
 

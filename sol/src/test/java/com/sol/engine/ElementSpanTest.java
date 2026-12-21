@@ -40,4 +40,23 @@ class ElementSpanTest {
         assertEquals(matchOperation, r.matchOperation());
         assertEquals(expected, r.elementSpans());
     }
+
+    @org.junit.jupiter.api.Test
+    void spansFollowAReplace() {
+        SolResult r = run("match A(a) >> Gap()* >> B(b)\nreplace Gap with null", events(AXYBC));
+        assertEquals(List.of(sp(0, 0, 1), sp(1, 1, 1), sp(2, 1, 2)), r.elementSpans());
+    }
+
+    @org.junit.jupiter.api.Test
+    void hiddenTagsAreNotExposed() {
+        SolResult r = run("match A(a) >> Gap()* >> B(b)\nreplace Gap with null", events(AXYBC));
+        assertTrue(r.tags().keySet().stream().noneMatch(k -> k.startsWith("#")), r.tags().keySet().toString());
+    }
+
+    @org.junit.jupiter.api.Test
+    void combineClearsSpans() {
+        SolResult r = run("match A(a)\ncombine", events(AXYBC));
+        assertTrue(r.elementSpans().isEmpty());
+        assertEquals(0, r.matchOperation());
+    }
 }

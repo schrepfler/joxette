@@ -152,8 +152,10 @@ the query text, end exclusive), quantifier included. After running, the result
 reports which events each element of the **last** match operation took
 (`matchOperation` = that operation's index, `elementSpans` = `(element, from,
 to)` per element, anchors included, a `*` that took nothing as `from == to`).
-For `match split` the spans are those of the first occurrence. Spans index the
-sequence as it stood right after the match. Editors use them to map a segment
+Spans index the **final** sequence: a later `replace` remaps them like tags
+(a bound inside the replaced range snaps to its edges), and a `combine` leaves
+them empty. For `match split` the spans are those of the first occurrence, with
+the original indices (the sequence as it stood right after the match). Editors use them to map a segment
 on screen back to the pattern element that produced it.
 
 #### Matching Algorithm
