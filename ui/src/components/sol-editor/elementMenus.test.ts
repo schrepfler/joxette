@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
 import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext } from './elementMenus'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number): SolSegment => ({
   kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs: 0, replayedMs: 0,
 })
-const example = (entityId: string): SolSequenceExample => ({
+const example = (entityId: string): SolSequenceExample => withWholePiece({
   entityId, events: ['home', 'search_page', 'a', 'click', 'b', 'checkout'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5), seg('tag', 'checkout', 2, 5, 6)],
   timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
@@ -104,7 +104,37 @@ describe('menuItems', () => {
   })
 })
 
+describe('a later occurrence of an element occurrence 0 skipped', () => {
+  it('itsBarResolvesToTheOccurrencesElement', () => {
+    // occurrence 0 took no events for the gap (element 1): no segment; occurrence 1's gap took `g`
+    const ex: SolSequenceExample = withWholePiece({
+      ...example('o1'), events: ['search_page', 'checkout', 'search_page', 'g', 'checkout', 's'],
+      segments: [seg('tag', 'search_page', 0, 0, 1), seg('tag', 'checkout', 2, 1, 2), seg('suffix', null, null, 2, 6)],
+      occurrences: [
+        { occurrence: 1, kind: 'tag', label: 'search_page', element: 0, from: 2, to: 3 },
+        { occurrence: 1, kind: 'gap', label: null, element: 1, from: 3, to: 4 },
+        { occurrence: 1, kind: 'tag', label: 'checkout', element: 2, from: 4, to: 5 },
+      ],
+    })
+    const c = ctx({ result: { ...result(MODEL), examples: [ex] } })
+    const items = menuItems({ kind: 'bar', row: 0, segment: 3, occurrence: 1 }, c, new Set())
+    expect(items.map((i) => i.label).slice(0, 2)).toEqual(['Fold in every row', 'Show its events in Barcode'])
+    expect(items[0]).toMatchObject({ action: { type: 'fold', element: 1, folded: true } })
+  })
+})
+
 describe('show-in and recorded items', () => {
+  it('mapsTheLaidRowToItsExampleThroughTheLayoutRows', () => {
+    const two = ctx({ result: result(MODEL, ['o1', 'o2']) })
+    const layout = { mode: 'full' as const, openEdges: new Set<never>(), rows: [{ example: 1, piece: 0 }, { example: 1, piece: 1 }] }
+    const open = (r: number) => byLabel(menuItems({ kind: 'row', row: r }, two, new Set(), layout), 'Open entity').action
+    expect(open(0)).toEqual({ type: 'open-entity', entityId: 'o2' })
+    expect(open(1)).toEqual({ type: 'open-entity', entityId: 'o2' })
+    expect(menuItems({ kind: 'row', row: 2 }, two, new Set(), layout)).toEqual([])
+    expect(byLabel(menuItems({ kind: 'bar', row: 1, segment: 1 }, two, new Set(), layout), 'Show in Paths').action)
+      .toEqual({ type: 'show-in', tab: 'paths', element: 0, row: 1, example: 1, segment: 1 })
+  })
+
   it('tagBarOffersShowInSunburst', () => {
     const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
     expect(byLabel(items, 'Show in Paths')).toMatchObject({

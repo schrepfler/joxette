@@ -35,6 +35,12 @@ describe('PreviewFooter', () => {
     expect(screen.getByTestId('preview-status').textContent).toBe(text)
   })
 
+  it('rowsModeCountLine', () => {
+    render(<PreviewFooter {...props({ pieces: { pieces: 3, entities: 1 } })} />)
+    expect(screen.getByTestId('preview-status').textContent)
+      .toBe('3 pieces of 1 entities · 500 of 5364 entities scanned · 160 matched · 3h10m → 22m (×1)')
+  })
+
   it('marks pending as busy and tolerates no result', () => {
     const { container } = render(<PreviewFooter {...props({ result: null, pending: true })} />)
     expect(container.firstElementChild!.getAttribute('aria-busy')).toBe('true')

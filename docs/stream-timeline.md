@@ -308,12 +308,13 @@ example never adds a history entry): `sol` (the query text, written 300 ms after
 throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
 query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`paths` | `barcode`; an old `sunburst` link opens Paths), `chart=radial` (the Paths chart; the default `tree` is left out), `example` (the selected entity id; cleared when
 the query text, speed or toggle change, or when it isn't among the loaded rows), `layout` (`full` | `fold` | `align`;
-the default `both` and unknown values are left out) and `pages` (pages loaded; a refresh or
+the default `both` and unknown values are left out), `marks=bars` (the default `markers` is left out), `split`
+(`off` | `rows`; the default `dividers` is left out; unknown values of either read as the default) and `pages` (pages loaded; a refresh or
 shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
 then puts the rows back at the scroll offset saved in sessionStorage under
 `sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
 editor shows "unsaved changes"; Save drops it from the URL. Saving a new stream opens `/streams/{id}/edit` with the same
-`speed`, `unmatched`, `tab`, `example`, `layout` and `pages`. A link that would pass 6000 characters leaves `sol` out and
+`speed`, `unmatched`, `tab`, `example`, `layout`, `marks`, `split` and `pages`. A link that would pass 6000 characters leaves `sol` out and
 the editor says "Query too long to keep in the link — a refresh reverts to the saved query". The window and message
 types come from the saved stream, never from the URL. **Privacy:** the SOL text in a link reaches the browser history,
 anything the link is shared through, and the access logs of every server or proxy it passes; it carries whatever
@@ -372,6 +373,28 @@ unfolded edge, the other view) a moved column shifts the scroll by as much, so t
 restored vertical offset is kept. An edge fold's menu offers "Unfold prefix" (or suffix), which opens that edge in
 every row; while the mode folds, a prefix/suffix bar or chip of an opened edge offers "Fold prefix" (suffix) again.
 Opened edges are per session, not in the URL, and fold again on a new query object (text, speed, unmatched).
+
+**Marks, header row and field columns.** A `Bars | Markers` control (`role="group"` "Marks", Examples and Barcode,
+default Markers, URL `marks=bars`) picks how segments are drawn. **Markers:** a tag gets a 2 px line in its colour
+across its chips (one unbroken line for a multi-event tag) with its label in small bold text above the line's start;
+prefix, suffix and unnamed gaps get a faint 1 px hairline and no label. Only the first tag of a run gets a label tab:
+a tagged segment that follows one with the same tag joins its line with no tab; a different tag starts its own tab,
+and other segments stay 2 px apart. Barcode draws no labels. **Bars** is the full-height labelled bar drawing. Either
+way the hit areas are the bars' rectangles, so every prefix, suffix and gap menu stays reachable. A header row
+(`Entity`, one header per field column, `Sequence`) stays above the rows. Field columns are the shown examples'
+sequence fields (the final sequence's dims, plus `split_count` when split; in Rows mode each row's own piece's), never
+`entity_id`; at most 4 are shown, then a `+N` header whose tooltip lists the rest; values are short text.
+
+**Split.** After `match split` an example carries its pieces (one `split_index` group each). When some shown example
+has more than one piece, an `Off | Dividers | Rows` control (`role="group"` "Split", default Dividers, URL
+`split=off|rows`) picks how they show. **Off:** one row per entity. **Dividers:** one row per entity, a dashed divider
+where each later piece starts, its `split_index` above it (Examples only) and its fields in the divider's tooltip, and
+a `split_count` column. **Rows:** one row per piece, each repeating the entity id with `split_index` and `split_count`
+columns; Up/Down step through piece rows, every piece row keeps the entity's row menu, an `example` link scrolls to the
+entity's first piece, and the footer's status line starts with "N pieces of M entities · " (the shown entities; totals,
+the model, Paths and replay still count entities). Pieces the 80-event cap cuts are counted (the engine's
+`split_count`) and marked "+k more pieces" on the last shown piece. The Recorded view lays rows as Off: the control is
+disabled there with the tooltip "Split pieces show in the Replayed view".
 
 In the hidden `Sequence elements` list, Space selects a row or element (the session panel follows the row) and
 Enter or the menu key opens its menu. Time is drawn to scale only in the session panel.

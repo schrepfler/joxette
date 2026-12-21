@@ -5,7 +5,7 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_TAG_PALETTE } from '../sol-colors'
 import { SessionPanel } from './SessionPanel'
 import { NOTHING_TO_PLAY } from './scrubber'
-import { EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from './testFixtures'
 
 const seg = (
   kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number, originalMs: number, replayedMs: number,
@@ -15,7 +15,7 @@ const seg = (
 const RECORDED = [0, 2000, 62000, 62000, 63000].map((ms, i) => ({
   ...recordedOf(['a', 'b', 'c', 'd', 'e'])[i], ts: new Date(Date.parse('2026-01-01T00:00:00Z') + ms).toISOString(),
 }))
-const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => ({
+const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => withWholePiece({
   entityId: 'o1', events: ['a', 'b', 'c', 'd', 'e'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 2, 2000, 2000), seg('gap', null, 1, 2, 3, 60000, 0), seg('tag', 'checkout', 2, 3, 5, 1000, 1000)],
   timestamps: [], originalTotalMs: 63000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS,

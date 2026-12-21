@@ -22,20 +22,27 @@ export interface PreviewFooterProps {
   /** Why the next page failed to load; shown with a Retry button (`onRetry`). */
   moreError?: string | null
   onRetry?: () => void
+  /** Rows mode: the piece rows and the entities they belong to, said before the totals (which count entities). */
+  pieces?: { pieces: number; entities: number }
 }
 
-/** The status line: "N of M entities scanned · K matched", "all M entities scanned · …", or "no matches in N …". */
-export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: boolean, speed: number): string {
+/**
+ * The status line: "N of M entities scanned · K matched", "all M entities scanned · …", or "no matches in N …";
+ * with `pieces` (rows mode) prefixed by "N pieces of M entities · ".
+ */
+export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: boolean, speed: number,
+  pieces?: { pieces: number; entities: number }): string {
   if (atEnd && rowCount === 0) return `no matches in ${result.totalSequences} entities scanned`
+  const lead = pieces ? `${pieces.pieces} pieces of ${pieces.entities} entities · ` : ''
   const scanned = atEnd ? `all ${result.totalSequences} entities scanned` : `${result.totalSequences} of ${result.entityTotal} entities scanned`
-  return `${scanned} · ${result.matchedSequences} matched · `
+  return `${lead}${scanned} · ${result.matchedSequences} matched · `
     + `${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`
 }
 
-export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry }: PreviewFooterProps) {
+export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry, pieces }: PreviewFooterProps) {
   return (
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
-      {result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed)}</span>}
+      {result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed, pieces)}</span>}
       {result && onKeepScanning && !atEnd && (
         <button type="button" style={{ ...btn, ...btnCompact }} onClick={onKeepScanning}>Keep scanning</button>
       )}

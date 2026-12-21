@@ -2166,7 +2166,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Run a SOL query against a topic cassette",
-        "description" : "Loads all messages for the given topic (grouped as a single sequence ordered by timestamp), executes the SOL query, and returns the surviving events.",
+        "description" : "Loads all messages for the given topic (grouped as a single sequence ordered by timestamp), executes the SOL query, and returns the surviving events. `matched` follows the same rule as for an entity: the last `match` found an occurrence, or an occurrence of a last `match split` survives every later operation.",
         "operationId" : "solMatchTopic",
         "parameters" : [ {
           "name" : "topic",
@@ -2682,7 +2682,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Run a SOL query against an entity cassette",
-        "description" : "Loads the full ordered event sequence for the given entity, executes the SOL (Sequence Operations Language) query, and returns the events that survive the pipeline (after MATCH / FILTER / SET / REPLACE / COMBINE). The `matched` flag is true when the last MATCH found at least one occurrence. `unexpectedNulls` lists any expressions that were null-cast during evaluation.",
+        "description" : "Loads the full ordered event sequence for the given entity, executes the SOL (Sequence Operations Language) query, and returns the events that survive the pipeline (after MATCH / FILTER / SET / REPLACE / COMBINE). The `matched` flag is true when the last `match` found an occurrence, or, when the last match operation is `match split`, when one of its occurrences survives every later operation (FILTER, REPLACE, COMBINE; a REPLACE that rewrites an occurrence keeps it matched but drops its element spans). `unexpectedNulls` lists any expressions that were null-cast during evaluation.",
         "operationId" : "solMatchEntity",
         "parameters" : [ {
           "name" : "entityType",
@@ -11707,6 +11707,50 @@
           }
         }
       },
+      "Occurrence" : {
+        "type" : "object",
+        "properties" : {
+          "occurrence" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "kind" : {
+            "type" : "string"
+          },
+          "label" : {
+            "type" : "string"
+          },
+          "element" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "from" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "to" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "PieceView" : {
+        "type" : "object",
+        "properties" : {
+          "from" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "to" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "fields" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          }
+        }
+      },
       "RecordedEvent" : {
         "type" : "object",
         "properties" : {
@@ -11889,6 +11933,26 @@
             "type" : "array",
             "items" : {
               "type" : "boolean"
+            }
+          },
+          "fields" : {
+            "type" : "object",
+            "additionalProperties" : { }
+          },
+          "pieces" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/PieceView"
+            }
+          },
+          "piecesCut" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "occurrences" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Occurrence"
             }
           }
         }

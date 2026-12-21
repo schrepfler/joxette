@@ -4,15 +4,15 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
-import { CHIP_GAP, CHIP_METRICS, CHIP_TOP, CHIP_W, CONTEXT, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
-import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
+import { BAR_H, BAR_TOP, CHIP_GAP, CHIP_METRICS, CHIP_TOP, CHIP_W, CONTEXT, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
+import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
   originalMs = 0, replayedMs = 0): SolSegment => ({
   kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs, replayedMs,
 })
 
-const example = (entityId: string): SolSequenceExample => ({
+const example = (entityId: string): SolSequenceExample => withWholePiece({
   entityId, events: ['home', 'search_page', 'a', 'b', 'c', 'checkout'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5, 2000, 0),
     seg('tag', 'checkout', 2, 5, 6)],
@@ -128,7 +128,8 @@ describe('SequenceCanvas', () => {
     expect(labels[0]).toBe('entity e2')
     expect(labels.every(l => !l?.includes('e1'))).toBe(true)
     fireEvent.click(items()[0])
-    expect(onSelect).toHaveBeenCalledWith({ kind: 'row', row: 1 })
+    // `row` is the laid row index: example 1 is laid as row 0
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'row', row: 0 })
   })
 
   it('barcodeDensityKeepsKeyboardNavigation', () => {
@@ -205,15 +206,69 @@ describe('SequenceCanvas', () => {
     expect(onScrollTop).toHaveBeenLastCalledWith(120)
   })
 
+  /** Three pieces over `example`'s six events, two matches (split_count 2) and the tail. */
+  const split = (entityId: string, fields: Record<string, unknown> = { split_count: 2 }): SolSequenceExample => ({
+    ...example(entityId), fields,
+    pieces: [{ from: 0, to: 2, fields: { split_index: 0 } }, { from: 2, to: 6, fields: { split_index: 1 } },
+      { from: 6, to: 6, fields: { split_index: 2 } }],
+  })
+
+  describe('headerRowNamesTheColumns', () => {
+    // visual only (no grid around it for row/columnheader roles): the hidden list's row labels carry the fields
+    const cells = () => [...screen.getByTestId('seq-header').querySelectorAll('.sq-hcell')].map(c => c.textContent)
+
+    it('names the entity, the split_count field and the sequence in dividers mode', () => {
+      setup({ examples: [split('e1')], split: 'dividers' })
+      const header = screen.getByTestId('seq-header')
+      expect(header.getAttribute('aria-hidden')).toBe('true')
+      expect(header.querySelectorAll('[role]')).toHaveLength(0)
+      expect(header.getAttribute('role')).toBeNull()
+      expect(cells()).toEqual(['Entity', 'split_count', 'Sequence'])
+    })
+
+    it('shows four fields and a +N header titled with the rest', () => {
+      const fields = { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }
+      setup({ examples: [{ ...example('e1'), fields }] })
+      expect(cells()).toEqual(['Entity', 'a', 'b', 'c', 'd', '+2', 'Sequence'])
+      expect(within(screen.getByTestId('seq-header')).getByText('+2').getAttribute('title')).toBe('e, f')
+    })
+  })
+
+  it('rowsModeLabelsPieces', () => {
+    setup({ examples: [split('e1')], split: 'rows' })
+    const labels = items().map(b => b.getAttribute('aria-label'))
+    expect(labels).toContain('entity e1, piece 2 of 3, split_index 1, split_count 2')
+  })
+
+  it.each(['bars', 'markers'] as const)('marksDoNotMoveHitAreas (%s)', marks => {
+    const { onMenu } = setup({ marks })
+    const canvas = screen.getByTestId('sequence-canvas')
+    const ev = new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: HEADER_W + CHIP_W / 2, clientY: BAR_TOP + BAR_H / 2,
+    })
+    canvas.dispatchEvent(ev)
+    expect(onMenu).toHaveBeenCalledWith({ kind: 'bar', row: 0, segment: 0 }, expect.anything())
+  })
+
+  it.each([['markers', '1'], ['bars', '0']] as const)('markersCountTabs (%s)', (marks, tabs) => {
+    const cov: SolSequenceExample = withWholePiece({
+      ...example('e1'), events: ['home', 'cov', 'cov', 'end'],
+      segments: [seg('prefix', null, null, 0, 1), seg('tag', 'Cov', 0, 1, 2), seg('tag', 'Cov', 1, 2, 3),
+        seg('suffix', null, null, 3, 4)],
+    })
+    setup({ examples: [cov], tagColors: buildTagColors(['Cov']), marks })
+    expect(screen.getByTestId('sequence-canvas').getAttribute('data-tab-count')).toBe(tabs)
+  })
+
   describe('align scroll', () => {
     /** An example whose first tag follows `pre` prefix events. */
     const long = (entityId: string, pre: number): SolSequenceExample => {
       const events = [...Array.from({ length: pre }, (_, i) => `p${i}`), 'search_page', 'checkout']
-      return {
+      return withWholePiece({
         entityId, events, tags: {}, matched: true, truncated: false,
         segments: [seg('prefix', null, null, 0, pre), seg('tag', 'search_page', 0, pre, pre + 1), seg('tag', 'checkout', 1, pre + 1, pre + 2)],
         timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
-      }
+      })
     }
     /** `both`: one fold chip plus the context left of the column; `align`: three chips. */
     const target = (alignX: number, mode: SequenceCanvasProps['mode'] = 'align') => Math.max(0, alignX - HEADER_W

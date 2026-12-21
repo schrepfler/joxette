@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, SOL_TAG_PALETTE } from '../sol-colors'
-import { EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from './testFixtures'
 import { dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type ScheduledEvent } from './scrubber'
 
 /** A segment over one event with no recorded source (index `at`): its edges fall back to `originalMs`. */
@@ -17,7 +17,7 @@ const span = (
 const recordedAtMs = (offsets: number[]) =>
   offsets.map((ms, i) => ({ event: `r${i}`, ts: new Date(Date.parse('2026-01-01T00:00:00Z') + ms).toISOString(), topic: 't', partition: 0, offset: i }))
 
-const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => ({
+const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => withWholePiece({
   entityId: 'o1', events: [], tags: {}, matched: true, truncated: false, segments: [], timestamps: [],
   originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, ...over,
 })

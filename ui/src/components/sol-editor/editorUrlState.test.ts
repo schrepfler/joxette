@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { applyEditorSearch, parseEditorSearch, type EditorUrlState } from './editorUrlState'
 
-const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both', chart: 'tree' }
+const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both', chart: 'tree', marks: 'markers', split: 'dividers' }
 
 describe('editorUrlState', () => {
   it('round-trips every key, including multi-line SOL with >>, quotes and unicode', () => {
     const s: EditorUrlState = {
       sol: "a >> b\n  where x = 'é ✓' // note\n>> c{2,3}",
-      speed: 2.5, unmatched: true, tab: 'paths', example: 'order-17', pages: 4, layout: 'align', chart: 'radial',
+      speed: 2.5, unmatched: true, tab: 'paths', example: 'order-17', pages: 4, layout: 'align', chart: 'radial', marks: 'bars', split: 'rows',
     }
     const { search, solOmitted } = applyEditorSearch('', s)
     expect(solOmitted).toBe(false)
@@ -74,6 +74,24 @@ describe('editorUrlState', () => {
   it('writes chart only when it is radial', () => {
     expect(new URLSearchParams(applyEditorSearch('', { ...DEFAULTS, chart: 'radial' }).search).get('chart')).toBe('radial')
     expect(new URLSearchParams(applyEditorSearch('?chart=radial', DEFAULTS).search).has('chart')).toBe(false)
+  })
+
+  it.each([['?marks=bars', 'bars'], ['?marks=markers', 'markers'], ['?marks=zzz', 'markers'], ['', 'markers']] as const)(
+    'parses %s as marks=%s', (search, marks) => {
+      expect(parseEditorSearch(search).marks).toBe(marks)
+    })
+
+  it.each([['?split=off', 'off'], ['?split=rows', 'rows'], ['?split=dividers', 'dividers'], ['?split=zzz', 'dividers'], ['', 'dividers']] as const)(
+    'parses %s as split=%s', (search, split) => {
+      expect(parseEditorSearch(search).split).toBe(split)
+    })
+
+  it('writes marks only when bars and split only when off or rows', () => {
+    expect(new URLSearchParams(applyEditorSearch('', { ...DEFAULTS, marks: 'bars' }).search).get('marks')).toBe('bars')
+    expect(new URLSearchParams(applyEditorSearch('?marks=bars', DEFAULTS).search).has('marks')).toBe(false)
+    expect(new URLSearchParams(applyEditorSearch('', { ...DEFAULTS, split: 'off' }).search).get('split')).toBe('off')
+    expect(new URLSearchParams(applyEditorSearch('', { ...DEFAULTS, split: 'rows' }).search).get('split')).toBe('rows')
+    expect(new URLSearchParams(applyEditorSearch('?split=rows', DEFAULTS).search).has('split')).toBe(false)
   })
 
   it('still parses /streams/new?entityType=x as defaults', () => {

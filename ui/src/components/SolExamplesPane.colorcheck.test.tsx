@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { buildTagColors, SOL_TAG_PALETTE } from './sol-colors'
 import { SolExamplesPane } from './SolExamplesPane'
 import type { SolSequenceExample } from '../api/client'
-import { EXAMPLE_EXTRAS } from './sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, withWholePiece } from './sol-editor/testFixtures'
 
 afterEach(() => cleanup())
 
@@ -26,7 +26,7 @@ function renderPane(examples: SolSequenceExample[], tagColors: ReturnType<typeof
 
 describe('SolExamplesPane colors', () => {
   it('applies the shared palette to matched tag segments (chip wash + header color)', () => {
-    const example: SolSequenceExample = {
+    const example: SolSequenceExample = withWholePiece({
       entityId: '14220131',
       events: ['footballMatchDetails', 'noise', 'footballMatchSummary'],
       tags: {
@@ -40,7 +40,7 @@ describe('SolExamplesPane colors', () => {
       originalTotalMs: 0,
       replayedTotalMs: 0,
       ...EXAMPLE_EXTRAS,
-    }
+    })
     const tagColors = buildTagColors(['A', 'B'])
 
     renderPane([example], tagColors)

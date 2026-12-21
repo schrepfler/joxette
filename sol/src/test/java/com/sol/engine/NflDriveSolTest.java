@@ -148,13 +148,12 @@ class NflDriveSolTest {
                 null
             ),
 
-            // --- MATCH SPLIT + COMBINE: counts do not produce matched=true (no active tag after combine) ---
-            // After combine, tags are cleared so matched=false is expected.
-            // Correctness is verified separately in the precision tests.
+            // --- MATCH SPLIT + COMBINE: a split matches when an occurrence survives, combine included ---
+            // Correctness of the count is verified separately in the precision tests.
             Arguments.of("count plays via match split",
                 List.of(drive4_chi_fieldGoal()),
                 "match split Play(run|pass|field_goal|qb_scramble|punt|kickoff|normal|timeout)\ncombine play_count = max(split_index)",
-                List.of(false),
+                List.of(true),
                 null
             ),
 

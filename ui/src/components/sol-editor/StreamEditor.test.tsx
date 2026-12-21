@@ -9,12 +9,19 @@ import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
 import { createElement } from 'react'
 
-const seenRows = vi.hoisted(() => ({ list: [] as (number[] | undefined)[] }))
+const seenRows = vi.hoisted(() => ({ list: [] as (number[] | undefined)[], last: null as null | { split?: string; marks?: string } }))
 vi.mock('../stream/SequenceCanvas', async (orig) => {
   const m = await orig<typeof import('../stream/SequenceCanvas')>()
-  return { ...m, SequenceCanvas: (p: Parameters<typeof m.SequenceCanvas>[0]) => { seenRows.list.push(p.rows); return createElement(m.SequenceCanvas, p) } }
+  return {
+    ...m, SequenceCanvas: (p: Parameters<typeof m.SequenceCanvas>[0]) => {
+      seenRows.list.push(p.rows)
+      seenRows.last = { split: p.split, marks: p.marks }
+      return createElement(m.SequenceCanvas, p)
+    },
+  }
 })
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf, sunburstNode } from './testFixtures'
+import { ROW_H } from '../stream/sequenceLayout'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
 const nav = vi.hoisted(() => ({ router: null as unknown as FakeRouter }))
@@ -53,7 +60,7 @@ const seg = (kind: 'prefix' | 'tag' | 'gap' | 'suffix', label: string | null, el
 
 const result = (entityIds: string[] = ['e-1']): SolBatchResult => ({
   totalSequences: entityIds.length, entityTotal: 5364, matchedSequences: entityIds.length, model: entityIds.length ? model() : [],
-  examples: entityIds.map((entityId) => ({
+  examples: entityIds.map((entityId) => withWholePiece({
     entityId, events: ['created', 'x', 'paid'], tags: {}, matched: true, truncated: false,
     segments: [seg('tag', 'created', 0, 0, 1), seg('gap', null, 1, 1, 2), seg('tag', 'paid', 2, 2, 3)],
     timestamps: [], originalTotalMs: 1000, replayedTotalMs: 1000, ...EXAMPLE_EXTRAS,
@@ -996,6 +1003,19 @@ describe('StreamEditor sunburst tab', () => {
     expect(listButton('entity e-2')).toBeTruthy()
   })
 
+  it('aSelectionStaysOnItsEntityWhenThePathFilterGoes', async () => {
+    await open()
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    // e-2 is laid as row 0 under the filter, as row 1 without it
+    fireEvent.click(listButton('entity e-2'))
+    expect(listButton('entity e-2').getAttribute('aria-current')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(listButton('entity e-2').getAttribute('aria-current')).toBe('true')
+    expect(listButton('entity e-1').getAttribute('aria-current')).toBeNull()
+  })
+
   it('showInExamplesKeepsItsFilterAcrossAppendedPages', async () => {
     await setup()
     await advance(300)
@@ -1272,5 +1292,138 @@ describe('StreamEditor paths tab', () => {
   it('anOldSunburstLinkOpensPaths', async () => {
     await setup(null, '/streams/new?entityType=order&tab=sunburst')
     expect(screen.getByRole('tab', { name: 'Paths' }).getAttribute('aria-selected')).toBe('true')
+  })
+})
+
+describe('StreamEditor split pieces', () => {
+  /** `entityIds`' examples, each `n` pieces of created, x, paid (occurrence 0's segments only). */
+  const split = (entityIds: string[], n: number): SolBatchResult => {
+    const r = resultFor(DEFAULT, entityIds)
+    r.examples = r.examples.map((ex) => ({
+      ...ex,
+      events: Array.from({ length: n }, () => ['created', 'x', 'paid']).flat(),
+      pieces: Array.from({ length: n }, (_, i) => ({ from: i * 3, to: i * 3 + 3, fields: { split_index: i } })),
+      fields: { split_count: n },
+    }))
+    return r
+  }
+  const splitGroup = () => screen.queryByRole('group', { name: 'Split' })
+  const status = () => screen.getByTestId('preview-status').textContent ?? ''
+
+  it('splitGroupOnlyWhenSomeExampleHasPieces', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1'], 1)) })
+    expect(splitGroup()).toBeNull()
+    expect(screen.getByRole('group', { name: 'Marks' })).toBeTruthy()
+    type('match created >> paid')
+    await advance(300)
+    await act(async () => { calls[calls.length - 1].resolve(split(['e-1'], 3)) })
+    expect(splitGroup()).toBeTruthy()
+  })
+
+  it('splitDisabledInRecordedView', async () => {
+    await setup(null, '/streams/new?entityType=order&split=rows')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1'], 3)) })
+    expect(seenRows.last?.split).toBe('rows')
+    fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
+    const group = splitGroup()!
+    expect(group.getAttribute('title')).toBe('Split pieces show in the Replayed view')
+    expect((within(group).getByRole('button', { name: 'Rows' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(seenRows.last?.split).toBe('off')
+    expect(status()).not.toContain('pieces of')
+  })
+
+  it('rowsModeCountLine', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1'], 3)) })
+    expect(status()).not.toContain('pieces of')
+    fireEvent.click(within(splitGroup()!).getByRole('button', { name: 'Rows' }))
+    expect(search().get('split')).toBe('rows')
+    expect(seenRows.last?.split).toBe('rows')
+    expect(status()).toMatch(/^3 pieces of 1 entities · /)
+  })
+
+  it('marksBarsGoesToTheUrlAndTheCanvas', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1'], 1)) })
+    expect(seenRows.last?.marks).toBe('markers')
+    fireEvent.click(within(screen.getByRole('group', { name: 'Marks' })).getByRole('button', { name: 'Bars' }))
+    expect(search().get('marks')).toBe('bars')
+    expect(seenRows.last?.marks).toBe('bars')
+  })
+
+  it('aPieceRowsMenuTargetsItsOwnEntity', async () => {
+    await setup(null, '/streams/new?entityType=order&split=rows')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1', 'e-2'], 3)) })
+    // laid rows: e-1 pieces 1–3, e-2 pieces 1–3; e-2's second piece is laid row 4
+    const row = listButton(/^entity e-2, piece 2 of 3/)
+    expect(row.getAttribute('data-row')).toBe('4')
+    fireEvent.click(row)
+    expect(search().get('example')).toBe('e-2')
+    fireEvent.keyDown(row, { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Exclude this entity/ })) })
+    expect(text()).toBe(`${DEFAULT}\nfilter SEQ.entity_id != 'e-2'`)
+  })
+
+  it('splitRowsInTheUrlActsAsOffForAnUnsplitQuery', async () => {
+    await setup(null, '/streams/new?entityType=order&split=rows')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(['e-1', 'e-2'], 1)) })
+    expect(splitGroup()).toBeNull()
+    // one row per example, no "piece 1 of 1"; the URL keeps the user's choice for a later split query
+    expect(seenRows.last?.split).toBe('off')
+    expect(listButton(/^entity e-2/).getAttribute('aria-label')).not.toContain('piece')
+    expect(listButton(/^entity e-2/).getAttribute('data-row')).toBe('1')
+    expect(search().get('split')).toBe('rows')
+  })
+
+  it('togglingTheViewOfAnUnsplitQueryDoesNotScrollToTheExample', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `e-${i}`)
+    await setup(null, '/streams/new?entityType=order&example=e-20')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(ids, 1)) })
+    await advance(0)
+    const scroller = screen.getByTestId('sequence-scroll')
+    expect(scroller.scrollTop).toBeGreaterThan(0)
+    scroller.scrollTop = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
+    await advance(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Replayed' }))
+    await advance(0)
+    expect(scroller.scrollTop).toBe(0)
+  })
+
+  it('rowsModeShowInToleratesAnExampleWithoutPieces', async () => {
+    await setup(null, '/streams/new?entityType=order&split=rows')
+    await advance(300)
+    const r = split(['e-1'], 3)
+    // an older payload's example (no `pieces`) laid first, next to a split one
+    const { pieces: _pieces, ...old } = resultFor(DEFAULT).examples[0]
+    r.examples = [{ ...old, entityId: 'e-old' } as typeof r.examples[0], ...r.examples]
+    await act(async () => { calls[0].resolve(r) })
+    const gaps = within(screen.getByRole('list', { name: 'Sequence elements', hidden: true })).getAllByRole('button', { name: /^gap/, hidden: true })
+    fireEvent.keyDown(gaps[0], { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Show its events in Barcode/ })) })
+    await advance(0)
+    expect(screen.getByRole('tab', { name: 'Barcode' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
+  })
+
+  it('anExampleLinkScrollsToTheEntitysFirstPiece', async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `e-${i}`)
+    await setup(null, '/streams/new?entityType=order&split=rows&example=e-20')
+    await advance(300)
+    await act(async () => { calls[0].resolve(split(ids, 3)) })
+    await advance(0)
+    // e-20's first piece is laid row 60 (three pieces per entity); jsdom's viewport has no height, so scrolling it
+    // into view puts the scroll offset at that row's bottom edge (row 20 in dividers mode, row 61 or 62 for a later piece)
+    expect(screen.getByTestId('sequence-scroll').scrollTop).toBe(61 * ROW_H)
   })
 })

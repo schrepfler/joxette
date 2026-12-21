@@ -195,8 +195,15 @@ reports which events each element of the **last** match operation took
 to)` per element, anchors included, a `*` that took nothing as `from == to`).
 Spans index the **final** sequence: a later `replace` remaps them like tags
 (a bound inside the replaced range snaps to its edges), and a `combine` leaves
-them empty. For `match split` the spans are those of the first occurrence, with
-the original indices (the sequence as it stood right after the match). Editors use them to map a segment
+them empty. For `match split` the spans are those of the first **surviving**
+occurrence (the first one whose sub-sequence is still there after every later
+operation), as indices into the final, merged sequence; they are kept through
+`combine`. Split spans are not remapped: a `replace` that changes an
+occurrence's sub-sequence drops that occurrence's spans (no tags rather than
+wrong ones), so the spans come from the next surviving occurrence, or are empty.
+Every surviving occurrence's spans are reported (`occurrenceSpans`), and the
+pieces of the last surviving split (`pieces`: the run before a match together
+with the match, the tail its own piece). Editors use them to map a segment
 on screen back to the pattern element that produced it.
 
 #### Matching Algorithm
@@ -276,6 +283,12 @@ After splitting:
 - `PREFIX` gets `split_index = 0`.
 - `SUFFIX` covers events between matches and after the last match.
 - Workflow: find first match → continue from event after match → repeat.
+- `MATCHED` (and a result's `matched` flag) for a split: a `match split` sets no
+  `MATCHED` tag on its sub-sequences; the sequence counts as matched when at
+  least one occurrence survives **every later operation** (a `filter` that drops
+  every matched sub-sequence leaves it unmatched; `combine` keeps it matched). A
+  `replace` that rewrites an occurrence keeps it matched but drops its element
+  spans. A plain `match`, by contrast, reports matched right after the match.
 
 #### Examples
 

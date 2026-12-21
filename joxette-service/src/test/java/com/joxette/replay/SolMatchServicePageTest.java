@@ -32,6 +32,7 @@ import java.util.function.IntPredicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -370,5 +371,57 @@ class SolMatchServicePageTest {
         assertThat(rows).containsExactly("e0000", "e0250", "e0500", "e0750", "e1000");
         assertThat(new HashSet<>(rows)).hasSize(5);
         assertThat(requests).isEqualTo(6);   // the last one scans the trailing page with no row
+    }
+
+    @Test
+    void exampleCarriesFieldsPiecesAndOccurrences() {
+        sequences.put("e0", List.of("x", "a", "b", "x", "a", "b", "x"));
+        flagged.put("e0", true);
+
+        SolSequenceExample ex = page("match split A(a) >> B(b)", null, false).examples().getFirst();
+
+        assertThat(ex.matched()).isTrue();
+        assertThat(ex.segments()).filteredOn(s -> s.kind().equals("tag"))
+                .extracting(SolSegments.Segment::label, SolSegments.Segment::from, SolSegments.Segment::to)
+                .containsExactly(tuple("A", 1, 2), tuple("B", 2, 3));
+        assertThat(ex.fields()).containsEntry("split_count", 2L).doesNotContainKey("entity_id");
+        assertThat(ex.pieces()).extracting(SolMatchService.PieceView::from, SolMatchService.PieceView::to)
+                .containsExactly(tuple(0, 3), tuple(3, 6), tuple(6, 7));
+        assertThat(ex.pieces()).allSatisfy(p -> assertThat(p.fields()).doesNotContainKey("entity_id"));
+        assertThat(ex.pieces().get(1).fields()).containsEntry("split_index", 1L);
+        assertThat(ex.piecesCut()).isZero();
+        assertThat(ex.occurrences()).containsExactly(
+                new SolSegments.Occurrence(1, "tag", "A", 0, 4, 5),
+                new SolSegments.Occurrence(1, "tag", "B", 1, 5, 6));
+    }
+
+    @Test
+    void piecesPastTheCapAreCounted() {
+        List<String> names = new ArrayList<>(List.of("a", "b"));
+        names.addAll(Collections.nCopies(80, "x"));
+        names.addAll(List.of("a", "b", "x"));
+        sequences.put("e0", names);
+        flagged.put("e0", true);
+
+        SolSequenceExample ex = page("match split A(a) >> B(b)", null, false).examples().getFirst();
+
+        assertThat(ex.matched()).isTrue();
+        assertThat(ex.pieces()).extracting(SolMatchService.PieceView::from, SolMatchService.PieceView::to)
+                .containsExactly(tuple(0, 2), tuple(2, SolMatchService.MAX_EXAMPLE_EVENTS));
+        assertThat(ex.piecesCut()).isEqualTo(1);
+        assertThat(ex.occurrences()).isEmpty();
+    }
+
+    @Test
+    void fieldValuesAreNumbersBooleansAndStringsOrText() {
+        sequences.put("e0", List.of("a", "b"));
+        flagged.put("e0", true);
+
+        SolSequenceExample ex = page("match A(a)\nset n = 2\nset s = 'x'\nset on = true\nset d = 1s", null, false)
+                .examples().getFirst();
+
+        assertThat(ex.fields()).containsEntry("n", 2L).containsEntry("s", "x").containsEntry("on", true)
+                .containsEntry("d", "PT1S").doesNotContainKey("entity_id");
+        assertThat(ex.pieces().getFirst().fields()).containsEntry("d", "PT1S");
     }
 }

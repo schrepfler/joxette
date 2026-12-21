@@ -1,6 +1,7 @@
 // Result tabs of the stream editor (Examples, Paths, Barcode), the row layout control and the Replayed/Recorded toggle.
 import type { ReactNode } from 'react'
-import type { LayoutMode, SeqView } from '../stream/sequenceLayout'
+import type { LayoutMode, SeqView, SplitView } from '../stream/sequenceLayout'
+import type { SeqMarks } from './editorUrlState'
 import { btnActive } from './buttonStyles'
 
 export type ResultTab = 'examples' | 'paths' | 'barcode'
@@ -11,6 +12,9 @@ const VIEWS: { id: SeqView; label: string }[] = [{ id: 'replayed', label: 'Repla
 const LAYOUTS: { id: LayoutMode; label: string }[] = [
   { id: 'full', label: 'Full' }, { id: 'fold', label: 'Fold' }, { id: 'align', label: 'Align' }, { id: 'both', label: 'Fold + align' },
 ]
+const MARKS: { id: SeqMarks; label: string }[] = [{ id: 'bars', label: 'Bars' }, { id: 'markers', label: 'Markers' }]
+const SPLITS: { id: SplitView; label: string }[] = [{ id: 'off', label: 'Off' }, { id: 'dividers', label: 'Dividers' }, { id: 'rows', label: 'Rows' }]
+export const SPLIT_RECORDED = 'Split pieces show in the Replayed view'
 
 const tabId = (t: ResultTab) => `result-tab-${t}`
 const PANEL_ID = 'result-tabpanel'
@@ -21,10 +25,18 @@ export function ResultTabs(props: {
   /** False hides the Replayed/Recorded toggle (it would change nothing, e.g. over an empty tree). */
   showView?: boolean
   layout: LayoutMode; onLayout(m: LayoutMode): void
-  /** False hides the row layout control (the Paths tab has no rows). */
+  /** False hides the row layout control (the Paths tab has no rows); the marks and split controls go with it. */
   showLayout?: boolean
+  marks: SeqMarks; onMarks(m: SeqMarks): void
+  split: SplitView; onSplit(s: SplitView): void
+  /** Shows the split control: some shown example has more than one piece. Disabled in the Recorded view. */
+  showSplit?: boolean
 }) {
-  const { tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true } = props
+  const {
+    tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true, marks, onMarks, split, onSplit,
+    showSplit = false,
+  } = props
+  const splitOff = view === 'recorded'
   const go = (to: number) => {
     const next = TABS[(to + TABS.length) % TABS.length].id
     if (next !== tab) onTab(next)
@@ -49,7 +61,25 @@ export function ResultTabs(props: {
           ))}
         </div>
         {showLayout && (
-          <div role="group" aria-label="Row layout" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
+          <div role="group" aria-label="Marks" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
+            {MARKS.map((m) => (
+              <button key={m.id} type="button" aria-pressed={m.id === marks} style={btnActive(m.id === marks)}
+                onClick={() => { if (m.id !== marks) onMarks(m.id) }}>{m.label}</button>
+            ))}
+          </div>
+        )}
+        {showLayout && showSplit && (
+          // Recorded rows don't map onto pieces: the control is disabled there and the rows show as Off.
+          <div role="group" aria-label="Split" title={splitOff ? SPLIT_RECORDED : undefined} style={{ display: 'flex', gap: 4 }}>
+            {SPLITS.map((o) => (
+              <button key={o.id} type="button" aria-pressed={o.id === split} style={btnActive(o.id === split)}
+                disabled={splitOff} title={splitOff ? SPLIT_RECORDED : undefined}
+                onClick={() => { if (o.id !== split) onSplit(o.id) }}>{o.label}</button>
+            ))}
+          </div>
+        )}
+        {showLayout && (
+          <div role="group" aria-label="Row layout" style={{ display: 'flex', gap: 4 }}>
             {LAYOUTS.map((l) => (
               <button key={l.id} type="button" aria-pressed={l.id === layout} style={btnActive(l.id === layout)}
                 onClick={() => { if (l.id !== layout) onLayout(l.id) }}>{l.label}</button>

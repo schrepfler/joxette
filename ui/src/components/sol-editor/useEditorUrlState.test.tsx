@@ -47,4 +47,16 @@ describe('useEditorUrlState', () => {
     expect(omitted).toBe(false)
     expect(latest.sol).toBe('a >> b')
   })
+
+  it('writes marks=bars and split=rows, and drops them back at their defaults', async () => {
+    const router = mount('/?entityType=x')
+    await waitFor(() => expect(latest).toBeDefined())
+    act(() => setter(s => ({ ...s, marks: 'bars', split: 'rows' })))
+    expect(new URLSearchParams(router.history.location.search).get('marks')).toBe('bars')
+    expect(new URLSearchParams(router.history.location.search).get('split')).toBe('rows')
+    expect(latest.marks).toBe('bars')
+    expect(latest.split).toBe('rows')
+    act(() => setter(s => ({ ...s, marks: 'markers', split: 'dividers' })))
+    expect(router.history.location.search).toBe('?entityType=x')
+  })
 })

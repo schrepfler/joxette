@@ -31,6 +31,12 @@ public final class SolSegments {
     public record Segment(String kind, String label, Integer element, int from, int to, int count,
                           Instant firstTs, Instant lastTs, long originalMs, long replayedMs) {}
 
+    /**
+     * One tag or gap span of a later {@code match split} occurrence ({@code occurrence} ≥ 1; occurrence 0 is
+     * the {@link Timed#segments()}). {@code from}/{@code to} index the post-pipeline events.
+     */
+    public record Occurrence(int occurrence, String kind, String label, int element, int from, int to) {}
+
     public record Timed(List<Segment> segments, List<Instant> timestamps,
                         long originalTotalMs, long replayedTotalMs, Schedule schedule) {}
 
@@ -85,14 +91,43 @@ public final class SolSegments {
         add(out, "prefix", null, null, 0, firstFrom, events, orig, schedule);
         for (var s : spans) {
             PatternElement el = pattern.get(s.element());
-            boolean tag = el.tagName() != null || el.eventNames().size() == 1 && el.excluded().isEmpty();
-            String label = el.tagName() != null ? el.tagName() : tag ? el.eventNames().get(0) : null;
-            add(out, tag ? "tag" : "gap", label, s.element(), clamp(s.from(), n), clamp(s.to(), n),
+            add(out, kind(el), label(el), s.element(), clamp(s.from(), n), clamp(s.to(), n),
                     events, orig, schedule);
         }
         int lastTo = clamp(spans.get(spans.size() - 1).to(), n);
         add(out, "suffix", null, null, lastTo, n, events, orig, schedule);
         return new Timed(out, timestamps, originalTotal, replayedTotal, schedule);
+    }
+
+    /**
+     * The tag and gap spans of every surviving {@code match split} occurrence after the first, in occurrence then
+     * element order; anchors and empty spans are skipped. Empty unless the last match was a {@code match split}.
+     */
+    public static List<Occurrence> occurrences(SolResult result, List<PatternElement> pattern) {
+        int n = result.sequence().events().size();
+        List<List<SolResult.ElementSpan>> all = result.occurrenceSpans();
+        List<Occurrence> out = new ArrayList<>();
+        for (int k = 1; k < all.size(); k++) {
+            for (SolResult.ElementSpan s : all.get(k).stream()
+                    .sorted(java.util.Comparator.comparingInt(SolResult.ElementSpan::element)).toList()) {
+                if (s.element() < 0 || s.element() >= pattern.size()) continue;
+                PatternElement el = pattern.get(s.element());
+                int from = clamp(s.from(), n), to = clamp(s.to(), n);
+                if (el.isStartAnchor() || el.isEndAnchor() || to <= from) continue;
+                out.add(new Occurrence(k, kind(el), label(el), s.element(), from, to));
+            }
+        }
+        return out;
+    }
+
+    private static boolean isTag(PatternElement el) {
+        return el.tagName() != null || el.eventNames().size() == 1 && el.excluded().isEmpty();
+    }
+
+    private static String kind(PatternElement el) { return isTag(el) ? "tag" : "gap"; }
+
+    private static String label(PatternElement el) {
+        return el.tagName() != null ? el.tagName() : isTag(el) ? el.eventNames().get(0) : null;
     }
 
     private static void add(List<Segment> out, String kind, String label, Integer element, int from, int to,

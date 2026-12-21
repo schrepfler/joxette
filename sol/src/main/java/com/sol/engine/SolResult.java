@@ -12,8 +12,18 @@ import java.util.Map;
  *
  * @param sequence        the transformed sequence (events + dims after all operations)
  * @param tags            tags that remain after the final operation
- * @param matched         true if the last MATCH / MATCH SPLIT found at least one match
+ * @param matched         true if the last MATCH found a match, or an occurrence of the last MATCH SPLIT survives
+ *                        every later operation (a {@code replace} that rewrites it keeps it matched, though its
+ *                        spans leave {@code occurrenceSpans})
  * @param unexpectedNulls null-cast events recorded during evaluation ("show must go on")
+ * @param pieces          contiguous ranges over {@code sequence().events()}, in order, covering every event:
+ *                        one per piece of the last surviving {@code match split} (the run before a match
+ *                        together with the match; the tail is its own piece; a sequence that split didn't
+ *                        cut is its own piece), else one piece over all
+ * @param occurrenceSpans when the last match operation was {@code match split}: each surviving occurrence's
+ *                        element spans, in order, as indices into {@code sequence().events()} (kept through
+ *                        {@code combine}; an occurrence whose sub-sequence a later {@code replace} changed is
+ *                        absent, since split spans are not remapped); else empty
  */
 public record SolResult(
         Sequence sequence,
@@ -21,7 +31,9 @@ public record SolResult(
         boolean matched,
         List<UnexpectedNull> unexpectedNulls,
         int matchOperation,
-        List<ElementSpan> elementSpans
+        List<ElementSpan> elementSpans,
+        List<Piece> pieces,
+        List<List<ElementSpan>> occurrenceSpans
 ) {
 
     public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
@@ -29,11 +41,25 @@ public record SolResult(
         this(sequence, tags, matched, unexpectedNulls, -1, List.of());
     }
 
+    public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
+                     List<UnexpectedNull> unexpectedNulls, int matchOperation, List<ElementSpan> elementSpans) {
+        this(sequence, tags, matched, unexpectedNulls, matchOperation, elementSpans, List.of(), List.of());
+    }
+
+    /**
+     * Events {@code [from, to)} of {@link #sequence()} that were one piece of a {@code match split},
+     * with that piece's sequence dims (hidden {@code #} dims excluded): the union of its
+     * sub-sequences' dims, the match's winning over the run before it.
+     */
+    public record Piece(int from, int to, Map<String, Object> dims) {}
+
     /**
      * The events one pattern element matched: {@code element} indexes the match
      * operation's {@code pattern()} (anchors included), {@code [from, to)} the final sequence
      * (they follow later replaces; empty after a combine). For {@code match split} they are the
-     * first occurrence's, in the sequence as it stood right after the match. A zero-count element has {@code from == to}.
+     * first surviving occurrence's ({@link #occurrenceSpans()}), in the final sequence, and empty when
+     * none survives; a {@code replace} that changes a split sub-sequence drops its occurrence instead
+     * of remapping it. A zero-count element has {@code from == to}.
      */
     public record ElementSpan(int element, int from, int to) {}
 
