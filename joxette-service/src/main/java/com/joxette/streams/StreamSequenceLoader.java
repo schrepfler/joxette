@@ -161,15 +161,23 @@ public class StreamSequenceLoader {
      * with a {@link #REPLAY_LOAD_BUDGET} deadline, retried on transient object-store errors.
      */
     public List<EntityRecord> load(String entityType, String entityId, LoadOptions o) throws SQLException {
+        return load(entityType, entityId, o, SolFieldPlan.FULL).records();
+    }
+
+    /**
+     * As {@link #load(String, String, LoadOptions)}, with the {@code ix_} dims {@code plan} names: the stream replay's
+     * load (replay budget and retry, but the same rows and dims as the preview's). No events = no records.
+     */
+    public LoadedSequence load(String entityType, String entityId, LoadOptions o, SolFieldPlan plan)
+            throws SQLException {
         if (statements != null) {
-            List<LoadedSequence> loaded = loadEntities(entityType, List.of(entityId), o, SolFieldPlan.FULL,
-                    REPLAY_LOAD_BUDGET);
-            return loaded.isEmpty() ? List.of() : loaded.getFirst().records();
+            List<LoadedSequence> loaded = loadEntities(entityType, List.of(entityId), o, plan, REPLAY_LOAD_BUDGET);
+            return loaded.isEmpty() ? new LoadedSequence(entityId, List.of(), List.of()) : loaded.getFirst();
         }
         List<EntityRecord> out = new ArrayList<>();
         entities.streamEntityEvents(entityType, entityId, o.from(), o.to(), out::add,
                 TransformPipeline.IDENTITY, "", Order.ASC, null, null, o.messageTypes());
-        return out;
+        return new LoadedSequence(entityId, out, Collections.nCopies(out.size(), Map.of()));
     }
 
     /**

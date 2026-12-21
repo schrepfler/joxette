@@ -19,12 +19,16 @@ import com.joxette.replay.transform.TransformStep;
 import com.joxette.sol.EntityRecordAdapter;
 import com.joxette.sol.SolResultMapper;
 import com.joxette.sol.SolResultMapper.Survivor;
+import com.joxette.streams.SolFieldPlan;
+import com.joxette.streams.SolIndexFields;
 import com.joxette.streams.StreamDefinition;
 import com.joxette.streams.StreamDefinition.SourceOptions;
 import com.joxette.streams.StreamSequenceLoader;
 import com.joxette.streams.StreamSequenceLoader.LoadOptions;
+import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
 import com.sol.engine.Schedule;
 import com.sol.engine.SolEngine;
+import com.sol.engine.SolFieldRefs;
 import com.sol.engine.SolOperation;
 import com.sol.model.Event;
 import com.sol.parser.SolParamException;
@@ -76,6 +80,7 @@ public class StreamReplayService {
             String entityId,
             LoadOptions options,
             List<SolOperation> operations,
+            SolFieldPlan fieldPlan,
             List<TransformStep> storedSteps,
             ReplayToTopicRequest request,
             double speed) {
@@ -86,22 +91,32 @@ public class StreamReplayService {
     private final EntityReplayService entities;
     private final ReplayMetadataInjector metadataInjector;
     private final Supplier<FlowReplayEngine> engine;
+    /** The index fields of an entity type's sources; null = a replay loads no {@code ix_} dims. */
+    private final SolIndexFields indexFields;
 
     @Autowired
     public StreamReplayService(StreamSequenceLoader loader, EntityReplayService entities,
                                ReplayMetadataInjector metadataInjector,
-                               KafkaRecordSinkFactory sinkFactory, KafkaTopicAdmin topicAdmin) {
+                               KafkaRecordSinkFactory sinkFactory, KafkaTopicAdmin topicAdmin,
+                               SolIndexFields indexFields) {
         this(loader, entities, metadataInjector,
                 () -> new FlowReplayEngine(null, null, sinkFactory.forBroker(null),
-                        topic -> topicAdmin.partitionCount(null, topic)));
+                        topic -> topicAdmin.partitionCount(null, topic)), indexFields);
     }
 
     public StreamReplayService(StreamSequenceLoader loader, EntityReplayService entities,
                                ReplayMetadataInjector metadataInjector, Supplier<FlowReplayEngine> engine) {
+        this(loader, entities, metadataInjector, engine, null);
+    }
+
+    public StreamReplayService(StreamSequenceLoader loader, EntityReplayService entities,
+                               ReplayMetadataInjector metadataInjector, Supplier<FlowReplayEngine> engine,
+                               SolIndexFields indexFields) {
         this.loader = loader;
         this.entities = entities;
         this.metadataInjector = metadataInjector;
         this.engine = engine;
+        this.indexFields = indexFields;
     }
 
     /** Validates and runs the replay on the calling thread; an interrupt stops it. */
@@ -160,7 +175,10 @@ public class StreamReplayService {
             ops = SolParser.parseProgram(def.sol()).bind(params);
         }
         List<TransformStep> steps = def.transform() == null ? List.of() : def.transform();
-        return new Plan(def.entityType(), entityId, options, ops, steps, req.toReplayRequest(), speed);
+        // One plan per replay: the program is fixed. A replay sends whole records, so the payload stays full.
+        SolFieldPlan fieldPlan = indexFields == null ? SolFieldPlan.FULL
+                : SolFieldPlan.forReplay(SolFieldRefs.of(ops), indexFields.fieldsByTopic(def.entityType()));
+        return new Plan(def.entityType(), entityId, options, ops, fieldPlan, steps, req.toReplayRequest(), speed);
     }
 
     private static void checkWindow(LoadOptions o, boolean typeWide) {
@@ -239,16 +257,18 @@ public class StreamReplayService {
 
     /** One session's messages: load, run the bound program, keep mapped events, schedule them. */
     List<ScheduledMessage> schedule(Plan plan, String entityId, Duration startOffset) {
-        List<EntityRecord> records;
+        LoadedSequence loaded;
         try {
-            records = loader.load(plan.entityType(), entityId, plan.options());
+            loaded = loader.load(plan.entityType(), entityId, plan.options(), plan.fieldPlan());
         } catch (SQLException e) {
             throw new IllegalStateException("cannot load " + plan.entityType() + "/" + entityId, e);
         }
+        List<EntityRecord> records = loaded.records();
         if (records.isEmpty()) {
             return List.of();
         }
-        var result = SolEngine.execute(plan.operations(), EntityRecordAdapter.toSequence(entityId, records));
+        var result = SolEngine.execute(plan.operations(),
+                EntityRecordAdapter.toSequence(entityId, records, loaded.ixDims()));
         // Time every final event, synthetic ones included (their pace still counts), exactly as
         // the preview does; then send only the events that map back to a record.
         List<Event> events = result.sequence().events();
