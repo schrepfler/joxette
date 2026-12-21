@@ -28,7 +28,7 @@ import { TimingPanel } from './TimingPanel'
 import { useAutoquery } from './useAutoquery'
 import { btn, btnCompact } from './buttonStyles'
 
-export const SCAN_SIZES = [100, 500, 2000]
+export const PAGE_SIZE = 100
 export const EXAMPLE_LIMIT = 25
 export const SAVE_TO_REPLAY = 'Save the stream to replay it'
 export const ID_HINT = 'Start with a letter; use lowercase letters, digits, _ -'
@@ -70,7 +70,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [text, setText] = useState<string | null>(stream ? stream.sol ?? '' : null)
   const [name, setName] = useState(stream?.name ?? '')
   const [id, setId] = useState('')
-  const [scan, setScan] = useState(500)
+  const [scan, setScan] = useState(PAGE_SIZE)
   const [speed, setSpeed] = useState(1)
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
   const [selected, setSelectedRaw] = useState<SeqElement | null>(null)
@@ -108,6 +108,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     queryKey: ['entity-fields', entityType],
     queryFn: () => cassettesApi.getEntityFields(entityType),
   })
+  const indexFieldsQuery = useQuery({
+    queryKey: ['entity-sol-fields', entityType],
+    queryFn: () => cassettesApi.getEntitySolFields(entityType),
+  })
 
   // A new stream starts from the entity type's message types once they are known (or failed to load).
   const typesSettled = typesQuery.isSuccess || typesQuery.isError
@@ -117,6 +121,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
 
   const query = text ?? ''
   const source = stream?.source ?? null
+
+  // A new entity type, window or message-type set is a new entity list: start again at the first page.
+  const scanKey = JSON.stringify([entityType, source?.from ?? null, source?.to ?? null, source?.messageTypes ?? null])
+  useEffect(() => { setScan(PAGE_SIZE) }, [scanKey])
   const { result, resultQuery, pending, error, errorQuery, runNow } = useAutoquery({
     entityType, query, maxSequences: scan, exampleLimit: EXAMPLE_LIMIT, speed,
     messageTypes: source?.messageTypes, from: source?.from, to: source?.to,
@@ -346,12 +354,6 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           </label>
         )}
         <span style={{ ...hint, alignSelf: 'center' }}>{entityType}</span>
-        <label style={{ display: 'grid', gap: 2 }}>
-          <span style={hint}>Scan</span>
-          <select className="jx-input-box" aria-label="Sequences to scan" value={scan} onChange={(e) => setScan(Number(e.target.value))}>
-            {SCAN_SIZES.map((n) => <option key={n} value={n}>{`${n} sequences`}</option>)}
-          </select>
-        </label>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           <button type="button" style={btn} disabled={saveReason !== null} title={saveReason ?? undefined}
             onClick={() => save.mutate()}>Save</button>
@@ -367,7 +369,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             ? <p style={hint}>Loading message types…</p>
             : <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={runNow}
                 serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
-                messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} tagColors={tagColors} minHeight={160} />}
+                messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data} tagColors={tagColors} minHeight={160} />}
           {error && (
             <div role="alert" data-testid="sol-error"
               style={{ fontSize: 13, color: 'var(--signal-error-ink)', border: '1px solid var(--rule)', padding: '4px 8px' }}>
@@ -438,7 +440,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 onRow={setSessionRow} />
             </div>
           )}
-          <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} />
+          <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} onLoadMore={() => setScan((n) => n + PAGE_SIZE)} />
         </div>
       </div>
 

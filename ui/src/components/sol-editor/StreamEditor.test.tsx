@@ -40,7 +40,7 @@ const seg = (kind: 'prefix' | 'tag' | 'gap' | 'suffix', label: string | null, el
   ({ kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs: 0, replayedMs: 0 })
 
 const result = (entityIds: string[] = ['e-1']): SolBatchResult => ({
-  totalSequences: entityIds.length, matchedSequences: entityIds.length, model: entityIds.length ? model() : [],
+  totalSequences: entityIds.length, entityTotal: 5364, matchedSequences: entityIds.length, model: entityIds.length ? model() : [],
   examples: entityIds.map((entityId) => ({
     entityId, events: ['created', 'x', 'paid'], tags: {}, matched: true, truncated: false,
     segments: [seg('tag', 'created', 0, 0, 1), seg('gap', null, 1, 1, 2), seg('tag', 'paid', 2, 2, 3)],
@@ -63,6 +63,7 @@ beforeEach(() => {
     { x: 0, y: 0, left: 0, top: 0, width: 1000, height: 400, right: 1000, bottom: 400, toJSON: () => ({}) } as DOMRect)
   vi.spyOn(cassettesApi, 'getEntityMessageTypes').mockResolvedValue(['created', 'paid'])
   vi.spyOn(cassettesApi, 'getEntityFields').mockResolvedValue([])
+  vi.spyOn(cassettesApi, 'getEntitySolFields').mockResolvedValue([])
   vi.spyOn(cassettesApi, 'solExamples').mockImplementation((_t, query, opts) =>
     new Promise<SolBatchResult>((resolve, reject) => { calls.push({ query, opts: opts as Record<string, unknown>, resolve, reject }) }))
   vi.spyOn(streamsApi, 'create').mockImplementation(async (req) => ({ ...saved, ...req }) as StreamDefinition)
@@ -113,7 +114,27 @@ describe('StreamEditor', () => {
     await advance(1)
     expect(calls).toHaveLength(1)
     expect(calls[0].query).toBe(DEFAULT)
-    expect(calls[0].opts).toMatchObject({ maxSequences: 500, exampleLimit: 25, speed: 1 })
+    expect(calls[0].opts).toMatchObject({ maxSequences: 100, exampleLimit: 25, speed: 1 })
+  })
+
+  it('loads the next 100 entities on the footer button and starts over at 100 when the message types change', async () => {
+    const withTypes = (types: string[]): StreamDefinition =>
+      ({ ...saved, source: { messageTypes: types } }) as StreamDefinition
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const el = (st: StreamDefinition) => (
+      <QueryClientProvider client={qc}>
+        <ToastProvider><StreamEditor entityType="order" stream={st} /></ToastProvider>
+      </QueryClientProvider>)
+    const { rerender } = render(el(withTypes(['created'])))
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    fireEvent.click(screen.getByRole('button', { name: 'Load next 100' }))
+    await advance(300)
+    expect(calls[1].opts).toMatchObject({ maxSequences: 200 })
+    await act(async () => { calls[1].resolve(result()) })
+    rerender(el(withTypes(['created', 'paid'])))
+    await advance(300)
+    expect(calls[calls.length - 1].opts).toMatchObject({ maxSequences: 100, messageTypes: ['created', 'paid'] })
   })
 
   it('keeps the previous examples dimmed and shows a parse error with its line and column', async () => {

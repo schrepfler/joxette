@@ -214,8 +214,21 @@ export interface SolSunburstNode {
   children: SolSunburstNode[]
 }
 
+/** An `ix_` index field SOL can read for an entity type (`GET /cassettes/entities/{type}/sol-fields`). */
+export interface SolIndexField {
+  /** Already `ix_`-prefixed. */
+  name: string
+  type: string
+  source: string
+  expression: string
+  topics: string[]
+}
+
 export interface SolBatchResult {
+  /** Entities scanned. */
   totalSequences: number
+  /** Distinct entities with events in the window and message types. */
+  entityTotal: number
   matchedSequences: number
   model: SolModelRow[]
   examples: SolSequenceExample[]
@@ -692,6 +705,10 @@ export const cassettesApi = {
   getEntityFields: (entityType: string, limit = 500) =>
     request<{ fields: string[] }>(`/cassettes/entities/${encodeURIComponent(entityType)}/fields?limit=${limit}`)
       .then(r => r.fields),
+
+  getEntitySolFields: (entityType: string) =>
+    request<{ indexFields: SolIndexField[] }>(`/cassettes/entities/${encodeURIComponent(entityType)}/sol-fields`)
+      .then(r => r.indexFields ?? []),
 
   getTopicMessageTypes: (topic: string, limit = 500) =>
     request<{ messageTypes: string[] }>(`/cassettes/topics/${encodeURIComponent(topic)}/message-types?limit=${limit}`)

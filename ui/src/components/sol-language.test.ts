@@ -90,3 +90,24 @@ describe('timing vocabulary', () => {
     expect(labels).toContain(label)
   })
 })
+
+describe('index field completion', () => {
+  const indexFields = [{ name: 'ix_marketSetFixtureId', type: 'long', source: 'value', expression: '$.marketSet.fixtureId', topics: ['t'] }]
+  const run = (doc: string) => {
+    const state = EditorState.create({ doc })
+    const ctx = new CompletionContext(state, doc.length, true)
+    const r = makeCompletionProvider([], [], indexFields)(ctx) as CompletionResult | null
+    return r?.options ?? []
+  }
+
+  it('offers ix_ fields after a tag dot with type, source and boost above bare field paths', () => {
+    const o = run('match A >> B\nfilter A.').find(c => c.label === 'ix_marketSetFixtureId')!
+    expect(o.type).toBe('property')
+    expect(o.detail).toBe('indexed long · $.marketSet.fixtureId')
+    expect(o.boost).toBeGreaterThan(3)
+  })
+
+  it('offers ix_ fields without a dot prefix', () => {
+    expect(run('filter ix_').map(c => c.label)).toContain('ix_marketSetFixtureId')
+  })
+})

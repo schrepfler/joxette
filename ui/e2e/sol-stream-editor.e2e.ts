@@ -49,7 +49,7 @@ function examplesFor(query: string) {
     recordedKept: [true, true, true, true],
   }
   return {
-    totalSequences: 10, matchedSequences: 2,
+    totalSequences: 10, entityTotal: 250, matchedSequences: 2,
     model: [row('search', 'tag', 0, at('search'), 6), row(null, 'gap', 1, at('*'), 1), row('paid', 'tag', 2, at('paid'), 4)],
     examples: [o1, o2],
     originalTotalMs: 7000, replayedTotalMs: 7000, matchOperation: 1, next: [],
@@ -76,6 +76,7 @@ async function setup(page: Page): Promise<Mock> {
   await page.route(`${API}/v1/cassettes/entities/order?*`, (r) => r.fulfill({ json: { data: [], cursor: null, hasMore: false } }))
   await page.route(`${API}/v1/cassettes/entities/order/message-types**`, (r) => r.fulfill({ json: { messageTypes: ['search', 'paid'] } }))
   await page.route(`${API}/v1/cassettes/entities/order/fields**`, (r) => r.fulfill({ json: { fields: ['$.id'] } }))
+  await page.route(`${API}/v1/cassettes/entities/order/sol-fields`, (r) => r.fulfill({ json: { indexFields: [] } }))
   await page.route(`${API}/v1/cassettes/entities/order/sol-examples`, (r) => {
     const query = (r.request().postDataJSON() as { query: string }).query
     m.examples.push({ query, at: Date.now() - t0 })
@@ -130,6 +131,8 @@ test('stream editor: preview, edits, keyboard, save and replay', async ({ page }
   expect(m.examples[0].query).toBe(DEFAULT_QUERY)
   expect(m.examples[0].at).toBeGreaterThanOrEqual(300)
   await expect(page.getByTestId('sequence-canvas')).toBeVisible()
+  await expect(page.getByText(/^10 of 250 entities/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Load next 100' })).toBeEnabled()
 
   // Typing fast sends one more request with the final text.
   await page.locator('.cm-content').click()
