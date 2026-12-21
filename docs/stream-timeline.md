@@ -304,8 +304,7 @@ children), "Zoom out" (any node while zoomed; the centre is not a node), and
 "Keep only this path". That item edits the SOL: it writes `start >> <prefix events> >>` before the first pattern element and
 ` >> <suffix events>` after the last (a path that ends inside the prefix gets `start >> e1 >> * >> `). It is available in
 Replayed only (disabled with "Switch to Replayed to keep a path" in Recorded) and refuses with: "Only for queries with one
-match", "This path's order differs from the pattern", "This path starts after the pattern's first element" (that element matched
-nothing, so there is no place for the prefix), `"<name>" can't be written as a pattern event`, "Not available while the
+match", "This path's order differs from the pattern", `"<name>" can't be written as a pattern event`, "Not available while the
 query reshapes the prefix or suffix"; when it would change nothing it is disabled with "Already narrowed to this path".
 SOL-editing items are disabled while the preview is stale. "Drop this path" is deferred (phase 5): SOL has no direct "not this
 prefix" form, so it would need a second `match` and move the sequence model off the editor's pattern.

@@ -307,10 +307,10 @@ describe('keepOnlyPath', () => {
     expect(out).toEqual({ changes: [] });
   });
 
-  it('refuses a path that starts after the pattern\'s first element', () => {
-    // search_page matched nothing here, so the path's first element is the gap.
-    expect(keepOnlyPath(Q1, [ev('home'), gap(1), tag('checkout', 2)], { ...span(Q1), elements: [0, 1, 2] }))
-      .toEqual({ refused: "This path starts after the pattern's first element" });
+  it('writes the prefix before element 0 when the path skips it (a leading * that matched nothing)', () => {
+    const q = 'match * >> search >> checkout';
+    const out = keepOnlyPath(q, [ev('home'), tag('search', 1), tag('checkout', 2)], { firstStart: q.indexOf('*'), lastEnd: q.length, elements: [0, 1, 2] });
+    expect(apply(q, out)).toBe('match start >> home >> * >> search >> checkout');
   });
 
   it('keeps comments in the query', () => {

@@ -447,7 +447,6 @@ export interface PathStep {
 /**
  * Narrows the single `match` to one sunburst path: `start >> <prefix events> >>` before the first pattern element
  * and ` >> <suffix events>` after the last. A path ending inside the prefix gets `start >> e1 >> … >> * >> `.
- * A path whose first element is not the pattern's first (that element matched nothing) is refused.
  */
 export function keepOnlyPath(
   query: string,
@@ -473,8 +472,6 @@ export function keepOnlyPath(
   // An element that matched no events is absent from the path: the elements only need to ascend in pattern order.
   const order = elements.map((e) => pattern.elements.indexOf(e));
   if (order.some((o, i) => o < 0 || (i > 0 && o <= order[i - 1]))) return orderRefusal;
-  // The prefix is written before the pattern's first element, so the path must contain it.
-  if (order.length > 0 && order[0] !== 0) return { refused: "This path starts after the pattern's first element" };
   if (path.length === 0) return { changes: [] };
 
   const hasStart = /\bstart\s*>>\s*$/.test(query.slice(0, pattern.firstStart));
