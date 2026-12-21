@@ -26,8 +26,13 @@ export interface MenuItem {
   action: MenuAction
 }
 
+/** A menu item of the sunburst: the element items' actions plus zooming and filtering the examples. */
+export type SunMenuAction = MenuAction | { type: 'zoom'; id: number } | { type: 'filter-examples'; id: number }
+export interface SunMenuItem extends Omit<MenuItem, 'action'> { action: SunMenuAction }
+
 export const STALE_REASON = 'Preview is for an earlier query — wait for it to refresh'
 export const NO_POSITION_REASON = 'This element has no position in the query'
+export const NO_ELEMENT_GAP_REASON = 'This gap has no pattern element'
 const NOT_SINGLE_EVENT = 'SOL removes pattern elements, not single events'
 
 export const isStale = (ctx: MenuContext): boolean => ctx.resultQuery !== ctx.query
@@ -184,6 +189,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
     const showIn: MenuItem = {
       id: 'show-in-barcode', label: 'Show its events in Barcode', group: 'view',
       action: { type: 'show-in', tab: 'barcode', element: el0, row: el.row, segment: el.segment },
+      ...(el0 === null ? { disabledReason: NO_ELEMENT_GAP_REASON } : {}),
     }
     return [foldItem, showIn, ...gapItems(ctx, seg.element)]
   }

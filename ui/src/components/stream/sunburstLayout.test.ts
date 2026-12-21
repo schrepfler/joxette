@@ -60,6 +60,27 @@ describe('sunburstLayout', () => {
     expect(hitArc(l, 200, 0)).toBeNull()
   })
 
+  it('hitArcCountsTheOuterEdgeAsTheOutermostRing', () => {
+    const l = layoutSunburst(tree(), 0, 100)
+    // straight up (angle 0) at r = radius: inside a's subtree ring 2, child c
+    const hit = hitArc(l, 0, -100)
+    expect(hit).not.toBeNull()
+    expect((hit as { node: { id: number } }).node.id).toBe(3)
+  })
+
+  it('ringWidthFollowsTheDeepestDrawnArc', () => {
+    // tiny's subtree is 3 deep but too thin to draw: only big's one ring is drawn, so it fills the radius.
+    const root = n({ id: 0, count: 10000, children: [
+      n({ id: 1, name: 'big', kind: 'event', count: 9999 }),
+      n({ id: 2, name: 'tiny', kind: 'event', count: 1, children: [
+        n({ id: 3, name: 'k', kind: 'event', count: 1, children: [n({ id: 4, name: 'm', kind: 'event', count: 1 })] })] }),
+    ] })
+    const l = layoutSunburst(root, 0, 100)
+    expect(l.arcs.map(a => a.node.id)).toEqual([1])
+    expect(arcOf(l, 1).r0).toBeCloseTo(CENTRE_FRACTION * 100)
+    expect(arcOf(l, 1).r1).toBeCloseTo(100)
+  })
+
   it('fillModes', () => {
     const l = layoutSunburst(tree(), 0, 100)
     const colors = { c: { strong: 'rgb(17, 34, 51)', wash: 'rgb(255, 255, 255)' } }

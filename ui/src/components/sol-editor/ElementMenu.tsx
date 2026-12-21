@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import type { SunMenuItem } from './sunburstMenus'
+import type { SunMenuItem } from './elementMenus'
 
 export interface ElementMenuProps {
   items: SunMenuItem[]

@@ -122,6 +122,15 @@ describe('show-in and recorded items', () => {
     }
   })
 
+  it('gapWithoutAPatternElementDisablesShowInBarcode', () => {
+    const c = ctx()
+    c.result.examples[0].segments[2] = seg('gap', null, null, 2, 5)
+    for (const el of [{ kind: 'bar', row: 0, segment: 2 }, { kind: 'fold', row: 0, segment: 2 }] as const) {
+      expect(byLabel(menuItems(el, c, new Set()), 'Show its events in Barcode').disabledReason)
+        .toBe('This gap has no pattern element')
+    }
+  })
+
   it('removedRecordedChipOnlyOpensMessage', () => {
     const items = menuItems({ kind: 'chip', row: 0, segment: -1, index: -1, recorded: 1 }, ctx(), new Set())
     expect(items.map((i) => i.label)).toEqual(['Open message'])

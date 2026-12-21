@@ -16,14 +16,14 @@ import type { SeqElement, SeqView } from '../stream/sequenceLayout'
 import { findPath, revealNode } from '../stream/sunburstLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
-import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext } from './elementMenus'
+import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
 import { PreviewFooter } from './PreviewFooter'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
 import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
-import { pathOf, sunburstMenuItems, type SunMenuItem } from './sunburstMenus'
+import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { TimingPanel } from './TimingPanel'
 import { useAutoquery } from './useAutoquery'
 
@@ -325,6 +325,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const emptyText = result === null
     ? error ? 'Fix the query to see examples' : query.trim() === '' ? 'Write a query to see examples' : 'Loading preview…'
     : result.totalSequences === 0 ? 'No sequences in this window' : 'No sequence matched'
+  // The same test as SunburstCanvas's `empty`.
+  const treeEmpty = tree.count <= 0 || tree.children.length === 0
+  const sunEmptyText = result !== null && result.matchedSequences > 0 && treeEmpty
+    ? 'Matched sequences have no pattern elements to chart' : emptyText
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: 'calc(100vh - 120px)', minHeight: 480 }}>
@@ -395,7 +399,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
             </div>
           )}
-          <ResultTabs tab={tab} view={view}
+          <ResultTabs tab={tab} view={view} showView={!(tab === 'sunburst' && treeEmpty)}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
             {tab === 'sunburst' && (
@@ -407,7 +411,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                   returnTo.current = active instanceof HTMLElement && active !== document.body ? { node: active } : null
                   afterMenu.current = null
                   setSunMenu({ id, anchor })
-                }} emptyText={emptyText} />
+                }} emptyText={sunEmptyText} />
             )}
             {tab !== 'sunburst' && rows !== undefined && filterName !== null && (
               <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
@@ -429,9 +433,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           </ResultTabs>
           {result && result.examples.length > 0 && (
             <div style={{ maxHeight: '45%', overflow: 'auto', flexShrink: 0 }}>
-            <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && isStale(ctx)}
-              row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
-              onRow={setSessionRow} />
+              <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && isStale(ctx)}
+                row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
+                onRow={setSessionRow} />
             </div>
           )}
           <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} />

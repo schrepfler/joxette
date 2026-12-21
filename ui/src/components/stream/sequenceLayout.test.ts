@@ -183,6 +183,31 @@ describe('row subsets, recorded view and barcode', () => {
     expect(new Set(elementOrder(layout, 0).map(elementKey)).size).toBe(elementOrder(layout, 0).length)
   })
 
+  it('recordedViewFoldCountsTheHiddenRecordedChips', () => {
+    // The gap replays view@1 twice (a copy) and click@2 once: 3 reshaped events, 2 recorded chips.
+    const ex = withRecorded(['search', 'view', 'click', 'paid'], [0, 1, 1, 2, 3],
+      [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 4), seg('tag', 'paid', 2, 4, 5)], ['search', 'view', 'view', 'click', 'paid'])
+    const fold = (view: 'replayed' | 'recorded') =>
+      layoutSequences([ex], tc, new Set([1]), { view }).rows[0].chips.find(c => c.el.kind === 'fold')!
+    expect(fold('replayed').label).toBe('⋯ 3 events · 0s → 0s')
+    expect(fold('recorded').label).toBe('⋯ 2 events · 0s → 0s')
+    expect(fold('recorded').ariaLabel).toContain('folded gap, 2 events')
+  })
+
+  it('recordedViewSplitFoldsCountTheirOwnRun', () => {
+    const ex = withRecorded(['search', 'view', 'noise', 'view', 'paid'], [0, 1, 3, 4],
+      [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 3), seg('tag', 'paid', 2, 3, 4)], ['search', 'view', 'view', 'paid'])
+    const folds = layoutSequences([ex], tc, new Set([1]), { view: 'recorded' }).rows[0].chips.filter(c => c.el.kind === 'fold')
+    expect(folds.map(f => f.label)).toEqual(['⋯ 1 event · 0s → 0s', '⋯ 1 event · 0s → 0s'])
+  })
+
+  it('rectOfAnUnlaidRowSitsWhereTheRowWouldBeLaid', () => {
+    const layout = layoutSequences([example('0'), example('1'), example('2'), example('3')], colors, none, { rows: [0, 3] })
+    // Row 2 is filtered out: it would sit after row 0, not at 2 × ROW_H.
+    expect(rectOf(layout, { kind: 'bar', row: 2, segment: 1 }).y).toBe(ROW_H)
+    expect(rectOf(layout, { kind: 'row', row: 5 }).y).toBe(2 * ROW_H)
+  })
+
   it('recordedViewShowsRemovedEvents', () => {
     const ex = withRecorded(['home', 'click', 'click', 'search'], [0, 3],
       [seg('tag', 'home', 0, 0, 1), seg('tag', 'search', 1, 1, 2)], ['home', 'search'])

@@ -32,18 +32,9 @@ export function findPath(root: SolSunburstNode, id: number): SolSunburstNode[] |
   return null
 }
 
-function subtreeDepth(node: SolSunburstNode): number {
-  let d = 0
-  for (const c of node.children) d = Math.max(d, 1 + subtreeDepth(c))
-  return d
-}
-
 export function layoutSunburst(root: SolSunburstNode, focusId: number, radius: number): SunburstLayout {
   const focusPath = findPath(root, focusId) ?? []
   const centre = focusPath.length ? focusPath[focusPath.length - 1] : root
-  const rings = Math.max(1, Math.min(MAX_RINGS, subtreeDepth(centre)))
-  const inner = CENTRE_FRACTION * radius
-  const width = (radius - inner) / rings
   const arcs: SunArc[] = []
 
   const walk = (parent: SolSunburstNode, a0: number, a1: number, depth: number, path: SolSunburstNode[]) => {
@@ -54,13 +45,21 @@ export function layoutSunburst(root: SolSunburstNode, focusId: number, radius: n
       const end = start + span
       if (span >= MIN_ARC_RAD) {
         const p = [...path, child]
-        arcs.push({ node: child, path: p, depth, a0: start, a1: end, r0: inner + (depth - 1) * width, r1: inner + depth * width })
+        arcs.push({ node: child, path: p, depth, a0: start, a1: end, r0: 0, r1: 0 })
         walk(child, start, end, depth + 1, p)
       }
       start = end
     }
   }
   walk(centre, 0, TAU, 1, [])
+  // Rings share the radius by the deepest arc actually drawn: a subtree too thin to draw takes no ring.
+  const rings = Math.max(1, ...arcs.map(a => a.depth))
+  const inner = CENTRE_FRACTION * radius
+  const width = (radius - inner) / rings
+  for (const a of arcs) {
+    a.r0 = inner + (a.depth - 1) * width
+    a.r1 = inner + a.depth * width
+  }
   return { centre, arcs, radius }
 }
 
@@ -93,7 +92,10 @@ export function hitArc(layout: SunburstLayout, x: number, y: number): SunArc | '
   if (r <= CENTRE_FRACTION * layout.radius) return 'centre'
   let angle = Math.atan2(x, -y)
   if (angle < 0) angle += TAU
-  return layout.arcs.find(a => r >= a.r0 && r < a.r1 && angle >= a.a0 && angle < a.a1) ?? null
+  // Rings are half-open [r0, r1), except that the outer edge (r === radius) belongs to the outermost ring.
+  const outer = layout.arcs.reduce((m, a) => Math.max(m, a.r1), 0)
+  return layout.arcs.find(a => r >= a.r0 && (r < a.r1 || (a.r1 === outer && r <= layout.radius))
+    && angle >= a.a0 && angle < a.a1) ?? null
 }
 
 export type SunColourMode = 'tag' | 'event' | 'reach'

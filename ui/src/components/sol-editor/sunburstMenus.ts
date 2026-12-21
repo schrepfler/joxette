@@ -4,12 +4,9 @@ import type { SeqView } from '../stream/sequenceLayout'
 import { findPath } from '../stream/sunburstLayout'
 import {
   disabled, elementRefFor, solItem, timingItem,
-  type MenuAction, type MenuContext, type MenuItem,
+  type MenuContext, type SunMenuItem,
 } from './elementMenus'
 import { isRefusal, keepOnlyPath, type PathStep } from './solEdits'
-
-export type SunMenuAction = MenuAction | { type: 'zoom'; id: number } | { type: 'filter-examples'; id: number }
-export interface SunMenuItem extends Omit<MenuItem, 'action'> { action: SunMenuAction }
 
 export const RECORDED_KEEP_REASON = 'Switch to Replayed to keep a path'
 export const NO_EXAMPLES_REASON = 'None of the shown examples pass through here'

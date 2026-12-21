@@ -307,6 +307,42 @@ describe('keepOnlyPath', () => {
     expect(out).toEqual({ changes: [] });
   });
 
+  it('refuses a path that starts after the pattern\'s first element', () => {
+    // search_page matched nothing here, so the path's first element is the gap.
+    expect(keepOnlyPath(Q1, [ev('home'), gap(1), tag('checkout', 2)], { ...span(Q1), elements: [0, 1, 2] }))
+      .toEqual({ refused: "This path starts after the pattern's first element" });
+  });
+
+  it('keeps comments in the query', () => {
+    const q = '// orders that paid\nmatch search_page >> Wander()* >> checkout // the funnel\nfilter MATCHED';
+    expect(apply(q, keepOnlyPath(q, [ev('home'), tag('search_page', 0), gap(1), tag('checkout', 2), ev('payment')], { ...span(q), elements: [0, 1, 2] })))
+      .toBe('// orders that paid\nmatch start >> home >> search_page >> Wander()* >> checkout >> payment // the funnel\nfilter MATCHED');
+  });
+
+  it('narrows a match written over several lines', () => {
+    const q = 'match search_page\n  >> Wander()*\n  >> checkout\nfilter MATCHED';
+    expect(apply(q, keepOnlyPath(q, [ev('home'), tag('search_page', 0), gap(1), tag('checkout', 2), ev('payment')], { ...span(q), elements: [0, 1, 2] })))
+      .toBe('match start >> home >> search_page\n  >> Wander()*\n  >> checkout >> payment\nfilter MATCHED');
+  });
+
+  it('writes no suffix after a query ending with end', () => {
+    const q = 'match search_page >> Wander()* >> checkout >> end';
+    expect(apply(q, keepOnlyPath(q, [tag('search_page', 0), gap(1), tag('checkout', 2)], { ...span(q), elements: [0, 1, 2] })))
+      .toBe('match start >> search_page >> Wander()* >> checkout >> end');
+  });
+
+  it('writes every suffix event of a path longer than the pattern', () => {
+    const path = [tag('search_page', 0), gap(1), tag('checkout', 2), ev('payment'), ev('receipt'), ev('review')];
+    expect(apply(Q1, keepOnlyPath(Q1, path, { ...span(Q1), elements: [0, 1, 2] })))
+      .toBe('match start >> search_page >> Wander()* >> checkout >> payment >> receipt >> review');
+  });
+
+  it('adds prefix events after a start that is already there', () => {
+    const q = 'match start >> search_page >> checkout';
+    expect(apply(q, keepOnlyPath(q, [ev('home'), tag('search_page', 0), tag('checkout', 1)], { firstStart: q.indexOf('search_page'), lastEnd: q.length, elements: [0, 1] })))
+      .toBe('match start >> home >> search_page >> checkout');
+  });
+
   it('writes start only once', () => {
     const q = 'match start >> search_page >> checkout';
     const out = apply(q, keepOnlyPath(q, [tag('search_page', 0)], { firstStart: q.indexOf('search_page'), lastEnd: q.length, elements: [0, 1] }));

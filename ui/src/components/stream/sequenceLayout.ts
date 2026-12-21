@@ -128,17 +128,22 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
       const si = cells[i].cover
       const s = ex.segments[si]
       if (s && s.element !== null && s.kind === 'gap' && folded.has(s.element)) {
-        const label = `⋯ ${s.count} events · ${timing(s)}`
         const piece = cells[i].recorded ?? cells[i].index
+        let end = i
+        while (end < n && cells[end].cover === si) end++
+        // Replayed: the whole segment, past the cap too. Recorded: the recorded chips this fold hides.
+        const count = view === 'recorded' ? end - i : s.count
+        const events = `${count} ${count === 1 ? 'event' : 'events'}`
+        const label = `⋯ ${events} · ${timing(s)}`
         chips.push({
           x, w: m.foldW, label, colour: SOL_NEUTRAL,
           el: folds.has(si) ? { kind: 'fold', row: r, segment: si, piece } : { kind: 'fold', row: r, segment: si },
           tip: label,
-          ariaLabel: `folded gap, ${s.count} events, ${timing(s)}, entity ${ex.entityId}`, removed: false,
+          ariaLabel: `folded gap, ${events}, ${timing(s)}, entity ${ex.entityId}`, removed: false,
         })
         folds.add(si)
         x += m.foldW + m.chipGap
-        while (i < n && cells[i].cover === si) i++
+        i = end
         continue
       }
       const start = x
@@ -175,7 +180,8 @@ const rowOf = (layout: SequenceLayout, example: number) => layout.rows.find(r =>
 export function rectOf(layout: SequenceLayout, e: SeqElement): { x: number; y: number; w: number; h: number } {
   const m = layout.metrics
   const row = rowOf(layout, e.row)
-  const y = row ? row.y : e.row * m.rowH
+  // A row that is not laid (filtered out) sits where it would be laid: after the laid rows of lower examples.
+  const y = row ? row.y : layout.rows.filter(x => x.example < e.row).length * m.rowH
   if (e.kind === 'row' || !row) return { x: 0, y, w: m.headerW, h: m.rowH }
   const key = elementKey(e)
   if (e.kind === 'bar') {

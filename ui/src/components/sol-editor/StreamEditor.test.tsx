@@ -494,6 +494,58 @@ describe('StreamEditor result tabs', () => {
   })
 })
 
+describe('StreamEditor follow-ups', () => {
+  const viewGroup = () => screen.queryByRole('group', { name: 'Sequence view' })
+
+  it('reClickingTheActiveTabKeepsTheHighlight', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
+    fireEvent.keyDown(listButton(/^gap/), { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Show its events in Barcode/ })) })
+    await advance(0)
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
+  })
+
+  it('anEmptyTreeOfMatchedSequencesSaysSoAndHidesTheViewToggle', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    expect(viewGroup()).not.toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    expect(screen.getByText('Matched sequences have no pattern elements to chart')).toBeTruthy()
+    expect(screen.queryByText('No sequence matched')).toBeNull()
+    expect(viewGroup()).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
+    expect(viewGroup()).not.toBeNull()
+  })
+
+  it('anEmptyTreeWithNoMatchStillSaysNoSequenceMatched', async () => {
+    await setup()
+    await advance(300)
+    const r = result()
+    r.matchedSequences = 0
+    await act(async () => { calls[0].resolve(r) })
+    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    expect(screen.getByText('No sequence matched')).toBeTruthy()
+  })
+
+  it('theSessionPanelDefaultsToTheFirstExampleWithAReplayedRecord', async () => {
+    await setup()
+    await advance(300)
+    const r = result(['e1', 'e2', 'e3'])
+    r.examples[0].sources = [null, null, null]
+    r.examples[1].sources = [null, 0, null]
+    r.examples[1].recorded = recordedOf(['x'])
+    r.examples[2].sources = [0, 1, 2]
+    await act(async () => { calls[0].resolve(r) })
+    expect(screen.getByText('e2 · how it replays')).toBeTruthy()
+  })
+})
+
 describe('StreamEditor sunburst tab', () => {
   /** root > home (event, e-2's path) and created > gap > paid (e-1's path). */
   const withTrees = (query: string): SolBatchResult => {
@@ -647,6 +699,52 @@ describe('StreamEditor sunburst tab', () => {
     await act(async () => { calls[1].resolve(withTrees(q)) })
     expect(treeItem(/^home/)).toBeTruthy() // zoom back at the root
     expect(treeItem(/^created/).getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('aNewResultClearsThePathFilter', async () => {
+    await open()
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    expect(screen.getByTestId('example-filter')).toBeTruthy()
+    const q = 'match created >> * >> paid\nfilter MATCHED\n'
+    type(q)
+    await advance(300)
+    await act(async () => { calls[1].resolve(withTrees(q)) })
+    expect(screen.queryByTestId('example-filter')).toBeNull()
+    expect(listButton('entity e-1')).toBeTruthy()
+  })
+
+  it('aViewSwitchClearsThePathFilter', async () => {
+    await open()
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    expect(screen.getByTestId('example-filter')).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('group', { name: 'Sequence view' })).getByRole('button', { name: 'Recorded' }))
+    expect(screen.queryByTestId('example-filter')).toBeNull()
+    expect(listButton('entity e-1')).toBeTruthy()
+  })
+
+  it('showInSunburstOnANodePastDepth12SelectsTheDeepestKeptAncestor', async () => {
+    await setup()
+    await advance(300)
+    const r = resultFor(DEFAULT, ['e-1'])
+    const ex = r.examples[0]
+    // 12 prefix events, then created, gap, paid: the server's path stops at depth 12 (the last prefix event).
+    const prefix = Array.from({ length: 12 }, (_, i) => `p${i + 1}`)
+    ex.events = [...prefix, 'created', 'x', 'paid']
+    ex.segments = [seg('prefix', null, null, 0, 12), seg('tag', 'created', 0, 12, 13), seg('gap', null, 1, 13, 14), seg('tag', 'paid', 2, 14, 15)]
+    let node = sunburstNode({ id: 12, name: 'p12', kind: 'event', count: 1 })
+    for (let id = 11; id >= 1; id--) node = sunburstNode({ id, name: `p${id}`, kind: 'event', count: 1, children: [node] })
+    const tree = () => sunburstNode({ id: 0, count: 1, children: [structuredClone(node)] })
+    r.sunburst = { replayed: tree(), recorded: tree() }
+    ex.pathNodes = prefix.map((_, i) => i + 1)
+    await act(async () => { calls[0].resolve(r) })
+    fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
+    await pick(/Show in sunburst/)
+    expect(treeItem(/^p12 /).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(treeItem(/^p12 /))
   })
 
   it('examplesRowsKeepTheirIdentityUntilTheFilterChanges', async () => {
