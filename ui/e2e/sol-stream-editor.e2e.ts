@@ -6,7 +6,7 @@ const HEADER_W = 120, BAR_TOP = 2, CHIP_STEP = 66
 const DEFAULT_QUERY = 'match search >> * >> paid\nfilter MATCHED'
 
 interface Mock {
-  examples: { query: string; at: number }[]
+  examples: { query: string; at: number; cursor: string | null }[]
   creates: Record<string, unknown>[]
   updates: Record<string, unknown>[]
   estimates: { url: string; body: Record<string, unknown> }[]
@@ -66,7 +66,20 @@ function examplesFor(query: string) {
   }
 }
 
-async function setup(page: Page): Promise<Mock> {
+/** Page mode over 60 entities: two pages of 30 rows (o-1, o-2, then fillers), the second the last. */
+function pagedFor(query: string, cursor: string | null) {
+  const base = examplesFor(query)
+  const filler = (from: number) => Array.from({ length: 28 }, (_, i) => ({ ...base.examples[0], entityId: `f-${from + i}` }))
+  if (cursor === null) {
+    return { ...base, totalSequences: 100, entityTotal: 250, matchedSequences: 30, examples: [...base.examples, ...filler(0)], nextCursor: 'c2', pagesScanned: 1 }
+  }
+  return {
+    ...base, totalSequences: 250, entityTotal: 250, matchedSequences: 60, pagesScanned: 2,
+    examples: [...filler(100), { ...base.examples[0], entityId: 'z-1' }, { ...base.examples[1], entityId: 'z-2' }],
+  }
+}
+
+async function setup(page: Page, opts: { paged?: boolean } = {}): Promise<Mock> {
   const m: Mock = { examples: [], creates: [], updates: [], estimates: [], replays: [] }
   const t0 = Date.now()
   let stored: Record<string, unknown> | null = null
@@ -78,9 +91,9 @@ async function setup(page: Page): Promise<Mock> {
   await page.route(`${API}/v1/cassettes/entities/order/fields**`, (r) => r.fulfill({ json: { fields: ['$.id'] } }))
   await page.route(`${API}/v1/cassettes/entities/order/sol-fields`, (r) => r.fulfill({ json: { indexFields: [] } }))
   await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
-    const query = (r.request().postDataJSON() as { query: string }).query
-    m.examples.push({ query, at: Date.now() - t0 })
-    return r.fulfill({ json: examplesFor(query) })
+    const { query, cursor } = r.request().postDataJSON() as { query: string; cursor?: string | null }
+    m.examples.push({ query, at: Date.now() - t0, cursor: cursor ?? null })
+    return r.fulfill({ json: opts.paged ? pagedFor(query, cursor ?? null) : examplesFor(query) })
   })
   await page.route(`${API}/v1/streams**`, async (r) => {
     const req = r.request()
@@ -131,8 +144,8 @@ test('stream editor: preview, edits, keyboard, save and replay', async ({ page }
   expect(m.examples[0].query).toBe(DEFAULT_QUERY)
   expect(m.examples[0].at).toBeGreaterThanOrEqual(300)
   await expect(page.getByTestId('sequence-canvas')).toBeVisible()
-  await expect(page.getByText(/^10 of 250 entities/)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Load next 100' })).toBeEnabled()
+  await expect(page.getByTestId('preview-status')).toHaveText(/^all 10 entities scanned · 2 matched/)
+  await expect(page.getByRole('button', { name: 'Load next 100' })).toHaveCount(0)
 
   // Typing fast sends one more request with the final text.
   await page.locator('.cm-content').click()
@@ -256,4 +269,44 @@ test('scrubber: seeking the playhead to the end logs a sent event', async ({ pag
   const rows = panel.getByRole('log').locator('[data-status]')
   await expect(rows.last()).toHaveAttribute('data-status', 'sent')
   await expect(rows.last()).toHaveAttribute('data-event', 'paid')
+})
+
+const scroller = (page: Page) => page.getByTestId('sequence-scroll')
+const rowsDrawn = (page: Page) => page.getByTestId('sequence-canvas').getAttribute('data-rows')
+
+test('scrolling to the end loads the next page; Back restores rows and offset from the cache', async ({ page }) => {
+  const m = await setup(page, { paged: true })
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await expect.poll(() => rowsDrawn(page)).toBe('30')
+  await expect(page.getByTestId('preview-status')).toHaveText(/^100 of 250 entities scanned · 30 matched/)
+
+  await scroller(page).evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await expect.poll(() => m.examples.length).toBe(2)
+  expect(m.examples[1].cursor).toBe('c2')
+  await expect.poll(() => rowsDrawn(page)).toBe('60')
+  await expect(page).toHaveURL(/[?&]pages=2(&|$)/)
+  await expect(page.getByTestId('preview-status')).toHaveText(/^all 250 entities scanned · 60 matched/)
+
+  await scroller(page).evaluate((el) => { el.scrollTop = 600; el.dispatchEvent(new Event('scroll')) })
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
+
+  await page.getByRole('link', { name: '← Streams' }).click()
+  await expect(page).toHaveURL(/\/streams$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/streams\/new\?entityType=order.*pages=2/)
+  await expect.poll(() => rowsDrawn(page)).toBe('60')
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
+  await page.waitForTimeout(600)
+  expect(m.examples).toHaveLength(2)
+})
+
+test('a pasted link with sol= previews that query', async ({ page }) => {
+  const m = await setup(page)
+  const sol = 'match paid >> * >> search\nfilter MATCHED'
+  await page.goto(`/streams/new?entityType=order&sol=${encodeURIComponent(sol)}&tab=barcode`)
+  await expect.poll(() => m.examples.length).toBe(1)
+  expect(m.examples[0].query).toBe(sol)
+  expect(await editorText(page)).toContain('match paid >> * >> search')
+  await expect(page.getByRole('tab', { name: 'Barcode' })).toHaveAttribute('aria-selected', 'true')
 })

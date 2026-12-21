@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { EditorView } from '@codemirror/view'
+import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
+import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { cassettesApi, streamsApi, type SolBatchResult, type SolModelRow, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
@@ -17,7 +17,19 @@ vi.mock('../stream/SequenceCanvas', async (orig) => {
 import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
+const nav = vi.hoisted(() => ({ router: null as unknown as FakeRouter }))
+vi.mock('@tanstack/react-router', async (orig) => {
+  const m = await orig<typeof import('@tanstack/react-router')>()
+  return { useNavigate: () => navigate, useRouter: () => nav.router, createMemoryHistory: m.createMemoryHistory }
+})
+import { createMemoryHistory } from '@tanstack/react-router'
+
+type FakeRouter = { history: ReturnType<typeof createMemoryHistory>; state: { status: 'idle'; resolvedLocation: { pathname: string } }; _scroll: { n: boolean } }
+function fakeRouter(path: string): FakeRouter {
+  const history = createMemoryHistory({ initialEntries: [path] })
+  return { history, state: { status: 'idle', resolvedLocation: { pathname: history.location.pathname } }, _scroll: { n: true } }
+}
+const search = () => new URLSearchParams(nav.router.history.location.search)
 
 // jsdom lacks the layout APIs CodeMirror measures with
 Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList
@@ -64,13 +76,18 @@ beforeEach(() => {
   vi.spyOn(cassettesApi, 'getEntityMessageTypes').mockResolvedValue(['created', 'paid'])
   vi.spyOn(cassettesApi, 'getEntityFields').mockResolvedValue([])
   vi.spyOn(cassettesApi, 'getEntitySolFields').mockResolvedValue([])
-  vi.spyOn(cassettesApi, 'solExamples').mockImplementation((_t, query, opts) =>
-    new Promise<SolBatchResult>((resolve, reject) => { calls.push({ query, opts: opts as Record<string, unknown>, resolve, reject }) }))
+  nav.router = fakeRouter('/streams/new?entityType=order')
+  // query results reach the components in the same act() as the resolve (the default defers them to a timer)
+  notifyManager.setScheduler((cb) => cb())
+  sessionStorage.clear()
+  vi.spyOn(cassettesApi, 'solExamplesPage').mockImplementation((_t, body) =>
+    new Promise<SolBatchResult>((resolve, reject) => { calls.push({ query: body.query, opts: body as unknown as Record<string, unknown>, resolve, reject }) }))
   vi.spyOn(streamsApi, 'create').mockImplementation(async (req) => ({ ...saved, ...req }) as StreamDefinition)
   vi.spyOn(streamsApi, 'update').mockImplementation(async (id, req) => ({ ...saved, ...req, id }) as StreamDefinition)
 })
 afterEach(() => {
   cleanup()
+  notifyManager.setScheduler((cb) => { setTimeout(cb, 0) })
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -78,7 +95,9 @@ afterEach(() => {
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
-async function setup(stream: StreamDefinition | null = null) {
+async function setup(stream: StreamDefinition | null = null, path?: string) {
+  if (path) nav.router = fakeRouter(path)
+  else if (stream) nav.router = fakeRouter(`/streams/${stream.id}/edit`)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
@@ -114,12 +133,32 @@ describe('StreamEditor', () => {
     await advance(1)
     expect(calls).toHaveLength(1)
     expect(calls[0].query).toBe(DEFAULT)
-    expect(calls[0].opts).toMatchObject({ maxSequences: 100, exampleLimit: 25, speed: 1 })
+    expect(calls[0].opts).toMatchObject({ speed: 1, includeUnmatched: false })
+    expect(calls[0].opts.cursor ?? null).toBeNull()
   })
 
-  it('loads the next 100 entities on the footer button and starts over at 100 when the message types change', async () => {
+  it('reaching the end of the rows loads the next page and writes pages=2', async () => {
+    await setup(saved)
+    await advance(300)
+    const ids = Array.from({ length: 30 }, (_, i) => `e-${i}`)
+    await act(async () => { calls[0].resolve({ ...result(ids), nextCursor: 'c1' }) })
+    expect(calls).toHaveLength(1)
+    const scroller = screen.getByTestId('sequence-scroll')
+    scroller.scrollTop = 30 * 44 - 400
+    fireEvent.scroll(scroller)
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].opts).toMatchObject({ cursor: 'c1', query: DEFAULT })
+    await act(async () => { calls[1].resolve(result(['f-1'])) })
+    expect(search().get('pages')).toBe('2')
+    expect(screen.getByTestId('preview-status').textContent).toMatch(/^all 1 entities scanned · /)
+    expect(screen.queryByRole('button', { name: 'Load next 100' })).toBeNull()
+  })
+
+  it('starts over at page 1 when the message types change', async () => {
     const withTypes = (types: string[]): StreamDefinition =>
       ({ ...saved, source: { messageTypes: types } }) as StreamDefinition
+    nav.router = fakeRouter('/streams/orders/edit')
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const el = (st: StreamDefinition) => (
       <QueryClientProvider client={qc}>
@@ -127,14 +166,170 @@ describe('StreamEditor', () => {
       </QueryClientProvider>)
     const { rerender } = render(el(withTypes(['created'])))
     await advance(300)
-    await act(async () => { calls[0].resolve(result()) })
-    fireEvent.click(screen.getByRole('button', { name: 'Load next 100' }))
-    await advance(300)
-    expect(calls[1].opts).toMatchObject({ maxSequences: 200 })
-    await act(async () => { calls[1].resolve(result()) })
+    await act(async () => { calls[0].resolve({ ...result(), nextCursor: 'c1' }) })
     rerender(el(withTypes(['created', 'paid'])))
     await advance(300)
-    expect(calls[calls.length - 1].opts).toMatchObject({ maxSequences: 100, messageTypes: ['created', 'paid'] })
+    const last = calls[calls.length - 1].opts
+    expect(last).toMatchObject({ messageTypes: ['created', 'paid'] })
+    expect(last.cursor ?? null).toBeNull()
+  })
+
+  it('Include unmatched sends includeUnmatched from page 1 and goes in the URL', async () => {
+    await setup(saved)
+    await advance(300)
+    // one short row: the rows' end is in view at once, so page 2 loads by itself
+    await act(async () => { calls[0].resolve({ ...result(), nextCursor: 'c1' }) })
+    await advance(0)
+    expect(calls[1].opts.cursor).toBe('c1')
+    await act(async () => { calls[1].resolve(result(['e-2'])) })
+    expect(search().get('pages')).toBe('2')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include unmatched' }))
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    expect(calls[2].opts).toMatchObject({ includeUnmatched: true })
+    expect(calls[2].opts.cursor ?? null).toBeNull()
+    expect(search().get('unmatched')).toBe('true')
+    expect(search().has('pages')).toBe(false)
+  })
+
+  it('a URL sol wins over the saved query, is marked unsaved, and Save drops it', async () => {
+    const draft = 'match created >> paid'
+    await setup(saved, `/streams/orders/edit?sol=${encodeURIComponent(draft)}&tab=barcode`)
+    expect(text()).toBe(draft)
+    expect(screen.getByText('unsaved changes')).toBeTruthy()
+    await advance(300)
+    expect(calls[0].query).toBe(draft)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    expect(streamsApi.update).toHaveBeenCalledWith('orders', expect.objectContaining({ sol: draft }))
+    await advance(0)
+    expect(search().has('sol')).toBe(false)
+    expect(search().get('tab')).toBe('barcode')
+    expect(screen.queryByText('unsaved changes')).toBeNull()
+  })
+
+  it('editing writes the query to the URL; the saved text keeps it out', async () => {
+    await setup(saved)
+    expect(search().has('sol')).toBe(false)
+    type('match created >> paid')
+    expect(search().get('sol')).toBe('match created >> paid')
+    expect(screen.getByText('unsaved changes')).toBeTruthy()
+    type(DEFAULT)
+    expect(search().has('sol')).toBe(false)
+  })
+
+  it('a query too long for the link says so and stays in the editor', async () => {
+    await setup(saved)
+    const long = `match created >> paid\nfilter MATCHED${' '.repeat(7000)}`
+    type(long)
+    expect(search().has('sol')).toBe(false)
+    expect(screen.getByText('Query too long to keep in the link — a refresh reverts to the saved query')).toBeTruthy()
+    expect(text()).toBe(long)
+  })
+
+  it('pages=50 restores 20 pages, then the saved scroll offset', async () => {
+    const path = '/streams/orders/edit?pages=50'
+    sessionStorage.setItem(`sol-preview-scroll:/streams/orders/edit?pages=20`, '200')
+    await setup(saved, path)
+    // a parsed pages=50 is capped at 20 and written back as such on the first page
+    await advance(300)
+    for (let i = 0; i < 25 && calls.length > i; i++) {
+      const ids = Array.from({ length: 30 }, (_, j) => `e-${i}-${j}`)
+      await act(async () => { calls[i].resolve({ ...result(ids), nextCursor: `c${i + 1}` }) })
+      await advance(0)
+    }
+    expect(calls).toHaveLength(20)
+    expect(calls[19].opts.cursor).toBe('c19')
+    expect(search().get('pages')).toBe('20')
+    expect(screen.getByTestId('sequence-scroll').scrollTop).toBe(200)
+  })
+
+  it('selecting a row writes example; a changed query clears it', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(['e1', 'e2'])) })
+    fireEvent.click(within(screen.getByRole('list', { name: 'Sequence elements' })).getByRole('button', { name: 'entity e2' }))
+    expect(search().get('example')).toBe('e2')
+    type('match created >> paid')
+    expect(search().has('example')).toBe(false)
+  })
+
+  it('an example not in the restored rows is cleared', async () => {
+    await setup(saved, '/streams/orders/edit?example=gone')
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(['e1', 'e2'])) })
+    expect(search().has('example')).toBe(false)
+  })
+
+  it('a new stream keeps a linked example across its generated starting query', async () => {
+    await setup(null, '/streams/new?entityType=order&example=e2')
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(['e1', 'e2'])) })
+    expect(search().get('example')).toBe('e2')
+    expect(screen.getByText('e2 · how it replays')).toBeTruthy()
+  })
+
+  it('keeps one scroll entry per editor as the URL changes', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(Array.from({ length: 30 }, (_, i) => `e-${i}`))) })
+    const scroller = screen.getByTestId('sequence-scroll')
+    scroller.scrollTop = 100
+    fireEvent.scroll(scroller)
+    expect(sessionStorage.getItem('sol-preview-scroll:/streams/orders/edit')).toBe('100')
+    type('match created >> paid')
+    const key = `sol-preview-scroll:/streams/orders/edit?sol=${new URLSearchParams({ x: 'match created >> paid' }).toString().slice(2)}`
+    expect(sessionStorage.getItem(key)).toBe('100')
+    expect(sessionStorage.getItem('sol-preview-scroll:/streams/orders/edit')).toBeNull()
+    expect(sessionStorage.length).toBe(1)
+  })
+
+  it('an example in the rows selects its session', async () => {
+    await setup(saved, '/streams/orders/edit?example=e2')
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(['e1', 'e2'])) })
+    expect(search().get('example')).toBe('e2')
+    expect(screen.getByText('e2 · how it replays')).toBeTruthy()
+  })
+
+  it('a page without rows keeps scanning until a row or the end', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve({ ...result([]), totalSequences: 1000, nextCursor: 'c1' }) })
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].opts.cursor).toBe('c1')
+    await act(async () => { calls[1].resolve({ ...result([]), totalSequences: 1500 }) })
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    expect(screen.getByTestId('preview-status').textContent).toBe('no matches in 1500 entities scanned')
+  })
+
+  it('Ctrl-Enter on an unchanged query reloads it from page 1', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve({ ...result(), nextCursor: 'c1' }) })
+    await advance(0)
+    await act(async () => { calls[1].resolve(result(['e-2'])) })
+    expect(search().get('pages')).toBe('2')
+    // the editor's own Mod-Enter binding (jsdom's synthetic keydown doesn't reach CodeMirror's keymap)
+    act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'editor') })
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    expect(calls[2].query).toBe(DEFAULT)
+    expect(calls[2].opts.cursor ?? null).toBeNull()
+    await act(async () => { calls[2].resolve(result(['e-1'])) })
+    expect(search().has('pages')).toBe(false)
+  })
+
+  it('speed and tab live in the URL', async () => {
+    await setup(saved, '/streams/orders/edit?speed=5&tab=barcode')
+    expect((screen.getByRole('combobox', { name: /Speed/ }) as HTMLSelectElement).value).toBe('5')
+    await advance(300)
+    expect(calls[0].opts).toMatchObject({ speed: 5 })
+    fireEvent.change(screen.getByRole('combobox', { name: /Speed/ }), { target: { value: '2' } })
+    expect(search().get('speed')).toBe('2')
+    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
+    expect(search().has('tab')).toBe(false)
   })
 
   it('keeps the previous examples dimmed and shows a parse error with its line and column', async () => {

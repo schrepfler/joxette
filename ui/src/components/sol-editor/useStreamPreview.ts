@@ -37,7 +37,7 @@ export interface StreamPreviewState {
   pagesLoaded: number
   /** Loads pages one after another until `min(pages, 20)` are loaded or the last page is reached. */
   restore(pages: number): Promise<void>
-  /** Ctrl/Cmd-Enter: skip the debounce. */
+  /** Ctrl/Cmd-Enter: skip the debounce, or reload an unchanged query from page 1. */
   runNow(): void
 }
 
@@ -161,7 +161,18 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
     }
   }, [])
 
-  const runNow = useCallback(() => { if (query.trim() !== '') setDebounced(query) }, [query])
+  const keyRef = useRef(queryKey)
+  keyRef.current = queryKey
+  // A changed text skips its debounce; an unchanged one (already the key) is reloaded from page 1, as an explicit refresh.
+  const runNow = useCallback(() => {
+    if (query.trim() === '') return
+    if (query !== debounced) {
+      setDebounced(query)
+      return
+    }
+    restoreToken.current++
+    void queryClient.resetQueries({ queryKey: keyRef.current, exact: true })
+  }, [query, debounced, queryClient])
 
   const inDebounce = !blank && query !== debounced
   const loadingFirst = q.isFetching && !q.isFetchingNextPage

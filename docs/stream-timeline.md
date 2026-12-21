@@ -263,9 +263,9 @@ with its attribution set (registry generation or TTL), never per record.
 ## Sequence mode (stream editor)
 
 The replay-stream editor (`/streams/new?entityType=<type>`, `/streams/{id}/edit`) is the sequence view of an entity type. It
-reuses none of the timeline endpoints: the preview is `POST /v1/cassettes/entities/{type}/sol-examples` (500 sequences
-scanned, 25 example rows by default, matched sequences first, speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request
-aborted; a parse error keeps the last good result, dimmed, with the error. Each example is one row of equal-width chips
+reuses none of the timeline endpoints: the preview is `POST /v1/cassettes/entities/{type}/sol-examples` in page mode
+(below; speeds 0.5 to 10), re-run 300 ms after the last keystroke with the previous request aborted; a parse error keeps
+the last good result, dimmed, with the error. Each example is one row of equal-width chips
 (order matters, time does not) under bars for the pattern elements the server reports in `segments`; a bar shows
 `originalMs → replayedMs` (for example `2s → 0s`). The canvas draws only the visible rows; the hidden list
 `Sequence elements` is the keyboard path (arrow keys move, Enter or the menu key opens the element menu).
@@ -281,8 +281,30 @@ minutes; the cache holds at most `joxette.sol.preview-cache-max-bytes` (default 
 whichever is smaller, of estimated heap (value, key, headers, ids and `ix_` dims at 2 bytes per char, plus 300 bytes per
 record). Counts, the model, next events and the sunburst come from the pages; the example rows are run again on their
 entities' full records. The result's `entityTotal` is the number of entities with events in the window and types
-(`totalSequences` of them were scanned). "Load next 100" stops at the server's cap of 5000 scanned entities. Measured
+(`totalSequences` of them were scanned); count mode (no `paged`) caps `maxSequences` at 5000. Measured
 2026-12-21 on local data: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
+
+**Scrolling.** The editor loads the preview a page at a time (`useStreamPreview`, a TanStack `useInfiniteQuery` keyed by
+entity type, query text, speed, the unmatched toggle and the saved stream's window and message types): scrolling the
+Examples or Barcode rows to within one viewport height of the bottom loads the next page, as does a page whose end is
+already in view; a response without rows (10 empty pages scanned) loads the next one by itself. There is no scan limit:
+it ends when every entity in the window has been scanned. The status line reads "N of M entities scanned · K matched",
+then "all M entities scanned · K matched", or "no matches in N entities scanned" when the end came without a row.
+"Include unmatched" (`includeUnmatched`) adds the scanned unmatched entities as rows and starts again at page 1.
+Ctrl/Cmd-Enter reloads the query from page 1 even when its text is unchanged. Loaded pages stay cached for 30 minutes,
+so Back to the editor shows the same rows without a request.
+
+**URL.** The editor's query object lives in the URL, written with `replace` (editing, switching tabs or selecting an
+example never adds a history entry): `sol` (the query text, left out when it is the saved query, or a new stream's
+generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
+the query text, speed or toggle change, or when it isn't among the loaded rows) and `pages` (pages loaded; a refresh or
+shared link loads that many again, at most 20, then puts the rows back at the scroll offset saved in sessionStorage under
+`sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
+editor shows "unsaved changes"; Save drops it from the URL. A link that would pass 6000 characters leaves `sol` out and
+the editor says "Query too long to keep in the link — a refresh reverts to the saved query". The window and message
+types come from the saved stream, never from the URL. **Privacy:** the SOL text in a link reaches the browser history,
+anything the link is shared through, and the access logs of every server or proxy it passes; it carries whatever
+literals the query holds (ids, field values). No redaction is applied.
 
 **Page mode.** With `paged: true` (and, after the first page, the previous response's `cursor`) a request is one cursor
 page instead of a count: it scans pages after the cursor until one has a row (a matched entity, or any entity with
