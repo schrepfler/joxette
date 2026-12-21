@@ -270,6 +270,15 @@ aborted; a parse error keeps the last good result, dimmed, with the error. Each 
 `originalMs → replayedMs` (for example `2s → 0s`). The canvas draws only the visible rows; the hidden list
 `Sequence elements` is the keyboard path (arrow keys move, Enter or the menu key opens the element menu).
 
+The preview scans entities in pages of 100 (by `entity_id`, only entities with events in the window and message types),
+each loaded with only the payload keys and `ix_` fields the query references, and caches every page by entity type,
+window, message types, that field plan and the lake snapshot id (`SequencePageCache`: at most 256 MB estimated, dropped
+10 minutes after its last use). A keystroke that changes the query but not the fields it references, or a larger
+`maxSequences`, reuses the pages already loaded; any commit to the lake starts a new snapshot and so new pages. Counts,
+the model, next events and the sunburst come from the pages; the example rows are run again on their entities' full
+records. The result's `entityTotal` is the number of entities with events in the window and types (`totalSequences` of
+them were scanned).
+
 Every behaviour change is a SOL edit the user sees in the text; only the View items (fold a gap in every row, open an entity
 or message, replay one entity) change nothing. An element action that rewrites at a `sourceStart/sourceEnd` is disabled
 while the shown result is for an earlier query text. "Replay to topic" runs the saved stream

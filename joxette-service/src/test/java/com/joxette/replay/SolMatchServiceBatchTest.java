@@ -2,76 +2,127 @@ package com.joxette.replay;
 
 import com.joxette.replay.SolMatchService.SolBatchResult;
 import com.joxette.replay.SolMatchService.SolSequenceExample;
+import com.github.benmanes.caffeine.cache.Ticker;
+import com.joxette.index.IndexedFieldConfig;
+import com.joxette.index.IndexedFieldType;
+import com.joxette.management.IdSource;
+import com.joxette.streams.SequencePageCache;
+import com.joxette.streams.SolIndexFields;
 import com.joxette.streams.StreamSequenceLoader;
 import com.joxette.streams.StreamSequenceLoader.LoadOptions;
+import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
+import com.joxette.streams.StreamSequenceLoader.SequencePage;
 import com.sol.parser.SolParser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
+import java.util.TreeMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link SolMatchService#matchAcrossEntities} — the batch
  * "examples" matcher behind {@code POST /cassettes/entities/{type}/sol-examples}.
  *
- * <p>Entity listing and event streaming are stubbed so the aggregation logic
+ * <p>The loader's pages and full loads are stubbed so the aggregation logic
  * (totals, pattern-ordered model rows incl. Prefix/gap/Suffix, example shaping,
- * caps and truncation) is exercised without a database.
+ * caps and truncation) and the page cache are exercised without a database.
  */
 class SolMatchServiceBatchTest {
 
     private static final Instant T0 = Instant.EPOCH;
+    private static final IndexedFieldConfig SPORT =
+            new IndexedFieldConfig("sportId", IdSource.VALUE, "$.sportId", IndexedFieldType.LONG);
 
-    private EntityReplayService replay;
+    private StreamSequenceLoader loader;
     private SolMatchService service;
+    private long snapshot = 1;
 
-    /** entityId → ordered event-type names served by the stubbed stream. */
-    private final Map<String, List<String>> sequences = new LinkedHashMap<>();
+    /** entityId → ordered event-type names served by the stubbed narrow pages (sorted by id, as the loader does). */
+    private final Map<String, List<String>> sequences = new TreeMap<>();
+    /** entityId → records the full load returns instead of the narrow ones (none = the same records). */
+    private final Map<String, List<EntityRecord>> fullRecords = new HashMap<>();
 
     @BeforeEach
-    void setUp() throws SQLException {
-        replay = mock(EntityReplayService.class);
-        StreamSequenceLoader loader = mock(StreamSequenceLoader.class);
-        service = new SolMatchService(replay, loader);
+    void setUp() {
+        loader = mock(StreamSequenceLoader.class);
+        SolIndexFields indexFields = mock(SolIndexFields.class);
+        when(indexFields.fieldsByTopic("order")).thenReturn(Map.of("t", List.of(SPORT)));
+        service = new SolMatchService(mock(EntityReplayService.class), loader, indexFields,
+                new SequencePageCache(64L << 20, Ticker.systemTicker()));
 
-        when(loader.load(eq("order"), anyString(), any())).thenAnswer(inv -> {
-            String entityId = inv.getArgument(1);
-            List<String> names = sequences.getOrDefault(entityId, List.of());
-            List<EntityRecord> out = new ArrayList<>();
-            for (int i = 0; i < names.size(); i++) out.add(record(entityId, names.get(i), i));
-            return out;
+        when(loader.snapshotId()).thenAnswer(inv -> snapshot);
+        when(loader.countEntities(eq("order"), any())).thenAnswer(inv -> (long) sequences.size());
+        when(loader.loadPage(eq("order"), any(), any(), nullable(String.class), anyInt())).thenAnswer(inv -> {
+            String after = inv.getArgument(3);
+            int size = inv.getArgument(4);
+            List<String> ids = new ArrayList<>(after == null ? sequences.keySet()
+                    : ((TreeMap<String, List<String>>) sequences).tailMap(after, false).keySet());
+            boolean more = ids.size() > size;
+            if (more) ids = ids.subList(0, size);
+            List<LoadedSequence> page = ids.stream().map(id -> loaded(id, narrow(id))).toList();
+            return new SequencePage(page, ids.isEmpty() ? null : ids.getLast(), more);
+        });
+        when(loader.loadEntities(eq("order"), anyList(), any(), any())).thenAnswer(inv -> {
+            List<String> ids = inv.getArgument(1);
+            return ids.stream().filter(sequences::containsKey)
+                    .map(id -> loaded(id, fullRecords.getOrDefault(id, narrow(id)))).toList();
         });
     }
 
-    private SolBatchResult run(String query, Map<String, Object> params, double speed, int max, int ex)
-            throws SQLException {
-        return service.matchAcrossEntities("order", SolParser.parseProgram(query), params,
-                new LoadOptions(null, null, null), speed, max, ex);
+    private List<EntityRecord> narrow(String entityId) {
+        List<String> names = sequences.get(entityId);
+        List<EntityRecord> out = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) out.add(record(entityId, names.get(i), i));
+        return out;
     }
 
-    private void stubEntities(String... ids) throws SQLException {
-        List<EntityInfo> infos = new ArrayList<>();
-        for (String id : ids) {
-            infos.add(new EntityInfo("order", id, T0, T0, 1, List.of("t"), null));
+    private static LoadedSequence loaded(String entityId, List<EntityRecord> records) {
+        return new LoadedSequence(entityId, records, Collections.nCopies(records.size(), Map.of()));
+    }
+
+    private SolBatchResult run(String query, Map<String, Object> params, double speed, int max, int ex) {
+        try {
+            return service.matchAcrossEntities("order", SolParser.parseProgram(query), params,
+                    new LoadOptions(null, null, null), speed, max, ex);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
         }
-        when(replay.listEntities(eq("order"), anyInt(), isNull(), any()))
-                .thenReturn(new PagedResponse<>(infos, null, false, null, null));
+    }
+
+    private SolBatchResult run(String query, int max) {
+        return run(query, Map.of(), 1.0, max, 25);
+    }
+
+    private void stubEntities(String... ids) {
+        for (String id : ids) sequences.putIfAbsent(id, List.of());
+    }
+
+    private void entities(int n) {
+        for (int i = 0; i < n; i++) sequences.put("e%04d".formatted(i), List.of("home", "search"));
     }
 
     private static EntityRecord record(String entityId, String messageType, int i) {
@@ -79,8 +130,127 @@ class SolMatchServiceBatchTest {
                 T0.plusSeconds(i), T0.plusSeconds(i), null, null, List.of());
     }
 
+    private List<String> pageCalls() {
+        return mockingDetails(loader).getInvocations().stream()
+                .filter(i -> i.getMethod().getName().equals("loadPage"))
+                .map(i -> (String) i.getArgument(3))
+                .toList();
+    }
+
     @Test
-    void aggregatesModelRowsInPatternOrderWithPrefixGapAndSuffix() throws SQLException {
+    void walksPagesOf100UntilMaxSequences() {
+        entities(300);
+
+        SolBatchResult result = run("match home", 250);
+
+        assertThat(result.totalSequences()).isEqualTo(250);
+        assertThat(result.matchedSequences()).isEqualTo(250);
+        assertThat(pageCalls()).containsExactly(null, "e0099", "e0199");
+        verify(loader, times(3)).loadPage(eq("order"), any(), any(), nullable(String.class), eq(100));
+    }
+
+    @Test
+    void theSameRequestAgainLoadsNoPage() {
+        entities(300);
+        SolBatchResult first = run("match home", 250);
+        clearInvocations(loader);
+
+        SolBatchResult second = run("match home", 250);
+
+        assertThat(second.totalSequences()).isEqualTo(first.totalSequences());
+        assertThat(second.examples()).hasSameSizeAs(first.examples());
+        verify(loader, never()).loadPage(any(), any(), any(), any(), anyInt());
+        verify(loader, never()).countEntities(any(), any());
+    }
+
+    @Test
+    void aLargerRequestLoadsOnlyTheMissingPages() {
+        entities(300);
+        run("match home", 100);
+        clearInvocations(loader);
+
+        SolBatchResult result = run("match home", 200);
+
+        assertThat(result.totalSequences()).isEqualTo(200);
+        assertThat(pageCalls()).containsExactly("e0099");
+    }
+
+    @Test
+    void aNewSnapshotLoadsThePagesAgain() {
+        entities(50);
+        run("match home", 100);
+        snapshot = 2;
+        clearInvocations(loader);
+
+        run("match home", 100);
+
+        assertThat(pageCalls()).containsExactly((String) null);
+        verify(loader).countEntities(eq("order"), any());
+    }
+
+    @ParameterizedTest(name = "{1} after {0} reloads: {2}")
+    @CsvSource(delimiter = '|', value = {
+            "match home|match home >> *|false",
+            "match A(home) if A.amount > 5|match B(home) >> * if B.amount > 1|false",
+            "match A(home) if A.amount > 5|match A(home) if A.ix_sportId = 1|true",
+            "match A(home)|match A(home) if A.status = 'x'|true"})
+    void aQueryEditReloadsOnlyWhenItsFieldPlanChanges(String before, String after, boolean reloads) {
+        entities(10);
+        run(before, 100);
+        clearInvocations(loader);
+
+        run(after, 100);
+
+        assertThat(pageCalls()).hasSize(reloads ? 1 : 0);
+    }
+
+    @Test
+    void anIndexFieldReferenceLoadsItsColumn() {
+        entities(10);
+
+        run("match A(home) if A.ix_sportId = 1", 100);
+
+        verify(loader).loadPage(eq("order"), any(),
+                argThat(plan -> plan.ixNames().contains("ix_sportId") && !plan.fullPayload()), isNull(), eq(100));
+        verify(loader).loadEntities(eq("order"), anyList(), any(),
+                argThat(plan -> plan.fullPayload() && plan.ixNames().contains("ix_sportId")));
+    }
+
+    @Test
+    void examplesComeFromTheFullLoadWhileCountsComeFromThePages() {
+        sequences.put("e1", List.of("home", "search"));
+        sequences.put("e2", List.of("home", "search"));
+        fullRecords.put("e1", List.of(
+                new EntityRecord("e1", "home", "full", 3, 30, T0, T0, null, "eyJhIjoxfQ", null),
+                new EntityRecord("e1", "click", "full", 3, 31, T0.plusSeconds(1), T0, null, null, null),
+                new EntityRecord("e1", "search", "full", 3, 32, T0.plusSeconds(5), T0, null, null, null)));
+
+        SolBatchResult result = run("match home >> * >> search", Map.of(), 1.0, 100, 1);
+
+        assertThat(result.totalSequences()).isEqualTo(2);
+        assertThat(result.matchedSequences()).isEqualTo(2);
+        assertThat(result.originalTotalMs()).isEqualTo(2000);   // two narrow sequences of 1 s each
+        SolSequenceExample ex = result.examples().getFirst();
+        assertThat(ex.entityId()).isEqualTo("e1");
+        assertThat(ex.events()).containsExactly("home", "click", "search");
+        assertThat(ex.recorded()).extracting(SolMatchService.RecordedEvent::topic).containsOnly("full");
+        assertThat(ex.recorded()).extracting(SolMatchService.RecordedEvent::offset).containsExactly(30L, 31L, 32L);
+        assertThat(ex.originalTotalMs()).isEqualTo(5000);
+        verify(loader).loadEntities(eq("order"), eq(List.of("e1")), any(), any());
+    }
+
+    @Test
+    void entityTotalComesFromCountEntities() {
+        entities(300);
+
+        SolBatchResult result = run("match home", 10);
+
+        assertThat(result.totalSequences()).isEqualTo(10);
+        assertThat(result.entityTotal()).isEqualTo(300);
+    }
+
+    @Test
+    void aggregatesModelRowsInPatternOrderWithPrefixGapAndSuffix() {
         sequences.put("e1", List.of("home", "click", "search", "tail"));   // gap + suffix
         sequences.put("e2", List.of("home", "search"));                    // adjacent, no gap/suffix
         sequences.put("e3", List.of("intro", "home", "search"));           // prefix
@@ -100,7 +270,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void examplesCarryEventsSpansAndMatchedFlag() throws SQLException {
+    void examplesCarryEventsSpansAndMatchedFlag() {
         sequences.put("e1", List.of("home", "click", "search"));
         sequences.put("e4", List.of("click", "click"));
         stubEntities("e1", "e4");
@@ -124,7 +294,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void sunburstCoversMatchedSequencesOnly() throws SQLException {
+    void sunburstCoversMatchedSequencesOnly() {
         sequences.put("e1", List.of("home", "click", "search"));
         sequences.put("e2", List.of("click"));
         stubEntities("e1", "e2");
@@ -140,7 +310,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void nextEventsPerElement() throws SQLException {
+    void nextEventsPerElement() {
         sequences.put("e1", List.of("a", "b", "c"));
         sequences.put("e2", List.of("a", "b", "d"));
         stubEntities("e1", "e2");
@@ -154,7 +324,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void respectsMaxSequencesAndExampleLimit() throws SQLException {
+    void respectsMaxSequencesAndExampleLimit() {
         sequences.put("e1", List.of("home", "search"));
         sequences.put("e2", List.of("home", "search"));
         sequences.put("e3", List.of("home", "search"));
@@ -167,7 +337,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void matchedSequencesFillTheExamplesBeforeUnmatchedOnes() throws SQLException {
+    void matchedSequencesFillTheExamplesBeforeUnmatchedOnes() {
         sequences.put("a1", List.of("click"));
         sequences.put("a2", List.of("click"));
         sequences.put("a3", List.of("click"));
@@ -184,7 +354,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void longSequencesAreTruncatedAndOutOfRangeSpansDropped() throws SQLException {
+    void longSequencesAreTruncatedAndOutOfRangeSpansDropped() {
         List<String> names = new ArrayList<>();
         for (int i = 0; i < 100; i++) names.add("step");
         names.add("finale");   // index 100 — beyond the 80-event example cap
@@ -211,7 +381,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void modelRowsCarryElementPositionAndTiming() throws SQLException {
+    void modelRowsCarryElementPositionAndTiming() {
         sequences.put("e1", List.of("z", "a", "x", "y", "b", "w"));
         sequences.put("e2", List.of("a", "b"));
         stubEntities("e1", "e2");
@@ -240,7 +410,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void paramsAreBound() throws SQLException {
+    void paramsAreBound() {
         sequences.put("e1", List.of("a", "b"));
         stubEntities("e1");
         String q = "param cap = 5s\nmatch A(a) >> B(b)\nset B.pace = $cap";
@@ -250,7 +420,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void speedHalvesReplayedTime() throws SQLException {
+    void speedHalvesReplayedTime() {
         sequences.put("e1", List.of("a", "x", "x", "x", "b"));
         stubEntities("e1");
 
@@ -259,7 +429,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void examplesCarryRecordedSequenceAndIdentitySources() throws SQLException {
+    void examplesCarryRecordedSequenceAndIdentitySources() {
         sequences.put("e1", List.of("home", "click", "search"));
         stubEntities("e1");
         SolSequenceExample ex = run("match home >> * >> search", Map.of(), 1.0, 10, 5).examples().get(0);
@@ -275,7 +445,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void removedEventsLeaveGapsInSources() throws SQLException {
+    void removedEventsLeaveGapsInSources() {
         sequences.put("e1", List.of("home", "click", "click", "search"));
         stubEntities("e1");
         SolSequenceExample ex = run("match home >> C(click)* >> search\nreplace C with null",
@@ -286,7 +456,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void syntheticEventsHaveNullSource() throws SQLException {
+    void syntheticEventsHaveNullSource() {
         sequences.put("e1", List.of("home", "search"));
         stubEntities("e1");
         SolSequenceExample ex = run("match H(home) >> search\nreplace H with H >> N(new_event)",
@@ -296,7 +466,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void copiedEventsShareASource() throws SQLException {
+    void copiedEventsShareASource() {
         sequences.put("e1", List.of("home", "search"));
         stubEntities("e1");
         SolSequenceExample ex = run("match H(home) >> search\nreplace H with H >> H",
@@ -305,7 +475,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void offsetsFollowSpeed() throws SQLException {
+    void offsetsFollowSpeed() {
         sequences.put("e1", List.of("home", "click", "search"));
         stubEntities("e1");
         SolSequenceExample ex = run("match home >> * >> search", Map.of(), 2.0, 10, 5).examples().get(0);
@@ -313,7 +483,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void recordedIsCappedSeparately() throws SQLException {
+    void recordedIsCappedSeparately() {
         List<String> names = new ArrayList<>(java.util.Collections.nCopies(100, "click"));
         names.add("search");
         sequences.put("e1", names);
@@ -328,7 +498,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void recordedKeptCountsCopiesPastTheEventCap() throws SQLException {
+    void recordedKeptCountsCopiesPastTheEventCap() {
         List<String> names = new ArrayList<>();
         names.add("home");
         names.addAll(java.util.Collections.nCopies(74, "click"));   // records 1..74
@@ -347,7 +517,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void recordedKeptIsFalseForRemovedRecords() throws SQLException {
+    void recordedKeptIsFalseForRemovedRecords() {
         sequences.put("e1", List.of("home", "click", "click", "search"));
         stubEntities("e1");
         SolSequenceExample ex = run("match home >> C(click)* >> search\nreplace C with null",
@@ -356,7 +526,7 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void prunedSunburstPathsStopAtTheLastKeptNode() throws SQLException {
+    void prunedSunburstPathsStopAtTheLastKeptNode() {
         // 721 matched sequences: the sliver threshold is ceil(721 * 0.5 / 360) = 2, so each
         // distinct suffix event (count 1) is pruned while the shared "home" node stays.
         String[] ids = new String[721];

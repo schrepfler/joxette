@@ -2683,7 +2683,9 @@ public class CassetteController {
                       "into them, ready for the examples-pane visualisation. Each example also carries " +
                       "per-pattern-element `segments` with recorded (`originalMs`) and replayed " +
                       "(`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; " +
-                      "model rows carry `kind`, `element`, source range and median/p90 recorded time."
+                      "model rows carry `kind`, `element`, source range and median/p90 recorded time. " +
+                      "Entities are scanned in pages of 100 by `entity_id`, cached by lake snapshot; " +
+                      "`entityTotal` is the number of entities with events in the window and types."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
