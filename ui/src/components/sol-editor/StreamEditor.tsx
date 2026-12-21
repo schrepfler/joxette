@@ -12,7 +12,7 @@ import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas, type PathsChart } from '../stream/SunburstCanvas'
-import type { LayoutMode, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
+import { remapRow, rowPlan, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
 import { MAX_RINGS, findPath, revealNode } from '../stream/sunburstLayout'
 import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
@@ -121,7 +121,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
   /** Edge folds (prefix/suffix) the user opened in every row; a new query object folds them again. */
   const [openEdges, setOpenEdges] = useState<ReadonlySet<SeqEdge>>(() => new Set())
-  const [selected, setSelectedRaw] = useState<SeqElement | null>(null)
+  /** The selected element and the laid rows it was selected in (its `row` is a laid row index, see `rowPlan`). */
+  const [selectedAt, setSelectedAt] = useState<{ el: SeqElement; plan: RowRef[] } | null>(null)
+  /** The laid rows of the sequence canvas, as of the last render. */
+  const planRef = useRef<RowRef[]>([])
+  const setSelectedRaw = (el: SeqElement | null) => setSelectedAt(el ? { el, plan: planRef.current } : null)
   /** The session panel shows every example merged (else the URL's `example`, else the default row). */
   const [mergedSession, setMergedSession] = useState(false)
   const [menu, setMenu] = useState<{ el: SeqElement; anchor: DOMRect } | null>(null)
@@ -319,7 +323,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   }
   const setSelected = (el: SeqElement | null) => {
     setSelectedRaw(el)
-    if (el) setSessionRow(el.row)
+    const example = el ? planRef.current[el.row]?.example : undefined
+    if (example !== undefined) setSessionRow(example)
   }
   // A new query object (text, speed, unmatched) folds the opened edges again, like it clears `example`.
   const edgeKey = JSON.stringify([text, speed, url.unmatched])
@@ -380,12 +385,17 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       returnTo.current = null
       if (shown.tab === 'paths') sunRef.current?.focusNode(shown.node)
       else {
-        // The first highlighted item: the first shown example with a segment of that pattern element.
-        const order = rows ?? result?.examples.map((_, i) => i) ?? []
+        // The first highlighted item: the first laid row with a segment of that pattern element (in rows mode, the
+        // piece row where that segment starts).
         let target = { row: shown.row, segment: shown.segment }
-        for (const row of order) {
-          const segment = shown.element === null ? -1 : result?.examples[row]?.segments.findIndex((sg) => sg.element === shown.element) ?? -1
-          if (segment >= 0) { target = { row, segment }; break }
+        for (const [row, ref] of planRef.current.entries()) {
+          const ex = result?.examples[ref.example]
+          const segment = shown.element === null || !ex ? -1 : ex.segments.findIndex((sg) => sg.element === shown.element)
+          const pc = ref.piece === null ? null : ex?.pieces[ref.piece]
+          if (segment >= 0 && (!pc || (ex!.segments[segment].from >= pc.from && ex!.segments[segment].from < pc.to))) {
+            target = { row, segment }
+            break
+          }
         }
         canvasRef.current?.focusElement({ kind: 'bar', ...target })
       }
@@ -449,10 +459,23 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       // Only a parse error of this exact text: a run still pending for newer text does not block.
       : error?.code === 'ERR_SOL_PARSE' && errorQuery === query ? error.message : null)
 
+  // Same array while nothing changes: SequenceCanvas relayouts whenever `rows` changes identity.
+  const rows = useMemo(
+    () => pathFilter === null || !result ? undefined
+      : result.examples.flatMap((ex, i) => (pathOf(ex, view).includes(pathFilter) ? [i] : [])),
+    [result, view, pathFilter])
+  // The canvas's laid rows: a SeqElement's `row` indexes these. A relayout keeps the selection on its example and piece.
+  const plan = useMemo(() => rowPlan(result?.examples ?? [], { rows, view }), [result, rows, view])
+  planRef.current = plan
+  const selected = useMemo(() => {
+    if (!selectedAt || selectedAt.plan === plan) return selectedAt?.el ?? null
+    const to = remapRow(selectedAt.plan, plan, selectedAt.el.row)
+    return to === null ? null : { ...selectedAt.el, row: to }
+  }, [selectedAt, plan])
   const items: SunMenuItem[] = sunMenu && ctx
     ? sunburstMenuItems(sunMenu.id, ctx, view, sunFocus)
     : menu && ctx
-    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges }).map((i): SunMenuItem => {
+    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges, rows: plan }).map((i): SunMenuItem => {
       if (i.action.type !== 'replay-entity') return i
       if (boundEntity !== null && i.action.entityId !== boundEntity) return { ...i, disabledReason: boundReason(boundEntity) }
       return replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i
@@ -508,7 +531,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           setTab(a.tab)
           setSelected(null)
           setHighlight(a.tab === 'barcode' ? a.element : null)
-          const example = result?.examples[a.row]
+          const example = result?.examples[a.example]
           // A pruned path gives its deepest kept node; the zoom moves to wherever that node is drawn.
           const target = a.tab === 'paths' && example ? nodeForSegment(example, a.segment, view, { orAncestor: true }) : null
           const shown = target === null ? null : revealNode(tree, target, sunFocus, url.chart === 'tree' ? MAX_COLUMNS : MAX_RINGS)
@@ -547,11 +570,6 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const renameEdit = rename && rename.el.label ? renameTag(query, rename.el.label, rename.value.trim()) : null
 
   const tree = result?.sunburst[view] ?? EMPTY_TREE
-  // Same array while nothing changes: SequenceCanvas relayouts whenever `rows` changes identity.
-  const rows = useMemo(
-    () => pathFilter === null || !result ? undefined
-      : result.examples.flatMap((ex, i) => (pathOf(ex, view).includes(pathFilter) ? [i] : [])),
-    [result, view, pathFilter])
   const filterName = pathFilter === null ? null : findPath(tree, pathFilter)?.at(-1)?.name ?? null
 
   const emptyText = result === null

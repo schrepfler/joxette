@@ -996,6 +996,19 @@ describe('StreamEditor sunburst tab', () => {
     expect(listButton('entity e-2')).toBeTruthy()
   })
 
+  it('aSelectionStaysOnItsEntityWhenThePathFilterGoes', async () => {
+    await open()
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    // e-2 is laid as row 0 under the filter, as row 1 without it
+    fireEvent.click(listButton('entity e-2'))
+    expect(listButton('entity e-2').getAttribute('aria-current')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(listButton('entity e-2').getAttribute('aria-current')).toBe('true')
+    expect(listButton('entity e-1').getAttribute('aria-current')).toBeNull()
+  })
+
   it('showInExamplesKeepsItsFilterAcrossAppendedPages', async () => {
     await setup()
     await advance(300)

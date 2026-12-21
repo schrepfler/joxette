@@ -1,7 +1,7 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
 import type { SolBatchResult, SolSequenceExample } from '../../api/client'
-import type { LayoutMode, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
+import type { LayoutMode, RowRef, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
 import {
   addToPattern, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
   removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
@@ -17,7 +17,8 @@ export type MenuAction =
   | { type: 'open-message'; entityId: string; index: number }
   | { type: 'open-entity'; entityId: string }
   | { type: 'replay-entity'; entityId: string }
-  | { type: 'show-in'; tab: 'barcode' | 'paths'; element: number | null; row: number; segment: number }
+  /** `row`: the laid row the menu opened on; `example`: the example it shows. */
+  | { type: 'show-in'; tab: 'barcode' | 'paths'; element: number | null; row: number; example: number; segment: number }
 export interface MenuItem {
   id: string
   label: string
@@ -106,8 +107,11 @@ function gapItems(ctx: MenuContext, element: number | null): MenuItem[] {
   ]
 }
 
-/** The row layout a menu is opened over: which mode, and which edge folds the user opened. */
-export interface MenuLayout { mode: LayoutMode; openEdges: ReadonlySet<SeqEdge> }
+/**
+ * The row layout a menu is opened over: which mode, which edge folds the user opened, and the laid rows (`rowPlan`), which
+ * map an element's `row` to its example. Without `rows` the laid rows are every example in order.
+ */
+export interface MenuLayout { mode: LayoutMode; openEdges: ReadonlySet<SeqEdge>; rows?: readonly RowRef[] }
 
 const foldsEdges = (layout: MenuLayout | undefined) => layout?.mode === 'fold' || layout?.mode === 'both'
 const edgeItem = (edge: SeqEdge, fold: boolean): MenuItem => ({
@@ -115,8 +119,9 @@ const edgeItem = (edge: SeqEdge, fold: boolean): MenuItem => ({
 })
 
 export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<number>, layout?: MenuLayout): MenuItem[] {
-  const example = ctx.result.examples[el.row]
-  if (!example) return []
+  const exampleIndex = layout?.rows ? layout.rows[el.row]?.example : el.row
+  const example = exampleIndex === undefined ? undefined : ctx.result.examples[exampleIndex]
+  if (!example || exampleIndex === undefined) return []
   const entityId = example.entityId
 
   if (el.kind === 'row') {
@@ -210,7 +215,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
     }
     const showIn: MenuItem = {
       id: 'show-in-barcode', label: 'Show its events in Barcode', group: 'view',
-      action: { type: 'show-in', tab: 'barcode', element: el0, row: el.row, segment: el.segment },
+      action: { type: 'show-in', tab: 'barcode', element: el0, row: el.row, example: exampleIndex, segment: el.segment },
       ...(el0 === null ? { disabledReason: NO_ELEMENT_GAP_REASON } : {}),
     }
     return [foldItem, showIn, ...gapItems(ctx, seg.element)]
@@ -218,7 +223,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   return [
     {
       id: 'show-in-paths', label: 'Show in Paths', group: 'view',
-      action: { type: 'show-in', tab: 'paths', element: seg.element, row: el.row, segment: el.segment },
+      action: { type: 'show-in', tab: 'paths', element: seg.element, row: el.row, example: exampleIndex, segment: el.segment },
     },
     timingItem('timing', 'Timing for this tag…', ctx, ref, 'this'),
     timingItem('timing-from', 'Timing from here on…', ctx, ref, 'from-here'),

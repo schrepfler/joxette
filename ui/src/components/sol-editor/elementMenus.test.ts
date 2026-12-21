@@ -105,6 +105,17 @@ describe('menuItems', () => {
 })
 
 describe('show-in and recorded items', () => {
+  it('mapsTheLaidRowToItsExampleThroughTheLayoutRows', () => {
+    const two = ctx({ result: result(MODEL, ['o1', 'o2']) })
+    const layout = { mode: 'full' as const, openEdges: new Set<never>(), rows: [{ example: 1, piece: 0 }, { example: 1, piece: 1 }] }
+    const open = (r: number) => byLabel(menuItems({ kind: 'row', row: r }, two, new Set(), layout), 'Open entity').action
+    expect(open(0)).toEqual({ type: 'open-entity', entityId: 'o2' })
+    expect(open(1)).toEqual({ type: 'open-entity', entityId: 'o2' })
+    expect(menuItems({ kind: 'row', row: 2 }, two, new Set(), layout)).toEqual([])
+    expect(byLabel(menuItems({ kind: 'bar', row: 1, segment: 1 }, two, new Set(), layout), 'Show in Paths').action)
+      .toEqual({ type: 'show-in', tab: 'paths', element: 0, row: 1, example: 1, segment: 1 })
+  })
+
   it('tagBarOffersShowInSunburst', () => {
     const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
     expect(byLabel(items, 'Show in Paths')).toMatchObject({

@@ -128,7 +128,8 @@ describe('SequenceCanvas', () => {
     expect(labels[0]).toBe('entity e2')
     expect(labels.every(l => !l?.includes('e1'))).toBe(true)
     fireEvent.click(items()[0])
-    expect(onSelect).toHaveBeenCalledWith({ kind: 'row', row: 1 })
+    // `row` is the laid row index: example 1 is laid as row 0
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'row', row: 0 })
   })
 
   it('barcodeDensityKeepsKeyboardNavigation', () => {

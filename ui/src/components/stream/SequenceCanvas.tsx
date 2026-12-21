@@ -7,8 +7,8 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
-  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
-  type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics, type SeqView, type SequenceLayout,
+  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf, remapRow,
+  rowHeaderW, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics, type SeqView, type SequenceLayout,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
 
@@ -97,6 +97,8 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     }),
     [examples, tagColors, folded, view, density, rows, mode, openEdges])
   const m = layout.metrics
+  /** The row header's width: entity plus field columns. */
+  const hw = rowHeaderW(layout)
   const scrollRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
@@ -109,7 +111,14 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   const lastTop = useRef(0)
   const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
   const [hover, setHover] = useState<{ x: number; y: number; el: SeqElement | null } | null>(null)
-  const [focus, setFocus] = useState<SeqElement | null>(null)
+  /** The focused element and the rows it was focused in: a relayout (filter, split) follows its example and piece. */
+  const [focusAt, setFocusAt] = useState<{ el: SeqElement; rows: LaidRow[] } | null>(null)
+  const focus = useMemo(() => {
+    if (!focusAt || focusAt.rows === layout.rows) return focusAt?.el ?? null
+    const to = remapRow(focusAt.rows, layout.rows, focusAt.el.row)
+    return to === null ? null : { ...focusAt.el, row: to }
+  }, [focusAt, layout])
+  const setFocus = (el: SeqElement | null) => setFocusAt(el ? { el, rows: layout.rows } : null)
   const [listFocused, setListFocused] = useState(false)
   /** The element whose list item should take DOM focus after the next render. */
   const pendingFocus = useRef<string | null>(null)
@@ -196,7 +205,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     if (!sameResult) {
       // `both`: one fold chip plus the context stay left of the column; `align`: a few chips
       const lead = mode === 'both' ? m.foldW + m.chipGap + CONTEXT * (m.chipW + m.chipGap) : ALIGN_LEAD_CHIPS * (m.chipW + m.chipGap)
-      left = layout.alignX === null ? 0 : Math.max(0, layout.alignX - m.headerW - lead)
+      left = layout.alignX === null ? 0 : Math.max(0, layout.alignX - hw - lead)
     } else if (prev.alignX !== null && layout.alignX !== null && prev.alignX !== layout.alignX) {
       left = Math.max(0, el.scrollLeft + layout.alignX - prev.alignX)
     } else {
@@ -205,7 +214,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     if (el.scrollLeft !== left) el.scrollLeft = left
     const l = el.scrollLeft
     setScroll(s => (s.left === l ? s : { ...s, left: l }))
-  }, [examples, mode, m, layout.alignX])
+  }, [examples, mode, m, hw, layout.alignX])
 
   // ---- end of the rows: once per approach, re-armed by scrolling away or by new examples -------------
   const nearEnd = !empty && size.h > 0 && layout.height - (scroll.top + size.h) <= size.h
@@ -260,12 +269,12 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       const y0 = row.y - scroll.top
       ctx.save()
       ctx.beginPath()
-      ctx.rect(m.headerW, 0, stageW - m.headerW, stageH)
+      ctx.rect(hw, 0, stageW - hw, stageH)
       ctx.clip()
       ctx.font = `600 10px ${mono}`
       for (const b of row.bars) {
         const x = b.x - left
-        if (x + b.w < m.headerW || x > stageW) continue
+        if (x + b.w < hw || x > stageW) continue
         ctx.globalAlpha = alphaFor(row, b.el, false)
         ctx.fillStyle = b.colour.strong
         ctx.fillRect(snap(x, dpr), snap(y0 + m.barTop, dpr), snap(b.w, dpr), m.barH)
@@ -277,7 +286,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       ctx.font = `10px ${mono}`
       for (const c of row.chips) {
         const x = c.x - left
-        if (x + c.w < m.headerW || x > stageW) continue
+        if (x + c.w < hw || x > stageW) continue
         const fold = c.el.kind === 'fold'
         ctx.globalAlpha = alphaFor(row, c.el, c.removed)
         ctx.fillStyle = m.labels ? c.colour.wash : c.colour.strong
@@ -311,7 +320,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       ctx.fillRect(0, snap(y0 + m.rowH - 1, dpr), stageW, 1)
     }
     ctx.globalAlpha = 1
-  }, [layout, m, examples, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow])
+  }, [layout, m, hw, examples, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow])
 
   /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
   const viewRect = useCallback((e: SeqElement) => {
@@ -358,7 +367,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     const vx = e.clientX - box.left
     const vy = e.clientY - box.top
     const el = scrollRef.current
-    const x = vx < m.headerW ? vx : vx + (el?.scrollLeft ?? 0)
+    const x = vx < hw ? vx : vx + (el?.scrollLeft ?? 0)
     return hitTest(layout, x, vy + (el?.scrollTop ?? 0))
   }
 
@@ -376,12 +385,11 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     const r = rectOf(layout, e)
     let top = el.scrollTop
     let left = el.scrollLeft
-    const pos = layout.rows.findIndex(x => x.example === e.row)
-    const rowTop = Math.max(0, pos) * m.rowH
+    const rowTop = Math.max(0, e.row) * m.rowH
     if (rowTop < top) top = rowTop
     else if (rowTop + m.rowH > top + size.h) top = rowTop + m.rowH - size.h
     if (e.kind !== 'row') {
-      if (r.x - left < m.headerW) left = r.x - m.headerW
+      if (r.x - left < hw) left = r.x - hw
       else if (r.x + r.w > left + size.w) left = r.x + r.w - size.w
     }
     top = Math.max(0, top)
@@ -447,13 +455,9 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   if (!empty) {
     const posSet = new Set<number>()
     for (let r = firstRow; r <= lastRow; r++) posSet.add(r)
-    if (current) {
-      const p = layout.rows.findIndex(x => x.example === current.row)
-      if (p >= 0) posSet.add(p)
-    }
+    if (current && current.row >= 0 && current.row < layout.rows.length) posSet.add(current.row)
     for (const p of [...posSet].sort((a, b) => a - b)) {
-      const ex = layout.rows[p].example
-      for (const el of elementOrder(layout, ex)) rendered.push({ el, label: labelOf(layout, el) })
+      for (const el of elementOrder(layout, p)) rendered.push({ el, label: labelOf(layout, el) })
     }
   }
   const tabbableKey = current && rendered.some(i => elementKey(i.el) === elementKey(current))
@@ -531,7 +535,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   )
 }
 
-const rowFor = (layout: SequenceLayout, e: SeqElement) => layout.rows.find(r => r.example === e.row)
+const rowFor = (layout: SequenceLayout, e: SeqElement): LaidRow | undefined => layout.rows[e.row]
 
 function labelOf(layout: SequenceLayout, e: SeqElement): string {
   const row = rowFor(layout, e)
