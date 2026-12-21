@@ -199,6 +199,52 @@ describe('useStreamPreview', () => {
     expect(r.current.hasMore).toBe(false)
   })
 
+  it('restore stops when the hook unmounts', async () => {
+    const { result: r, unmount } = render()
+    let done = false
+    act(() => { void r.current.restore(20).then(() => { done = true }) })
+    await advance(0)
+    await settle(calls[0], page(['a'], '1'))
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    unmount()
+    await settle(calls[1], page(['b'], '2'))
+    await advance(1000)
+    expect(calls).toHaveLength(2)
+    expect(done).toBe(true)
+  })
+
+  it('restore keeps going across a rerender with an equal but new messageTypes array', async () => {
+    const input = { ...base, messageTypes: ['t'] }
+    const { result: r, rerender } = render(input)
+    act(() => { void r.current.restore(3) })
+    await advance(0)
+    rerender({ ...input, messageTypes: ['t'] })
+    await settle(calls[0], page(['a'], '1'))
+    await advance(0)
+    rerender({ ...input, messageTypes: ['t'] })
+    expect(calls).toHaveLength(2)
+    await settle(calls[1], page(['b'], '2'))
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    await settle(calls[2], page(['c'], '3'))
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    expect(r.current.pagesLoaded).toBe(3)
+  })
+
+  it('two fetchMore calls in one tick send one request for the next page', async () => {
+    const { result: r } = render()
+    await advance(0)
+    await settle(calls[0], page(['a'], 'c1'))
+    act(() => { r.current.fetchMore(); r.current.fetchMore() })
+    await advance(0)
+    expect(calls).toHaveLength(2)
+    expect(calls[1].signal.aborted).toBe(false)
+    await settle(calls[1], page(['b']))
+    expect(ids(r.current.rows)).toEqual(['a', 'b'])
+  })
+
   it('renders a cached key synchronously on remount without a request', async () => {
     const first = render()
     await advance(0)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { keepPreviousData, useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
+import { hashKey, keepPreviousData, useInfiniteQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { cassettesApi, type SolBatchResult, type SolSequenceExample } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 
@@ -72,9 +72,13 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
   }, [query, debounced])
 
   const blank = query.trim() === ''
-  const queryKey = useMemo(() => ['sol-preview', entityType, {
+  const freshKey = ['sol-preview', entityType, {
     query: debounced, speed, includeUnmatched, from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null,
-  }] as const, [entityType, debounced, speed, includeUnmatched, from, to, messageTypes])
+  }] as const
+  // compared by value: a caller may pass an equal but new `messageTypes` array on every render
+  const keyHash = hashKey(freshKey)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const queryKey = useMemo(() => freshKey, [keyHash])
 
   const q = useInfiniteQuery<PreviewPage, Error, InfiniteData<PreviewPage, PageParam>, typeof queryKey, PageParam>({
     queryKey,
@@ -106,7 +110,8 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
   const invalidCursor = q.isError && isInvalidCursor(q.error) && (q.isFetchNextPageError || q.isRefetchError)
   useEffect(() => {
     if (invalidCursor) void queryClient.resetQueries({ queryKey, exact: true })
-  }, [invalidCursor, queryClient, queryKey])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invalidCursor, queryClient, keyHash])
 
   // the error stays (with its text) until a newer success or a blank query, as the editor marks it against its text
   const [shownError, setShownError] = useState<{ error: PreviewError; query: string } | null>(null)
@@ -132,22 +137,24 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
 
   const latest = useRef(q)
   latest.current = q
-  const keyRef = useRef(queryKey)
-  keyRef.current = queryKey
+  // bumped on unmount and on a key change: a running restore stops (its pending page is cancelled with the observer)
+  const restoreToken = useRef(0)
+  useEffect(() => () => { restoreToken.current++ }, [keyHash])
 
   const fetchMore = useCallback(() => {
     const cur = latest.current
     if (cur.isPlaceholderData || !cur.hasNextPage || cur.isFetching) return
-    void cur.fetchNextPage()
+    // two calls in one tick both pass the guard: the second joins the first fetch instead of aborting it
+    void cur.fetchNextPage({ cancelRefetch: false })
   }, [])
 
   const restore = useCallback(async (n: number) => {
     const target = Math.min(Math.max(Math.trunc(n), 1), RESTORE_MAX_PAGES)
-    const key = keyRef.current
+    const token = restoreToken.current
     let cur = latest.current
     // each round loads at most one page (or waits for the fetch in flight); the bound only guards against a stuck state
     for (let round = 0; round <= target + 1; round++) {
-      if (keyRef.current !== key || cur.isError) return
+      if (restoreToken.current !== token || cur.isError) return
       const loaded = cur.isPlaceholderData ? 0 : cur.data?.pages.length ?? 0
       if (loaded >= target || (loaded > 0 && !cur.hasNextPage)) return
       cur = await cur.fetchNextPage({ cancelRefetch: false })
