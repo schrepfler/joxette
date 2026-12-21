@@ -25,9 +25,8 @@ export interface TreeLayout {
 }
 
 export function layoutTree(root: SolSunburstNode, focusId: number, w: number, h: number): TreeLayout {
-  const usable = Math.max(1, h - AXIS_H)
-  // a bar under 1 px is not drawn, nor anything the radial chart would drop
-  const { centre, arcs } = layoutSunburst(root, focusId, 1, MAX_COLUMNS, Math.max(MIN_ARC_RAD, TAU / usable))
+  // the radial chart's cut-off, so "drawn" means the same in both charts; thin bars are painted 1 px tall
+  const { centre, arcs } = layoutSunburst(root, focusId, 1, MAX_COLUMNS, MIN_ARC_RAD)
   const columns = Math.max(1, ...arcs.map(a => a.depth))
   const colW = Math.max(MIN_COL_W, Math.floor((w - AXIS_W) / (columns + 1)))
   return { centre, arcs, columns, colW, width: AXIS_W + (columns + 1) * colW, height: h }

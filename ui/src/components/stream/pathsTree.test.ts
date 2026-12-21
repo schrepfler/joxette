@@ -42,10 +42,14 @@ describe('layoutTree', () => {
     expect(layoutSunburst(chain(10), 0, 100).arcs.some(a => a.node.id === 10)).toBe(false)
   })
 
-  it('dropsBarsUnderOnePixel', () => {
-    const root = n({ id: 0, count: 600, children: [n({ id: 1, name: 'a', kind: 'event', count: 599 }), n({ id: 2, name: 'b', kind: 'event', count: 1 })] })
-    expect(layoutSunburst(root, 0, 100).arcs.some(a => a.node.id === 2)).toBe(true)
-    expect(layoutTree(root, 0, 400, 218).arcs.some(a => a.node.id === 2)).toBe(false)
+  it('drawsExactlyWhatTheRadialChartDraws', () => {
+    // 1 of 600 is 0.6°: kept by both (painted at least 1 px tall); 1 of 1000 is 0.36°: dropped by both
+    const root = (total: number) => n({ id: 0, count: total, children: [
+      n({ id: 1, name: 'a', kind: 'event', count: total - 1 }), n({ id: 2, name: 'b', kind: 'event', count: 1 })] })
+    for (const [total, kept] of [[600, true], [1000, false]] as const) {
+      expect(layoutSunburst(root(total), 0, 100).arcs.some(a => a.node.id === 2)).toBe(kept)
+      expect(layoutTree(root(total), 0, 400, 218).arcs.some(a => a.node.id === 2)).toBe(kept)
+    }
   })
 
   it('hitCellFindsBarsAndTheFocusColumn', () => {

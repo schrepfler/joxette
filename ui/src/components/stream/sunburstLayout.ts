@@ -151,6 +151,23 @@ export function moveArc(
 }
 
 /** Radial arc labels need at least this ring width. */
+const INK_DARK = '#1c1917'
+const INK_LIGHT = '#ffffff'
+
+/** Label ink for a fill: dark on light fills, white on dark ones; `fallback` when the fill can't be parsed. */
+export function inkFor(fill: string, fallback: string): string {
+  let rgb: number[] | null = null
+  const hex = /^#([0-9a-f]{6})$/i.exec(fill.trim())
+  if (hex) rgb = [0, 2, 4].map(i => parseInt(hex[1].slice(i, i + 2), 16))
+  const fn = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(fill.trim())
+  if (fn) rgb = [fn[1], fn[2], fn[3]].map(Number)
+  if (!rgb) return fallback
+  const lin = (c: number) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+  const l = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+  // the luminance where white and near-black text have equal contrast
+  return l > 0.18 ? INK_DARK : INK_LIGHT
+}
+
 export const RADIAL_LABEL_MIN = 14
 
 /**

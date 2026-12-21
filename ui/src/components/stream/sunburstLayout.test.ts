@@ -3,7 +3,7 @@ import { sunburstNode as n } from '../sol-editor/testFixtures'
 import { SOL_NEUTRAL, SOL_SUFFIX_GREY } from '../sol-colors'
 import { colourIndex } from './streamDraw'
 import {
-  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
+  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
 } from './sunburstLayout'
 
 const tree = () => n({
@@ -229,5 +229,17 @@ describe('radialLabelRoom', () => {
   })
   it('a thin ring has no room', () => {
     expect(radialLabelRoom(arc(0, Math.PI, 40, 50))).toBe(0)
+  })
+})
+
+describe('inkFor', () => {
+  it.each([
+    ['#c9c3bc', 'dark'], ['#ece9e5', 'dark'], ['#9a938b', 'dark'], ['rgb(17, 34, 51)', 'light'], ['#3b6ea8', 'light'],
+    ['#c0504d', 'light'],
+  ] as const)('%s takes %s ink', (fill, ink) => {
+    expect(inkFor(fill, 'fallback')).toBe(ink === 'dark' ? '#1c1917' : '#ffffff')
+  })
+  it('an unparseable fill keeps the fallback', () => {
+    expect(inkFor('var(--x)', 'fallback')).toBe('fallback')
   })
 })

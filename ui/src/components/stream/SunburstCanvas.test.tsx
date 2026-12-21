@@ -194,12 +194,37 @@ describe('SunburstCanvas tree chart', () => {
     expect(document.activeElement?.getAttribute('data-id')).toBe('3')
   })
 
+  it('scrollsTheSelectedBarIntoViewInANarrowPanel', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      { x: 0, y: 0, left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400, toJSON: () => ({}) } as DOMRect)
+    const { view, props } = setup({ chart: 'tree', root: chain(12) })
+    const scroller = screen.getByTestId('paths-tree-scroll')
+    expect(scroller.scrollLeft).toBe(0)
+    view.rerender(<SunburstCanvas {...props} selected={12} />)
+    const l = layoutTree(chain(12), 0, 400, 400 - 14)
+    const r = cellRect(l, l.arcs.find(a => a.node.id === 12)!)
+    expect(scroller.scrollLeft).toBe(r.x + r.w - 400)
+    // a bar already in view leaves the scroll alone
+    view.rerender(<SunburstCanvas {...props} selected={11} />)
+    expect(scroller.scrollLeft).toBe(r.x + r.w - 400)
+  })
+
   it('switchingToRadialRevealsASelectedNodeItCannotDraw', () => {
     const onChart = vi.fn()
     const { view, props, onFocus } = setup({ chart: 'tree', root: chain(10), selected: 10, onChart })
     expect(onFocus).not.toHaveBeenCalled()
     view.rerender(<SunburstCanvas {...props} chart="radial" />)
     expect(onFocus).toHaveBeenCalledWith(2)
+  })
+
+  it('switchingSelectsTheNearestDrawableAncestorOfANodeTooThinToDraw', () => {
+    // 1 of 1000 is 0.36°, under the 0.5° both charts keep
+    const root = sunburstNode({ id: 0, count: 1000, children: [
+      sunburstNode({ id: 1, name: 'a', kind: 'event', count: 999, children: [
+        sunburstNode({ id: 3, name: 'c', kind: 'event', count: 1 })] })] })
+    const { view, props, onSelect } = setup({ chart: 'radial', root, selected: 3 })
+    view.rerender(<SunburstCanvas {...props} chart="tree" />)
+    expect(onSelect).toHaveBeenCalledWith(1)
   })
 
   it.each([['tree'], ['radial']] as const)('zoomedBelowATagEventsAreSuffixGrey in %s', (chart) => {

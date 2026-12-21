@@ -378,13 +378,16 @@ Enter or the menu key opens its menu. Time is drawn to scale only in the session
 
 **Paths.** A `Tree | Radial` switch (`role="group"` "Chart", default Tree, URL `chart=radial`) draws the same tree two
 ways. **Tree** (sideways, like Motif's common-paths view): column 0 is the zoom focus (`START` at the root), then one column
-per step, up to 12; each bar is as tall as its share of the focus's sequences (bars under 1 px are not drawn), with its name
-inside when it is at least 14 px tall (truncated with `…`); a step axis on top and a count axis (0 … focus count) on the left;
-columns are at least 72 px wide and the chart scrolls sideways beyond that; clicking column 0 zooms out. **Radial** is the
+per step, up to 12; each bar is as tall as its share of the focus's sequences (a bar keeps the radial chart's 0.5° cut-off and is
+painted at least 1 px tall), with its name inside when it is at least 14 px tall (truncated with `…`, dark or white ink
+by the fill's luminance); a step axis on top and a count axis (0 … focus count) on the left;
+columns are at least 72 px wide and the chart scrolls sideways beyond that, keeping the selected or
+keyboard-focused bar in view; clicking column 0 zooms out. **Radial** is the
 sunburst below (8 rings), with horizontal labels on arcs that hold them. In both, when colouring by tag, prefix events are
 grey and suffix events (after a tag on their path, also above the zoom focus) a lighter grey; both charts are centred in the
 panel. Selection, zoom, hover, the breadcrumb, the hidden list and the node menus are shared: switching chart keeps them, and
-a selected node the new chart can't draw at that zoom is revealed. "Show in Paths" reveals within 12 levels in Tree, 8 in
+a selected node the new chart can't draw at that zoom is revealed (or, when too thin for either chart, its nearest drawable
+ancestor is selected). "Show in Paths" reveals within 12 levels in Tree, 8 in
 Radial.
 
 **Radial.** One tree of the matched sequences (the ones that replay, depth at most 12), per view. Each pattern element (tag, or

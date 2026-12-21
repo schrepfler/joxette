@@ -9,7 +9,7 @@ import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamC
 import { AXIS_H, AXIS_W, LABEL_MIN_H, MAX_COLUMNS, cellRect, fitLabel, hitCell, layoutTree } from './pathsTree'
 import { btnActive } from '../sol-editor/buttonStyles'
 import {
-  MAX_RINGS, afterTag, arcFill, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode, type SunArc,
+  MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode, type SunArc,
   type SunColourMode,
 } from './sunburstLayout'
 
@@ -141,8 +141,8 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
 
   // ---- drawing ------------------------------------------------------------------------------------
   const fillOf = (arc: SunArc) => arcFill(arc, mode, tagColors, theme.colors.palette, effTarget, focusAfterTag)
-  /** Bar text: dark on the gap wash, light on every stronger fill. */
-  const inkOn = (arc: SunArc) => (mode === 'tag' && arc.node.kind === 'gap' ? theme.colors.text : theme.colors.bg)
+  /** Bar text: dark on light fills (gap wash, suffix grey), white on strong ones. */
+  const inkOn = (arc: SunArc) => inkFor(fillOf(arc), theme.colors.text)
   const suffixCount = layout.arcs.filter(a => fillOf(a) === SOL_SUFFIX_GREY).length
   const canvasW = chart === 'tree' ? tree.width : diameter
   const canvasH = chart === 'tree' ? tree.height : diameter
@@ -199,10 +199,10 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
       ctx.font = `11px ${mono}`
       for (const arc of tree.arcs) {
         const r = cellRect(tree, arc)
-        if (r.h < 1) continue
         ctx.globalAlpha = alphaOf(arc)
         ctx.fillStyle = fillOf(arc)
-        ctx.fillRect(r.x, r.y, r.w, r.h)
+        // every bar the layout keeps is visible, so a selected thin one can be seen
+        ctx.fillRect(r.x, r.y, r.w, Math.max(1, r.h))
         if (r.h >= LABEL_MIN_H) {
           ctx.fillStyle = inkOn(arc)
           label(arc.node.name, r.x + 4, r.y + Math.min(r.h / 2, 10), r.w - 8)
@@ -290,7 +290,22 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
     if (selected === null) return
     const r = revealNode(root, selected, focus, chart === 'tree' ? MAX_COLUMNS : MAX_RINGS)
     if (r.focus !== focus) propsRef.current.onFocus(r.focus)
+    // a node neither chart can draw falls back to its nearest drawable ancestor
+    if (r.node !== selected) propsRef.current.onSelect(r.node)
   }, [chart, root, selected, focus])
+
+  // The tree scrolls sideways: keep the selected (or keyboard-focused) bar in view.
+  const inViewId = focusedArc?.node.id ?? selectedArc?.node.id ?? null
+  useLayoutEffect(() => {
+    if (chart !== 'tree' || inViewId === null) return
+    const sc = scrollRef.current
+    const arc = tree.arcs.find(a => a.node.id === inViewId)
+    if (!sc || !arc) return
+    const r = cellRect(tree, arc)
+    const vw = sc.clientWidth || size.w
+    if (r.x + r.w > sc.scrollLeft + vw) sc.scrollLeft = r.x + r.w - vw
+    else if (r.x < sc.scrollLeft) sc.scrollLeft = r.x
+  }, [chart, tree, inViewId, size.w])
 
   // ---- pointer ------------------------------------------------------------------------------------
   const pick = (e: { clientX: number; clientY: number }): SunArc | 'centre' | null => {
