@@ -523,6 +523,22 @@ describe('StreamEditor follow-ups', () => {
     expect(viewGroup()).not.toBeNull()
   })
 
+  it('anEmptyReplayedTreeKeepsTheToggleAndPointsToTheRecordedTree', async () => {
+    await setup()
+    await advance(300)
+    const r = result()
+    r.sunburst = {
+      replayed: sunburstNode({ id: 0, count: 1, replayedMsSum: 0 }),
+      recorded: sunburstNode({ id: 0, count: 1, children: [sunburstNode({ id: 1, name: 'created', kind: 'event', count: 1 })] }),
+    }
+    await act(async () => { calls[0].resolve(r) })
+    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    expect(screen.getByText('Nothing to chart in the replayed sequences — switch to Recorded')).toBeTruthy()
+    expect(viewGroup()).not.toBeNull()
+    fireEvent.click(within(viewGroup()!).getByRole('button', { name: 'Recorded' }))
+    expect(within(screen.getByRole('tree', { hidden: true })).getByRole('treeitem', { name: /^created/, hidden: true })).toBeTruthy()
+  })
+
   it('anEmptyTreeWithNoMatchStillSaysNoSequenceMatched', async () => {
     await setup()
     await advance(300)

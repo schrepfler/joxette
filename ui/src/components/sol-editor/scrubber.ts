@@ -21,8 +21,8 @@ export interface WarpBand {
  * recorded timestamps, from the first record's ts: every segment starts at the record just before its first
  * sourced event (0 when that event is the first record) and ends at its last sourced record, so a band covers
  * the time that led up to its events. An empty segment (no events) is a zero-width band at the previous edge.
- * An edge with no record to read (only synthetic events, a record past the cap, a segment cut by the cap)
- * falls back to the previous edge plus `originalMs`. Edges never decrease and stay within
+ * A start with no record to read (only synthetic events, a record past the cap) falls back to the previous
+ * edge; an end with none (also a segment cut by the cap) to the band's own start (`rec0`) plus `originalMs`. Edges never decrease and stay within
  * [0, originalTotalMs]; bare track is time no kept event covers (removed records, a dropped prefix).
  */
 export function warpBands(ex: SolSequenceExample, tagColors: Record<string, SolTagColor>): WarpBand[] {

@@ -325,10 +325,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const emptyText = result === null
     ? error ? 'Fix the query to see examples' : query.trim() === '' ? 'Write a query to see examples' : 'Loading preview…'
     : result.totalSequences === 0 ? 'No sequences in this window' : 'No sequence matched'
-  // The same test as SunburstCanvas's `empty`.
-  const treeEmpty = tree.count <= 0 || tree.children.length === 0
-  const sunEmptyText = result !== null && result.matchedSequences > 0 && treeEmpty
-    ? 'Matched sequences have no pattern elements to chart' : emptyText
+  // The same test as SunburstCanvas's `empty`. The replayed tree can be empty while the recorded one is not
+  // (no element spans, or every reshaped event removed), so the toggle hides only when both are.
+  const isEmptyTree = (t: SolSunburstNode) => t.count <= 0 || t.children.length === 0
+  const bothEmpty = !result || (isEmptyTree(result.sunburst.replayed) && isEmptyTree(result.sunburst.recorded))
+  const sunEmptyText = result === null || result.matchedSequences <= 0 || !isEmptyTree(tree) ? emptyText
+    : view === 'replayed' && !bothEmpty ? 'Nothing to chart in the replayed sequences — switch to Recorded'
+    : 'Matched sequences have no pattern elements to chart'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: 'calc(100vh - 120px)', minHeight: 480 }}>
@@ -399,7 +402,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
             </div>
           )}
-          <ResultTabs tab={tab} view={view} showView={!(tab === 'sunburst' && treeEmpty)}
+          <ResultTabs tab={tab} view={view} showView={!(tab === 'sunburst' && bothEmpty)}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
             {tab === 'sunburst' && (
