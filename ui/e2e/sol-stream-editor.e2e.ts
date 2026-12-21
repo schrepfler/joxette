@@ -1,5 +1,4 @@
 import { expect, test, type Page } from '@playwright/test'
-import { EMPTY_SUNBURST } from '../src/components/sol-editor/testFixtures'
 
 const API = 'http://localhost:8080'
 // Mirrors src/components/stream/sequenceLayout.ts (importing it would pull in client.ts, which needs Vite's import.meta.env).
@@ -14,28 +13,54 @@ interface Mock {
   replays: { url: string; body: Record<string, unknown> }[]
 }
 
-const seg = (kind: string, label: string | null, element: number | null, from: number, to: number) => ({
-  kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs: 2000, replayedMs: 0,
+const seg = (kind: string, label: string | null, element: number | null, from: number, to: number, ms = 1000) => ({
+  kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs: ms, replayedMs: ms,
+})
+const iso = (secs: number[]) => secs.map((i) => new Date(Date.UTC(2026, 11, 1, 10, 0, i)).toISOString())
+const rec = (events: string[]) => events.map((event, i) => ({ event, ts: iso([i])[0], topic: 'orders', partition: 0, offset: i }))
+const node = (id: number, name: string, kind: string, element: number | null, count: number, children: unknown[] = []) => ({
+  id, name, kind, element, count, originalMsSum: count * 1000, replayedMsSum: count * 1000, reaches: {}, children,
 })
 
-/** A result for `query`: one matched entity, `search`, a two-event gap, `paid`, with model offsets read from the query. */
+/**
+ * A result for `query`: two matched entities. o-1: `search`, a two-event gap, `paid`, and its record stream has a removed
+ * event. o-2: `home` (prefix), `search`, a one-event gap, `paid`. Model offsets are read from the query.
+ */
 function examplesFor(query: string) {
   const at = (needle: string) => { const i = query.indexOf(needle); return i < 0 ? 0 : i }
   const row = (label: string | null, kind: string, element: number, start: number, len: number) => ({
     label, gap: kind === 'gap', count: 1, kind, element, sourceStart: start, sourceEnd: start + len,
     medianOriginalMs: null, p90OriginalMs: null,
   })
+  const o1 = {
+    entityId: 'o-1', events: ['search', 'view', 'view', 'paid'], tags: {}, matched: true, truncated: false,
+    segments: [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 3), seg('tag', 'paid', 2, 3, 4)],
+    timestamps: iso([0, 1, 2, 3]), originalTotalMs: 3000, replayedTotalMs: 3000,
+    recorded: rec(['search', 'view', 'noise', 'view', 'paid']), recordedTruncated: false,
+    sources: [0, 1, 3, 4], offsetsMs: [0, 1000, 2000, 3000], pathNodes: [5, 6, 7], recordedPathNodes: [8, 9, 10, 11],
+  }
+  const o2 = {
+    entityId: 'o-2', events: ['home', 'search', 'view', 'paid'], tags: {}, matched: true, truncated: false,
+    segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search', 0, 1, 2), seg('gap', null, 1, 2, 3), seg('tag', 'paid', 2, 3, 4)],
+    timestamps: iso([0, 1, 2, 3]), originalTotalMs: 4000, replayedTotalMs: 4000,
+    recorded: rec(['home', 'search', 'view', 'paid']), recordedTruncated: false,
+    sources: [0, 1, 2, 3], offsetsMs: [0, 1000, 2000, 3000], pathNodes: [1, 2, 3, 4], recordedPathNodes: [12, 13, 14],
+  }
   return {
-    totalSequences: 10, matchedSequences: 1,
+    totalSequences: 10, matchedSequences: 2,
     model: [row('search', 'tag', 0, at('search'), 6), row(null, 'gap', 1, at('*'), 1), row('paid', 'tag', 2, at('paid'), 4)],
-    examples: [{
-      entityId: 'o-1', events: ['search', 'view', 'view', 'paid'], tags: {}, matched: true, truncated: false,
-      segments: [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 3), seg('tag', 'paid', 2, 3, 4)],
-      timestamps: [0, 1, 2, 3].map((i) => new Date(Date.UTC(2026, 11, 1, 10, 0, i)).toISOString()),
-      originalTotalMs: 3000, replayedTotalMs: 3000,
-      recorded: [], recordedTruncated: false, sources: [], offsetsMs: [], pathNodes: [], recordedPathNodes: [],
-    }],
-    originalTotalMs: 3000, replayedTotalMs: 3000, matchOperation: 1, next: [], sunburst: EMPTY_SUNBURST,
+    examples: [o1, o2],
+    originalTotalMs: 7000, replayedTotalMs: 7000, matchOperation: 1, next: [],
+    sunburst: {
+      replayed: node(0, '', 'root', null, 2, [
+        node(1, 'home', 'event', null, 1, [node(2, 'search', 'tag', 0, 1, [node(3, '⋯', 'gap', 1, 1, [node(4, 'paid', 'tag', 2, 1)])])]),
+        node(5, 'search', 'tag', 0, 1, [node(6, '⋯', 'gap', 1, 1, [node(7, 'paid', 'tag', 2, 1)])]),
+      ]),
+      recorded: node(0, '', 'root', null, 2, [
+        node(8, 'search', 'tag', 0, 1, [node(9, '⋯', 'gap', 1, 1, [node(10, 'noise', 'event', null, 1, [node(11, 'paid', 'tag', 2, 1)])])]),
+        node(12, 'home', 'event', null, 1, [node(13, 'search', 'tag', 0, 1, [node(14, 'paid', 'tag', 2, 1)])]),
+      ]),
+    },
   }
 }
 
@@ -175,4 +200,52 @@ test('the entity-type page links its SOL view to the editor', async ({ page }) =
   await link.click()
   await expect(page).toHaveURL(/\/streams\/new\?entityType=order/)
   await expect(page.getByTestId('sequence-root')).toBeVisible()
+})
+
+test('sunburst: keep only this path writes the SOL and re-queries; the panel has a bounded height', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await page.getByRole('tab', { name: 'Sunburst' }).click()
+  await expect(page.getByTestId('sunburst-canvas')).toBeVisible()
+
+  const root = (await page.getByTestId('sunburst-root').boundingBox())!
+  const viewport = page.viewportSize()!
+  expect(root.height).toBeGreaterThan(0)
+  expect(root.height).toBeLessThan(viewport.height)
+
+  await page.getByRole('treeitem', { name: /^home · / }).focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('menuitem', { name: /Keep only this path/ }).click()
+  await expect.poll(editorText.bind(null, page)).toContain('match start >> home')
+  await expect.poll(() => m.examples.length).toBe(2)
+  expect(m.examples[1].query).toContain('match start >> home')
+})
+
+test('recorded toggle shows removed events; barcode lists both entities', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  const list = page.getByRole('list', { name: 'Sequence elements' })
+  await expect(list.getByRole('button', { name: /removed by the query/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Recorded', exact: true }).click()
+  await expect(list.getByRole('button', { name: /^noise, step 3 of 5, entity o-1, removed by the query/ })).toHaveCount(1)
+
+  await page.getByRole('tab', { name: 'Barcode' }).click()
+  await page.getByRole('button', { name: 'Replayed', exact: true }).click()
+  await expect(list.getByRole('button', { name: 'entity o-1', exact: true })).toHaveCount(1)
+  await expect(list.getByRole('button', { name: 'entity o-2', exact: true })).toHaveCount(1)
+})
+
+test('scrubber: seeking the playhead to the end logs a sent event', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await page.getByRole('list', { name: 'Sequence elements' }).getByRole('button', { name: 'entity o-2', exact: true }).dispatchEvent('click')
+  const panel = page.getByTestId('session-panel')
+  await expect(panel.getByText('o-2 · how it replays')).toBeVisible()
+  await panel.getByRole('slider', { name: 'Playhead' }).fill('4000')
+  const rows = panel.getByRole('log').locator('[data-status]')
+  await expect(rows.last()).toHaveAttribute('data-status', 'sent')
+  await expect(rows.last()).toHaveAttribute('data-event', 'paid')
 })

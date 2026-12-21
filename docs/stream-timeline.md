@@ -276,6 +276,42 @@ while the shown result is for an earlier query text. "Replay to topic" runs the 
 (`POST /v1/streams/{id}/replay-estimate`, then `replay-to-topic`), so it is disabled while the text differs from the saved SOL.
 The entity-type page's SOL view and the Streams page link here ("New replay stream", "Open in editor").
 
+### Result tabs
+
+The result area has three tabs, Examples (chips), Sunburst and Barcode, and a Replayed/Recorded toggle. Replayed shows the
+events after the query's `replace`/`filter`/`set` steps. Recorded shows the records the loader returned (at most 80 per
+example, `recordedTruncated` otherwise): a record the query removed is drawn faded with a strike line and its menu offers only
+"Open message"; a record that maps to several reshaped events is shown once, on its first copy. Examples and Barcode draw order,
+not time (x = slot); the Barcode is the same rows as unlabelled colour strips for scanning many sessions, the hidden list keeps
+the labels. Time is drawn to scale only in the session panel.
+
+**Sunburst.** One tree of the matched sequences (the ones that replay, depth at most 12), per view. Each pattern element (tag, or
+an unnamed gap, named `⋯`) is one node; prefix and suffix events are one node each; in the Recorded tree a run of recorded events
+that map into one element folds into that element's node, every other record (removed ones too) is its own node. Colour modes:
+by tag, and "chance of reaching" a tag (the share of sequences whose path has that tag at or after the node). The tree is a
+canvas mirrored by the hidden `Sequence tree` (arrow keys, Enter or the menu key, `+`/`-` to zoom). Node menus: timing for the
+node's element, "Show these k in Examples" (filters Examples and Barcode to the example rows through the node, banner
+`k of n examples pass through <name> · Show all`; it cannot reach sessions outside the examples shown), zoom in/out, and
+"Keep only this path". That item edits the SOL: it writes `start >> <prefix events> >>` before the first pattern element and
+` >> <suffix events>` after the last (a path that ends inside the prefix gets `start >> e1 >> * >> `). It is available in
+Replayed only (disabled with "Switch to Replayed to keep a path" in Recorded) and refuses with: "Only for queries with one
+match", "This path's order differs from the pattern", `"<name>" can't be written as a pattern event`, "Not available while the
+query reshapes the prefix or suffix"; when it would change nothing it is disabled with "Already narrowed to this path".
+SOL-editing items are disabled while the preview is stale. "Drop this path" is deferred (phase 5): SOL has no direct "not this
+prefix" form, so it would need a second `match` and move the sequence model off the editor's pattern.
+
+**Session panel.** Under the tabs, for one example or all of them merged. A recorded and a replayed track are joined by warp
+bands: segments are laid end to end on both tracks (recorded width `originalMs`, replayed width `replayedMs`; a cut segment
+narrows to a point; an unmatched example is one band). The playhead is a range input over the replayed track (drag or arrow keys
+of 100 ms, Page keys of 1 s; the end is reachable) and maps back to a recorded position by the band it is in (inside a cut band, the
+band's recorded end). Play runs 1:1 in wall time over the replayed schedule (which already includes `speed`) and is disabled
+with "Nothing to play: the replay takes 0s" when the replay takes 0s. The dry-run log shows the last three events at the
+playhead and the next one, each as `topic p<partition> #<offset> → <topic>`, `sent`, `not-sent` (a synthetic event, "synthetic
+— not sent") or `sent` with "beyond the shown events" (past the 80-record cap). The `→ <topic>` is identity routing: the replay
+dialog's topic mappings and partition strategy are not applied, so a replay with other routing names the source topic here. The
+segment table lists Segment, Events, Recorded, Replayed and a Total row. Merged mode lays every session on one timeline, each
+shifted by its start relative to the earliest (over `speed`), synthetic events left out.
+
 ## Known limits
 
 - Exponent doubles in JSON lanes can render differently live (`1.0E21`) than in history (`1e21`).
