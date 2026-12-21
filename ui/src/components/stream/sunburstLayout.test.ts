@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest'
+import { sunburstNode as n } from '../sol-editor/testFixtures'
+import { SOL_NEUTRAL } from '../sol-colors'
+import { colourIndex } from './streamDraw'
+import {
+  CENTRE_FRACTION, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel,
+} from './sunburstLayout'
+
+const tree = () => n({
+  id: 0, count: 4, children: [
+    n({ id: 1, name: 'a', kind: 'event', count: 3, children: [
+      n({ id: 3, name: 'c', kind: 'tag', count: 2 }),
+      n({ id: 4, name: 'd', kind: 'gap', count: 1 }),
+    ] }),
+    n({ id: 2, name: 'b', kind: 'event', count: 1 }),
+  ],
+})
+const arcOf = (l: ReturnType<typeof layoutSunburst>, id: number) => l.arcs.find(a => a.node.id === id)!
+
+describe('sunburstLayout', () => {
+  it('childSpansFollowCounts', () => {
+    const l = layoutSunburst(tree(), 0, 100)
+    expect(arcOf(l, 1).a0).toBeCloseTo(0)
+    expect(arcOf(l, 1).a1).toBeCloseTo(1.5 * Math.PI)
+    expect(arcOf(l, 2).a0).toBeCloseTo(1.5 * Math.PI)
+    expect(arcOf(l, 2).a1).toBeCloseTo(2 * Math.PI)
+    expect(l.arcs.map(a => a.node.id)).toEqual([1, 3, 4, 2])
+  })
+
+  it('endedSequencesLeaveEmptyAngle', () => {
+    const root = n({ id: 0, count: 4, children: [n({ id: 1, name: 'a', kind: 'event', count: 4, children: [n({ id: 2, name: 'c', kind: 'event', count: 2 })] })] })
+    const l = layoutSunburst(root, 0, 100)
+    expect(arcOf(l, 2).a1 - arcOf(l, 2).a0).toBeCloseTo(Math.PI)
+  })
+
+  it('focusRerootsAtTheNode', () => {
+    const l = layoutSunburst(tree(), 1, 100)
+    expect(l.centre.id).toBe(1)
+    expect(arcOf(l, 3).a0).toBeCloseTo(0)
+    expect(arcOf(l, 4).a1).toBeCloseTo(2 * Math.PI)
+    expect(arcOf(l, 3).path.map(p => p.id)).toEqual([3])
+  })
+
+  it('tinyArcsAreDropped', () => {
+    const root = n({ id: 0, count: 10000, children: [
+      n({ id: 1, name: 'big', kind: 'event', count: 9999 }),
+      n({ id: 2, name: 'tiny', kind: 'event', count: 1, children: [n({ id: 3, name: 'k', kind: 'event', count: 1 })] }),
+    ] })
+    const ids = layoutSunburst(root, 0, 100).arcs.map(a => a.node.id)
+    expect(ids).toEqual([1])
+  })
+
+  it('hitArcFindsByAngleAndRadius', () => {
+    const l = layoutSunburst(tree(), 0, 100)
+    const r = 100 * (CENTRE_FRACTION + 1) / 2 * 0.9
+    const hit = hitArc(l, r * Math.sin(Math.PI / 4), -r * Math.cos(Math.PI / 4))
+    expect(hit).not.toBeNull()
+    expect((hit as { node: { id: number } }).node.id).toBe(1)
+    expect(hitArc(l, 1, 1)).toBe('centre')
+    expect(hitArc(l, 200, 0)).toBeNull()
+  })
+
+  it('fillModes', () => {
+    const l = layoutSunburst(tree(), 0, 100)
+    const colors = { c: { strong: 'rgb(17, 34, 51)', wash: 'rgb(255, 255, 255)' } }
+    const palette = ['p0', 'p1', 'p2']
+    expect(arcFill(arcOf(l, 3), 'tag', colors, palette, null)).toBe('rgb(17, 34, 51)')
+    expect(arcFill(arcOf(l, 4), 'tag', colors, palette, null)).toBe(SOL_NEUTRAL.wash)
+    expect(arcFill(arcOf(l, 1), 'tag', colors, palette, null)).toBe(SOL_NEUTRAL.strong)
+    expect(arcFill(arcOf(l, 1), 'event', colors, palette, null)).toBe(palette[colourIndex('a', 3)])
+    const full = n({ id: 9, name: 'x', kind: 'event', count: 2, reaches: { c: 2 } })
+    const arc = { ...arcOf(l, 1), node: full }
+    expect(arcFill(arc, 'reach', colors, palette, 'c')).toBe('rgb(17, 34, 51)')
+    expect(arcFill(arcOf(l, 3), 'reach', colors, palette, null)).toBe('rgb(17, 34, 51)')
+    const missing = arcFill(arc, 'reach', colors, palette, 'zz')
+    expect(missing).toMatch(/^rgb/)
+  })
+
+  it.each([
+    [1, 'ArrowRight', 3], [3, 'ArrowLeft', 1], [1, 'ArrowDown', 2], [2, 'ArrowUp', 1],
+    [1, 'ArrowLeft', 0], [3, 'ArrowDown', 4], [4, 'ArrowDown', 4], [2, 'ArrowRight', 2],
+    [4, 'Home', 1], [1, 'End', 2],
+  ] as const)('keyboardMoves %i %s -> %i', (from, key, to) => {
+    expect(moveArc(layoutSunburst(tree(), 0, 100), from, key)).toBe(to)
+  })
+
+  it('emptyTree', () => {
+    const l = layoutSunburst(n({ count: 0 }), 0, 100)
+    expect(l.arcs).toEqual([])
+  })
+
+  it('findPath', () => {
+    expect(findPath(tree(), 0)).toEqual([])
+    expect(findPath(tree(), 3)!.map(p => p.id)).toEqual([1, 3])
+    expect(findPath(tree(), 99)).toBeNull()
+  })
+
+  it.each([
+    [n({ name: 'home_page', count: 45 }), 161, 'home_page · 45 sequences · 28%'],
+    [n({ name: 'b', count: 1 }), 4, 'b · 1 sequence · 25%'],
+    [n({ name: 'z', count: 0 }), 0, 'z · 0 sequences · 0%'],
+  ])('nodeLabel %#', (node, total, label) => {
+    expect(nodeLabel(node, total)).toBe(label)
+  })
+})
