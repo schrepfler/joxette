@@ -133,8 +133,8 @@ export function rowPlan(examples: SolSequenceExample[], opts: Pick<LayoutOptions
 
 const NO_COLUMN = new Set(['entity_id', '#'])
 /**
- * The field columns: every field name of the shown examples (in rows mode their pieces' too), sorted, `split_index`
- * then `split_count` first in rows mode; at most 4 shown, the rest in `more`.
+ * The field columns: every field name of the shown examples (in rows mode their pieces' too), sorted; `split_index`
+ * then `split_count` first in rows mode, `split_count` first in dividers mode; at most 4 shown, the rest in `more`.
  */
 export function fieldColumns(examples: SolSequenceExample[], split: SplitView): { shown: string[]; more: string[] } {
   const names = new Set<string>()
@@ -142,7 +142,8 @@ export function fieldColumns(examples: SolSequenceExample[], split: SplitView): 
     for (const k of Object.keys(ex.fields ?? {})) names.add(k)
     if (split === 'rows') for (const p of ex.pieces ?? []) for (const k of Object.keys(p.fields ?? {})) names.add(k)
   }
-  const rank = (k: string) => (split !== 'rows' ? 2 : k === 'split_index' ? 0 : k === 'split_count' ? 1 : 2)
+  // Rows: split_index, split_count first; dividers: split_count first, so it is always a shown column.
+  const rank = (k: string) => (split === 'off' ? 2 : split === 'rows' && k === 'split_index' ? 0 : k === 'split_count' ? 1 : 2)
   const all = [...names].filter(k => !NO_COLUMN.has(k)).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
   return { shown: all.slice(0, 4), more: all.slice(4) }
 }
@@ -269,8 +270,6 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     const ft = cells.findIndex(isTag)
     let lt = -1
     for (let k = n - 1; k >= 0 && ft >= 0; k--) if (isTag(cells[k])) { lt = k; break }
-    const prefixEnd = folding && ft >= 0 && !open.has('prefix') && ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) > FOLD_MIN
-      ? ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) : 0
     // Only a run of prefix/suffix (or uncovered) cells is an edge: past the event cap the trailing run can be a gap
     // whose closing tag wasn't returned, and that stays a gap (its own fold, its own menu).
     const edgeOnly = (kind: SeqEdge, from: number, to: number) => {
@@ -281,14 +280,25 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
       }
       return true
     }
-    const suffixFrom = folding && lt >= 0 && !open.has('suffix') && n - lt - 1 > FOLD_MIN && edgeOnly('suffix', lt + 1, n) ? lt + 1 : n
-    const edgeFold = (edge: SeqEdge, from: number, to: number) => {
+    // The leading run before the first tag. In a piece row after the first it is the suffix of occurrence 0 (the events
+    // between two matches): it folds as a suffix edge, opened with the suffix. A mixed run doesn't fold.
+    const leadEnd = folding && ft >= 0 ? ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) : 0
+    const leadEdge: SeqEdge | null = leadEnd <= FOLD_MIN ? null
+      : edgeOnly('prefix', 0, leadEnd) ? 'prefix' : edgeOnly('suffix', 0, leadEnd) ? 'suffix' : null
+    const prefixEnd = leadEdge !== null && !open.has(leadEdge) ? leadEnd : 0
+    // The trailing run after the last tag; a tagless piece row (the tail) is all trailing run, as dividers mode folds it.
+    // An unsplit tagless row (unmatched) never folds.
+    const trailFrom = lt >= 0 ? lt + 1 : pc && ft < 0 ? 0 : n
+    const suffixFrom = folding && trailFrom < n && !open.has('suffix') && n - trailFrom > FOLD_MIN && edgeOnly('suffix', trailFrom, n)
+      ? trailFrom : n
+    const edgeFold = (edge: SeqEdge, from: number, to: number, piece?: number) => {
       const count = to - from
       const span = Date.parse(cells[to - 1].ts ?? '') - Date.parse(cells[from].ts ?? '')
       const events = `${count} ${count === 1 ? 'event' : 'events'}`
       const label = Number.isFinite(span) ? `⋯ ${events} · ${compactDuration(span)}` : `⋯ ${events}`
       chips.push({
-        x, w: m.foldW, label, colour: SOL_NEUTRAL, el: { kind: 'fold', row: pos, segment: -1, edge }, tip: label,
+        x, w: m.foldW, label, colour: SOL_NEUTRAL, el: piece === undefined ? { kind: 'fold', row: pos, segment: -1, edge } : { kind: 'fold', row: pos, segment: -1, piece, edge },
+        tip: label,
         ariaLabel: `folded ${edge}, ${events}, entity ${ex.entityId}`, removed: false,
       })
       cellX.fill(x, from, to)
@@ -297,9 +307,10 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     /** The last tag bar laid and the cell after its last one: a tag bar starting there with its label joins it. */
     let lastTag: { label: string; end: number } | null = null
     let tagX: number | null = null
-    if (prefixEnd > 0) { edgeFold('prefix', 0, prefixEnd); i = prefixEnd }
+    if (prefixEnd > 0) { edgeFold(leadEdge!, 0, prefixEnd); i = prefixEnd }
     while (i < n) {
-      if (i === suffixFrom) { edgeFold('suffix', i, n); break }
+      // a second suffix fold in the row (after a leading one) keys apart by its first event
+      if (i === suffixFrom) { edgeFold('suffix', i, n, leadEdge === 'suffix' && prefixEnd > 0 ? cells[i].index : undefined); break }
       const si = cells[i].cover
       const k = cells[i].occ
       const s = ex.segments[si]

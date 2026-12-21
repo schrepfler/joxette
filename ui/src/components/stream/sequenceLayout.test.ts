@@ -511,6 +511,57 @@ describe('split occurrences, label tabs and pieces', () => {
     expect(l.rows[0].chips.map(c => c.label)).toEqual(['A'])
     expect(l.rows[1].chips.map(c => (c.el.kind === 'fold' ? 'fold' : c.label))).toEqual(['fold', 'A'])
     expect(l.rows[1].chips[0].label).toMatch(/^⋯ 6 events · /)
+    // the run before the piece's first tag is suffix events: a suffix edge, opened with the suffix
+    expect(l.rows[1].chips[0].el).toEqual({ kind: 'fold', row: 1, segment: -1, edge: 'suffix' })
+    expect(l.rows[1].chips[0].ariaLabel).toBe('folded suffix, 6 events, entity f')
+    const prefixOpen = layoutSequences([ex], tc, none, { split: 'rows', mode: 'fold', openEdges: new Set(['prefix'] as const) })
+    expect(prefixOpen.rows[1].chips[0].el).toMatchObject({ kind: 'fold', edge: 'suffix' })
+    const suffixOpen = layoutSequences([ex], tc, none, { split: 'rows', mode: 'fold', openEdges: new Set(['suffix'] as const) })
+    expect(suffixOpen.rows[1].chips.map(c => c.label)).toEqual(['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'A'])
+  })
+
+  it('rowsModeDoesNotFoldAMixedLeadingRun', () => {
+    // piece 1: a gap of element 1 (an occurrence) then the suffix, then tag A: neither a prefix nor a suffix edge
+    const events = ['A', 'g0', 'g1', 'g2', 'g3', 's0', 'A']
+    const ex = withWholePiece({
+      ...example('m'), events, timestamps: ts(events.length),
+      segments: [seg('tag', 'A', 0, 0, 1), seg('gap', null, 1, 1, 1), seg('suffix', null, null, 1, 7)],
+      occurrences: [
+        { occurrence: 1, kind: 'gap', label: null, element: 1, from: 1, to: 5 },
+        { occurrence: 1, kind: 'tag', label: 'A', element: 0, from: 6, to: 7 },
+      ],
+      pieces: [{ from: 0, to: 1, fields: {} }, { from: 1, to: 7, fields: {} }],
+    })
+    const l = layoutSequences([ex], tc, none, { split: 'rows', mode: 'fold' })
+    expect(l.rows[1].chips.some(c => c.el.kind === 'fold')).toBe(false)
+  })
+
+  it.each(['fold', 'both'] as const)('rowsModeFoldsATaglessPieceAsASuffix %s', (mode) => {
+    const events = ['A', 's0', 's1', 's2', 's3', 's4']
+    const ex = withWholePiece({
+      ...example('t'), events, timestamps: ts(events.length),
+      segments: [seg('tag', 'A', 0, 0, 1), seg('suffix', null, null, 1, 6)],
+      pieces: [{ from: 0, to: 1, fields: {} }, { from: 1, to: 6, fields: {} }],
+    })
+    const rows = layoutSequences([ex], tc, none, { split: 'rows', mode }).rows
+    expect(rows[1].chips).toHaveLength(1)
+    expect(rows[1].chips[0].el).toEqual({ kind: 'fold', row: 1, segment: -1, edge: 'suffix' })
+    expect(rows[1].chips[0].label).toMatch(/^⋯ 5 events · /)
+    // as dividers mode folds the same events
+    const one = layoutSequences([ex], tc, none, { mode }).rows[0]
+    expect(one.chips.at(-1)!.label).toBe(rows[1].chips[0].label)
+    // an open suffix shows them; an unsplit tagless row still never folds
+    expect(layoutSequences([ex], tc, none, { split: 'rows', mode, openEdges: new Set(['suffix'] as const) }).rows[1].chips)
+      .toHaveLength(5)
+  })
+
+  it('recordedViewWithRowsFallsBackToOff', () => {
+    const ex = { ...splitShape(), sources: [0, 1, 2, 3, 4, 5, 6], recorded: recordedOf(['p', 'A', 'B', 'q', 'A', 'B', 'r']) }
+    const l = layoutSequences([ex, splitShape('b')], tc, none, { view: 'recorded', split: 'rows' })
+    expect(l.rows.map(r => [r.example, r.piece])).toEqual([[0, null], [1, null]])
+    expect(l.rows.every(r => r.dividers.length === 0)).toBe(true)
+    expect(l.rows[0].bars.some(b => b.el.kind === 'bar' && b.el.occurrence !== undefined)).toBe(false)
+    expect(l.rows[0].chips.some(c => c.el.kind === 'chip' && c.el.occurrence !== undefined)).toBe(false)
   })
 
   it('offIgnoresPieces', () => {
@@ -521,7 +572,8 @@ describe('split occurrences, label tabs and pieces', () => {
   })
 
   it.each([
-    ['dividers', ['a', 'b', 'c', 'd'], ['e', 'split_count']],
+    // Dividers: split_count is always a shown column, never in `+N`.
+    ['dividers', ['split_count', 'a', 'b', 'c'], ['d', 'e']],
     ['rows', ['split_index', 'split_count', 'a', 'b'], ['c', 'd', 'e']],
   ] as const)('fieldColumnsCapAtFour %s', (split, shown, more) => {
     const ex = { ...splitShape(), fields: { e: 1, d: 'x', c: true, b: null, a: 2, split_count: 2 } }
