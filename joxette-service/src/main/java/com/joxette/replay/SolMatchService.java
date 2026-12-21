@@ -198,9 +198,6 @@ public class SolMatchService {
     /** Hard cap on events returned per example row — keeps payloads bounded. */
     static final int MAX_EXAMPLE_EVENTS = 80;
 
-    private static final java.util.Set<String> IMPLICIT_TAGS =
-            java.util.Set.of("SEQ", "MATCHED", "PREFIX", "SUFFIX");
-
     /**
      * Runs a SOL program across many entity sequences of one type (one per entity ID, in
      * entity-listing order, each loaded through {@link StreamSequenceLoader}) and aggregates
@@ -333,8 +330,15 @@ public class SolMatchService {
             if (t.isEmpty() || t.from() >= MAX_EXAMPLE_EVENTS) continue;
             spans.put(name, new TagSpan(t.from(), Math.min(t.to(), MAX_EXAMPLE_EVENTS)));
         }
+        List<SolSegments.Segment> segments = new ArrayList<>();
+        for (SolSegments.Segment seg : timed.segments()) {
+            if (seg.from() >= MAX_EXAMPLE_EVENTS) continue;
+            segments.add(seg.to() <= MAX_EXAMPLE_EVENTS ? seg
+                    : new SolSegments.Segment(seg.kind(), seg.label(), seg.element(), seg.from(), MAX_EXAMPLE_EVENTS,
+                            seg.count(), seg.firstTs(), seg.lastTs(), seg.originalMs(), seg.replayedMs()));
+        }
         return new SolSequenceExample(entityId, names, spans, result.matched(), truncated,
-                timed.segments(), timestamps, timed.originalTotalMs(), timed.replayedTotalMs());
+                segments, timestamps, timed.originalTotalMs(), timed.replayedTotalMs());
     }
 
     private static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
@@ -378,7 +382,11 @@ public class SolMatchService {
                            Integer sourceStart, Integer sourceEnd,
                            Long medianOriginalMs, Long p90OriginalMs) {}
 
-    /** One example sequence for the examples pane. Spans index into {@code events}. */
+    /**
+     * One example sequence for the examples pane. Spans and segments index into {@code events}; when
+     * {@code truncated}, those starting past the cut are dropped and those crossing it end at it (a
+     * cut segment's {@code count} and times still describe the whole segment).
+     */
     public record SolSequenceExample(
             String entityId,
             List<String> events,

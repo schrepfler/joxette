@@ -119,6 +119,29 @@ class ScheduledMergeTest {
     }
 
     @Test
+    void interruptStopsARunOfEmptySessions() {
+        List<SessionStart> starts = new ArrayList<>();
+        Map<String, long[]> offs = new java.util.HashMap<>();
+        for (int i = 0; i < 1000; i++) {
+            starts.add(new SessionStart("e" + i, T0.plusSeconds(i)));
+            offs.put("e" + i, new long[] {});
+        }
+        FakeSource src = new FakeSource(starts, offs) {
+            @Override
+            public List<ScheduledMessage> schedule(SessionStart s, Duration startOffset) {
+                Thread.currentThread().interrupt(); // a cancel arriving while sessions load
+                return super.schedule(s, startOffset);
+            }
+        };
+        try {
+            assertThat(new ScheduledMerge(src, T0, 1.0, 100).hasNext()).isFalse();
+            assertThat(src.scheduleCalls.get()).isEqualTo(1);
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     void sessionBeforeWindowStartIsClampedToZero() {
         FakeSource src = new FakeSource(List.of(new SessionStart("a", T0.minusSeconds(9))),
                 Map.of("a", new long[] {0}));

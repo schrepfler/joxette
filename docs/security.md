@@ -25,6 +25,11 @@ view moves on or the page is left), which must stay a CORS-simple request and ca
 a key the browser does not hold. Every other mutation, including other verbs on that path,
 still requires the key (`ApiKeyAuthenticationIT`).
 
+The API-key filter also runs on the async dispatch of a streamed response
+(`shouldNotFilterAsyncDispatch` returns false): sessions are stateless, so the dispatch
+that completes a POST SSE/NDJSON stream (e.g. `/streams/{id}/replay-to-topic`) carries no
+authentication from the original request and would otherwise be denied.
+
 A missing/incorrect key on a mutating request gets a `401` RFC 7807
 `application/problem+json` body with `errorCode: ERR_UNAUTHORIZED` (see
 [`docs/error-handling.md`](error-handling.md)).

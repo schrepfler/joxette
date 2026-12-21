@@ -165,6 +165,12 @@ class SolMatchServiceBatchTest {
         assertThat(ex.events()).hasSize(SolMatchService.MAX_EXAMPLE_EVENTS);
         // The finale span starts beyond the cap → dropped from the example
         assertThat(ex.tags()).doesNotContainKey("finale");
+        // Segments are cut like the events: none starts past the cap, none ends past it
+        assertThat(ex.segments()).isNotEmpty()
+                .allSatisfy(seg -> assertThat(seg.to()).isLessThanOrEqualTo(SolMatchService.MAX_EXAMPLE_EVENTS))
+                .noneSatisfy(seg -> assertThat(seg.kind()).isEqualTo("tag"));
+        assertThat(ex.segments().getFirst().kind()).isEqualTo("prefix");
+        assertThat(ex.segments().getFirst().count()).isEqualTo(100);   // count/times describe the whole segment
         // …but it still counts toward the aggregate model
         assertThat(result.model()).anySatisfy(r -> {
             if (!r.gap() && "finale".equals(r.label())) assertThat(r.count()).isEqualTo(1);

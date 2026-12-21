@@ -43,6 +43,22 @@ class SolErrorsIT {
         assertThat(body.get("type")).isEqualTo("https://joxette.dev/problems/sol-parse");
     }
 
+    @ParameterizedTest(name = "query {0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"{}", "{\"query\":null}", "{\"query\":\"  \"}"})
+    @SuppressWarnings("unchecked")
+    void missingQueryIsValidation400(String json) {
+        Map<String, Object> body = rest.post()
+                .uri("http://localhost:" + port + "/v1/cassettes/entities/order/sol-examples")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(json)
+                .exchange((req, res) -> {
+                    assertThat(res.getStatusCode().value()).isEqualTo(400);
+                    return res.bodyTo(Map.class);
+                });
+        assertThat(body.get("errorCode")).isEqualTo("ERR_VALIDATION");
+        assertThat(String.valueOf(body.get("errors"))).contains("query");
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void wrongParamTypeIsParam400() {

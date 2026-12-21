@@ -72,8 +72,12 @@ public final class ScheduledMerge implements Iterator<ScheduledMessage> {
         return page.peek();
     }
 
+    /** Loads sessions due before the heap's head; stops early once the thread is interrupted (a cancel). */
     private void fill() {
         while (true) {
+            if (Thread.currentThread().isInterrupted()) {
+                return;
+            }
             SessionStart s = peekStart();
             if (s == null) {
                 return;

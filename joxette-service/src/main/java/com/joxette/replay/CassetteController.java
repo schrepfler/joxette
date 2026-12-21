@@ -2649,8 +2649,9 @@ public class CassetteController {
     public record SolExamplesRequest(
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "SOL query string",
-                example = "match home_page >> * >> search_page")
-            String query,
+                example = "match home_page >> * >> search_page",
+                requiredMode = io.swagger.v3.oas.annotations.media.Schema.RequiredMode.REQUIRED)
+            @jakarta.validation.constraints.NotBlank String query,
             Instant from,
             Instant to,
             @io.swagger.v3.oas.annotations.media.Schema(
@@ -2686,7 +2687,7 @@ public class CassetteController {
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
-        @ApiResponse(responseCode = "400", description = "SOL parse error or invalid entity type"),
+        @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION)"),
         @ApiResponse(responseCode = "404", description = "Entity type not found"),
         @ApiResponse(responseCode = "500", description = "Database error")
     })
