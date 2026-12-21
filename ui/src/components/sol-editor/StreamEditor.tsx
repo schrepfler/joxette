@@ -17,7 +17,7 @@ import { findPath, revealNode } from '../stream/sunburstLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
-import { PreviewFooter } from './PreviewFooter'
+import { PreviewFooter, nextScan } from './PreviewFooter'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
@@ -440,7 +440,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 onRow={setSessionRow} />
             </div>
           )}
-          <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} onLoadMore={() => setScan((n) => n + PAGE_SIZE)} />
+          <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} scan={scan} onLoadMore={() => setScan(nextScan)} />
         </div>
       </div>
 

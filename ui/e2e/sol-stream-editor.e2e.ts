@@ -77,7 +77,7 @@ async function setup(page: Page): Promise<Mock> {
   await page.route(`${API}/v1/cassettes/entities/order/message-types**`, (r) => r.fulfill({ json: { messageTypes: ['search', 'paid'] } }))
   await page.route(`${API}/v1/cassettes/entities/order/fields**`, (r) => r.fulfill({ json: { fields: ['$.id'] } }))
   await page.route(`${API}/v1/cassettes/entities/order/sol-fields`, (r) => r.fulfill({ json: { indexFields: [] } }))
-  await page.route(`${API}/v1/cassettes/entities/order/sol-examples`, (r) => {
+  await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
     const query = (r.request().postDataJSON() as { query: string }).query
     m.examples.push({ query, at: Date.now() - t0 })
     return r.fulfill({ json: examplesFor(query) })
