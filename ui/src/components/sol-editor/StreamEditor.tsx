@@ -16,9 +16,10 @@ import type { SeqElement, SeqView } from '../stream/sequenceLayout'
 import { findPath } from '../stream/sunburstLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
-import { elementRefFor, menuItems, nodeForSegment, type MenuContext } from './elementMenus'
+import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext } from './elementMenus'
 import { PreviewFooter } from './PreviewFooter'
 import { ResultTabs, type ResultTab } from './ResultTabs'
+import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
 import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
@@ -75,7 +76,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [scan, setScan] = useState(500)
   const [speed, setSpeed] = useState(1)
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
-  const [selected, setSelected] = useState<SeqElement | null>(null)
+  const [selected, setSelectedRaw] = useState<SeqElement | null>(null)
+  /** The session panel's row; null = the default (the first example with a replayed record). */
+  const [sessionRow, setSessionRow] = useState<number | 'merged' | null>(null)
+  const setSelected = (el: SeqElement | null) => {
+    setSelectedRaw(el)
+    if (el) setSessionRow(el.row)
+  }
   const [menu, setMenu] = useState<{ el: SeqElement; anchor: DOMRect } | null>(null)
   /** `element` is the target's pattern element number, used to find it again in a newer result. */
   const [timing, setTiming] = useState<{
@@ -130,6 +137,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     setMenu(null)
     setSunMenu(null)
     setSelected(null)
+    setSessionRow(null)
     setHighlight(null)
     setPathFilter(null)
     // Node ids are renumbered per result.
@@ -417,6 +425,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 }} emptyText={emptyText} />
             )}
           </ResultTabs>
+          {result && result.examples.length > 0 && (
+            <div style={{ maxHeight: '45%', overflow: 'auto', flexShrink: 0 }}>
+            <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && isStale(ctx)}
+              row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
+              onRow={setSessionRow} />
+            </div>
+          )}
           <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} />
         </div>
       </div>

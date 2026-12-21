@@ -225,6 +225,16 @@ describe('StreamEditor', () => {
     expect(text()).toBe(`${DEFAULT}\nfilter SEQ.entity_id != 'e-1'`)
   })
 
+  it('selectingARowShowsItsSession', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(['e1', 'e2'])) })
+    expect(screen.getByText('e1 · how it replays')).toBeTruthy()
+    const list = screen.getByRole('list', { name: 'Sequence elements' })
+    fireEvent.click(within(list).getByRole('button', { name: 'entity e2' }))
+    expect(screen.getByText('e2 · how it replays')).toBeTruthy()
+  })
+
   it('shows the empty text when the window has no sequences', async () => {
     await setup()
     await advance(300)

@@ -1,0 +1,185 @@
+// The session panel: how one example session (or all of them merged) replays. A recorded and a
+// replayed track joined by warp bands, a playhead with playback, a dry-run log and a segment table.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { SolSequenceExample } from '../../api/client'
+import type { SolTagColor } from '../sol-colors'
+import { compactDuration } from '../stream/streamDraw'
+import '../stream/stream.css'
+import { NOTHING_TO_PLAY, dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands } from './scrubber'
+
+const W = 1000
+const REC_Y = 4
+const REP_Y = 64
+const TRACK_H = 24
+
+const clock = (ms: number) => {
+  const s = Math.floor(Math.max(ms, 0) / 1000)
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+
+const btn = {
+  font: 'inherit', fontSize: 13, padding: '4px 12px', border: '1px solid var(--rule)',
+  background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
+} as const
+const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
+const cell = { padding: '2px 8px', textAlign: 'left' } as const
+
+export interface SessionPanelProps {
+  examples: SolSequenceExample[]
+  row: number | 'merged'
+  onRow(r: number | 'merged'): void
+  tagColors: Record<string, SolTagColor>
+  speed: number
+  dimmed: boolean
+}
+
+export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }: SessionPanelProps) {
+  const merged = row === 'merged'
+  const ex = merged ? null : examples[row] ?? examples[0] ?? null
+
+  const schedule = useMemo(
+    () => merged ? mergedSchedule(examples, speed) : ex ? sessionSchedule(ex) : [],
+    [merged, examples, speed, ex])
+  const bands = useMemo(() => ex ? warpBands(ex, tagColors) : [], [ex, tagColors])
+  const total = merged ? schedule.reduce((m, e) => Math.max(m, e.atMs), 0) : ex?.replayedTotalMs ?? 0
+
+  const [playhead, setPlayhead] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const head = useRef(0)
+  const at = Math.min(playhead, total)
+  head.current = at
+
+  // A different session (or a new result) starts again from 0.
+  useEffect(() => { setPlaying(false); setPlayhead(0) }, [row, examples])
+
+  useEffect(() => {
+    if (!playing) return
+    let raf = 0
+    let last = performance.now()
+    const tick = () => {
+      const t = performance.now()
+      const next = Math.min(head.current + (t - last), total)
+      last = t
+      head.current = next
+      setPlayhead(next)
+      if (next >= total) setPlaying(false)
+      else raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [playing, total])
+
+  if (examples.length === 0) return null
+
+  const log = dryRunLog(schedule, at)
+  const recTotal = ex?.originalTotalMs ?? 0
+  const recX = (ms: number) => (recTotal > 0 ? (ms / recTotal) * W : 0)
+  const repX = (ms: number) => (total > 0 ? (ms / total) * W : 0)
+  const title = merged ? `All ${examples.length}, merged` : `${ex!.entityId} · how it replays`
+  const nothing = total <= 0
+  const who = (atMs: number, event: string) => schedule.find((s) => s.atMs === atMs && s.event === event)?.entityId
+
+  return (
+    <section data-testid="session-panel" data-stale={dimmed ? 'true' : undefined} aria-label="Session replay"
+      style={{ display: 'grid', gap: 8, padding: 8, borderTop: '1px solid var(--rule)', opacity: dimmed ? 0.65 : 1 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: 13 }}>{title}</strong>
+        <select className="jx-input-box" aria-label="Session" value={merged ? 'merged' : String(row)}
+          onChange={(e) => onRow(e.target.value === 'merged' ? 'merged' : Number(e.target.value))}>
+          {examples.map((x, i) => <option key={i} value={String(i)}>{x.entityId}</option>)}
+          <option value="merged">{`All ${examples.length}, merged`}</option>
+        </select>
+        <button type="button" style={btn} aria-label={playing ? 'Pause preview' : 'Play preview'}
+          disabled={nothing} title={nothing ? NOTHING_TO_PLAY : undefined}
+          onClick={() => {
+            if (playing) { setPlaying(false); return }
+            if (head.current >= total) { head.current = 0; setPlayhead(0) }
+            setPlaying(true)
+          }}>{playing ? 'Pause' : 'Play'}</button>
+        <span style={{ ...hint, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
+          {`${clock(at)} / ${clock(total)}`}
+        </span>
+      </div>
+
+      {!merged && <div style={hint}>{`Recorded · ${compactDuration(recTotal)}`}</div>}
+      <div style={{ position: 'relative' }}>
+        <svg viewBox={`0 0 ${W} 92`} preserveAspectRatio="none" width="100%" height={92} role="img"
+          aria-label={merged ? 'Replayed track of every session' : 'Recorded and replayed tracks'}>
+          {!merged && bands.map((b, i) => (
+            <g key={i}>
+              <polygon fill={b.colour.strong} fillOpacity={0.18}
+                points={`${recX(b.rec0)},${REC_Y + TRACK_H} ${recX(b.rec1)},${REC_Y + TRACK_H} ${repX(b.rep1)},${REP_Y} ${repX(b.rep0)},${REP_Y}`} />
+              <rect x={recX(b.rec0)} y={REC_Y} width={Math.max(recX(b.rec1) - recX(b.rec0), 0)} height={TRACK_H} fill={b.colour.strong}>
+                <title>{b.label}</title>
+              </rect>
+              <rect x={repX(b.rep0)} y={REP_Y} width={Math.max(repX(b.rep1) - repX(b.rep0), 0)} height={TRACK_H} fill={b.colour.strong}>
+                <title>{b.label}</title>
+              </rect>
+            </g>
+          ))}
+          {merged && <rect x={0} y={REP_Y} width={W} height={TRACK_H} style={{ fill: 'var(--surface-sunken, var(--rule))' }} />}
+          {merged && schedule.map((e, i) => (
+            <line key={i} x1={repX(e.atMs)} x2={repX(e.atMs)} y1={REP_Y} y2={REP_Y + TRACK_H}
+              style={{ stroke: 'var(--ink-secondary)' }} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+          ))}
+          {!merged && (
+            <line data-testid="recorded-line" x1={recX(recordedAt(bands, at))} x2={recX(recordedAt(bands, at))}
+              y1={REC_Y} y2={REC_Y + TRACK_H} strokeDasharray="4 3" strokeWidth={2} vectorEffect="non-scaling-stroke"
+              style={{ stroke: 'var(--ink-primary)' }} />
+          )}
+          <line x1={repX(at)} x2={repX(at)} y1={REP_Y - 4} y2={REP_Y + TRACK_H + 4} strokeWidth={2}
+            vectorEffect="non-scaling-stroke" style={{ stroke: 'var(--ink-primary)' }} />
+        </svg>
+        <input type="range" aria-label="Playhead" min={0} max={total} step={100} value={at}
+          onChange={(e) => { setPlaying(false); head.current = Number(e.target.value); setPlayhead(Number(e.target.value)) }}
+          className="sv-playhead" style={{ position: 'absolute', left: 0, top: REP_Y, width: '100%', height: TRACK_H, margin: 0, opacity: 0.01, cursor: 'ew-resize' }} />
+      </div>
+      <div style={hint}>{`Replayed · ${compactDuration(total)}`}</div>
+
+      <div role="log" aria-live="off" aria-label="At the playhead (dry run, nothing reaches Kafka)"
+        title="At the playhead (dry run, nothing reaches Kafka)"
+        style={{ display: 'grid', gap: 2, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
+        {log.length === 0 && <span style={hint}>Nothing at the playhead</span>}
+        {log.map((r, i) => (
+          <div key={i} data-status={r.status} data-event={r.event} data-entity={who(r.atMs, r.event)}
+            style={{ display: 'flex', gap: 8, color: r.status === 'sent' ? 'var(--ink-primary)' : 'var(--ink-secondary)' }}>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{compactDuration(r.atMs)}</span>
+            <span>{r.event}</span>
+            {merged && <span>{who(r.atMs, r.event)}</span>}
+            <span>{r.where}</span>
+            <span>{r.status === 'next' ? `next ${r.note}` : r.status === 'not-sent' ? 'not sent' : 'sent'}{r.status !== 'next' && r.note ? ` · ${r.note}` : ''}</span>
+          </div>
+        ))}
+      </div>
+
+      {ex && (
+        <table style={{ borderCollapse: 'collapse', fontSize: 12 }}>
+          <thead>
+            <tr style={{ color: 'var(--ink-secondary)' }}>
+              <th style={cell}>Segment</th><th style={cell}>Events</th><th style={cell}>Recorded</th><th style={cell}>Replayed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {bands.map((b, i) => {
+              const seg = b.segment === null ? null : ex.segments[b.segment]
+              return (
+                <tr key={i} style={{ borderTop: '1px solid var(--rule)' }}>
+                  <td style={cell}>{b.label}</td>
+                  <td style={cell}>{seg ? seg.to - seg.from : ex.events.length}</td>
+                  <td style={cell}>{compactDuration(b.rec1 - b.rec0)}</td>
+                  <td style={cell}>{compactDuration(b.rep1 - b.rep0)}</td>
+                </tr>
+              )
+            })}
+            <tr style={{ borderTop: '1px solid var(--rule)', fontWeight: 600 }}>
+              <td style={cell}>Total</td>
+              <td style={cell}>{bands.reduce((n, b) => n + (b.segment === null ? ex.events.length : ex.segments[b.segment].to - ex.segments[b.segment].from), 0)}</td>
+              <td style={cell}>{compactDuration(ex.originalTotalMs)}</td>
+              <td style={cell}>{compactDuration(ex.replayedTotalMs)}</td>
+            </tr>
+          </tbody>
+        </table>
+      )}
+    </section>
+  )
+}
