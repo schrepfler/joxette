@@ -644,6 +644,90 @@ public class EntityReplayService implements EntityCassetteSource {
     }
 
     // -------------------------------------------------------------------------
+    // Session starts / window counts (SOL replay streams)
+    // -------------------------------------------------------------------------
+
+    /** An entity and the timestamp of its first message inside a window. */
+    public record SessionStart(String entityId, Instant firstTs) {}
+
+    /** Distinct entities and rows inside a window. */
+    public record WindowCount(long entities, long messages) {}
+
+    private static boolean isMissingTable(DataAccessException e) {
+        String m = String.valueOf(e.getMessage());
+        return m.contains("does not exist") && m.contains("Table");
+    }
+
+    /**
+     * Entities with at least one message in {@code [from, to)} (null = unbounded), ordered
+     * by (first timestamp in the window, entity id) ascending, keyset-paged after
+     * {@code after} ({@code null} = from the beginning). A missing entity table gives an
+     * empty list.
+     */
+    public List<SessionStart> sessionStarts(
+            String entityType, Instant from, Instant to, SessionStart after, int limit
+    ) throws SQLException {
+        validateEntityType(entityType);
+        List<Object> binds = new ArrayList<>();
+        StringBuilder sql = new StringBuilder(
+                "SELECT entity_id, MIN(kafka_timestamp) AS first_ts FROM lake.main.entity_")
+                .append(entityType).append(" WHERE 1=1");
+        appendWindow(sql, binds, from, to);
+        sql.append(" GROUP BY entity_id");
+        if (after != null) {
+            sql.append(" HAVING (MIN(kafka_timestamp) > ? OR (MIN(kafka_timestamp) = ? AND entity_id > ?))");
+            OffsetDateTime a = OffsetDateTime.ofInstant(after.firstTs(), ZoneOffset.UTC);
+            binds.add(a);
+            binds.add(a);
+            binds.add(after.entityId());
+        }
+        sql.append(" ORDER BY first_ts ASC, entity_id ASC LIMIT ").append(Math.max(limit, 0));
+        synchronized (duckDB) {
+            try {
+                return dsl.fetch(sql.toString(), binds.toArray()).stream()
+                        .map(r -> new SessionStart(r.get("entity_id", String.class),
+                                r.get("first_ts", OffsetDateTime.class).toInstant()))
+                        .toList();
+            } catch (DataAccessException e) {
+                if (isMissingTable(e)) return List.of();
+                throw e;
+            }
+        }
+    }
+
+    /** Distinct entities and rows in {@code [from, to)} (null = unbounded); (0, 0) when the table is missing. */
+    public WindowCount countWindow(String entityType, Instant from, Instant to) throws SQLException {
+        validateEntityType(entityType);
+        List<Object> binds = new ArrayList<>();
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(DISTINCT entity_id) AS entities, COUNT(*) AS messages FROM lake.main.entity_")
+                .append(entityType).append(" WHERE 1=1");
+        appendWindow(sql, binds, from, to);
+        synchronized (duckDB) {
+            try {
+                var r = dsl.fetchOne(sql.toString(), binds.toArray());
+                return r == null ? new WindowCount(0, 0)
+                        : new WindowCount(((Number) r.get("entities")).longValue(),
+                                          ((Number) r.get("messages")).longValue());
+            } catch (DataAccessException e) {
+                if (isMissingTable(e)) return new WindowCount(0, 0);
+                throw e;
+            }
+        }
+    }
+
+    private static void appendWindow(StringBuilder sql, List<Object> binds, Instant from, Instant to) {
+        if (from != null) {
+            sql.append(" AND kafka_timestamp >= ?");
+            binds.add(OffsetDateTime.ofInstant(from, ZoneOffset.UTC));
+        }
+        if (to != null) {
+            sql.append(" AND kafka_timestamp < ?");
+            binds.add(OffsetDateTime.ofInstant(to, ZoneOffset.UTC));
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Entity stats
     // -------------------------------------------------------------------------
 
