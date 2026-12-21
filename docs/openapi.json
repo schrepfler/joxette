@@ -6,11 +6,23 @@
     "version" : "0.1.0"
   },
   "tags" : [ {
-    "name" : "Stream Timeline",
-    "description" : "Density, events and live follow over recorded topics or one entity, for the unified stream timeline. Reads the cassettes on a duplicated connection with a 10 s timeout."
-  }, {
     "name" : "Catalog",
     "description" : "Ad-hoc SQL execution against the embedded DuckDB catalog. Intended for diagnostics and exploration."
+  }, {
+    "name" : "Configuration",
+    "description" : "Effective runtime configuration and live domain summary for operator diagnostics."
+  }, {
+    "name" : "Exports",
+    "description" : "Async bulk entity export API"
+  }, {
+    "name" : "Observability",
+    "description" : "Liveness probe and observability endpoints for monitoring the Joxette recording pipeline."
+  }, {
+    "name" : "Compaction",
+    "description" : "Manage DuckLake compaction runs that merge small Parquet files to reduce read amplification."
+  }, {
+    "name" : "Stream Timeline",
+    "description" : "Density, events and live follow over recorded topics or one entity, for the unified stream timeline. Reads the cassettes on a duplicated connection with a 10 s timeout."
   }, {
     "name" : "Streams",
     "description" : "CRUD for named derived stream definitions. Each definition stores source filters, optional SOL sequence processing, a transform pipeline, and an output mode under a reusable slug."
@@ -21,23 +33,14 @@
     "name" : "Reroute",
     "description" : "Rebuild a topic's entity rows, message types and metadata under the rules saved now."
   }, {
-    "name" : "Configuration",
-    "description" : "Effective runtime configuration and live domain summary for operator diagnostics."
-  }, {
     "name" : "Cassette Replay",
     "description" : "Replay recorded Kafka messages stored in DuckLake. Replay endpoints support three response formats via the Accept header: application/json (cursor-paginated), text/event-stream (SSE), and application/x-ndjson (streaming). All replay endpoints support optional start_at / start_delay_ms parameters for scheduled delivery."
   }, {
-    "name" : "Exports",
-    "description" : "Async bulk entity export API"
+    "name" : "SOL recipes",
+    "description" : "Reusable SOL snippet templates with typed {{name:type}} placeholders."
   }, {
     "name" : "Transform Presets",
     "description" : "CRUD for named transform pipelines. Presets can be referenced by name in replay requests using the `transform_preset` query parameter, avoiding repetition of large pipeline JSON."
-  }, {
-    "name" : "Observability",
-    "description" : "Liveness probe and observability endpoints for monitoring the Joxette recording pipeline."
-  }, {
-    "name" : "Compaction",
-    "description" : "Manage DuckLake compaction runs that merge small Parquet files to reduce read amplification."
   }, {
     "name" : "Telemetry",
     "description" : "Metric series, traces and the flow map, read from the joxette-telemetry lake over Quack. Every endpoint answers 503 (ERR_UPSTREAM_UNAVAILABLE) when telemetry reads are disabled or the lake is unreachable."
@@ -614,6 +617,86 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/sol-recipes/{id}" : {
+      "get" : {
+        "tags" : [ "SOL recipes" ],
+        "summary" : "Get a recipe",
+        "operationId" : "getSolRecipe",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolRecipe"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put" : {
+        "tags" : [ "SOL recipes" ],
+        "summary" : "Replace a saved recipe",
+        "operationId" : "updateSolRecipe",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/RecipeUpdate"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolRecipe"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete" : {
+        "tags" : [ "SOL recipes" ],
+        "summary" : "Delete a saved recipe",
+        "operationId" : "deleteSolRecipe",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK"
           }
         }
       }
@@ -1346,7 +1429,7 @@
       "post" : {
         "tags" : [ "Streams" ],
         "summary" : "Replay a named stream into Kafka on its SOL schedule (SSE)",
-        "description" : "Loads each entity session of the stream, reshapes it with the stream's SOL program (bound with `params`), and produces the surviving messages at the times the SOL schedule gives them (`pace`, else the recorded gap / `speed`) — the same schedule as the editor preview. Per message, the stream's stored `transform` steps run first, then the request's `transforms` (field substitutions, then restamp = replay start + the message's scheduled offset). The entity is the request's `entityId`, else the stream's; with neither the replay is type-wide and needs a window (`from`/`to`, else the stream's `source.from/to`) of at most 31 days, sessions starting at their first message's offset from `from`. Streams `ReplayProgress` events; the last has `status: completed`. A client disconnect cancels the replay.",
+        "description" : "Loads each entity session of the stream, reshapes it with the stream's SOL program (bound with `params`), and produces the surviving messages at the times the SOL schedule gives them (`pace`, else the recorded gap / `speed`) — the same schedule as the editor preview. Per message, the stream's stored `transform` steps run first, then the request's `transforms` (field substitutions, then restamp = replay start + the message's scheduled offset). The entity is the request's `entityId`, else the stream's; with neither the replay is type-wide and needs a window (`from`/`to`, else the stream's `source.from/to`) of at most 31 days, sessions starting at their first message's offset from the earliest session start in the window (so the first message goes out at once). Only rows of the stream's `source.messageTypes` count, for session starts as for the sequences. Streams `ReplayProgress` events; the last has `status: completed`. A client disconnect cancels the replay: while the replay waits for its next message a `:heartbeat` comment is written every 15 s, and a failed write stops it. A failure after the stream opened ends it with an `event: error` frame (ProblemDetail payload).",
         "operationId" : "replayStreamToTopic",
         "parameters" : [ {
           "name" : "id",
@@ -1390,7 +1473,7 @@
             }
           },
           "400" : {
-            "description" : "Stream output not `events`, solOutput not `events`, `source.lastN`, `source.dedup` other than offset, type-wide replay without a window of at most 31 days, `speed <= 0`, an `entityId` other than the stream's (ERR_VALIDATION); bad `params` (ERR_SOL_PARAM); a stored SOL text that does not parse (ERR_SOL_PARSE)",
+            "description" : "Stream output not `events`, solOutput not `events`, `source.lastN`, `source.dedup` other than offset, type-wide replay without a window of at most 31 days, `speed <= 0`, an `entityId` other than the stream's, `partitionStrategy: PRESERVE` with a source and target topic of different partition counts (ERR_VALIDATION); bad `params` (ERR_SOL_PARAM); a stored SOL text that does not parse (ERR_SOL_PARSE)",
             "content" : {
               "application/problem+json" : { }
             }
@@ -1399,6 +1482,118 @@
             "description" : "Stream not found",
             "content" : {
               "application/problem+json" : { }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streams/{id}/replay-estimate" : {
+      "post" : {
+        "tags" : [ "Streams" ],
+        "summary" : "Estimate how many entities and messages a stream replay covers, and how long it takes",
+        "description" : "Validates exactly like replay-to-topic, then counts the window (`entities`, and `messages` = recorded rows of the stream's `source.messageTypes` before SOL, both exact) and times the first min(entities, 500) sessions by start on the same schedule the replay uses: `sampledMatched` of the `sampledEntities` examined would send a message, the last one `replayedMs` after the start. `sampled` is true when the window has more than 500 entities. Target fields (`targetTopic`, `topicMappings`, `partitionStrategy`, `transforms`) are ignored. Sends nothing.",
+        "operationId" : "estimateStreamReplay",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "description" : "Stream id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          },
+          "example" : "order-lifecycle"
+        }, {
+          "name" : "speed",
+          "in" : "query",
+          "description" : "Real-time multiplier for recorded gaps",
+          "required" : false,
+          "schema" : {
+            "type" : "number",
+            "format" : "double",
+            "default" : 1.0
+          },
+          "example" : 1.0
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/StreamReplayRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "The estimate",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ReplayEstimate"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "As for replay-to-topic (ERR_VALIDATION, ERR_SOL_PARAM, ERR_SOL_PARSE)",
+            "content" : {
+              "application/problem+json" : { }
+            }
+          },
+          "404" : {
+            "description" : "Stream not found",
+            "content" : {
+              "application/problem+json" : { }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sol-recipes" : {
+      "get" : {
+        "tags" : [ "SOL recipes" ],
+        "summary" : "List recipes (built-ins first, then saved by name)",
+        "operationId" : "listSolRecipes",
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/SolRecipe"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post" : {
+        "tags" : [ "SOL recipes" ],
+        "summary" : "Save a recipe",
+        "description" : "The template is validated with sample substitutions (400 ERR_SOL_PARSE / ERR_VALIDATION); 409 on an existing or builtin- id.",
+        "operationId" : "createSolRecipe",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/RecipeRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolRecipe"
+                }
+              }
             }
           }
         }
@@ -2924,7 +3119,7 @@
             }
           },
           "400" : {
-            "description" : "SOL parse error or invalid entity type",
+            "description" : "SOL parse error (ERR_SOL_PARSE), a missing or blank `query` or invalid entity type (ERR_VALIDATION)",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -8309,6 +8504,74 @@
           }
         }
       },
+      "RecipeUpdate" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "minLength" : 1
+          },
+          "template" : {
+            "type" : "string",
+            "minLength" : 1
+          },
+          "appliesTo" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "name", "template" ]
+      },
+      "Placeholder" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "type" : {
+            "type" : "string"
+          }
+        }
+      },
+      "SolRecipe" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "template" : {
+            "type" : "string"
+          },
+          "appliesTo" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "placeholders" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Placeholder"
+            }
+          },
+          "builtIn" : {
+            "type" : "boolean"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
       "UpdateEntityRequest" : {
         "type" : "object",
         "properties" : {
@@ -9410,6 +9673,59 @@
             "description" : "Error detail when status=failed; null otherwise"
           }
         }
+      },
+      "ReplayEstimate" : {
+        "type" : "object",
+        "properties" : {
+          "entities" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "messages" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "sampledEntities" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "sampledMatched" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "replayedMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "sampled" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "RecipeRequest" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "minLength" : 1,
+            "pattern" : "^[a-z][a-z0-9_-]*$"
+          },
+          "name" : {
+            "type" : "string",
+            "minLength" : 1
+          },
+          "template" : {
+            "type" : "string",
+            "minLength" : 1
+          },
+          "appliesTo" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        },
+        "required" : [ "id", "name", "template" ]
       },
       "Expected" : {
         "type" : "object",
@@ -11164,7 +11480,8 @@
           "query" : {
             "type" : "string",
             "description" : "SOL query string",
-            "example" : "match home_page >> * >> search_page"
+            "example" : "match home_page >> * >> search_page",
+            "minLength" : 1
           },
           "from" : {
             "type" : "string",
@@ -11201,7 +11518,8 @@
               "type" : "string"
             }
           }
-        }
+        },
+        "required" : [ "query" ]
       },
       "ModelRow" : {
         "type" : "object",
