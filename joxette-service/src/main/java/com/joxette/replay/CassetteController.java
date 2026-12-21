@@ -138,6 +138,8 @@ public class CassetteController {
     private final StateFoldService          stateFoldService;
     private final DiffService               diffService;
     private final TimelineService           timelineService;
+    private final ReplaySseLauncher         sseLauncher;
+    private final ReplayTargetTopics        targetTopics;
     private final PortraitService           portraitService;
 
     public CassetteController(
@@ -189,6 +191,8 @@ public class CassetteController {
         this.diffService              = diffService;
         this.timelineService          = timelineService;
         this.portraitService          = portraitService;
+        this.sseLauncher              = new ReplaySseLauncher(replayCoordinator, actorSystem, vtExecutor);
+        this.targetTopics             = new ReplayTargetTopics(kafkaTopicAdmin, configRepository);
     }
 
     /**
@@ -267,41 +271,7 @@ public class CassetteController {
             String sourceTopic,
             String targetTopic,
             ReplayCoordinatorActor.ReplayWork work) {
-
-        org.springframework.web.servlet.mvc.method.annotation.SseEmitter emitter =
-                new org.springframework.web.servlet.mvc.method.annotation.SseEmitter(0L);
-
-        // Ask the coordinator to start; it assigns the id and replies.
-        String replayId = org.apache.pekko.actor.typed.javadsl.AskPattern.<ReplayCoordinatorActor.Cmd, String>ask(
-                replayCoordinator,
-                replyTo -> new ReplayCoordinatorActor.StartReplay(
-                        sourceTopic, targetTopic, null,
-                        // Wrap the work so progress also feeds the SSE emitter
-                        progressSink -> {
-                            work.run(p -> {
-                                progressSink.accept(p);
-                                try {
-                                    emitter.send(org.springframework.web.servlet.mvc.method.annotation.SseEmitter.event()
-                                            .data(p)
-                                            .build());
-                                } catch (java.io.IOException e) {
-                                    throw new java.io.UncheckedIOException(e);
-                                }
-                            });
-                            emitter.complete();
-                        },
-                        vtExecutor, replyTo),
-                ReplayCoordinatorActor.ASK_TIMEOUT,
-                actorSystem.scheduler()
-        ).toCompletableFuture().join();
-
-        // Client disconnect → cancel the VT via the coordinator
-        Runnable cancel = () -> replayCoordinator.tell(new ReplayCoordinatorActor.CancelReplay(replayId));
-        emitter.onCompletion(cancel);
-        emitter.onError(t -> cancel.run());
-        emitter.onTimeout(cancel);
-
-        return emitter;
+        return sseLauncher.start(sourceTopic, targetTopic, work);
     }
 
     /**
@@ -329,20 +299,7 @@ public class CassetteController {
      */
     private void ensureAllMappedTargetsForEntity(ReplayToTopicRequest req, String entityType)
             throws java.sql.SQLException {
-        var sources = configRepository.listSources(entityType);
-        Set<String> effectiveTargets = new LinkedHashSet<>();
-        for (var src : sources) {
-            effectiveTargets.add(ReplayEngine.resolveTargetTopic(req, src.topic()));
-        }
-        int maxPartitions = sources.stream()
-                .mapToInt(s -> kafkaTopicAdmin.partitionCount(null, s.topic()))
-                .max()
-                .orElse(1);
-        for (String target : effectiveTargets) {
-            if (!kafkaTopicAdmin.exists(null, target)) {
-                kafkaTopicAdmin.createTopic(null, target, maxPartitions, (short) 1);
-            }
-        }
+        targetTopics.ensureForEntity(req, entityType);
     }
 
     // =========================================================================
