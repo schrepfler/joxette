@@ -29,12 +29,17 @@ public final class SolEngine {
         // Captured right after each MATCH rather than read off the final MATCHED tag:
         // a later REPLACE can shrink MATCHED to nothing without undoing the match.
         boolean matched = false;
+        int matchOperation = -1;
+        List<SolResult.ElementSpan> elementSpans = List.of();
         recomputeDt(input);
 
-        for (SolOperation op : operations) {
+        List<SolResult.ElementSpan> spansOut = new ArrayList<>();
+        for (int opIndex = 0; opIndex < operations.size(); opIndex++) {
+            SolOperation op = operations.get(opIndex);
+            spansOut.clear();
             state = switch (op) {
-                case MatchOp m      -> applyMatch(m, state, false);
-                case MatchSplitOp m -> applyMatch(new MatchOp(m.pattern(), m.condition()), state, true);
+                case MatchOp m      -> applyMatch(m, state, false, spansOut);
+                case MatchSplitOp m -> applyMatch(new MatchOp(m.pattern(), m.condition()), state, true, spansOut);
                 case FilterOp f     -> applyFilter(f, state);
                 case SetOp s        -> applySet(s, state);
                 case ReplaceOp r    -> applyReplace(r, state);
@@ -42,6 +47,8 @@ public final class SolEngine {
             };
             if (op instanceof MatchOp || op instanceof MatchSplitOp) {
                 matched = state.tags().containsKey("MATCHED") && !state.tags().get("MATCHED").isEmpty();
+                matchOperation = opIndex;
+                elementSpans = List.copyOf(spansOut);
             }
             // Drop sequences that were filtered to null
             state = new State(
@@ -65,14 +72,17 @@ public final class SolEngine {
         }
         recomputeDt(finalSeq);
 
-        return new SolResult(finalSeq, state.tags(), matched, List.copyOf(state.nulls()));
+        return new SolResult(finalSeq, state.tags(), matched, List.copyOf(state.nulls()),
+                matchOperation, elementSpans);
     }
 
     // -----------------------------------------------------------------------
     // MATCH / MATCH SPLIT
     // -----------------------------------------------------------------------
 
-    private static State applyMatch(MatchOp op, State state, boolean split) {
+    /** {@code spansOut} receives the element spans of the last sequence that matched. */
+    private static State applyMatch(MatchOp op, State state, boolean split,
+                                    List<SolResult.ElementSpan> spansOut) {
         List<Sequence> out   = new ArrayList<>();
         Map<String, Tag> lastTags = new LinkedHashMap<>();
         List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
@@ -81,11 +91,13 @@ public final class SolEngine {
             EvalContext ctx = new EvalContext(seq, new LinkedHashMap<>());
 
             if (!split) {
-                Optional<Map<String, Tag>> match =
-                        MatchEngine.findFirst(seq, op.pattern(), op.condition(), 0, ctx);
+                Optional<MatchEngine.MatchResult> match =
+                        MatchEngine.findFirstMatch(seq, op.pattern(), op.condition(), 0, ctx);
                 nulls.addAll(ctx.unexpectedNulls());
                 if (match.isPresent()) {
-                    lastTags.putAll(match.get());
+                    lastTags.putAll(match.get().tags());
+                    spansOut.clear();
+                    spansOut.addAll(match.get().spans());
                     out.add(seq);
                 } else {
                     lastTags.put("MATCHED", new Tag("MATCHED", 0, 0)); // unmatched
@@ -98,6 +110,8 @@ public final class SolEngine {
                 if (occurrences.isEmpty()) {
                     out.add(seq);
                 } else {
+                    spansOut.clear();
+                    spansOut.addAll(occurrences.getFirst().spans());
                     int splitCount = occurrences.size();
                     int prev = 0;
                     for (int i = 0; i < splitCount; i++) {

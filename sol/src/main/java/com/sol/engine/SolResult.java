@@ -19,8 +19,22 @@ public record SolResult(
         Sequence sequence,
         Map<String, Tag> tags,
         boolean matched,
-        List<UnexpectedNull> unexpectedNulls
+        List<UnexpectedNull> unexpectedNulls,
+        int matchOperation,
+        List<ElementSpan> elementSpans
 ) {
+
+    public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
+                     List<UnexpectedNull> unexpectedNulls) {
+        this(sequence, tags, matched, unexpectedNulls, -1, List.of());
+    }
+
+    /**
+     * The events one pattern element matched: {@code element} indexes the match
+     * operation's {@code pattern()} (anchors included), {@code [from, to)} the sequence as it
+     * stood right after that match. A zero-count element has {@code from == to}.
+     */
+    public record ElementSpan(int element, int from, int to) {}
 
     /** Returns the events of the named tag, or an empty list if the tag does not exist. */
     public List<Event> tagEvents(String tagName) {

@@ -41,11 +41,21 @@ final class MatchEngine {
             Expr condition,
             int startIndex,
             EvalContext ctx) {
+        return findFirstMatch(seq, pattern, condition, startIndex, ctx).map(MatchResult::tags);
+    }
+
+    /** Like {@link #findFirst}, also returning each pattern element's span. */
+    static Optional<MatchResult> findFirstMatch(
+            Sequence seq,
+            List<PatternElement> pattern,
+            Expr condition,
+            int startIndex,
+            EvalContext ctx) {
 
         int n = seq.size();
         // Try every possible start position
         for (int anchor = startIndex; anchor <= n; anchor++) {
-            Optional<Map<String, Tag>> result = tryMatch(seq, pattern, condition, anchor, ctx);
+            Optional<MatchResult> result = tryMatch(seq, pattern, condition, anchor, ctx);
             if (result.isPresent()) return result;
         }
         return Optional.empty();
@@ -68,11 +78,11 @@ final class MatchEngine {
         while (searchFrom <= n) {
             boolean found = false;
             for (int anchor = searchFrom; anchor <= n; anchor++) {
-                Optional<Map<String, Tag>> result = tryMatch(seq, pattern, condition, anchor, ctx);
+                Optional<MatchResult> result = tryMatch(seq, pattern, condition, anchor, ctx);
                 if (result.isPresent()) {
-                    Map<String, Tag> tags = result.get();
+                    Map<String, Tag> tags = result.get().tags();
                     int end = matchedEnd(tags);
-                    results.add(new MatchOccurrence(anchor, end, tags));
+                    results.add(new MatchOccurrence(anchor, end, tags, result.get().spans()));
                     searchFrom = Math.max(anchor + 1, end); // no overlaps
                     found = true;
                     break;
@@ -85,7 +95,10 @@ final class MatchEngine {
 
     // -----------------------------------------------------------------------
 
-    record MatchOccurrence(int startIndex, int endIndex, Map<String, Tag> tags) {}
+    record MatchOccurrence(int startIndex, int endIndex, Map<String, Tag> tags,
+                           List<SolResult.ElementSpan> spans) {}
+
+    record MatchResult(Map<String, Tag> tags, List<SolResult.ElementSpan> spans) {}
 
     // -----------------------------------------------------------------------
     // Core recursive matching
@@ -95,7 +108,7 @@ final class MatchEngine {
      * Attempts a match rooted at {@code anchor} (index of first consumed event).
      * Returns populated tag map on success, empty on failure.
      */
-    private static Optional<Map<String, Tag>> tryMatch(
+    private static Optional<MatchResult> tryMatch(
             Sequence seq,
             List<PatternElement> pattern,
             Expr condition,
@@ -103,9 +116,11 @@ final class MatchEngine {
             EvalContext ctx) {
 
         // Filter to non-anchor elements only (START/END anchors are position checks)
-        List<PatternElement> elems = pattern.stream()
-                .filter(e -> e.anchor() == null)
-                .toList();
+        List<PatternElement> elems = new ArrayList<>();
+        List<Integer> elemIndex = new ArrayList<>(); // position of each in the full pattern
+        for (int i = 0; i < pattern.size(); i++) {
+            if (pattern.get(i).anchor() == null) { elems.add(pattern.get(i)); elemIndex.add(i); }
+        }
 
         boolean needStart = pattern.stream().anyMatch(e -> e.anchor() == Anchor.START);
         boolean needEnd   = pattern.stream().anyMatch(e -> e.anchor() == Anchor.END);
@@ -113,7 +128,8 @@ final class MatchEngine {
         if (needStart && anchor != 0) return Optional.empty();
 
         Map<String, Tag> tags = new LinkedHashMap<>();
-        int pos = matchElements(seq, elems, 0, anchor, tags, ctx);
+        List<SolResult.ElementSpan> spans = new ArrayList<>();
+        int pos = matchElements(seq, elems, elemIndex, 0, anchor, tags, spans, ctx);
 
         if (pos < 0) return Optional.empty();
         if (needEnd && pos != seq.size()) return Optional.empty();
@@ -128,7 +144,13 @@ final class MatchEngine {
             condCtx.unexpectedNulls().forEach(u -> ctx.recordNull(u.location(), u.reason()));
         }
 
-        return Optional.of(buildCombinedTags(seq, tags, anchor, pos));
+        for (int i = 0; i < pattern.size(); i++) {
+            Anchor a = pattern.get(i).anchor();
+            if (a == Anchor.START) spans.add(new SolResult.ElementSpan(i, anchor, anchor));
+            if (a == Anchor.END)   spans.add(new SolResult.ElementSpan(i, pos, pos));
+        }
+        spans.sort(java.util.Comparator.comparingInt(SolResult.ElementSpan::element));
+        return Optional.of(new MatchResult(buildCombinedTags(seq, tags, anchor, pos), List.copyOf(spans)));
     }
 
     /**
@@ -138,9 +160,11 @@ final class MatchEngine {
     private static int matchElements(
             Sequence seq,
             List<PatternElement> elems,
+            List<Integer> elemIndex,
             int elemIdx,
             int pos,
             Map<String, Tag> tags,
+            List<SolResult.ElementSpan> spans,
             EvalContext ctx) {
 
         if (elemIdx == elems.size()) return pos; // all elements consumed
@@ -162,8 +186,9 @@ final class MatchEngine {
                 if (!canConsume(seq, elem, pos, count)) continue;
                 Map<String, Tag> attempt = new LinkedHashMap<>(tags);
                 addTag(attempt, elem, pos, count);
-                int next = matchElements(seq, elems, elemIdx + 1, pos + count, attempt, ctx);
-                if (next >= 0) { tags.putAll(attempt); return next; }
+                List<SolResult.ElementSpan> spanAttempt = withSpan(spans, elemIndex.get(elemIdx), pos, count);
+                int next = matchElements(seq, elems, elemIndex, elemIdx + 1, pos + count, attempt, spanAttempt, ctx);
+                if (next >= 0) { tags.putAll(attempt); spans.clear(); spans.addAll(spanAttempt); return next; }
             }
         } else {
             // lazy: try from lo up to hi
@@ -172,11 +197,19 @@ final class MatchEngine {
                 if (count == 0 && lo > 0) continue;
                 Map<String, Tag> attempt = new LinkedHashMap<>(tags);
                 addTag(attempt, elem, pos, count);
-                int next = matchElements(seq, elems, elemIdx + 1, pos + count, attempt, ctx);
-                if (next >= 0) { tags.putAll(attempt); return next; }
+                List<SolResult.ElementSpan> spanAttempt = withSpan(spans, elemIndex.get(elemIdx), pos, count);
+                int next = matchElements(seq, elems, elemIndex, elemIdx + 1, pos + count, attempt, spanAttempt, ctx);
+                if (next >= 0) { tags.putAll(attempt); spans.clear(); spans.addAll(spanAttempt); return next; }
             }
         }
         return -1;
+    }
+
+    private static List<SolResult.ElementSpan> withSpan(List<SolResult.ElementSpan> spans, int element,
+                                                        int from, int count) {
+        List<SolResult.ElementSpan> out = new ArrayList<>(spans);
+        out.add(new SolResult.ElementSpan(element, from, from + count));
+        return out;
     }
 
     private static boolean canConsume(Sequence seq, PatternElement elem, int from, int count) {

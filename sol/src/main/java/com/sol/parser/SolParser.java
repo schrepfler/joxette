@@ -33,7 +33,7 @@ public final class SolParser {
     }
 
     public static List<SolOperation> parse(String query) {
-        return new SolParser(query.strip()).parseOperations();
+        return new SolParser(query).parseOperations();
     }
 
     // -----------------------------------------------------------------------
@@ -76,26 +76,32 @@ public final class SolParser {
         List<PatternElement> elements = new ArrayList<>();
 
         // start anchor
+        int start = ts.peekStart();
         if (ts.tryConsume("start")) {
-            elements.add(new PatternElement(null, List.of(), List.of(), Quantifier.ONE, Anchor.START));
+            elements.add(new PatternElement(null, List.of(), List.of(), Quantifier.ONE, Anchor.START)
+                    .withRange(new SourceRange(start, ts.lastEnd())));
             if (!ts.tryConsume(">>")) return elements;
         }
 
         while (ts.hasMore() && !ts.peekKeyword().equals("if")
                 && !isOperationKeyword(ts.peekKeyword())) {
 
+            int from = ts.peekStart();
             if (ts.peek().equals("end")) {
                 ts.consume("end");
-                elements.add(new PatternElement(null, List.of(), List.of(), Quantifier.ONE, Anchor.END));
+                elements.add(new PatternElement(null, List.of(), List.of(), Quantifier.ONE, Anchor.END)
+                        .withRange(new SourceRange(from, ts.lastEnd())));
                 break;
             }
 
+            PatternElement elem;
             if (ts.peek().equals("*")) {
                 ts.consume("*");
-                elements.add(new PatternElement(null, List.of(), List.of(), Quantifier.ZERO_MORE, null));
+                elem = new PatternElement(null, List.of(), List.of(), Quantifier.ZERO_MORE, null);
             } else {
-                elements.add(parsePatternElement());
+                elem = parsePatternElement();
             }
+            elements.add(elem.withRange(new SourceRange(from, ts.lastEnd())));
 
             if (!ts.tryConsume(">>")) break;
         }

@@ -81,8 +81,20 @@ public sealed interface SolOperation
             List<String> eventNames,
             List<String> excluded,
             Quantifier quantifier,
-            Anchor anchor
+            Anchor anchor,
+            SourceRange range
     ) {
+        /** An element with no source range (built in code rather than parsed). */
+        public PatternElement(String tagName, List<String> eventNames, List<String> excluded,
+                              Quantifier quantifier, Anchor anchor) {
+            this(tagName, eventNames, excluded, quantifier, anchor, null);
+        }
+
+        /** The same element with its source range. */
+        public PatternElement withRange(SourceRange r) {
+            return new PatternElement(tagName, eventNames, excluded, quantifier, anchor, r);
+        }
+
         public boolean isWildcard()  { return eventNames.isEmpty() && excluded.isEmpty(); }
         public boolean isStartAnchor() { return anchor == Anchor.START; }
         public boolean isEndAnchor()   { return anchor == Anchor.END; }
@@ -101,6 +113,9 @@ public sealed interface SolOperation
     }
 
     enum Anchor { START, END }
+
+    /** Character offsets of a parsed element in the query text, {@code end} exclusive. */
+    record SourceRange(int start, int end) {}
 
     // -----------------------------------------------------------------------
     // Replacement elements used by ReplaceOp

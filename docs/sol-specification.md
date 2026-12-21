@@ -136,6 +136,17 @@ Quantifiers follow the tag or event name:
 | `{,m}` | At most m |
 | `{n,m}` | Between n and m |
 
+#### Source positions and element spans
+
+Every parsed pattern element carries its source range (character offsets into
+the query text, end exclusive), quantifier included. After running, the result
+reports which events each element of the **last** match operation took
+(`matchOperation` = that operation's index, `elementSpans` = `(element, from,
+to)` per element, anchors included, a `*` that took nothing as `from == to`).
+For `match split` the spans are those of the first occurrence. Spans index the
+sequence as it stood right after the match. Editors use them to map a segment
+on screen back to the pattern element that produced it.
+
 #### Matching Algorithm
 
 - Left-to-right, event-by-event.
