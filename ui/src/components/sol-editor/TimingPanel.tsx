@@ -25,12 +25,14 @@ export interface TimingPanelProps {
   scope: TimingScope
   query: string
   row: SolModelRow | null
+  /** The rule selected when the panel opens (default: Cap at). */
+  initialKind?: Kind
   onApply(edit: SolEdit): void
   onCancel(): void
 }
 
-export function TimingPanel({ target, scope, query, row, onApply, onCancel }: TimingPanelProps) {
-  const [kind, setKind] = useState<Kind>('cap')
+export function TimingPanel({ target, scope, query, row, initialKind = 'cap', onApply, onCancel }: TimingPanelProps) {
+  const [kind, setKind] = useState<Kind>(initialKind)
   const [duration, setDuration] = useState('2s')
   const [factor, setFactor] = useState('2')
   const id = useId()

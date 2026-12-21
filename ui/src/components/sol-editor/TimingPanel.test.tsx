@@ -20,6 +20,17 @@ function setup(scope: 'this' | 'from-here' = 'this') {
 const duration = () => screen.getByLabelText('Duration') as HTMLInputElement
 
 describe('TimingPanel', () => {
+  it.each([
+    [undefined, 'Cap at'],
+    ['scale', 'Scale by'],
+    ['cut', 'Cut'],
+    ['fixed', 'Fixed wait'],
+  ] as const)('starts on the rule %s', (initialKind, label) => {
+    render(<TimingPanel target={target} scope="this" query={QUERY} row={row} initialKind={initialKind}
+      onApply={vi.fn()} onCancel={vi.fn()} />)
+    expect((screen.getByLabelText(label) as HTMLInputElement).checked).toBe(true)
+  })
+
   it('offers the four rules and shows the scope', () => {
     setup()
     for (const l of ['Cut', 'Cap at', 'Fixed wait', 'Scale by']) expect(screen.getByLabelText(l)).toBeTruthy()

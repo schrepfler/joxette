@@ -154,12 +154,40 @@ describe('StreamEditor', () => {
       { name: 'Orders', entityType: 'order', sol: DEFAULT, solOutput: 'events', output: 'events' })
   })
 
-  it.each(['Order', '-x', 'a b', 'a/b'])('disables Save for the invalid id %j', async (id) => {
+  it.each(['Order', '-x', 'a b', 'a/b', '1flow', 'a.b'])('disables Save for the invalid id %j', async (id) => {
     await setup()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Order flow' } })
     fireEvent.change(screen.getByLabelText('Id'), { target: { value: id } })
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByText('Use lowercase letters, digits, . _ -')).toBeTruthy()
+    expect(screen.getByText('Start with a letter; use lowercase letters, digits, _ -')).toBeTruthy()
+  })
+
+  it('enables Save for the valid id flow-1', async () => {
+    await setup()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Order flow' } })
+    fireEvent.change(screen.getByLabelText('Id'), { target: { value: 'flow-1' } })
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.queryByText('Start with a letter; use lowercase letters, digits, _ -')).toBeNull()
+  })
+
+  it('keeps a stored state output when saving an existing stream', async () => {
+    await setup({ ...saved, output: 'state', stateFold: 'merge_patch', solOutput: 'annotated', responseFormat: 'portrait' })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+    expect(streamsApi.update).toHaveBeenCalledWith('orders', {
+      name: 'Orders', entityType: 'order', sol: DEFAULT, solOutput: 'annotated', output: 'state',
+      stateFold: 'merge_patch', responseFormat: 'portrait',
+    })
+  })
+
+  it.each([
+    ['Scale…', 'Scale by'],
+    ['Cap…', 'Cap at'],
+  ])('the gap row %s opens the timing panel on %s', async (button, rule) => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    fireEvent.click(screen.getByRole('button', { name: `${button} gap 1` }))
+    expect((screen.getByLabelText(rule) as HTMLInputElement).checked).toBe(true)
   })
 
   it('disables Replay to topic for a new stream and while the text differs from the saved SOL', async () => {

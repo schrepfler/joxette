@@ -17,7 +17,7 @@ import { ElementMenu } from './ElementMenu'
 import { menuItems, type MenuContext, type MenuItem } from './elementMenus'
 import { PreviewFooter } from './PreviewFooter'
 import { SequenceModelPanel } from './SequenceModelPanel'
-import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingScope } from './solEdits'
+import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
 import { TimingPanel } from './TimingPanel'
 import { useAutoquery } from './useAutoquery'
@@ -25,8 +25,9 @@ import { useAutoquery } from './useAutoquery'
 export const SCAN_SIZES = [100, 500, 2000]
 export const EXAMPLE_LIMIT = 25
 export const SAVE_TO_REPLAY = 'Save the stream to replay it'
-export const ID_HINT = 'Use lowercase letters, digits, . _ -'
-const ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/
+export const ID_HINT = 'Start with a letter; use lowercase letters, digits, _ -'
+/** StreamController's `@Pattern` for a stream id. */
+const ID_PATTERN = /^[a-z][a-z0-9_-]*$/
 
 /** A new stream's SOL: the first two message types SOL can write as pattern events, else placeholders. */
 export function defaultStreamSol(messageTypes: string[]): string {
@@ -66,7 +67,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
   const [selected, setSelected] = useState<SeqElement | null>(null)
   const [menu, setMenu] = useState<{ el: SeqElement; anchor: DOMRect } | null>(null)
-  const [timing, setTiming] = useState<{ target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope } | null>(null)
+  const [timing, setTiming] = useState<{ target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope; rule?: TimingRule['kind'] } | null>(null)
   const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
   const [replay, setReplay] = useState<{ entityId?: string } | null>(null)
 
@@ -101,12 +102,18 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
 
   const save = useMutation({
     mutationFn: async (): Promise<StreamDefinition> => {
-      const base = { name: name.trim(), entityType, sol: query, solOutput: 'events', output: 'events' }
-      if (savedStream === null) return streamsApi.create({ id, ...base } satisfies CreateStreamRequest)
+      const base = { name: name.trim(), entityType, sol: query }
+      if (savedStream === null) {
+        return streamsApi.create({ id, ...base, solOutput: 'events', output: 'events' } satisfies CreateStreamRequest)
+      }
       const prev = savedStream as StreamWithTransform
-      // PUT replaces the whole definition: carry over what this editor does not show.
+      // PUT replaces the whole definition: carry over what this editor does not show, as stored.
       const body = {
         ...base,
+        ...(prev.solOutput ? { solOutput: prev.solOutput } : {}),
+        ...(prev.output ? { output: prev.output } : {}),
+        ...(prev.stateFold ? { stateFold: prev.stateFold } : {}),
+        ...(prev.responseFormat ? { responseFormat: prev.responseFormat } : {}),
         ...(prev.entityId ? { entityId: prev.entityId } : {}),
         ...(prev.source ? { source: prev.source } : {}),
         ...(prev.transform && prev.transform.length > 0 ? { transform: prev.transform } : {}),
@@ -220,7 +227,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             </div>
           )}
           {timing && (
-            <TimingPanel target={timing.target} scope={timing.scope} query={query} row={timingRow}
+            <TimingPanel key={`${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.target.sourceStart}`}
+              target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule}
               onApply={(edit) => { editorRef.current?.apply(edit.changes); setTiming(null) }}
               onCancel={() => setTiming(null)} />
           )}
@@ -228,7 +236,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             <div style={{ opacity: pending || error ? 0.6 : 1 }}>
               <SequenceModelPanel ctx={ctx} tagColors={tagColors}
                 onEdit={(edit) => editorRef.current?.apply(edit.changes)}
-                onTiming={(target, scope) => setTiming({ target, scope })} />
+                onTiming={(target, scope, rule) => setTiming({ target, scope, rule })} />
             </div>
           )}
         </div>

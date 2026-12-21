@@ -87,6 +87,16 @@ describe('StreamReplayDialog', () => {
     expect(screen.getByText('Pick a window of at most 31 days')).toBeTruthy()
   })
 
+  it('prefills a type-wide window from the stream source', () => {
+    const from = '2026-01-01T00:00:00.000Z'
+    const to = '2026-01-08T00:00:00.000Z'
+    render(<StreamReplayDialog stream={{ ...stream, source: { from, to } }} onClose={() => {}} />)
+    set('Target topic', 'out')
+    expect(start().disabled).toBe(false)
+    fireEvent.click(start())
+    expect(replay!.body).toEqual({ targetTopic: 'out', partitionStrategy: 'DEFAULT', from, to })
+  })
+
   it('estimates valid fields, debounced and aborting the previous request', async () => {
     setup()
     set('Target topic', 'out')

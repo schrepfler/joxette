@@ -27,6 +27,16 @@ function toInstant(local: string): string | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
+/** An ISO instant as a `datetime-local` value in the user's zone ('' when absent or invalid). */
+function toLocalInput(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  const base = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+  return d.getSeconds() || d.getMilliseconds() ? `${base}:${p(d.getSeconds())}` : base
+}
+
 /** A pre-open failure arrives as `HTTP <status>: <body>`; show the problem's detail when the body has one. */
 export function replayErrorMessage(e: Error): string {
   const m = /^HTTP \d{3}: ([\s\S]*)$/.exec(e.message)
@@ -48,8 +58,9 @@ export function StreamReplayDialog({ stream, entityId, onClose }: { stream: Stre
   const [targetTopic, setTargetTopic] = useState('')
   const [strategy, setStrategy] = useState<PartitionStrategy>('DEFAULT')
   const [speed, setSpeed] = useState(1)
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
+  // The stream's own window is the default; the server uses it too when the request leaves from/to out.
+  const [from, setFrom] = useState(() => toLocalInput(stream.source?.from))
+  const [to, setTo] = useState(() => toLocalInput(stream.source?.to))
   const [restamp, setRestamp] = useState(false)
   const [entity, setEntity] = useState(fixedEntity ?? '')
   const [estimate, setEstimate] = useState<ReplayEstimate | null>(null)
