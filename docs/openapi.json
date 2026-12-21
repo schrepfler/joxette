@@ -1329,7 +1329,7 @@
       "post" : {
         "tags" : [ "Stream Timeline" ],
         "summary" : "Cancel a timeline read",
-        "description" : "Cancels the running density, events, values, range, fields or header-keys request sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
+        "description" : "Cancels the running density, events, values, range, fields or header-keys request, or SOL preview (POST /cassettes/entities/{type}/sol-examples), sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
         "operationId" : "cancelRequest",
         "parameters" : [ {
           "name" : "id",
@@ -3085,7 +3085,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Run a SOL query across many entity sequences",
-        "description" : "Scans up to `maxSequences` entities of the given type (one ordered event sequence per entity), executes the SOL query against each, and returns aggregate match statistics — total/matched counts and a pattern-ordered sequence model with per-tag hit counts (including implicit Prefix/Suffix and the unnamed gap regions) — plus up to `exampleLimit` example rows. Each example carries the post-pipeline event names and tag spans indexing into them, ready for the examples-pane visualisation. Each example also carries per-pattern-element `segments` with recorded (`originalMs`) and replayed (`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; model rows carry `kind`, `element`, source range and median/p90 recorded time. Entities are scanned in pages of 100 by `entity_id`, cached by lake snapshot; `entityTotal` is the number of entities with events in the window and types.",
+        "description" : "Scans up to `maxSequences` entities of the given type (one ordered event sequence per entity), executes the SOL query against each, and returns aggregate match statistics — total/matched counts and a pattern-ordered sequence model with per-tag hit counts (including implicit Prefix/Suffix and the unnamed gap regions) — plus up to `exampleLimit` example rows. Each example carries the post-pipeline event names and tag spans indexing into them, ready for the examples-pane visualisation. Each example also carries per-pattern-element `segments` with recorded (`originalMs`) and replayed (`replayedMs`, at `speed`) time, the post-pipeline `timestamps` and the totals; model rows carry `kind`, `element`, source range and median/p90 recorded time. Entities are scanned in pages of 100 by `entity_id`, cached for up to `joxette.sol.preview-cache-max-age` (default 60 s; dropped when the type's rows are erased, truncated or retained); `entityTotal` is the number of entities with events in the window and types. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request.",
         "operationId" : "solExamples",
         "parameters" : [ {
           "name" : "entityType",
@@ -3096,6 +3096,14 @@
             "type" : "string"
           },
           "example" : "order"
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "requestBody" : {
           "content" : {
@@ -3110,6 +3118,16 @@
         "responses" : {
           "200" : {
             "description" : "Aggregate SOL match result",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolBatchResult"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out",
             "content" : {
               "application/json" : {
                 "schema" : {

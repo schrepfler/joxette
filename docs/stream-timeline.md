@@ -272,18 +272,27 @@ aborted; a parse error keeps the last good result, dimmed, with the error. Each 
 
 The preview scans entities in pages of 100 (by `entity_id`, only entities with events in the window and message types),
 each loaded with only the payload keys and `ix_` fields the query references, and caches every page by entity type,
-window, message types, that field plan and the lake snapshot id (`SequencePageCache`: at most 256 MB estimated, dropped
-10 minutes after its last use). A keystroke that changes the query but not the fields it references, or a larger
-`maxSequences`, reuses the pages already loaded; any commit to the lake starts a new snapshot and so new pages. Counts,
-the model, next events and the sunburst come from the pages; the example rows are run again on their entities' full
-records. The result's `entityTotal` is the number of entities with events in the window and types (`totalSequences` of
-them were scanned). Measured 2026-12-21 on local data: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
+window, message types, that field plan and the page start (`SequencePageCache`). A keystroke that changes the query but
+not the fields it references, or a larger `maxSequences`, reuses the pages already loaded. A cached page or entity total
+is reused while younger than `joxette.sol.preview-cache-max-age` (default 60 s) from when it was loaded, so the preview can
+lag recording by up to that long; a GDPR entity delete, entity truncate, entity-type delete or entity retention run in this
+process drops every entry of the type at once (another node's are seen once the entries expire). Idle entries go after 10
+minutes; the cache holds at most `joxette.sol.preview-cache-max-bytes` (default 256 MB) or 10 % of the max heap,
+whichever is smaller, of estimated heap (value, key, headers, ids and `ix_` dims at 2 bytes per char, plus 300 bytes per
+record). Counts, the model, next events and the sunburst come from the pages; the example rows are run again on their
+entities' full records. The result's `entityTotal` is the number of entities with events in the window and types
+(`totalSequences` of them were scanned). "Load next 100" stops at the server's cap of 5000 scanned entities. Measured
+2026-12-21 on local data: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
 
-Loads run on `solQueryExecutor` (30 s including the queue wait, 2 slots, `503` on timeout), never on the shared connection.
-A replay's load of one entity or a page keeps `solQueryExecutor` but waits up to 5 minutes and retries transient
-object-store errors; a preview does neither. Two caveats: a cached page is keyed by the snapshot at the time of the
-request, so a commit during a long scan can leave `entityTotal` and the pages from slightly different snapshots; and a
-repeated request still runs one small full-record load for its examples.
+Preview loads (page scans, the entity count, the examples' full-record reload) run on `solQueryExecutor` (30 s including
+the queue wait, 2 slots, `503` on timeout), never on the shared connection. Each preview request carries a `requestId`
+like the timeline reads, and the editor posts `POST /v1/timeline/requests/{id}/cancel` when a newer keystroke supersedes it,
+so an abandoned preview stops (`503 ERR_REQUEST_CANCELLED`) and frees its slot. A stream replay's single-entity loads run on
+their own `solReplayQueryExecutor` (2 slots), so previews never delay a running replay: each load has 5 minutes per
+attempt and up to 4 attempts. Entity loads, the preview's example reload included, retry transient object-store errors;
+page scans and counts don't. Two caveats: an entry younger than the max age is reused even if recording added entities
+since, so `entityTotal` and the pages may come from slightly different moments; and a repeated request still runs one
+small full-record load for its examples.
 
 Every behaviour change is a SOL edit the user sees in the text; only the View items (fold a gap in every row, open an entity
 or message, replay one entity) change nothing. An element action that rewrites at a `sourceStart/sourceEnd` is disabled

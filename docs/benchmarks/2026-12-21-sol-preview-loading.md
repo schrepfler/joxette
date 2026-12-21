@@ -7,8 +7,10 @@ Measures `POST /v1/cassettes/entities/fixture/sol-examples` after the batched, p
 
 - Joxette on the `local` profile, one process, embedded DuckDB catalog, object storage `joxette-rustfs` (docker, no
   added latency), one request at a time, timed with curl (`time_total`) on the same machine. A live recorder was
-  configured but could not reach Kafka (DNS), so nothing committed to the lake during the runs and the snapshot id stayed
-  the same: warm requests were served from the page cache.
+  configured but could not reach Kafka (DNS), so nothing committed to the lake during the runs: warm requests were served
+  from the page cache. (The cache was keyed by lake snapshot then; it is now reused up to
+  `joxette.sol.preview-cache-max-age`, 60 s by default, whatever commits, so a live recorder no longer turns warm
+  requests cold.)
 - Data: entity type `fixture`, 5364 entities (`entityTotal`), no window, no message-type filter.
 - Query: `match Cov(coverage) >> Mid()* >> Fix(fixture)` + `filter MATCHED`, `exampleLimit` 3, speed 1.
   The index-field query adds `and Cov.ix_marketSetFixtureId > 0` (field `ix_marketSetFixtureId`, long,
@@ -39,10 +41,10 @@ field plan may already have been cached by earlier requests to the service, so t
 |---|---|---|
 | 100 sequences | ~12 s | 0.21 s warm, 0.26–0.78 s cold |
 | 500 sequences | 78 s – 2.5 min | 0.34 s warm, 2.6–3.4 s cold |
-| JDBC prototype (followups doc) | 0.21 s / 100, 0.37 s / 500 warm | matches |
+| JDBC prototype (design spec) | 0.21 s / 100, 0.37 s / 500 warm | matches |
 
 A keystroke that changes the query but not the fields it reads, or a larger `maxSequences` whose pages are loaded, runs
-only the engine and the example reload (0.2–0.4 s). Cold cost is about 0.9 s per 100 entities loaded.
+only the engine and the example reload (0.2–0.4 s). Cold cost is 0.5–1.1 s per 100 entities loaded.
 
 ## Log
 

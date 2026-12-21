@@ -130,8 +130,14 @@ with their types, for editor completion.
   index (`MetadataIndexReadExactnessTest`). Only the speed differs.
 - **Narrow loads:** the preview loads only the payload keys and `ix_` fields the query references. A payload that is not
   valid JSON for DuckDB's reader but is for the Java parser (`NaN`/`Infinity`, trailing commas) is read the same way on both
-  paths. Two cases still differ between the narrow and the full load: a payload with duplicate keys (DuckDB keeps the first,
-  the full parse the last), and lower-case `nan`/`inf` in a key the query does not read.
+  paths. Three cases still differ between the preview's narrow load and the full load the replay and the example rows use:
+  - a payload with duplicate keys (DuckDB keeps the first, the full parse the last);
+  - a payload key literally named `ix_<name>` when no index field `<name>` exists: the narrow load treats every `ix_`
+    reference as an index field and doesn't load that key, so the preview's counts see the dim as absent, while the
+    replay and the example rows see the payload key;
+  - lower-case `nan`, `inf` or `infinity`, or `-NaN`, in a key the query does not read: the narrow load (DuckDB's reader)
+    accepts the payload and keeps the keys the query reads, the full parse rejects the whole payload, so the preview's
+    counts can differ from what the replay matches.
 
 ---
 
