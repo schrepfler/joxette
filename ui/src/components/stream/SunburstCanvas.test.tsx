@@ -5,6 +5,7 @@ import { buildTagColors } from '../sol-colors'
 import { sunburstNode } from '../sol-editor/testFixtures'
 import { SunburstCanvas, type SunburstCanvasProps } from './SunburstCanvas'
 import { layoutSunburst } from './sunburstLayout'
+import { cellRect, layoutTree } from './pathsTree'
 
 const tree = () => sunburstNode({
   id: 0, count: 4, originalMsSum: 8000, replayedMsSum: 4000,
@@ -119,5 +120,84 @@ describe('SunburstCanvas', () => {
     view.rerender(<SunburstCanvas {...props} tagColors={{}} />)
     expect(select().value).toBe('tag')
     expect(screen.queryByLabelText('Target tag')).toBeNull()
+  })
+})
+
+describe('SunburstCanvas tree chart', () => {
+  // a (tag) → c (event) → e (event); b (tag); deep: a 10-level chain under the root
+  const withSuffix = () => sunburstNode({ id: 0, count: 4, children: [
+    sunburstNode({ id: 1, name: 'a', kind: 'tag', count: 3, children: [
+      sunburstNode({ id: 3, name: 'c', kind: 'event', count: 3, children: [sunburstNode({ id: 5, name: 'e', kind: 'event', count: 2 })] })] }),
+    sunburstNode({ id: 2, name: 'b', kind: 'tag', count: 1 }),
+  ] })
+  const chain = (depth: number) => {
+    let node = sunburstNode({ id: depth, name: `e${depth}`, kind: 'event', count: 1 })
+    for (let id = depth - 1; id >= 1; id--) node = sunburstNode({ id, name: `e${id}`, kind: 'event', count: 1, children: [node] })
+    return sunburstNode({ id: 0, count: 1, children: [node] })
+  }
+  const centreOf = (root: ReturnType<typeof tree>, focus: number, id: number) => {
+    const l = layoutTree(root, focus, 1000, 400)
+    const r = cellRect(l, l.arcs.find(a => a.node.id === id)!)
+    return { clientX: r.x + r.w / 2, clientY: r.y + r.h / 2 }
+  }
+
+  it('chartGroupSwitchesBetweenTreeAndRadial', () => {
+    const onChart = vi.fn()
+    const { view, props } = setup({ chart: 'tree', onChart })
+    const group = screen.getByRole('group', { name: 'Chart' })
+    expect(within(group).getAllByRole('button').map(b => [b.textContent, b.getAttribute('aria-pressed')]))
+      .toEqual([['Tree', 'true'], ['Radial', 'false']])
+    expect(screen.getByTestId('paths-tree-canvas')).toBeTruthy()
+    expect(screen.queryByTestId('sunburst-canvas')).toBeNull()
+    fireEvent.click(within(group).getByRole('button', { name: 'Radial' }))
+    expect(onChart).toHaveBeenCalledWith('radial')
+    view.rerender(<SunburstCanvas {...props} chart="radial" onChart={onChart} />)
+    expect(screen.getByTestId('sunburst-canvas')).toBeTruthy()
+    expect(screen.queryByTestId('paths-tree-canvas')).toBeNull()
+  })
+
+  it('clickSelectsTheBarAndTheFocusColumnZoomsOut', () => {
+    const { onSelect, onFocus } = setup({ chart: 'tree', root: withSuffix(), focus: 1 })
+    fireEvent.click(screen.getByTestId('paths-tree-canvas'), centreOf(withSuffix(), 1, 3))
+    expect(onSelect).toHaveBeenCalledWith(3)
+    fireEvent.click(screen.getByTestId('paths-tree-canvas'), { clientX: 40 + 5, clientY: 100 })
+    expect(onFocus).toHaveBeenCalledWith(0)
+  })
+
+  it('contextMenuOpensOnTheBar', () => {
+    const { onMenu } = setup({ chart: 'tree' })
+    fireEvent.contextMenu(screen.getByTestId('paths-tree-canvas'), centreOf(tree(), 0, 2))
+    expect(onMenu).toHaveBeenCalledWith(2, expect.anything())
+  })
+
+  it('aScrolledTreeStillHitsTheBarUnderThePointer', () => {
+    const { onSelect } = setup({ chart: 'tree', root: chain(10) })
+    const scroller = screen.getByTestId('paths-tree-scroll')
+    scroller.scrollLeft = 100
+    const at = centreOf(chain(10), 0, 9)
+    fireEvent.click(screen.getByTestId('paths-tree-canvas'), { clientX: at.clientX - 100, clientY: at.clientY })
+    expect(onSelect).toHaveBeenCalledWith(9)
+  })
+
+  it('keyboardMovesAsInTheRadialChart', () => {
+    setup({ chart: 'tree', root: withSuffix() })
+    const first = items()[0]
+    first.focus()
+    fireEvent.keyDown(first, { key: 'ArrowRight' })
+    expect(document.activeElement?.getAttribute('data-id')).toBe('3')
+  })
+
+  it('switchingToRadialRevealsASelectedNodeItCannotDraw', () => {
+    const onChart = vi.fn()
+    const { view, props, onFocus } = setup({ chart: 'tree', root: chain(10), selected: 10, onChart })
+    expect(onFocus).not.toHaveBeenCalled()
+    view.rerender(<SunburstCanvas {...props} chart="radial" />)
+    expect(onFocus).toHaveBeenCalledWith(2)
+  })
+
+  it.each([['tree'], ['radial']] as const)('zoomedBelowATagEventsAreSuffixGrey in %s', (chart) => {
+    setup({ chart, root: withSuffix(), focus: 3 })
+    const canvas = screen.getByTestId(chart === 'tree' ? 'paths-tree-canvas' : 'sunburst-canvas')
+    expect(canvas.getAttribute('data-suffix-count')).toBe('1')
   })
 })

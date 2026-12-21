@@ -4,10 +4,13 @@
 // hidden-list keyboard pattern; arcs are hit-tested on the canvas and mirrored by a visually hidden tree for assistive technology.
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import type { SolSunburstNode } from '../../api/client'
-import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
+import { SOL_NEUTRAL, SOL_SUFFIX_GREY, type SolTagColor } from '../sol-colors'
 import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamColors } from './streamDraw'
+import { AXIS_H, AXIS_W, LABEL_MIN_H, MAX_COLUMNS, cellRect, fitLabel, hitCell, layoutTree } from './pathsTree'
+import { btnActive } from '../sol-editor/buttonStyles'
 import {
-  arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, type SunArc, type SunColourMode,
+  MAX_RINGS, afterTag, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode, type SunArc,
+  type SunColourMode,
 } from './sunburstLayout'
 
 export interface SunburstCanvasProps {
@@ -24,7 +27,17 @@ export interface SunburstCanvasProps {
   onMenu(nodeId: number, anchor: DOMRect): void
   emptyText: string
   handleRef?: Ref<{ focusNode(id: number | null): void }>
+  /** `tree`: the sideways paths chart; `radial` (default): the sunburst. */
+  chart?: PathsChart
+  onChart?(c: PathsChart): void
 }
+
+export type PathsChart = 'tree' | 'radial'
+const CHARTS: { id: PathsChart; label: string }[] = [{ id: 'tree', label: 'Tree' }, { id: 'radial', label: 'Radial' }]
+/** Height kept free for the tree's horizontal scrollbar when it is wider than the panel. */
+const SCROLLBAR_H = 14
+/** Radial arc labels need at least this ring width. */
+const RADIAL_LABEL_MIN = 14
 
 const MAX_DIAMETER = 640
 const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
@@ -41,8 +54,10 @@ const plural = (n: number) => (n === 1 ? 'sequence' : 'sequences')
 
 export function SunburstCanvas(props: SunburstCanvasProps) {
   const { root, tagColors, dimmed, selected, focus } = props
+  const chart: PathsChart = props.chart ?? 'radial'
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const [size, setSize] = useState<Size>({ w: 0, h: 0, dpr: 1 })
   const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
@@ -61,7 +76,14 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
 
   const diameter = Math.max(0, Math.min(size.w, size.h > 0 ? size.h : size.w, MAX_DIAMETER))
   const radius = diameter / 2
-  const layout = useMemo(() => layoutSunburst(root, focus, radius), [root, focus, radius])
+  const radial = useMemo(() => layoutSunburst(root, focus, radius), [root, focus, radius])
+  const treeW = Math.max(0, size.w)
+  const treeWide = useMemo(() => layoutTree(root, focus, treeW, size.h).width > treeW, [root, focus, treeW, size.h])
+  const tree = useMemo(() => layoutTree(root, focus, treeW, Math.max(0, size.h - (treeWide ? SCROLLBAR_H : 0))),
+    [root, focus, treeW, size.h, treeWide])
+  /** What the keyboard, menus and the hidden list work on: the arcs of the chart shown. */
+  const layout: { centre: SolSunburstNode; arcs: SunArc[] } = chart === 'tree' ? tree : radial
+  const focusAfterTag = useMemo(() => afterTag(root, focus), [root, focus])
   const effTarget = target && tagColors[target] ? target : (tagNames[0] ?? null)
 
   // SequenceCanvas: size follows the container; backing store in device pixels; a DPR change re-measures.
@@ -119,34 +141,118 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   const focusedArc = listFocused ? layout.arcs.find(a => a.node.id === listFocusId) ?? null : null
 
   // ---- drawing ------------------------------------------------------------------------------------
+  const fillOf = (arc: SunArc) => arcFill(arc, mode, tagColors, theme.colors.palette, effTarget, focusAfterTag)
+  /** Bar text: dark on the gap wash, light on every stronger fill. */
+  const inkOn = (arc: SunArc) => (mode === 'tag' && arc.node.kind === 'gap' ? theme.colors.text : theme.colors.bg)
+  const suffixCount = layout.arcs.filter(a => fillOf(a) === SOL_SUFFIX_GREY).length
+  const canvasW = chart === 'tree' ? tree.width : diameter
+  const canvasH = chart === 'tree' ? tree.height : diameter
+
   useEffect(() => {
     const c = canvasRef.current
     if (!c) return
-    c.width = Math.round(diameter * size.dpr)
-    c.height = Math.round(diameter * size.dpr)
+    c.width = Math.round(canvasW * size.dpr)
+    c.height = Math.round(canvasH * size.dpr)
     const ctx = c.getContext('2d')
-    if (!ctx || diameter === 0) return
+    if (!ctx || canvasW === 0 || canvasH === 0) return
     ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
     const { colors, mono } = theme
     const base = dimmed ? FADED_ALPHA : 1
-    ctx.clearRect(0, 0, diameter, diameter)
+    ctx.clearRect(0, 0, canvasW, canvasH)
+    const hotPath = hoverArc ? new Set(hoverArc.path) : null
+    const alphaOf = (arc: SunArc) => (hotPath && !hotPath.has(arc.node) ? FADED_ALPHA : 1) * base
+    ctx.textBaseline = 'middle'
+
+    if (chart === 'tree') {
+      const label = (text: string, x: number, y: number, maxW: number) => {
+        const t = fitLabel(text, maxW, s => ctx.measureText(s).width)
+        if (t) ctx.fillText(t, x, y)
+      }
+      // step axis: the focus column, then 1 … columns
+      ctx.font = `10px ${mono}`
+      ctx.fillStyle = colors.muted
+      ctx.textAlign = 'center'
+      const focusName = layout.centre.id === root.id ? 'START' : layout.centre.name
+      for (let col = 0; col <= tree.columns; col++) {
+        label(col === 0 ? focusName : String(col), AXIS_W + col * tree.colW + tree.colW / 2, AXIS_H / 2, tree.colW - 8)
+      }
+      // count axis: the focus count at the top, 0 at the bottom
+      ctx.textAlign = 'right'
+      ctx.fillText(String(layout.centre.count), AXIS_W - 4, AXIS_H + 6)
+      ctx.fillText('0', AXIS_W - 4, tree.height - 6)
+      ctx.strokeStyle = colors.grid
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(AXIS_W - 0.5, AXIS_H)
+      ctx.lineTo(AXIS_W - 0.5, tree.height)
+      ctx.stroke()
+      // the focus column
+      ctx.globalAlpha = base
+      ctx.fillStyle = colors.surface
+      ctx.fillRect(AXIS_W, AXIS_H, tree.colW - 1, tree.height - AXIS_H - 1)
+      ctx.strokeStyle = colors.grid
+      ctx.strokeRect(AXIS_W + 0.5, AXIS_H + 0.5, tree.colW - 2, tree.height - AXIS_H - 2)
+      ctx.globalAlpha = 1
+      ctx.fillStyle = colors.text
+      ctx.textAlign = 'left'
+      ctx.font = `600 11px ${mono}`
+      label(focusName, AXIS_W + 4, AXIS_H + 10, tree.colW - 8)
+      ctx.font = `11px ${mono}`
+      for (const arc of tree.arcs) {
+        const r = cellRect(tree, arc)
+        if (r.h < 1) continue
+        ctx.globalAlpha = alphaOf(arc)
+        ctx.fillStyle = fillOf(arc)
+        ctx.fillRect(r.x, r.y, r.w, r.h)
+        if (r.h >= LABEL_MIN_H) {
+          ctx.fillStyle = inkOn(arc)
+          label(arc.node.name, r.x + 4, r.y + Math.min(r.h / 2, 10), r.w - 8)
+        }
+      }
+      ctx.globalAlpha = 1
+      const outline = (arc: SunArc | null, dash: number[]) => {
+        if (!arc) return
+        const r = cellRect(tree, arc)
+        ctx.strokeStyle = colors.accent
+        ctx.lineWidth = 2
+        ctx.setLineDash(dash)
+        ctx.strokeRect(r.x + 1, r.y + 1, Math.max(0, r.w - 2), Math.max(0, r.h - 2))
+        ctx.setLineDash([])
+      }
+      outline(selectedArc, [])
+      outline(focusedArc, [4, 2])
+      return
+    }
+
     ctx.save()
     ctx.translate(radius, radius)
-    const hotPath = hoverArc ? new Set(hoverArc.path) : null
     const sector = (arc: SunArc) => {
       ctx.beginPath()
       ctx.arc(0, 0, arc.r1, arc.a0 - Math.PI / 2, arc.a1 - Math.PI / 2)
       ctx.arc(0, 0, arc.r0, arc.a1 - Math.PI / 2, arc.a0 - Math.PI / 2, true)
       ctx.closePath()
     }
-    for (const arc of layout.arcs) {
-      ctx.globalAlpha = (hotPath && !hotPath.has(arc.node) ? FADED_ALPHA : 1) * base
+    ctx.font = `10px ${mono}`
+    ctx.textAlign = 'center'
+    for (const arc of radial.arcs) {
+      ctx.globalAlpha = alphaOf(arc)
       sector(arc)
-      ctx.fillStyle = arcFill(arc, mode, tagColors, colors.palette, effTarget)
+      ctx.fillStyle = fillOf(arc)
       ctx.fill()
       ctx.strokeStyle = colors.bg
       ctx.lineWidth = 1
       ctx.stroke()
+      // a horizontal label at the centroid, when the ring is wide enough and the arc's chord holds it
+      const mid = (arc.r0 + arc.r1) / 2
+      if (arc.r1 - arc.r0 >= RADIAL_LABEL_MIN) {
+        const room = Math.min((arc.a1 - arc.a0) * mid * 0.9, arc.r1 - arc.r0 + 40)
+        const t = fitLabel(arc.node.name, room, s => ctx.measureText(s).width)
+        if (t) {
+          const th = (arc.a0 + arc.a1) / 2
+          ctx.fillStyle = inkOn(arc)
+          ctx.fillText(t, mid * Math.sin(th), -mid * Math.cos(th))
+        }
+      }
     }
     ctx.globalAlpha = 1
     const ring = (arc: SunArc | null, colour: string, width: number, dash: number[]) => {
@@ -172,15 +278,31 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
     ctx.fillStyle = colors.text
     ctx.font = `600 11px ${mono}`
     ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
     ctx.fillText(String(layout.centre.count), 0, 0)
     ctx.restore()
-  }, [layout, mode, effTarget, tagColors, theme, size.dpr, diameter, radius, dimmed, hoverArc, selectedArc, focusedArc])
+  }, [chart, tree, radial, layout, root, mode, effTarget, tagColors, theme, size.dpr, canvasW, canvasH, radius, dimmed,
+    hoverArc, selectedArc, focusedArc, focusAfterTag])
+
+  // A selected node the newly shown chart can't draw at this zoom is revealed (the tree draws more levels).
+  const shownChart = useRef(chart)
+  useEffect(() => {
+    if (shownChart.current === chart) return
+    shownChart.current = chart
+    if (selected === null) return
+    const r = revealNode(root, selected, focus, chart === 'tree' ? MAX_COLUMNS : MAX_RINGS)
+    if (r.focus !== focus) propsRef.current.onFocus(r.focus)
+  }, [chart, root, selected, focus])
 
   // ---- pointer ------------------------------------------------------------------------------------
   const pick = (e: { clientX: number; clientY: number }): SunArc | 'centre' | null => {
+    if (chart === 'tree') {
+      // content coordinates: the scroller's box plus how far it is scrolled
+      const sc = scrollRef.current!
+      const box = sc.getBoundingClientRect()
+      return hitCell(tree, e.clientX - box.left + sc.scrollLeft, e.clientY - box.top + sc.scrollTop)
+    }
     const box = canvasRef.current!.getBoundingClientRect()
-    return hitArc(layout, e.clientX - box.left - box.width / 2, e.clientY - box.top - box.height / 2)
+    return hitArc(radial, e.clientX - box.left - box.width / 2, e.clientY - box.top - box.height / 2)
   }
 
   const zoomOut = () => {
@@ -190,6 +312,12 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   }
 
   const centroid = (arc: SunArc): DOMRect => {
+    if (chart === 'tree') {
+      const sc = scrollRef.current
+      const sbox = sc?.getBoundingClientRect()
+      const r = cellRect(tree, arc)
+      return toDomRect((sbox?.left ?? 0) + r.x + r.w / 2 - (sc?.scrollLeft ?? 0), (sbox?.top ?? 0) + r.y + r.h / 2, 1, 1)
+    }
     const box = canvasRef.current?.getBoundingClientRect()
     const th = (arc.a0 + arc.a1) / 2
     const r = (arc.r0 + arc.r1) / 2
@@ -263,6 +391,12 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
           <div className="sb-toolbar">
+            <div role="group" aria-label="Chart" className="sb-charts">
+              {CHARTS.map(c => (
+                <button key={c.id} type="button" aria-pressed={c.id === chart} style={btnActive(c.id === chart)}
+                  onClick={() => { if (c.id !== chart) propsRef.current.onChart?.(c.id) }}>{c.label}</button>
+              ))}
+            </div>
             <label className="sb-field">Colour by
               <select value={mode} onChange={e => setMode(e.target.value as SunColourMode)}>
                 <option value="tag">Tag</option>
@@ -295,8 +429,33 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
             )}
           </div>
           <div ref={stageRef} className="sb-stage">
-            <canvas ref={canvasRef} className="sv-canvas sb-canvas" data-testid="sunburst-canvas" aria-hidden="true"
-              style={{ width: diameter, height: diameter }}
+            {chart === 'tree' ? (
+              <div ref={scrollRef} className="sb-tree-scroll" data-testid="paths-tree-scroll">
+                <canvas ref={canvasRef} className="sv-canvas sb-canvas" data-testid="paths-tree-canvas" aria-hidden="true"
+                  data-suffix-count={suffixCount} style={{ width: canvasW, height: canvasH }}
+                  onClick={e => {
+                    const hit = pick(e)
+                    if (hit === 'centre') zoomOut()
+                    else propsRef.current.onSelect(hit ? hit.node.id : null)
+                  }}
+                  onDoubleClick={e => {
+                    const hit = pick(e)
+                    if (hit && hit !== 'centre') propsRef.current.onFocus(hit.node.id)
+                  }}
+                  onContextMenu={e => {
+                    e.preventDefault()
+                    const hit = pick(e)
+                    if (hit && hit !== 'centre') propsRef.current.onMenu(hit.node.id, centroid(hit))
+                  }}
+                  onPointerMove={e => {
+                    const hit = pick(e)
+                    setHoverId(hit && hit !== 'centre' ? hit.node.id : null)
+                  }}
+                  onPointerLeave={() => setHoverId(null)} />
+              </div>
+            ) : (
+              <canvas ref={canvasRef} className="sv-canvas sb-canvas" data-testid="sunburst-canvas" aria-hidden="true"
+                data-suffix-count={suffixCount} style={{ width: diameter, height: diameter }}
               onClick={e => {
                 const hit = pick(e)
                 if (hit === 'centre') zoomOut()
@@ -316,6 +475,7 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
                 setHoverId(hit && hit !== 'centre' ? hit.node.id : null)
               }}
               onPointerLeave={() => setHoverId(null)} />
+            )}
           </div>
           <div className="sb-legend">
             {mode === 'reach' && effTarget ? (
