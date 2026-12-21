@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.sql.Connection;
+import java.time.Duration;
 
 @Configuration(proxyBeanMethods = false)
 public class StreamTimelineConfig {
@@ -29,6 +30,15 @@ public class StreamTimelineConfig {
     @Bean(destroyMethod = "close")
     public StreamQueryExecutor streamLookupExecutor(@Qualifier("streamsDuckDbConnection") Connection base) {
         return new StreamQueryExecutor(base, StreamLimits.QUERY_TIMEOUT, StreamLimits.MAX_CONCURRENT_LOOKUPS);
+    }
+
+    /**
+     * SOL sequence loads ({@code StreamSequenceLoader}'s batched pages): their own two slots and a 30 s budget (queue
+     * wait included, {@code 503} past it), so a preview never takes the timeline's slots or the shared connection.
+     */
+    @Bean(destroyMethod = "close")
+    public StreamQueryExecutor solQueryExecutor(@Qualifier("streamsDuckDbConnection") Connection base) {
+        return new StreamQueryExecutor(base, Duration.ofSeconds(30), 2);
     }
 
     /** Timeline reads the browser can cancel by request id. */

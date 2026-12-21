@@ -8,6 +8,8 @@ import com.joxette.replay.EntityReplayService;
 import com.joxette.replay.EntityReplayService.SessionStart;
 import com.joxette.replay.EntityReplayService.WindowCount;
 import com.joxette.support.DuckDBTestSupport;
+import com.joxette.timeline.StreamQueryExecutor;
+import org.duckdb.DuckDBConnection;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.Connection;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.stream.Stream;
@@ -136,6 +139,28 @@ class StreamSequenceLoaderTest {
     void missingTableIsEmpty() throws Exception {
         assertThat(service.sessionStarts("nosuch", null, null, null, null, 5)).isEmpty();
         assertThat(service.countWindow("nosuch", null, null, null)).isEqualTo(new WindowCount(0, 0));
+    }
+
+    static Stream<StreamSequenceLoader.LoadOptions> loadOptions() {
+        return Stream.of(
+                new StreamSequenceLoader.LoadOptions(null, null, null),
+                new StreamSequenceLoader.LoadOptions(T1.plusSeconds(1), T1.plusSeconds(2), null),
+                new StreamSequenceLoader.LoadOptions(null, null, List.of("B")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("loadOptions")
+    void batchedLoadEqualsThePerEntityLoad(StreamSequenceLoader.LoadOptions opts) throws Exception {
+        row("e1", "A", T1);
+        row("e1", "B", T1.plusSeconds(1));
+        row("e1", "C", T1.plusSeconds(2));
+        row("e2", "B", T1.plusSeconds(1));
+        try (Connection base = ((DuckDBConnection) duckDB).duplicate();
+             StreamQueryExecutor executor = new StreamQueryExecutor(base, Duration.ofSeconds(30), 2)) {
+            StreamSequenceLoader batched = new StreamSequenceLoader(service, executor);
+
+            assertThat(batched.load(TYPE, "e1", opts)).isNotEmpty().isEqualTo(loader.load(TYPE, "e1", opts));
+        }
     }
 
     static Stream<StreamDefinition.SourceOptions> rejected() {
