@@ -524,17 +524,11 @@ class SolEdgeCaseTest {
         assertFalse(r.unexpectedNulls().isEmpty(), "unexpected null must be recorded");
     }
 
-    // Known engine limitation: `set Tag.dim = expr` does not mutate the event because
-    // the token stream reconstructs the target as "Tag . dim" (with spaces), so the tag
-    // lookup uses "Tag " (with trailing space) and misses the tag map.
-    // Workaround: use `set seqDim = expr` (no dot → sequence-level dim) and access via SEQ.dim.
     @Test
-    void setTagDotDimLimitationDoesNotMutateEventDim() {
+    void setTagDotDimMutatesEventDim() {
         Sequence s = seq("s", ev("a", T0));
         SolResult r = run("match A(a)\nset A.label = 'tagged'", s);
-        // Due to the tag-name whitespace issue, the set silently does nothing.
-        assertNull(r.sequence().events().get(0).dim("label"),
-            "set Tag.dim is currently silently no-op due to whitespace in target path");
+        assertEquals("tagged", r.sequence().events().get(0).dim("label"));
     }
 
     @Test

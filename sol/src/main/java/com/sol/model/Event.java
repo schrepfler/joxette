@@ -17,6 +17,22 @@ public final class Event {
 
     /** Well-known dimension key for the event timestamp. */
     public static final String DIM_TS = "ts";
+    /** Engine-computed time since the previous event (a {@link java.time.Duration}). */
+    public static final String DIM_DT = "dt";
+    /** Replay wait before this event, set by SOL (a non-negative {@link java.time.Duration}). */
+    public static final String DIM_PACE = "pace";
+
+    /**
+     * Event dims owned by the engine and the Joxette adapter. They always win over a
+     * payload field of the same name.
+     */
+    public static final java.util.Set<String> RESERVED_DIMS = java.util.Set.of(
+            DIM_NAME, DIM_TS, "topic", "partition", "offset", "recorded_at", "key",
+            "entity_id", "message_type", DIM_DT, DIM_PACE);
+
+    /** Reserved event dims that {@code set} and {@code replace … dims} may not write. */
+    public static final java.util.Set<String> READ_ONLY_DIMS = java.util.Set.of(
+            DIM_NAME, DIM_TS, "topic", "partition", "offset", DIM_DT);
 
     private final String name;
     private final Instant ts;

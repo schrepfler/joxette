@@ -4,6 +4,8 @@ import com.sol.engine.SolOperation;
 import com.sol.engine.SolOperation.*;
 import com.sol.expr.Expr;
 
+import com.sol.model.Event;
+
 import java.time.Duration;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -177,10 +179,25 @@ public final class SolParser {
     private SolOperation parseSet() {
         ts.consume("set");
         // target = expression (target ends at '=')
-        String target = ts.nextUntil("=").trim();
+        String target = parseTarget();
         ts.consume("=");
         Expr expr = parseExpr();
         return new SetOp(target, expr);
+    }
+
+    /**
+     * Reads a set target up to {@code =} in canonical form without spaces ({@code dim},
+     * {@code Tag.dim}, {@code Tag[n:m].dim}) and rejects writes to read-only event dims.
+     */
+    private String parseTarget() {
+        String target = ts.nextUntil("=").replace(" ", "");
+        int dot = target.lastIndexOf('.');
+        if (dot >= 0) {
+            String dim = target.substring(dot + 1);
+            if (Event.READ_ONLY_DIMS.contains(dim))
+                throw new SolParseException("cannot set read-only dimension '" + dim + "'");
+        }
+        return target;
     }
 
     // -----------------------------------------------------------------------
@@ -202,7 +219,7 @@ public final class SolParser {
         Map<String, Expr> dims = new LinkedHashMap<>();
         if (ts.tryConsume("dims")) {
             do {
-                String dimTarget = ts.nextUntil("=").trim();
+                String dimTarget = parseTarget();
                 ts.consume("=");
                 Expr expr = parseExpr();
                 dims.put(dimTarget, expr);

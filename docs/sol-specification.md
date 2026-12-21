@@ -221,6 +221,16 @@ set <tag>.event_dim = <expression>
 set <tag>[n:m].event_dim = <expression>
 ```
 
+A `<tag>.event_dim` target sets the dim on every event of the tag, and a sliced
+target on the events of the slice. A list value (from a tag broadcast) is
+assigned element by element. A target on a tag that doesn't exist does nothing.
+
+**Read-only dims.** `name`, `ts`, `topic`, `partition`, `offset` and `dt` cannot
+be written on events (`set` or `replace … dims`); the query fails to parse with
+`cannot set read-only dimension '<dim>'`. `topic`/`partition`/`offset` identify
+the recorded message, and `dt` is computed by the engine (see Timing). A
+*sequence* dim of the same name (`set topic = …`, no dot) is allowed.
+
 #### Examples
 
 ```
