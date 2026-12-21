@@ -6,6 +6,7 @@ import type { SolTagColor } from '../sol-colors'
 import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
 import { NOTHING_TO_PLAY, dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type WarpBand } from './scrubber'
+import { btn } from './buttonStyles'
 
 const W = 1000
 const REC_Y = 4
@@ -17,10 +18,6 @@ const clock = (ms: number) => {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 }
 
-const btn = {
-  font: 'inherit', fontSize: 13, padding: '4px 12px', border: '1px solid var(--rule)',
-  background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
-} as const
 const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 const cell = { padding: '2px 8px', textAlign: 'left' } as const
 
@@ -101,7 +98,7 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
           {examples.map((x, i) => <option key={i} value={String(i)}>{x.entityId}</option>)}
           <option value="merged">{`All ${examples.length}, merged`}</option>
         </select>
-        <button type="button" style={btn} aria-label={playing ? 'Pause preview' : 'Play preview'}
+        <button type="button" style={{ ...btn, minWidth: 72 }} aria-label={playing ? 'Pause preview' : 'Play preview'}
           disabled={nothing} title={nothing ? NOTHING_TO_PLAY : undefined}
           onClick={() => {
             if (playing) { setPlaying(false); return }

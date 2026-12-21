@@ -26,6 +26,7 @@ import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { TimingPanel } from './TimingPanel'
 import { useAutoquery } from './useAutoquery'
+import { btn, btnCompact } from './buttonStyles'
 
 export const SCAN_SIZES = [100, 500, 2000]
 export const EXAMPLE_LIMIT = 25
@@ -53,10 +54,6 @@ function lineCol(text: string, position: number): string {
 
 type StreamWithTransform = StreamDefinition & { transform?: unknown[] | null }
 
-const btn = {
-  font: 'inherit', fontSize: 13, padding: '4px 12px', border: '1px solid var(--rule)',
-  background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
-} as const
 const EMPTY_TREE: SolSunburstNode = {
   id: 0, name: '', kind: 'root', element: null, count: 0, originalMsSum: 0, replayedMsSum: null, reaches: {}, children: [],
 }
@@ -364,7 +361,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 2fr) 3fr', gap: 16, flex: 1, minHeight: 0 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 2fr) minmax(0, 3fr)', gap: 16, flex: 1, minHeight: 0 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'auto' }}>
           {text === null
             ? <p style={hint}>Loading message types…</p>
@@ -396,7 +393,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, minWidth: 0 }}>
           {boundEntity !== null && (
             <div data-testid="bound-entity" style={{ fontSize: 13, border: '1px solid var(--rule)', padding: '4px 8px' }}>
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
@@ -419,7 +416,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             {tab !== 'sunburst' && rows !== undefined && filterName !== null && (
               <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
                 {`${rows.length} of ${result?.examples.length ?? 0} examples pass through ${filterName} · `}
-                <button type="button" style={{ ...btn, padding: '0 8px' }} onClick={() => setPathFilter(null)}>Show all</button>
+                <button type="button" style={btnCompact} onClick={() => setPathFilter(null)}>Show all</button>
               </div>
             )}
             {tab !== 'sunburst' && (

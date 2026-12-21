@@ -5,6 +5,7 @@ import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
 import { NO_POSITION_REASON, STALE_REASON, elementRefFor, isStale, type MenuContext } from './elementMenus'
 import { isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope } from './solEdits'
+import { btnCompact } from './buttonStyles'
 
 export interface SequenceModelPanelProps {
   ctx: MenuContext
@@ -13,10 +14,6 @@ export interface SequenceModelPanelProps {
   onTiming(target: ElementRef | 'PREFIX' | 'SUFFIX', scope: TimingScope, rule?: TimingRule['kind']): void
 }
 
-const btn = {
-  font: 'inherit', fontSize: 12, padding: '1px 6px', border: '1px solid var(--rule)',
-  background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
-} as const
 
 function rowName(row: SolModelRow): string {
   if (row.kind === 'prefix') return 'Prefix'
@@ -51,7 +48,7 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
         const action = (label: string, text: string, why: string | undefined, onClick: () => void) => {
           const whyId = `${uid}-${i}-${label}`
           return <>
-            <button type="button" style={{ ...btn, opacity: why ? 0.55 : 1, cursor: why ? 'not-allowed' : 'pointer' }}
+            <button type="button" style={{ ...btnCompact, opacity: why ? 0.55 : 1, cursor: why ? 'not-allowed' : 'pointer' }}
               aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
               aria-describedby={why !== undefined ? whyId : undefined} title={why}
               onClick={() => { if (why === undefined) onClick() }}>{text}</button>
@@ -69,8 +66,10 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
                 {action('Cut', '✂', cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
                 {action('Cap…', '⏱', reason, () => target && onTiming(target, 'this', 'cap'))}
                 {action('Scale…', 'Scale…', reason, () => target && onTiming(target, 'this', 'scale'))}
-                {row.kind === 'tag' && target !== null && typeof target !== 'string' &&
-                  action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))}
+                {row.kind === 'tag' && target !== null && typeof target !== 'string'
+                  ? action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))
+                  // keeps ✂ ⏱ Scale… in the same columns on every row
+                  : <span aria-hidden style={{ ...btnCompact, visibility: 'hidden' }}>From here on…</span>}
               </> : null}
             </span>
           </li>

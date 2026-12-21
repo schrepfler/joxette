@@ -3,6 +3,7 @@ import type { SolModelRow } from '../../api/client'
 import {
   formatSolDuration, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
 } from './solEdits'
+import { btn } from './buttonStyles'
 
 type Kind = TimingRule['kind']
 const RULES: { kind: Kind; label: string }[] = [
@@ -97,8 +98,8 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
       {preview && <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>{preview}</code>}
       {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button type="button" onClick={onCancel}>Cancel</button>
-        <button type="button" disabled={error !== null || !edit || isRefusal(edit)}
+        <button type="button" style={btn} onClick={onCancel}>Cancel</button>
+        <button type="button" style={btn} disabled={error !== null || !edit || isRefusal(edit)}
           onClick={() => { if (edit && !isRefusal(edit)) onApply(edit) }}>Apply</button>
       </div>
     </div>
