@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, buildTagColors } from '../sol-colors'
-import { EXAMPLE_EXTRAS } from '../sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
 import {
-  BAR_H, CHIP_GAP, CHIP_W, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
+  BARCODE_METRICS, BAR_H, CHIP_GAP, CHIP_METRICS, CHIP_W, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
   type SeqElement,
 } from './sequenceLayout'
 
@@ -87,7 +87,7 @@ describe('layoutSequences', () => {
   })
 
   it('returns an empty layout for zero examples', () => {
-    expect(layoutSequences([], colors, none)).toEqual({ rows: [], width: 0, height: 0 })
+    expect(layoutSequences([], colors, none)).toEqual({ rows: [], width: 0, height: 0, metrics: CHIP_METRICS })
   })
 })
 
@@ -136,5 +136,66 @@ describe('keyboard order', () => {
     expect(moveFocus(layout, chip, 'Home')).toEqual({ kind: 'row', row: 1 })
     expect(moveFocus(layout, chip, 'End')).toEqual({ kind: 'chip', row: 1, segment: 3, index: 5 })
     expect(moveFocus(layout, chip, 'ArrowLeft')).toEqual({ kind: 'chip', row: 1, segment: 2, index: 2 })
+  })
+})
+
+describe('row subsets, recorded view and barcode', () => {
+  const withRecorded = (names: string[], sources: (number | null)[], segments: SolSegment[], events: string[]) => ({
+    ...example('r'), events, segments, sources, recorded: recordedOf(names),
+    timestamps: events.map(() => '2026-01-01T00:00:00Z'),
+  })
+  const tc = buildTagColors(['home', 'search'])
+
+  it('layoutsOnlyTheGivenRowsKeepingExampleIndices', () => {
+    const layout = layoutSequences([example('0'), example('1'), example('2')], colors, none, { rows: [2, 0] })
+    expect(layout.rows.map(r => r.example)).toEqual([2, 0])
+    expect(layout.height).toBe(2 * ROW_H)
+    expect(layout.rows[0].chips[0].el.row).toBe(2)
+    expect(hitTest(layout, 10, 0.5 * ROW_H)).toEqual({ kind: 'row', row: 2 })
+    expect(moveFocus(layout, { kind: 'row', row: 2 }, 'ArrowDown')).toEqual({ kind: 'row', row: 0 })
+    expect(rectOf(layout, { kind: 'row', row: 0 }).y).toBe(ROW_H)
+  })
+
+  it('recordedViewShowsRemovedEvents', () => {
+    const ex = withRecorded(['home', 'click', 'click', 'search'], [0, 3],
+      [seg('tag', 'home', 0, 0, 1), seg('tag', 'search', 1, 1, 2)], ['home', 'search'])
+    const row = layoutSequences([ex], tc, none, { view: 'recorded' }).rows[0]
+    expect(row.chips).toHaveLength(4)
+    expect(row.chips.map(c => c.removed)).toEqual([false, true, true, false])
+    expect(row.chips[1].el).toMatchObject({ kind: 'chip', index: -1, recorded: 1 })
+    expect(row.chips[2].el).toMatchObject({ index: -1, recorded: 2 })
+    expect(row.chips[3].el).toMatchObject({ index: 1, recorded: 3 })
+    expect(row.chips[3].colour).toBe(tc.search)
+    expect(row.chips[1].ariaLabel).toContain(', removed by the query')
+    expect(new Set(row.chips.map(c => elementKey(c.el))).size).toBe(4)
+  })
+
+  it('recordedViewShowsACopiedRecordOnce', () => {
+    const ex = withRecorded(['home', 'search'], [0, 0, 1],
+      [seg('tag', 'home', 0, 0, 2), seg('tag', 'search', 1, 2, 3)], ['home', 'home', 'search'])
+    const row = layoutSequences([ex], tc, none, { view: 'recorded' }).rows[0]
+    expect(row.chips).toHaveLength(2)
+    expect(row.chips[0].el).toMatchObject({ index: 0, recorded: 0 })
+    expect(row.chips[1].el).toMatchObject({ index: 2, recorded: 1 })
+  })
+
+  it('recordedViewSkipsSourcesPastTheCap', () => {
+    const names = Array.from({ length: 80 }, (_, i) => `e${i}`)
+    const ex = withRecorded(names, [0, 95], [seg('tag', 'home', 0, 0, 2)], ['e0', 'e95'])
+    const row = layoutSequences([ex], tc, none, { view: 'recorded' }).rows[0]
+    expect(row.chips).toHaveLength(80)
+    expect(row.chips[0].el).toMatchObject({ index: 0 })
+    expect(row.chips.filter(c => c.removed)).toHaveLength(79)
+  })
+
+  it('barcodeMetricsDrawNoLabelsAndNarrowCells', () => {
+    const layout = layoutSequences([example('1'), example('2')], colors, none, { metrics: BARCODE_METRICS })
+    const [a, b] = layout.rows[0].chips
+    expect(a.w).toBe(6)
+    expect(b.x).toBe(BARCODE_METRICS.headerW + 7)
+    expect(layout.metrics.labels).toBe(false)
+    expect(layout.rows[1].y).toBe(14)
+    expect(hitTest(layout, 10, 14 + 6)).toEqual({ kind: 'row', row: 1 })
+    expect(hitTest(layout, b.x + 1, 6)).toEqual(b.el)
   })
 })

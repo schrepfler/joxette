@@ -7,36 +7,50 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
 import { compactDuration, duration } from './streamDraw'
 
-export const CHIP_W = 64, CHIP_GAP = 2, CHIP_H = 22, BAR_H = 14, ROW_H = 44, HEADER_W = 120
+export interface SeqMetrics {
+  chipW: number; chipGap: number; chipH: number; barH: number; barTop: number; chipTop: number
+  rowH: number; headerW: number; foldW: number; labels: boolean
+}
+export const CHIP_METRICS: SeqMetrics = {
+  chipW: 64, chipGap: 2, chipH: 22, barH: 14, barTop: 2, chipTop: 18, rowH: 44, headerW: 120, foldW: 2 * 64 + 2,
+  labels: true,
+}
+export const BARCODE_METRICS: SeqMetrics = {
+  chipW: 6, chipGap: 1, chipH: 8, barH: 3, barTop: 1, chipTop: 5, rowH: 14, headerW: 120, foldW: 13, labels: false,
+}
+export type SeqView = 'replayed' | 'recorded'
+export interface LayoutOptions { view?: SeqView; metrics?: SeqMetrics; rows?: number[] }
+
+export const CHIP_W = CHIP_METRICS.chipW, CHIP_GAP = CHIP_METRICS.chipGap, CHIP_H = CHIP_METRICS.chipH
+export const BAR_H = CHIP_METRICS.barH, ROW_H = CHIP_METRICS.rowH, HEADER_W = CHIP_METRICS.headerW
 
 /** Top of the bar band and of the chip band, relative to the row's y. Rows keep a 4 px gutter below. */
-export const BAR_TOP = 2
-export const CHIP_TOP = BAR_TOP + BAR_H + 2
-
-const STEP = CHIP_W + CHIP_GAP
-/** A folded gap is one chip two slots wide. */
-const FOLD_W = 2 * CHIP_W + CHIP_GAP
+export const BAR_TOP = CHIP_METRICS.barTop
+export const CHIP_TOP = CHIP_METRICS.chipTop
 
 export type SeqElement =
   | { kind: 'row'; row: number }
   | { kind: 'bar'; row: number; segment: number }
-  | { kind: 'chip'; row: number; segment: number; index: number }
+  | { kind: 'chip'; row: number; segment: number; index: number; recorded?: number }
   | { kind: 'fold'; row: number; segment: number }
 
 export interface LaidChip {
   x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; tip: string
   /** The accessible list item's label. */
   ariaLabel: string
+  /** Recorded view: no reshaped copy of this record exists. */
+  removed: boolean
 }
 export interface LaidBar { x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; ariaLabel: string }
-export interface LaidRow { y: number; entityId: string; bars: LaidBar[]; chips: LaidChip[] }
-export interface SequenceLayout { rows: LaidRow[]; width: number; height: number }
+/** `example` is the example index the row shows; `y` follows its position in the laid list. */
+export interface LaidRow { y: number; example: number; entityId: string; bars: LaidBar[]; chips: LaidChip[] }
+export interface SequenceLayout { rows: LaidRow[]; width: number; height: number; metrics: SeqMetrics }
 
 export function elementKey(e: SeqElement): string {
   switch (e.kind) {
     case 'row': return `row:${e.row}`
     case 'bar': return `bar:${e.row}:${e.segment}`
-    case 'chip': return `chip:${e.row}:${e.segment}:${e.index}`
+    case 'chip': return `chip:${e.row}:${e.segment}:${e.index}${e.recorded !== undefined ? `:r${e.recorded}` : ''}`
     case 'fold': return `fold:${e.row}:${e.segment}`
   }
 }
@@ -46,94 +60,134 @@ const colourOf = (s: SolSegment | undefined, tagColors: Record<string, SolTagCol
   s && s.kind === 'tag' && s.label ? tagColors[s.label] ?? SOL_NEUTRAL : SOL_NEUTRAL
 const timing = (s: SolSegment) => `${compactDuration(s.originalMs)} → ${compactDuration(s.replayedMs)}`
 
-function chipTip(ex: SolSequenceExample, i: number): string {
-  const ts = ex.timestamps[i]
-  let tip = ts ? `${ex.events[i]} · ${ts}` : ex.events[i]
-  const prev = i > 0 ? Date.parse(ex.timestamps[i - 1] ?? '') : NaN
+function chipTip(event: string, ts: string | undefined, prevTs: string | undefined): string {
+  let tip = ts ? `${event} · ${ts}` : event
+  const prev = Date.parse(prevTs ?? '')
   const cur = Date.parse(ts ?? '')
   if (Number.isFinite(prev) && Number.isFinite(cur)) tip += ` · dt +${duration(cur - prev)}`
   return tip
 }
 
+interface Cell {
+  event: string; ts: string | undefined; prevTs: string | undefined
+  cover: number; index: number; recorded?: number; removed: boolean
+}
+
+function cellsOf(ex: SolSequenceExample, view: SeqView): Cell[] {
+  const n = ex.events.length
+  // The segment covering each returned event (-1: none, drawn neutral).
+  const cover = new Array<number>(n).fill(-1)
+  ex.segments.forEach((s, si) => {
+    for (let i = Math.max(0, s.from); i < Math.min(n, s.to); i++) cover[i] = si
+  })
+  if (view === 'replayed') {
+    return ex.events.map((event, i) => ({
+      event, ts: ex.timestamps[i], prevTs: i > 0 ? ex.timestamps[i - 1] : undefined, cover: cover[i], index: i,
+      removed: false,
+    }))
+  }
+  const rec = ex.recorded ?? []
+  const first = new Array<number>(rec.length).fill(-1)
+  ;(ex.sources ?? []).forEach((j, i) => {
+    if (j !== null && j >= 0 && j < rec.length && first[j] < 0 && i < n) first[j] = i
+  })
+  return rec.map((r, j) => {
+    const i = first[j]
+    return {
+      event: r.event, ts: r.ts, prevTs: j > 0 ? rec[j - 1].ts : undefined, cover: i >= 0 ? cover[i] : -1,
+      index: i, recorded: j, removed: i < 0,
+    }
+  })
+}
+
 export function layoutSequences(examples: SolSequenceExample[], tagColors: Record<string, SolTagColor>,
-  folded: ReadonlySet<number>): SequenceLayout {
+  folded: ReadonlySet<number>, opts: LayoutOptions = {}): SequenceLayout {
+  const m = opts.metrics ?? CHIP_METRICS
+  const view = opts.view ?? 'replayed'
+  const step = m.chipW + m.chipGap
+  const order = opts.rows ?? examples.map((_, i) => i)
   let width = 0
-  const rows = examples.map((ex, r): LaidRow => {
-    const n = ex.events.length
-    // The segment covering each returned event (-1: none, drawn neutral).
-    const cover = new Array<number>(n).fill(-1)
-    ex.segments.forEach((s, si) => {
-      for (let i = Math.max(0, s.from); i < Math.min(n, s.to); i++) cover[i] = si
-    })
+  const rows: LaidRow[] = []
+  order.forEach((r, pos) => {
+    const ex = examples[r]
+    if (!ex) return
+    const cells = cellsOf(ex, view)
+    const n = cells.length
     const chips: LaidChip[] = []
     const bars: LaidBar[] = []
-    let x = HEADER_W
+    let x = m.headerW
     let i = 0
     while (i < n) {
-      const si = cover[i]
+      const si = cells[i].cover
       const s = ex.segments[si]
       if (s && s.element !== null && s.kind === 'gap' && folded.has(s.element)) {
         const label = `⋯ ${s.count} events · ${timing(s)}`
         chips.push({
-          x, w: FOLD_W, label, colour: SOL_NEUTRAL, el: { kind: 'fold', row: r, segment: si }, tip: label,
-          ariaLabel: `folded gap, ${s.count} events, ${timing(s)}, entity ${ex.entityId}`,
+          x, w: m.foldW, label, colour: SOL_NEUTRAL, el: { kind: 'fold', row: r, segment: si }, tip: label,
+          ariaLabel: `folded gap, ${s.count} events, ${timing(s)}, entity ${ex.entityId}`, removed: false,
         })
-        x += FOLD_W + CHIP_GAP
-        while (i < n && cover[i] === si) i++
+        x += m.foldW + m.chipGap
+        while (i < n && cells[i].cover === si) i++
         continue
       }
       const start = x
       do {
+        const c = cells[i]
+        const el: SeqElement = { kind: 'chip', row: r, segment: si, index: c.index }
+        if (c.recorded !== undefined) el.recorded = c.recorded
         chips.push({
-          x, w: CHIP_W, label: ex.events[i], colour: colourOf(s, tagColors),
-          el: { kind: 'chip', row: r, segment: si, index: i }, tip: chipTip(ex, i),
-          ariaLabel: `${ex.events[i]}, step ${i + 1} of ${n}, entity ${ex.entityId}`,
+          x, w: m.chipW, label: c.event, colour: colourOf(s, tagColors), el, tip: chipTip(c.event, c.ts, c.prevTs),
+          ariaLabel: `${c.event}, step ${i + 1} of ${n}, entity ${ex.entityId}${c.removed ? ', removed by the query' : ''}`,
+          removed: c.removed,
         })
-        x += STEP
+        x += step
         i++
-      } while (i < n && cover[i] === si)
+      } while (i < n && cells[i].cover === si)
       if (s) {
         bars.push({
-          x: start, w: x - CHIP_GAP - start, label: segmentName(s), colour: colourOf(s, tagColors),
+          x: start, w: x - m.chipGap - start, label: segmentName(s), colour: colourOf(s, tagColors),
           el: { kind: 'bar', row: r, segment: si }, ariaLabel: `${segmentName(s)}, ${s.count} events, ${timing(s)}`,
         })
       }
     }
     width = Math.max(width, x)
-    return { y: r * ROW_H, entityId: ex.entityId, bars, chips }
+    rows.push({ y: pos * m.rowH, example: r, entityId: ex.entityId, bars, chips })
   })
-  return { rows, width, height: rows.length * ROW_H }
+  return { rows, width, height: rows.length * m.rowH, metrics: m }
 }
 
+const rowOf = (layout: SequenceLayout, example: number) => layout.rows.find(r => r.example === example)
+
 export function rectOf(layout: SequenceLayout, e: SeqElement): { x: number; y: number; w: number; h: number } {
-  const row = layout.rows[e.row]
-  const y = row ? row.y : e.row * ROW_H
-  if (e.kind === 'row' || !row) return { x: 0, y, w: HEADER_W, h: ROW_H }
+  const m = layout.metrics
+  const row = rowOf(layout, e.row)
+  const y = row ? row.y : e.row * m.rowH
+  if (e.kind === 'row' || !row) return { x: 0, y, w: m.headerW, h: m.rowH }
   const key = elementKey(e)
   if (e.kind === 'bar') {
     const b = row.bars.find(x => elementKey(x.el) === key)
-    return b ? { x: b.x, y: y + BAR_TOP, w: b.w, h: BAR_H } : { x: 0, y, w: HEADER_W, h: ROW_H }
+    return b ? { x: b.x, y: y + m.barTop, w: b.w, h: m.barH } : { x: 0, y, w: m.headerW, h: m.rowH }
   }
   const c = row.chips.find(x => elementKey(x.el) === key)
-  return c ? { x: c.x, y: y + CHIP_TOP, w: c.w, h: CHIP_H } : { x: 0, y, w: HEADER_W, h: ROW_H }
+  return c ? { x: c.x, y: y + m.chipTop, w: c.w, h: m.chipH } : { x: 0, y, w: m.headerW, h: m.rowH }
 }
 
-/** Content coordinates; the header column (x < HEADER_W) answers the row. */
+/** Content coordinates; the header column (x < headerW) answers the row. */
 export function hitTest(layout: SequenceLayout, x: number, y: number): SeqElement | null {
-  const r = Math.floor(y / ROW_H)
-  const row = layout.rows[r]
+  const m = layout.metrics
+  const row = layout.rows[Math.floor(y / m.rowH)]
   if (!row || y < 0) return null
   const ly = y - row.y
-  if (ly < BAR_TOP || ly >= CHIP_TOP + CHIP_H) return null
-  if (x < HEADER_W) return x >= 0 ? { kind: 'row', row: r } : null
-  if (ly < BAR_TOP + BAR_H) return row.bars.find(b => x >= b.x && x < b.x + b.w)?.el ?? null
-  if (ly >= CHIP_TOP) return row.chips.find(c => x >= c.x && x < c.x + c.w)?.el ?? null
+  if (ly < m.barTop || ly >= m.chipTop + m.chipH) return null
+  if (x < m.headerW) return x >= 0 ? { kind: 'row', row: row.example } : null
+  if (ly < m.barTop + m.barH) return row.bars.find(b => x >= b.x && x < b.x + b.w)?.el ?? null
+  if (ly >= m.chipTop) return row.chips.find(c => x >= c.x && x < c.x + c.w)?.el ?? null
   return null
 }
 
 /** The row header, then bars and chips left to right (a bar before the chip it starts over). */
 export function elementOrder(layout: SequenceLayout, row: number): SeqElement[] {
-  const r = layout.rows[row]
+  const r = rowOf(layout, row)
   if (!r) return []
   const items = [
     ...r.bars.map(b => ({ x: b.x, rank: 0, el: b.el })),
@@ -156,8 +210,10 @@ export function moveFocus(layout: SequenceLayout, current: SeqElement,
     case 'ArrowLeft': return order[Math.max(0, at - 1)]
     case 'ArrowRight': return order[Math.min(order.length - 1, at + 1)]
   }
-  const target = current.row + (key === 'ArrowDown' ? 1 : -1)
-  if (target < 0 || target >= layout.rows.length) return current
+  const pos = layout.rows.findIndex(r => r.example === current.row)
+  const tpos = pos + (key === 'ArrowDown' ? 1 : -1)
+  if (pos < 0 || tpos < 0 || tpos >= layout.rows.length) return current
+  const target = layout.rows[tpos].example
   if (current.kind === 'row') return { kind: 'row', row: target }
   const r = rectOf(layout, current)
   const cx = r.x + r.w / 2
