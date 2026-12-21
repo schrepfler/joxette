@@ -69,6 +69,8 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
     return () => cancelAnimationFrame(raf)
   }, [playing, total])
 
+  const seek = (ms: number) => { setPlaying(false); head.current = ms; setPlayhead(ms) }
+
   if (examples.length === 0) return null
 
   const log = dryRunLog(schedule, at)
@@ -77,7 +79,6 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
   const repX = (ms: number) => (total > 0 ? (ms / total) * W : 0)
   const title = merged ? `All ${examples.length}, merged` : `${ex!.entityId} · how it replays`
   const nothing = total <= 0
-  const who = (atMs: number, event: string) => schedule.find((s) => s.atMs === atMs && s.event === event)?.entityId
 
   return (
     <section data-testid="session-panel" data-stale={dimmed ? 'true' : undefined} aria-label="Session replay"
@@ -130,9 +131,17 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
           <line x1={repX(at)} x2={repX(at)} y1={REP_Y - 4} y2={REP_Y + TRACK_H + 4} strokeWidth={2}
             vectorEffect="non-scaling-stroke" style={{ stroke: 'var(--ink-primary)' }} />
         </svg>
-        <input type="range" aria-label="Playhead" min={0} max={total} step={100} value={at}
-          onChange={(e) => { setPlaying(false); head.current = Number(e.target.value); setPlayhead(Number(e.target.value)) }}
-          className="sv-playhead" style={{ position: 'absolute', left: 0, top: REP_Y, width: '100%', height: TRACK_H, margin: 0, opacity: 0.01, cursor: 'ew-resize' }} />
+        <input type="range" aria-label="Playhead" min={0} max={total} step={1} value={at}
+          onChange={(e) => seek(Number(e.target.value))}
+          onKeyDown={(e) => {
+            // step=1 reaches the exact end; the arrow keys still move in useful strides.
+            const stride = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 100 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -100
+              : e.key === 'PageUp' ? 1000 : e.key === 'PageDown' ? -1000 : 0
+            if (stride === 0) return
+            e.preventDefault()
+            seek(Math.min(Math.max(at + stride, 0), total))
+          }}
+          className="sv-playhead" style={{ position: 'absolute', left: 0, top: REP_Y, width: '100%', height: TRACK_H, margin: 0, cursor: 'ew-resize' }} />
       </div>
       <div style={hint}>{`Replayed · ${compactDuration(total)}`}</div>
 
@@ -141,11 +150,11 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
         style={{ display: 'grid', gap: 2, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
         {log.length === 0 && <span style={hint}>Nothing at the playhead</span>}
         {log.map((r, i) => (
-          <div key={i} data-status={r.status} data-event={r.event} data-entity={who(r.atMs, r.event)}
+          <div key={i} data-status={r.status} data-event={r.event} data-entity={r.entityId}
             style={{ display: 'flex', gap: 8, color: r.status === 'sent' ? 'var(--ink-primary)' : 'var(--ink-secondary)' }}>
             <span style={{ fontVariantNumeric: 'tabular-nums' }}>{compactDuration(r.atMs)}</span>
             <span>{r.event}</span>
-            {merged && <span>{who(r.atMs, r.event)}</span>}
+            {merged && <span>{r.entityId}</span>}
             <span>{r.where}</span>
             <span>{r.status === 'next' ? `next ${r.note}` : r.status === 'not-sent' ? 'not sent' : 'sent'}{r.status !== 'next' && r.note ? ` · ${r.note}` : ''}</span>
           </div>

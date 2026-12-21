@@ -306,5 +306,7 @@
 /* Sunburst panel: a bounded height, so the canvas can shrink with its container as well as grow. */
 .sb-root { flex: 0 1 auto; height: min(72vh, 720px); min-height: 280px; }
 
-/* Session panel: the playhead range sits invisibly over the replayed track; show it when focused. */
+/* Session panel: the playhead range sits near-invisibly over the replayed track (it keeps pointer seeking,
+   so the replayed bands' tooltips are hidden under it); show it when focused. */
+.sv-playhead { opacity: 0.01; }
 .sv-playhead:focus-visible { opacity: 1; outline: 2px solid var(--ink-primary); outline-offset: 1px; }

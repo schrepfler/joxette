@@ -120,6 +120,7 @@ function cmp(a: string, b: string): number {
 }
 
 export interface LogRow {
+  entityId: string
   atMs: number
   event: string
   where: string
@@ -132,6 +133,7 @@ export const NOTHING_TO_PLAY = 'Nothing to play: the replay takes 0s'
 function rowFor(ev: ScheduledEvent, status: LogRow['status'], note: string): LogRow {
   const src = ev.source
   return {
+    entityId: ev.entityId,
     atMs: ev.atMs,
     event: ev.event,
     where: src ? `${src.topic} p${src.partition} #${src.offset} → ${src.topic}` : '',

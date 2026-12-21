@@ -175,6 +175,14 @@ describe('dryRunLog', () => {
     expect(rows[0]).toMatchObject({ status: 'sent', where: '', note: 'beyond the shown events' })
   })
 
+  it('carries the entity of each row, also on ties', () => {
+    const tie: ScheduledEvent[] = [
+      { entityId: 'o1', index: 0, atMs: 100, event: 'a', source: recordedOf(['a'])[0], sent: true },
+      { entityId: 'o2', index: 0, atMs: 100, event: 'a', source: recordedOf(['a'])[0], sent: true },
+    ]
+    expect(dryRunLog(tie, 100).map((r) => r.entityId)).toEqual(['o1', 'o2'])
+  })
+
   it('returns no past rows when before is 0', () => {
     const rows = dryRunLog(schedule, 1500, 0)
     expect(rows.map((r) => [r.event, r.status])).toEqual([['b', 'next']])

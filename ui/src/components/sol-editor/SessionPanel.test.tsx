@@ -109,6 +109,34 @@ describe('SessionPanel', () => {
     expect(screen.queryByRole('table')).toBeNull()
   })
 
+  it('logsTheEntityOfEachRowOnTies', () => {
+    const e1 = example({ entityId: 'o1', events: ['a'], sources: [0], offsetsMs: [0], recorded: recordedOf(['a']) })
+    const e2 = example({ entityId: 'o2', events: ['a'], sources: [0], offsetsMs: [0], recorded: recordedOf(['a']) })
+    show([e1, e2], 'merged')
+    fireEvent.change(range(), { target: { value: '0' } })
+    const rows = Array.from(screen.getByRole('log').querySelectorAll('[data-status]'))
+    expect(rows.map((r) => r.getAttribute('data-entity'))).toEqual(['o1', 'o2'])
+  })
+
+  it('playheadOpacityLivesInCssAndTheEndIsReachable', () => {
+    show([example({ replayedTotalMs: 2550 })])
+    expect(range().style.opacity).toBe('')
+    expect(range().className).toContain('sv-playhead')
+    expect(range().step).toBe('1')
+    fireEvent.change(range(), { target: { value: '2550' } })
+    expect(range().value).toBe('2550')
+  })
+
+  it('arrowKeysMoveTheRangeByAReasonableStep', () => {
+    show([example()])
+    fireEvent.keyDown(range(), { key: 'ArrowRight' })
+    expect(range().value).toBe('100')
+    fireEvent.keyDown(range(), { key: 'PageUp' })
+    expect(range().value).toBe('1100')
+    fireEvent.keyDown(range(), { key: 'ArrowLeft' })
+    expect(range().value).toBe('1000')
+  })
+
   it('changingTheSessionReportsTheRow', () => {
     const onRow = vi.fn()
     show([example(), example({ entityId: 'o2' })], 0, onRow)
