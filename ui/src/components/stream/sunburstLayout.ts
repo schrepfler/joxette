@@ -1,6 +1,6 @@
 import { interpolateRgb } from 'd3-interpolate'
 import type { SolSunburstNode } from '../../api/client'
-import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
+import { SOL_NEUTRAL, SOL_SUFFIX_GREY, type SolTagColor } from '../sol-colors'
 import { colourIndex } from './streamDraw'
 
 export interface SunArc {
@@ -32,18 +32,23 @@ export function findPath(root: SolSunburstNode, id: number): SolSunburstNode[] |
   return null
 }
 
-export function layoutSunburst(root: SolSunburstNode, focusId: number, radius: number): SunburstLayout {
+/**
+ * `maxDepth`: rings drawn below the centre (the tree chart draws more columns than the radial one draws rings);
+ * `minSpan`: the narrowest arc drawn, in radians of the full circle.
+ */
+export function layoutSunburst(root: SolSunburstNode, focusId: number, radius: number,
+  maxDepth = MAX_RINGS, minSpan = MIN_ARC_RAD): SunburstLayout {
   const focusPath = findPath(root, focusId) ?? []
   const centre = focusPath.length ? focusPath[focusPath.length - 1] : root
   const arcs: SunArc[] = []
 
   const walk = (parent: SolSunburstNode, a0: number, a1: number, depth: number, path: SolSunburstNode[]) => {
-    if (depth > MAX_RINGS || parent.count <= 0) return
+    if (depth > maxDepth || parent.count <= 0) return
     let start = a0
     for (const child of parent.children) {
       const span = (a1 - a0) * child.count / parent.count
       const end = start + span
-      if (span >= MIN_ARC_RAD) {
+      if (span >= minSpan) {
         const p = [...path, child]
         arcs.push({ node: child, path: p, depth, a0: start, a1: end, r0: 0, r1: 0 })
         walk(child, start, end, depth + 1, p)
@@ -63,27 +68,28 @@ export function layoutSunburst(root: SolSunburstNode, focusId: number, radius: n
   return { centre, arcs, radius }
 }
 
-const isDrawn = (root: SolSunburstNode, focusId: number, id: number) =>
-  layoutSunburst(root, focusId, 1).arcs.some(a => a.node.id === id)
+const isDrawn = (root: SolSunburstNode, focusId: number, id: number, maxDepth: number) =>
+  layoutSunburst(root, focusId, 1, maxDepth).arcs.some(a => a.node.id === id)
 
 /**
  * The zoom focus that draws `nodeId`, and the node to select there. Keeps `focus` when the node is already
- * drawn; otherwise starts at its ancestor `MAX_RINGS` levels up (the root when that is ≤ 0) and zooms toward
+ * drawn; otherwise starts at its ancestor `maxDepth` levels up (the root when that is ≤ 0) and zooms toward
  * its parent until its arc is drawn. A node too thin to draw even around its parent gives way to the parent
  * (and so on up); `node` is null when nothing on the path can be drawn or the id is not in the tree.
  */
-export function revealNode(root: SolSunburstNode, nodeId: number, focus: number): { focus: number; node: number | null } {
+export function revealNode(root: SolSunburstNode, nodeId: number, focus: number,
+  maxDepth = MAX_RINGS): { focus: number; node: number | null } {
   const path = findPath(root, nodeId)
   if (!path || path.length === 0) return { focus, node: null }
-  if (isDrawn(root, focus, nodeId)) return { focus, node: nodeId }
+  if (isDrawn(root, focus, nodeId, maxDepth)) return { focus, node: nodeId }
   // path[k - 1] is the ancestor at depth k; depth 0 is the root.
   const ancestorAt = (depth: number) => (depth <= 0 ? root : path[depth - 1])
-  for (let depth = Math.max(0, path.length - MAX_RINGS); depth < path.length; depth++) {
+  for (let depth = Math.max(0, path.length - maxDepth); depth < path.length; depth++) {
     const candidate = ancestorAt(depth).id
-    if (isDrawn(root, candidate, nodeId)) return { focus: candidate, node: nodeId }
+    if (isDrawn(root, candidate, nodeId, maxDepth)) return { focus: candidate, node: nodeId }
   }
   if (path.length === 1) return { focus, node: null }
-  return revealNode(root, path[path.length - 2].id, focus)
+  return revealNode(root, path[path.length - 2].id, focus, maxDepth)
 }
 
 export function hitArc(layout: SunburstLayout, x: number, y: number): SunArc | 'centre' | null {
@@ -100,9 +106,15 @@ export function hitArc(layout: SunburstLayout, x: number, y: number): SunArc | '
 
 export type SunColourMode = 'tag' | 'event' | 'reach'
 
+/** The zoom focus is a tag or lies below one: every event drawn under it is a suffix event. */
+export function afterTag(root: SolSunburstNode, focusId: number): boolean {
+  return (findPath(root, focusId) ?? []).some(n => n.kind === 'tag')
+}
+
+/** `focusAfterTag`: {@link afterTag} of the layout's focus (a tag above the focus is not in `arc.path`). */
 export function arcFill(
   arc: SunArc, mode: SunColourMode, tagColors: Record<string, SolTagColor>,
-  palette: string[], target: string | null,
+  palette: string[], target: string | null, focusAfterTag = false,
 ): string {
   const node = arc.node
   if (mode === 'event') return palette[colourIndex(node.name, palette.length)]
@@ -113,11 +125,13 @@ export function arcFill(
   }
   if (node.kind === 'tag') return tagColors[node.name]?.strong ?? SOL_NEUTRAL.strong
   if (node.kind === 'gap') return SOL_NEUTRAL.wash
-  return SOL_NEUTRAL.strong
+  // an event after a tag on its path is a suffix event, one before every tag a prefix event
+  const suffix = focusAfterTag || arc.path.slice(0, -1).some(n => n.kind === 'tag')
+  return suffix ? SOL_SUFFIX_GREY : SOL_NEUTRAL.strong
 }
 
 export function moveArc(
-  layout: SunburstLayout, currentId: number,
+  layout: Pick<SunburstLayout, 'centre' | 'arcs'>, currentId: number,
   key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End',
 ): number {
   const { arcs } = layout

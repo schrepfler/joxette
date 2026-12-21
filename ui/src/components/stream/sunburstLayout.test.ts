@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { sunburstNode as n } from '../sol-editor/testFixtures'
-import { SOL_NEUTRAL } from '../sol-colors'
+import { SOL_NEUTRAL, SOL_SUFFIX_GREY } from '../sol-colors'
 import { colourIndex } from './streamDraw'
 import {
-  CENTRE_FRACTION, MAX_RINGS, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
+  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
 } from './sunburstLayout'
 
 const tree = () => n({
@@ -180,5 +180,39 @@ describe('revealNode', () => {
     ] })
     expect(revealNode(root, 2, 0)).toEqual({ focus: 0, node: null })
     expect(revealNode(root, 99, 0)).toEqual({ focus: 0, node: null })
+  })
+})
+
+describe('prefix and suffix greys', () => {
+  // a (event) → c (tag) → e (event): a is prefix, e is suffix
+  const root = () => n({ id: 0, count: 2, children: [n({ id: 1, name: 'a', kind: 'event', count: 2, children: [
+    n({ id: 3, name: 'c', kind: 'tag', count: 2, children: [n({ id: 5, name: 'e', kind: 'event', count: 2 })] })] })] })
+  const arcIn = (focus: number, id: number) => layoutSunburst(root(), focus, 100).arcs.find(a => a.node.id === id)!
+  const colors = { c: { strong: 'rgb(1, 2, 3)', wash: 'rgb(4, 5, 6)' } }
+
+  it('aSuffixEventIsLighterThanAPrefixEvent', () => {
+    expect(SOL_SUFFIX_GREY).toBe('#c9c3bc')
+    expect(arcFill(arcIn(0, 1), 'tag', colors, ['p'], null)).toBe(SOL_NEUTRAL.strong)
+    expect(arcFill(arcIn(0, 5), 'tag', colors, ['p'], null)).toBe(SOL_SUFFIX_GREY)
+  })
+
+  it('aTagAboveTheZoomFocusStillMakesASuffix', () => {
+    expect(afterTag(root(), 0)).toBe(false)
+    expect(afterTag(root(), 1)).toBe(false)
+    expect(afterTag(root(), 3)).toBe(true)
+    expect(afterTag(root(), 5)).toBe(true)
+    expect(arcFill(arcIn(3, 5), 'tag', colors, ['p'], null)).toBe(SOL_NEUTRAL.strong)
+    expect(arcFill(arcIn(3, 5), 'tag', colors, ['p'], null, true)).toBe(SOL_SUFFIX_GREY)
+  })
+
+  it('eventAndReachModesIgnoreTheGreys', () => {
+    expect(arcFill(arcIn(0, 5), 'event', colors, ['p'], null)).toBe('p')
+  })
+})
+
+describe('revealNode with a depth limit', () => {
+  it('keepsTheFocusWhenTheTreeDrawsTwelveLevels', () => {
+    expect(revealNode(chain(10), 10, 0, 12)).toEqual({ focus: 0, node: 10 })
+    expect(revealNode(chain(10), 10, 0)).toEqual({ focus: 10 - MAX_RINGS, node: 10 })
   })
 })
