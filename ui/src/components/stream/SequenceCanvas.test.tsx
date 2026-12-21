@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
-import { CHIP_GAP, CHIP_TOP, CHIP_W, HEADER_W, ROW_H } from './sequenceLayout'
+import { CHIP_GAP, CHIP_TOP, CHIP_W, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
 import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
@@ -203,5 +203,61 @@ describe('SequenceCanvas', () => {
     scroller.scrollTop = 120
     fireEvent.scroll(scroller)
     expect(onScrollTop).toHaveBeenLastCalledWith(120)
+  })
+
+  describe('align scroll', () => {
+    /** An example whose first tag follows `pre` prefix events. */
+    const long = (entityId: string, pre: number): SolSequenceExample => {
+      const events = [...Array.from({ length: pre }, (_, i) => `p${i}`), 'search_page', 'checkout']
+      return {
+        entityId, events, tags: {}, matched: true, truncated: false,
+        segments: [seg('prefix', null, null, 0, pre), seg('tag', 'search_page', 0, pre, pre + 1), seg('tag', 'checkout', 1, pre + 1, pre + 2)],
+        timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
+      }
+    }
+    const target = (alignX: number) => Math.max(0, alignX - HEADER_W - 3 * (CHIP_W + CHIP_GAP))
+    const alignOf = (examples: SolSequenceExample[], mode: SequenceCanvasProps['mode']) =>
+      layoutSequences(examples, tagColors, new Set(), { mode }).alignX!
+    const scroller = () => screen.getByTestId('sequence-scroll')
+
+    it('scrollsToTheAlignColumnOnANewResult', () => {
+      const examples = [long('a', 300), long('b', 1)]
+      setup({ examples, mode: 'both' })
+      expect(target(alignOf(examples, 'both'))).toBeGreaterThan(0)
+      expect(scroller().scrollLeft).toBe(target(alignOf(examples, 'both')))
+    })
+
+    it('scrollsToTheAlignColumnWhenTheModeChanges', () => {
+      const examples = [long('a', 30), long('b', 1)]
+      const { view, onSelect, onMenu } = setup({ examples, mode: 'full' })
+      expect(scroller().scrollLeft).toBe(0)
+      view.rerender(<SequenceCanvas examples={examples} tagColors={tagColors} folded={new Set()} dimmed={false} selected={null}
+        onSelect={onSelect} onMenu={onMenu} emptyText="" mode="align" />)
+      expect(scroller().scrollLeft).toBe(target(alignOf(examples, 'align')))
+    })
+
+    it('keepsTheViewportAnchoredWhenAnAppendedPageMovesTheAlignColumn', () => {
+      const first = [long('a', 10)]
+      const { view, onSelect, onMenu } = setup({ examples: first, mode: 'align' })
+      const before = scroller().scrollLeft
+      const appended = [...first, long('b', 20)]
+      const d = alignOf(appended, 'align') - alignOf(first, 'align')
+      expect(d).toBeGreaterThan(0)
+      view.rerender(<SequenceCanvas examples={appended} tagColors={tagColors} folded={new Set()} dimmed={false} selected={null}
+        onSelect={onSelect} onMenu={onMenu} emptyText="" mode="align" />)
+      expect(scroller().scrollLeft).toBe(before + d)
+    })
+
+    it('aRestoredOffsetWinsOverTheInitialAlignScroll', () => {
+      const many = Array.from({ length: 50 }, (_, i) => long(`e${i}`, 300))
+      const handle: { current: SequenceCanvasHandle | null } = { current: null }
+      const { view, onSelect, onMenu } = setup({ examples: many, mode: 'both', handleRef: handle })
+      act(() => handle.current!.restoreScroll(300))
+      view.rerender(<SequenceCanvas examples={many} tagColors={tagColors} folded={new Set()} dimmed={false} selected={null}
+        onSelect={onSelect} onMenu={onMenu} emptyText="" mode="align" handleRef={handle} />)
+      expect(scroller().scrollTop).toBe(300)
+      expect(scroller().scrollLeft).toBe(target(alignOf(many, 'align')))
+      expect(screen.getByTestId('sequence-canvas').dataset.firstRow).toBe(String(Math.floor(300 / ROW_H)))
+    })
   })
 })

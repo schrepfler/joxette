@@ -12,7 +12,7 @@ import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas } from '../stream/SunburstCanvas'
-import type { SeqElement, SeqView } from '../stream/sequenceLayout'
+import type { LayoutMode, SeqEdge, SeqElement, SeqView } from '../stream/sequenceLayout'
 import { findPath, revealNode } from '../stream/sunburstLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
@@ -118,6 +118,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [id, setId] = useState('')
   const speed = url.speed
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
+  /** Edge folds (prefix/suffix) the user opened in every row; a new query object folds them again. */
+  const [openEdges, setOpenEdges] = useState<ReadonlySet<SeqEdge>>(() => new Set())
   const [selected, setSelectedRaw] = useState<SeqElement | null>(null)
   /** The session panel shows every example merged (else the URL's `example`, else the default row). */
   const [mergedSession, setMergedSession] = useState(false)
@@ -318,6 +320,15 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     setSelectedRaw(el)
     if (el) setSessionRow(el.row)
   }
+  // A new query object (text, speed, unmatched) folds the opened edges again, like it clears `example`.
+  const edgeKey = JSON.stringify([text, speed, url.unmatched])
+  const shownEdgeKey = useRef(edgeKey)
+  useEffect(() => {
+    if (shownEdgeKey.current === edgeKey) return
+    shownEdgeKey.current = edgeKey
+    setOpenEdges((prev) => (prev.size === 0 ? prev : new Set()))
+  }, [edgeKey])
+  const setLayout = (mode: LayoutMode) => setUrl((s) => (s.layout === mode ? s : { ...s, layout: mode }))
   const setSpeed = (v: number) => setUrl((s) => ({ ...s, speed: v, example: undefined }))
   const setUnmatched = (on: boolean) => setUrl((s) => ({ ...s, unmatched: on, example: undefined, pages: 1 }))
 
@@ -439,7 +450,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const items: SunMenuItem[] = sunMenu && ctx
     ? sunburstMenuItems(sunMenu.id, ctx, view, sunFocus)
     : menu && ctx
-    ? menuItems(menu.el, ctx, folded).map((i): SunMenuItem => {
+    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges }).map((i): SunMenuItem => {
       if (i.action.type !== 'replay-entity') return i
       if (boundEntity !== null && i.action.entityId !== boundEntity) return { ...i, disabledReason: boundReason(boundEntity) }
       return replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i
@@ -474,6 +485,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           const next = new Set(prev)
           if (a.folded) next.add(a.element)
           else next.delete(a.element)
+          return next
+        })
+        break
+      case 'foldEdge':
+        setOpenEdges((prev) => {
+          const next = new Set(prev)
+          if (a.folded) next.delete(a.edge)
+          else next.add(a.edge)
           return next
         })
         break
@@ -614,6 +633,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             </div>
           )}
           <ResultTabs tab={tab} view={view} showView={!(tab === 'sunburst' && bothEmpty)}
+            layout={url.layout} onLayout={setLayout} showLayout={tab !== 'sunburst'}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
             {tab === 'sunburst' && (
@@ -637,6 +657,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
                 dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={tab === 'barcode' ? highlight : null}
+                mode={url.layout} openEdges={openEdges}
                 onReachEnd={onReachEnd} onScrollTop={onScrollTop}
                 onMenu={(el, anchor) => {
                   if (!ctx) return

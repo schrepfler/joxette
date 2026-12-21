@@ -1,6 +1,6 @@
-// Result tabs of the stream editor (Examples, Sunburst, Barcode) and the Replayed/Recorded toggle.
+// Result tabs of the stream editor (Examples, Sunburst, Barcode), the row layout control and the Replayed/Recorded toggle.
 import type { ReactNode } from 'react'
-import type { SeqView } from '../stream/sequenceLayout'
+import type { LayoutMode, SeqView } from '../stream/sequenceLayout'
 import { btnActive } from './buttonStyles'
 
 export type ResultTab = 'examples' | 'sunburst' | 'barcode'
@@ -8,6 +8,9 @@ const TABS: { id: ResultTab; label: string }[] = [
   { id: 'examples', label: 'Examples' }, { id: 'sunburst', label: 'Sunburst' }, { id: 'barcode', label: 'Barcode' },
 ]
 const VIEWS: { id: SeqView; label: string }[] = [{ id: 'replayed', label: 'Replayed' }, { id: 'recorded', label: 'Recorded' }]
+const LAYOUTS: { id: LayoutMode; label: string }[] = [
+  { id: 'full', label: 'Full' }, { id: 'fold', label: 'Fold' }, { id: 'align', label: 'Align' }, { id: 'both', label: 'Fold + align' },
+]
 
 const tabId = (t: ResultTab) => `result-tab-${t}`
 const PANEL_ID = 'result-tabpanel'
@@ -17,8 +20,11 @@ export function ResultTabs(props: {
   tab: ResultTab; onTab(t: ResultTab): void; view: SeqView; onView(v: SeqView): void; children: ReactNode
   /** False hides the Replayed/Recorded toggle (it would change nothing, e.g. over an empty tree). */
   showView?: boolean
+  layout: LayoutMode; onLayout(m: LayoutMode): void
+  /** False hides the row layout control (the Sunburst tab has no rows). */
+  showLayout?: boolean
 }) {
-  const { tab, onTab, view, onView, children, showView = true } = props
+  const { tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true } = props
   const go = (to: number) => {
     const next = TABS[(to + TABS.length) % TABS.length].id
     if (next !== tab) onTab(next)
@@ -42,8 +48,16 @@ export function ResultTabs(props: {
               }}>{t.label}</button>
           ))}
         </div>
+        {showLayout && (
+          <div role="group" aria-label="Row layout" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
+            {LAYOUTS.map((l) => (
+              <button key={l.id} type="button" aria-pressed={l.id === layout} style={btnActive(l.id === layout)}
+                onClick={() => { if (l.id !== layout) onLayout(l.id) }}>{l.label}</button>
+            ))}
+          </div>
+        )}
         {showView && (
-          <div role="group" aria-label="Sequence view" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
+          <div role="group" aria-label="Sequence view" style={{ display: 'flex', gap: 4, marginLeft: showLayout ? undefined : 'auto' }}>
             {VIEWS.map((v) => (
               <button key={v.id} type="button" aria-pressed={v.id === view} style={btnActive(v.id === view)}
                 onClick={() => onView(v.id)}>{v.label}</button>

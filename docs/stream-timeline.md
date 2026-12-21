@@ -307,12 +307,13 @@ so Back to the editor shows the same rows without a request, and a cached previe
 example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
 throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
 query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`sunburst` | `barcode`), `example` (the selected entity id; cleared when
-the query text, speed or toggle change, or when it isn't among the loaded rows) and `pages` (pages loaded; a refresh or
+the query text, speed or toggle change, or when it isn't among the loaded rows), `layout` (`full` | `fold` | `align`;
+the default `both` and unknown values are left out) and `pages` (pages loaded; a refresh or
 shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
 then puts the rows back at the scroll offset saved in sessionStorage under
 `sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
 editor shows "unsaved changes"; Save drops it from the URL. Saving a new stream opens `/streams/{id}/edit` with the same
-`speed`, `unmatched`, `tab`, `example` and `pages`. A link that would pass 6000 characters leaves `sol` out and
+`speed`, `unmatched`, `tab`, `example`, `layout` and `pages`. A link that would pass 6000 characters leaves `sol` out and
 the editor says "Query too long to keep in the link — a refresh reverts to the saved query". The window and message
 types come from the saved stream, never from the URL. **Privacy:** the SOL text in a link reaches the browser history,
 anything the link is shared through, and the access logs of every server or proxy it passes; it carries whatever
@@ -357,7 +358,22 @@ example, `recordedTruncated` otherwise): a record the query removed is drawn fad
 example's `recordedKept` (one flag per shown record, true when any reshaped event of the full, uncapped list replays it), so a
 record whose only copy lands past the 80 shown events is drawn as kept; its menu is the removed one's, as it has no shown copy. Examples and Barcode draw order,
 not time (x = slot); the Barcode is the same rows as unlabelled colour strips for scanning many sessions, the hidden list keeps
-the labels. In the hidden `Sequence elements` list, Space selects a row or element (the session panel follows the row) and
+the labels.
+
+**Row layout.** A `Full | Fold | Align | Fold + align` control (`role="group"` "Row layout", before the
+Replayed/Recorded toggle, shown on Examples and Barcode) picks how rows are laid out; default `Fold + align`, kept in
+the URL as `layout`. It is presentation only: tags are never folded and the query is unchanged. **Fold** folds a row's
+leading run (events before its first tag) and trailing run (after its last tag) into one chip `⋯ <n> events · <span>`
+when it would hide more than 3 events; in `Fold + align` the last 2 events before the first tag stay visible. A
+recorded prefix with removed records folds as one chip too. **Align** shifts rows so their first tag chips share one
+column; rows without a shown tag (unmatched, or a tag past the 80-event cap) stay at the start. On a new result, mode or
+tab the rows scroll so that column sits 3 chips right of the entity column; within the same result (a next page, an
+unfolded edge, the other view) a moved column shifts the scroll by as much, so the chips in view stay put, and a
+restored vertical offset is kept. An edge fold's menu offers "Unfold prefix" (or suffix), which opens that edge in
+every row; while the mode folds, a prefix/suffix bar or chip of an opened edge offers "Fold prefix" (suffix) again.
+Opened edges are per session, not in the URL, and fold again on a new query object (text, speed, unmatched).
+
+In the hidden `Sequence elements` list, Space selects a row or element (the session panel follows the row) and
 Enter or the menu key opens its menu. Time is drawn to scale only in the session panel.
 
 **Sunburst.** One tree of the matched sequences (the ones that replay, depth at most 12), per view. Each pattern element (tag, or

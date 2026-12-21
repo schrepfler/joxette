@@ -1182,3 +1182,69 @@ describe('StreamEditor sunburst tab', () => {
     expect(seenRows.list[seenRows.list.length - 1]).toBeUndefined()
   })
 })
+
+describe('StreamEditor row layout', () => {
+  /** Rows whose first tag follows ten prefix events (folded in `both`). */
+  const prefixed = (entityIds: string[] = ['e-1', 'e-2']): SolBatchResult => {
+    const r = resultFor(DEFAULT, entityIds)
+    const pre = Array.from({ length: 10 }, (_, i) => `p${i}`)
+    r.examples = r.examples.map((ex) => ({
+      ...ex, events: [...pre, 'created', 'x', 'paid'],
+      segments: [seg('prefix', null, null, 0, 10), seg('tag', 'created', 0, 10, 11), seg('gap', null, 1, 11, 12), seg('tag', 'paid', 2, 12, 13)],
+    }))
+    return r
+  }
+  const layoutGroup = () => screen.queryByRole('group', { name: 'Row layout' })
+  const prefixFolds = () => screen.queryAllByRole('button', { name: /^folded prefix/, hidden: true })
+
+  it('showsTheControlOnExamplesAndBarcodeOnly', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(prefixed()) })
+    expect(layoutGroup()).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
+    expect(layoutGroup()).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+    expect(layoutGroup()).toBeNull()
+  })
+
+  it('choosingFullWritesLayoutAndUnfoldsRows', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(prefixed()) })
+    expect(prefixFolds()).toHaveLength(2)
+    expect(search().has('layout')).toBe(false)
+    fireEvent.click(within(layoutGroup()!).getByRole('button', { name: 'Full' }))
+    expect(search().get('layout')).toBe('full')
+    expect(prefixFolds()).toHaveLength(0)
+  })
+
+  it('unfoldPrefixKeepsTheModeAndOpensEveryRowsPrefix', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(prefixed()) })
+    fireEvent.keyDown(prefixFolds()[0], { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Unfold prefix' })) })
+    await advance(0)
+    expect(prefixFolds()).toHaveLength(0)
+    expect(search().has('layout')).toBe(false)
+    expect(within(layoutGroup()!).getByRole('button', { name: 'Fold + align' }).getAttribute('aria-pressed')).toBe('true')
+    expect(listButton(/^p0, step 1 of 13, entity e-2/)).toBeTruthy()
+  })
+
+  it('openEdgesResetOnANewQueryObject', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(prefixed()) })
+    fireEvent.keyDown(prefixFolds()[0], { key: 'Enter' })
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Unfold prefix' })) })
+    await advance(0)
+    expect(prefixFolds()).toHaveLength(0)
+    type('match created >> paid')
+    await advance(300)
+    await act(async () => { calls[calls.length - 1].resolve(prefixed()) })
+    expect(prefixFolds()).toHaveLength(2)
+  })
+})

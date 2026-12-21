@@ -8,7 +8,7 @@ import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
   BARCODE_METRICS, CHIP_METRICS, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
-  type LaidRow, type SeqElement, type SeqView, type SequenceLayout,
+  type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics, type SeqView, type SequenceLayout,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
 
@@ -41,7 +41,14 @@ export interface SequenceCanvasProps {
   onReachEnd?: (reason: 'scroll' | 'auto') => void
   /** The rows' vertical scroll offset, on every scroll. */
   onScrollTop?: (top: number) => void
+  /** How rows are laid out (default `full`); a mode that aligns scrolls to the first tags on a new result. */
+  mode?: LayoutMode
+  /** Edge folds the user opened (in every row). */
+  openEdges?: ReadonlySet<SeqEdge>
 }
+
+/** Chips of context left of the align column after the initial scroll. */
+const ALIGN_LEAD_CHIPS = 3
 
 export interface SequenceCanvasHandle {
   /** Focuses `e`'s list item when it still exists, else the list's tabbable item. */
@@ -83,12 +90,12 @@ function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
 }
 
 export function SequenceCanvas(props: SequenceCanvasProps) {
-  const { examples, tagColors, folded, dimmed, selected, view, density, rows, highlight } = props
+  const { examples, tagColors, folded, dimmed, selected, view, density, rows, highlight, mode = 'full', openEdges } = props
   const layout = useMemo(
     () => layoutSequences(examples, tagColors, folded, {
-      view, rows, metrics: density === 'barcode' ? BARCODE_METRICS : CHIP_METRICS,
+      view, rows, metrics: density === 'barcode' ? BARCODE_METRICS : CHIP_METRICS, mode, openEdges,
     }),
-    [examples, tagColors, folded, view, density, rows])
+    [examples, tagColors, folded, view, density, rows, mode, openEdges])
   const m = layout.metrics
   const scrollRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
@@ -169,6 +176,32 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   }, [stageW, stageH, size.dpr])
 
   const [firstRow, lastRow] = visibleRows(layout, scroll.top, size.h)
+
+  // ---- horizontal start: the align column -------------------------------------------------------------
+  // A new result, mode or density starts with the align column a few chips right of the header (or at the start when
+  // nothing aligns). Within the same result (an appended page, an edge unfolded, the other view) a moved align column
+  // shifts the scroll by as much, so the chips in view stay put. Only `scrollLeft` is touched: a restored
+  // `scrollTop` stays.
+  const alignPrev = useRef<{ examples: SolSequenceExample[]; mode: LayoutMode; metrics: SeqMetrics; alignX: number | null } | null>(null)
+  useLayoutEffect(() => {
+    const prev = alignPrev.current
+    alignPrev.current = { examples, mode, metrics: m, alignX: layout.alignX }
+    const el = scrollRef.current
+    if (!el || examples.length === 0) return
+    const sameResult = prev !== null && prev.mode === mode && prev.metrics === m && prev.examples.length > 0
+      && examples.length >= prev.examples.length && prev.examples.every((e, i) => examples[i] === e)
+    let left: number
+    if (!sameResult) {
+      left = layout.alignX === null ? 0 : Math.max(0, layout.alignX - m.headerW - ALIGN_LEAD_CHIPS * (m.chipW + m.chipGap))
+    } else if (prev.alignX !== null && layout.alignX !== null && prev.alignX !== layout.alignX) {
+      left = Math.max(0, el.scrollLeft + layout.alignX - prev.alignX)
+    } else {
+      return
+    }
+    if (el.scrollLeft !== left) el.scrollLeft = left
+    const l = el.scrollLeft
+    setScroll(s => (s.left === l ? s : { ...s, left: l }))
+  }, [examples, mode, m, layout.alignX])
 
   // ---- end of the rows: once per approach, re-armed by scrolling away or by new examples -------------
   const nearEnd = !empty && size.h > 0 && layout.height - (scroll.top + size.h) <= size.h
@@ -438,7 +471,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
             <div className="sq-spacer" style={{ width: layout.width, height: layout.height }}>
               <div className="sq-stage" style={{ width: stageW, height: stageH }}>
                 <canvas ref={baseRef} className="sv-canvas" data-testid="sequence-canvas" aria-hidden="true"
-                  data-rows={String(layout.rows.length)} data-first-row={String(firstRow)} data-last-row={String(lastRow)}
+                  data-rows={String(layout.rows.length)} data-align-x={layout.alignX ?? undefined} data-first-row={String(firstRow)} data-last-row={String(lastRow)}
                   onClick={e => propsRef.current.onSelect(pick(e))}
                   onContextMenu={e => {
                     e.preventDefault()

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { applyEditorSearch, parseEditorSearch, type EditorUrlState } from './editorUrlState'
 
-const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1 }
+const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both' }
 
 describe('editorUrlState', () => {
   it('round-trips every key, including multi-line SOL with >>, quotes and unicode', () => {
     const s: EditorUrlState = {
       sol: "a >> b\n  where x = 'é ✓' // note\n>> c{2,3}",
-      speed: 2.5, unmatched: true, tab: 'sunburst', example: 'order-17', pages: 4,
+      speed: 2.5, unmatched: true, tab: 'sunburst', example: 'order-17', pages: 4, layout: 'align',
     }
     const { search, solOmitted } = applyEditorSearch('', s)
     expect(solOmitted).toBe(false)
@@ -48,6 +48,16 @@ describe('editorUrlState', () => {
     expect(new URLSearchParams(first).get('tab')).toBe('barcode')
     const second = applyEditorSearch(first, DEFAULTS).search
     expect(second).toBe('?entityType=order&from=2025-01-01')
+  })
+
+  it.each([['full'], ['fold'], ['align'], ['both']] as const)('round-trips layout=%s', (layout) => {
+    const { search } = applyEditorSearch('', { ...DEFAULTS, layout })
+    expect(new URLSearchParams(search).get('layout')).toBe(layout === 'both' ? null : layout)
+    expect(parseEditorSearch(search).layout).toBe(layout)
+  })
+
+  it('reads an unknown layout as both', () => {
+    expect(parseEditorSearch('?layout=zzz').layout).toBe('both')
   })
 
   it('still parses /streams/new?entityType=x as defaults', () => {

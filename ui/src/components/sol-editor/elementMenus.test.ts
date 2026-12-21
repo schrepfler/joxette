@@ -188,4 +188,29 @@ describe('nodeForSegment', () => {
     ex.pathNodes = [10, 11]
     expect(nodeForSegment(ex, 2, 'replayed')).toBe(11)
   })
+
+  describe('edge folds', () => {
+    it('an edge fold chip offers Unfold prefix', () => {
+      const items = menuItems({ kind: 'fold', row: 0, segment: -1, edge: 'prefix' }, ctx(), new Set(),
+        { mode: 'both', openEdges: new Set() })
+      expect(items[0]).toMatchObject({ label: 'Unfold prefix', group: 'view', action: { type: 'foldEdge', edge: 'prefix', folded: false } })
+      expect(menuItems({ kind: 'fold', row: 0, segment: -1, edge: 'suffix' }, ctx(), new Set(),
+        { mode: 'fold', openEdges: new Set() })[0].label).toBe('Unfold suffix')
+    })
+
+    it('a prefix chip of an unfolded prefix offers Fold prefix in fold mode', () => {
+      const items = menuItems({ kind: 'chip', row: 0, segment: 0, index: 0 }, ctx(), new Set(),
+        { mode: 'fold', openEdges: new Set(['prefix']) })
+      expect(byLabel(items, 'Fold prefix')).toMatchObject({ group: 'view', action: { type: 'foldEdge', edge: 'prefix', folded: true } })
+      const bar = menuItems({ kind: 'bar', row: 0, segment: 0 }, ctx(), new Set(), { mode: 'both', openEdges: new Set(['prefix']) })
+      expect(bar.map((i) => i.label)).toContain('Fold prefix')
+    })
+
+    it.each([['full'], ['align']] as const)('offers no edge items in %s mode', (mode) => {
+      for (const el of [{ kind: 'chip', row: 0, segment: 0, index: 0 }, { kind: 'bar', row: 0, segment: 0 }] as const) {
+        const labels = menuItems(el, ctx(), new Set(), { mode, openEdges: new Set(['prefix']) }).map((i) => i.label)
+        expect(labels.some((l) => /fold prefix/i.test(l))).toBe(false)
+      }
+    })
+  })
 })
