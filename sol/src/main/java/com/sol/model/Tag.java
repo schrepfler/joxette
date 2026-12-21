@@ -14,6 +14,25 @@ public record Tag(String name, int from, int to) {
     /** Number of events covered by this tag. */
     public int length() { return to - from; }
 
+    /**
+     * Resolves a tag name against a sequence: {@code SEQ} is the whole sequence,
+     * {@code after(X)} the events after tag X up to the end (null when X is absent),
+     * anything else a tag of the map (or null).
+     */
+    public static Tag resolve(String name, Sequence seq, java.util.Map<String, Tag> tags) {
+        if (name.startsWith("after(") && name.endsWith(")")) {
+            Tag base = resolve(name.substring(6, name.length() - 1), seq, tags);
+            return base == null ? null : new Tag(name, base.to(), seq.size());
+        }
+        if ("SEQ".equals(name)) return new Tag("SEQ", 0, seq.size());
+        return tags.get(name);
+    }
+
+    /** True for names that {@link #resolve} derives (never stored as tags). */
+    public static boolean isDerived(String name) {
+        return name.startsWith("after(");
+    }
+
     public boolean isEmpty() { return from >= to; }
 
     /**

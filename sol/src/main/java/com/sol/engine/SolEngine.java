@@ -173,7 +173,7 @@ public final class SolEngine {
 
         // resolve tag and optional slice
         String tagName  = tagPart.replaceAll("\\[.*]", "");
-        Tag tag = "SEQ".equals(tagName) ? new Tag("SEQ", 0, seq.size()) : tags.get(tagName);
+        Tag tag = Tag.resolve(tagName, seq, tags);
         if (tag == null) return;
 
         int from = tag.from(), to = tag.to();
@@ -233,7 +233,7 @@ public final class SolEngine {
         Map<String, Tag> newTags = new LinkedHashMap<>(state.tags());
 
         for (Sequence seq : state.sequences()) {
-            Tag tag = state.tags().get(op.tagName());
+            Tag tag = Tag.resolve(op.tagName(), seq, state.tags());
             if (tag == null) { out.add(seq); continue; }
 
             List<Event> events = new ArrayList<>(seq.events());
@@ -267,7 +267,8 @@ public final class SolEngine {
                     }
                 }
             }
-            newTags.put(op.tagName(), new Tag(op.tagName(), tag.from(), tag.from() + replacement.size()));
+            if (!Tag.isDerived(op.tagName()))
+                newTags.put(op.tagName(), new Tag(op.tagName(), tag.from(), tag.from() + replacement.size()));
         }
         return new State(out, newTags, nulls);
     }

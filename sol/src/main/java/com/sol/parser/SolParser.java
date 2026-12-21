@@ -200,13 +200,22 @@ public final class SolParser {
         return target;
     }
 
+    /** {@code after ( X )} after the word {@code after} → the derived tag name {@code after(X)}. */
+    private String afterTagName(String name) {
+        if (!name.equals("after") || !ts.peek().equals("(") || !ts.peekAhead(2).equals(")")) return name;
+        ts.consume("(");
+        String inner = ts.next();
+        ts.consume(")");
+        return "after(" + inner + ")";
+    }
+
     // -----------------------------------------------------------------------
     // REPLACE
     // -----------------------------------------------------------------------
 
     private SolOperation parseReplace() {
         ts.consume("replace");
-        String tagName = ts.next();
+        String tagName = afterTagName(ts.next());
         ts.consume("with");
 
         List<ReplacementElement> replacements = new ArrayList<>();
@@ -389,7 +398,7 @@ public final class SolParser {
 
         // Function call or tag/dim reference
         if (tok.matches("[A-Za-z_][A-Za-z0-9_]*")) {
-            String name = ts.next();
+            String name = afterTagName(ts.next());
             if (ts.peek().equals("(")) {
                 // function call
                 ts.consume("(");

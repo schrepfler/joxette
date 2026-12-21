@@ -28,7 +28,7 @@ public final class EvalContext {
     public Sequence sequence()       { return sequence; }
     public Map<String, Tag> tags()   { return tags; }
 
-    public Tag tag(String name) { return tags.get(name); }
+    public Tag tag(String name) { return Tag.resolve(name, sequence, tags); }
 
     /** Records an unexpected null and returns null for chaining. */
     public Object recordNull(String location, String reason) {

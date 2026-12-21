@@ -50,6 +50,17 @@ Labels assigned to one or more consecutive events within a sequence by a MATCH o
 | `start` | Sequence boundary anchor (before first event) |
 | `end` | Sequence boundary anchor (after last event) |
 
+**`after(Tag)`** denotes the events after the tag's last event, up to the end of
+the sequence ("from this point on"). It can be used wherever a tag can: in
+expressions, `set` targets and `replace`. It is empty after the last event, and
+missing (null, nothing set or replaced) when the tag itself is missing. It is
+never kept as a tag.
+
+```
+match search_page >> * >> checkout
+set after(search_page).pace = least(after(search_page).dt, 2s)
+```
+
 ### Timing
 
 Two event dims control how a sequence is replayed.
