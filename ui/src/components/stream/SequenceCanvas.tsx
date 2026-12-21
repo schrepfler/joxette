@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
-  BARCODE_METRICS, CHIP_METRICS, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
+  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
   type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics, type SeqView, type SequenceLayout,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
@@ -47,7 +47,7 @@ export interface SequenceCanvasProps {
   openEdges?: ReadonlySet<SeqEdge>
 }
 
-/** Chips of context left of the align column after the initial scroll. */
+/** Chips of context left of the align column after the initial scroll in `align`. */
 const ALIGN_LEAD_CHIPS = 3
 
 export interface SequenceCanvasHandle {
@@ -105,6 +105,8 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   const tipId = useId()
   const [size, setSize] = useState<Size>({ w: 0, h: 0, dpr: 1 })
   const [scroll, setScroll] = useState({ left: 0, top: 0 })
+  /** The scrollTop of the last vertical scroll seen (or set): a scroll event at the same top moved only sideways. */
+  const lastTop = useRef(0)
   const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
   const [hover, setHover] = useState<{ x: number; y: number; el: SeqElement | null } | null>(null)
   const [focus, setFocus] = useState<SeqElement | null>(null)
@@ -192,7 +194,9 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       && examples.length >= prev.examples.length && prev.examples.every((e, i) => examples[i] === e)
     let left: number
     if (!sameResult) {
-      left = layout.alignX === null ? 0 : Math.max(0, layout.alignX - m.headerW - ALIGN_LEAD_CHIPS * (m.chipW + m.chipGap))
+      // `both`: one fold chip plus the context stay left of the column; `align`: a few chips
+      const lead = mode === 'both' ? m.foldW + m.chipGap + CONTEXT * (m.chipW + m.chipGap) : ALIGN_LEAD_CHIPS * (m.chipW + m.chipGap)
+      left = layout.alignX === null ? 0 : Math.max(0, layout.alignX - m.headerW - lead)
     } else if (prev.alignX !== null && layout.alignX !== null && prev.alignX !== layout.alignX) {
       left = Math.max(0, el.scrollLeft + layout.alignX - prev.alignX)
     } else {
@@ -422,6 +426,8 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       if (!el) return
       el.scrollTop = top
       const t = el.scrollTop
+      // a restore is no user scroll: its scroll event neither re-saves the offset nor counts toward the end of the rows
+      lastTop.current = t
       setScroll(s => (s.top === t ? s : { ...s, top: t }))
     },
   }), [layout])
@@ -463,6 +469,14 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
           <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll" data-scroll-restoration-id="sol-preview-rows"
             onScroll={e => {
               const t = e.currentTarget
+              // A horizontal move (the user's, or the align scroll's own event) is no scroll toward the end of the rows,
+              // and reports no offset: during a refresh it would save 0 over the offset about to be restored.
+              if (t.scrollTop === lastTop.current) {
+                const left = t.scrollLeft
+                setScroll(s => (s.left === left ? s : { ...s, left }))
+                return
+              }
+              lastTop.current = t.scrollTop
               userScrolled.current = true
               // a new object even when unchanged: the end-of-rows effect sees every user scroll
               setScroll({ top: t.scrollTop, left: t.scrollLeft })

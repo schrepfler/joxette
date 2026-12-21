@@ -342,3 +342,21 @@ test('fold + align keeps the first tag of a long-prefix row in view; Full scroll
   // o-2's first tag now follows its 300 prefix chips
   expect(v.left + v.width).toBeLessThan(HEADER_W + 300 * CHIP_STEP)
 })
+
+test('under align, a reload restores the scroll offset the align scroll would otherwise overwrite', async ({ page }) => {
+  const m = await setup(page, { paged: true, longPrefix: 300 })
+  await page.goto('/streams/new?entityType=order&layout=align')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollLeft)).toBeGreaterThan(0)
+  await scroller(page).evaluate((el) => { el.scrollTop = el.scrollHeight })
+  await expect.poll(() => m.examples.length).toBe(2)
+  await expect(page).toHaveURL(/[?&]pages=2(&|$)/)
+  await scroller(page).evaluate((el) => { el.scrollTop = 600; el.dispatchEvent(new Event('scroll')) })
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
+
+  // a reload refetches page by page: page 1's align scroll fires a scroll event before the offset is restored
+  await page.reload()
+  await expect.poll(() => m.examples.length).toBe(4)
+  await expect.poll(() => rowsDrawn(page)).toBe('60')
+  await expect.poll(() => scroller(page).evaluate((el) => el.scrollTop)).toBe(600)
+})

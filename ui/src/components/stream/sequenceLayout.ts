@@ -154,7 +154,13 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     for (let k = n - 1; k >= 0 && ft >= 0; k--) if (isTag(cells[k])) { lt = k; break }
     const prefixEnd = folding && ft >= 0 && !open.has('prefix') && ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) > FOLD_MIN
       ? ft - (mode === 'both' ? Math.min(CONTEXT, ft) : 0) : 0
-    const suffixFrom = folding && lt >= 0 && !open.has('suffix') && n - lt - 1 > FOLD_MIN ? lt + 1 : n
+    // Only a run of prefix/suffix (or uncovered) cells is an edge: past the event cap the trailing run can be a gap
+    // whose closing tag wasn't returned, and that stays a gap (its own fold, its own menu).
+    const edgeOnly = (kind: SeqEdge, from: number, to: number) => {
+      for (let k = from; k < to; k++) { const sk = ex.segments[cells[k].cover]?.kind; if (sk !== undefined && sk !== kind) return false }
+      return true
+    }
+    const suffixFrom = folding && lt >= 0 && !open.has('suffix') && n - lt - 1 > FOLD_MIN && edgeOnly('suffix', lt + 1, n) ? lt + 1 : n
     const edgeFold = (edge: SeqEdge, from: number, to: number) => {
       const count = to - from
       const span = Date.parse(cells[to - 1].ts ?? '') - Date.parse(cells[from].ts ?? '')

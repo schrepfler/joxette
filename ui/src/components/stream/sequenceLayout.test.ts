@@ -294,6 +294,19 @@ describe('layout modes', () => {
     expect(layoutSequences(exs, colors, none).alignX).toBeNull()
   })
 
+  it('neverFoldsAGapAsTheSuffixWhenTheLaterTagIsPastTheCap', () => {
+    // A, then a gap running to the end of the returned events: tag B lies past the server's event cap.
+    const ex = shaped('e', 0, 0, 2, 0)
+    ex.events = ['A', 'A', ...Array.from({ length: 10 }, (_, i) => `g${i}`)]
+    ex.segments = [seg('tag', 'A', 0, 0, 2), seg('gap', null, 1, 2, 12)]
+    ex.timestamps = ex.events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString())
+    const chips = layoutSequences([ex], tc, none, { mode: 'both' }).rows[0].chips
+    expect(chips.some(c => c.el.kind === 'fold' && c.el.edge !== undefined)).toBe(false)
+    // the user's own gap fold still applies
+    const gapFolded = layoutSequences([ex], tc, new Set([1]), { mode: 'both' }).rows[0].chips
+    expect(gapFolded.filter(c => c.el.kind === 'fold').map(c => c.el.kind === 'fold' && c.el.edge)).toEqual([undefined])
+  })
+
   it('foldsALongPrefixAndSuffix', () => {
     const l = layoutSequences([shaped('e', 312, 40)], tc, none, { mode: 'fold' })
     const chips = l.rows[0].chips
