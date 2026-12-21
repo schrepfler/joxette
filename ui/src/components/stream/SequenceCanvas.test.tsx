@@ -5,7 +5,7 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasProps } from './SequenceCanvas'
 import { CHIP_GAP, CHIP_TOP, CHIP_W, HEADER_W, ROW_H } from './sequenceLayout'
-import { EXAMPLE_EXTRAS } from '../sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
   originalMs = 0, replayedMs = 0): SolSegment => ({
@@ -110,5 +110,43 @@ describe('SequenceCanvas', () => {
     view.rerender(<SequenceCanvas examples={[example('1')]} tagColors={tagColors} folded={new Set()} dimmed
       selected={null} onSelect={() => {}} onMenu={() => {}} emptyText="x" />)
     expect(screen.getByTestId('sequence-root').dataset.dimmed).toBe('true')
+  })
+
+  it('recordedViewListsRemovedEvents', () => {
+    const ex: SolSequenceExample = {
+      ...example('e1'), events: ['home', 'view', 'buy'], segments: [seg('prefix', null, null, 0, 3)],
+      recorded: recordedOf(['home', 'click', 'view', 'buy']), sources: [0, 2, 3],
+    }
+    setup({ examples: [ex], view: 'recorded' })
+    const labels = items().map(b => b.getAttribute('aria-label'))
+    expect(labels).toContain('click, step 2 of 4, entity e1, removed by the query')
+  })
+
+  it('rowsPropShowsOnlyThoseRows', () => {
+    const { onSelect } = setup({ examples: [example('e1'), example('e2')], rows: [1] })
+    const labels = items().map(b => b.getAttribute('aria-label'))
+    expect(labels[0]).toBe('entity e2')
+    expect(labels.every(l => !l?.includes('e1'))).toBe(true)
+    fireEvent.click(items()[0])
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'row', row: 1 })
+  })
+
+  it('barcodeDensityKeepsKeyboardNavigation', () => {
+    setup({ density: 'barcode' })
+    const [header, second] = items()
+    header.focus()
+    fireEvent.keyDown(header, { key: 'ArrowRight' })
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(second.getAttribute('aria-label'))
+    expect(second.getAttribute('aria-label')).toBe('prefix, 1 events, 0s → 0s')
+  })
+
+  it('highlightIsExposed', () => {
+    setup({ highlight: 1 })
+    expect(screen.getByTestId('sequence-root').dataset.highlight).toBe('1')
+  })
+
+  it('omitsDataHighlightWithoutOne', () => {
+    setup({ highlight: null })
+    expect(screen.getByTestId('sequence-root').dataset.highlight).toBeUndefined()
   })
 })

@@ -7,8 +7,8 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
-  BAR_H, BAR_TOP, CHIP_H, CHIP_TOP, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
-  type SeqElement, type SequenceLayout,
+  BARCODE_METRICS, CHIP_METRICS, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
+  type LaidRow, type SeqElement, type SeqView, type SequenceLayout,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
 
@@ -25,6 +25,14 @@ export interface SequenceCanvasProps {
   emptyText: string
   /** Lets the editor hand keyboard focus back to an element (after its menu closes). */
   handleRef?: Ref<SequenceCanvasHandle>
+  /** `replayed` (default) or the recorded events with removed ones shown struck through. */
+  view?: SeqView
+  /** `barcode`: unlabelled colour strips, the hidden list keeps the full labels. */
+  density?: 'chips' | 'barcode'
+  /** Example indices to show, in order (default: all). */
+  rows?: number[]
+  /** A pattern element: chips and bars of other segments are drawn faded. */
+  highlight?: number | null
 }
 
 export interface SequenceCanvasHandle {
@@ -40,8 +48,9 @@ const readMono = () => getComputedStyle(document.documentElement).getPropertyVal
 /** The visible rows' range for a viewport, inclusive. */
 function visibleRows(layout: SequenceLayout, top: number, h: number): [number, number] {
   if (layout.rows.length === 0) return [0, -1]
-  const first = Math.max(0, Math.floor(top / ROW_H))
-  const last = Math.min(layout.rows.length - 1, Math.floor((top + Math.max(1, h) - 1) / ROW_H))
+  const rowH = layout.metrics.rowH
+  const first = Math.max(0, Math.floor(top / rowH))
+  const last = Math.min(layout.rows.length - 1, Math.floor((top + Math.max(1, h) - 1) / rowH))
   return [first, last]
 }
 
@@ -64,8 +73,13 @@ function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
 }
 
 export function SequenceCanvas(props: SequenceCanvasProps) {
-  const { examples, tagColors, folded, dimmed, selected } = props
-  const layout = useMemo(() => layoutSequences(examples, tagColors, folded), [examples, tagColors, folded])
+  const { examples, tagColors, folded, dimmed, selected, view, density, rows, highlight } = props
+  const layout = useMemo(
+    () => layoutSequences(examples, tagColors, folded, {
+      view, rows, metrics: density === 'barcode' ? BARCODE_METRICS : CHIP_METRICS,
+    }),
+    [examples, tagColors, folded, view, density, rows])
+  const m = layout.metrics
   const scrollRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
@@ -158,46 +172,70 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     ctx.globalAlpha = dimmed ? FADED_ALPHA : 1
     ctx.textBaseline = 'middle'
     const left = scroll.left
+    const base = dimmed ? FADED_ALPHA : 1
+    const elementOf = (row: LaidRow, segment: number) => examples[row.example]?.segments[segment]?.element ?? null
+    const alphaFor = (row: LaidRow, el: SeqElement, removed: boolean) => {
+      if (removed) return FADED_ALPHA * base
+      if (typeof highlight !== 'number' || (el.kind !== 'bar' && el.kind !== 'chip' && el.kind !== 'fold')) return base
+      return elementOf(row, el.segment) === highlight ? base : FADED_ALPHA * base
+    }
     for (let r = firstRow; r <= lastRow; r++) {
       const row = layout.rows[r]
       const y0 = row.y - scroll.top
       ctx.save()
       ctx.beginPath()
-      ctx.rect(HEADER_W, 0, stageW - HEADER_W, stageH)
+      ctx.rect(m.headerW, 0, stageW - m.headerW, stageH)
       ctx.clip()
       ctx.font = `600 10px ${mono}`
       for (const b of row.bars) {
         const x = b.x - left
-        if (x + b.w < HEADER_W || x > stageW) continue
+        if (x + b.w < m.headerW || x > stageW) continue
+        ctx.globalAlpha = alphaFor(row, b.el, false)
         ctx.fillStyle = b.colour.strong
-        ctx.fillRect(snap(x, dpr), snap(y0 + BAR_TOP, dpr), snap(b.w, dpr), BAR_H)
-        ctx.fillStyle = colors.bg
-        ctx.fillText(fit(ctx, b.label, b.w - 6), x + 3, y0 + BAR_TOP + BAR_H / 2)
+        ctx.fillRect(snap(x, dpr), snap(y0 + m.barTop, dpr), snap(b.w, dpr), m.barH)
+        if (m.labels) {
+          ctx.fillStyle = colors.bg
+          ctx.fillText(fit(ctx, b.label, b.w - 6), x + 3, y0 + m.barTop + m.barH / 2)
+        }
       }
       ctx.font = `10px ${mono}`
       for (const c of row.chips) {
         const x = c.x - left
-        if (x + c.w < HEADER_W || x > stageW) continue
+        if (x + c.w < m.headerW || x > stageW) continue
         const fold = c.el.kind === 'fold'
-        ctx.fillStyle = c.colour.wash
-        ctx.fillRect(snap(x, dpr), snap(y0 + CHIP_TOP, dpr), snap(c.w, dpr), CHIP_H)
-        ctx.strokeStyle = fold ? colors.muted : colors.grid
-        ctx.setLineDash(fold ? [3, 2] : [])
-        ctx.strokeRect(snap(x, dpr) + 0.5, snap(y0 + CHIP_TOP, dpr) + 0.5, snap(c.w, dpr) - 1, CHIP_H - 1)
-        ctx.setLineDash([])
-        ctx.fillStyle = fold ? colors.muted : colors.text
-        ctx.fillText(fit(ctx, c.label, c.w - 8), x + 4, y0 + CHIP_TOP + CHIP_H / 2)
+        ctx.globalAlpha = alphaFor(row, c.el, c.removed)
+        ctx.fillStyle = m.labels ? c.colour.wash : c.colour.strong
+        ctx.fillRect(snap(x, dpr), snap(y0 + m.chipTop, dpr), snap(c.w, dpr), m.chipH)
+        if (m.labels) {
+          ctx.strokeStyle = fold ? colors.muted : colors.grid
+          ctx.setLineDash(fold ? [3, 2] : [])
+          ctx.strokeRect(snap(x, dpr) + 0.5, snap(y0 + m.chipTop, dpr) + 0.5, snap(c.w, dpr) - 1, m.chipH - 1)
+          ctx.setLineDash([])
+          ctx.fillStyle = fold ? colors.muted : colors.text
+          ctx.fillText(fit(ctx, c.label, c.w - 8), x + 4, y0 + m.chipTop + m.chipH / 2)
+        }
+        if (c.removed) {
+          ctx.fillStyle = colors.muted
+          ctx.fillRect(snap(x, dpr), snap(y0 + m.chipTop + m.chipH / 2, dpr), snap(c.w, dpr), 1)
+        }
       }
       ctx.restore()
       // The header column stays put while the chips scroll under it.
-      ctx.fillStyle = colors.muted
-      ctx.font = `11px ${mono}`
-      ctx.fillText(fit(ctx, row.entityId, HEADER_W - 12), 6, y0 + CHIP_TOP + CHIP_H / 2)
+      ctx.globalAlpha = base
+      if (m.labels) {
+        ctx.fillStyle = colors.muted
+        ctx.font = `11px ${mono}`
+        ctx.fillText(fit(ctx, row.entityId, m.headerW - 12), 6, y0 + m.chipTop + m.chipH / 2)
+      } else {
+        ctx.fillStyle = colors.muted
+        ctx.font = `9px ${mono}`
+        ctx.fillText(fit(ctx, row.entityId, m.headerW - 12), 6, y0 + m.rowH / 2)
+      }
       ctx.fillStyle = colors.grid
-      ctx.fillRect(0, snap(y0 + ROW_H - 1, dpr), stageW, 1)
+      ctx.fillRect(0, snap(y0 + m.rowH - 1, dpr), stageW, 1)
     }
     ctx.globalAlpha = 1
-  }, [layout, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow])
+  }, [layout, m, examples, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow])
 
   /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
   const viewRect = useCallback((e: SeqElement) => {
@@ -244,7 +282,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     const vx = e.clientX - box.left
     const vy = e.clientY - box.top
     const el = scrollRef.current
-    const x = vx < HEADER_W ? vx : vx + (el?.scrollLeft ?? 0)
+    const x = vx < m.headerW ? vx : vx + (el?.scrollLeft ?? 0)
     return hitTest(layout, x, vy + (el?.scrollTop ?? 0))
   }
 
@@ -262,11 +300,12 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     const r = rectOf(layout, e)
     let top = el.scrollTop
     let left = el.scrollLeft
-    const rowTop = e.row * ROW_H
+    const pos = layout.rows.findIndex(x => x.example === e.row)
+    const rowTop = Math.max(0, pos) * m.rowH
     if (rowTop < top) top = rowTop
-    else if (rowTop + ROW_H > top + size.h) top = rowTop + ROW_H - size.h
+    else if (rowTop + m.rowH > top + size.h) top = rowTop + m.rowH - size.h
     if (e.kind !== 'row') {
-      if (r.x - left < HEADER_W) left = r.x - HEADER_W
+      if (r.x - left < m.headerW) left = r.x - m.headerW
       else if (r.x + r.w > left + size.w) left = r.x + r.w - size.w
     }
     top = Math.max(0, top)
@@ -321,11 +360,15 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
 
   const rendered: { el: SeqElement; label: string }[] = []
   if (!empty) {
-    const rowSet = new Set<number>()
-    for (let r = firstRow; r <= lastRow; r++) rowSet.add(r)
-    if (current) rowSet.add(current.row)
-    for (const r of [...rowSet].sort((a, b) => a - b)) {
-      for (const el of elementOrder(layout, r)) rendered.push({ el, label: labelOf(layout, el) })
+    const posSet = new Set<number>()
+    for (let r = firstRow; r <= lastRow; r++) posSet.add(r)
+    if (current) {
+      const p = layout.rows.findIndex(x => x.example === current.row)
+      if (p >= 0) posSet.add(p)
+    }
+    for (const p of [...posSet].sort((a, b) => a - b)) {
+      const ex = layout.rows[p].example
+      for (const el of elementOrder(layout, ex)) rendered.push({ el, label: labelOf(layout, el) })
     }
   }
   const tabbableKey = current && rendered.some(i => elementKey(i.el) === elementKey(current))
@@ -334,7 +377,8 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   const selectedKey = selected ? elementKey(selected) : null
 
   return (
-    <div className="sq-root" data-testid="sequence-root" data-dimmed={dimmed ? 'true' : 'false'}>
+    <div className="sq-root" data-testid="sequence-root" data-dimmed={dimmed ? 'true' : 'false'}
+      data-highlight={typeof highlight === 'number' ? String(highlight) : undefined}>
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
           <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll"
@@ -391,8 +435,10 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   )
 }
 
+const rowFor = (layout: SequenceLayout, e: SeqElement) => layout.rows.find(r => r.example === e.row)
+
 function labelOf(layout: SequenceLayout, e: SeqElement): string {
-  const row = layout.rows[e.row]
+  const row = rowFor(layout, e)
   if (!row) return ''
   if (e.kind === 'row') return `entity ${row.entityId}`
   const key = elementKey(e)
@@ -401,7 +447,7 @@ function labelOf(layout: SequenceLayout, e: SeqElement): string {
 }
 
 function tipOf(layout: SequenceLayout, e: SeqElement): string | null {
-  const row = layout.rows[e.row]
+  const row = rowFor(layout, e)
   if (!row) return null
   if (e.kind === 'row') return `entity ${row.entityId}`
   const key = elementKey(e)
