@@ -642,6 +642,21 @@ record by `(topic, partition, offset)`:
 
 ---
 
+## Recipe templates
+
+A recipe is a SOL snippet with typed placeholders, saved instance-wide (`/v1/sol-recipes`). The syntax is `{{name:type}}` (double braces, because `{n,m}` is a quantifier); `type` is one of `tag`, `event`, `duration`, `number`, `string`. A name used twice is one placeholder (and must keep one type). Before saving, the server substitutes samples (`tag`→`X`, `event`→`x`, `duration`→`1s`, `number`→`1`, `string`→`'s'`) and parses the result; a parse error is `400 ERR_SOL_PARSE` with a `position` in the substituted text. `appliesTo` says where the editor offers it: `chip, tag, gap, prefix, suffix, row, run`.
+
+Built-ins (read-only):
+
+| Id | Template |
+|---|---|
+| `builtin-cap-pauses` | `set {{target:tag}}.pace = least({{target:tag}}.dt, {{cap:duration}})` |
+| `builtin-fixed-wait` | `set {{target:tag}}.pace = {{wait:duration}}` |
+| `builtin-remove-events` | `replace {{target:tag}} with null` |
+| `builtin-split-on-gap` | `match split Event() if Event.dt > {{gap:duration}}` |
+
+"Remove consecutive repeats" is not offered: SOL has no back-references to say "same as the previous event". The split-on-gap built-in uses `Event.dt` because the parser does not accept a negative tag index (`Session[-1]`, used by the sessionization examples above) in a condition.
+
 ## Quick Reference Examples
 
 ```sol

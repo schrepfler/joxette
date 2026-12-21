@@ -652,6 +652,19 @@ public class SchemaManager {
                 )
                 """);
 
+            // Instance-wide SOL recipe templates (user-saved; built-ins live in code).
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS sol_recipes (
+                    id         VARCHAR     NOT NULL PRIMARY KEY
+                                 CHECK (id ~ '^[a-z][a-z0-9_-]*$'),
+                    name       VARCHAR     NOT NULL,
+                    template   VARCHAR     NOT NULL,
+                    applies_to VARCHAR[]   NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+                """);
+
             stmt.execute(REROUTE_JOBS_DDL);
 
             stmt.execute("""

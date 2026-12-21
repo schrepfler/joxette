@@ -305,6 +305,17 @@ public final class DuckDBTestSupport {
                     )""");
 
             st.execute("""
+                    CREATE TABLE IF NOT EXISTS sol_recipes (
+                    id         VARCHAR     NOT NULL PRIMARY KEY
+                                 CHECK (id ~ '^[a-z][a-z0-9_-]*$'),
+                    name       VARCHAR     NOT NULL,
+                    template   VARCHAR     NOT NULL,
+                    applies_to VARCHAR[]   NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )""");
+
+            st.execute("""
                     CREATE TABLE IF NOT EXISTS export_jobs (
                         id              VARCHAR     NOT NULL PRIMARY KEY,
                         entity_type     VARCHAR     NOT NULL,
