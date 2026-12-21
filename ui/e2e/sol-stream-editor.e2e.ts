@@ -243,7 +243,10 @@ test('scrubber: seeking the playhead to the end logs a sent event', async ({ pag
   const m = await setup(page)
   await page.goto('/streams/new?entityType=order')
   await expect.poll(() => m.examples.length).toBe(1)
-  await page.getByRole('list', { name: 'Sequence elements' }).getByRole('button', { name: 'entity o-2', exact: true }).dispatchEvent('click')
+  // Select row 2 from the keyboard: focus its hidden list button and press Space (Enter opens the row menu).
+  const row2 = page.getByRole('list', { name: 'Sequence elements' }).getByRole('button', { name: 'entity o-2', exact: true })
+  await row2.focus()
+  await page.keyboard.press('Space')
   const panel = page.getByTestId('session-panel')
   await expect(panel.getByText('o-2 · how it replays')).toBeVisible()
   await panel.getByRole('slider', { name: 'Playhead' }).fill('4000')
