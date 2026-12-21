@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { buildTagColors, SOL_TAG_PALETTE } from './sol-colors'
 import { SolExamplesPane } from './SolExamplesPane'
 import type { SolSequenceExample } from '../api/client'
+import { EXAMPLE_EXTRAS } from './sol-editor/testFixtures'
 
 afterEach(() => cleanup())
 
@@ -38,6 +39,7 @@ describe('SolExamplesPane colors', () => {
       timestamps: [],
       originalTotalMs: 0,
       replayedTotalMs: 0,
+      ...EXAMPLE_EXTRAS,
     }
     const tagColors = buildTagColors(['A', 'B'])
 

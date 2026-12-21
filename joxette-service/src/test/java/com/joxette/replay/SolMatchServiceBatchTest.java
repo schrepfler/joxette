@@ -224,4 +224,73 @@ class SolMatchServiceBatchTest {
         assertThat(run("match A(a)", Map.of(), 1.0, 10, 5).replayedTotalMs()).isEqualTo(4000);
         assertThat(run("match A(a)", Map.of(), 2.0, 10, 5).replayedTotalMs()).isEqualTo(2000);
     }
+
+    @Test
+    void examplesCarryRecordedSequenceAndIdentitySources() throws SQLException {
+        sequences.put("e1", List.of("home", "click", "search"));
+        stubEntities("e1");
+        SolSequenceExample ex = run("match home >> * >> search", Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.recorded()).extracting(SolMatchService.RecordedEvent::event)
+                .containsExactly("home", "click", "search");
+        assertThat(ex.recorded().get(1).offset()).isEqualTo(1);
+        assertThat(ex.recorded().get(1).topic()).isEqualTo("t");
+        assertThat(ex.sources()).containsExactly(0, 1, 2);
+        assertThat(ex.offsetsMs()).containsExactly(0L, 1000L, 2000L);
+        assertThat(ex.recordedTruncated()).isFalse();
+        assertThat(ex.pathNodes()).isEmpty();
+        assertThat(ex.recordedPathNodes()).isEmpty();
+    }
+
+    @Test
+    void removedEventsLeaveGapsInSources() throws SQLException {
+        sequences.put("e1", List.of("home", "click", "click", "search"));
+        stubEntities("e1");
+        SolSequenceExample ex = run("match home >> C(click)* >> search\nreplace C with null",
+                Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.events()).containsExactly("home", "search");
+        assertThat(ex.sources()).containsExactly(0, 3);
+        assertThat(ex.recorded()).hasSize(4);
+    }
+
+    @Test
+    void syntheticEventsHaveNullSource() throws SQLException {
+        sequences.put("e1", List.of("home", "search"));
+        stubEntities("e1");
+        SolSequenceExample ex = run("match H(home) >> search\nreplace H with H >> N(new_event)",
+                Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.events()).containsExactly("home", "new_event", "search");
+        assertThat(ex.sources()).containsExactly(0, null, 1);
+    }
+
+    @Test
+    void copiedEventsShareASource() throws SQLException {
+        sequences.put("e1", List.of("home", "search"));
+        stubEntities("e1");
+        SolSequenceExample ex = run("match H(home) >> search\nreplace H with H >> H",
+                Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.sources()).containsExactly(0, 0, 1);
+    }
+
+    @Test
+    void offsetsFollowSpeed() throws SQLException {
+        sequences.put("e1", List.of("home", "click", "search"));
+        stubEntities("e1");
+        SolSequenceExample ex = run("match home >> * >> search", Map.of(), 2.0, 10, 5).examples().get(0);
+        assertThat(ex.offsetsMs()).containsExactly(0L, 500L, 1000L);
+    }
+
+    @Test
+    void recordedIsCappedSeparately() throws SQLException {
+        List<String> names = new ArrayList<>(java.util.Collections.nCopies(100, "click"));
+        names.add("search");
+        sequences.put("e1", names);
+        stubEntities("e1");
+        SolSequenceExample ex = run("match click >> * >> search", Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.recorded()).hasSize(80);
+        assertThat(ex.recordedTruncated()).isTrue();
+        assertThat(ex.events()).hasSize(80);
+        assertThat(ex.sources()).hasSize(80);
+        assertThat(ex.offsetsMs()).hasSize(80);
+        assertThat(ex.sources().get(79)).isEqualTo(79);
+    }
 }

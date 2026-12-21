@@ -186,7 +186,18 @@ export interface SolSequenceExample {
   timestamps: string[]
   originalTotalMs: number
   replayedTotalMs: number
+  /** The records the loader returned (pre-SOL), capped at 80. */
+  recorded: SolRecordedEvent[]
+  recordedTruncated: boolean
+  /** Per reshaped event, the index in the full recorded list of its record; null if synthetic. */
+  sources: (number | null)[]
+  /** Per reshaped event, its schedule offset in ms. */
+  offsetsMs: number[]
+  pathNodes: number[]
+  recordedPathNodes: number[]
 }
+
+export interface SolRecordedEvent { event: string; ts: string; topic: string; partition: number; offset: number }
 
 /** Aggregate result of POST /cassettes/entities/{type}/sol-examples. */
 export interface SolBatchResult {

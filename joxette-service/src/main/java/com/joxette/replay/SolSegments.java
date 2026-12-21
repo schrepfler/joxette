@@ -31,7 +31,7 @@ public final class SolSegments {
                           Instant firstTs, Instant lastTs, long originalMs, long replayedMs) {}
 
     public record Timed(List<Segment> segments, List<Instant> timestamps,
-                        long originalTotalMs, long replayedTotalMs) {}
+                        long originalTotalMs, long replayedTotalMs, Schedule schedule) {}
 
     /** The pattern of a match / match split operation. */
     public static List<PatternElement> patternOf(SolOperation op) {
@@ -54,7 +54,7 @@ public final class SolSegments {
         long replayedTotal = schedule.total().toMillis();
 
         if (!result.matched() || result.elementSpans().isEmpty()) {
-            return new Timed(List.of(), timestamps, originalTotal, replayedTotal);
+            return new Timed(List.of(), timestamps, originalTotal, replayedTotal, schedule);
         }
 
         // recorded gap per original record, keyed by position
@@ -79,7 +79,7 @@ public final class SolSegments {
                 .sorted(java.util.Comparator.comparingInt(SolResult.ElementSpan::element))
                 .toList();
         List<Segment> out = new ArrayList<>();
-        if (spans.isEmpty()) return new Timed(out, timestamps, originalTotal, replayedTotal);
+        if (spans.isEmpty()) return new Timed(out, timestamps, originalTotal, replayedTotal, schedule);
 
         int n = events.size();
         int firstFrom = clamp(spans.get(0).from(), n);
@@ -93,7 +93,7 @@ public final class SolSegments {
         }
         int lastTo = clamp(spans.get(spans.size() - 1).to(), n);
         add(out, "suffix", null, null, lastTo, n, events, orig, schedule);
-        return new Timed(out, timestamps, originalTotal, replayedTotal);
+        return new Timed(out, timestamps, originalTotal, replayedTotal, schedule);
     }
 
     private static void add(List<Segment> out, String kind, String label, Integer element, int from, int to,

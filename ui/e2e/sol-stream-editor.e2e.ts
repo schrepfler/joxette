@@ -32,6 +32,7 @@ function examplesFor(query: string) {
       segments: [seg('tag', 'search', 0, 0, 1), seg('gap', null, 1, 1, 3), seg('tag', 'paid', 2, 3, 4)],
       timestamps: [0, 1, 2, 3].map((i) => new Date(Date.UTC(2026, 11, 1, 10, 0, i)).toISOString()),
       originalTotalMs: 3000, replayedTotalMs: 3000,
+      recorded: [], recordedTruncated: false, sources: [], offsetsMs: [], pathNodes: [], recordedPathNodes: [],
     }],
     originalTotalMs: 3000, replayedTotalMs: 3000, matchOperation: 1, next: [],
   }

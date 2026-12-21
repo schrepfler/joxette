@@ -5,6 +5,7 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasProps } from './SequenceCanvas'
 import { CHIP_GAP, CHIP_TOP, CHIP_W, HEADER_W, ROW_H } from './sequenceLayout'
+import { EXAMPLE_EXTRAS } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
   originalMs = 0, replayedMs = 0): SolSegment => ({
@@ -15,7 +16,7 @@ const example = (entityId: string): SolSequenceExample => ({
   entityId, events: ['home', 'search_page', 'a', 'b', 'c', 'checkout'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5, 2000, 0),
     seg('tag', 'checkout', 2, 5, 6)],
-  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0,
+  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
 })
 
 const tagColors = buildTagColors(['search_page', 'checkout'])

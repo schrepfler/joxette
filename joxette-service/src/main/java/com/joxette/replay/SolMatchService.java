@@ -276,7 +276,7 @@ public class SolMatchService {
                     }
                 }
                 if (examples.size() < exampleLimit) {
-                    examples.add(toExample(info.entityId(), result, timed));
+                    examples.add(toExample(info.entityId(), result, timed, records, sequence));
                 }
             }
             cursor = page.hasMore() ? page.nextCursor() : null;
@@ -313,7 +313,8 @@ public class SolMatchService {
     }
 
     /** One example row: post-pipeline event names + spans indexing into them. */
-    private static SolSequenceExample toExample(String entityId, SolResult result, SolSegments.Timed timed) {
+    private static SolSequenceExample toExample(String entityId, SolResult result, SolSegments.Timed timed,
+                                                List<EntityRecord> records, Sequence original) {
         List<String> names = result.sequence().events().stream()
                 .map(com.sol.model.Event::name)
                 .toList();
@@ -337,8 +338,33 @@ public class SolMatchService {
                     : new SolSegments.Segment(seg.kind(), seg.label(), seg.element(), seg.from(), MAX_EXAMPLE_EVENTS,
                             seg.count(), seg.firstTs(), seg.lastTs(), seg.originalMs(), seg.replayedMs()));
         }
+        // recorded (pre-SOL) events, capped separately from the reshaped ones
+        List<com.sol.model.Event> origEvents = original.events();
+        int recN = Math.min(records.size(), MAX_EXAMPLE_EVENTS);
+        List<RecordedEvent> recorded = new ArrayList<>(recN);
+        for (int j = 0; j < recN; j++) {
+            EntityRecord r = records.get(j);
+            recorded.add(new RecordedEvent(origEvents.get(j).name(), r.timestamp(), r.topic(), r.partition(), r.offset()));
+        }
+        // reshaped event i -> index of the first record with its (topic, partition, offset); null if synthetic
+        Map<String, Integer> byId = new java.util.HashMap<>();
+        for (int j = 0; j < records.size(); j++) {
+            EntityRecord r = records.get(j);
+            byId.putIfAbsent(r.topic() + "/" + r.partition() + "/" + r.offset(), j);
+        }
+        List<com.sol.model.Event> evs = result.sequence().events();
+        List<Integer> sources = new ArrayList<>(names.size());
+        List<Long> offsetsMs = new ArrayList<>(names.size());
+        for (int i = 0; i < names.size(); i++) {
+            com.sol.model.Event e = evs.get(i);
+            Object t = e.dim("topic"), p = e.dim("partition"), o = e.dim("offset");
+            sources.add(t == null || p == null || o == null ? null
+                    : byId.get(t + "/" + ((Number) p).intValue() + "/" + ((Number) o).longValue()));
+            offsetsMs.add(timed.schedule().offsets().get(i).toMillis());
+        }
         return new SolSequenceExample(entityId, names, spans, result.matched(), truncated,
-                segments, timestamps, timed.originalTotalMs(), timed.replayedTotalMs());
+                segments, timestamps, timed.originalTotalMs(), timed.replayedTotalMs(),
+                recorded, records.size() > MAX_EXAMPLE_EVENTS, sources, offsetsMs, List.of(), List.of());
     }
 
     private static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
@@ -396,8 +422,17 @@ public class SolMatchService {
             List<SolSegments.Segment> segments,
             List<Instant> timestamps,
             long originalTotalMs,
-            long replayedTotalMs
+            long replayedTotalMs,
+            List<RecordedEvent> recorded,
+            boolean recordedTruncated,
+            List<Integer> sources,
+            List<Long> offsetsMs,
+            List<Integer> pathNodes,
+            List<Integer> recordedPathNodes
     ) {}
+
+    /** One recorded (pre-SOL) event of an example; {@code event} is the name SOL sees. */
+    public record RecordedEvent(String event, Instant ts, String topic, int partition, long offset) {}
 
     /** Aggregate result of {@link #matchAcrossEntities}. */
     public record SolBatchResult(

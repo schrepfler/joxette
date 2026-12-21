@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, buildTagColors } from '../sol-colors'
+import { EXAMPLE_EXTRAS } from '../sol-editor/testFixtures'
 import {
   BAR_H, CHIP_GAP, CHIP_W, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
   type SeqElement,
@@ -24,7 +25,7 @@ function example(entityId: string, opts: { events?: string[]; truncated?: boolea
       seg('tag', 'checkout', 2, 5, 6),
     ],
     timestamps: events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()),
-    originalTotalMs: 5000, replayedTotalMs: 3000,
+    originalTotalMs: 5000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS,
   }
 }
 
