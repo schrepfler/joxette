@@ -1,5 +1,6 @@
 package com.joxette.replay;
 
+import com.joxette.api.error.ValidationException;
 import com.joxette.management.ConfigRepository;
 import com.joxette.management.KafkaTopicAdmin;
 import org.springframework.stereotype.Component;
@@ -38,6 +39,30 @@ public class ReplayTargetTopics {
         for (String target : effectiveTargets) {
             if (!kafkaTopicAdmin.exists(null, target)) {
                 kafkaTopicAdmin.createTopic(null, target, maxPartitions, (short) 1);
+            }
+        }
+    }
+
+    /**
+     * For {@code partitionStrategy: PRESERVE}, checks that every configured source topic of
+     * {@code entityType} has as many partitions as its resolved target, so a mismatch is a 400
+     * before a replay's stream opens. Call it after {@link #ensureForEntity}, once the targets
+     * exist. Rows recorded from a topic that is no longer a source are still checked at send time.
+     *
+     * @throws ValidationException on the first source/target pair with different counts
+     */
+    public void checkPreserve(ReplayToTopicRequest req, String entityType) throws SQLException {
+        if (req.partitionStrategy() != PartitionStrategy.PRESERVE) {
+            return;
+        }
+        for (var src : configRepository.listSources(entityType)) {
+            String target = ReplayEngine.resolveTargetTopic(req, src.topic());
+            int sourceCount = kafkaTopicAdmin.partitionCount(null, src.topic());
+            int targetCount = kafkaTopicAdmin.partitionCount(null, target);
+            if (sourceCount != targetCount) {
+                throw ValidationException.field("partitionStrategy",
+                        "PRESERVE requires equal partition counts: source topic '" + src.topic() + "' has "
+                                + sourceCount + ", target topic '" + target + "' has " + targetCount);
             }
         }
     }

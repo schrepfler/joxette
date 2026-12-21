@@ -142,6 +142,16 @@ is marked failed. Each NDJSON line is
 flushed as written, so the frame follows a complete line; if a write was cut
 part-way, a newline is written first so the frame is a line of its own.
 
+Replay-to-topic SSE streams (`/cassettes/.../replay-to-topic`,
+`/streams/{id}/replay-to-topic`, both through `ReplaySseLauncher`) end with the
+same `event: error` frame when the replay fails after the stream opened (a
+session that cannot be loaded, a sink failure), and the replay is recorded as
+failed. A named-stream replay writes a `:heartbeat` SSE comment every 15 s while
+it waits for its next message; a failed write stops the replay, so a client that
+disconnected during a long pause is noticed within 15 s. A `PRESERVE`
+partition-count mismatch on a configured source topic is a `400` before the
+stream opens.
+
 A stream without a frame that ends before its data is complete was cut
 without one: outside Joxette (client, proxy or network) or in the best-effort
 case above. Retry from the last complete record. A client disconnect cancels

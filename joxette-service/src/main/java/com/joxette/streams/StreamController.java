@@ -55,6 +55,9 @@ public class StreamController {
     private final StreamDefinitionRepository repository;
     private final StreamReplayService replayService;
     private final ReplaySseLauncher sseLauncher;
+
+    /** While a paced replay waits, an SSE comment goes out this often, so a gone client is noticed. */
+    static final java.time.Duration SSE_HEARTBEAT = java.time.Duration.ofSeconds(15);
     private final ReplayTargetTopics targetTopics;
 
     public StreamController(StreamDefinitionRepository repository, StreamReplayService replayService,
@@ -193,14 +196,17 @@ public class StreamController {
                 + "replay is type-wide and needs a window (`from`/`to`, else the stream's `source.from/to`) "
                 + "of at most 31 days, sessions starting at their first message's offset from `from`. "
                 + "Streams `ReplayProgress` events; the last has `status: completed`. A client disconnect "
-                + "cancels the replay.")
+                + "cancels the replay: while the replay waits for its next message a `:heartbeat` comment is written "
+                + "every 15 s, and a failed write stops it. A failure after the stream opened ends it with an "
+                + "`event: error` frame (ProblemDetail payload).")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "SSE stream of ReplayProgress events",
             content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE,
                 schema = @Schema(implementation = ReplayProgress.class))),
         @ApiResponse(responseCode = "400", description = "Stream output not `events`, solOutput not `events`, "
                 + "`source.lastN`, `source.dedup` other than offset, type-wide replay without a window of at most "
-                + "31 days, `speed <= 0`, an `entityId` other than the stream's (ERR_VALIDATION); bad `params` "
+                + "31 days, `speed <= 0`, an `entityId` other than the stream's, `partitionStrategy: PRESERVE` with "
+                + "a source and target topic of different partition counts (ERR_VALIDATION); bad `params` "
                 + "(ERR_SOL_PARAM); a stored SOL text that does not parse (ERR_SOL_PARSE)",
             content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE)),
         @ApiResponse(responseCode = "404", description = "Stream not found",
@@ -221,9 +227,11 @@ public class StreamController {
                 : new StreamReplayRequest(null, null, null, null, null, null, null, null);
         StreamReplayService.Plan plan = replayService.prepare(def, body, speed);
         targetTopics.ensureForEntity(plan.request(), def.entityType());
+        targetTopics.checkPreserve(plan.request(), def.entityType());
         String target = ReplayEngine.resolveTargetTopic(plan.request(), def.entityType());
-        return sseLauncher.start("stream:" + id, target,
-                progress -> replayService.execute(plan, ReplayClock.SYSTEM, progress));
+        return sseLauncher.startWithHeartbeat("stream:" + id, target,
+                (heartbeat, progress) -> replayService.execute(plan,
+                        ReplayClock.withHeartbeat(ReplayClock.SYSTEM, SSE_HEARTBEAT, heartbeat), progress));
     }
 
     @Operation(
