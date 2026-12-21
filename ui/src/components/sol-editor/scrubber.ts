@@ -6,7 +6,7 @@ import { compactDuration } from '../stream/streamDraw'
 
 /** One segment laid end to end on both tracks; all edges in ms from the session's start. */
 export interface WarpBand {
-  /** The pattern element of the segment; null for prefix, suffix and an unmatched session. */
+  /** The segment's index in `ex.segments`; null for the Session band of an unmatched example. */
   segment: number | null
   label: string
   colour: SolTagColor
@@ -26,14 +26,14 @@ export function warpBands(ex: SolSequenceExample, tagColors: Record<string, SolT
   const bands: WarpBand[] = []
   let rec = 0
   let rep = 0
-  for (const seg of ex.segments) {
+  ex.segments.forEach((seg, i) => {
     bands.push({
-      segment: seg.element, label: bandLabel(seg), colour: bandColour(seg, tagColors),
+      segment: i, label: bandLabel(seg), colour: bandColour(seg, tagColors),
       rec0: rec, rec1: rec + seg.originalMs, rep0: rep, rep1: rep + seg.replayedMs,
     })
     rec += seg.originalMs
     rep += seg.replayedMs
-  }
+  })
   return bands
 }
 
@@ -74,6 +74,8 @@ export interface ScheduledEvent {
   event: string
   /** The recorded record this event replays; null for a synthetic event or one past the cap. */
   source: SolRecordedEvent | null
+  /** Whether the event is sent by the replay: its `sources` entry is non-null, even past the cap. */
+  sent: boolean
 }
 
 function sourceOf(ex: SolSequenceExample, i: number): SolRecordedEvent | null {
@@ -84,24 +86,28 @@ function sourceOf(ex: SolSequenceExample, i: number): SolRecordedEvent | null {
 /** Every event of one session at its schedule offset, synthetic events included. */
 export function sessionSchedule(ex: SolSequenceExample): ScheduledEvent[] {
   return ex.events.map((event, i) => ({
-    entityId: ex.entityId, index: i, atMs: ex.offsetsMs[i] ?? 0, event, source: sourceOf(ex, i),
+    entityId: ex.entityId, index: i, atMs: ex.offsetsMs[i] ?? 0, event,
+    source: sourceOf(ex, i), sent: ex.sources[i] != null,
   }))
 }
 
 /**
- * The sessions' sourced events on one timeline: each session shifted by how long after the
+ * The sessions' sent events on one timeline: each session shifted by how long after the
  * earliest session it started (recorded time over speed), synthetic events dropped.
+ * A speed that is not a positive finite number counts as 1.
  */
 export function mergedSchedule(examples: SolSequenceExample[], speed: number): ScheduledEvent[] {
-  const live = examples.filter((ex) => ex.recorded.length > 0 && ex.sources.some((s) => s !== null))
-  if (live.length === 0) return []
+  const pace = Number.isFinite(speed) && speed > 0 ? speed : 1
   const firstTs = (ex: SolSequenceExample) => Date.parse(ex.recorded[0].ts)
+  const live = examples.filter((ex) =>
+    ex.recorded.length > 0 && ex.sources.some((s) => s != null) && !Number.isNaN(firstTs(ex)))
+  if (live.length === 0) return []
   const earliest = Math.min(...live.map(firstTs))
   const merged: ScheduledEvent[] = []
   for (const ex of live) {
-    const shift = (firstTs(ex) - earliest) / speed
+    const shift = (firstTs(ex) - earliest) / pace
     for (const ev of sessionSchedule(ex)) {
-      if (ev.source === null) continue
+      if (!ev.sent) continue
       merged.push({ ...ev, atMs: ev.atMs + shift })
     }
   }
@@ -135,15 +141,17 @@ function rowFor(ev: ScheduledEvent, status: LogRow['status'], note: string): Log
 }
 
 /**
- * The last `before` events up to the playhead, then the first event after it. Synthetic
- * events (no source) show as not sent.
+ * The last `before` events up to the playhead, then the first event after it. A sent event
+ * whose record is past the cap shows as sent with no position; a synthetic event as not sent.
  */
 export function dryRunLog(schedule: ScheduledEvent[], playheadMs: number, before = 3): LogRow[] {
   const sorted = [...schedule].sort((a, b) => a.atMs - b.atMs)
-  const past = sorted.filter((ev) => ev.atMs <= playheadMs).slice(-before)
-  const rows = past.map((ev) => (ev.source === null
-    ? rowFor(ev, 'not-sent', 'synthetic — not sent')
-    : rowFor(ev, 'sent', '')))
+  const due = sorted.filter((ev) => ev.atMs <= playheadMs)
+  const past = before > 0 ? due.slice(-before) : []
+  const rows = past.map((ev) => {
+    if (!ev.sent) return rowFor(ev, 'not-sent', 'synthetic — not sent')
+    return ev.source ? rowFor(ev, 'sent', '') : rowFor(ev, 'sent', 'beyond the shown events')
+  })
   const next = sorted.find((ev) => ev.atMs > playheadMs)
   if (next) rows.push(rowFor(next, 'next', `in ${compactDuration(next.atMs - playheadMs)}`))
   return rows

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, SOL_TAG_PALETTE } from '../sol-colors'
 import { EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
-import { dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands } from './scrubber'
+import { dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type ScheduledEvent } from './scrubber'
 
 const seg = (
   kind: SolSegment['kind'], label: string | null, element: number | null, originalMs: number, replayedMs: number,
@@ -13,10 +13,11 @@ const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => 
   originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, ...over,
 })
 
+// Element numbers deliberately differ from segment indices (0, 1, 2) to pin which one a band carries.
 const CUT_SEGMENTS = [
   seg('prefix', null, null, 2000, 2000),
-  seg('gap', null, 1, 60000, 0),
-  seg('tag', 'checkout', 2, 1000, 1000),
+  seg('gap', null, 5, 60000, 0),
+  seg('tag', 'checkout', 9, 1000, 1000),
 ]
 
 describe('warpBands', () => {
@@ -32,11 +33,15 @@ describe('warpBands', () => {
     const tagColors = { checkout: SOL_TAG_PALETTE[1] }
     const bands = warpBands(example({ segments: CUT_SEGMENTS }), tagColors)
     expect(bands.map((b) => b.label)).toEqual(['Prefix', '⋯', 'checkout'])
-    expect(bands.map((b) => b.segment)).toEqual([null, 1, 2])
     expect(bands.map((b) => b.colour)).toEqual([SOL_NEUTRAL, SOL_NEUTRAL, SOL_TAG_PALETTE[1]])
   })
 
-  it('makes one neutral Session band for an unmatched example', () => {
+  it('sets segment to the index of the segment in ex.segments', () => {
+    const bands = warpBands(example({ segments: CUT_SEGMENTS }), {})
+    expect(bands.map((b) => b.segment)).toEqual([0, 1, 2])
+  })
+
+  it('makes one neutral Session band with a null segment for an unmatched example', () => {
     const bands = warpBands(example({ originalTotalMs: 5000, replayedTotalMs: 4000 }), {})
     expect(bands).toEqual([{
       segment: null, label: 'Session', colour: SOL_NEUTRAL, rec0: 0, rec1: 5000, rep0: 0, rep1: 4000,
@@ -70,14 +75,14 @@ describe('recordedAt', () => {
 })
 
 describe('sessionSchedule', () => {
-  it('keeps synthetic events and drops sources past the recorded cap', () => {
+  it('keeps synthetic events and marks past-cap sources as sent without a record', () => {
     const recorded = recordedOf(['a', 'b'])
     const schedule = sessionSchedule(example({
       entityId: 'o9', events: ['a', 'synth', 'b', 'late'], offsetsMs: [0, 1000, 2000, 3000],
       sources: [0, null, 1, 7], recorded,
     }))
-    expect(schedule.map((s) => [s.entityId, s.index, s.atMs, s.event])).toEqual([
-      ['o9', 0, 0, 'a'], ['o9', 1, 1000, 'synth'], ['o9', 2, 2000, 'b'], ['o9', 3, 3000, 'late'],
+    expect(schedule.map((s) => [s.entityId, s.index, s.atMs, s.event, s.sent])).toEqual([
+      ['o9', 0, 0, 'a', true], ['o9', 1, 1000, 'synth', false], ['o9', 2, 2000, 'b', true], ['o9', 3, 3000, 'late', true],
     ])
     expect(schedule.map((s) => s.source)).toEqual([recorded[0], null, recorded[1], null])
   })
@@ -105,18 +110,55 @@ describe('mergedSchedule', () => {
     expect(merged.map((s) => [s.entityId, s.event])).toEqual([['r', 'a']])
   })
 
+  it('keeps a sent event whose record is past the cap, with a null source', () => {
+    const capped = example({
+      entityId: 'c', events: ['a', 'late'], offsetsMs: [0, 500], sources: [0, 5], recorded: at(T),
+    })
+    const merged = mergedSchedule([capped], 1)
+    expect(merged.map((s) => [s.index, s.event, s.source, s.sent])).toEqual([
+      [0, 'a', at(T)[0], true], [1, 'late', null, true],
+    ])
+  })
+
   it('breaks ties by entity id then index', () => {
     const base = { events: ['a', 'b'], offsetsMs: [0, 0], sources: [0, 1], recorded: recordedOf(['a', 'b'], T) }
     const merged = mergedSchedule([example({ ...base, entityId: 'z' }), example({ ...base, entityId: 'm' })], 1)
     expect(merged.map((s) => [s.entityId, s.index])).toEqual([['m', 0], ['m', 1], ['z', 0], ['z', 1]])
   })
+
+  it('skips an example whose first recorded ts is unparsable and keeps the others', () => {
+    const bad = example({
+      entityId: 'bad', events: ['a'], offsetsMs: [0], sources: [0],
+      recorded: [{ event: 'a', ts: 'not-a-date', topic: 't', partition: 0, offset: 0 }],
+    })
+    const e1 = example({ entityId: 'e1', events: ['a'], offsetsMs: [0], sources: [0], recorded: at(T) })
+    const e2 = example({
+      entityId: 'e2', events: ['a'], offsetsMs: [0], sources: [0],
+      recorded: recordedOf(['a'], new Date(Date.parse(T) + 10_000).toISOString()),
+    })
+    const merged = mergedSchedule([bad, e1, e2], 1)
+    expect(merged.some((s) => s.entityId === 'bad')).toBe(false)
+    expect(merged.find((s) => s.entityId === 'e2')!.atMs).toBe(10_000)
+  })
+
+  it('treats a non-positive or non-finite speed as 1', () => {
+    const e1 = example({ entityId: 'e1', events: ['a'], offsetsMs: [0], sources: [0], recorded: at(T) })
+    const e2 = example({
+      entityId: 'e2', events: ['a'], offsetsMs: [0], sources: [0],
+      recorded: recordedOf(['a'], new Date(Date.parse(T) + 10_000).toISOString()),
+    })
+    for (const speed of [0, -2, Infinity, NaN]) {
+      const merged = mergedSchedule([e1, e2], speed)
+      expect(merged.find((s) => s.entityId === 'e2')!.atMs, `speed ${speed}`).toBe(10_000)
+    }
+  })
 })
 
 describe('dryRunLog', () => {
-  const schedule = [
-    { entityId: 'o1', index: 0, atMs: 0, event: 'a', source: recordedOf(['a'])[0] },
-    { entityId: 'o1', index: 1, atMs: 1000, event: 'synth', source: null },
-    { entityId: 'o1', index: 2, atMs: 2000, event: 'b', source: recordedOf(['b'])[0] },
+  const schedule: ScheduledEvent[] = [
+    { entityId: 'o1', index: 0, atMs: 0, event: 'a', source: recordedOf(['a'])[0], sent: true },
+    { entityId: 'o1', index: 1, atMs: 1000, event: 'synth', source: null, sent: false },
+    { entityId: 'o1', index: 2, atMs: 2000, event: 'b', source: recordedOf(['b'])[0], sent: true },
   ]
 
   it('marks sent, not-sent and next events around the playhead', () => {
@@ -128,8 +170,13 @@ describe('dryRunLog', () => {
     expect(rows[1].where).toBe('')
   })
 
-  it('shows a source past the cap as not sent with no position', () => {
-    const rows = dryRunLog([{ entityId: 'o1', index: 0, atMs: 0, event: 'x', source: null }], 10)
-    expect(rows[0]).toMatchObject({ status: 'not-sent', where: '' })
+  it('shows a sent event past the cap as sent with no position', () => {
+    const rows = dryRunLog([{ entityId: 'o1', index: 0, atMs: 0, event: 'x', source: null, sent: true }], 10)
+    expect(rows[0]).toMatchObject({ status: 'sent', where: '', note: 'beyond the shown events' })
+  })
+
+  it('returns no past rows when before is 0', () => {
+    const rows = dryRunLog(schedule, 1500, 0)
+    expect(rows.map((r) => [r.event, r.status])).toEqual([['b', 'next']])
   })
 })
