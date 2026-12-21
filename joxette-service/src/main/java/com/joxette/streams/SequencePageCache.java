@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.erasure.EntityRowsRemoved;
+import com.joxette.replay.CassetteRecord;
 import com.joxette.replay.EntityRecord;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
 import com.joxette.streams.StreamSequenceLoader.SequencePage;
@@ -29,8 +30,8 @@ import java.util.function.Supplier;
  * seen until it expires. Removals are not left to that window: a GDPR entity delete, entity truncate, entity-type
  * delete or entity retention run of this process publishes {@link EntityRowsRemoved}, which drops every entry of the
  * type (another node's removals are only seen once the entries expire). An entry also goes after
- * {@link #EXPIRE_AFTER_ACCESS} without use, and pages are bounded by an estimate of their size
- * ({@link #MAX_WEIGHT_BYTES} at most).
+ * {@link #EXPIRE_AFTER_ACCESS} without use. Pages are bounded by an estimate of their heap size ({@link #weightOf}) of
+ * at most the smaller of {@code joxette.sol.preview-cache-max-bytes} (default 256 MB) and 10 % of the max heap.
  *
  * <p>A load runs outside the cache's locks (two requests for the same missing page may both load it), so a slow load
  * never blocks other keys. A load that overlapped an invalidation of its type is returned but not cached.
@@ -53,11 +54,16 @@ public class SequencePageCache {
         }
     }
 
-    static final long MAX_WEIGHT_BYTES = 256L << 20;
     static final Duration EXPIRE_AFTER_ACCESS = Duration.ofMinutes(10);
-    private static final int RECORD_OVERHEAD_BYTES = 200;
+    /** The bound is at most 1/10 of the max heap. */
+    private static final long HEAP_FRACTION_DIVISOR = 10;
+    /** Per record: the objects around the strings (record, lists, maps, headers, boxed values). */
+    private static final int RECORD_OVERHEAD_BYTES = 300;
+    /** A non-string {@code ix_} value (a boxed number or boolean). */
+    private static final int BOXED_VALUE_BYTES = 16;
     private static final int MAX_TOTALS = 10_000;
 
+    private final long maxWeight;
     private final Cache<PageKey, SequencePage> pages;
     private final Cache<TotalKey, Long> totals;
     /** Bumped by every invalidation of a type: a load that saw another value started before it and isn't cached. */
@@ -65,17 +71,28 @@ public class SequencePageCache {
 
     @Autowired
     public SequencePageCache(JoxetteProperties properties) {
-        this(properties.getSol().getPreviewCacheMaxAge(), MAX_WEIGHT_BYTES, Ticker.systemTicker());
+        this(properties.getSol().getPreviewCacheMaxAge(), properties.getSol().getPreviewCacheMaxBytes().toBytes(),
+                Runtime.getRuntime()::maxMemory, Ticker.systemTicker());
     }
 
-    /** Max age 60 s (tests). */
+    /** Max age 60 s, no heap limit (tests). */
     public SequencePageCache(long maxWeightBytes, Ticker ticker) {
         this(Duration.ofSeconds(60), maxWeightBytes, ticker);
     }
 
+    /** No heap limit (tests). */
     public SequencePageCache(Duration maxAge, long maxWeightBytes, Ticker ticker) {
+        this(maxAge, maxWeightBytes, () -> Long.MAX_VALUE, ticker);
+    }
+
+    /**
+     * @param maxBytes  the configured bound ({@code joxette.sol.preview-cache-max-bytes})
+     * @param maxMemory the JVM's max heap ({@link Runtime#maxMemory()}); the bound is at most a tenth of it
+     */
+    public SequencePageCache(Duration maxAge, long maxBytes, LongSupplier maxMemory, Ticker ticker) {
+        this.maxWeight = Math.min(maxBytes, maxMemory.getAsLong() / HEAP_FRACTION_DIVISOR);
         this.pages = Caffeine.newBuilder()
-                .maximumWeight(maxWeightBytes)
+                .maximumWeight(maxWeight)
                 .weigher((PageKey k, SequencePage p) -> weightOf(p))
                 .expireAfterWrite(maxAge)
                 .expireAfterAccess(EXPIRE_AFTER_ACCESS)
@@ -128,15 +145,42 @@ public class SequencePageCache {
         return g == null ? 0 : g.get();
     }
 
-    /** Estimated bytes: the value lengths plus {@value #RECORD_OVERHEAD_BYTES} per record. */
+    /**
+     * Estimated heap bytes: per record {@value #RECORD_OVERHEAD_BYTES} plus 2 bytes per char (UTF-16) of its value, key,
+     * header keys and values, entity id, topic and message type, and of each {@code ix_} dim's name and string value
+     * ({@value #BOXED_VALUE_BYTES} for any other value).
+     */
     static int weightOf(SequencePage page) {
         long bytes = 0;
         for (LoadedSequence s : page.sequences()) {
-            for (EntityRecord r : s.records()) {
-                bytes += RECORD_OVERHEAD_BYTES + (r.value() == null ? 0 : r.value().length());
+            List<EntityRecord> records = s.records();
+            for (int i = 0; i < records.size(); i++) {
+                EntityRecord r = records.get(i);
+                long chars = len(r.value()) + len(r.key()) + len(r.entityId()) + len(r.topic()) + len(r.messageType());
+                if (r.headers() != null) {
+                    for (CassetteRecord.Header h : r.headers()) chars += len(h.key()) + len(h.value());
+                }
+                long other = 0;
+                if (i < s.ixDims().size()) {
+                    for (Map.Entry<String, Object> d : s.ixDims().get(i).entrySet()) {
+                        chars += len(d.getKey());
+                        if (d.getValue() instanceof String v) chars += v.length();
+                        else if (d.getValue() != null) other += BOXED_VALUE_BYTES;
+                    }
+                }
+                bytes += RECORD_OVERHEAD_BYTES + 2 * chars + other;
             }
         }
         return (int) Math.min(bytes, Integer.MAX_VALUE);
+    }
+
+    private static int len(String s) {
+        return s == null ? 0 : s.length();
+    }
+
+    /** The effective bound in estimated bytes. */
+    long maxWeight() {
+        return maxWeight;
     }
 
     void cleanUp() {

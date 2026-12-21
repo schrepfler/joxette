@@ -47,22 +47,46 @@ class SequencePageCacheTest {
         return new SequencePage(List.of(new LoadedSequence("e1", rs, ix)), "e1", false);
     }
 
+    /** Per record: 300 bytes + 2 per char of value, entity id ("e1"), message type ("a") and topic ("t"). */
     @ParameterizedTest(name = "{0} records of {1} chars weigh {2}")
-    @CsvSource({"0, 0, 0", "1, 0, 200", "3, 100, 900", "2, 50, 500"})
-    void weightIsValueLengthsPlus200PerRecord(int records, int valueLength, int weight) {
+    @CsvSource({"0, 0, 0", "1, 0, 308", "3, 100, 1524", "2, 50, 816"})
+    void weightIsAFixedOverheadPlusTwoBytesPerChar(int records, int valueLength, int weight) {
         assertThat(SequencePageCache.weightOf(page(records, valueLength))).isEqualTo(weight);
     }
 
     @Test
+    void keyHeadersAndIxDimsAddToTheWeight() {
+        EntityRecord bare = new EntityRecord("e1", "a", "t", 0, 0, Instant.EPOCH, Instant.EPOCH, null, "v", null);
+        EntityRecord full = new EntityRecord("e1", "a", "t", 0, 0, Instant.EPOCH, Instant.EPOCH, "key", "v",
+                List.of(new com.joxette.replay.CassetteRecord.Header("trace", "abc")));
+        int bare1 = SequencePageCache.weightOf(new SequencePage(
+                List.of(new LoadedSequence("e1", List.of(bare), List.of(Map.of()))), "e1", false));
+        int withKeyAndHeaders = SequencePageCache.weightOf(new SequencePage(
+                List.of(new LoadedSequence("e1", List.of(full), List.of(Map.of()))), "e1", false));
+        int withIx = SequencePageCache.weightOf(new SequencePage(
+                List.of(new LoadedSequence("e1", List.of(full), List.of(Map.of("ix_sport", "football")))), "e1", false));
+
+        assertThat(withKeyAndHeaders).isEqualTo(bare1 + 2 * ("key".length() + "trace".length() + "abc".length()));
+        assertThat(withIx).isEqualTo(withKeyAndHeaders + 2 * ("ix_sport".length() + "football".length()));
+    }
+
+    /** The bound is the configured size or 10 % of the heap, whichever is smaller. */
+    @ParameterizedTest(name = "configured {0}, max heap {1}: {2}")
+    @CsvSource({"268435456, 1073741824, 107374182", "268435456, 8589934592, 268435456", "1000, 1000000, 1000"})
+    void theBoundIsTheSmallerOfTheConfiguredSizeAndATenthOfTheHeap(long configured, long maxHeap, long bound) {
+        assertThat(new SequencePageCache(HOUR, configured, () -> maxHeap, nanos::get).maxWeight()).isEqualTo(bound);
+    }
+
+    @Test
     void pagesOverTheWeightBoundAreEvicted() {
-        SequencePageCache cache = new SequencePageCache(HOUR, 1_000, nanos::get);
+        SequencePageCache cache = new SequencePageCache(HOUR, 2_000, nanos::get);
         AtomicInteger loads = new AtomicInteger();
 
-        cache.page(key(null), () -> { loads.incrementAndGet(); return page(3, 100); });     // 900
-        cache.page(key("e1"), () -> { loads.incrementAndGet(); return page(3, 100); });     // 900
+        cache.page(key(null), () -> { loads.incrementAndGet(); return page(3, 100); });     // 1524
+        cache.page(key("e1"), () -> { loads.incrementAndGet(); return page(3, 100); });     // 1524
         cache.cleanUp();
 
-        assertThat(cache.weightedSize()).isLessThanOrEqualTo(1_000);
+        assertThat(cache.weightedSize()).isLessThanOrEqualTo(2_000);
         cache.page(key(null), () -> { loads.incrementAndGet(); return page(3, 100); });
         cache.page(key("e1"), () -> { loads.incrementAndGet(); return page(3, 100); });
         assertThat(loads.get()).isGreaterThanOrEqualTo(3);   // at least one of the two was loaded again
