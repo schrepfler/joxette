@@ -5,7 +5,7 @@ import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
-import { NOTHING_TO_PLAY, dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands } from './scrubber'
+import { NOTHING_TO_PLAY, dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type WarpBand } from './scrubber'
 
 const W = 1000
 const REC_Y = 4
@@ -23,6 +23,13 @@ const btn = {
 } as const
 const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 const cell = { padding: '2px 8px', textAlign: 'left' } as const
+
+/** The replayed band at `t` and its replayed duration; a cut (zero-width) band is never under the pointer. */
+function bandTitle(bands: WarpBand[], t: number): string {
+  const wide = bands.filter((b) => b.rep1 > b.rep0)
+  const b = wide.find((x) => t >= x.rep0 && t < x.rep1) ?? (wide.length > 0 && t >= wide[wide.length - 1].rep1 ? wide[wide.length - 1] : null)
+  return b ? `${b.label} · replayed ${compactDuration(b.rep1 - b.rep0)}` : ''
+}
 
 export interface SessionPanelProps {
   examples: SolSequenceExample[]
@@ -45,12 +52,14 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
 
   const [playhead, setPlayhead] = useState(0)
   const [playing, setPlaying] = useState(false)
+  /** The replayed band under the pointer, named on the range input (it lies over the bands' own tooltips). */
+  const [hoverBand, setHoverBand] = useState('')
+  /** The playhead for the animation frames; written only by effects and event handlers, never during render. */
   const head = useRef(0)
   const at = Math.min(playhead, total)
-  head.current = at
 
   // A different session (or a new result) starts again from 0.
-  useEffect(() => { setPlaying(false); setPlayhead(0) }, [row, examples])
+  useEffect(() => { setPlaying(false); head.current = 0; setPlayhead(0) }, [row, examples])
 
   useEffect(() => {
     if (!playing) return
@@ -79,6 +88,8 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
   const repX = (ms: number) => (total > 0 ? (ms / total) * W : 0)
   const title = merged ? `All ${examples.length}, merged` : `${ex!.entityId} · how it replays`
   const nothing = total <= 0
+  // Recorded time no band covers (removed records, a dropped prefix): the rows then sum to the Total.
+  const uncovered = Math.max(0, recTotal - bands.reduce((n, b) => n + b.rec1 - b.rec0, 0))
 
   return (
     <section data-testid="session-panel" data-stale={dimmed ? 'true' : undefined} aria-label="Session replay"
@@ -94,7 +105,8 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
           disabled={nothing} title={nothing ? NOTHING_TO_PLAY : undefined}
           onClick={() => {
             if (playing) { setPlaying(false); return }
-            if (head.current >= total) { head.current = 0; setPlayhead(0) }
+            head.current = at >= total ? 0 : at
+            setPlayhead(head.current)
             setPlaying(true)
           }}>{playing ? 'Pause' : 'Play'}</button>
         <span style={{ ...hint, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
@@ -132,7 +144,14 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
             vectorEffect="non-scaling-stroke" style={{ stroke: 'var(--ink-primary)' }} />
         </svg>
         <input type="range" aria-label="Playhead" min={0} max={total} step={1} value={at}
+          title={hoverBand}
           onChange={(e) => seek(Number(e.target.value))}
+          onPointerMove={(e) => {
+            const box = e.currentTarget.getBoundingClientRect()
+            const t = box.width > 0 ? ((e.clientX - box.left) / box.width) * total : 0
+            setHoverBand(merged ? '' : bandTitle(bands, t))
+          }}
+          onPointerLeave={() => setHoverBand('')}
           onKeyDown={(e) => {
             // step=1 reaches the exact end; the arrow keys still move in useful strides.
             const stride = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 100 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -100
@@ -181,6 +200,14 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
                 </tr>
               )
             })}
+            {uncovered > 0 && (
+              <tr style={{ borderTop: '1px solid var(--rule)', color: 'var(--ink-secondary)' }}>
+                <td style={cell}>Uncovered</td>
+                <td style={cell} />
+                <td style={cell}>{compactDuration(uncovered)}</td>
+                <td style={cell} />
+              </tr>
+            )}
             <tr style={{ borderTop: '1px solid var(--rule)', fontWeight: 600 }}>
               <td style={cell}>Total</td>
               <td style={cell}>{bands.reduce((n, b) => n + (b.segment === null ? ex.events.length : ex.segments[b.segment].count), 0)}</td>

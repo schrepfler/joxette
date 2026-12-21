@@ -18,11 +18,12 @@ export interface WarpBand {
 
 /**
  * One band per segment. Replayed edges are laid end to end (`replayedMs`). Recorded edges come from the
- * recorded timestamps, from the first record's ts: a prefix, tag or suffix spans its first to its last sourced
- * event; a gap also covers the time since the record before its first event (the interval its `originalMs`
- * sums). An edge with no record to read (a synthetic event, a record past the cap, a segment cut by the cap)
+ * recorded timestamps, from the first record's ts: every segment starts at the record just before its first
+ * sourced event (0 when that event is the first record) and ends at its last sourced record, so a band covers
+ * the time that led up to its events. An empty segment (no events) is a zero-width band at the previous edge.
+ * An edge with no record to read (only synthetic events, a record past the cap, a segment cut by the cap)
  * falls back to the previous edge plus `originalMs`. Edges never decrease and stay within
- * [0, originalTotalMs]; recorded time no band covers (removed records) is left unbanded.
+ * [0, originalTotalMs]; bare track is time no kept event covers (removed records, a dropped prefix).
  */
 export function warpBands(ex: SolSequenceExample, tagColors: Record<string, SolTagColor>): WarpBand[] {
   const recTotal = Math.max(ex.originalTotalMs, 0)
@@ -48,20 +49,26 @@ export function warpBands(ex: SolSequenceExample, tagColors: Record<string, SolT
   let prev = 0
   let rep = 0
   ex.segments.forEach((seg, i) => {
-    const first = sourceOf(seg.from)
-    const start = first === undefined ? undefined
-      : seg.kind === 'gap' ? (first > 0 ? recordAt(first - 1) : 0) : recordAt(first)
-    // A segment cut by the cap ends past the shown events: its last record is unknown.
-    const cut = seg.count > seg.to - seg.from
-    let end: number | undefined
-    if (!cut) {
-      for (let k = Math.min(seg.to, ex.events.length) - 1; k >= seg.from && end === undefined; k--) {
-        const j = sourceOf(k)
-        if (j !== undefined) end = recordAt(j)
+    const last = Math.min(seg.to, ex.events.length)
+    let rec0 = prev
+    let rec1 = prev
+    // An empty segment reads no source: `sources[seg.from]` belongs to the next segment.
+    if (seg.to > seg.from) {
+      let first: number | undefined
+      for (let k = seg.from; k < last && first === undefined; k++) first = sourceOf(k)
+      const start = first === undefined ? undefined : first > 0 ? recordAt(first - 1) : 0
+      // A segment cut by the cap ends past the shown events: its last record is unknown.
+      const cut = seg.count > seg.to - seg.from
+      let end: number | undefined
+      if (!cut) {
+        for (let k = last - 1; k >= seg.from && end === undefined; k--) {
+          const j = sourceOf(k)
+          if (j !== undefined) end = recordAt(j)
+        }
       }
+      rec0 = clamp(start ?? prev, prev)
+      rec1 = clamp(end ?? rec0 + seg.originalMs, rec0)
     }
-    const rec0 = clamp(start ?? prev, prev)
-    const rec1 = clamp(end ?? rec0 + seg.originalMs, rec0)
     bands.push({
       segment: i, label: bandLabel(seg), colour: bandColour(seg, tagColors),
       rec0, rec1, rep0: rep, rep1: rep + seg.replayedMs,

@@ -4,9 +4,10 @@ import { SOL_NEUTRAL, SOL_TAG_PALETTE } from '../sol-colors'
 import { EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
 import { dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type ScheduledEvent } from './scrubber'
 
+/** A segment over one event with no recorded source (index `at`): its edges fall back to `originalMs`. */
 const seg = (
-  kind: SolSegment['kind'], label: string | null, element: number | null, originalMs: number, replayedMs: number,
-): SolSegment => ({ kind, label, element, from: 0, to: 0, count: 0, firstTs: null, lastTs: null, originalMs, replayedMs })
+  kind: SolSegment['kind'], label: string | null, element: number | null, originalMs: number, replayedMs: number, at = 0,
+): SolSegment => ({ kind, label, element, from: at, to: at + 1, count: 1, firstTs: null, lastTs: null, originalMs, replayedMs })
 /** A segment over reshaped events [from, to); `count` defaults to the shown events (larger = cut by the cap). */
 const span = (
   kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
@@ -23,9 +24,9 @@ const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => 
 
 // Element numbers deliberately differ from segment indices (0, 1, 2) to pin which one a band carries.
 const CUT_SEGMENTS = [
-  seg('prefix', null, null, 2000, 2000),
-  seg('gap', null, 5, 60000, 0),
-  seg('tag', 'checkout', 9, 1000, 1000),
+  seg('prefix', null, null, 2000, 2000, 0),
+  seg('gap', null, 5, 60000, 0, 1),
+  seg('tag', 'checkout', 9, 1000, 1000, 2),
 ]
 
 describe('warpBands', () => {
@@ -58,7 +59,7 @@ describe('warpBands', () => {
 })
 
 describe('warpBands from recorded timestamps', () => {
-  it('starts the first band at the kept record after a dropped prefix', () => {
+  it('leaves a dropped prefix bare up to the first kept record\'s predecessor', () => {
     // replace PREFIX with null: p0@0 and p1@5s are gone, a@10s and b@12s replay.
     const ex = example({
       events: ['a', 'b'], recorded: recordedAtMs([0, 5000, 10000, 12000]), sources: [2, 3],
@@ -66,7 +67,8 @@ describe('warpBands from recorded timestamps', () => {
       originalTotalMs: 12000, replayedTotalMs: 2000,
     })
     const bands = warpBands(ex, {})
-    expect(bands.map((b) => [b.rec0, b.rec1])).toEqual([[10000, 10000], [10000, 12000]])
+    // [0, 5s] (p0 to p1) is bare: no kept event covers it.
+    expect(bands.map((b) => [b.rec0, b.rec1])).toEqual([[5000, 10000], [10000, 12000]])
     expect(bands.map((b) => [b.rep0, b.rep1])).toEqual([[0, 0], [0, 2000]])
   })
 
@@ -78,7 +80,7 @@ describe('warpBands from recorded timestamps', () => {
       originalTotalMs: 4000, replayedTotalMs: 4000,
     })
     const bands = warpBands(ex, {})
-    expect(bands.map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [3000, 3000], [4000, 4000]])
+    expect(bands.map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [0, 3000], [3000, 4000]])
     expect(bands.reduce((n, b) => n + b.rec1 - b.rec0, 0)).toBeLessThanOrEqual(ex.originalTotalMs)
   })
 
@@ -107,7 +109,7 @@ describe('warpBands from recorded timestamps', () => {
       segments: [span('tag', 'a', 0, 0, 1, 0, 0), span('tag', 'N', 1, 1, 2, 0, 500), span('tag', 'b', 2, 2, 3, 3000, 3000)],
       originalTotalMs: 3000, replayedTotalMs: 3500,
     })
-    expect(warpBands(ex, {}).map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [0, 0], [3000, 3000]])
+    expect(warpBands(ex, {}).map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [0, 0], [0, 3000]])
   })
 
   it('maps the playhead in a cut band to that band\'s recorded end', () => {
@@ -119,7 +121,7 @@ describe('warpBands from recorded timestamps', () => {
     })
     const bands = warpBands(ex, {})
     expect(bands[1]).toMatchObject({ rec0: 0, rec1: 50000, rep0: 2000, rep1: 2000 })
-    expect(bands[2].rec0).toBe(51000)
+    expect(bands[2].rec0).toBe(50000)
     expect(recordedAt(bands, 2000)).toBe(50000)
     let prev = -Infinity
     for (let t = 0; t <= 3000; t += 50) {
@@ -131,7 +133,59 @@ describe('warpBands from recorded timestamps', () => {
   })
 })
 
+describe('warpBands start at the record before a segment', () => {
+  it('starts every kind at the record before its first sourced event', () => {
+    // match A >> * >> B: A@0, x@1s, y@2s, B@5s.
+    const ex = example({
+      events: ['A', 'x', 'y', 'B'], recorded: recordedAtMs([0, 1000, 2000, 5000]), sources: [0, 1, 2, 3],
+      segments: [span('tag', 'A', 0, 0, 1, 0, 0), span('gap', null, 1, 1, 3, 2000, 2000), span('tag', 'B', 2, 3, 4, 3000, 3000)],
+      originalTotalMs: 5000, replayedTotalMs: 5000,
+    })
+    expect(warpBands(ex, {}).map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [0, 2000], [2000, 5000]])
+  })
+
+  it('skips a synthetic first event to find the first sourced one', () => {
+    // a@0, b@4s; the tag segment starts with a synthetic n, then b.
+    const ex = example({
+      events: ['a', 'n', 'b'], recorded: recordedAtMs([0, 4000]), sources: [0, null, 1],
+      segments: [span('tag', 'a', 0, 0, 1, 0, 0), span('tag', 'B', 1, 1, 3, 4000, 4000)],
+      originalTotalMs: 4000, replayedTotalMs: 4000,
+    })
+    expect(warpBands(ex, {}).map((b) => [b.rec0, b.rec1])).toEqual([[0, 0], [0, 4000]])
+  })
+
+  it.each(['gap', 'tag'] as const)('gives an empty %s segment a zero-width band at the previous edge', (kind) => {
+    // A@0 B@3s C@5s; the element between B and C matched nothing (from == to == 2).
+    const ex = example({
+      events: ['A', 'B', 'C'], recorded: recordedAtMs([0, 3000, 5000]), sources: [0, 1, 2],
+      segments: [
+        span('tag', 'A', 0, 0, 1, 0, 0), span('tag', 'B', 1, 1, 2, 3000, 3000),
+        span(kind, kind === 'tag' ? 'E' : null, 2, 2, 2, 0, 0), span('tag', 'C', 3, 2, 3, 2000, 2000),
+      ],
+      originalTotalMs: 5000, replayedTotalMs: 5000,
+    })
+    const bands = warpBands(ex, {})
+    expect(bands[2]).toMatchObject({ rec0: 3000, rec1: 3000, rep0: 3000, rep1: 3000 })
+    expect(bands[3]).toMatchObject({ rec0: 3000, rec1: 5000 })
+  })
+
+  it('bands a suffix from the record before it to its last record', () => {
+    // match a >> b, then the suffix c@4s d@6s.
+    const ex = example({
+      events: ['a', 'b', 'c', 'd'], recorded: recordedAtMs([0, 1000, 4000, 6000]), sources: [0, 1, 2, 3],
+      segments: [span('tag', 'a', 0, 0, 1, 0, 0), span('tag', 'b', 1, 1, 2, 1000, 1000), span('suffix', null, null, 2, 4, 5000, 5000)],
+      originalTotalMs: 6000, replayedTotalMs: 6000,
+    })
+    const bands = warpBands(ex, {})
+    expect(bands[2]).toMatchObject({ segment: 2, label: 'Suffix', colour: SOL_NEUTRAL, rec0: 1000, rec1: 6000, rep0: 1000, rep1: 6000 })
+  })
+})
+
 describe('recordedAt', () => {
+  it('is 0 with no bands', () => {
+    expect(recordedAt([], 500)).toBe(0)
+  })
+
   it('maps the replayed playhead to the recorded position inside a band', () => {
     const bands = warpBands(example({ segments: CUT_SEGMENTS, originalTotalMs: 63000 }), {})
     expect(recordedAt(bands, 1000)).toBe(1000)
@@ -150,7 +204,7 @@ describe('recordedAt', () => {
   })
 
   it('stays finite when the whole replay is cut', () => {
-    const bands = warpBands(example({ segments: [seg('tag', 'a', 0, 4000, 0), seg('gap', null, 1, 1000, 0)] }), {})
+    const bands = warpBands(example({ segments: [seg('tag', 'a', 0, 4000, 0, 0), seg('gap', null, 1, 1000, 0, 1)] }), {})
     expect(bands[bands.length - 1].rep1).toBe(0)
     expect(Number.isFinite(recordedAt(bands, 0))).toBe(true)
   })
@@ -263,6 +317,21 @@ describe('dryRunLog', () => {
       { entityId: 'o2', index: 0, atMs: 100, event: 'a', source: recordedOf(['a'])[0], sent: true },
     ]
     expect(dryRunLog(tie, 100).map((r) => r.entityId)).toEqual(['o1', 'o2'])
+  })
+
+  it('returns nothing for an empty schedule', () => {
+    expect(dryRunLog([], 0)).toEqual([])
+    expect(mergedSchedule([], 1)).toEqual([])
+  })
+
+  it('shows only the next event when the playhead is before the first', () => {
+    const rows = dryRunLog(schedule, -1)
+    expect(rows.map((r) => [r.event, r.status, r.note])).toEqual([['a', 'next', 'in 0s']])
+  })
+
+  it('shows the last events and no next one after the last event', () => {
+    const rows = dryRunLog(schedule, 5000)
+    expect(rows.map((r) => [r.event, r.status])).toEqual([['a', 'sent'], ['synth', 'not-sent'], ['b', 'sent']])
   })
 
   it('returns no past rows when before is 0', () => {

@@ -65,7 +65,8 @@ describe('SessionPanel', () => {
     show([example({
       events: offsets.map(() => 'e'), truncated: true, recorded, sources: offsets.map((_, i) => i), offsetsMs: offsets,
       segments: [seg('prefix', null, null, 0, 40, 39000, 39000), { ...seg('gap', null, 1, 40, 80, 60000, 40000), count: 60 }],
-      originalTotalMs: 100000, replayedTotalMs: 79000,
+      // The cut gap's recorded end falls back to its start (record 39) + 60s.
+      originalTotalMs: 99000, replayedTotalMs: 79000,
     })])
     const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
       .map((r) => within(r).getAllByRole('cell')[1].textContent)
@@ -167,6 +168,87 @@ describe('SessionPanel', () => {
   it('dimsWhenStale', () => {
     show([example()], 0, vi.fn(), true)
     expect(screen.getByTestId('session-panel').getAttribute('data-stale')).toBe('true')
+  })
+
+  it('segmentTableAddsAnUncoveredRowSoRowsSumToTheTotal', () => {
+    // A dropped prefix: p0@0 and p1@5s are gone, a@10s and b@12s replay. Bands cover [5s, 12s]; [0, 5s] is bare.
+    const recorded = [0, 5000, 10000, 12000].map((ms, i) => ({
+      ...recordedOf(['p0', 'p1', 'a', 'b'])[i], ts: new Date(Date.parse('2026-01-01T00:00:00Z') + ms).toISOString(),
+    }))
+    show([example({
+      events: ['a', 'b'], recorded, sources: [2, 3], offsetsMs: [0, 2000],
+      segments: [seg('tag', 'a', 0, 0, 1, 5000, 0), seg('gap', null, 1, 1, 2, 2000, 2000)],
+      originalTotalMs: 12000, replayedTotalMs: 2000,
+    })])
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+      .map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))
+    expect(rows).toEqual([
+      ['a', '1', '5s', '0s'],
+      ['⋯', '1', '2s', '2s'],
+      ['Uncovered', '', '5s', ''],
+      ['Total', '2', '12s', '2s'],
+    ])
+  })
+
+  it('segmentTableHasNoUncoveredRowWhenBandsCoverEverything', () => {
+    show([example()])
+    expect(within(screen.getByRole('table')).queryByText('Uncovered')).toBeNull()
+  })
+
+  it('namesTheReplayedBandUnderThePointer', () => {
+    show([example()])
+    vi.spyOn(range(), 'getBoundingClientRect').mockReturnValue(
+      { left: 0, top: 0, width: 300, height: 24, right: 300, bottom: 24, x: 0, y: 0, toJSON: () => ({}) } as DOMRect)
+    // Replayed bands: Prefix [0, 2s], gap [2s, 2s] (cut), checkout [2s, 3s]; 300 px for 3 s.
+    fireEvent.pointerMove(range(), { clientX: 50 })
+    expect(range().title).toBe('Prefix · replayed 2s')
+    fireEvent.pointerMove(range(), { clientX: 250 })
+    expect(range().title).toBe('checkout · replayed 1s')
+    fireEvent.pointerLeave(range())
+    expect(range().title).toBe('')
+  })
+
+  it('aNewSessionResetsThePlayheadToZero', () => {
+    const examples = [example(), example({ entityId: 'o2' })]
+    const { rerender } = show(examples, 0)
+    fireEvent.change(range(), { target: { value: '2000' } })
+    expect(range().value).toBe('2000')
+    rerender(<SessionPanel examples={examples} row={1} onRow={vi.fn()} tagColors={tagColors} speed={1} dimmed={false} />)
+    expect(range().value).toBe('0')
+  })
+
+  it('anAllCutReplayHasARangeOfZero', () => {
+    show([example({
+      segments: [seg('prefix', null, null, 0, 2, 2000, 0), seg('gap', null, 1, 2, 5, 61000, 0)],
+      offsetsMs: [0, 0, 0, 0, 0], replayedTotalMs: 0,
+    })])
+    expect(range().max).toBe('0')
+    expect((screen.getByRole('button', { name: 'Play preview' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('logsASentEventPastTheCapAsBeyondTheShownEvents', () => {
+    // The third event replays record 7, past the shown records.
+    show([example({ events: ['a', 'b', 'late'], sources: [0, 1, 7], offsetsMs: [0, 1000, 2000], segments: [], replayedTotalMs: 2000 })])
+    fireEvent.change(range(), { target: { value: '2000' } })
+    const late = within(screen.getByRole('log')).getByText('late').closest('[data-status]')!
+    expect(late.getAttribute('data-status')).toBe('sent')
+    expect(late.textContent).toContain('beyond the shown events')
+  })
+
+  it('playsWhileStale', () => {
+    show([example()], 0, vi.fn(), true)
+    fireEvent.click(screen.getByRole('button', { name: 'Play preview' }))
+    runFrame(500)
+    expect(range().value).toBe('500')
+  })
+
+  it('playsAgainFromTheStartAfterReachingTheEnd', () => {
+    show([example()])
+    fireEvent.change(range(), { target: { value: '3000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Play preview' }))
+    expect(range().value).toBe('0')
+    runFrame(700)
+    expect(range().value).toBe('700')
   })
 
   it('rendersNothingWithoutExamples', () => {
