@@ -32,8 +32,22 @@ public final class SolParser {
         this.ts = new TokenStream(query);
     }
 
+    /** Parses a SOL text and binds its parameters to their defaults. */
     public static List<SolOperation> parse(String query) {
-        return new SolParser(query).parseOperations();
+        return parseProgram(query).bind(Map.of());
+    }
+
+    /** Parses a SOL text into its parameter declarations and (unbound) operations. */
+    public static SolProgram parseProgram(String query) {
+        SolParser p = new SolParser(query);
+        List<SolOperation> ops = p.parseOperations();
+        return new SolProgram(List.copyOf(p.params), ops);
+    }
+
+    private final List<SolProgram.ParamDecl> params = new ArrayList<>();
+
+    private boolean isDeclared(String name) {
+        return params.stream().anyMatch(p -> p.name().equals(name));
     }
 
     // -----------------------------------------------------------------------
@@ -44,6 +58,12 @@ public final class SolParser {
         List<SolOperation> ops = new ArrayList<>();
         while (ts.hasMore()) {
             String kw = ts.peekKeyword();
+            if (kw.equals("param")) {
+                if (!ops.isEmpty())
+                    throw new SolParseException("param must come before the first operation");
+                parseParam();
+                continue;
+            }
             SolOperation op = switch (kw) {
                 case "match"  -> parseMatchOrMatchSplit();
                 case "filter" -> parseFilter();
@@ -55,6 +75,29 @@ public final class SolParser {
             ops.add(op);
         }
         return ops;
+    }
+
+    /** {@code param <name> = [-]<literal>}. */
+    private void parseParam() {
+        ts.consume("param");
+        String name = ts.next();
+        if (!name.matches("[A-Za-z_][A-Za-z0-9_]*"))
+            throw new SolParseException("invalid parameter name '" + name + "'");
+        if (isDeclared(name)) throw new SolParseException("duplicate parameter " + name);
+        ts.consume("=");
+        boolean negative = ts.tryConsume("-");
+        Expr e = parseAtom();
+        Object v = e instanceof Expr.Literal(var lit) ? lit : null;
+        if (negative) {
+            v = switch (v) {
+                case Long l     -> -l;
+                case Double d   -> -d;
+                case Duration d -> d.negated();
+                case null, default -> null;
+            };
+        }
+        if (v == null) throw new SolParseException("param " + name + " needs a literal default");
+        params.add(new SolProgram.ParamDecl(name, v));
     }
 
     // -----------------------------------------------------------------------
@@ -399,6 +442,13 @@ public final class SolParser {
         if (tok.equalsIgnoreCase("false")) { ts.next(); return new Expr.Literal(Boolean.FALSE); }
         if (tok.equalsIgnoreCase("null"))  { ts.next(); return new Expr.Literal(null); }
 
+        // Parameter reference
+        if (tok.startsWith("$")) {
+            String name = ts.next().substring(1);
+            if (!isDeclared(name)) throw new SolParseException("unknown parameter $" + name);
+            return new Expr.ParamRef(name);
+        }
+
         // MATCHED shorthand
         if (tok.equals("MATCHED")) { ts.next(); return new Expr.TagRef("MATCHED"); }
 
@@ -457,6 +507,12 @@ public final class SolParser {
     // Duration suffix parsing
     // -----------------------------------------------------------------------
 
+    /** Parses {@code "500ms"}, {@code "2min"}, … ; null when it isn't a SOL duration literal. */
+    static Duration parseDurationLiteral(String s) {
+        Matcher m = Pattern.compile("(-?\\d+(?:\\.\\d+)?)\\s*([A-Za-z]+)").matcher(s.trim());
+        return m.matches() ? parseDurationSuffix(m.group(1), m.group(2)) : null;
+    }
+
     private static Duration parseDurationSuffix(String number, String suffix) {
         double v = Double.parseDouble(number);
         return switch (suffix) {
@@ -475,7 +531,7 @@ public final class SolParser {
     // -----------------------------------------------------------------------
 
     private static final Set<String> OPERATION_KEYWORDS =
-            Set.of("match", "filter", "set", "replace", "combine");
+            Set.of("match", "filter", "set", "replace", "combine", "param");
 
     private static boolean isOperationKeyword(String kw) {
         return OPERATION_KEYWORDS.contains(kw);

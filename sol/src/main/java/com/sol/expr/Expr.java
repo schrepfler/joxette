@@ -17,7 +17,8 @@ public sealed interface Expr
                 Expr.ArraySlice,
                 Expr.InExpr,
                 Expr.BetweenExpr,
-                Expr.IfExpr {
+                Expr.IfExpr,
+                Expr.ParamRef {
 
     // -----------------------------------------------------------------------
     // Leaf nodes
@@ -72,4 +73,6 @@ public sealed interface Expr
 
     /** {@code IF(cond, thenExpr, elseExpr)} */
     record IfExpr(Expr condition, Expr thenExpr, Expr elseExpr) implements Expr {}
+    /** A {@code $name} parameter reference, replaced by a literal when the program is bound. */
+    record ParamRef(String name) implements Expr {}
 }

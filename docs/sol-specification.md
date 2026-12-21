@@ -391,6 +391,37 @@ combine
 
 ---
 
+## Parameters
+
+A SOL text can declare named parameters at the top, each with a literal default,
+and reference them as `$name` in any expression:
+
+```
+param cap = 2s
+param min_events = 3
+match search_page >> Wander()* >> checkout
+filter length(Wander) >= $min_events
+set Wander.pace = least(Wander.dt, $cap)
+```
+
+The default's type is the parameter's type: duration, integer, number, string or
+boolean (a leading `-` negates a number or duration). The query fails to parse
+on an unknown `$name`, a duplicate `param`, a `param` after the first operation,
+or a default that isn't a literal.
+
+A caller binds values before running (`SolParser.parseProgram(q).bind(values)`;
+`SolParser.parse(q)` binds the defaults). An override must match the declared type:
+
+| Declared | Accepted override |
+|---|---|
+| duration | a duration, or a string in SOL duration syntax (`"500ms"`, `"2min"`) |
+| integer | an integer |
+| number | any number |
+| string | a string |
+| boolean | a boolean |
+
+An unknown name or a value of another type is rejected (`SolParamException`).
+
 ## Functions & Operators Reference
 
 ### Logical

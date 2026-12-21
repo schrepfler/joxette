@@ -34,6 +34,8 @@ public final class ExpressionEvaluator {
             case Expr.InExpr(var val, var arr)               -> evalIn(val, arr, ctx);
             case Expr.BetweenExpr(var val, var lo, var hi)  -> evalBetween(val, lo, hi, ctx);
             case Expr.IfExpr(var cond, var t, var e)         -> evalIf(cond, t, e, ctx);
+            case Expr.ParamRef(var name)                     ->
+                    ctx.recordNull("$" + name, "unbound parameter $" + name);
         };
     }
 
