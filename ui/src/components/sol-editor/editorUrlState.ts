@@ -72,8 +72,12 @@ export function useEditorUrlState(): [EditorUrlState, (update: (s: EditorUrlStat
   const [solOmitted, setSolOmitted] = useState(false)
   const set = useCallback((update: (s: EditorUrlState) => EditorUrlState) => {
     const loc = router.history.location
-    const { search, solOmitted: omitted } = applyEditorSearch(loc.search, update(parseEditorSearch(loc.search)))
-    setSolOmitted(omitted)
+    const current = parseEditorSearch(loc.search)
+    const next = update(current)
+    const { search, solOmitted: omitted } = applyEditorSearch(loc.search, next)
+    // Only a write that changes `sol` knows whether it was left out; the URL lacks `sol` either way, so any other
+    // write keeps the flag.
+    if (next.sol !== current.sol) setSolOmitted(omitted)
     if (search !== loc.search) replaceUrlInPlace(router, `${loc.pathname}${search}${loc.hash}`)
   }, [router])
   // The URL cannot say that `sol` was left out, so the last write reports it.
