@@ -267,14 +267,16 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     const ctxKind = detectContext(before)
 
     if (ctxKind === 'param-ref') {
+      // `$` starts either a declared param (`$cap`) or a JSONPath field (`$.value.x`)
       const ref = ctx.matchBefore(/\$\w*/)
       if (!ref) return null
-      const names = declaredParams(ctx.state.doc.toString())
-      const typed = ref.text.slice(1).toLowerCase()
-      const options = names
-        .filter(n => n.toLowerCase().includes(typed))
-        .map((n): Completion => ({ label: n, type: 'variable', detail: 'param', boost: 5 }))
-      return options.length ? { from: ref.from + 1, options, validFor: /^\w*$/ } : null
+      const typed = ref.text.toLowerCase()
+      const options = [
+        ...declaredParams(ctx.state.doc.toString()).map((n): Completion =>
+          ({ label: '$' + n, type: 'variable', detail: 'param', boost: 5 })),
+        ...fieldPathCompletions,
+      ].filter(c => c.label.toLowerCase().startsWith(typed))
+      return options.length ? { from: ref.from, options, validFor: /^\$\w*$/ } : null
     }
     if (ctxKind === 'tag-field') {
       // complete after the last dot, not the whole `Tag.` run

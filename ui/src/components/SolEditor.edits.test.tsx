@@ -61,6 +61,12 @@ describe('SolEditor server error', () => {
     await waitFor(() => expect(diagnostics()).toHaveLength(0))
   })
 
+  it('keeps local diagnostics alongside the server error', async () => {
+    render(<SolEditor value="match home >> (" onChange={() => {}} serverError={{ message: 'Expected >>', position: 6 }} />)
+    await waitFor(() => expect(diagnostics()).toHaveLength(2), { timeout: 3000 })
+    expect(diagnostics().map(d => d.message).sort()).toEqual(["Expected >>", "Unclosed '('"])
+  })
+
   it('puts a null position at 0-0', async () => {
     renderWith({ message: 'boom', position: null })
     await waitFor(() => expect(diagnostics()).toHaveLength(1))

@@ -57,10 +57,10 @@ describe('OPERATOR_COMPLETIONS', () => {
 })
 
 describe('timing vocabulary', () => {
-  const run = (doc: string) => {
+  const run = (doc: string, fieldPaths: string[] = []) => {
     const state = EditorState.create({ doc })
     const ctx = new CompletionContext(state, doc.length, true)
-    const r = makeCompletionProvider([], [])(ctx) as CompletionResult | null
+    const r = makeCompletionProvider([], fieldPaths)(ctx) as CompletionResult | null
     return r?.options.map(o => o.label) ?? []
   }
 
@@ -69,7 +69,15 @@ describe('timing vocabulary', () => {
   })
 
   it('completes declared params after $', () => {
-    expect(run('param cap = 2s\nset X.pace = $c')).toEqual(['cap'])
+    expect(run('param cap = 2s\nset X.pace = $c')).toEqual(['$cap'])
+  })
+
+  it('still offers field paths after $ when no param is declared', () => {
+    expect(run('filter $', ['$.value.x'])).toEqual(['$.value.x'])
+  })
+
+  it('offers params and field paths together after $', () => {
+    expect(run('param cap = 2s\nfilter $', ['$.value.x'])).toEqual(['$cap', '$.value.x'])
   })
 
   it('offers dt and pace after Tag.', () => {
