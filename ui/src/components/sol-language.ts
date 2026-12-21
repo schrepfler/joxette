@@ -24,7 +24,7 @@ import { hoverTooltip, type Tooltip } from '@codemirror/view'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
 
-const KEYWORDS    = ['match', 'split', 'filter', 'set', 'replace', 'combine', 'with', 'if', 'and', 'or', 'not', 'null', 'start', 'end']
+const KEYWORDS    = ['match', 'split', 'filter', 'set', 'replace', 'combine', 'with', 'param', 'if', 'and', 'or', 'not', 'null', 'start', 'end']
 const IMPLICIT_TAGS = ['MATCHED', 'PREFIX', 'SUFFIX', 'SEQ']
 
 // Functions with signature metadata for hover / completion detail
@@ -62,6 +62,9 @@ const FUNCTION_SIGS: Record<string, FnSig> = {
   regex_replace:  { params: ['string', 'pattern', 'repl'],  returns: 'string',   desc: 'Replace regex matches' },
   geo_distance:   { params: ['lat1', 'lon1', 'lat2', 'lon2'], returns: 'number', desc: 'Haversine distance in km' },
   geo_contains:   { params: ['point', 'polygon'],            returns: 'boolean',  desc: 'Point-in-polygon test' },
+  least:          { params: ['a', 'b'],                      returns: 'any',      desc: 'Smaller of two values, element-wise' },
+  greatest:       { params: ['a', 'b'],                      returns: 'any',      desc: 'Larger of two values, element-wise' },
+  after:          { params: ['Tag'],                         returns: 'events',   desc: "Events after the tag's last event" },
   flatten:        { params: ['array'],                       returns: 'array',    desc: 'Flatten nested arrays one level' },
 }
 const FUNCTIONS = Object.keys(FUNCTION_SIGS)
@@ -122,11 +125,15 @@ type CursorCtx =
   | 'event-type'      // inside a tag's binding parens, e.g. `B(` — wants only event types
   | 'tag-field'       // after Tag. or SEQ. etc. — wants bare field names
   | 'expression'      // after if/filter/set/=/operator — wants field paths + functions
+  | 'param-ref'       // after `$` — wants declared `param` names
   | 'general'         // anywhere else
 
 export function detectContext(beforeCursor: string): CursorCtx {
   // Strip trailing partial word being typed
   const text = beforeCursor.trimEnd()
+
+  // `$name` reference to a declared param
+  if (/\$\w*$/.test(text) && !/\$\.\w*$/.test(text)) return 'param-ref'
 
   // Dot after an implicit tag or capitalised tag name → field access
   if (/(?:SEQ|MATCHED|PREFIX|SUFFIX|[A-Z][A-Za-z0-9_]*)\s*(?:\[.*?\])?\s*\.$/.test(text)) {
@@ -217,7 +224,21 @@ const RECIPE_SNIPPETS: Completion[] = [
   { label: 'duration(A, B)',         type: 'function', detail: 'time between tags', apply: 'duration(A, B)' },
 ]
 
-function makeCompletionProvider(messageTypes: string[], fieldPaths: string[]) {
+/** Names declared by `param <name> = <literal>` lines in a SOL document. */
+export function declaredParams(doc: string): string[] {
+  const names: string[] = []
+  const re = /^\s*param\s+([A-Za-z_]\w*)\s*=/gm
+  let m: RegExpExecArray | null
+  while ((m = re.exec(doc)) !== null) if (!names.includes(m[1])) names.push(m[1])
+  return names
+}
+
+const TIMING_COMPLETIONS: Completion[] = [
+  { label: 'dt',   type: 'property', detail: 'time since the previous event (read-only)', boost: 4 },
+  { label: 'pace', type: 'property', detail: 'replay wait before this event', boost: 4 },
+]
+
+export function makeCompletionProvider(messageTypes: string[], fieldPaths: string[]) {
   // Build completions from live data
   const typeCompletions: Completion[] = messageTypes.map(name => ({
     label: name, type: 'variable', detail: 'event type', boost: 3,
@@ -240,10 +261,27 @@ function makeCompletionProvider(messageTypes: string[], fieldPaths: string[]) {
     const word = ctx.matchBefore(/[\w$.]*/)
     if (!word && !ctx.explicit) return null
 
-    const from  = word?.from ?? ctx.pos
-    const text  = word?.text ?? ''
+    let from  = word?.from ?? ctx.pos
+    let text  = word?.text ?? ''
     const before = ctx.state.doc.sliceString(0, ctx.pos)
     const ctxKind = detectContext(before)
+
+    if (ctxKind === 'param-ref') {
+      const ref = ctx.matchBefore(/\$\w*/)
+      if (!ref) return null
+      const names = declaredParams(ctx.state.doc.toString())
+      const typed = ref.text.slice(1).toLowerCase()
+      const options = names
+        .filter(n => n.toLowerCase().includes(typed))
+        .map((n): Completion => ({ label: n, type: 'variable', detail: 'param', boost: 5 }))
+      return options.length ? { from: ref.from + 1, options, validFor: /^\w*$/ } : null
+    }
+    if (ctxKind === 'tag-field') {
+      // complete after the last dot, not the whole `Tag.` run
+      const dot = text.lastIndexOf('.')
+      from += dot + 1
+      text = text.slice(dot + 1)
+    }
 
     let pool: Completion[]
     switch (ctxKind) {
@@ -254,7 +292,7 @@ function makeCompletionProvider(messageTypes: string[], fieldPaths: string[]) {
         pool = typeCompletions
         break
       case 'tag-field':
-        pool = [...bareFieldCompletions, ...fieldPathCompletions]
+        pool = [...TIMING_COMPLETIONS, ...bareFieldCompletions, ...fieldPathCompletions]
         break
       case 'expression':
         pool = [...fieldPathCompletions, ...FUNCTION_COMPLETIONS, ...TAG_COMPLETIONS, ...OPERATOR_COMPLETIONS]

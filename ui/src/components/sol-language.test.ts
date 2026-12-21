@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { detectContext, OPERATOR_COMPLETIONS } from './sol-language'
+import { EditorState } from '@codemirror/state'
+import { CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { detectContext, makeCompletionProvider, OPERATOR_COMPLETIONS } from './sol-language'
 
 describe('detectContext', () => {
   it('wants only event types right after a tag binding paren', () => {
@@ -51,5 +53,32 @@ describe('OPERATOR_COMPLETIONS', () => {
     const star = bySymbol('*')!
     expect(star.info).toMatch(/wildcard/i)
     expect(star.info).toMatch(/multiplication/i)
+  })
+})
+
+describe('timing vocabulary', () => {
+  const run = (doc: string) => {
+    const state = EditorState.create({ doc })
+    const ctx = new CompletionContext(state, doc.length, true)
+    const r = makeCompletionProvider([], [])(ctx) as CompletionResult | null
+    return r?.options.map(o => o.label) ?? []
+  }
+
+  it('detects $ as a param reference', () => {
+    expect(detectContext('param cap = 2s\nset X.pace = $c')).toBe('param-ref')
+  })
+
+  it('completes declared params after $', () => {
+    expect(run('param cap = 2s\nset X.pace = $c')).toEqual(['cap'])
+  })
+
+  it('offers dt and pace after Tag.', () => {
+    const labels = run('match X() >> *\nset X.')
+    expect(labels).toEqual(expect.arrayContaining(['dt', 'pace']))
+  })
+
+  it.each(['param', 'least()', 'greatest()', 'after()'])('offers %s', label => {
+    const labels = run('')
+    expect(labels).toContain(label)
   })
 })
