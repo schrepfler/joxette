@@ -131,4 +131,55 @@ class SolSunburstTest {
         assertThat(child(trees.recorded(), "home").replayedMsSum()).isNull();
         assertThat(trees.recorded().replayedMsSum()).isNull();
     }
+
+    private static int size(Node n) {
+        int s = 1;
+        for (Node c : n.children()) s += size(c);
+        return s;
+    }
+
+    @Test
+    void sliversArePrunedSoTheTreeStaysSmall() {
+        var b = new SolSunburst.Builder();
+        for (int i = 0; i < 5000; i++) {
+            b.addReplayed(List.of(step("home", "tag", "home", 0), step("x" + i, "event", null, 0)));
+            b.addRecorded(List.of(step("home", "tag", "home", 0), step("x" + i, "event", null, 0)));
+        }
+        var trees = b.build();
+        // Every kept node has count >= ceil(5000 * 0.5 / 360) = 7 and the counts on one depth sum
+        // to at most 5000, so a depth holds at most 714 nodes: the general bound is 1 + 12 * 714.
+        // Here every distinct second event (count 1) goes, leaving root + home.
+        for (Node root : List.of(trees.replayed(), trees.recorded())) {
+            assertThat(size(root)).isEqualTo(2).isLessThanOrEqualTo(1 + 12 * 714);
+            assertThat(child(root, "home").count()).isEqualTo(5000);
+            assertThat(child(root, "home").children()).isEmpty();
+        }
+    }
+
+    @Test
+    void prunedPathsAreTruncatedToTheLastKeptNode() {
+        var b = new SolSunburst.Builder();
+        List<Integer> rare = b.addReplayed(tags("home", "rare", "deep"));
+        List<Integer> recRare = b.addRecorded(tags("home", "rare"));
+        for (int i = 0; i < 720; i++) {
+            b.addReplayed(tags("home", "common"));
+            b.addRecorded(tags("home", "common"));
+        }
+        var trees = b.build();
+        Node home = child(trees.replayed(), "home");
+        assertThat(home.count()).isEqualTo(721);             // parents keep their counts
+        assertThat(home.children()).extracting(Node::name).containsExactly("common");
+        assertThat(b.keptReplayed(rare)).containsExactly(home.id());
+        assertThat(b.keptRecorded(recRare)).containsExactly(child(trees.recorded(), "home").id());
+        assertThat(b.keptReplayed(List.of())).isEmpty();
+    }
+
+    @Test
+    void smallTreesKeepEveryNode() {
+        var b = new SolSunburst.Builder();
+        List<Integer> p = b.addReplayed(tags("home", "a", "b"));
+        b.addReplayed(tags("home", "c"));
+        b.build();
+        assertThat(b.keptReplayed(p)).isEqualTo(p);
+    }
 }

@@ -19,6 +19,12 @@ import java.util.TreeMap;
 public final class SolSunburst {
 
     public static final int MAX_DEPTH = 12;
+    /**
+     * Narrowest arc kept, in degrees. Must match the client's {@code MIN_ARC_RAD} (0.5°,
+     * {@code ui/src/components/stream/sunburstLayout.ts}): a child thinner than that at the
+     * full circle is never drawn, so it is pruned from the payload.
+     */
+    static final double MIN_ARC_DEG = 0.5;
     private static final String GAP_NAME = "\u22EF";
 
     private SolSunburst() {}
@@ -123,8 +129,35 @@ public final class SolSunburst {
             return add(recorded, steps, false, () -> ++recordedIds);
         }
 
+        private Set<Integer> keptReplayed;
+        private Set<Integer> keptRecorded;
+
+        /**
+         * Freezes both trees, pruning every child (with its subtree) whose count is below
+         * {@link #minCount} of its tree's root count. Parents keep their counts.
+         */
         public Trees build() {
-            return new Trees(replayed.freeze(true), recorded.freeze(false));
+            keptReplayed = new java.util.HashSet<>();
+            keptRecorded = new java.util.HashSet<>();
+            return new Trees(replayed.freeze(true, minCount(replayed.count), keptReplayed),
+                    recorded.freeze(false, minCount(recorded.count), keptRecorded));
+        }
+
+        /** A replayed path cut after its last node kept by {@link #build}. */
+        public List<Integer> keptReplayed(List<Integer> path) {
+            return kept(path, keptReplayed);
+        }
+
+        /** A recorded path cut after its last node kept by {@link #build}. */
+        public List<Integer> keptRecorded(List<Integer> path) {
+            return kept(path, keptRecorded);
+        }
+
+        private static List<Integer> kept(List<Integer> path, Set<Integer> kept) {
+            if (kept == null) throw new IllegalStateException("build() first");
+            int n = 0;
+            while (n < path.size() && kept.contains(path.get(n))) n++;
+            return n == path.size() ? path : List.copyOf(path.subList(0, n));
         }
 
         private static List<Integer> add(MNode root, List<Step> steps, boolean timed,
@@ -160,6 +193,11 @@ public final class SolSunburst {
         }
     }
 
+    /** Smallest count kept: {@code max(1, ceil(rootCount × MIN_ARC_DEG / 360))}. */
+    static int minCount(int rootCount) {
+        return Math.max(1, (int) Math.ceil(rootCount * MIN_ARC_DEG / 360.0));
+    }
+
     private static final class MNode {
         final int id;
         final String name, kind;
@@ -182,9 +220,12 @@ public final class SolSunburst {
             for (String t : tags) reaches.merge(t, 1, Integer::sum);
         }
 
-        Node freeze(boolean timed) {
+        Node freeze(boolean timed, int minCount, Set<Integer> kept) {
+            kept.add(id);
             List<Node> kids = new ArrayList<>(children.size());
-            for (MNode c : children.values()) kids.add(c.freeze(timed));
+            for (MNode c : children.values()) {
+                if (c.count >= minCount) kids.add(c.freeze(timed, minCount, kept));
+            }
             return new Node(id, name, kind, element, count, originalMsSum,
                     timed ? replayedMsSum : null, Map.copyOf(reaches), List.copyOf(kids));
         }

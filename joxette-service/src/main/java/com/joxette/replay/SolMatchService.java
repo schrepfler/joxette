@@ -302,9 +302,19 @@ public class SolMatchService {
             cursor = page.hasMore() ? page.nextCursor() : null;
         } while (cursor != null && total < maxSequences);
 
+        SolSunburst.Trees trees = sunburst.build();
+        // paths stop at their last node the pruning kept
+        List<SolSequenceExample> shown = new ArrayList<>(examples.size());
+        for (SolSequenceExample ex : examples) {
+            shown.add(new SolSequenceExample(ex.entityId(), ex.events(), ex.tags(), ex.matched(), ex.truncated(),
+                    ex.segments(), ex.timestamps(), ex.originalTotalMs(), ex.replayedTotalMs(), ex.recorded(),
+                    ex.recordedTruncated(), ex.sources(), ex.offsetsMs(),
+                    sunburst.keptReplayed(ex.pathNodes()), sunburst.keptRecorded(ex.recordedPathNodes()),
+                    ex.recordedKept()));
+        }
         return new SolBatchResult(total, matchedCount,
-                buildModel(pattern, matchedCount, slotMs), examples, originalSum, replayedSum, matchOp,
-                buildNext(nextCounts), sunburst.build());
+                buildModel(pattern, matchedCount, slotMs), shown, originalSum, replayedSum, matchOp,
+                buildNext(nextCounts), trees);
     }
 
     private static List<RecordedEvent> fullRecorded(Sequence original, List<EntityRecord> records) {
@@ -401,7 +411,17 @@ public class SolMatchService {
         List<Long> offsetsMs = fullOffsets.subList(0, Math.min(names.size(), fullOffsets.size()));
         return new SolSequenceExample(entityId, names, spans, result.matched(), truncated,
                 segments, timestamps, timed.originalTotalMs(), timed.replayedTotalMs(),
-                recorded, records.size() > MAX_EXAMPLE_EVENTS, sources, offsetsMs, pathNodes, recordedPathNodes);
+                recorded, records.size() > MAX_EXAMPLE_EVENTS, sources, offsetsMs, pathNodes, recordedPathNodes,
+                recordedKept(fullSources, recorded.size()));
+    }
+
+    /** One flag per shown recorded record: true when any reshaped event (full list) maps to it. */
+    private static List<Boolean> recordedKept(List<Integer> fullSources, int shown) {
+        List<Boolean> kept = new ArrayList<>(java.util.Collections.nCopies(shown, Boolean.FALSE));
+        for (Integer j : fullSources) {
+            if (j != null && j < shown) kept.set(j, Boolean.TRUE);
+        }
+        return kept;
     }
 
     private static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
@@ -465,7 +485,9 @@ public class SolMatchService {
             List<Integer> sources,
             List<Long> offsetsMs,
             List<Integer> pathNodes,
-            List<Integer> recordedPathNodes
+            List<Integer> recordedPathNodes,
+            /** Per shown recorded record: whether any reshaped event (uncapped) replays it. */
+            List<Boolean> recordedKept
     ) {}
 
     /** One recorded (pre-SOL) event of an example; {@code event} is the name SOL sees. */

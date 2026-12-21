@@ -309,4 +309,54 @@ class SolMatchServiceBatchTest {
         assertThat(ex.offsetsMs()).hasSize(80);
         assertThat(ex.sources().get(79)).isEqualTo(79);
     }
+
+    @Test
+    void recordedKeptCountsCopiesPastTheEventCap() throws SQLException {
+        List<String> names = new ArrayList<>();
+        names.add("home");
+        names.addAll(java.util.Collections.nCopies(74, "click"));   // records 1..74
+        names.add("search");                                           // record 75
+        sequences.put("e1", names);
+        stubEntities("e1");
+        // 20 synthetic events after home push record 70's only copy to index 90, past the 80 cap
+        StringBuilder synth = new StringBuilder("H");
+        for (int i = 0; i < 20; i++) synth.append(" >> N").append(i).append("(s").append(i).append(")");
+        SolSequenceExample ex = run("match H(home) >> * >> search\nreplace H with " + synth,
+                Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.sources()).hasSize(80).doesNotContain(70);
+        assertThat(ex.recorded()).hasSize(76);
+        assertThat(ex.recordedKept()).hasSize(76).containsOnly(true);
+        assertThat(ex.recordedKept().get(70)).isTrue();
+    }
+
+    @Test
+    void recordedKeptIsFalseForRemovedRecords() throws SQLException {
+        sequences.put("e1", List.of("home", "click", "click", "search"));
+        stubEntities("e1");
+        SolSequenceExample ex = run("match home >> C(click)* >> search\nreplace C with null",
+                Map.of(), 1.0, 10, 5).examples().get(0);
+        assertThat(ex.recordedKept()).containsExactly(true, false, false, true);
+    }
+
+    @Test
+    void prunedSunburstPathsStopAtTheLastKeptNode() throws SQLException {
+        // 721 matched sequences: the sliver threshold is ceil(721 * 0.5 / 360) = 2, so each
+        // distinct suffix event (count 1) is pruned while the shared "home" node stays.
+        String[] ids = new String[721];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = "e" + i;
+            sequences.put(ids[i], List.of("home", "x" + i));
+        }
+        stubEntities(ids);
+        SolBatchResult result = run("match home", Map.of(), 1.0, 1000, 25);
+        assertThat(result.matchedSequences()).isEqualTo(721);
+        SolSunburst.Node home = result.sunburst().replayed().children().getFirst();
+        assertThat(result.sunburst().replayed().children()).hasSize(1);
+        assertThat(home.count()).isEqualTo(721);
+        assertThat(home.children()).isEmpty();
+        assertThat(result.examples()).allSatisfy(ex -> {
+            assertThat(ex.pathNodes()).containsExactly(home.id());
+            assertThat(ex.recordedPathNodes()).hasSize(1);
+        });
+    }
 }
