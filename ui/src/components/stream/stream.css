@@ -314,3 +314,11 @@
    so the replayed bands' tooltips are hidden under it); show it when focused. */
 .sv-playhead { opacity: 0.01; }
 .sv-playhead:focus-visible { opacity: 1; outline: 2px solid var(--ink-primary); outline-offset: 1px; }
+
+/* SequenceCanvas header row: fixed above the rows; Entity and field cells match the canvas's row header widths. */
+.sq-header { display: flex; flex: none; align-items: center; height: 20px; overflow: hidden; border-bottom: 1px solid var(--rule);
+  font: 0.6875rem var(--font-mono); color: var(--ink-secondary); white-space: nowrap; }
+.sq-hcell { flex: none; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
+.sq-hfield { padding: 0 4px; }
+.sq-hmore { cursor: help; }
+.sq-hseq { flex: 1; }

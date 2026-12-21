@@ -7,8 +7,9 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
-  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf, remapRow,
-  rowHeaderW, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics, type SeqView, type SequenceLayout,
+  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, fieldColumns, fieldText, hitTest, layoutSequences, moveFocus,
+  rectOf, remapRow, rowHeaderW, type LaidBar, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics,
+  type SeqView, type SequenceLayout, type SplitView,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
 
@@ -45,6 +46,10 @@ export interface SequenceCanvasProps {
   mode?: LayoutMode
   /** Edge folds the user opened (in every row). */
   openEdges?: ReadonlySet<SeqEdge>
+  /** `markers` (default): a thin line and a label tab per tag, a hairline for the rest; `bars`: full labelled bars. */
+  marks?: 'bars' | 'markers'
+  /** How `match split` pieces show (default `dividers`; the Recorded view acts as `off`). */
+  split?: SplitView
 }
 
 /** Chips of context left of the align column after the initial scroll in `align`. */
@@ -90,13 +95,26 @@ function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
 }
 
 export function SequenceCanvas(props: SequenceCanvasProps) {
-  const { examples, tagColors, folded, dimmed, selected, view, density, rows, highlight, mode = 'full', openEdges } = props
+  const {
+    examples, tagColors, folded, dimmed, selected, view, density, rows, highlight, mode = 'full', openEdges, marks = 'markers',
+    split = 'dividers',
+  } = props
+  const effSplit: SplitView = view === 'recorded' ? 'off' : split
+  /** The field columns of the shown examples. */
+  const columns = useMemo(
+    () => fieldColumns(rows ? rows.map(r => examples[r]).filter(e => e !== undefined) : examples, effSplit),
+    [examples, rows, effSplit])
   const layout = useMemo(
     () => layoutSequences(examples, tagColors, folded, {
-      view, rows, metrics: density === 'barcode' ? BARCODE_METRICS : CHIP_METRICS, mode, openEdges,
+      view, rows, metrics: density === 'barcode' ? BARCODE_METRICS : CHIP_METRICS, mode, openEdges, split: effSplit,
+      fields: columns.shown,
     }),
-    [examples, tagColors, folded, view, density, rows, mode, openEdges])
+    [examples, tagColors, folded, view, density, rows, mode, openEdges, effSplit, columns])
   const m = layout.metrics
+  /** Room right of the widest row for a "+k more pieces" mark. */
+  const width = layout.width + (layout.rows.some(r => r.more > 0) ? MORE_W : 0)
+  /** Label tabs drawn (markers mode with labels), exposed as `data-tab-count`. */
+  const tabCount = marks === 'markers' && m.labels ? layout.rows.reduce((n, r) => n + r.bars.filter(b => b.tab).length, 0) : 0
   /** The row header's width: entity plus field columns. */
   const hw = rowHeaderW(layout)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -110,7 +128,8 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   /** The scrollTop of the last vertical scroll seen (or set): a scroll event at the same top moved only sideways. */
   const lastTop = useRef(0)
   const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
-  const [hover, setHover] = useState<{ x: number; y: number; el: SeqElement | null } | null>(null)
+  /** `divider`: the tip of a piece divider under the pointer (in the band above the chips). */
+  const [hover, setHover] = useState<{ x: number; y: number; el: SeqElement | null; divider?: string } | null>(null)
   /** The focused element and the rows it was focused in: a relayout (filter, split) follows its example and piece. */
   const [focusAt, setFocusAt] = useState<{ el: SeqElement; rows: LaidRow[] } | null>(null)
   const focus = useMemo(() => {
@@ -174,7 +193,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     }
   }, [])
 
-  const stageW = Math.min(size.w, layout.width)
+  const stageW = Math.min(size.w, width)
   const stageH = Math.min(size.h, layout.height)
 
   useEffect(() => {
@@ -276,6 +295,10 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         const x = b.x - left
         if (x + b.w < hw || x > stageW) continue
         ctx.globalAlpha = alphaFor(row, b.el, false)
+        if (marks === 'markers') {
+          drawMarker(ctx, b, x, y0, m, colors, mono, dpr)
+          continue
+        }
         ctx.fillStyle = b.colour.strong
         ctx.fillRect(snap(x, dpr), snap(y0 + m.barTop, dpr), snap(b.w, dpr), m.barH)
         if (m.labels) {
@@ -304,23 +327,57 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
           ctx.fillRect(snap(x, dpr), snap(y0 + m.chipTop + m.chipH / 2, dpr), snap(c.w, dpr), 1)
         }
       }
+      // Piece dividers: dashed, in the chip gap before the piece's first chip; the split_index above (Examples only).
+      ctx.globalAlpha = base
+      for (const d of row.dividers) {
+        const x = snap(d.x - left - m.chipGap / 2, dpr)
+        if (x < hw || x > stageW) continue
+        ctx.strokeStyle = colors.muted
+        ctx.lineWidth = 2
+        ctx.setLineDash([3, 2])
+        ctx.beginPath()
+        ctx.moveTo(x, y0 + (m.labels ? m.barTop + m.barH : m.barTop))
+        ctx.lineTo(x, y0 + m.chipTop + m.chipH)
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.lineWidth = 1
+        if (m.labels) {
+          ctx.fillStyle = colors.muted
+          ctx.font = `9px ${mono}`
+          ctx.textAlign = 'center'
+          ctx.fillText(d.label, x, y0 + m.barTop + m.barH / 2)
+          ctx.textAlign = 'start'
+        }
+      }
+      if (row.more > 0 && m.labels) {
+        const lastChip = row.chips.at(-1)
+        const x = (lastChip ? lastChip.x + lastChip.w : hw + left) + 6 - left
+        if (x < stageW) {
+          ctx.fillStyle = colors.muted
+          ctx.font = `10px ${mono}`
+          ctx.fillText(moreText(row.more), x, y0 + m.chipTop + m.chipH / 2)
+        }
+      }
       ctx.restore()
       // The header column stays put while the chips scroll under it.
       ctx.globalAlpha = base
-      if (m.labels) {
-        ctx.fillStyle = colors.muted
-        ctx.font = `11px ${mono}`
-        ctx.fillText(fit(ctx, row.entityId, m.headerW - 12), 6, y0 + m.chipTop + m.chipH / 2)
-      } else {
-        ctx.fillStyle = colors.muted
-        ctx.font = `9px ${mono}`
-        ctx.fillText(fit(ctx, row.entityId, m.headerW - 12), 6, y0 + m.rowH / 2)
-      }
+      const textY = m.labels ? y0 + m.chipTop + m.chipH / 2 : y0 + m.rowH / 2
+      ctx.fillStyle = colors.muted
+      ctx.font = m.labels ? `11px ${mono}` : `9px ${mono}`
+      ctx.fillText(fit(ctx, row.entityId, m.headerW - 12), 6, textY)
+      // Field cells: the value as text, cut with … to the column.
+      ctx.fillStyle = colors.text
+      ctx.font = m.labels ? `10px ${mono}` : `9px ${mono}`
+      layout.fields.forEach((f, i) => {
+        const v = row.fields[f]
+        if (v === undefined) return
+        ctx.fillText(fit(ctx, fieldText(v), m.fieldW - 8), m.headerW + i * m.fieldW + 4, textY)
+      })
       ctx.fillStyle = colors.grid
       ctx.fillRect(0, snap(y0 + m.rowH - 1, dpr), stageW, 1)
     }
     ctx.globalAlpha = 1
-  }, [layout, m, hw, examples, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow])
+  }, [layout, m, hw, examples, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks])
 
   /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
   const viewRect = useCallback((e: SeqElement) => {
@@ -348,7 +405,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     }
     const tip = tipRef.current
     if (!tip) return
-    const text = hover?.el ? tipOf(layout, hover.el) : null
+    const text = hover?.divider ?? (hover?.el ? tipOf(layout, examples, hover.el) : null)
     if (!hover || !text) {
       tip.style.display = 'none'
       return
@@ -359,7 +416,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     tip.style.transform = hover.x > stageW * 0.6
       ? `translate(${hover.x - 12}px, ${y}px) translateX(-100%)`
       : `translate(${hover.x + 12}px, ${y}px)`
-  }, [hover, selected, current, listFocused, layout, viewRect, theme, stageW, stageH])
+  }, [hover, selected, current, listFocused, layout, examples, viewRect, theme, stageW, stageH])
 
   // ---- pointer -----------------------------------------------------------------------------------
   const pick = (e: { clientX: number; clientY: number }): SeqElement | null => {
@@ -369,6 +426,20 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     const el = scrollRef.current
     const x = vx < hw ? vx : vx + (el?.scrollLeft ?? 0)
     return hitTest(layout, x, vy + (el?.scrollTop ?? 0))
+  }
+
+  /** The tip of a piece divider within 4 px of the pointer, in the band above the chips. */
+  const dividerTip = (e: { clientX: number; clientY: number }): string | undefined => {
+    const box = baseRef.current!.getBoundingClientRect()
+    const vx = e.clientX - box.left
+    if (vx < hw) return undefined
+    const el = scrollRef.current
+    const x = vx + (el?.scrollLeft ?? 0)
+    const y = e.clientY - box.top + (el?.scrollTop ?? 0)
+    const row = layout.rows[Math.floor(y / m.rowH)]
+    if (!row || y - row.y >= m.chipTop) return undefined
+    const d = row.dividers.find(v => Math.abs(v.x - m.chipGap / 2 - x) <= 4)
+    return d ? d.tip || `split_index ${d.label}` : undefined
   }
 
   const anchorOf = (e: SeqElement): DOMRect => {
@@ -457,7 +528,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     for (let r = firstRow; r <= lastRow; r++) posSet.add(r)
     if (current && current.row >= 0 && current.row < layout.rows.length) posSet.add(current.row)
     for (const p of [...posSet].sort((a, b) => a - b)) {
-      for (const el of elementOrder(layout, p)) rendered.push({ el, label: labelOf(layout, el) })
+      for (const el of elementOrder(layout, p)) rendered.push({ el, label: labelOf(layout, examples, el) })
     }
   }
   const tabbableKey = current && rendered.some(i => elementKey(i.el) === elementKey(current))
@@ -470,6 +541,16 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       data-highlight={typeof highlight === 'number' ? String(highlight) : undefined}>
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
+          <div className="sq-header" role="row" data-testid="seq-header">
+            <span role="columnheader" className="sq-hcell" style={{ width: m.headerW }}>Entity</span>
+            {layout.fields.map(f => (
+              <span key={f} role="columnheader" className="sq-hcell sq-hfield" style={{ width: m.fieldW }} title={f}>{f}</span>
+            ))}
+            {columns.more.length > 0 && (
+              <span role="columnheader" className="sq-hcell sq-hmore" title={columns.more.join(', ')}>+{columns.more.length}</span>
+            )}
+            <span role="columnheader" className="sq-hcell sq-hseq">Sequence</span>
+          </div>
           <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll" data-scroll-restoration-id="sol-preview-rows"
             onScroll={e => {
               const t = e.currentTarget
@@ -486,10 +567,11 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
               setScroll({ top: t.scrollTop, left: t.scrollLeft })
               propsRef.current.onScrollTop?.(t.scrollTop)
             }}>
-            <div className="sq-spacer" style={{ width: layout.width, height: layout.height }}>
+            <div className="sq-spacer" style={{ width, height: layout.height }}>
               <div className="sq-stage" style={{ width: stageW, height: stageH }}>
                 <canvas ref={baseRef} className="sv-canvas" data-testid="sequence-canvas" aria-hidden="true"
                   data-rows={String(layout.rows.length)} data-align-x={layout.alignX ?? undefined} data-first-row={String(firstRow)} data-last-row={String(lastRow)}
+                  data-marks={marks} data-tab-count={String(tabCount)}
                   onClick={e => propsRef.current.onSelect(pick(e))}
                   onContextMenu={e => {
                     e.preventDefault()
@@ -498,7 +580,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
                   }}
                   onPointerMove={e => {
                     const box = baseRef.current!.getBoundingClientRect()
-                    setHover({ x: e.clientX - box.left, y: e.clientY - box.top, el: pick(e) })
+                    setHover({ x: e.clientX - box.left, y: e.clientY - box.top, el: pick(e), divider: dividerTip(e) })
                   }}
                   onPointerLeave={() => setHover(null)} />
                 <canvas ref={overlayRef} className="sv-canvas sv-overlay" aria-hidden="true" />
@@ -537,19 +619,60 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
 
 const rowFor = (layout: SequenceLayout, e: SeqElement): LaidRow | undefined => layout.rows[e.row]
 
-function labelOf(layout: SequenceLayout, e: SeqElement): string {
+/** Width kept right of the widest row for its "+k more pieces" mark. */
+const MORE_W = 120
+const moreText = (k: number) => `+${k} more ${k === 1 ? 'piece' : 'pieces'}`
+
+/** A row's label: the entity, in rows mode its piece (of the engine's count, cut ones included), then its shown fields. */
+function rowLabel(layout: SequenceLayout, examples: SolSequenceExample[], row: LaidRow): string {
+  let label = `entity ${row.entityId}`
+  if (row.piece !== null) {
+    const ex = examples[row.example]
+    const n = Math.max(1, ex?.pieces?.length ?? 0) + (ex?.piecesCut ?? 0)
+    label += `, piece ${row.piece + 1} of ${n}`
+  }
+  for (const f of layout.fields) {
+    if (row.fields[f] !== undefined) label += `, ${f} ${fieldText(row.fields[f])}`
+  }
+  if (row.more > 0) label += `, ${moreText(row.more)}`
+  return label
+}
+
+/**
+ * Markers mode: a tag gets a 2 px line in its colour (joined across the chip gap to the previous bar of the same tag)
+ * and, when it starts a run, a small bold label tab above the line's start; anything else a 1 px hairline in the grid
+ * colour. Barcode: no tabs. The bar's rectangle (its hit area) is unchanged.
+ */
+function drawMarker(ctx: CanvasRenderingContext2D, b: LaidBar, x: number, y0: number, m: SeqMetrics, colors: StreamColors,
+  mono: string, dpr: number) {
+  const lineY = y0 + m.chipTop - 3
+  if (!b.tag) {
+    ctx.fillStyle = colors.grid
+    ctx.fillRect(snap(x, dpr), snap(lineY + 1, dpr), snap(b.w, dpr), 1)
+    return
+  }
+  const from = b.joinPrev ? x - m.chipGap : x
+  ctx.fillStyle = b.colour.strong
+  ctx.fillRect(snap(from, dpr), snap(lineY, dpr), snap(x + b.w - from, dpr), 2)
+  if (b.tab && m.labels) {
+    ctx.font = `bold 9px ${mono}`
+    ctx.fillText(fit(ctx, b.label, Math.max(b.w, 64) - 2), x + 1, y0 + m.barTop + m.barH / 2)
+  }
+}
+
+function labelOf(layout: SequenceLayout, examples: SolSequenceExample[], e: SeqElement): string {
   const row = rowFor(layout, e)
   if (!row) return ''
-  if (e.kind === 'row') return `entity ${row.entityId}`
+  if (e.kind === 'row') return rowLabel(layout, examples, row)
   const key = elementKey(e)
   if (e.kind === 'bar') return row.bars.find(b => elementKey(b.el) === key)?.ariaLabel ?? ''
   return row.chips.find(c => elementKey(c.el) === key)?.ariaLabel ?? ''
 }
 
-function tipOf(layout: SequenceLayout, e: SeqElement): string | null {
+function tipOf(layout: SequenceLayout, examples: SolSequenceExample[], e: SeqElement): string | null {
   const row = rowFor(layout, e)
   if (!row) return null
-  if (e.kind === 'row') return `entity ${row.entityId}`
+  if (e.kind === 'row') return rowLabel(layout, examples, row)
   const key = elementKey(e)
   if (e.kind === 'bar') return row.bars.find(b => elementKey(b.el) === key)?.ariaLabel ?? null
   return row.chips.find(c => elementKey(c.el) === key)?.tip ?? null
