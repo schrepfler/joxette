@@ -303,3 +303,5 @@
 .sb-swatch { width: 10px; height: 10px; display: inline-block; }
 .sb-ramp { display: inline-flex; gap: 6px; align-items: center; }
 .sb-ramp-bar { width: 120px; height: 8px; display: inline-block; border: 1px solid var(--rule); }
+/* Sunburst panel: a bounded height, so the canvas can shrink with its container as well as grow. */
+.sb-root { flex: 0 1 auto; height: min(72vh, 720px); min-height: 280px; }

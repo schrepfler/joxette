@@ -1,7 +1,7 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
-import type { SolBatchResult } from '../../api/client'
-import type { SeqElement } from '../stream/sequenceLayout'
+import type { SolBatchResult, SolSequenceExample } from '../../api/client'
+import type { SeqElement, SeqView } from '../stream/sequenceLayout'
 import {
   addToPattern, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
   removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
@@ -61,7 +61,7 @@ export function previewOf(query: string, edit: SolEdit): string | undefined {
 const NOOP: MenuAction = { type: 'edit', edit: { changes: [] } }
 
 /** A SOL item from an edit or refusal; `rangeBased` items are disabled while the preview is stale. */
-function solItem(id: string, label: string, ctx: MenuContext, rangeBased: boolean,
+export function solItem(id: string, label: string, ctx: MenuContext, rangeBased: boolean,
   make: () => SolEdit | { refused: string } | null, noPosition = false): MenuItem {
   if (rangeBased && isStale(ctx)) return { id, label, group: 'sol', disabledReason: STALE_REASON, action: NOOP }
   if (noPosition) return { id, label, group: 'sol', disabledReason: NO_POSITION_REASON, action: NOOP }
@@ -71,11 +71,11 @@ function solItem(id: string, label: string, ctx: MenuContext, rangeBased: boolea
   return { id, label, group: 'sol', preview: previewOf(ctx.query, r), action: { type: 'edit', edit: r } }
 }
 
-function disabled(id: string, label: string, reason: string): MenuItem {
+export function disabled(id: string, label: string, reason: string): MenuItem {
   return { id, label, group: 'sol', disabledReason: reason, action: NOOP }
 }
 
-function timingItem(id: string, label: string, ctx: MenuContext,
+export function timingItem(id: string, label: string, ctx: MenuContext,
   target: ElementRef | 'PREFIX' | 'SUFFIX' | null, scope: TimingScope): MenuItem {
   const action: MenuAction = target === null ? NOOP : { type: 'timing', target, scope }
   if (target === null) return { id, label, group: 'sol', disabledReason: NO_POSITION_REASON, action }
@@ -203,4 +203,20 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
           : { id: 'rename', label: 'Rename tag', group: 'sol', action: { type: 'rename', el: ref } },
     solItem('remove-from-pattern', 'Remove from pattern', ctx, true, () => removeFromPattern(ctx.query, ref!), ref === null),
   ]
+}
+
+/** The sunburst node a segment maps to: element segments after the prefix events, prefix/suffix by their first event. */
+export function nodeForSegment(example: SolSequenceExample, segment: number, view: SeqView): number | null {
+  const path = view === 'replayed' ? example.pathNodes : example.recordedPathNodes
+  const seg = example.segments[segment]
+  if (!seg || path.length === 0) return null
+  const isElement = (s: { kind: string }) => s.kind === 'tag' || s.kind === 'gap'
+  const prefixEvents = example.segments.filter((s) => s.kind === 'prefix').reduce((n, s) => n + (s.to - s.from), 0)
+  let position: number
+  if (seg.kind === 'prefix') position = example.segments.slice(0, segment).filter((s) => s.kind === 'prefix').reduce((n, s) => n + (s.to - s.from), 0)
+  else if (seg.kind === 'suffix') {
+    position = prefixEvents + example.segments.filter(isElement).length
+      + example.segments.slice(0, segment).filter((s) => s.kind === 'suffix').reduce((n, s) => n + (s.to - s.from), 0)
+  } else position = prefixEvents + example.segments.slice(0, segment).filter(isElement).length
+  return path[position] ?? null
 }

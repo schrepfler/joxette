@@ -5,6 +5,8 @@ import {
   excludeEntity,
   formatSolDuration,
   isRefusal,
+  keepOnlyPath,
+  type PathStep,
   nameElement,
   onlySessionsWith,
   patternTags,
@@ -249,5 +251,47 @@ describe('filters and drops', () => {
     expect(apply(q, removeElementEvents(q, ref(q, 'search_page')))).toBe(
       'match Search_page(search_page) >> *\nreplace Search_page with null',
     );
+  });
+});
+
+describe('keepOnlyPath', () => {
+  const Q1 = 'match search_page >> Wander()* >> checkout';
+  const span = (q: string) => ({ firstStart: q.indexOf('search_page'), lastEnd: q.indexOf('checkout') + 'checkout'.length });
+  const ev = (name: string): PathStep => ({ name, kind: 'event', element: null });
+  const tag = (name: string, element: number): PathStep => ({ name, kind: 'tag', element });
+  const gap = (element: number): PathStep => ({ name: '⋯ Wander', kind: 'gap', element });
+
+  it.each([
+    ['prefix events then two elements',
+      [ev('home'), ev('product_view'), tag('search_page', 0), gap(1)], [0, 1, 2],
+      'match start >> home >> product_view >> search_page >> Wander()* >> checkout'],
+    ['a path ending inside the prefix', [ev('home')], [0, 1, 2],
+      'match start >> home >> * >> search_page >> Wander()* >> checkout'],
+    ['suffix events after every element',
+      [tag('search_page', 0), gap(1), tag('checkout', 2), ev('payment')], [0, 1, 2],
+      'match start >> search_page >> Wander()* >> checkout >> payment'],
+  ])('%s', (_n, path, elements, expected) => {
+    expect(apply(Q1, keepOnlyPath(Q1, path, { ...span(Q1), elements }))).toBe(expected);
+  });
+
+  it('refuses a path whose elements are out of pattern order', () => {
+    expect(keepOnlyPath(Q1, [gap(1), tag('search_page', 0)], { ...span(Q1), elements: [0, 1, 2] }))
+      .toEqual({ refused: "This path's order differs from the pattern" });
+  });
+
+  it('refuses a query with two matches', () => {
+    const q = `${Q1}\nmatch a >> b`;
+    expect(keepOnlyPath(q, [ev('home')], { ...span(q), elements: [0, 1, 2] })).toEqual({ refused: 'Only for queries with one match' });
+  });
+
+  it('refuses an event SOL cannot write', () => {
+    expect(keepOnlyPath(Q1, [ev('urn:order')], { ...span(Q1), elements: [0, 1, 2] }))
+      .toEqual({ refused: '"urn:order" can\'t be written as a pattern event' });
+  });
+
+  it('writes start only once', () => {
+    const q = 'match start >> search_page >> checkout';
+    const out = apply(q, keepOnlyPath(q, [tag('search_page', 0)], { firstStart: q.indexOf('search_page'), lastEnd: q.length, elements: [0, 1] }));
+    expect(out.match(/start/g)).toHaveLength(1);
   });
 });

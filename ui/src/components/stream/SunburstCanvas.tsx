@@ -46,8 +46,10 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   const listRef = useRef<HTMLUListElement>(null)
   const [size, setSize] = useState<Size>({ w: 0, h: 0, dpr: 1 })
   const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
-  const [mode, setMode] = useState<SunColourMode>('tag')
+  const [chosenMode, setMode] = useState<SunColourMode>('tag')
   const tagNames = Object.keys(tagColors)
+  // Chance of reaching needs a tag to aim at: with none, fall back to colouring by tag.
+  const mode: SunColourMode = chosenMode === 'reach' && tagNames.length === 0 ? 'tag' : chosenMode
   const [target, setTarget] = useState<string | null>(null)
   const [hoverId, setHoverId] = useState<number | null>(null)
   const [listFocusId, setListFocusId] = useState<number | null>(null)
@@ -251,7 +253,8 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   })
 
   // ---- breadcrumb -------------------------------------------------------------------------------
-  const crumbPath = hoverArc ? hoverArc.path : selected !== null ? findPath(root, selected) : null
+  // `arc.path` is relative to the zoom focus; the crumb always runs from the root.
+  const crumbPath = hoverArc ? findPath(root, hoverArc.node.id) : selected !== null ? findPath(root, selected) : null
   const crumbNode = crumbPath ? (crumbPath.length ? crumbPath[crumbPath.length - 1] : root) : null
   const share = crumbNode && root.count > 0 ? Math.round(crumbNode.count / root.count * 100) : 0
 

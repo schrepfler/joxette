@@ -1,11 +1,11 @@
 import { useId } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import type { MenuItem } from './elementMenus'
+import type { SunMenuItem } from './sunburstMenus'
 
 export interface ElementMenuProps {
-  items: MenuItem[]
+  items: SunMenuItem[]
   anchor: DOMRect
-  onPick(item: MenuItem): void
+  onPick(item: SunMenuItem): void
   onClose(): void
 }
 
@@ -13,7 +13,7 @@ const itemStyle = { display: 'grid', gap: 2, padding: '4px 10px', cursor: 'point
 
 export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps) {
   const id = useId()
-  const groups: { name: string; items: MenuItem[] }[] = [
+  const groups: { name: string; items: SunMenuItem[] }[] = [
     { name: 'View', items: items.filter((i) => i.group === 'view') },
     { name: 'SOL', items: items.filter((i) => i.group === 'sol') },
   ].filter((g) => g.items.length > 0)

@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest'
+import type { SolBatchResult, SolModelRow, SolSequenceExample } from '../../api/client'
+import { STALE_REASON, type MenuContext } from './elementMenus'
+import { sunburstMenuItems } from './sunburstMenus'
+import { EXAMPLE_EXTRAS, sunburstNode } from './testFixtures'
+
+const QUERY = 'match search_page >> * >> checkout'
+// 0 root > 1 home(event, prefix) > 2 search_page(tag 0) > 3 gap(1) > 4 checkout(tag 2) > 5 payment(event, suffix); 6 other under root
+const tree = () => sunburstNode({
+  id: 0, count: 3, children: [
+    sunburstNode({ id: 1, name: 'home', kind: 'event', count: 2, children: [
+      sunburstNode({ id: 2, name: 'search_page', kind: 'tag', element: 0, count: 2, children: [
+        sunburstNode({ id: 3, name: '⋯', kind: 'gap', element: 1, count: 2, children: [
+          sunburstNode({ id: 4, name: 'checkout', kind: 'tag', element: 2, count: 2, children: [
+            sunburstNode({ id: 5, name: 'payment', kind: 'event', count: 2 })] })] })] })] }),
+    sunburstNode({ id: 6, name: 'other', kind: 'event', count: 1 }),
+  ],
+})
+const example = (id: string, path: number[]): SolSequenceExample => ({
+  entityId: id, events: [], tags: {}, matched: true, truncated: false, segments: [], timestamps: [],
+  originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pathNodes: path, recordedPathNodes: path,
+})
+const row = (kind: SolModelRow['kind'], label: string | null, element: number, s: number, e: number): SolModelRow => ({
+  label, gap: kind === 'gap', count: 1, kind, element, sourceStart: s, sourceEnd: e, medianOriginalMs: null, p90OriginalMs: null,
+})
+const result = (): SolBatchResult => ({
+  totalSequences: 3, matchedSequences: 3,
+  model: [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)],
+  examples: [example('a', [1, 2, 3, 4, 5]), example('b', [1, 2, 3, 4]), example('c', [6])],
+  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [], sunburst: { replayed: tree(), recorded: tree() },
+})
+const ctx = (over: Partial<MenuContext> = {}): MenuContext => ({
+  query: QUERY, resultQuery: QUERY, result: result(), entityType: 'order', ...over,
+})
+const byLabel = (items: ReturnType<typeof sunburstMenuItems>, label: string | RegExp) =>
+  items.find((i) => (typeof label === 'string' ? i.label === label : label.test(i.label)))!
+
+describe('sunburstMenuItems', () => {
+  it('elementNodeOffersTiming', () => {
+    const items = sunburstMenuItems(2, ctx(), 'replayed', 0)
+    expect(byLabel(items, 'Timing for search_page…').action).toMatchObject({ type: 'timing', scope: 'this', target: { kind: 'tag', sourceStart: 6 } })
+  })
+
+  it('prefixEventNodeTimesThePrefix', () => {
+    expect(byLabel(sunburstMenuItems(1, ctx(), 'replayed', 0), /^Timing for home/).action).toEqual({ type: 'timing', target: 'PREFIX', scope: 'this' })
+    expect(byLabel(sunburstMenuItems(5, ctx(), 'replayed', 0), /^Timing for payment/).action).toEqual({ type: 'timing', target: 'SUFFIX', scope: 'this' })
+    expect(sunburstMenuItems(1, ctx(), 'recorded', 0).some((i) => i.label.startsWith('Timing'))).toBe(false)
+  })
+
+  it('staleDisablesKeepOnlyPath', () => {
+    const items = sunburstMenuItems(2, ctx({ resultQuery: 'match x' }), 'replayed', 0)
+    expect(byLabel(items, 'Keep only this path').disabledReason).toBe(STALE_REASON)
+  })
+
+  it('keepOnlyPathWritesTheEdit', () => {
+    const item = byLabel(sunburstMenuItems(3, ctx(), 'replayed', 0), 'Keep only this path')
+    expect(item.disabledReason).toBeUndefined()
+    expect(item.preview).toBe('match start >> home >> search_page >> * >> checkout')
+  })
+
+  it('recordedViewDisablesKeepOnlyPath', () => {
+    expect(byLabel(sunburstMenuItems(2, ctx(), 'recorded', 0), 'Keep only this path').disabledReason)
+      .toBe('Switch to Replayed to keep a path')
+  })
+
+  it('showInExamplesCountsShownExamples', () => {
+    const items = sunburstMenuItems(2, ctx(), 'replayed', 0)
+    expect(byLabel(items, 'Show these 2 in Examples')).toMatchObject({ group: 'view', action: { type: 'filter-examples', id: 2 } })
+    const n = result()
+    n.examples = [example('c', [6])]
+    expect(byLabel(sunburstMenuItems(2, ctx({ result: n }), 'replayed', 0), /^Show these/).disabledReason)
+      .toBe('None of the shown examples pass through here')
+  })
+
+  it('focusNodeOffersZoomOut', () => {
+    expect(byLabel(sunburstMenuItems(3, ctx(), 'replayed', 0), 'Zoom in').action).toEqual({ type: 'zoom', id: 3 })
+    expect(byLabel(sunburstMenuItems(3, ctx(), 'replayed', 3), 'Zoom out').action).toEqual({ type: 'zoom', id: 2 })
+    expect(byLabel(sunburstMenuItems(1, ctx(), 'replayed', 1), 'Zoom out').action).toEqual({ type: 'zoom', id: 0 })
+  })
+})

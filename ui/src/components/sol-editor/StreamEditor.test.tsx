@@ -7,7 +7,7 @@ import { cassettesApi, streamsApi, type SolBatchResult, type SolModelRow, type S
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
@@ -451,5 +451,81 @@ describe('StreamEditor result tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
     expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+  })
+})
+
+describe('StreamEditor sunburst tab', () => {
+  /** root > home (event, e-2's path) and created > gap > paid (e-1's path). */
+  const withTrees = (query: string): SolBatchResult => {
+    const r = resultFor(query, ['e-1', 'e-2'])
+    const tree = () => sunburstNode({
+      id: 0, count: 2, originalMsSum: 2000, replayedMsSum: 2000, children: [
+        sunburstNode({ id: 1, name: 'home', kind: 'event', count: 1 }),
+        sunburstNode({ id: 2, name: 'created', kind: 'tag', element: 0, count: 1, children: [
+          sunburstNode({ id: 3, name: '⋯', kind: 'gap', element: 1, count: 1, children: [
+            sunburstNode({ id: 4, name: 'paid', kind: 'tag', element: 2, count: 1 })] })] }),
+      ],
+    })
+    r.sunburst = { replayed: tree(), recorded: tree() }
+    r.examples[0].pathNodes = [2, 3, 4]
+    r.examples[0].recordedPathNodes = [2, 3, 4]
+    r.examples[1].pathNodes = [1]
+    r.examples[1].recordedPathNodes = [1]
+    return r
+  }
+  const firstButton = (name: RegExp) =>
+    within(screen.getByRole('list', { name: 'Sequence elements', hidden: true })).getAllByRole('button', { name, hidden: true })[0]
+  const treeItem = (name: RegExp) => within(screen.getByRole('tree', { hidden: true })).getByRole('treeitem', { name, hidden: true })
+
+  async function open(tab: 'Sunburst' | 'Examples' = 'Sunburst') {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(withTrees(DEFAULT)) })
+    if (tab === 'Sunburst') fireEvent.click(screen.getByRole('tab', { name: 'Sunburst' }))
+  }
+  const pick = async (name: RegExp) => {
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })) })
+    await advance(0)
+  }
+
+  it('keepOnlyPathWritesTheMatch', async () => {
+    await open()
+    treeItem(/^paid/).focus()
+    fireEvent.keyDown(treeItem(/^paid/), { key: 'Enter' })
+    await pick(/Keep only this path/)
+    expect(text()).toBe('match start >> created >> * >> paid\nfilter MATCHED')
+  })
+
+  it('showInExamplesFiltersRowsWithBanner', async () => {
+    await open()
+    treeItem(/^home/).focus()
+    fireEvent.keyDown(treeItem(/^home/), { key: 'Enter' })
+    await pick(/Show these 1 in Examples/)
+    expect(screen.getByRole('tab', { name: 'Examples' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('example-filter').textContent).toBe('1 of 2 examples pass through home · Show all')
+    expect(screen.queryByRole('button', { name: 'entity e-1', hidden: true })).toBeNull()
+    expect(listButton('entity e-2')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
+    expect(screen.queryByTestId('example-filter')).toBeNull()
+    expect(listButton('entity e-1')).toBeTruthy()
+    expect(listButton('entity e-2')).toBeTruthy()
+  })
+
+  it('showInSunburstSelectsTheNodeAndFocusesIt', async () => {
+    await open('Examples')
+    fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
+    await pick(/Show in sunburst/)
+    expect(screen.getByRole('tab', { name: 'Sunburst' }).getAttribute('aria-selected')).toBe('true')
+    expect(treeItem(/^paid/).getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(treeItem(/^paid/))
+  })
+
+  it('showInBarcodeMovesFocusIntoTheBarcodeList', async () => {
+    await open('Examples')
+    fireEvent.keyDown(firstButton(/^gap/), { key: 'Enter' })
+    await pick(/Show its events in Barcode/)
+    const list = screen.getByRole('list', { name: 'Sequence elements', hidden: true })
+    expect(list.contains(document.activeElement)).toBe(true)
   })
 })

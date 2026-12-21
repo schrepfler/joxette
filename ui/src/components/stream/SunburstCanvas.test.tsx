@@ -98,4 +98,26 @@ describe('SunburstCanvas', () => {
     fireEvent.change(screen.getByLabelText('Colour by'), { target: { value: 'reach' } })
     expect(screen.getByLabelText('Target tag')).toBeTruthy()
   })
+
+  it('hoverCrumbKeepsTheZoomedAncestors', () => {
+    const deep = sunburstNode({ id: 0, count: 2, children: [sunburstNode({ id: 1, name: 'a', kind: 'tag', count: 2,
+      children: [sunburstNode({ id: 3, name: 'c', kind: 'event', count: 2 })] })] })
+    setup({ root: deep, focus: 1 })
+    const arc = layoutSunburst(deep, 1, 200).arcs[0]
+    const th = (arc.a0 + arc.a1) / 2
+    const r = (arc.r0 + arc.r1) / 2
+    fireEvent.pointerMove(screen.getByTestId('sunburst-canvas'), { clientX: 500 + r * Math.sin(th), clientY: 200 - r * Math.cos(th) })
+    const chips = Array.from(screen.getByTestId('sunburst-breadcrumb').querySelectorAll('.sb-chip')).map(c => c.textContent)
+    expect(chips).toEqual(['a', 'c'])
+  })
+
+  it('reachFallsBackToTagWhenTheTagsGoAway', () => {
+    const { view, props } = setup()
+    const select = () => screen.getByLabelText('Colour by') as HTMLSelectElement
+    fireEvent.change(select(), { target: { value: 'reach' } })
+    expect(select().value).toBe('reach')
+    view.rerender(<SunburstCanvas {...props} tagColors={{}} />)
+    expect(select().value).toBe('tag')
+    expect(screen.queryByLabelText('Target tag')).toBeNull()
+  })
 })

@@ -437,3 +437,43 @@ export function removeElementEvents(query: string, el: ElementRef): SolEdit | Re
   if (isRefusal(named)) return named;
   return { changes: [...named.changes, appendLine(query, `replace ${named.tag} with null`)], tag: named.tag };
 }
+
+export interface PathStep {
+  name: string;
+  kind: 'event' | 'tag' | 'gap';
+  element: number | null;
+}
+
+/**
+ * Narrows the single `match` to one sunburst path: `start >> <prefix events> >>` before the first pattern element
+ * and ` >> <suffix events>` after the last. A path ending inside the prefix gets `start >> e1 >> … >> * >> `.
+ */
+export function keepOnlyPath(
+  query: string,
+  path: PathStep[],
+  pattern: { firstStart: number; lastEnd: number; elements: number[] },
+): SolEdit | Refusal {
+  if (patternsOf(query).length !== 1) return { refused: 'Only for queries with one match' };
+  const prefix: string[] = [];
+  const suffix: string[] = [];
+  const elements: number[] = [];
+  for (const step of path) {
+    if (step.kind === 'event') {
+      if (!isPatternEvent(step.name)) return { refused: `"${step.name}" can't be written as a pattern event` };
+      (elements.length === 0 ? prefix : suffix).push(step.name);
+    } else if (step.element !== null) {
+      elements.push(step.element);
+    }
+  }
+  const orderRefusal = { refused: "This path's order differs from the pattern" };
+  const consecutive = elements.every((e, i) => e === pattern.elements[i]);
+  if (!consecutive || (suffix.length > 0 && elements.length !== pattern.elements.length)) return orderRefusal;
+  if (path.length === 0) return { changes: [] };
+
+  const hasStart = /\bstart\s*>>\s*$/.test(query.slice(0, pattern.firstStart));
+  const lead = (hasStart ? '' : 'start >> ') + prefix.map((e) => `${e} >> `).join('') + (elements.length === 0 ? '* >> ' : '');
+  const changes: TextChange[] = [];
+  if (lead !== '') changes.push({ from: pattern.firstStart, to: pattern.firstStart, insert: lead });
+  if (suffix.length > 0) changes.push({ from: pattern.lastEnd, to: pattern.lastEnd, insert: suffix.map((e) => ` >> ${e}`).join('') });
+  return { changes };
+}

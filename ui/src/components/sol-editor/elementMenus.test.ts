@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
-import { elementRefFor, menuItems, STALE_REASON, type MenuContext } from './elementMenus'
+import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext } from './elementMenus'
 import { EMPTY_SUNBURST, EXAMPLE_EXTRAS } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
@@ -131,5 +131,22 @@ describe('show-in and recorded items', () => {
     const rec = menuItems({ kind: 'chip', row: 0, segment: 2, index: 3, recorded: 4 }, ctx(), new Set())
     const plain = menuItems({ kind: 'chip', row: 0, segment: 2, index: 3 }, ctx(), new Set())
     expect(rec.map((i) => i.label)).toEqual(plain.map((i) => i.label))
+  })
+})
+
+describe('nodeForSegment', () => {
+  it('nodeForSegmentSkipsPrefixEvents', () => {
+    const ex = example('o1')
+    ex.segments = [{ ...seg('prefix', null, null, 0, 2), count: 2 }, seg('tag', 'a', 0, 2, 3), seg('gap', null, 1, 3, 5), seg('tag', 'b', 2, 5, 6), seg('suffix', null, null, 6, 7)]
+    ex.pathNodes = [10, 11, 12, 13, 14, 15]
+    ex.recordedPathNodes = [20, 21, 22, 23, 24, 25]
+    expect(nodeForSegment(ex, 1, 'replayed')).toBe(12)
+    expect(nodeForSegment(ex, 3, 'replayed')).toBe(14)
+    expect(nodeForSegment(ex, 3, 'recorded')).toBe(24)
+    expect(nodeForSegment(ex, 0, 'replayed')).toBe(10)
+    expect(nodeForSegment(ex, 4, 'replayed')).toBe(15)
+    expect(nodeForSegment(ex, 9, 'replayed')).toBeNull()
+    ex.pathNodes = []
+    expect(nodeForSegment(ex, 1, 'replayed')).toBeNull()
   })
 })

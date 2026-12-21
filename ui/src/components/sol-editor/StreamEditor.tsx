@@ -4,22 +4,25 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  cassettesApi, streamsApi, type CreateStreamRequest, type StreamDefinition, type UpdateStreamRequest,
+  cassettesApi, streamsApi, type CreateStreamRequest, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
 } from '../../api/client'
 import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
 import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
+import { SunburstCanvas } from '../stream/SunburstCanvas'
 import type { SeqElement, SeqView } from '../stream/sequenceLayout'
+import { findPath } from '../stream/sunburstLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
-import { elementRefFor, menuItems, type MenuContext, type MenuItem } from './elementMenus'
+import { elementRefFor, menuItems, nodeForSegment, type MenuContext } from './elementMenus'
 import { PreviewFooter } from './PreviewFooter'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SequenceModelPanel } from './SequenceModelPanel'
 import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
+import { pathOf, sunburstMenuItems, type SunMenuItem } from './sunburstMenus'
 import { TimingPanel } from './TimingPanel'
 import { useAutoquery } from './useAutoquery'
 
@@ -53,6 +56,9 @@ const btn = {
   font: 'inherit', fontSize: 13, padding: '4px 12px', border: '1px solid var(--rule)',
   background: 'var(--surface-paper)', color: 'var(--ink-primary)', cursor: 'pointer',
 } as const
+const EMPTY_TREE: SolSunburstNode = {
+  id: 0, name: '', kind: 'root', element: null, count: 0, originalMsSum: 0, replayedMsSum: null, reaches: {}, children: [],
+}
 const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 
 export function StreamEditor({ entityType, stream }: { entityType: string; stream: StreamDefinition | null }) {
@@ -81,6 +87,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [view, setView] = useState<SeqView>('replayed')
   /** The pattern element the Barcode tab draws in full colour (set by "Show its events in Barcode"). */
   const [highlight, setHighlight] = useState<number | null>(null)
+  const [sunSelected, setSunSelected] = useState<number | null>(null)
+  const [sunFocus, setSunFocus] = useState(0)
+  const [sunMenu, setSunMenu] = useState<{ id: number; anchor: DOMRect } | null>(null)
+  /** Examples/Barcode show only the examples whose path passes through this sunburst node. */
+  const [pathFilter, setPathFilter] = useState<number | null>(null)
+  const sunRef = useRef<{ focusNode(id: number | null): void } | null>(null)
+  /** Set by a show-in pick: where keyboard focus goes once the menu has closed and the target view is shown. */
+  const focusAfterShow = useRef<{ tab: 'barcode' | 'sunburst'; node: number | null; row: number; segment: number } | null>(null)
 
   const typesQuery = useQuery({
     queryKey: ['entity-message-types', entityType],
@@ -114,8 +128,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     if (shownResult.current === result) return
     shownResult.current = result
     setMenu(null)
+    setSunMenu(null)
     setSelected(null)
     setHighlight(null)
+    setPathFilter(null)
     setTiming((t) => {
       if (!t || typeof t.target === 'string' || !result) return t
       const ref = t.element === null
@@ -126,9 +142,17 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
 
   // Where keyboard focus goes back to once the menu and whatever it opened are closed.
   const returnTo = useRef<{ el?: SeqElement; node?: HTMLElement } | null>(null)
-  const overlayOpen = menu !== null || timing !== null || rename !== null || replay !== null
+  const overlayOpen = menu !== null || sunMenu !== null || timing !== null || rename !== null || replay !== null
   useEffect(() => {
     if (overlayOpen) return
+    const shown = focusAfterShow.current
+    if (shown) {
+      focusAfterShow.current = null
+      returnTo.current = null
+      if (shown.tab === 'sunburst') sunRef.current?.focusNode(shown.node)
+      else canvasRef.current?.focusElement({ kind: 'bar', row: shown.row, segment: shown.segment })
+      return
+    }
     const to = returnTo.current
     returnTo.current = null
     const active = document.activeElement
@@ -181,8 +205,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       // Only a parse error of this exact text: a run still pending for newer text does not block.
       : error?.code === 'ERR_SOL_PARSE' && errorQuery === query ? error.message : null)
 
-  const items: MenuItem[] = menu && ctx
-    ? menuItems(menu.el, ctx, folded).map((i) => {
+  const items: SunMenuItem[] = sunMenu && ctx
+    ? sunburstMenuItems(sunMenu.id, ctx, view, sunFocus)
+    : menu && ctx
+    ? menuItems(menu.el, ctx, folded).map((i): SunMenuItem => {
       if (i.action.type !== 'replay-entity') return i
       if (boundEntity !== null && i.action.entityId !== boundEntity) return { ...i, disabledReason: boundReason(boundEntity) }
       return replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i
@@ -196,10 +222,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     const open = afterMenu.current
     afterMenu.current = null
     setMenu(null)
+    setSunMenu(null)
     open?.()
   }
 
-  const onPick = (item: MenuItem) => {
+  const onPick = (item: SunMenuItem) => {
     const a = item.action
     switch (a.type) {
       case 'edit':
@@ -225,9 +252,24 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         window.open(`/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(a.entityId)}`, '_blank', 'noopener')
         break
       case 'show-in':
-        setTab(a.tab)
+        {
+          setTab(a.tab)
+          setSelected(null)
+          setHighlight(a.tab === 'barcode' ? a.element : null)
+          const example = result?.examples[a.row]
+          const node = a.tab === 'sunburst' && example ? nodeForSegment(example, a.segment, view) : null
+          if (a.tab === 'sunburst') setSunSelected(node)
+          focusAfterShow.current = { tab: a.tab, node, row: a.row, segment: a.segment }
+        }
+        break
+      case 'zoom':
+        setSunFocus(a.id)
+        break
+      case 'filter-examples':
+        setPathFilter(a.id)
+        setTab('examples')
         setSelected(null)
-        setHighlight(a.tab === 'barcode' ? a.element : null)
+        setHighlight(null)
         break
       case 'replay-entity':
         if (!replayBlocked && (boundEntity === null || a.entityId === boundEntity)) {
@@ -245,6 +287,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     : null
 
   const renameEdit = rename && rename.el.label ? renameTag(query, rename.el.label, rename.value.trim()) : null
+
+  const tree = result?.sunburst[view] ?? EMPTY_TREE
+  // Same array while nothing changes: SequenceCanvas relayouts whenever `rows` changes identity.
+  const rows = useMemo(
+    () => pathFilter === null || !result ? undefined
+      : result.examples.flatMap((ex, i) => (pathOf(ex, view).includes(pathFilter) ? [i] : [])),
+    [result, view, pathFilter])
+  const filterName = pathFilter === null ? null : findPath(tree, pathFilter)?.at(-1)?.name ?? null
 
   const emptyText = result === null
     ? error ? 'Fix the query to see examples' : query.trim() === '' ? 'Write a query to see examples' : 'Loading preview…'
@@ -319,10 +369,28 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
             </div>
           )}
-          <ResultTabs tab={tab} view={view} onView={setView}
+          <ResultTabs tab={tab} view={view}
+            onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
+            {tab === 'sunburst' && (
+              <SunburstCanvas handleRef={sunRef} root={tree} tagColors={tagColors} dimmed={pending || error !== null}
+                selected={sunSelected} onSelect={setSunSelected} focus={sunFocus} onFocus={setSunFocus}
+                onMenu={(id, anchor) => {
+                  if (!ctx) return
+                  const active = document.activeElement
+                  returnTo.current = active instanceof HTMLElement && active !== document.body ? { node: active } : null
+                  afterMenu.current = null
+                  setSunMenu({ id, anchor })
+                }} emptyText={emptyText} />
+            )}
+            {tab !== 'sunburst' && rows !== undefined && filterName !== null && (
+              <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
+                {`${rows.length} of ${result?.examples.length ?? 0} examples pass through ${filterName} · `}
+                <button type="button" style={{ ...btn, padding: '0 8px' }} onClick={() => setPathFilter(null)}>Show all</button>
+              </div>
+            )}
             {tab !== 'sunburst' && (
-              <SequenceCanvas handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
+              <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
                 dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={tab === 'barcode' ? highlight : null}
                 onMenu={(el, anchor) => {
@@ -337,8 +405,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         </div>
       </div>
 
-      {menu && items.length > 0 && (
-        <ElementMenu items={items} anchor={menu.anchor} onPick={onPick} onClose={closeMenu} />
+      {(menu ?? sunMenu) && items.length > 0 && (
+        <ElementMenu items={items} anchor={(menu ?? sunMenu)!.anchor} onPick={onPick} onClose={closeMenu} />
       )}
 
       {rename && (
