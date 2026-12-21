@@ -226,6 +226,38 @@ public class StreamController {
                 progress -> replayService.execute(plan, ReplayClock.SYSTEM, progress));
     }
 
+    @Operation(
+        operationId = "estimateStreamReplay",
+        summary     = "Estimate how many entities and messages a stream replay covers, and how long it takes",
+        description = "Validates exactly like replay-to-topic, then counts the window (`entities`, and `messages` "
+                + "= recorded rows before SOL, both exact) and times the first min(entities, 500) sessions by "
+                + "start on the same schedule the replay uses: `sampledMatched` of the `sampledEntities` examined "
+                + "would send a message, the last one `replayedMs` after the start. `sampled` is true when the "
+                + "window has more than 500 entities. Target fields (`targetTopic`, `topicMappings`, "
+                + "`partitionStrategy`, `transforms`) are ignored. Sends nothing.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "The estimate",
+            content = @Content(schema = @Schema(implementation = StreamReplayService.ReplayEstimate.class))),
+        @ApiResponse(responseCode = "400", description = "As for replay-to-topic (ERR_VALIDATION, "
+                + "ERR_SOL_PARAM, ERR_SOL_PARSE)",
+            content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE)),
+        @ApiResponse(responseCode = "404", description = "Stream not found",
+            content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE))
+    })
+    @PostMapping("/{id}/replay-estimate")
+    public StreamReplayService.ReplayEstimate estimateReplay(
+            @Parameter(description = "Stream id", required = true, example = "order-lifecycle")
+            @PathVariable String id,
+            @Parameter(description = "Real-time multiplier for recorded gaps", example = "1.0")
+            @RequestParam(name = "speed", defaultValue = "1.0") double speed,
+            @RequestBody(required = false) StreamReplayRequest req) throws SQLException {
+        StreamDefinition def = repository.findById(id)
+                .orElseThrow(() -> ResourceNotFoundException.stream(id));
+        StreamReplayRequest body = req != null ? req
+                : new StreamReplayRequest(null, null, null, null, null, null, null, null);
+        return replayService.estimate(def, body, speed);
+    }
+
     // =========================================================================
     // Request DTOs
     // =========================================================================

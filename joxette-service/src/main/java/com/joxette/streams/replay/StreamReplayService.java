@@ -178,6 +178,50 @@ public class StreamReplayService {
         }
     }
 
+    /** Sessions the estimate schedules; the rest of a larger window is not examined. */
+    public static final int ESTIMATE_SAMPLE = 500;
+
+    /**
+     * What a replay covers. {@code entities} and {@code messages} are exact counts of the window
+     * (messages are rows, before SOL). The schedule figures come from the first
+     * {@code min(entities, 500)} sessions by start: {@code sampledMatched} of the
+     * {@code sampledEntities} examined would send a message, and the last of them goes out
+     * {@code replayedMs} after the replay starts. {@code sampled} is true when the window had more
+     * sessions than were examined.
+     */
+    public record ReplayEstimate(long entities, long messages, long sampledEntities, long sampledMatched,
+                                 long replayedMs, boolean sampled) {}
+
+    /** Validates like {@link #run} (same {@link #prepare}), then counts the window and times a sample. */
+    public ReplayEstimate estimate(StreamDefinition def, StreamReplayRequest req, double speed)
+            throws SQLException {
+        Plan plan = prepare(def, req, speed);
+        long entityCount;
+        long messageCount;
+        SessionSource base;
+        Instant windowStart;
+        if (plan.entityId() != null) {
+            entityCount = 1;
+            messageCount = loader.load(plan.entityType(), plan.entityId(), plan.options()).size();
+            base = new SingleEntity(plan);
+            windowStart = Instant.EPOCH;
+        } else {
+            var count = entities.countWindow(plan.entityType(), plan.options().from(), plan.options().to());
+            entityCount = count.entities();
+            messageCount = count.messages();
+            base = new TypeWide(plan);
+            windowStart = plan.windowStart();
+        }
+        Sample sample = new Sample(base);
+        ScheduledMerge merge = new ScheduledMerge(sample, windowStart, plan.speed(), PAGE_SIZE);
+        Duration last = Duration.ZERO;
+        while (merge.hasNext()) {
+            last = merge.next().offset();
+        }
+        return new ReplayEstimate(entityCount, messageCount, sample.examined, sample.matched, last.toMillis(),
+                entityCount > ESTIMATE_SAMPLE);
+    }
+
     /** Runs a prepared replay on the calling thread; an interrupt stops it without a completed event. */
     public void execute(Plan plan, ReplayClock clock, Consumer<ReplayProgress> progress) {
         TransformPipeline pipeline = new TransformPipeline(plan.storedSteps(), metadataInjector);
@@ -218,6 +262,39 @@ public class StreamReplayService {
             out.add(new ScheduledMessage(s.record(), startOffset.plus(offsets.get(s.event()))));
         }
         return out;
+    }
+
+    /** Stops a session source after {@link #ESTIMATE_SAMPLE} session starts and counts what is scheduled. */
+    private static final class Sample implements SessionSource {
+        private final SessionSource base;
+        private long queued;
+        long examined;
+        long matched;
+
+        Sample(SessionSource base) {
+            this.base = base;
+        }
+
+        @Override
+        public List<SessionStart> next(int limit) {
+            long left = ESTIMATE_SAMPLE - queued;
+            if (left <= 0) {
+                return List.of();
+            }
+            List<SessionStart> page = base.next((int) Math.min(limit, left));
+            queued += page.size();
+            return page;
+        }
+
+        @Override
+        public List<ScheduledMessage> schedule(SessionStart s, Duration startOffset) {
+            List<ScheduledMessage> msgs = base.schedule(s, startOffset);
+            examined++;
+            if (!msgs.isEmpty()) {
+                matched++;
+            }
+            return msgs;
+        }
     }
 
     private final class SingleEntity implements SessionSource {

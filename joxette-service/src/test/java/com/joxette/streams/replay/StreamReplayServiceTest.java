@@ -310,6 +310,65 @@ class StreamReplayServiceTest {
         assertThat(sink.sent).isEmpty();
     }
 
+    // -------------------------------------------------------------------------
+    // Estimate
+    // -------------------------------------------------------------------------
+
+    @Test
+    void estimateCountsTheWindowAndSchedulesTheSample() throws Exception {
+        row("e1", "a", T0);
+        row("e1", "b", T0.plusSeconds(10));
+        row("e2", "a", T0.plusSeconds(4));
+        row("e3", "c", T0.plusSeconds(5));
+        StreamDefinition d = def(null, null, "match A(a) >> B(b)\nset B.pace = 1s\nfilter MATCHED",
+                null, null, null);
+        StreamReplayRequest r = req(null, T0, T0.plusSeconds(3600), null, null);
+        FakeClock clock = new FakeClock();
+        run(d, r, clock);
+
+        StreamReplayService.ReplayEstimate e = service.estimate(d, r, 1.0);
+
+        assertThat(e.entities()).isEqualTo(3);
+        assertThat(e.messages()).isEqualTo(4);
+        assertThat(e.sampled()).isFalse();
+        assertThat(e.sampledEntities()).isEqualTo(3);
+        assertThat(e.sampledMatched()).isEqualTo(1);
+        assertThat(e.replayedMs()).isEqualTo(clock.sleeps.getLast().toMillis());
+    }
+
+    @Test
+    void estimateOfASingleEntity() throws Exception {
+        row("e1", "a", T0);
+        row("e1", "b", T0.plusSeconds(60));
+
+        var e = service.estimate(def("e1", PACED), req(null), 1.0);
+
+        assertThat(e).isEqualTo(new StreamReplayService.ReplayEstimate(1, 2, 1, 1, 1000, false));
+    }
+
+    @Test
+    void estimateSamplesAtMost500Sessions() throws Exception {
+        for (int i = 0; i < 501; i++) {
+            row(String.format("e%03d", i), "a", T0.plusSeconds(i));
+        }
+
+        var e = service.estimate(def(null, null), req(null, T0, T0.plusSeconds(3600), null, null), 1.0);
+
+        assertThat(e.entities()).isEqualTo(501);
+        assertThat(e.sampled()).isTrue();
+        assertThat(e.sampledEntities()).isEqualTo(500);
+        assertThat(e.replayedMs()).isEqualTo(499_000);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rejected")
+    void estimateValidatesLikeTheReplay(String name, StreamDefinition d, StreamReplayRequest r, double speed,
+                                        String field) {
+        assertThatThrownBy(() -> service.estimate(d, r, speed))
+                .isInstanceOfSatisfying(ValidationException.class,
+                        e -> assertThat(e.errors()).extracting(m -> m.get("field")).containsExactly(field));
+    }
+
     @Test
     void windowOfExactly31DaysIsAccepted() throws Exception {
         row("e1", "a", T0);
