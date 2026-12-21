@@ -432,16 +432,23 @@ export interface ReplayToTopicRequest {
   targetTopic?: string
   from?: string        // ISO-8601 Instant; topic replay only
   to?: string          // ISO-8601 Instant; topic replay only
-  transforms?: { restamp?: boolean }
+  transforms?: ReplayTransformConfig
   /** Per-source-topic routing overrides (entity replay). */
   topicMappings?: Record<string, string>
   /** Partition routing strategy. Defaults to DEFAULT on the server. */
   partitionStrategy?: PartitionStrategy
 }
 
+/** A JSONPath field replacement: a literal `value` or `generate: 'uuid'`, not both. */
+export interface FieldSubstitution {
+  path: string
+  value?: string | null
+  generate?: 'uuid' | null
+}
+
 export interface ReplayTransformConfig {
   restamp?: boolean
-  fieldSubstitutions?: Record<string, unknown>
+  fieldSubstitutions?: FieldSubstitution[]
 }
 
 /** Body of POST /streams/{id}/replay-to-topic and /replay-estimate. */

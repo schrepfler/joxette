@@ -58,6 +58,21 @@ describe('streamsApi.estimate', () => {
   })
 })
 
+describe('streamStreamReplay request body', () => {
+  it('serialises transforms.fieldSubstitutions as an array', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(sse(''))
+    vi.stubGlobal('fetch', fetchMock)
+    await new Promise<void>((resolve) => {
+      streamStreamReplay('s1', 1, {
+        transforms: { restamp: true, fieldSubstitutions: [{ path: '$.id', generate: 'uuid' }, { path: '$.a', value: 'x' }] },
+      }, { onProgress: () => {}, onDone: resolve, onError: () => resolve() })
+    })
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(Array.isArray(sent.transforms.fieldSubstitutions)).toBe(true)
+    expect(sent.transforms.fieldSubstitutions).toEqual([{ path: '$.id', generate: 'uuid' }, { path: '$.a', value: 'x' }])
+  })
+})
+
 describe('streamStreamReplay', () => {
   const run = (text: string) => new Promise<{ progress: ReplayProgress[]; error: Error | null }>((resolve) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse(text)))
