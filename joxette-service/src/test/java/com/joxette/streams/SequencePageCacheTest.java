@@ -1,5 +1,6 @@
 package com.joxette.streams;
 
+import com.joxette.erasure.EntityRowsRemoved;
 import com.joxette.replay.EntityRecord;
 import com.joxette.streams.SequencePageCache.PageKey;
 import com.joxette.streams.SequencePageCache.TotalKey;
@@ -24,8 +25,14 @@ class SequencePageCacheTest {
 
     private final AtomicLong nanos = new AtomicLong();
 
-    private static PageKey key(String after, long snapshot) {
-        return new PageKey("order", null, null, null, "keys|", snapshot, after);
+    private static final Duration HOUR = Duration.ofHours(1);
+
+    private static PageKey key(String after) {
+        return key("order", after);
+    }
+
+    private static PageKey key(String type, String after) {
+        return new PageKey(type, null, null, null, "keys|", after);
     }
 
     /** A page of one entity with {@code records} records whose values are {@code valueLength} characters long. */
@@ -48,24 +55,24 @@ class SequencePageCacheTest {
 
     @Test
     void pagesOverTheWeightBoundAreEvicted() {
-        SequencePageCache cache = new SequencePageCache(1_000, nanos::get);
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000, nanos::get);
         AtomicInteger loads = new AtomicInteger();
 
-        cache.page(key(null, 1), () -> { loads.incrementAndGet(); return page(3, 100); });     // 900
-        cache.page(key("e1", 1), () -> { loads.incrementAndGet(); return page(3, 100); });     // 900
+        cache.page(key(null), () -> { loads.incrementAndGet(); return page(3, 100); });     // 900
+        cache.page(key("e1"), () -> { loads.incrementAndGet(); return page(3, 100); });     // 900
         cache.cleanUp();
 
         assertThat(cache.weightedSize()).isLessThanOrEqualTo(1_000);
-        cache.page(key(null, 1), () -> { loads.incrementAndGet(); return page(3, 100); });
-        cache.page(key("e1", 1), () -> { loads.incrementAndGet(); return page(3, 100); });
+        cache.page(key(null), () -> { loads.incrementAndGet(); return page(3, 100); });
+        cache.page(key("e1"), () -> { loads.incrementAndGet(); return page(3, 100); });
         assertThat(loads.get()).isGreaterThanOrEqualTo(3);   // at least one of the two was loaded again
     }
 
     @Test
     void aPageIsServedFromTheCacheUntilTenMinutesWithoutAccess() {
-        SequencePageCache cache = new SequencePageCache(1_000_000, nanos::get);
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
         AtomicInteger loads = new AtomicInteger();
-        Runnable get = () -> cache.page(key(null, 1), () -> { loads.incrementAndGet(); return page(1, 10); });
+        Runnable get = () -> cache.page(key(null), () -> { loads.incrementAndGet(); return page(1, 10); });
 
         get.run();
         advance(Duration.ofMinutes(9));
@@ -81,14 +88,14 @@ class SequencePageCacheTest {
 
     @Test
     void aTotalIsServedFromTheCacheUntilTenMinutesWithoutAccess() {
-        SequencePageCache cache = new SequencePageCache(1_000_000, nanos::get);
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
         AtomicInteger counts = new AtomicInteger();
-        TotalKey key = new TotalKey("order", null, null, List.of("a"), 1);
+        TotalKey key = new TotalKey("order", null, null, List.of("a"));
 
         assertThat(cache.entityTotal(key, () -> { counts.incrementAndGet(); return 42; })).isEqualTo(42);
         advance(Duration.ofMinutes(9));
         assertThat(cache.entityTotal(key, () -> { counts.incrementAndGet(); return 7; })).isEqualTo(42);
-        assertThat(cache.entityTotal(new TotalKey("order", null, null, List.of("a"), 2),
+        assertThat(cache.entityTotal(new TotalKey("order", null, null, List.of("b")),
                 () -> { counts.incrementAndGet(); return 7; })).isEqualTo(7);
         assertThat(counts).hasValue(2);
 
@@ -99,13 +106,84 @@ class SequencePageCacheTest {
 
     @Test
     void aFailedLoadIsNotCached() {
-        SequencePageCache cache = new SequencePageCache(1_000_000, nanos::get);
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
         AtomicInteger loads = new AtomicInteger();
-        assertThatThrownBy(() -> cache.page(key(null, 1),
+        assertThatThrownBy(() -> cache.page(key(null),
                 () -> { loads.incrementAndGet(); throw new IllegalStateException("boom"); }))
                 .isInstanceOf(IllegalStateException.class);
-        SequencePage p = cache.page(key(null, 1), () -> { loads.incrementAndGet(); return page(1, 1); });
+        SequencePage p = cache.page(key(null), () -> { loads.incrementAndGet(); return page(1, 1); });
         assertThat(p.sequences()).hasSize(1);
+        assertThat(loads).hasValue(2);
+    }
+
+    @Test
+    void aPageIsLoadedAgainOnceOlderThanTheMaxAgeHoweverOftenItIsUsed() {
+        SequencePageCache cache = new SequencePageCache(Duration.ofSeconds(60), 1_000_000, nanos::get);
+        AtomicInteger loads = new AtomicInteger();
+        Runnable get = () -> cache.page(key(null), () -> { loads.incrementAndGet(); return page(1, 10); });
+
+        get.run();
+        for (int i = 0; i < 5; i++) {
+            advance(Duration.ofSeconds(11));
+            get.run();
+        }
+        assertThat(loads).hasValue(1);                  // 55 s after the load
+
+        advance(Duration.ofSeconds(6));
+        get.run();
+        assertThat(loads).hasValue(2);
+    }
+
+    @Test
+    void aTotalIsCountedAgainOnceOlderThanTheMaxAge() {
+        SequencePageCache cache = new SequencePageCache(Duration.ofSeconds(60), 1_000_000, nanos::get);
+        TotalKey key = new TotalKey("order", null, null, null);
+
+        assertThat(cache.entityTotal(key, () -> 1)).isEqualTo(1);
+        advance(Duration.ofSeconds(59));
+        assertThat(cache.entityTotal(key, () -> 2)).isEqualTo(1);
+        advance(Duration.ofSeconds(2));
+        assertThat(cache.entityTotal(key, () -> 3)).isEqualTo(3);
+    }
+
+    @Test
+    void removedEntityRowsDropOnlyThatTypesPagesAndTotals() {
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
+        AtomicInteger orderLoads = new AtomicInteger();
+        AtomicInteger userLoads = new AtomicInteger();
+        AtomicInteger counts = new AtomicInteger();
+        Runnable order = () -> cache.page(key("order", null), () -> { orderLoads.incrementAndGet(); return page(1, 1); });
+        Runnable user = () -> cache.page(key("user", null), () -> { userLoads.incrementAndGet(); return page(1, 1); });
+        Runnable totals = () -> {
+            cache.entityTotal(new TotalKey("order", null, null, null), () -> { counts.incrementAndGet(); return 1; });
+            cache.entityTotal(new TotalKey("user", null, null, null), () -> { counts.incrementAndGet(); return 1; });
+        };
+        order.run();
+        user.run();
+        totals.run();
+
+        cache.onEntityRowsRemoved(new EntityRowsRemoved("order"));
+        order.run();
+        user.run();
+        totals.run();
+
+        assertThat(orderLoads).hasValue(2);
+        assertThat(userLoads).hasValue(1);
+        assertThat(counts).hasValue(3);                 // only order's total counted again
+    }
+
+    @Test
+    void aLoadOverlappingAnInvalidationIsNotCached() {
+        SequencePageCache cache = new SequencePageCache(HOUR, 1_000_000, nanos::get);
+        AtomicInteger loads = new AtomicInteger();
+
+        cache.page(key(null), () -> {
+            loads.incrementAndGet();
+            cache.invalidate("order");                  // an erasure commits while the page is being read
+            return page(1, 1);
+        });
+        cache.page(key(null), () -> { loads.incrementAndGet(); return page(1, 1); });
+
         assertThat(loads).hasValue(2);
     }
 

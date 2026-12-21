@@ -280,14 +280,6 @@ class StreamSequenceLoaderBatchTest {
         assertThat(loader.countEntities("nosuch", HOUR)).isZero();
     }
 
-    @Test
-    void snapshotIdIsTheCurrentLakeSnapshot() throws Exception {
-        long before = loader.snapshotId();
-        row("e1", "A", "orders.events", T1);
-
-        assertThat(loader.snapshotId()).isGreaterThan(before);
-    }
-
     // -------------------------------------------------------------------------
     // Narrow payloads
     // -------------------------------------------------------------------------

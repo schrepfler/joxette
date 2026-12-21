@@ -309,14 +309,6 @@ public class StreamSequenceLoader {
         }
     }
 
-    /** The lake's current snapshot id. */
-    public long snapshotId() {
-        return statements.run(new SqlQuery("SELECT id FROM lake.current_snapshot()", List.of()), rs -> {
-            if (!rs.next()) throw new SQLException("no current snapshot");
-            return rs.getLong(1);
-        }, null);
-    }
-
     // -------------------------------------------------------------------------
     // Rows
     // -------------------------------------------------------------------------

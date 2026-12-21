@@ -222,8 +222,8 @@ public class SolMatchService {
      * bounded set of example rows.
      *
      * <p>Sequences come in pages of {@value #PAGE_SIZE} entities in {@code entity_id} order (only entities with events in
-     * the window and types), loaded with only the fields the program references and cached by lake snapshot in
-     * {@link SequencePageCache}, until {@code maxSequences} are scanned. Counts, model, next events and sunburst come
+     * the window and types), loaded with only the fields the program references and cached in {@link SequencePageCache} (reused up to
+     * {@code joxette.sol.preview-cache-max-age}, dropped when the type's rows are removed), until {@code maxSequences} are scanned. Counts, model, next events and sunburst come
      * from those pages. Examples (matched sequences first, unmatched ones fill the slots left over) are run again on
      * their entities' full records, and every example field comes from that run.
      *
@@ -249,9 +249,8 @@ public class SolMatchService {
         SolFieldRefs.Refs refs = SolFieldRefs.of(ops);
         Map<String, List<IndexedFieldConfig>> fields = indexFields.fieldsByTopic(entityType);
         SolFieldPlan plan = SolFieldPlan.forPreview(refs, fields);
-        long snapshot = sequenceLoader.snapshotId();
         long entityTotal = pageCache.entityTotal(
-                new TotalKey(entityType, options.from(), options.to(), options.messageTypes(), snapshot),
+                new TotalKey(entityType, options.from(), options.to(), options.messageTypes()),
                 () -> sequenceLoader.countEntities(entityType, options));
 
         int total = 0;
@@ -274,7 +273,7 @@ public class SolMatchService {
             String afterId = after;
             SequencePage page = pageCache.page(
                     new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(),
-                            snapshot, afterId),
+                            afterId),
                     () -> sequenceLoader.loadPage(entityType, options, plan, afterId, PAGE_SIZE));
             for (LoadedSequence loaded : page.sequences()) {
                 if (total >= maxSequences) break;

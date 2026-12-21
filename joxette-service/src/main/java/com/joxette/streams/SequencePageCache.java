@@ -3,39 +3,51 @@ package com.joxette.streams;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.erasure.EntityRowsRemoved;
 import com.joxette.replay.EntityRecord;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
 import com.joxette.streams.StreamSequenceLoader.SequencePage;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * The SOL preview's loaded pages and entity totals, keyed by the lake snapshot they were read at: any commit makes a
- * new snapshot, so a cached page is never stale, only unused. Bounded by an estimate of the pages' size (sum of value
- * lengths + 200 bytes per record, at most {@link #MAX_WEIGHT_BYTES}); entries expire 10 minutes after their last use.
+ * The SOL preview's loaded pages and entity totals, keyed by what decides their contents (type, window, message types,
+ * field plan, page start), not by lake snapshot: while recording is live every commit makes a new snapshot, and the
+ * preview would never reuse a page. So a cached entry can be stale: it is reused only while younger than
+ * {@code joxette.sol.preview-cache-max-age} (default 60 s) from when it was loaded, and data recorded since then is not
+ * seen until it expires. Removals are not left to that window: a GDPR entity delete, entity truncate, entity-type
+ * delete or entity retention run of this process publishes {@link EntityRowsRemoved}, which drops every entry of the
+ * type (another node's removals are only seen once the entries expire). An entry also goes after
+ * {@link #EXPIRE_AFTER_ACCESS} without use, and pages are bounded by an estimate of their size
+ * ({@link #MAX_WEIGHT_BYTES} at most).
  *
  * <p>A load runs outside the cache's locks (two requests for the same missing page may both load it), so a slow load
- * never blocks other keys.
+ * never blocks other keys. A load that overlapped an invalidation of its type is returned but not cached.
  */
 @Component
 public class SequencePageCache {
 
     /** One page of {@link StreamSequenceLoader#loadPage}: everything that decides its contents. */
     public record PageKey(String entityType, Instant from, Instant to, List<String> messageTypes, String planKey,
-                          long snapshotId, String afterEntityId) {
+                          String afterEntityId) {
         public PageKey {
             messageTypes = messageTypes == null ? null : List.copyOf(messageTypes);
         }
     }
 
     /** One {@link StreamSequenceLoader#countEntities}. */
-    public record TotalKey(String entityType, Instant from, Instant to, List<String> messageTypes, long snapshotId) {
+    public record TotalKey(String entityType, Instant from, Instant to, List<String> messageTypes) {
         public TotalKey {
             messageTypes = messageTypes == null ? null : List.copyOf(messageTypes);
         }
@@ -48,44 +60,72 @@ public class SequencePageCache {
 
     private final Cache<PageKey, SequencePage> pages;
     private final Cache<TotalKey, Long> totals;
+    /** Bumped by every invalidation of a type: a load that saw another value started before it and isn't cached. */
+    private final Map<String, AtomicLong> generations = new ConcurrentHashMap<>();
 
     @Autowired
-    public SequencePageCache() {
-        this(MAX_WEIGHT_BYTES, Ticker.systemTicker());
+    public SequencePageCache(JoxetteProperties properties) {
+        this(properties.getSol().getPreviewCacheMaxAge(), MAX_WEIGHT_BYTES, Ticker.systemTicker());
     }
 
+    /** Max age 60 s (tests). */
     public SequencePageCache(long maxWeightBytes, Ticker ticker) {
+        this(Duration.ofSeconds(60), maxWeightBytes, ticker);
+    }
+
+    public SequencePageCache(Duration maxAge, long maxWeightBytes, Ticker ticker) {
         this.pages = Caffeine.newBuilder()
                 .maximumWeight(maxWeightBytes)
                 .weigher((PageKey k, SequencePage p) -> weightOf(p))
+                .expireAfterWrite(maxAge)
                 .expireAfterAccess(EXPIRE_AFTER_ACCESS)
                 .ticker(ticker)
                 .executor(Runnable::run)
                 .build();
         this.totals = Caffeine.newBuilder()
                 .maximumSize(MAX_TOTALS)
+                .expireAfterWrite(maxAge)
                 .expireAfterAccess(EXPIRE_AFTER_ACCESS)
                 .ticker(ticker)
                 .executor(Runnable::run)
                 .build();
     }
 
-    /** The cached page for {@code key}, or {@code load}'s (cached unless it throws). */
+    /** The cached page for {@code key}, or {@code load}'s (cached unless it throws or overlapped an invalidation). */
     public SequencePage page(PageKey key, Supplier<SequencePage> load) {
         SequencePage cached = pages.getIfPresent(key);
         if (cached != null) return cached;
+        long generation = generation(key.entityType());
         SequencePage loaded = load.get();
-        pages.put(key, loaded);
+        if (generation(key.entityType()) == generation) pages.put(key, loaded);
         return loaded;
     }
 
-    /** The cached total for {@code key}, or {@code count}'s (cached unless it throws). */
+    /** The cached total for {@code key}, or {@code count}'s (cached unless it throws or overlapped an invalidation). */
     public long entityTotal(TotalKey key, LongSupplier count) {
         Long cached = totals.getIfPresent(key);
         if (cached != null) return cached;
+        long generation = generation(key.entityType());
         long counted = count.getAsLong();
-        totals.put(key, counted);
+        if (generation(key.entityType()) == generation) totals.put(key, counted);
         return counted;
+    }
+
+    /** Drops every page and total of {@code entityType}. */
+    public void invalidate(String entityType) {
+        generations.computeIfAbsent(entityType, t -> new AtomicLong()).incrementAndGet();
+        pages.asMap().keySet().removeIf(k -> k.entityType().equals(entityType));
+        totals.asMap().keySet().removeIf(k -> k.entityType().equals(entityType));
+    }
+
+    @EventListener
+    public void onEntityRowsRemoved(EntityRowsRemoved event) {
+        invalidate(event.entityType());
+    }
+
+    private long generation(String entityType) {
+        AtomicLong g = generations.get(entityType);
+        return g == null ? 0 : g.get();
     }
 
     /** Estimated bytes: the value lengths plus {@value #RECORD_OVERHEAD_BYTES} per record. */

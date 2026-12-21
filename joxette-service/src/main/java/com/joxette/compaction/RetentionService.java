@@ -66,7 +66,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @Service
 @DependsOn("dbSchemaManager")
-public class RetentionService {
+public class RetentionService implements org.springframework.context.ApplicationEventPublisherAware {
 
     private static final Logger log = LoggerFactory.getLogger(RetentionService.class);
 
@@ -93,6 +93,13 @@ public class RetentionService {
     private final Clock clock;
     /** Fallback for an entity type starved of commits by the recorders; null in tests that don't need it. */
     private final DuckLakeWriteChannel writeChannel;
+    /** Tells caches of a type's rows (SOL preview pages) when retention deleted from it; null without Spring. */
+    private volatile org.springframework.context.ApplicationEventPublisher events;
+
+    @Override
+    public void setApplicationEventPublisher(org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
+    }
 
     @Autowired
     public RetentionService(Connection duckDB,
@@ -360,6 +367,7 @@ public class RetentionService {
             }
             List<String> held = new ArrayList<>(List.of(target));
             boolean[] releaseLater = {false};
+            boolean deleting = false;
             try {
                 OffsetDateTime cutoff = cutoff(now, days);
                 List<String> scrubTopics = topicsToScrub(type, days, cutoff, topicRetention, topicsRetained);
@@ -371,6 +379,7 @@ public class RetentionService {
                             type, busy);
                     continue;
                 }
+                deleting = true;
                 long cassDeleted = scrubAndDeleteEntityRows(type, cutoff, scrubTopics, held, releaseLater);
                 long keDeleted   = deleteFromKnownEntities(type, cutoff);
                 if (cassDeleted > 0 || keDeleted > 0) {
@@ -392,6 +401,7 @@ public class RetentionService {
             } finally {
                 // a drain task still running after an interrupted wait releases them when it ends
                 if (!releaseLater[0]) held.forEach(compactionLocks::releaseExclusive);
+                if (deleting) com.joxette.erasure.EntityRowsRemoved.publish(events, type);
             }
         }
         return new long[]{entityRows, knownEntitiesRows};

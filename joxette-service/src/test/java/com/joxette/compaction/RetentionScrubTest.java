@@ -194,6 +194,19 @@ class RetentionScrubTest {
         assertThat(generalMetadata()).isEqualTo(after);
     }
 
+    /** Caches of a type's rows (the SOL preview's pages) are told when retention deleted from it; types without it aren't. */
+    @Test
+    void entityRetention_publishesEntityRowsRemovedForTheTypesItRanOn() throws Exception {
+        open(2000, 7, 30);
+        fixture();
+        List<Object> events = new java.util.ArrayList<>();
+        service.setApplicationEventPublisher(events::add);
+
+        runRetention();
+
+        assertThat(events).containsExactly(new com.joxette.erasure.EntityRowsRemoved("order"));
+    }
+
     /** Spec 2026-12-15 §3: the drain fallback rides out a busy drain (paused flushes, rebuild steps) for 3 minutes. */
     @Test
     void drainStartWaitIsThreeMinutes() {

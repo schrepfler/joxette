@@ -187,6 +187,21 @@ class CassetteLifecycleServiceScrubTest {
         knownEntity("order", "o-2");
     }
 
+    /** Caches of the type's rows (the SOL preview's pages) are told once the erasure ends, scrubbed or not. */
+    @ParameterizedTest(name = "topic stamped: {0}")
+    @ValueSource(booleans = {true, false})
+    void gdprDelete_publishesEntityRowsRemovedForItsType(boolean stamped) throws Exception {
+        open(2000);
+        fixture();
+        if (!stamped) unstamp(ORDERS);
+        List<Object> events = new java.util.ArrayList<>();
+        service.setApplicationEventPublisher(events::add);
+
+        service.deleteEntityFromCassette("order", "o-1");
+
+        assertThat(events).containsExactly(new com.joxette.erasure.EntityRowsRemoved("order"));
+    }
+
     @ParameterizedTest(name = "inlining row limit {0}")
     @ValueSource(ints = {0, 2000})
     void gdprDelete_clearsTheErasedIdsGeneralRows_andLeavesEveryOtherRowAlone(int inliningRowLimit) throws Exception {

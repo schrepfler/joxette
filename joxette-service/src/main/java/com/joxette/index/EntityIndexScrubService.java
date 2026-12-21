@@ -54,7 +54,7 @@ import java.util.Set;
  * erasure is a DELETE on this service's own connection, never on the drain.
  */
 @Service
-public class EntityIndexScrubService {
+public class EntityIndexScrubService implements org.springframework.context.ApplicationEventPublisherAware {
 
     private static final Logger log = LoggerFactory.getLogger(EntityIndexScrubService.class);
 
@@ -73,6 +73,13 @@ public class EntityIndexScrubService {
     private final CompactionLockManager compactionLocks;
     /** Test seam: runs after the up-front locks are taken, before the transaction starts. */
     private volatile Runnable beforeTransactionHook;
+    /** Tells caches of the type's rows (SOL preview pages) when a truncate or type delete ends; null without Spring. */
+    private volatile org.springframework.context.ApplicationEventPublisher events;
+
+    @Override
+    public void setApplicationEventPublisher(org.springframework.context.ApplicationEventPublisher events) {
+        this.events = events;
+    }
 
     public EntityIndexScrubService(Connection duckDB, CompactionLockManager compactionLocks) {
         this.duckDB = duckDB;
@@ -188,6 +195,8 @@ public class EntityIndexScrubService {
             return counts;
         } finally {
             held.forEach(compactionLocks::releaseExclusive);
+            // successful or not: a failed truncate may still have committed its delete
+            com.joxette.erasure.EntityRowsRemoved.publish(events, type);
         }
     }
 

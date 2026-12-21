@@ -114,6 +114,19 @@ class EntityIndexScrubServiceTest {
                 .as("left alone").isEqualTo(2);
     }
 
+    /** Caches of the type's rows (the SOL preview's pages) are told once the truncate or type delete ends. */
+    @ParameterizedTest(name = "{0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"truncate", "type delete"})
+    void anEndedTruncateOrTypeDelete_publishesEntityRowsRemoved(String operation) throws Exception {
+        List<Object> events = new java.util.ArrayList<>();
+        service.setApplicationEventPublisher(events::add);
+
+        if (operation.equals("truncate")) service.truncateEntityCassette("order", List.of("shop.orders"));
+        else service.scrubThenDrop("order", List.of("shop.orders"), false, this::dropOrder);
+
+        assertThat(events).containsExactly(new com.joxette.erasure.EntityRowsRemoved("order"));
+    }
+
     /** A general row (indexed under S1, naming {@code orderId} when given) and its entity row. */
     static void message(Connection c, String topic, long offset, String orderId, int second) throws SQLException {
         String md = "{\"entities\":{" + (orderId == null ? "" : "\"order\":\"" + orderId + "\"") + "},\"stamp\":\"" + S1 + "\"}";

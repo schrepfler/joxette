@@ -59,7 +59,7 @@ class SolMatchServiceBatchTest {
 
     private StreamSequenceLoader loader;
     private SolMatchService service;
-    private long snapshot = 1;
+    private SequencePageCache cache;
 
     /** entityId → ordered event-type names served by the stubbed narrow pages (sorted by id, as the loader does). */
     private final Map<String, List<String>> sequences = new TreeMap<>();
@@ -71,10 +71,9 @@ class SolMatchServiceBatchTest {
         loader = mock(StreamSequenceLoader.class);
         SolIndexFields indexFields = mock(SolIndexFields.class);
         when(indexFields.fieldsByTopic("order")).thenReturn(Map.of("t", List.of(SPORT)));
-        service = new SolMatchService(mock(EntityReplayService.class), loader, indexFields,
-                new SequencePageCache(64L << 20, Ticker.systemTicker()));
+        cache = new SequencePageCache(64L << 20, Ticker.systemTicker());
+        service = new SolMatchService(mock(EntityReplayService.class), loader, indexFields, cache);
 
-        when(loader.snapshotId()).thenAnswer(inv -> snapshot);
         when(loader.countEntities(eq("order"), any())).thenAnswer(inv -> (long) sequences.size());
         when(loader.loadPage(eq("order"), any(), any(), nullable(String.class), anyInt())).thenAnswer(inv -> {
             String after = inv.getArgument(3);
@@ -176,10 +175,24 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
-    void aNewSnapshotLoadsThePagesAgain() {
+    void aCommitWithinTheMaxAgeReusesThePages() {
         entities(50);
         run("match home", 100);
-        snapshot = 2;
+        sequences.put("e9999", List.of("home"));         // a recorder commit
+        clearInvocations(loader);
+
+        SolBatchResult result = run("match home", 100);
+
+        assertThat(result.totalSequences()).isEqualTo(50);
+        assertThat(pageCalls()).isEmpty();
+        verify(loader, never()).countEntities(any(), any());
+    }
+
+    @Test
+    void removedEntityRowsLoadThePagesAgain() {
+        entities(50);
+        run("match home", 100);
+        cache.onEntityRowsRemoved(new com.joxette.erasure.EntityRowsRemoved("order"));
         clearInvocations(loader);
 
         run("match home", 100);
