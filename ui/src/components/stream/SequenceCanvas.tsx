@@ -1,0 +1,380 @@
+// Adapted from event-catalog/streamview (server/ui/index.html at 959269664357cc957e9755136abe45b34ce01737),
+// Copyright 2026 EventCatalog Ltd, Apache License 2.0 — see ./LICENSE and ./NOTICE.
+// Modified for Joxette: an ordinal sequence view (one row per entity, equal-width event chips under segment bars) reusing
+// StreamCanvas's resize/DPR handling, overlay, tooltip and theme reads; only the viewport is drawn, and a hidden list
+// mirrors the visible elements for the keyboard and assistive technology.
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { SolSequenceExample } from '../../api/client'
+import type { SolTagColor } from '../sol-colors'
+import {
+  BAR_H, BAR_TOP, CHIP_H, CHIP_TOP, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
+  type SeqElement, type SequenceLayout,
+} from './sequenceLayout'
+import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
+
+export interface SequenceCanvasProps {
+  examples: SolSequenceExample[]
+  tagColors: Record<string, SolTagColor>
+  folded: ReadonlySet<number>
+  /** Pending autoquery or a stale error: drawn faded, exposed as `data-dimmed`. */
+  dimmed: boolean
+  selected: SeqElement | null
+  onSelect(e: SeqElement | null): void
+  /** Right-click, Enter, Shift+F10 or the ContextMenu key; `anchor` in client coordinates. */
+  onMenu(e: SeqElement, anchor: DOMRect): void
+  emptyText: string
+}
+
+type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'
+const NAV_KEYS = new Set<string>(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
+
+const readMono = () => getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'ui-monospace, monospace'
+
+/** The visible rows' range for a viewport, inclusive. */
+function visibleRows(layout: SequenceLayout, top: number, h: number): [number, number] {
+  if (layout.rows.length === 0) return [0, -1]
+  const first = Math.max(0, Math.floor(top / ROW_H))
+  const last = Math.min(layout.rows.length - 1, Math.floor((top + Math.max(1, h) - 1) / ROW_H))
+  return [first, last]
+}
+
+function fit(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+  if (maxW <= 0) return ''
+  if (ctx.measureText(text).width <= maxW) return text
+  let lo = 0
+  let hi = text.length
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (ctx.measureText(text.slice(0, mid) + '…').width <= maxW) lo = mid
+    else hi = mid - 1
+  }
+  return lo === 0 ? '' : text.slice(0, lo) + '…'
+}
+
+function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
+  if (typeof DOMRect === 'function') return new DOMRect(x, y, w, h)
+  return { x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h, toJSON: () => ({}) } as DOMRect
+}
+
+export function SequenceCanvas(props: SequenceCanvasProps) {
+  const { examples, tagColors, folded, dimmed, selected } = props
+  const layout = useMemo(() => layoutSequences(examples, tagColors, folded), [examples, tagColors, folded])
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const baseRef = useRef<HTMLCanvasElement>(null)
+  const overlayRef = useRef<HTMLCanvasElement>(null)
+  const tipRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const tipId = useId()
+  const [size, setSize] = useState<Size>({ w: 0, h: 0, dpr: 1 })
+  const [scroll, setScroll] = useState({ left: 0, top: 0 })
+  const [theme, setTheme] = useState<{ colors: StreamColors; mono: string }>(() => ({ colors: readStreamColors(), mono: readMono() }))
+  const [hover, setHover] = useState<{ x: number; y: number; el: SeqElement | null } | null>(null)
+  const [focus, setFocus] = useState<SeqElement | null>(null)
+  const [listFocused, setListFocused] = useState(false)
+  /** The element whose list item should take DOM focus after the next render. */
+  const pendingFocus = useRef<string | null>(null)
+  const propsRef = useRef(props)
+  propsRef.current = props
+  const empty = examples.length === 0
+
+  // A focus that no longer exists in the layout (new result, refolded) is dropped.
+  const focusValid = focus !== null && elementOrder(layout, focus.row).some(e => elementKey(e) === elementKey(focus))
+  const current = focusValid ? focus : null
+
+  // StreamCanvas: size follows the container; backing store in device pixels; a DPR change re-measures.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const measure = () => {
+      const box = el.getBoundingClientRect()
+      const dpr = window.devicePixelRatio || 1
+      setSize(prev => {
+        const next = { w: Math.max(0, Math.floor(box.width)), h: Math.max(0, Math.floor(box.height)), dpr }
+        return prev.w === next.w && prev.h === next.h && prev.dpr === next.dpr ? prev : next
+      })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    let mq: MediaQueryList | undefined
+    const onDpr = () => {
+      measure()
+      watchDpr()
+    }
+    const watchDpr = () => {
+      mq?.removeEventListener?.('change', onDpr)
+      mq = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      mq?.addEventListener?.('change', onDpr)
+    }
+    watchDpr()
+    return () => {
+      ro.disconnect()
+      mq?.removeEventListener?.('change', onDpr)
+    }
+  }, [empty])
+
+  useEffect(() => {
+    const reread = () => setTheme({ colors: readStreamColors(), mono: readMono() })
+    const mo = new MutationObserver(reread)
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] })
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    mq?.addEventListener?.('change', reread)
+    return () => {
+      mo.disconnect()
+      mq?.removeEventListener?.('change', reread)
+    }
+  }, [])
+
+  const stageW = Math.min(size.w, layout.width)
+  const stageH = Math.min(size.h, layout.height)
+
+  useEffect(() => {
+    for (const c of [baseRef.current, overlayRef.current]) {
+      if (!c) continue
+      c.width = Math.round(stageW * size.dpr)
+      c.height = Math.round(stageH * size.dpr)
+      c.getContext('2d')?.setTransform(size.dpr, 0, 0, size.dpr, 0, 0)
+    }
+  }, [stageW, stageH, size.dpr])
+
+  const [firstRow, lastRow] = visibleRows(layout, scroll.top, size.h)
+
+  // ---- base layer: only the rows and chips intersecting the viewport ----------------------------
+  useEffect(() => {
+    const ctx = baseRef.current?.getContext('2d')
+    if (!ctx || stageW === 0 || stageH === 0) return
+    const { colors, mono } = theme
+    const dpr = size.dpr
+    ctx.globalAlpha = 1
+    ctx.fillStyle = colors.bg
+    ctx.fillRect(0, 0, stageW, stageH)
+    ctx.globalAlpha = dimmed ? FADED_ALPHA : 1
+    ctx.textBaseline = 'middle'
+    const left = scroll.left
+    for (let r = firstRow; r <= lastRow; r++) {
+      const row = layout.rows[r]
+      const y0 = row.y - scroll.top
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(HEADER_W, 0, stageW - HEADER_W, stageH)
+      ctx.clip()
+      ctx.font = `600 10px ${mono}`
+      for (const b of row.bars) {
+        const x = b.x - left
+        if (x + b.w < HEADER_W || x > stageW) continue
+        ctx.fillStyle = b.colour.strong
+        ctx.fillRect(snap(x, dpr), snap(y0 + BAR_TOP, dpr), snap(b.w, dpr), BAR_H)
+        ctx.fillStyle = colors.bg
+        ctx.fillText(fit(ctx, b.label, b.w - 6), x + 3, y0 + BAR_TOP + BAR_H / 2)
+      }
+      ctx.font = `10px ${mono}`
+      for (const c of row.chips) {
+        const x = c.x - left
+        if (x + c.w < HEADER_W || x > stageW) continue
+        const fold = c.el.kind === 'fold'
+        ctx.fillStyle = c.colour.wash
+        ctx.fillRect(snap(x, dpr), snap(y0 + CHIP_TOP, dpr), snap(c.w, dpr), CHIP_H)
+        ctx.strokeStyle = fold ? colors.muted : colors.grid
+        ctx.setLineDash(fold ? [3, 2] : [])
+        ctx.strokeRect(snap(x, dpr) + 0.5, snap(y0 + CHIP_TOP, dpr) + 0.5, snap(c.w, dpr) - 1, CHIP_H - 1)
+        ctx.setLineDash([])
+        ctx.fillStyle = fold ? colors.muted : colors.text
+        ctx.fillText(fit(ctx, c.label, c.w - 8), x + 4, y0 + CHIP_TOP + CHIP_H / 2)
+      }
+      ctx.restore()
+      // The header column stays put while the chips scroll under it.
+      ctx.fillStyle = colors.muted
+      ctx.font = `11px ${mono}`
+      ctx.fillText(fit(ctx, row.entityId, HEADER_W - 12), 6, y0 + CHIP_TOP + CHIP_H / 2)
+      ctx.fillStyle = colors.grid
+      ctx.fillRect(0, snap(y0 + ROW_H - 1, dpr), stageW, 1)
+    }
+    ctx.globalAlpha = 1
+  }, [layout, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow])
+
+  /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
+  const viewRect = useCallback((e: SeqElement) => {
+    const r = rectOf(layout, e)
+    return { x: e.kind === 'row' ? r.x : r.x - scroll.left, y: r.y - scroll.top, w: r.w, h: r.h }
+  }, [layout, scroll])
+
+  // ---- overlay: hover, selection, focus ring ---------------------------------------------------
+  useEffect(() => {
+    const octx = overlayRef.current?.getContext('2d')
+    if (octx && stageW > 0) {
+      const { colors } = theme
+      octx.clearRect(0, 0, stageW, stageH)
+      const outline = (e: SeqElement, colour: string, width: number, dash: number[]) => {
+        const r = viewRect(e)
+        octx.strokeStyle = colour
+        octx.lineWidth = width
+        octx.setLineDash(dash)
+        octx.strokeRect(r.x + width / 2, r.y + width / 2, r.w - width, r.h - width)
+      }
+      if (hover?.el) outline(hover.el, colors.muted, 1, [])
+      if (selected) outline(selected, colors.accent, 2, [])
+      if (listFocused && current) outline(current, colors.accent, 2, [4, 2])
+      octx.setLineDash([])
+    }
+    const tip = tipRef.current
+    if (!tip) return
+    const text = hover?.el ? tipOf(layout, hover.el) : null
+    if (!hover || !text) {
+      tip.style.display = 'none'
+      return
+    }
+    tip.textContent = text
+    tip.style.display = 'block'
+    const y = Math.max(2, hover.y - 34)
+    tip.style.transform = hover.x > stageW * 0.6
+      ? `translate(${hover.x - 12}px, ${y}px) translateX(-100%)`
+      : `translate(${hover.x + 12}px, ${y}px)`
+  }, [hover, selected, current, listFocused, layout, viewRect, theme, stageW, stageH])
+
+  // ---- pointer -----------------------------------------------------------------------------------
+  const pick = (e: { clientX: number; clientY: number }): SeqElement | null => {
+    const box = baseRef.current!.getBoundingClientRect()
+    const vx = e.clientX - box.left
+    const vy = e.clientY - box.top
+    const el = scrollRef.current
+    const x = vx < HEADER_W ? vx : vx + (el?.scrollLeft ?? 0)
+    return hitTest(layout, x, vy + (el?.scrollTop ?? 0))
+  }
+
+  const anchorOf = (e: SeqElement): DOMRect => {
+    const box = (baseRef.current ?? scrollRef.current)?.getBoundingClientRect()
+    const r = viewRect(e)
+    return toDomRect((box?.left ?? 0) + r.x, (box?.top ?? 0) + r.y, r.w, r.h)
+  }
+
+  // ---- keyboard: the hidden list -------------------------------------------------------------------
+  /** Scrolls so `e` is fully in view (chips clear of the sticky header column). */
+  const scrollIntoView = (e: SeqElement) => {
+    const el = scrollRef.current
+    if (!el) return
+    const r = rectOf(layout, e)
+    let top = el.scrollTop
+    let left = el.scrollLeft
+    const rowTop = e.row * ROW_H
+    if (rowTop < top) top = rowTop
+    else if (rowTop + ROW_H > top + size.h) top = rowTop + ROW_H - size.h
+    if (e.kind !== 'row') {
+      if (r.x - left < HEADER_W) left = r.x - HEADER_W
+      else if (r.x + r.w > left + size.w) left = r.x + r.w - size.w
+    }
+    top = Math.max(0, top)
+    left = Math.max(0, left)
+    if (top !== el.scrollTop) el.scrollTop = top
+    if (left !== el.scrollLeft) el.scrollLeft = left
+    setScroll(s => (s.top === top && s.left === left ? s : { top, left }))
+  }
+
+  const onItemKeyDown = (ev: React.KeyboardEvent<HTMLButtonElement>, el: SeqElement) => {
+    if (NAV_KEYS.has(ev.key)) {
+      ev.preventDefault()
+      const next = moveFocus(layout, el, ev.key as NavKey)
+      pendingFocus.current = elementKey(next)
+      setFocus(next)
+      scrollIntoView(next)
+    } else if (ev.key === 'Enter' || ev.key === 'ContextMenu' || (ev.key === 'F10' && ev.shiftKey)) {
+      ev.preventDefault()
+      scrollIntoView(el)
+      propsRef.current.onMenu(el, anchorOf(el))
+    }
+  }
+
+  // After a render that brought the target row into the list, move DOM focus to it.
+  useLayoutEffect(() => {
+    const key = pendingFocus.current
+    if (!key) return
+    const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-key="${key}"]`)
+    if (btn) {
+      pendingFocus.current = null
+      if (document.activeElement !== btn) btn.focus()
+    }
+  })
+
+  const rendered: { el: SeqElement; label: string }[] = []
+  if (!empty) {
+    const rowSet = new Set<number>()
+    for (let r = firstRow; r <= lastRow; r++) rowSet.add(r)
+    if (current) rowSet.add(current.row)
+    for (const r of [...rowSet].sort((a, b) => a - b)) {
+      for (const el of elementOrder(layout, r)) rendered.push({ el, label: labelOf(layout, el) })
+    }
+  }
+  const tabbableKey = current && rendered.some(i => elementKey(i.el) === elementKey(current))
+    ? elementKey(current)
+    : rendered.length > 0 ? elementKey(rendered[0].el) : null
+  const selectedKey = selected ? elementKey(selected) : null
+
+  return (
+    <div className="sq-root" data-testid="sequence-root" data-dimmed={dimmed ? 'true' : 'false'}>
+      {empty ? <div className="sq-empty">{props.emptyText}</div> : (
+        <>
+          <div ref={scrollRef} className="sq-scroll" data-testid="sequence-scroll"
+            onScroll={e => {
+              const t = e.currentTarget
+              setScroll(s => (s.top === t.scrollTop && s.left === t.scrollLeft ? s : { top: t.scrollTop, left: t.scrollLeft }))
+            }}>
+            <div className="sq-spacer" style={{ width: layout.width, height: layout.height }}>
+              <div className="sq-stage" style={{ width: stageW, height: stageH }}>
+                <canvas ref={baseRef} className="sv-canvas" data-testid="sequence-canvas" aria-hidden="true"
+                  data-rows={String(layout.rows.length)} data-first-row={String(firstRow)} data-last-row={String(lastRow)}
+                  onClick={e => propsRef.current.onSelect(pick(e))}
+                  onContextMenu={e => {
+                    e.preventDefault()
+                    const el = pick(e)
+                    if (el) propsRef.current.onMenu(el, anchorOf(el))
+                  }}
+                  onPointerMove={e => {
+                    const box = baseRef.current!.getBoundingClientRect()
+                    setHover({ x: e.clientX - box.left, y: e.clientY - box.top, el: pick(e) })
+                  }}
+                  onPointerLeave={() => setHover(null)} />
+                <canvas ref={overlayRef} className="sv-canvas sv-overlay" aria-hidden="true" />
+                <div ref={tipRef} id={tipId} className="sv-tip" role="tooltip" />
+              </div>
+            </div>
+          </div>
+          <ul ref={listRef} className="sv-visually-hidden" role="list" aria-label="Sequence elements"
+            onFocus={() => setListFocused(true)} onBlur={() => setListFocused(false)}>
+            {rendered.map(({ el, label }) => {
+              const key = elementKey(el)
+              return (
+                <li key={key}>
+                  <button type="button" data-key={key} data-row={String(el.row)} aria-label={label}
+                    aria-current={key === selectedKey ? 'true' : undefined}
+                    tabIndex={key === tabbableKey ? 0 : -1}
+                    onFocus={() => { if (!current || elementKey(current) !== key) setFocus(el) }}
+                    onClick={() => propsRef.current.onSelect(el)}
+                    onKeyDown={ev => onItemKeyDown(ev, el)}>
+                    {label}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+    </div>
+  )
+}
+
+function labelOf(layout: SequenceLayout, e: SeqElement): string {
+  const row = layout.rows[e.row]
+  if (!row) return ''
+  if (e.kind === 'row') return `entity ${row.entityId}`
+  const key = elementKey(e)
+  if (e.kind === 'bar') return row.bars.find(b => elementKey(b.el) === key)?.ariaLabel ?? ''
+  return row.chips.find(c => elementKey(c.el) === key)?.ariaLabel ?? ''
+}
+
+function tipOf(layout: SequenceLayout, e: SeqElement): string | null {
+  const row = layout.rows[e.row]
+  if (!row) return null
+  if (e.kind === 'row') return `entity ${row.entityId}`
+  const key = elementKey(e)
+  if (e.kind === 'bar') return row.bars.find(b => elementKey(b.el) === key)?.ariaLabel ?? null
+  return row.chips.find(c => elementKey(c.el) === key)?.tip ?? null
+}

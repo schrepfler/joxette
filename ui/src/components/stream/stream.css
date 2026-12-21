@@ -274,3 +274,16 @@
 .sv-root .sv-mode-toggle button + button { border-left: 1px solid var(--rule-strong); }
 .sv-root .sv-mode-toggle button[aria-pressed="true"] { background: var(--accent-wash); color: var(--ink-primary); }
 .sv-root .sv-mode-toggle button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* Visually hidden but read by assistive technology (the sequence canvas's element list). */
+.sv-visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* Ordinal sequence canvas (SequenceCanvas): a scroll container, a spacer the layout's size, a sticky stage the viewport's size. */
+.sq-root { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.sq-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; }
+.sq-spacer { position: relative; }
+.sq-stage { position: sticky; top: 0; left: 0; }
+.sq-stage .sv-canvas { cursor: default; }
+.sq-empty { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 80px; padding: 16px;
+  color: var(--ink-secondary); font-size: 0.8125rem; }

@@ -1,0 +1,139 @@
+import { describe, expect, it } from 'vitest'
+import type { SolSegment, SolSequenceExample } from '../../api/client'
+import { SOL_NEUTRAL, buildTagColors } from '../sol-colors'
+import {
+  BAR_H, CHIP_GAP, CHIP_W, HEADER_W, ROW_H, elementKey, elementOrder, hitTest, layoutSequences, moveFocus, rectOf,
+  type SeqElement,
+} from './sequenceLayout'
+
+const STEP = CHIP_W + CHIP_GAP
+
+const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
+  originalMs = 0, replayedMs = 0): SolSegment => ({
+  kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs, replayedMs,
+})
+
+function example(entityId: string, opts: { events?: string[]; truncated?: boolean } = {}): SolSequenceExample {
+  const events = opts.events ?? ['home', 'search_page', 'a', 'b', 'c', 'checkout']
+  return {
+    entityId, events, tags: {}, matched: true, truncated: opts.truncated ?? false,
+    segments: [
+      seg('prefix', null, null, 0, 1),
+      seg('tag', 'search_page', 0, 1, 2),
+      seg('gap', null, 1, 2, 5, 2000, 0),
+      seg('tag', 'checkout', 2, 5, 6),
+    ],
+    timestamps: events.map((_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()),
+    originalTotalMs: 5000, replayedTotalMs: 3000,
+  }
+}
+
+const colors = buildTagColors(['search_page', 'checkout'])
+const none: ReadonlySet<number> = new Set()
+
+describe('layoutSequences', () => {
+  it('lays out one chip per event at index × chip width, and a bar per segment', () => {
+    const layout = layoutSequences([example('12363')], colors, none)
+    expect(layout.rows).toHaveLength(1)
+    const row = layout.rows[0]
+    expect(row.chips.map(c => c.x)).toEqual([0, 1, 2, 3, 4, 5].map(i => HEADER_W + i * STEP))
+    expect(row.chips.map(c => c.label)).toEqual(['home', 'search_page', 'a', 'b', 'c', 'checkout'])
+    expect(row.bars).toHaveLength(4)
+    expect(row.bars.map(b => b.label)).toEqual(['prefix', 'search_page', 'gap', 'checkout'])
+    expect(row.bars[2]).toMatchObject({ x: HEADER_W + 2 * STEP, w: 3 * CHIP_W + 2 * CHIP_GAP })
+    expect(layout.width).toBe(HEADER_W + 6 * STEP)
+    expect(layout.height).toBe(ROW_H)
+  })
+
+  it('colours chips by the covering segment label; prefix and gaps are neutral', () => {
+    const row = layoutSequences([example('1')], colors, none).rows[0]
+    expect(row.chips.map(c => c.colour)).toEqual([
+      SOL_NEUTRAL, colors['search_page'], SOL_NEUTRAL, SOL_NEUTRAL, SOL_NEUTRAL, colors['checkout'],
+    ])
+    expect(row.chips[1].el).toEqual({ kind: 'chip', row: 0, segment: 1, index: 1 })
+  })
+
+  it('gives a chip tooltip the event, its timestamp and the step from the previous one', () => {
+    const row = layoutSequences([example('1')], colors, none).rows[0]
+    expect(row.chips[0].tip).toBe('home · 2026-01-01T00:00:00.000Z')
+    expect(row.chips[1].tip).toBe('search_page · 2026-01-01T00:00:01.000Z · dt +1.0 s')
+  })
+
+  it('folds a gap element into one double-width chip on every row', () => {
+    const layout = layoutSequences([example('1'), example('2')], colors, new Set([1]))
+    for (const row of layout.rows) {
+      expect(row.chips).toHaveLength(4)
+      const fold = row.chips[2]
+      // duration() prints `2.0 s` and `0.0 ms` (streamDraw), so the fold label uses those forms.
+      expect(fold.label).toBe('⋯ 3 events · 2.0 s → 0.0 ms')
+      expect(fold.w).toBe(2 * CHIP_W + CHIP_GAP)
+      expect(fold.el.kind).toBe('fold')
+      expect(row.chips[3].x).toBe(HEADER_W + 4 * STEP)
+      expect(row.bars.map(b => b.label)).toEqual(['prefix', 'search_page', 'checkout'])
+    }
+    expect(layout.width).toBe(HEADER_W + 5 * STEP)
+  })
+
+  it('lays out only the returned events of a truncated example', () => {
+    const events = Array.from({ length: 80 }, (_, i) => `e${i}`)
+    const ex: SolSequenceExample = {
+      ...example('t', { events, truncated: true }),
+      segments: [seg('prefix', null, null, 0, 10), { ...seg('gap', null, 1, 10, 300), count: 290 }],
+    }
+    const row = layoutSequences([ex], colors, none).rows[0]
+    expect(row.chips).toHaveLength(80)
+    expect(row.bars[1]).toMatchObject({ x: HEADER_W + 10 * STEP, w: 70 * STEP - CHIP_GAP })
+  })
+
+  it('returns an empty layout for zero examples', () => {
+    expect(layoutSequences([], colors, none)).toEqual({ rows: [], width: 0, height: 0 })
+  })
+})
+
+describe('hitTest', () => {
+  const layout = layoutSequences([example('1'), example('2')], colors, none)
+  const centre = (e: SeqElement) => {
+    const r = rectOf(layout, e)
+    return [r.x + r.w / 2, r.y + r.h / 2] as const
+  }
+  it.each([
+    ['a chip', { kind: 'chip', row: 1, segment: 2, index: 3 } as SeqElement],
+    ['a bar', { kind: 'bar', row: 0, segment: 1 } as SeqElement],
+  ])('finds %s at its centre', (_, el) => {
+    const [x, y] = centre(el)
+    expect(hitTest(layout, x, y)).toEqual(el)
+  })
+  it('maps the header column to the row', () => {
+    expect(hitTest(layout, 10, ROW_H + BAR_H)).toEqual({ kind: 'row', row: 1 })
+  })
+  it('returns null between rows and below the last', () => {
+    expect(hitTest(layout, HEADER_W + 5, ROW_H - 1)).toBeNull()
+    expect(hitTest(layout, HEADER_W + 5, 2 * ROW_H + 10)).toBeNull()
+  })
+})
+
+describe('keyboard order', () => {
+  const layout = layoutSequences([example('1'), example('2')], colors, none)
+  it('orders the row header, then bars and chips left to right', () => {
+    expect(elementOrder(layout, 0).slice(0, 5).map(elementKey)).toEqual([
+      'row:0', 'bar:0:0', 'chip:0:0:0', 'bar:0:1', 'chip:0:1:1',
+    ])
+  })
+  it('stays on the last element moving right', () => {
+    const last = elementOrder(layout, 0).at(-1)!
+    expect(last).toEqual({ kind: 'chip', row: 0, segment: 3, index: 5 })
+    expect(moveFocus(layout, last, 'ArrowRight')).toEqual(last)
+  })
+  it('keeps the nearest x moving down', () => {
+    expect(moveFocus(layout, { kind: 'chip', row: 0, segment: 2, index: 3 }, 'ArrowDown'))
+      .toEqual({ kind: 'chip', row: 1, segment: 2, index: 3 })
+    expect(moveFocus(layout, { kind: 'row', row: 0 }, 'ArrowDown')).toEqual({ kind: 'row', row: 1 })
+    expect(moveFocus(layout, { kind: 'row', row: 1 }, 'ArrowDown')).toEqual({ kind: 'row', row: 1 })
+  })
+  it('goes to the row header on Home and the last element on End', () => {
+    const chip: SeqElement = { kind: 'chip', row: 1, segment: 2, index: 3 }
+    expect(moveFocus(layout, chip, 'Home')).toEqual({ kind: 'row', row: 1 })
+    expect(moveFocus(layout, chip, 'End')).toEqual({ kind: 'chip', row: 1, segment: 3, index: 5 })
+    expect(moveFocus(layout, chip, 'ArrowLeft')).toEqual({ kind: 'chip', row: 1, segment: 2, index: 2 })
+  })
+})
