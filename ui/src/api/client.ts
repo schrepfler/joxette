@@ -216,6 +216,24 @@ export interface SolSequenceExample {
   recordedPathNodes: number[]
   /** Per shown recorded record: whether any reshaped event (the full list, past the cap too) replays it. */
   recordedKept: boolean[]
+  /** The final sequence's dims without `entity_id`, plus `split_count` when split. */
+  fields: Record<string, unknown>
+  /** Split pieces over `events` (one full piece when unsplit), each with its own dims; cut at the 80-event cap. */
+  pieces: { from: number; to: number; fields: Record<string, unknown> }[]
+  /** How many pieces start at or past the cap. */
+  piecesCut: number
+  /** Tag/gap spans of every later `match split` occurrence (occurrence 0 is `segments`), cut like them. */
+  occurrences: SolOccurrence[]
+}
+
+/** One tag or gap span of a later `match split` occurrence; `from`/`to` index `events`. */
+export interface SolOccurrence {
+  occurrence: number
+  kind: 'tag' | 'gap'
+  label: string | null
+  element: number
+  from: number
+  to: number
 }
 
 export interface SolRecordedEvent { event: string; ts: string; topic: string; partition: number; offset: number }

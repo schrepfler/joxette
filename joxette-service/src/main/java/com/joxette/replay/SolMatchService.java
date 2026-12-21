@@ -539,8 +539,8 @@ public class SolMatchService {
             pathNodes = sunburst.keptReplayed(sunburst.findReplayed(paths.replayed()));
             recordedPathNodes = sunburst.keptRecorded(sunburst.findRecorded(paths.recorded()));
         }
-        return toExample(loaded.entityId(), result, timed, records, sequence, sources, offsetsMs, pathNodes,
-                recordedPathNodes);
+        return toExample(loaded.entityId(), result, timed, SolSegments.occurrences(result, own), records, sequence,
+                sources, offsetsMs, pathNodes, recordedPathNodes);
     }
 
     /** A matched sequence's replayed and recorded sunburst paths. */
@@ -614,6 +614,7 @@ public class SolMatchService {
 
     /** One example row: post-pipeline event names + spans indexing into them. */
     private static SolSequenceExample toExample(String entityId, SolResult result, SolSegments.Timed timed,
+                                                List<SolSegments.Occurrence> allOccurrences,
                                                 List<EntityRecord> records, Sequence original,
                                                 List<Integer> fullSources, List<Long> fullOffsets,
                                                 List<Integer> pathNodes, List<Integer> recordedPathNodes) {
@@ -640,6 +641,23 @@ public class SolMatchService {
                     : new SolSegments.Segment(seg.kind(), seg.label(), seg.element(), seg.from(), MAX_EXAMPLE_EVENTS,
                             seg.count(), seg.firstTs(), seg.lastTs(), seg.originalMs(), seg.replayedMs()));
         }
+        List<SolSegments.Occurrence> occurrences = new ArrayList<>();
+        for (SolSegments.Occurrence o : allOccurrences) {
+            if (o.from() >= MAX_EXAMPLE_EVENTS) continue;
+            occurrences.add(o.to() <= MAX_EXAMPLE_EVENTS ? o
+                    : new SolSegments.Occurrence(o.occurrence(), o.kind(), o.label(), o.element(), o.from(),
+                            MAX_EXAMPLE_EVENTS));
+        }
+        List<SolResult.Piece> allPieces = result.pieces();
+        List<PieceView> pieces = new ArrayList<>();
+        for (SolResult.Piece p : allPieces) {
+            if (p.from() >= MAX_EXAMPLE_EVENTS) continue;
+            pieces.add(new PieceView(p.from(), Math.min(p.to(), MAX_EXAMPLE_EVENTS), withoutEntityId(p.dims())));
+        }
+        Map<String, Object> fields = withoutEntityId(result.sequence().dims());
+        if (allPieces.size() > 1 && allPieces.getFirst().dims().containsKey("split_count")) {
+            fields.put("split_count", allPieces.getFirst().dims().get("split_count"));
+        }
         // recorded (pre-SOL) events, capped separately from the reshaped ones
         List<RecordedEvent> recorded = fullRecorded(original, records);
         if (recorded.size() > MAX_EXAMPLE_EVENTS) recorded = recorded.subList(0, MAX_EXAMPLE_EVENTS);
@@ -648,7 +666,17 @@ public class SolMatchService {
         return new SolSequenceExample(entityId, names, spans, result.matched(), truncated,
                 segments, timestamps, timed.originalTotalMs(), timed.replayedTotalMs(),
                 recorded, records.size() > MAX_EXAMPLE_EVENTS, sources, offsetsMs, pathNodes, recordedPathNodes,
-                recordedKept(fullSources, recorded.size()));
+                recordedKept(fullSources, recorded.size()),
+                fields, pieces, allPieces.size() - pieces.size(), occurrences);
+    }
+
+    /** A copy of {@code dims} without {@code entity_id} (the Entity column shows it) and hidden {@code #} keys. */
+    private static Map<String, Object> withoutEntityId(Map<String, Object> dims) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        dims.forEach((k, v) -> {
+            if (!k.equals("entity_id") && !k.startsWith("#")) out.put(k, v);
+        });
+        return out;
     }
 
     /** One flag per shown recorded record: true when any reshaped event (full list) maps to it. */
@@ -723,8 +751,19 @@ public class SolMatchService {
             List<Integer> pathNodes,
             List<Integer> recordedPathNodes,
             /** Per shown recorded record: whether any reshaped event (uncapped) replays it. */
-            List<Boolean> recordedKept
+            List<Boolean> recordedKept,
+            /** The final sequence's dims without {@code entity_id}, plus {@code split_count} when split. */
+            Map<String, Object> fields,
+            /** The split pieces (one {@code [0,n)} piece when unsplit); those starting past the cut are dropped. */
+            List<PieceView> pieces,
+            /** How many pieces start at or past the cut. */
+            int piecesCut,
+            /** Tag/gap spans of every later {@code match split} occurrence, cut like {@code segments}. */
+            List<SolSegments.Occurrence> occurrences
     ) {}
+
+    /** One split piece of an example: a range of {@code events} and that piece's dims without {@code entity_id}. */
+    public record PieceView(int from, int to, Map<String, Object> fields) {}
 
     /** One recorded (pre-SOL) event of an example; {@code event} is the name SOL sees. */
     public record RecordedEvent(String event, Instant ts, String topic, int partition, long offset) {}

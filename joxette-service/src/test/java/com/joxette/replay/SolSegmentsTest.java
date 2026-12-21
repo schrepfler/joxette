@@ -90,4 +90,21 @@ class SolSegmentsTest {
     void speedHalvesReplayedTime() {
         assertThat(run("match home", 2).replayedTotalMs()).isEqualTo(55000);
     }
+
+    @Test
+    void occurrencesCoverEveryLaterMatch() {
+        List<String> names = List.of("x", "a", "b", "x", "a", "b", "x");
+        List<EntityRecord> recs = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            recs.add(new EntityRecord("e1", names.get(i), "t", 0, i,
+                    Instant.ofEpochSecond(i), Instant.ofEpochSecond(i), null, "{}", List.of()));
+        }
+        List<SolOperation> ops = SolParser.parse("match split A(a) >> B(b)");
+        SolResult result = SolEngine.execute(ops, EntityRecordAdapter.toSequence("e1", recs));
+
+        assertThat(SolSegments.occurrences(result, SolSegments.patternOf(ops.get(result.matchOperation()))))
+                .containsExactly(
+                        new SolSegments.Occurrence(1, "tag", "A", 0, 4, 5),
+                        new SolSegments.Occurrence(1, "tag", "B", 1, 5, 6));
+    }
 }

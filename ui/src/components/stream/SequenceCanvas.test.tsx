@@ -5,7 +5,7 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
 import { CHIP_GAP, CHIP_METRICS, CHIP_TOP, CHIP_W, CONTEXT, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
-import { EXAMPLE_EXTRAS, recordedOf } from '../sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, wholePiece, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
   originalMs = 0, replayedMs = 0): SolSegment => ({
@@ -16,7 +16,7 @@ const example = (entityId: string): SolSequenceExample => ({
   entityId, events: ['home', 'search_page', 'a', 'b', 'c', 'checkout'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5, 2000, 0),
     seg('tag', 'checkout', 2, 5, 6)],
-  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
+  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(6),
 })
 
 const tagColors = buildTagColors(['search_page', 'checkout'])
@@ -212,7 +212,7 @@ describe('SequenceCanvas', () => {
       return {
         entityId, events, tags: {}, matched: true, truncated: false,
         segments: [seg('prefix', null, null, 0, pre), seg('tag', 'search_page', 0, pre, pre + 1), seg('tag', 'checkout', 1, pre + 1, pre + 2)],
-        timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
+        timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(events.length),
       }
     }
     /** `both`: one fold chip plus the context left of the column; `align`: three chips. */

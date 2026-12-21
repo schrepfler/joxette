@@ -5,7 +5,7 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_TAG_PALETTE } from '../sol-colors'
 import { SessionPanel } from './SessionPanel'
 import { NOTHING_TO_PLAY } from './scrubber'
-import { EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EXAMPLE_EXTRAS, wholePiece, recordedOf } from './testFixtures'
 
 const seg = (
   kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number, originalMs: number, replayedMs: number,
@@ -18,7 +18,7 @@ const RECORDED = [0, 2000, 62000, 62000, 63000].map((ms, i) => ({
 const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => ({
   entityId: 'o1', events: ['a', 'b', 'c', 'd', 'e'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 2, 2000, 2000), seg('gap', null, 1, 2, 3, 60000, 0), seg('tag', 'checkout', 2, 3, 5, 1000, 1000)],
-  timestamps: [], originalTotalMs: 63000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS,
+  timestamps: [], originalTotalMs: 63000, replayedTotalMs: 3000, ...EXAMPLE_EXTRAS, pieces: wholePiece(5),
   recorded: RECORDED, sources: [0, 1, 2, 3, 4], offsetsMs: [0, 1000, 2000, 2000, 2500], ...over,
 })
 const tagColors = { checkout: SOL_TAG_PALETTE[1] }

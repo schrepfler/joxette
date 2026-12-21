@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSequenceExample } from '../../api/client'
 import { STALE_REASON, type MenuContext } from './elementMenus'
 import { sunburstMenuItems } from './sunburstMenus'
-import { EXAMPLE_EXTRAS, sunburstNode } from './testFixtures'
+import { EXAMPLE_EXTRAS, wholePiece, sunburstNode } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
 // 0 root > 1 home(event, prefix) > 2 search_page(tag 0) > 3 gap(1) > 4 checkout(tag 2) > 5 payment(event, suffix); 6 other under root
@@ -18,7 +18,7 @@ const tree = () => sunburstNode({
 })
 const example = (id: string, path: number[]): SolSequenceExample => ({
   entityId: id, events: [], tags: {}, matched: true, truncated: false, segments: [], timestamps: [],
-  originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pathNodes: path, recordedPathNodes: path,
+  originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(0), pathNodes: path, recordedPathNodes: path,
 })
 const row = (kind: SolModelRow['kind'], label: string | null, element: number, s: number, e: number): SolModelRow => ({
   label, gap: kind === 'gap', count: 1, kind, element, sourceStart: s, sourceEnd: e, medianOriginalMs: null, p90OriginalMs: null,

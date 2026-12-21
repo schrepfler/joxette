@@ -1,10 +1,19 @@
 import type { SolRecordedEvent, SolSequenceExample, SolSunburstNode } from '../../api/client'
 
-/** The recorded/source/offset fields every example literal needs; all empty. */
+/** The recorded/source/offset/field fields every example literal needs; all empty. Add `pieces: wholePiece(n)`. */
 export const EXAMPLE_EXTRAS: Pick<
   SolSequenceExample,
   'recorded' | 'recordedTruncated' | 'sources' | 'offsetsMs' | 'pathNodes' | 'recordedPathNodes' | 'recordedKept'
-> = { recorded: [], recordedTruncated: false, sources: [], offsetsMs: [], pathNodes: [], recordedPathNodes: [], recordedKept: [] }
+  | 'fields' | 'piecesCut' | 'occurrences'
+> = {
+  recorded: [], recordedTruncated: false, sources: [], offsetsMs: [], pathNodes: [], recordedPathNodes: [],
+  recordedKept: [], fields: {}, piecesCut: 0, occurrences: [],
+}
+
+/** The single piece of an unsplit example of `n` events. */
+export function wholePiece(n: number): SolSequenceExample['pieces'] {
+  return [{ from: 0, to: n, fields: {} }]
+}
 
 export function recordedOf(names: string[], t0 = '2026-01-01T00:00:00Z', stepMs = 1000): SolRecordedEvent[] {
   const base = Date.parse(t0)

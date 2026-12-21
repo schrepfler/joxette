@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { SOL_NEUTRAL, SOL_TAG_PALETTE } from '../sol-colors'
-import { EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EXAMPLE_EXTRAS, wholePiece, recordedOf } from './testFixtures'
 import { dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type ScheduledEvent } from './scrubber'
 
 /** A segment over one event with no recorded source (index `at`): its edges fall back to `originalMs`. */
@@ -19,7 +19,7 @@ const recordedAtMs = (offsets: number[]) =>
 
 const example = (over: Partial<SolSequenceExample> = {}): SolSequenceExample => ({
   entityId: 'o1', events: [], tags: {}, matched: true, truncated: false, segments: [], timestamps: [],
-  originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, ...over,
+  originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(0), ...over,
 })
 
 // Element numbers deliberately differ from segment indices (0, 1, 2) to pin which one a band carries.

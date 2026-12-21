@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
 import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext } from './elementMenus'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, recordedOf } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, wholePiece, recordedOf } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number): SolSegment => ({
@@ -10,7 +10,7 @@ const seg = (kind: SolSegment['kind'], label: string | null, element: number | n
 const example = (entityId: string): SolSequenceExample => ({
   entityId, events: ['home', 'search_page', 'a', 'click', 'b', 'checkout'], tags: {}, matched: true, truncated: false,
   segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5), seg('tag', 'checkout', 2, 5, 6)],
-  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
+  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pieces: wholePiece(6),
 })
 const row = (kind: SolModelRow['kind'], label: string | null, element: number, sourceStart: number | null, sourceEnd: number | null): SolModelRow => ({
   label, gap: kind === 'gap', count: 1, kind, element, sourceStart, sourceEnd, medianOriginalMs: null, p90OriginalMs: null,
