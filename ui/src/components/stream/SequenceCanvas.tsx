@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
-  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, fieldColumns, fieldText, hitTest, layoutSequences, moveFocus,
+  BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, fieldColumns, fieldText, firstRowOf, hitTest, layoutSequences, moveFocus,
   rectOf, remapRow, rowHeaderW, type LaidBar, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics,
   type SeqView, type SequenceLayout, type SplitView,
 } from './sequenceLayout'
@@ -60,6 +60,8 @@ export interface SequenceCanvasHandle {
   focusElement(e: SeqElement | null): void
   /** Scrolls the rows to `top` (a saved offset). */
   restoreScroll(top: number): void
+  /** Scrolls `example`'s first laid row (rows mode: its first piece) into view; false when it isn't laid. */
+  revealExample(example: number): boolean
 }
 
 type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'
@@ -508,6 +510,14 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       // a restore is no user scroll: its scroll event neither re-saves the offset nor counts toward the end of the rows
       lastTop.current = t
       setScroll(s => (s.top === t ? s : { ...s, top: t }))
+    },
+    revealExample(example) {
+      const row = firstRowOf(layout, example)
+      if (row < 0) return false
+      // a programmatic scroll, like a restore: it neither saves the offset nor counts as reaching the end
+      scrollIntoView({ kind: 'row', row })
+      if (scrollRef.current) lastTop.current = scrollRef.current.scrollTop
+      return true
     },
   }), [layout])
 

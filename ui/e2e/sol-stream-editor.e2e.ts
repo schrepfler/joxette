@@ -90,7 +90,15 @@ function withPrefix(ex: ReturnType<typeof examplesFor>['examples'][number], n: n
   }
 }
 
-async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number } = {}): Promise<Mock> {
+/** `ex` (o-1: search, view, view, paid) as a `match split` sequence of three pieces. */
+function asSplit(ex: ReturnType<typeof examplesFor>['examples'][number]) {
+  return {
+    ...ex, fields: { split_count: 3 },
+    pieces: [{ from: 0, to: 1, fields: { split_index: 0 } }, { from: 1, to: 3, fields: { split_index: 1 } }, { from: 3, to: 4, fields: { split_index: 2 } }],
+  }
+}
+
+async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; split?: boolean } = {}): Promise<Mock> {
   const m: Mock = { examples: [], creates: [], updates: [], estimates: [], replays: [] }
   const t0 = Date.now()
   let stored: Record<string, unknown> | null = null
@@ -106,6 +114,7 @@ async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number } 
     m.examples.push({ query, at: Date.now() - t0, cursor: cursor ?? null })
     const json = opts.paged ? pagedFor(query, cursor ?? null) : examplesFor(query)
     if (opts.longPrefix) json.examples[1] = withPrefix(json.examples[1], opts.longPrefix)
+    if (opts.split) json.examples[0] = asSplit(json.examples[0])
     return r.fulfill({ json })
   })
   await page.route(`${API}/v1/streams**`, async (r) => {
@@ -388,3 +397,33 @@ test('paths: the radial chart sits in the middle of its panel', async ({ page })
   const panel = (await page.getByRole('tabpanel').boundingBox())!
   expect(Math.abs((c.x + c.width / 2) - (panel.x + panel.width / 2))).toBeLessThanOrEqual(2)
 })
+
+test('rows: marks, header and split pieces', async ({ page }) => {
+  const m = await setup(page, { split: true })
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  const canvas = page.getByTestId('sequence-canvas')
+  await expect(canvas).toHaveAttribute('data-marks', 'markers')
+  await expect(page.getByTestId('seq-header')).toContainText('split_count')
+  await expect(canvas).toHaveAttribute('data-rows', '2')
+  await expect(page.getByTestId('preview-status')).not.toContainText('pieces of')
+
+  const split = page.getByRole('group', { name: 'Split' })
+  await expect(split.getByRole('button', { name: 'Dividers' })).toHaveAttribute('aria-pressed', 'true')
+  await split.getByRole('button', { name: 'Rows' }).click()
+  await expect(page).toHaveURL(/[?&]split=rows(&|$)/)
+  await expect(canvas).toHaveAttribute('data-rows', '4')
+  await expect(page.getByTestId('preview-status')).toContainText('4 pieces of 2 entities · ')
+
+  // the Recorded view lays the rows as Off and disables the control
+  await page.getByRole('button', { name: 'Recorded' }).click()
+  await expect(split.getByRole('button', { name: 'Rows' })).toBeDisabled()
+  await expect(split).toHaveAttribute('title', 'Split pieces show in the Replayed view')
+  await expect(canvas).toHaveAttribute('data-rows', '2')
+  await page.getByRole('button', { name: 'Replayed' }).click()
+
+  await page.getByRole('group', { name: 'Marks' }).getByRole('button', { name: 'Bars' }).click()
+  await expect(page).toHaveURL(/[?&]marks=bars(&|$)/)
+  await expect(canvas).toHaveAttribute('data-marks', 'bars')
+})
+

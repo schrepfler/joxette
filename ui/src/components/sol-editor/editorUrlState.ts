@@ -2,10 +2,10 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { replaceUrlInPlace } from '../../hooks/replaceUrlInPlace'
 import type { ResultTab } from './ResultTabs'
-import type { LayoutMode } from '../stream/sequenceLayout'
+import type { LayoutMode, SplitView } from '../stream/sequenceLayout'
 import type { PathsChart } from '../stream/SunburstCanvas'
 
-/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`, `chart`). */
+/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`, `chart`, `marks`, `split`). */
 export type EditorUrlState = {
   sol?: string
   speed: number
@@ -18,7 +18,13 @@ export type EditorUrlState = {
   layout: LayoutMode
   /** The Paths tab's chart (default `tree`). */
   chart: PathsChart
+  /** How Examples and Barcode mark segments: thin tag markers (default) or today's bars. */
+  marks: SeqMarks
+  /** How `match split` pieces show (default `dividers`; the Recorded view acts as `off`). */
+  split: SplitView
 }
+
+export type SeqMarks = 'bars' | 'markers'
 
 /** A link longer than this leaves `sol` out. */
 export const MAX_URL_CHARS = 6000
@@ -27,7 +33,8 @@ export const MAX_RESTORED_PAGES = 20
 
 const TABS: readonly ResultTab[] = ['examples', 'paths', 'barcode']
 const LAYOUTS: readonly LayoutMode[] = ['full', 'fold', 'align', 'both']
-const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart'] as const
+const SPLITS: readonly SplitView[] = ['off', 'dividers', 'rows']
+const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart', 'marks', 'split'] as const
 
 export function parseEditorSearch(search: string): EditorUrlState {
   const p = new URLSearchParams(search)
@@ -38,6 +45,7 @@ export function parseEditorSearch(search: string): EditorUrlState {
   const sol = p.get('sol')
   const example = p.get('example')
   const layout = p.get('layout')
+  const split = p.get('split')
   return {
     ...(sol ? { sol } : {}),
     speed: p.has('speed') && Number.isFinite(speed) && speed > 0 ? speed : 1,
@@ -48,6 +56,8 @@ export function parseEditorSearch(search: string): EditorUrlState {
     pages: Number.isFinite(pages) && pages >= 1 ? pages : 1,
     layout: LAYOUTS.includes(layout as LayoutMode) ? (layout as LayoutMode) : 'both',
     chart: p.get('chart') === 'radial' ? 'radial' : 'tree',
+    marks: p.get('marks') === 'bars' ? 'bars' : 'markers',
+    split: SPLITS.includes(split as SplitView) ? (split as SplitView) : 'dividers',
   }
 }
 
@@ -67,6 +77,8 @@ export function applyEditorSearch(search: string, s: EditorUrlState): { search: 
     if (s.pages > 1) p.set('pages', String(s.pages))
     if (s.layout !== 'both') p.set('layout', s.layout)
     if (s.chart !== 'tree') p.set('chart', s.chart)
+    if (s.marks !== 'markers') p.set('marks', s.marks)
+    if (s.split !== 'dividers') p.set('split', s.split)
     const q = p.toString()
     return q ? `?${q}` : ''
   }

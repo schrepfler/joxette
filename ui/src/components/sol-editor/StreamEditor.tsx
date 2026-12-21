@@ -12,7 +12,7 @@ import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas, type PathsChart } from '../stream/SunburstCanvas'
-import { remapRow, rowPlan, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
+import { remapRow, rowPlan, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView, type SplitView } from '../stream/sequenceLayout'
 import { MAX_RINGS, findPath, revealNode } from '../stream/sunburstLayout'
 import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
@@ -27,7 +27,7 @@ import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { TimingPanel } from './TimingPanel'
 import { useStreamPreview } from './useStreamPreview'
-import { applyEditorSearch, parseEditorSearch, useEditorUrlState } from './editorUrlState'
+import { applyEditorSearch, parseEditorSearch, useEditorUrlState, type SeqMarks } from './editorUrlState'
 import { btn, btnCompact } from './buttonStyles'
 
 export const SAVE_TO_REPLAY = 'Save the stream to replay it'
@@ -312,6 +312,21 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     const id = row === null ? undefined : examples?.[row]?.entityId
     setUrl((s) => (s.example === id ? s : { ...s, example: id }))
   }
+  // A linked `example` with no saved scroll offset scrolls to its first row (rows mode: its first piece), once restored;
+  // so does a change of split view while an example is selected.
+  const exampleRevealed = useRef(false)
+  const revealedSplit = useRef<SplitView | null>(null)
+  // Recorded rows don't map onto pieces: that view lays them as Off (the canvas and the row plan must agree).
+  const split: SplitView = view === 'recorded' ? 'off' : url.split
+  useEffect(() => {
+    if (restoring) return
+    const first = !exampleRevealed.current
+    const splitChanged = revealedSplit.current !== null && revealedSplit.current !== split
+    exampleRevealed.current = true
+    revealedSplit.current = split
+    if (exampleRow < 0) return
+    if ((first && lastTop.current === null) || splitChanged) canvasRef.current?.revealExample(exampleRow)
+  }, [restoring, exampleRow, split])
   useEffect(() => {
     // gone from the rows once they are complete and current
     if (!restoring && !pending && examples && url.example && exampleRow < 0) setUrl((s) => ({ ...s, example: undefined }))
@@ -336,6 +351,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   }, [edgeKey])
   const setChart = (chart: PathsChart) => setUrl((s) => (s.chart === chart ? s : { ...s, chart }))
   const setLayout = (mode: LayoutMode) => setUrl((s) => (s.layout === mode ? s : { ...s, layout: mode }))
+  const setMarks = (marks: SeqMarks) => setUrl((s) => (s.marks === marks ? s : { ...s, marks }))
+  const setSplit = (split: SplitView) => setUrl((s) => (s.split === split ? s : { ...s, split }))
   const setSpeed = (v: number) => setUrl((s) => ({ ...s, speed: v, example: undefined }))
   const setUnmatched = (on: boolean) => setUrl((s) => ({ ...s, unmatched: on, example: undefined, pages: 1 }))
 
@@ -464,8 +481,19 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     () => pathFilter === null || !result ? undefined
       : result.examples.flatMap((ex, i) => (pathOf(ex, view).includes(pathFilter) ? [i] : [])),
     [result, view, pathFilter])
+  /** The examples the rows show (the path filter's, else all). */
+  const shown = useMemo(() => {
+    const all = result?.examples ?? []
+    return rows === undefined ? all : rows.map((i) => all[i])
+  }, [result, rows])
+  const hasPieces = shown.some((ex) => (ex.pieces?.length ?? 0) > 1)
+  // Rows mode: the count line says how many piece rows the shown entities make (cut pieces included, as the engine
+  // counts them); the totals after it still count entities.
+  const pieceCount = split === 'rows' && hasPieces && tab !== 'paths'
+    ? { pieces: shown.reduce((n, ex) => n + Math.max(1, ex.pieces?.length ?? 0) + (ex.piecesCut ?? 0), 0), entities: shown.length }
+    : undefined
   // The canvas's laid rows: a SeqElement's `row` indexes these. A relayout keeps the selection on its example and piece.
-  const plan = useMemo(() => rowPlan(result?.examples ?? [], { rows, view }), [result, rows, view])
+  const plan = useMemo(() => rowPlan(result?.examples ?? [], { rows, view, split }), [result, rows, view, split])
   planRef.current = plan
   const selected = useMemo(() => {
     if (!selectedAt || selectedAt.plan === plan) return selectedAt?.el ?? null
@@ -654,6 +682,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
           <ResultTabs tab={tab} view={view} showView={!(tab === 'paths' && bothEmpty)}
             layout={url.layout} onLayout={setLayout} showLayout={tab !== 'paths'}
+            marks={url.marks} onMarks={setMarks} split={url.split} onSplit={setSplit} showSplit={hasPieces}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
             onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
             {tab === 'paths' && (
@@ -677,7 +706,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
                 dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={tab === 'barcode' ? highlight : null}
-                mode={url.layout} openEdges={openEdges}
+                mode={url.layout} openEdges={openEdges} marks={url.marks} split={split}
                 onReachEnd={onReachEnd} onScrollTop={onScrollTop}
                 onMenu={(el, anchor) => {
                   if (!ctx) return
@@ -697,7 +726,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           <PreviewFooter result={result} rowCount={rowCount}
             atEnd={result !== null && !hasMore && !pending && !fetchingMore && error === null}
             speed={speed} onSpeed={setSpeed} pending={pending} unmatched={url.unmatched} onUnmatched={setUnmatched}
-            onKeepScanning={keepScanning}
+            onKeepScanning={keepScanning} pieces={pieceCount}
             moreError={moreError?.message ?? null} onRetry={moreError ? retryMore : undefined} />
         </div>
       </div>

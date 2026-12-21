@@ -9,9 +9,12 @@ const setup = (over: Partial<Parameters<typeof ResultTabs>[0]> = {}) => {
   const onTab = vi.fn()
   const onView = vi.fn()
   const onLayout = vi.fn()
+  const onMarks = vi.fn()
+  const onSplit = vi.fn()
   render(<ResultTabs tab="examples" onTab={onTab} view="replayed" onView={onView} layout="both" onLayout={onLayout}
+    marks="markers" onMarks={onMarks} split="dividers" onSplit={onSplit}
     {...over}><p>panel</p></ResultTabs>)
-  return { onTab, onView, onLayout }
+  return { onTab, onView, onLayout, onMarks, onSplit }
 }
 
 describe('ResultTabs', () => {
@@ -77,5 +80,46 @@ describe('ResultTabs', () => {
   it('hidesTheLayoutGroupWhenAskedTo', () => {
     setup({ showLayout: false })
     expect(screen.queryByRole('group', { name: 'Row layout' })).toBeNull()
+  })
+
+  it('marksGroupReportsMarks', () => {
+    const { onMarks } = setup()
+    const group = screen.getByRole('group', { name: 'Marks' })
+    const buttons = Array.from(group.querySelectorAll('button'))
+    expect(buttons.map((b) => b.textContent)).toEqual(['Bars', 'Markers'])
+    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
+    fireEvent.click(screen.getByRole('button', { name: 'Bars' }))
+    expect(onMarks).toHaveBeenCalledWith('bars')
+  })
+
+  it('splitGroupShowsOnlyWhenAsked', () => {
+    setup()
+    expect(screen.queryByRole('group', { name: 'Split' })).toBeNull()
+    cleanup()
+    const { onSplit } = setup({ showSplit: true })
+    const group = screen.getByRole('group', { name: 'Split' })
+    const buttons = Array.from(group.querySelectorAll('button'))
+    expect(buttons.map((b) => b.textContent)).toEqual(['Off', 'Dividers', 'Rows'])
+    expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false'])
+    fireEvent.click(screen.getByRole('button', { name: 'Rows' }))
+    expect(onSplit).toHaveBeenCalledWith('rows')
+  })
+
+  it('splitDisabledInRecordedView', () => {
+    const { onSplit } = setup({ showSplit: true, view: 'recorded' })
+    const group = screen.getByRole('group', { name: 'Split' })
+    expect(group.getAttribute('title')).toBe('Split pieces show in the Replayed view')
+    for (const b of Array.from(group.querySelectorAll('button'))) {
+      expect((b as HTMLButtonElement).disabled).toBe(true)
+      expect(b.getAttribute('title')).toBe('Split pieces show in the Replayed view')
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Rows' }))
+    expect(onSplit).not.toHaveBeenCalled()
+  })
+
+  it('hidesTheMarksAndSplitGroupsWithTheLayout', () => {
+    setup({ showLayout: false, showSplit: true })
+    expect(screen.queryByRole('group', { name: 'Marks' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Split' })).toBeNull()
   })
 })
