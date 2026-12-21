@@ -78,6 +78,27 @@ class EditorTemplatesTest {
         assertEquals(NAMES.size(), r.sequence().events().size());
     }
 
+    /** The timing lines the editor writes for the implicit PREFIX / SUFFIX elements (TimingPanel). */
+    static Stream<Arguments> implicitPaces() {
+        return Stream.of(
+                // empty prefix / suffix: a no-op, never an error
+                Arguments.of("match home >> *\nset PREFIX.pace = least(PREFIX.dt, 2s)", "PREFIX", List.of()),
+                Arguments.of("match home >> Gap1()* >> checkout\nset SUFFIX.pace = 0s", "SUFFIX", List.of()),
+                // non-empty: the pace lands on every PREFIX / SUFFIX event
+                Arguments.of("match idle >> *\nset PREFIX.pace = least(PREFIX.dt, 2s)", "PREFIX",
+                        List.of(Duration.ZERO, Duration.ofSeconds(1), Duration.ofSeconds(1))),
+                Arguments.of("match home >> Gap1()* >> search_page\nset SUFFIX.pace = 0s", "SUFFIX",
+                        List.of(Duration.ZERO, Duration.ZERO, Duration.ZERO)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("implicitPaces")
+    void implicitElementPace(String query, String tag, List<Duration> expected) {
+        SolResult r = run(query);
+        assertEquals(NAMES.size(), r.sequence().events().size());
+        assertEquals(expected, tagPaces(r, tag));
+    }
+
     static Stream<Arguments> filters() {
         return Stream.of(
                 Arguments.of("match *\nfilter 'checkout' in SEQ.name", true),

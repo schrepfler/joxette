@@ -3,7 +3,7 @@
 // Modified for Joxette: an ordinal sequence view (one row per entity, equal-width event chips under segment bars) reusing
 // StreamCanvas's resize/DPR handling, overlay, tooltip and theme reads; only the viewport is drawn, and a hidden list
 // mirrors the visible elements for the keyboard and assistive technology.
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
@@ -23,6 +23,13 @@ export interface SequenceCanvasProps {
   /** Right-click, Enter, Shift+F10 or the ContextMenu key; `anchor` in client coordinates. */
   onMenu(e: SeqElement, anchor: DOMRect): void
   emptyText: string
+  /** Lets the editor hand keyboard focus back to an element (after its menu closes). */
+  handleRef?: Ref<SequenceCanvasHandle>
+}
+
+export interface SequenceCanvasHandle {
+  /** Focuses `e`'s list item when it still exists, else the list's tabbable item. */
+  focusElement(e: SeqElement | null): void
 }
 
 type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'
@@ -283,6 +290,24 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     }
   }
 
+  useImperativeHandle(props.handleRef, () => ({
+    focusElement(e) {
+      const list = listRef.current
+      if (!list) return
+      const exists = e !== null && elementOrder(layout, e.row).some(x => elementKey(x) === elementKey(e))
+      const btn = exists ? list.querySelector<HTMLButtonElement>(`[data-key="${elementKey(e!)}"]`) : null
+      if (btn) {
+        setFocus(e)
+        btn.focus()
+      } else if (exists) {
+        pendingFocus.current = elementKey(e!)
+        setFocus(e)
+      } else {
+        list.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus()
+      }
+    },
+  }), [layout])
+
   // After a render that brought the target row into the list, move DOM focus to it.
   useLayoutEffect(() => {
     const key = pendingFocus.current
@@ -348,7 +373,12 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
                     tabIndex={key === tabbableKey ? 0 : -1}
                     onFocus={() => { if (!current || elementKey(current) !== key) setFocus(el) }}
                     onClick={() => propsRef.current.onSelect(el)}
-                    onKeyDown={ev => onItemKeyDown(ev, el)}>
+                    onKeyDown={ev => onItemKeyDown(ev, el)}
+                    onContextMenu={ev => {
+                      // The browser's own menu would open over ours (the Windows Menu key, assistive tech).
+                      ev.preventDefault()
+                      propsRef.current.onMenu(el, anchorOf(el))
+                    }}>
                     {label}
                   </button>
                 </li>

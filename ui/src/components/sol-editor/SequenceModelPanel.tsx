@@ -1,6 +1,8 @@
+import { useId } from 'react'
 import type { SolModelRow } from '../../api/client'
 import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
 import { compactDuration } from '../stream/streamDraw'
+import '../stream/stream.css'
 import { NO_POSITION_REASON, STALE_REASON, elementRefFor, isStale, type MenuContext } from './elementMenus'
 import { isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope } from './solEdits'
 
@@ -23,6 +25,7 @@ function rowName(row: SolModelRow): string {
 }
 
 export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: SequenceModelPanelProps) {
+  const uid = useId()
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
     return <p style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>No sequence matched — the model appears once one does</p>
@@ -44,10 +47,17 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
           ? `median ${compactDuration(row.medianOriginalMs)} · p90 ${compactDuration(row.p90OriginalMs)}` : null
         const cut = target !== null && !reason ? timingEdit(ctx.query, target, 'this', { kind: 'cut' }) : null
         const cutReason = reason ?? (cut && isRefusal(cut) ? cut.refused : undefined)
-        const action = (label: string, text: string, title: string | undefined, onClick: () => void) => (
-          <button type="button" style={{ ...btn, opacity: title ? 0.55 : 1, cursor: title ? 'not-allowed' : 'pointer' }}
-            aria-label={`${label} ${what}`} disabled={title !== undefined} title={title} onClick={onClick}>{text}</button>
-        )
+        // Disabled buttons stay focusable (aria-disabled) and point at their reason, so keyboard and screen-reader users get it.
+        const action = (label: string, text: string, why: string | undefined, onClick: () => void) => {
+          const whyId = `${uid}-${i}-${label}`
+          return <>
+            <button type="button" style={{ ...btn, opacity: why ? 0.55 : 1, cursor: why ? 'not-allowed' : 'pointer' }}
+              aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
+              aria-describedby={why !== undefined ? whyId : undefined} title={why}
+              onClick={() => { if (why === undefined) onClick() }}>{text}</button>
+            {why !== undefined && <span id={whyId} className="sv-visually-hidden">{why}</span>}
+          </>
+        }
         return (
           <li key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             <span aria-hidden style={{ width: 8, height: 8, background: color.strong, flex: 'none' }} />

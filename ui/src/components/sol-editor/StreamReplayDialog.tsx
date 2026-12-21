@@ -53,11 +53,14 @@ const fmt = (n: number) => n.toLocaleString('en-US')
 const field = { display: 'grid', gap: 2 } as const
 const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 
-export function StreamReplayDialog({ stream, entityId, onClose }: { stream: StreamDefinition; entityId?: string; onClose(): void }) {
-  const fixedEntity = entityId ?? stream.entityId ?? undefined
+export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose }: {
+  stream: StreamDefinition; entityId?: string; initialSpeed?: number; onClose(): void
+}) {
+  // A stream bound to one entity replays only that entity, whatever row the dialog was opened from.
+  const fixedEntity = stream.entityId ?? entityId ?? undefined
   const [targetTopic, setTargetTopic] = useState('')
   const [strategy, setStrategy] = useState<PartitionStrategy>('DEFAULT')
-  const [speed, setSpeed] = useState(1)
+  const [speed, setSpeed] = useState(initialSpeed)
   // The stream's own window is the default; the server uses it too when the request leaves from/to out.
   const [from, setFrom] = useState(() => toLocalInput(stream.source?.from))
   const [to, setTo] = useState(() => toLocalInput(stream.source?.to))

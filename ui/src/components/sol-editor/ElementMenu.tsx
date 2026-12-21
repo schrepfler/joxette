@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { DropdownMenu } from 'radix-ui'
 import type { MenuItem } from './elementMenus'
 
@@ -11,6 +12,7 @@ export interface ElementMenuProps {
 const itemStyle = { display: 'grid', gap: 2, padding: '4px 10px', cursor: 'pointer', outline: 'none' } as const
 
 export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps) {
+  const id = useId()
   const groups: { name: string; items: MenuItem[] }[] = [
     { name: 'View', items: items.filter((i) => i.group === 'view') },
     { name: 'SOL', items: items.filter((i) => i.group === 'sol') },
@@ -28,12 +30,14 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
               {gi > 0 && <DropdownMenu.Separator style={{ height: 1, background: 'var(--rule)', margin: '4px 0' }} />}
               <DropdownMenu.Label style={{ padding: '2px 10px', fontSize: 11, color: 'var(--ink-secondary)' }}>{g.name}</DropdownMenu.Label>
               {g.items.map((item) => (
-                <DropdownMenu.Item key={item.id} disabled={item.disabledReason !== undefined} title={item.disabledReason}
-                  onSelect={() => onPick(item)}
-                  style={{ ...itemStyle, opacity: item.disabledReason ? 0.55 : 1 }}>
+                // A disabled item stays focusable (Radix would skip it) so keyboard and screen-reader users hear why.
+                <DropdownMenu.Item key={item.id} aria-disabled={item.disabledReason !== undefined ? true : undefined}
+                  aria-describedby={item.disabledReason !== undefined ? `${id}-${item.id}-why` : undefined}
+                  onSelect={(e) => { if (item.disabledReason !== undefined) e.preventDefault(); else onPick(item) }}
+                  style={{ ...itemStyle, opacity: item.disabledReason ? 0.55 : 1, cursor: item.disabledReason ? 'not-allowed' : 'pointer' }}>
                   <span>{item.label}</span>
                   {item.disabledReason
-                    ? <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.disabledReason}</span>
+                    ? <span id={`${id}-${item.id}-why`} style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.disabledReason}</span>
                     : item.preview && <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-secondary)' }}>{item.preview}</code>}
                 </DropdownMenu.Item>
               ))}

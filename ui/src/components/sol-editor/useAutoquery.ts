@@ -21,6 +21,8 @@ export interface AutoqueryState {
   /** A run is scheduled or in flight. */
   pending: boolean
   error: { message: string; position: number | null; code: string | null } | null
+  /** The exact query text `error` came from. */
+  errorQuery: string | null
   /** Ctrl/Cmd-Enter: skip the debounce. */
   runNow(): void
 }
@@ -33,6 +35,7 @@ export function useAutoquery(input: AutoqueryInput): AutoqueryState {
   const [resultQuery, setResultQuery] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<AutoqueryState['error']>(null)
+  const [errorQuery, setErrorQuery] = useState<string | null>(null)
 
   const inputRef = useRef(input)
   inputRef.current = input
@@ -72,6 +75,7 @@ export function useAutoquery(input: AutoqueryInput): AutoqueryState {
         if (controller.current === ctl) { controller.current = null; setPending(false) }
         return
       }
+      setErrorQuery(cur.query)
       setError(e instanceof ApiProblem
         ? { message: e.message, position: e.position, code: e.errorCode }
         : { message: e instanceof Error ? e.message : String(e), position: null, code: null })
@@ -105,5 +109,5 @@ export function useAutoquery(input: AutoqueryInput): AutoqueryState {
     void run()
   }, [run])
 
-  return { result, resultQuery, pending, error, runNow }
+  return { result, resultQuery, pending, error, errorQuery, runNow }
 }

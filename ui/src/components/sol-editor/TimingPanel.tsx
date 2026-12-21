@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SolModelRow } from '../../api/client'
 import {
   formatSolDuration, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
@@ -37,11 +37,11 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
   const [factor, setFactor] = useState('2')
   const id = useId()
 
+  const rootRef = useRef<HTMLDivElement>(null)
+  // Take focus on mount (the selected rule), so the keyboard lands in the panel.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onCancel])
+    rootRef.current?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus()
+  }, [])
 
   const { rule, problem } = useMemo((): { rule: TimingRule | null; problem: string | null } => {
     if (kind === 'cut') return { rule: { kind: 'cut' }, problem: null }
@@ -67,7 +67,8 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
     : null
 
   return (
-    <div role="dialog" aria-label="Timing" className="sol-timing-panel"
+    <div ref={rootRef} role="dialog" aria-label="Timing" className="sol-timing-panel"
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel() } }}
       style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360 }}>
       <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{scope === 'this' ? 'This element' : 'From here on'}</div>
       <div role="radiogroup" aria-label="Rule" style={{ display: 'grid', gap: 4 }}>

@@ -87,6 +87,17 @@ describe('StreamReplayDialog', () => {
     expect(screen.getByText('Pick a window of at most 31 days')).toBeTruthy()
   })
 
+  it('fixes the entity to the id the stream is bound to', () => {
+    render(<StreamReplayDialog stream={{ ...stream, entityId: 'b-1' }} entityId="x-9" onClose={vi.fn()} />)
+    expect(field('Entity id').value).toBe('b-1')
+    expect(field('Entity id').readOnly).toBe(true)
+  })
+
+  it('starts at the speed it is given', async () => {
+    render(<StreamReplayDialog stream={stream} initialSpeed={5} onClose={vi.fn()} />)
+    expect((screen.getByLabelText('Speed') as HTMLSelectElement).value).toBe('5')
+  })
+
   it('prefills a type-wide window from the stream source', () => {
     const from = '2026-01-01T00:00:00.000Z'
     const to = '2026-01-08T00:00:00.000Z'

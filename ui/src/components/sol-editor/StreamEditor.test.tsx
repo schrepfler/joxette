@@ -224,3 +224,191 @@ describe('StreamEditor', () => {
     expect(screen.getByText('No sequences in this window')).toBeTruthy()
   })
 })
+
+/** A result for `query` whose model offsets are read from the query (created, the gap, paid). */
+const resultFor = (query: string, entityIds: string[] = ['e-1']): SolBatchResult => {
+  const r = result(entityIds)
+  const at = (needle: string) => query.indexOf(needle)
+  r.model = model().map((m) => m.kind === 'tag' && m.label === 'created' ? { ...m, sourceStart: at('created'), sourceEnd: at('created') + 7 }
+    : m.kind === 'gap' ? { ...m, sourceStart: at('*'), sourceEnd: at('*') + 1 }
+    : m.kind === 'tag' && m.label === 'paid' ? { ...m, sourceStart: at('paid'), sourceEnd: at('paid') + 4 } : m)
+  return r
+}
+
+const listButton = (name: string | RegExp) =>
+  within(screen.getByRole('list', { name: 'Sequence elements', hidden: true })).getByRole('button', { name, hidden: true })
+
+async function openRowMenu(entityId = 'e-1') {
+  fireEvent.keyDown(listButton(`entity ${entityId}`), { key: 'Enter' })
+  await advance(0)
+}
+
+describe('StreamEditor final fixes', () => {
+  it('I1: closes an open menu and clears the selection when a new result arrives', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    fireEvent.click(listButton('entity e-1'))
+    expect(listButton('entity e-1').getAttribute('aria-current')).toBe('true')
+    await openRowMenu()
+    expect(screen.getByRole('menuitem', { name: /Exclude this entity/ })).toBeTruthy()
+    type(DEFAULT + ' ')
+    await advance(300)
+    await act(async () => { calls[1].resolve(result(['e-2'])) })
+    await advance(0)
+    expect(screen.queryByRole('menuitem', { name: /Exclude this entity/ })).toBeNull()
+    expect(listButton('entity e-2').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('I2: Escape and a pick return focus to the element the menu was opened from', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    listButton('entity e-1').focus()
+    await openRowMenu()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    await advance(0)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(listButton('entity e-1'))
+    await openRowMenu()
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Exclude this entity/ })) })
+    await advance(0)
+    expect(document.activeElement).toBe(listButton('entity e-1'))
+  })
+
+  it('I2: the native contextmenu on a list button is prevented and opens the app menu', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    const notPrevented = fireEvent.contextMenu(listButton('entity e-1'))
+    expect(notPrevented).toBe(false)
+    await advance(0)
+    expect(screen.getByRole('menuitem', { name: /Exclude this entity/ })).toBeTruthy()
+  })
+
+  it('I2: the timing panel takes focus, handles Escape on itself only, and returns focus on Cancel', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    const cap = screen.getByRole('button', { name: 'Cap… gap 1' })
+    cap.focus()
+    fireEvent.click(cap)
+    const panel = screen.getByRole('dialog', { name: 'Timing' })
+    expect(panel.contains(document.activeElement)).toBe(true)
+    expect((document.activeElement as HTMLInputElement).checked).toBe(true)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(screen.getByRole('dialog', { name: 'Timing' })).toBeTruthy()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
+    await advance(0)
+    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cap… gap 1' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+  })
+
+  it('I2: Timing picked from the menu takes focus, and Escape there returns it to the element', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    const chip = () => listButton(/^x, step 2 of 3/)
+    chip().focus()
+    fireEvent.keyDown(chip(), { key: 'Enter' })
+    await advance(0)
+    const item = screen.getByRole('menuitem', { name: /Timing for x/ })
+    item.focus()
+    await act(async () => { fireEvent.keyDown(item, { key: 'Enter' }) })
+    await advance(0)
+    const panel = screen.getByRole('dialog', { name: 'Timing' })
+    expect(panel.contains(document.activeElement)).toBe(true)
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    await advance(0)
+    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(document.activeElement).toBe(chip())
+  })
+
+  it('I3: Open entity opens the entity page in a new tab and keeps the draft', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    await openRowMenu()
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Open entity/ })) })
+    expect(open).toHaveBeenCalledWith('/entities/order/e-1', '_blank', 'noopener')
+    expect(navigate).not.toHaveBeenCalled()
+    expect(text()).toBe(DEFAULT)
+  })
+
+  it('I4: a stream bound to one entity says so and replays only that entity', async () => {
+    await setup({ ...saved, entityId: 'e-1' })
+    await advance(300)
+    await act(async () => { calls[0].resolve(result(['e-1', 'e-2'])) })
+    expect(screen.getByText('Bound to entity e-1 — the replay sends only this entity')).toBeTruthy()
+    await openRowMenu('e-2')
+    const other = screen.getByRole('menuitem', { name: /Replay just this entity/ })
+    expect(other.getAttribute('aria-disabled')).toBe('true')
+    expect(other.textContent).toContain('This stream replays only entity e-1')
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    await advance(0)
+    await openRowMenu('e-1')
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Replay just this entity/ })) })
+    expect((screen.getByLabelText('Entity id') as HTMLInputElement).value).toBe('e-1')
+    expect((screen.getByLabelText('Entity id') as HTMLInputElement).readOnly).toBe(true)
+  })
+
+  it('M1: the replay dialog starts at the footer speed', async () => {
+    await setup(saved)
+    vi.spyOn(streamsApi, 'estimate').mockReturnValue(new Promise(() => {}))
+    fireEvent.change(screen.getByRole('combobox', { name: /^Speed/ }), { target: { value: '5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Replay to topic' }))
+    const dialog = screen.getByRole('dialog', { name: /Replay Orders to topic/ })
+    expect((within(dialog).getByLabelText('Speed') as HTMLSelectElement).value).toBe('5')
+  })
+
+  it('M2: Save is refused while the current text fails to parse, not while a run is pending', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    const save = () => screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement
+    type('match created >>')
+    expect(save().disabled).toBe(false)
+    await advance(300)
+    await act(async () => {
+      calls[1].reject(new ApiProblem(400, { detail: 'Expected a pattern element', errorCode: 'ERR_SOL_PARSE', position: 16 }))
+    })
+    expect(save().disabled).toBe(true)
+    expect(save().title).toBe('Expected a pattern element')
+    type('match created >> paid')
+    expect(save().disabled).toBe(false)
+  })
+
+  it('M4: an open timing panel follows its element to the newest result', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
+    const shifted = 'match   created >> * >> paid\nfilter MATCHED'
+    type(shifted)
+    await advance(300)
+    await act(async () => { calls[1].resolve(resultFor(shifted)) })
+    const panel = screen.getByRole('dialog', { name: 'Timing' })
+    expect(within(panel).queryByRole('alert')).toBeNull()
+    fireEvent.click(within(panel).getByRole('button', { name: 'Apply' }))
+    expect(text()).toContain('match   created >> Gap1()* >> paid')
+    expect(text()).toContain('set Gap1.pace = least(Gap1.dt, 2s)')
+  })
+
+  it('M4: an open timing panel closes when its element is gone from the newest result', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
+    type('match created >> paid\nfilter MATCHED')
+    await advance(300)
+    const r = result()
+    r.model = r.model.filter((m) => m.kind !== 'gap')
+    await act(async () => { calls[1].resolve(r) })
+    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+  })
+})
+

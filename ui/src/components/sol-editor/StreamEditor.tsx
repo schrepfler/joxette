@@ -10,11 +10,11 @@ import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
 import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
-import { SequenceCanvas } from '../stream/SequenceCanvas'
+import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import type { SeqElement } from '../stream/sequenceLayout'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
-import { menuItems, type MenuContext, type MenuItem } from './elementMenus'
+import { elementRefFor, menuItems, type MenuContext, type MenuItem } from './elementMenus'
 import { PreviewFooter } from './PreviewFooter'
 import { SequenceModelPanel } from './SequenceModelPanel'
 import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
@@ -28,6 +28,8 @@ export const SAVE_TO_REPLAY = 'Save the stream to replay it'
 export const ID_HINT = 'Start with a letter; use lowercase letters, digits, _ -'
 /** StreamController's `@Pattern` for a stream id. */
 const ID_PATTERN = /^[a-z][a-z0-9_-]*$/
+
+export const boundReason = (entityId: string) => `This stream replays only entity ${entityId}`
 
 /** A new stream's SOL: the first two message types SOL can write as pattern events, else placeholders. */
 export function defaultStreamSol(messageTypes: string[]): string {
@@ -57,6 +59,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const qc = useQueryClient()
   const { addToast } = useToast()
   const editorRef = useRef<SolEditorHandle | null>(null)
+  const canvasRef = useRef<SequenceCanvasHandle | null>(null)
 
   const [savedStream, setSavedStream] = useState<StreamDefinition | null>(stream)
   const [text, setText] = useState<string | null>(stream ? stream.sol ?? '' : null)
@@ -67,7 +70,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [folded, setFolded] = useState<ReadonlySet<number>>(() => new Set())
   const [selected, setSelected] = useState<SeqElement | null>(null)
   const [menu, setMenu] = useState<{ el: SeqElement; anchor: DOMRect } | null>(null)
-  const [timing, setTiming] = useState<{ target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope; rule?: TimingRule['kind'] } | null>(null)
+  /** `element` is the target's pattern element number, used to find it again in a newer result. */
+  const [timing, setTiming] = useState<{
+    target: ElementRef | 'PREFIX' | 'SUFFIX'; element: number | null; scope: TimingScope; rule?: TimingRule['kind']
+  } | null>(null)
   const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
   const [replay, setReplay] = useState<{ entityId?: string } | null>(null)
 
@@ -88,7 +94,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
 
   const query = text ?? ''
   const source = stream?.source ?? null
-  const { result, resultQuery, pending, error, runNow } = useAutoquery({
+  const { result, resultQuery, pending, error, errorQuery, runNow } = useAutoquery({
     entityType, query, maxSequences: scan, exampleLimit: EXAMPLE_LIMIT, speed,
     messageTypes: source?.messageTypes, from: source?.from, to: source?.to,
   })
@@ -96,6 +102,39 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const tagColors = useMemo(() => buildTagColors(extractPatternTags(query)), [query])
   const ctx: MenuContext | null = result ? { query, resultQuery, result, entityType } : null
 
+  // A new result re-numbers rows and segments: an open menu or selection would silently point at another element.
+  // An open Timing panel follows its pattern element instead, and closes when the element is gone.
+  const shownResult = useRef(result)
+  useEffect(() => {
+    if (shownResult.current === result) return
+    shownResult.current = result
+    setMenu(null)
+    setSelected(null)
+    setTiming((t) => {
+      if (!t || typeof t.target === 'string' || !result) return t
+      const ref = t.element === null
+        ? null : elementRefFor({ query: '', resultQuery: null, result, entityType }, t.element)
+      return ref ? { ...t, target: ref } : null
+    })
+  }, [result, entityType])
+
+  // Where keyboard focus goes back to once the menu and whatever it opened are closed.
+  const returnTo = useRef<{ el?: SeqElement; node?: HTMLElement } | null>(null)
+  const overlayOpen = menu !== null || timing !== null || rename !== null || replay !== null
+  useEffect(() => {
+    if (overlayOpen) return
+    const to = returnTo.current
+    returnTo.current = null
+    const active = document.activeElement
+    if (!to || (active !== null && active !== document.body)) return
+    if (to.node?.isConnected) to.node.focus()
+    else if (to.el) canvasRef.current?.focusElement(to.el)
+  }, [overlayOpen])
+
+  const elementOf = (target: ElementRef | 'PREFIX' | 'SUFFIX'): number | null => typeof target === 'string' ? null
+    : result?.model.find((r) => r.sourceStart === target.sourceStart && r.sourceEnd === target.sourceEnd)?.element ?? null
+
+  const boundEntity = savedStream?.entityId ?? null
   const isNew = savedStream === null
   const idProblem = isNew && id !== '' && !ID_PATTERN.test(id) ? ID_HINT : null
   const replayBlocked = savedStream === null || query !== (savedStream.sol ?? '')
@@ -132,12 +171,27 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const saveReason = save.isPending ? 'Saving…'
     : name.trim() === '' ? 'Enter a name'
     : isNew && id === '' ? 'Enter an id'
-    : idProblem ?? (query.trim() === '' ? 'Write a query' : null)
+    : idProblem ?? (query.trim() === '' ? 'Write a query'
+      // Only a parse error of this exact text: a run still pending for newer text does not block.
+      : error?.code === 'ERR_SOL_PARSE' && errorQuery === query ? error.message : null)
 
   const items: MenuItem[] = menu && ctx
-    ? menuItems(menu.el, ctx, folded).map((i) =>
-      i.action.type === 'replay-entity' && replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i)
+    ? menuItems(menu.el, ctx, folded).map((i) => {
+      if (i.action.type !== 'replay-entity') return i
+      if (boundEntity !== null && i.action.entityId !== boundEntity) return { ...i, disabledReason: boundReason(boundEntity) }
+      return replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i
+    })
     : []
+
+  // Radix commits a pick before the menu closes; a panel or dialog opened then would lose focus to the menu's
+  // focus trap. So what a pick opens is held until the close, and both land in one render.
+  const afterMenu = useRef<(() => void) | null>(null)
+  const closeMenu = () => {
+    const open = afterMenu.current
+    afterMenu.current = null
+    setMenu(null)
+    open?.()
+  }
 
   const onPick = (item: MenuItem) => {
     const a = item.action
@@ -146,10 +200,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         if (a.edit.changes.length > 0) editorRef.current?.apply(a.edit.changes)
         break
       case 'timing':
-        setTiming({ target: a.target, scope: a.scope })
+        afterMenu.current = () => setTiming({ target: a.target, element: elementOf(a.target), scope: a.scope })
         break
       case 'rename':
-        setRename({ el: a.el, value: a.el.label ?? '' })
+        afterMenu.current = () => setRename({ el: a.el, value: a.el.label ?? '' })
         break
       case 'fold':
         setFolded((prev) => {
@@ -161,10 +215,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         break
       case 'open-message':
       case 'open-entity':
-        void navigate({ to: '/entities/$entityType/$entityId', params: { entityType, entityId: a.entityId } })
+        // A new tab: the draft here is unsaved and must survive.
+        window.open(`/entities/${encodeURIComponent(entityType)}/${encodeURIComponent(a.entityId)}`, '_blank', 'noopener')
         break
       case 'replay-entity':
-        if (!replayBlocked) setReplay({ entityId: a.entityId })
+        if (!replayBlocked && (boundEntity === null || a.entityId === boundEntity)) {
+          const entityId = a.entityId
+          afterMenu.current = () => setReplay({ entityId })
+        }
         break
     }
   }
@@ -227,7 +285,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             </div>
           )}
           {timing && (
-            <TimingPanel key={`${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.target.sourceStart}`}
+            <TimingPanel key={`${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.element ?? timing.target.sourceStart}`}
               target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule}
               onApply={(edit) => { editorRef.current?.apply(edit.changes); setTiming(null) }}
               onCancel={() => setTiming(null)} />
@@ -236,24 +294,37 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             <div style={{ opacity: pending || error ? 0.6 : 1 }}>
               <SequenceModelPanel ctx={ctx} tagColors={tagColors}
                 onEdit={(edit) => editorRef.current?.apply(edit.changes)}
-                onTiming={(target, scope, rule) => setTiming({ target, scope, rule })} />
+                onTiming={(target, scope, rule) => {
+                  if (document.activeElement instanceof HTMLElement) returnTo.current = { node: document.activeElement }
+                  setTiming({ target, element: elementOf(target), scope, rule })
+                }} />
             </div>
           )}
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
+          {boundEntity !== null && (
+            <div data-testid="bound-entity" style={{ fontSize: 13, border: '1px solid var(--rule)', padding: '4px 8px' }}>
+              {`Bound to entity ${boundEntity} — the replay sends only this entity`}
+            </div>
+          )}
           <div style={{ fontSize: 13, fontWeight: 600 }}>Examples</div>
           <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', border: '1px solid var(--rule)' }}>
-            <SequenceCanvas examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
+            <SequenceCanvas handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
               dimmed={pending || error !== null} selected={selected} onSelect={setSelected}
-              onMenu={(el, anchor) => { if (ctx) setMenu({ el, anchor }) }} emptyText={emptyText} />
+              onMenu={(el, anchor) => {
+                if (!ctx) return
+                returnTo.current = { el }
+                afterMenu.current = null
+                setMenu({ el, anchor })
+              }} emptyText={emptyText} />
           </div>
           <PreviewFooter result={result} speed={speed} onSpeed={setSpeed} pending={pending} />
         </div>
       </div>
 
       {menu && items.length > 0 && (
-        <ElementMenu items={items} anchor={menu.anchor} onPick={onPick} onClose={() => setMenu(null)} />
+        <ElementMenu items={items} anchor={menu.anchor} onPick={onPick} onClose={closeMenu} />
       )}
 
       {rename && (
@@ -278,7 +349,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       )}
 
       {replay && savedStream && !replayBlocked && (
-        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} onClose={() => setReplay(null)} />
+        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed} onClose={() => setReplay(null)} />
       )}
     </div>
   )

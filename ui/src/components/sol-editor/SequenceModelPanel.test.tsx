@@ -55,8 +55,12 @@ describe('SequenceModelPanel', () => {
     fireEvent.click(screen.getByLabelText('Cap… prefix'))
     expect(onTiming).toHaveBeenCalledWith('PREFIX', 'this', 'cap')
     const cut = screen.getByLabelText('Cut gap 2') as HTMLButtonElement
-    expect(cut.disabled).toBe(true)
-    expect(cut.title).toBe(STALE_REASON)
+    expect(cut.getAttribute('aria-disabled')).toBe('true')
+    expect(cut.disabled).toBe(false)
+    expect(document.getElementById(cut.getAttribute('aria-describedby') ?? '')?.textContent).toBe(STALE_REASON)
+    fireEvent.click(cut)
+    fireEvent.click(screen.getByLabelText('Cap… gap 2'))
+    expect(onTiming).toHaveBeenCalledTimes(1)
   })
 
   it('shows the empty text', () => {

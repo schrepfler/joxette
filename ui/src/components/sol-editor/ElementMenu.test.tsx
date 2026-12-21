@@ -1,0 +1,32 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { ElementMenu } from './ElementMenu'
+import type { MenuItem } from './elementMenus'
+
+afterEach(cleanup)
+
+const items: MenuItem[] = [
+  { id: 'open-entity', label: 'Open entity', group: 'view', action: { type: 'open-entity', entityId: 'e-1' } },
+  { id: 'rename', label: 'Rename tag', group: 'sol', disabledReason: 'Name the element first', action: { type: 'edit', edit: { changes: [] } } },
+]
+
+describe('ElementMenu', () => {
+  it('keeps a disabled item focusable, says why, and does nothing on select', async () => {
+    const onPick = vi.fn()
+    const onClose = vi.fn()
+    render(<ElementMenu items={items} anchor={new DOMRect(0, 0, 1, 1)} onPick={onPick} onClose={onClose} />)
+    await act(async () => {})
+    const item = screen.getByRole('menuitem', { name: /Rename tag/ })
+    expect(item.getAttribute('aria-disabled')).toBe('true')
+    expect(item.hasAttribute('data-disabled')).toBe(false)
+    const describedBy = item.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    expect(document.getElementById(describedBy!)?.textContent).toBe('Name the element first')
+    item.focus()
+    expect(document.activeElement).toBe(item)
+    fireEvent.click(item)
+    expect(onPick).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+})
