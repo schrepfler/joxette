@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest'
+import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
+import { elementRefFor, menuItems, STALE_REASON, type MenuContext } from './elementMenus'
+
+const QUERY = 'match search_page >> * >> checkout'
+const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number): SolSegment => ({
+  kind, label, element, from, to, count: to - from, firstTs: null, lastTs: null, originalMs: 0, replayedMs: 0,
+})
+const example = (entityId: string): SolSequenceExample => ({
+  entityId, events: ['home', 'search_page', 'a', 'click', 'b', 'checkout'], tags: {}, matched: true, truncated: false,
+  segments: [seg('prefix', null, null, 0, 1), seg('tag', 'search_page', 0, 1, 2), seg('gap', null, 1, 2, 5), seg('tag', 'checkout', 2, 5, 6)],
+  timestamps: [], originalTotalMs: 0, replayedTotalMs: 0,
+})
+const row = (kind: SolModelRow['kind'], label: string | null, element: number, sourceStart: number | null, sourceEnd: number | null): SolModelRow => ({
+  label, gap: kind === 'gap', count: 1, kind, element, sourceStart, sourceEnd, medianOriginalMs: null, p90OriginalMs: null,
+})
+const result = (model: SolModelRow[], ids = ['o1']): SolBatchResult => ({
+  totalSequences: 1, matchedSequences: 1, model, examples: ids.map(example),
+  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [],
+})
+const MODEL = [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)]
+const ctx = (over: Partial<MenuContext> = {}): MenuContext => ({
+  query: QUERY, resultQuery: QUERY, result: result(MODEL), entityType: 'order', ...over,
+})
+const byLabel = (items: ReturnType<typeof menuItems>, label: string) => items.find((i) => i.label === label)!
+
+describe('menuItems', () => {
+  it('offers a gap fold its items in order', () => {
+    const items = menuItems({ kind: 'fold', row: 0, segment: 2 }, ctx(), new Set([1]))
+    expect(items.map((i) => i.label)).toEqual(['Expand in every row', 'Timing for this gap…', 'Name this gap'])
+    expect(items[0]).toMatchObject({ group: 'view', action: { type: 'fold', element: 1, folded: false } })
+    expect(byLabel(items, 'Name this gap').preview).toBe('match search_page >> Gap1()* >> checkout')
+    expect(menuItems({ kind: 'bar', row: 0, segment: 2 }, ctx(), new Set())[0].label).toBe('Fold in every row')
+  })
+
+  it('handles a chip inside the gap', () => {
+    const items = menuItems({ kind: 'chip', row: 0, segment: 2, index: 3 }, ctx(), new Set())
+    const add = byLabel(items, 'Add to pattern here')
+    expect(add.disabledReason).toBeUndefined()
+    expect(add.action).toEqual({ type: 'edit', edit: { changes: [{ from: 21, to: 22, insert: '* >> click >> *' }] } })
+    expect(byLabel(items, 'Remove click events').disabledReason).toBe('SOL removes pattern elements, not single events')
+    expect(byLabel(items, 'Only sessions with click').preview).toBe("filter 'click' in SEQ.name")
+    expect(items[0]).toMatchObject({ label: 'Open message', action: { type: 'open-message', entityId: 'o1', index: 3 } })
+  })
+
+  it('removes the events of a single-event tag and names it', () => {
+    const items = menuItems({ kind: 'chip', row: 0, segment: 1, index: 1 }, ctx(), new Set())
+    const rm = byLabel(items, 'Remove search_page events')
+    expect(rm.preview).toBe('replace Search_page with null')
+    expect(rm.action).toMatchObject({ type: 'edit', edit: { tag: 'Search_page', changes: [{ insert: 'Search_page(search_page)' }, { insert: '\nreplace Search_page with null' }] } })
+  })
+
+  it('disables range-based sol items while the preview is stale, keeping view items', () => {
+    const stale = ctx({ resultQuery: 'match search_page' })
+    for (const el of [
+      { kind: 'chip', row: 0, segment: 2, index: 3 }, { kind: 'bar', row: 0, segment: 1 }, { kind: 'fold', row: 0, segment: 2 },
+    ] as const) {
+      for (const i of menuItems(el, stale, new Set())) {
+        if (i.group === 'view') expect(i.disabledReason).toBeUndefined()
+        else if (['add-to-pattern', 'timing', 'timing-from', 'timing-gap', 'name-gap', 'rename', 'remove-from-pattern'].includes(i.id)) {
+          expect(i.disabledReason, i.label).toBe(STALE_REASON)
+        }
+      }
+    }
+  })
+
+  it('refuses an entity id SOL cannot quote', () => {
+    const items = menuItems({ kind: 'row', row: 0 }, ctx({ result: result(MODEL, ["o'1"]) }), new Set())
+    expect(items.map((i) => i.label)).toEqual(['Open entity', 'Replay just this entity…', 'Exclude this entity'])
+    expect(byLabel(items, 'Exclude this entity').disabledReason).toContain("SOL can't write")
+    expect(byLabel(menuItems({ kind: 'row', row: 0 }, ctx(), new Set()), 'Exclude this entity').preview).toBe("filter SEQ.entity_id != 'o1'")
+  })
+
+  it('disables range-based items for an element without a position', () => {
+    const noPos = ctx({ result: result([row('tag', 'search_page', 0, null, null), MODEL[1], MODEL[2]]) })
+    expect(elementRefFor(noPos, 0)).toBeNull()
+    const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, noPos, new Set())
+    expect(items.map((i) => i.disabledReason)).toEqual(Array(4).fill('This element has no position in the query'))
+  })
+
+  it('offers a tag bar timing, rename (named only) and removal', () => {
+    const items = menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set())
+    expect(items.map((i) => i.label)).toEqual(['Timing for this tag…', 'Timing from here on…', 'Rename tag', 'Remove from pattern'])
+    expect(byLabel(items, 'Rename tag').disabledReason).toBe('Name the element first')
+    const named = ctx({ query: 'match Search_page(search_page) >> * >> checkout', resultQuery: 'match Search_page(search_page) >> * >> checkout',
+      result: result([row('tag', 'Search_page', 0, 6, 33), MODEL[1], MODEL[2]]) })
+    expect(byLabel(menuItems({ kind: 'bar', row: 0, segment: 1 }, named, new Set()), 'Rename tag').action).toMatchObject({ type: 'rename' })
+  })
+
+  it('offers prefix bars a timing and a drop item, and a chip without a segment only Open message', () => {
+    const items = menuItems({ kind: 'bar', row: 0, segment: 0 }, ctx(), new Set())
+    expect(items.map((i) => i.label)).toEqual(['Timing…', "Don't replay the prefix"])
+    expect(items[0].action).toEqual({ type: 'timing', target: 'PREFIX', scope: 'this' })
+    expect(items[1].preview).toBe('replace PREFIX with null')
+    const c = ctx()
+    c.result.examples[0].segments = []
+    expect(menuItems({ kind: 'chip', row: 0, segment: -1, index: 2 }, c, new Set()).map((i) => i.label)).toEqual(['Open message'])
+  })
+
+  it('adds a prefix chip before the first element', () => {
+    const items = menuItems({ kind: 'chip', row: 0, segment: 0, index: 0 }, ctx(), new Set())
+    expect(byLabel(items, 'Add to pattern here').action).toEqual({ type: 'edit', edit: { changes: [{ from: 6, to: 6, insert: 'home >> * >> ' }] } })
+  })
+})
