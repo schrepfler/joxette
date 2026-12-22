@@ -9,9 +9,10 @@ import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamC
 import { AXIS_H, AXIS_W, LABEL_MIN_H, MAX_COLUMNS, cellRect, fitLabel, hitCell, layoutTree } from './pathsTree'
 import { btnActive } from '../sol-editor/buttonStyles'
 import {
-  MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode, type SunArc,
+  MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, nodesOfStep, revealNode, type SunArc,
   type SunColourMode,
 } from './sunburstLayout'
+import type { StepHighlight } from './sequenceLayout'
 
 export interface SunburstCanvasProps {
   root: SolSunburstNode
@@ -30,6 +31,8 @@ export interface SunburstCanvasProps {
   /** `tree`: the sideways paths chart; `radial` (default): the sunburst. */
   chart?: PathsChart
   onChart?(c: PathsChart): void
+  /** A step of the sequence model: the other nodes are drawn faded, unless a hovered path is shown. */
+  highlight?: StepHighlight | null
 }
 
 export type PathsChart = 'tree' | 'radial'
@@ -52,7 +55,7 @@ function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
 const plural = (n: number) => (n === 1 ? 'sequence' : 'sequences')
 
 export function SunburstCanvas(props: SunburstCanvasProps) {
-  const { root, tagColors, dimmed, selected, focus } = props
+  const { root, tagColors, dimmed, selected, focus, highlight = null } = props
   const chart: PathsChart = props.chart ?? 'radial'
   const stageRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -83,6 +86,7 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   /** What the keyboard, menus and the hidden list work on: the arcs of the chart shown. */
   const layout: { centre: SolSunburstNode; arcs: SunArc[] } = chart === 'tree' ? tree : radial
   const focusAfterTag = useMemo(() => afterTag(root, focus), [root, focus])
+  const lit = useMemo(() => (highlight === null ? null : nodesOfStep(root, highlight)), [root, highlight])
   const effTarget = target && tagColors[target] ? target : (tagNames[0] ?? null)
 
   // SequenceCanvas: size follows the container; backing store in device pixels; a DPR change re-measures.
@@ -159,7 +163,8 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
     const base = dimmed ? FADED_ALPHA : 1
     ctx.clearRect(0, 0, canvasW, canvasH)
     const hotPath = hoverArc ? new Set(hoverArc.path) : null
-    const alphaOf = (arc: SunArc) => (hotPath && !hotPath.has(arc.node) ? FADED_ALPHA : 1) * base
+    const isFaded = (arc: SunArc) => (hotPath ? !hotPath.has(arc.node) : lit !== null && !lit.has(arc.node.id))
+    const alphaOf = (arc: SunArc) => (isFaded(arc) ? FADED_ALPHA : 1) * base
     ctx.textBaseline = 'middle'
 
     if (chart === 'tree') {
@@ -280,7 +285,7 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
     ctx.fillText(String(layout.centre.count), 0, 0)
     ctx.restore()
   }, [chart, tree, radial, layout, root, mode, effTarget, tagColors, theme, size.dpr, canvasW, canvasH, radius, dimmed,
-    hoverArc, selectedArc, focusedArc, focusAfterTag])
+    hoverArc, selectedArc, focusedArc, focusAfterTag, lit])
 
   // A selected node the newly shown chart can't draw at this zoom is revealed (the tree draws more levels).
   const shownChart = useRef(chart)
@@ -401,7 +406,8 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   const share = crumbNode && root.count > 0 ? Math.round(crumbNode.count / root.count * 100) : 0
 
   return (
-    <div className="sb-root" data-testid="sunburst-root" data-dimmed={dimmed ? 'true' : 'false'}>
+    <div className="sb-root" data-testid="sunburst-root" data-dimmed={dimmed ? 'true' : 'false'}
+      data-highlight={highlight ?? undefined}>
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
           <div className="sb-toolbar">

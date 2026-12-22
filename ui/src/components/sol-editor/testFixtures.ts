@@ -35,3 +35,33 @@ export const EMPTY_SUNBURST: { replayed: SolSunburstNode; recorded: SolSunburstN
   replayed: sunburstNode({ replayedMsSum: 0 }),
   recorded: sunburstNode(),
 }
+
+/**
+ * Stubs the 2D context and records the texts of each canvas's last draw with the alpha they were drawn at, in order.
+ * Needs a DOM; `vi.restoreAllMocks()` does not undo it, so call `restore`.
+ */
+export function recordCanvasText(): { texts(): [string, number][]; restore(): void } {
+  const logs = new Map<HTMLCanvasElement, [string, number][]>()
+  const contexts = new Map<HTMLCanvasElement, unknown>()
+  const original = HTMLCanvasElement.prototype.getContext
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+    if (!contexts.has(this)) {
+      const log: [string, number][] = []
+      logs.set(this, log)
+      const state: Record<string, unknown> = {
+        globalAlpha: 1,
+        measureText: () => ({ width: 0 }),
+        fillText: (text: string) => { log.push([text, state.globalAlpha as number]) },
+        // each draw starts by clearing or filling from the origin
+        clearRect: () => { log.length = 0 },
+        fillRect: (x: number, y: number) => { if (x === 0 && y === 0) log.length = 0 },
+      }
+      contexts.set(this, new Proxy(state, { get: (t, k) => (k in t ? t[k as string] : () => {}) }))
+    }
+    return contexts.get(this)
+  } as unknown as HTMLCanvasElement['getContext']
+  return {
+    texts: () => [...logs].filter(([c]) => c.isConnected).flatMap(([, log]) => log),
+    restore: () => { HTMLCanvasElement.prototype.getContext = original },
+  }
+}

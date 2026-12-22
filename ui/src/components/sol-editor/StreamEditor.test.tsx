@@ -849,12 +849,50 @@ describe('StreamEditor result tabs', () => {
     await advance(0)
     expect(screen.getByRole('tab', { name: 'Barcode' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
-    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    const steps = within(screen.getByRole('list', { name: 'Sequence model' }))
+    expect(steps.getAllByRole('button', { pressed: true }).map((b) => b.textContent)).toEqual(['Unnamed'])
   })
 
-  it('switchingTheViewClearsTheSelectionAndHighlight', async () => {
+  const step = (name: string) => within(screen.getByRole('list', { name: 'Sequence model' })).getByRole('button', { name })
+  const drawn = (root = 'sequence-root') => screen.getByTestId(root).getAttribute('data-highlight')
+
+  it('aStepHighlightShowsInEveryTabAndBothViews', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
+    expect(drawn()).toBeNull()
+    fireEvent.click(step('created'))
+    expect(drawn()).toBe('0')
+    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
+    expect(drawn()).toBe('0')
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
+    expect(drawn('sunburst-root')).toBe('0')
+    fireEvent.click(step('Suffix'))
+    expect(drawn('sunburst-root')).toBe('suffix')
+    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
+    expect(drawn()).toBe('suffix')
+    fireEvent.click(step('Suffix'))
+    expect(drawn()).toBeNull()
+  })
+
+  it('aStepHighlightSurvivesAnAppendedPageAndClearsOnANewResult', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve({ ...result(), nextCursor: 'c1' }) })
+    fireEvent.click(step('paid'))
+    await advance(0)
+    await act(async () => { calls[1].resolve(result(['e-2'])) })
+    expect(listButton('entity e-2')).toBeTruthy()
+    expect(drawn()).toBe('2')
+    type('match created >> paid')
+    await advance(300)
+    await act(async () => { calls[2].resolve(result(['e-3'])) })
+    expect(listButton('entity e-3')).toBeTruthy()
+    expect(drawn()).toBeNull()
+  })
+
+  it('switchingTheViewClearsTheSelectionAndKeepsTheHighlight', async () => {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
@@ -872,9 +910,9 @@ describe('StreamEditor result tabs', () => {
     await advance(0)
     expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
     fireEvent.click(viewButton('Recorded'))
-    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
     fireEvent.click(viewButton('Replayed'))
-    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
   })
 })
 
@@ -1046,8 +1084,11 @@ describe('StreamEditor sunburst tab', () => {
 
   it('showInSunburstSelectsTheNodeAndFocusesIt', async () => {
     await open('Examples')
+    fireEvent.click(within(screen.getByRole('list', { name: 'Sequence model' })).getByRole('button', { name: 'created' }))
     fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
     await pick(/Show in Paths/)
+    // the highlight goes, so the selected node isn't faded
+    expect(screen.getByTestId('sunburst-root').getAttribute('data-highlight')).toBeNull()
     expect(screen.getByRole('tab', { name: 'Paths' }).getAttribute('aria-selected')).toBe('true')
     expect(treeItem(/^paid/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^paid/))

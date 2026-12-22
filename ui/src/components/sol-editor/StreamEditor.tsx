@@ -12,7 +12,7 @@ import { useToast } from '../Toast'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas, type PathsChart } from '../stream/SunburstCanvas'
-import { remapRow, rowPlan, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView, type SplitView } from '../stream/sequenceLayout'
+import { remapRow, rowPlan, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView, type SplitView, type StepHighlight } from '../stream/sequenceLayout'
 import { MAX_RINGS, findPath, revealNode } from '../stream/sunburstLayout'
 import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
@@ -138,8 +138,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const tab = url.tab
   const setTab = (t: ResultTab) => setUrl((s) => (s.tab === t ? s : { ...s, tab: t }))
   const [view, setView] = useState<SeqView>('replayed')
-  /** The pattern element the Barcode tab draws in full colour (set by "Show its events in Barcode"). */
-  const [highlight, setHighlight] = useState<number | null>(null)
+  /** The model step every tab draws in full colour (a step's name in the model panel, "Show its events in Barcode"). */
+  const [highlight, setHighlight] = useState<StepHighlight | null>(null)
   const [sunSelected, setSunSelected] = useState<number | null>(null)
   const [sunFocus, setSunFocus] = useState(0)
   const [sunMenu, setSunMenu] = useState<{ id: number; anchor: DOMRect } | null>(null)
@@ -666,7 +666,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
           {ctx && (
             <div style={{ opacity: pending || error ? 0.6 : 1 }}>
-              <SequenceModelPanel ctx={ctx} tagColors={tagColors}
+              <SequenceModelPanel ctx={ctx} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
                 onEdit={(edit) => editorRef.current?.apply(edit.changes)}
                 onTiming={(target, scope, rule) => {
                   if (document.activeElement instanceof HTMLElement) returnTo.current = { node: document.activeElement }
@@ -685,10 +685,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           <ResultTabs tab={tab} view={view} showView={!(tab === 'paths' && bothEmpty)}
             layout={url.layout} onLayout={setLayout} showLayout={tab !== 'paths'}
             marks={url.marks} onMarks={setMarks} split={url.split} onSplit={setSplit} showSplit={hasPieces}
-            onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null); setHighlight(null) }}
-            onTab={(t) => { setTab(t); setSelected(null); setHighlight(null) }}>
+            onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null) }}
+            onTab={(t) => { setTab(t); setSelected(null) }}>
             {tab === 'paths' && (
-              <SunburstCanvas handleRef={sunRef} chart={url.chart} onChart={setChart} root={tree} tagColors={tagColors} dimmed={pending || error !== null}
+              <SunburstCanvas handleRef={sunRef} chart={url.chart} onChart={setChart} root={tree} tagColors={tagColors} dimmed={pending || error !== null} highlight={highlight}
                 selected={sunSelected} onSelect={setSunSelected} focus={sunFocus} onFocus={setSunFocus}
                 onMenu={(id, anchor) => {
                   if (!ctx) return
@@ -707,7 +707,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             {tab !== 'paths' && (
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
                 dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
-                density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={tab === 'barcode' ? highlight : null}
+                density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={highlight}
                 mode={url.layout} openEdges={openEdges} marks={url.marks} split={split}
                 onReachEnd={onReachEnd} onScrollTop={onScrollTop}
                 onMenu={(el, anchor) => {

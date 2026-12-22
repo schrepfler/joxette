@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { buildTagColors } from '../sol-colors'
-import { sunburstNode } from '../sol-editor/testFixtures'
+import { recordCanvasText, sunburstNode } from '../sol-editor/testFixtures'
 import { SunburstCanvas, type SunburstCanvasProps } from './SunburstCanvas'
 import { layoutSunburst } from './sunburstLayout'
 import { cellRect, layoutTree } from './pathsTree'
@@ -231,5 +231,49 @@ describe('SunburstCanvas tree chart', () => {
     setup({ chart, root: withSuffix(), focus: 3 })
     const canvas = screen.getByTestId(chart === 'tree' ? 'paths-tree-canvas' : 'sunburst-canvas')
     expect(canvas.getAttribute('data-suffix-count')).toBe('1')
+  })
+})
+
+describe.each([['tree'], ['radial']] as const)('SunburstCanvas step highlight in %s', (chart) => {
+  let canvas: ReturnType<typeof recordCanvasText>
+  beforeEach(() => { canvas = recordCanvasText() })
+  afterEach(() => canvas.restore())
+  // home > A > x and A' > y
+  const root = sunburstNode({ id: 0, count: 2, children: [
+    sunburstNode({ id: 1, name: 'home', kind: 'event', count: 1, children: [
+      sunburstNode({ id: 2, name: 'A', kind: 'tag', element: 0, count: 1, children: [
+        sunburstNode({ id: 3, name: 'x', kind: 'event', count: 1 })] })] }),
+    sunburstNode({ id: 4, name: 'A', kind: 'tag', element: 0, count: 1, children: [
+      sunburstNode({ id: 5, name: 'y', kind: 'event', count: 1 })] }),
+  ] })
+  const NAMES = ['home', 'A', 'x', 'A', 'y']
+  const arcs = () => canvas.texts().filter(([t]) => NAMES.includes(t))
+  const lit = () => arcs().filter(([, a]) => a === 1).map(([t]) => t)
+
+  it.each([[0, ['A', 'A']], ['prefix', ['home']], ['suffix', ['x', 'y']], [null, NAMES]] as const)(
+    '%s fades the other nodes', (highlight, expected) => {
+      setup({ chart, root, highlight })
+      expect(arcs().map(([t]) => t)).toEqual(NAMES)
+      expect(lit()).toEqual(expected)
+      expect(screen.getByTestId('sunburst-root').getAttribute('data-highlight')).toBe(highlight === null ? null : String(highlight))
+    })
+
+  it('hovering shows its own path, and the highlight again afterwards', () => {
+    setup({ chart, root, highlight: 'suffix' })
+    let at: { clientX: number; clientY: number }
+    if (chart === 'tree') {
+      const l = layoutTree(root, 0, 1000, 400)
+      const r = cellRect(l, l.arcs.find(a => a.node.id === 2)!)
+      at = { clientX: r.x + r.w / 2, clientY: r.y + r.h / 2 }
+    } else {
+      const arc = layoutSunburst(root, 0, 200).arcs.find(a => a.node.id === 2)!
+      const th = (arc.a0 + arc.a1) / 2, r = (arc.r0 + arc.r1) / 2
+      at = { clientX: 500 + r * Math.sin(th), clientY: 200 - r * Math.cos(th) }
+    }
+    const el = screen.getByTestId(chart === 'tree' ? 'paths-tree-canvas' : 'sunburst-canvas')
+    fireEvent.pointerMove(el, at)
+    expect(lit()).toEqual(['home', 'A'])
+    fireEvent.pointerLeave(el)
+    expect(lit()).toEqual(['x', 'y'])
   })
 })

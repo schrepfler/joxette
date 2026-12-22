@@ -350,6 +350,28 @@ while the shown result is for an earlier query text. "Replay to topic" runs the 
 (`POST /v1/streams/{id}/replay-estimate`, then `replay-to-topic`), so it is disabled while the text differs from the saved SOL.
 The entity-type page's SOL view and the Streams page link here ("New replay stream", "Open in editor").
 
+### Sequence model
+
+The panel under the query shows the pattern as a chain: All (scanned sequences), the model's rows, Matched. Each `model`
+row carries `reached`, the scanned sequences that satisfied the pattern at least up to that step (the scanned total for
+the prefix, the matched total for the suffix), and `optional`, true when the step allows zero events and so can't lose a
+sequence; `count` stays the matched sequences with events there. The rows are there when nothing matched too (`count` 0,
+no timings), so the panel shows where a query loses its sequences.
+
+- A step that isn't optional shows its reach: a percentage of the scanned sequences, a bar and the count. The one with the
+  largest loss since the previous shown reach adds it in points, `(−45 pts)`.
+- An optional step, the prefix and the suffix show only "in N% of matches" (left out when nothing matched).
+- When Matched is below the last step's reach, its tooltip says why: those sequences had every step but failed the `if`
+  condition, the end of the pattern or a later operation.
+- A step without a name reads "Unnamed".
+
+A step's name is a toggle: pressed, the step keeps its colour in Examples, Barcode and Paths and everything else fades.
+Clicking it again, or Escape inside the panel, clears it. After `match split`, Examples and Barcode highlight every
+occurrence of the step in the Replayed view, and the events between two matches are neither prefix nor suffix. The Recorded
+view and Paths know only the first match: everything after it counts as the suffix there. The highlight survives a tab or
+view switch and an appended page, clears on a new result, and isn't in the URL. "Show its events in Barcode" sets the same
+highlight; "Show in Paths" and "Show these k in Examples" clear it.
+
 ### Result tabs
 
 The result area has three tabs, Examples (chips), Paths and Barcode, and a Replayed/Recorded toggle. Replayed shows the
@@ -456,7 +478,7 @@ Uncovered row (the recorded time no band covers) when there is any, so the Recor
 row. Uncovered also holds the time of segments past the 80 shown events (they are not in the example), which still replays.
 Merged mode lays every session on one timeline, each shifted by its start relative to the earliest (over
 `speed`), synthetic events left out; it covers every shown example and ignores the sunburst's path filter. Switching
-Replayed/Recorded clears the selection, the Barcode highlight, the path filter and the sunburst zoom.
+Replayed/Recorded clears the selection, the path filter and the sunburst zoom.
 
 ## Known limits
 

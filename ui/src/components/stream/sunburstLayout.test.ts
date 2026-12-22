@@ -3,7 +3,7 @@ import { sunburstNode as n } from '../sol-editor/testFixtures'
 import { SOL_NEUTRAL, SOL_SUFFIX_GREY } from '../sol-colors'
 import { colourIndex } from './streamDraw'
 import {
-  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, revealNode,
+  CENTRE_FRACTION, MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, nodesOfStep, revealNode,
 } from './sunburstLayout'
 
 const tree = () => n({
@@ -16,6 +16,24 @@ const tree = () => n({
   ],
 })
 const arcOf = (l: ReturnType<typeof layoutSunburst>, id: number) => l.arcs.find(a => a.node.id === id)!
+
+describe('nodesOfStep', () => {
+  // root > home > A > gap > x > B; root > A > y
+  const steps = n({ id: 0, count: 3, children: [
+    n({ id: 1, name: 'home', kind: 'event', count: 2, children: [
+      n({ id: 2, name: 'A', kind: 'tag', element: 0, count: 2, children: [
+        n({ id: 3, name: '⋯', kind: 'gap', element: 1, count: 2, children: [
+          n({ id: 4, name: 'B', kind: 'tag', element: 2, count: 2, children: [n({ id: 5, name: 'x', kind: 'event', count: 1 })] })] })] })] }),
+    n({ id: 6, name: 'A', kind: 'tag', element: 0, count: 1, children: [
+      n({ id: 7, name: 'y', kind: 'event', count: 1, children: [n({ id: 8, name: 'z', kind: 'event', count: 1 })] })] }),
+  ] })
+
+  it.each([
+    [0, [2, 6]], [1, [3]], [2, [4]], [9, []], ['prefix', [1]], ['suffix', [5, 7, 8]],
+  ] as const)('%s → %j', (step, ids) => {
+    expect([...nodesOfStep(steps, step)].sort((a, b) => a - b)).toEqual(ids)
+  })
+})
 
 describe('sunburstLayout', () => {
   it('childSpansFollowCounts', () => {

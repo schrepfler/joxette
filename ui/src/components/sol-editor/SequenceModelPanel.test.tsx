@@ -5,6 +5,7 @@ import type { SolBatchResult, SolModelRow } from '../../api/client'
 import { SequenceModelPanel } from './SequenceModelPanel'
 import { STALE_REASON, type MenuContext } from './elementMenus'
 import { timingEdit } from './solEdits'
+import type { StepHighlight } from '../stream/sequenceLayout'
 
 afterEach(cleanup)
 
@@ -20,11 +21,12 @@ const ctxOf = (over: Partial<MenuContext> = {}, model = rows): MenuContext => ({
   result: { totalSequences: 500, matchedSequences: 160, model, examples: [] } as unknown as SolBatchResult,
 })
 
-function setup(ctx = ctxOf()) {
+function setup(ctx = ctxOf(), highlight: StepHighlight | null = null) {
   const onEdit = vi.fn()
   const onTiming = vi.fn()
-  render(<SequenceModelPanel ctx={ctx} tagColors={{}} onEdit={onEdit} onTiming={onTiming} />)
-  return { onEdit, onTiming }
+  const onHighlight = vi.fn()
+  render(<SequenceModelPanel ctx={ctx} tagColors={{}} onEdit={onEdit} onTiming={onTiming} highlight={highlight} onHighlight={onHighlight} />)
+  return { onEdit, onTiming, onHighlight }
 }
 
 describe('SequenceModelPanel', () => {
@@ -124,6 +126,39 @@ describe('SequenceModelPanel', () => {
     const ctx = ctxOf({}, [])
     setup({ ...ctx, result: { ...ctx.result, totalSequences } })
     expect(screen.getByText(text)).toBeTruthy()
+  })
+
+  const stepButton = (name: string) => screen.getByRole('button', { name })
+
+  it.each([['Prefix', 'prefix'], ['search_page', 1], ['Gap1', 2], ['Suffix', 'suffix']] as const)(
+    'the name %s toggles its highlight', (name, step) => {
+      const off = setup()
+      expect(stepButton(name).getAttribute('aria-pressed')).toBe('false')
+      fireEvent.click(stepButton(name))
+      expect(off.onHighlight).toHaveBeenCalledWith(step)
+      cleanup()
+      const on = setup(ctxOf(), step)
+      expect(screen.getAllByRole('button', { pressed: true })).toEqual([stepButton(name)])
+      fireEvent.click(stepButton(name))
+      expect(on.onHighlight).toHaveBeenCalledWith(null)
+    })
+
+  it('All and Matched have no button', () => {
+    setup()
+    expect(screen.queryByRole('button', { name: 'All' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Matched' })).toBeNull()
+  })
+
+  it('Escape inside the panel clears the highlight; elsewhere, or without one, it does nothing', () => {
+    const { onHighlight } = setup(ctxOf(), 1)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onHighlight).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByLabelText('Cut gap 2'), { key: 'Escape' })
+    expect(onHighlight).toHaveBeenCalledWith(null)
+    cleanup()
+    const none = setup()
+    fireEvent.keyDown(stepButton('Gap1'), { key: 'Escape' })
+    expect(none.onHighlight).not.toHaveBeenCalled()
   })
 
   it('keeps names in a fixed, truncating column so the bars line up, with the full name in the title', () => {

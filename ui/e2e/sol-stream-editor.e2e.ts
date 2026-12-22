@@ -28,9 +28,13 @@ const node = (id: number, name: string, kind: string, element: number | null, co
  */
 function examplesFor(query: string) {
   const at = (needle: string) => { const i = query.indexOf(needle); return i < 0 ? 0 : i }
-  const row = (label: string | null, kind: string, element: number, start: number, len: number) => ({
-    label, gap: kind === 'gap', count: 1, kind, element, sourceStart: start, sourceEnd: start + len,
-    medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: kind === 'gap',
+  const row = (label: string | null, kind: string, element: number, start: number, len: number, reached: number) => ({
+    label, gap: kind === 'gap', count: 2, kind, element, sourceStart: start, sourceEnd: start + len,
+    medianOriginalMs: null, p90OriginalMs: null, reached, optional: kind === 'gap',
+  })
+  const edge = (kind: string, count: number, reached: number) => ({
+    label: null, gap: false, count, kind, element: null, sourceStart: null, sourceEnd: null,
+    medianOriginalMs: null, p90OriginalMs: null, reached, optional: true,
   })
   const o1 = {
     entityId: 'o-1', events: ['search', 'view', 'view', 'paid'], tags: {}, matched: true, truncated: false,
@@ -50,7 +54,8 @@ function examplesFor(query: string) {
   }
   return {
     totalSequences: 10, entityTotal: 250, matchedSequences: 2,
-    model: [row('search', 'tag', 0, at('search'), 6), row(null, 'gap', 1, at('*'), 1), row('paid', 'tag', 2, at('paid'), 4)],
+    model: [edge('prefix', 1, 10), row('search', 'tag', 0, at('search'), 6, 7), row(null, 'gap', 1, at('*'), 1, 7),
+      row('paid', 'tag', 2, at('paid'), 4, 2), edge('suffix', 0, 2)],
     examples: [o1, o2],
     originalTotalMs: 7000, replayedTotalMs: 7000, matchOperation: 1, next: [],
     sunburst: {
@@ -427,3 +432,37 @@ test('rows: marks, header and split pieces', async ({ page }) => {
   await expect(canvas).toHaveAttribute('data-marks', 'bars')
 })
 
+test('model: chain, drop-off and step highlight', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  const model = page.getByRole('list', { name: 'Sequence model' })
+  const steps = model.getByRole('listitem')
+  await expect(steps).toHaveCount(7)
+  await expect(steps.nth(0)).toContainText('All')
+  await expect(steps.nth(1)).toContainText('in 50% of matches')
+  await expect(steps.nth(2)).toContainText('70%')
+  await expect(steps.nth(3)).toContainText('Unnamed')
+  await expect(steps.nth(3)).toContainText('in 100% of matches')
+  await expect(steps.nth(4)).toContainText('20%')
+  await expect(steps.nth(4)).toContainText('(\u221250 pts)')
+  await expect(steps.nth(6)).toContainText('Matched')
+
+  const rows = page.getByTestId('sequence-root')
+  const paid = model.getByRole('button', { name: 'paid', exact: true })
+  await expect(rows).not.toHaveAttribute('data-highlight')
+  await paid.click()
+  await expect(paid).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveAttribute('data-highlight', '2')
+  await page.getByRole('tab', { name: 'Barcode' }).click()
+  await expect(rows).toHaveAttribute('data-highlight', '2')
+  await page.getByRole('tab', { name: 'Paths' }).click()
+  await expect(page.getByTestId('sunburst-root')).toHaveAttribute('data-highlight', '2')
+
+  // Prefix from the keyboard, then Escape in the panel clears it.
+  await model.getByRole('button', { name: 'Prefix', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('sunburst-root')).toHaveAttribute('data-highlight', 'prefix')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('sunburst-root')).not.toHaveAttribute('data-highlight')
+})

@@ -1,6 +1,7 @@
-import { useId } from 'react'
+import { useId, type CSSProperties } from 'react'
 import type { SolModelRow } from '../../api/client'
 import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
+import type { StepHighlight } from '../stream/sequenceLayout'
 import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
 import { NO_POSITION_REASON, STALE_REASON, elementRefFor, isStale, type MenuContext } from './elementMenus'
@@ -13,6 +14,9 @@ export interface SequenceModelPanelProps {
   tagColors: Record<string, SolTagColor>
   onEdit(edit: SolEdit): void
   onTiming(target: ElementRef | 'PREFIX' | 'SUFFIX', scope: TimingScope, rule?: TimingRule['kind']): void
+  /** The step drawn highlighted in the result tabs; its name button is pressed. */
+  highlight: StepHighlight | null
+  onHighlight(h: StepHighlight | null): void
 }
 
 const NOT_MATCHED_WHY = 'These sequences had every step but failed the if condition, the end of the pattern or a later operation'
@@ -22,7 +26,7 @@ const BAR_WIDTH = 72
 const COUNT_WIDTH = 48
 const secondary = { color: 'var(--ink-secondary)' }
 
-export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: SequenceModelPanelProps) {
+export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight, onHighlight }: SequenceModelPanelProps) {
   const uid = useId()
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
@@ -70,10 +74,18 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
   }
 
   return (
-    <ul aria-label="Sequence model" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2 }}>
+    <ul aria-label="Sequence model" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2 }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && highlight !== null) onHighlight(null) }}>
       {steps.map((step, i) => {
         const { row, reach } = step
         const color = (row?.label && tagColors[row.label]) || SOL_NEUTRAL
+        const target: StepHighlight | null = row === null ? null
+          : row.kind === 'prefix' || row.kind === 'suffix' ? row.kind : row.element
+        const pressed = target !== null && target === highlight
+        const nameStyle: CSSProperties = {
+          width: NAME_WIDTH, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          fontFamily: step.kind === 'tag' ? 'var(--font-mono)' : undefined,
+        }
         const timing = row && row.medianOriginalMs !== null && row.p90OriginalMs !== null
           ? `median ${compactDuration(row.medianOriginalMs)} · p90 ${compactDuration(row.p90OriginalMs)}` : null
         // the last step before Matched that shows a reach (All always does)
@@ -85,10 +97,10 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
             {i > 0 && <div aria-hidden style={{ ...secondary, lineHeight: 1, marginBottom: 2 }}>↓</div>}
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 }}>
               <span aria-hidden style={{ width: 8, height: 8, background: row ? color.strong : undefined, flex: 'none' }} />
-              <span title={row ? step.name : undefined} style={{
-                width: NAME_WIDTH, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                fontFamily: step.kind === 'tag' ? 'var(--font-mono)' : undefined,
-              }}>{step.name}</span>
+              {target === null
+                ? <span title={row ? step.name : undefined} style={nameStyle}>{step.name}</span>
+                : <button type="button" className="sm-step" title={step.name} aria-pressed={pressed} style={nameStyle}
+                    onClick={() => onHighlight(pressed ? null : target)}>{step.name}</button>}
               {reach && <>
                 <span style={{ width: 36, textAlign: 'right', flex: 'none' }}>{`${reach.percent}%`}</span>
                 <span aria-hidden style={{ width: BAR_WIDTH, height: 8, flex: 'none', background: SOL_NEUTRAL.wash }}>
