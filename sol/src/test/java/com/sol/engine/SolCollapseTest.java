@@ -89,6 +89,19 @@ class SolCollapseTest {
         assertTrue(r.matched());
     }
 
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({
+            "x x b x x x c",
+            "a a b x x x c",   // only the last sequence matches
+            "x x x b a a a"})  // only the first sequence matches
+    void tagsOverSeveralSequencesShrinkWithTheOneThatMatched(String seq) {
+        String spec = seq.replace(" ", "@0 ") + "@0";
+
+        SolResult r = run("match split X(b)\nmatch A(x)+\ncollapse x", events(spec));
+
+        assertEquals(List.of(0, 1), range(r.tags().get("A")));
+    }
+
     @Test
     void worksWithinEachPiece() {
         SolResult r = run("match split B(b)\ncollapse x", events("x@0 x@1 b@2 x@3 x@4 b@5"));
