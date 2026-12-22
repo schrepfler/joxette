@@ -13,7 +13,7 @@
  *   - With field hints ({@link setSolHints}): each event's own fields and values, and notes (see `sol-hints.ts`)
  */
 
-import { StreamLanguage, LanguageSupport } from '@codemirror/language'
+import { StreamLanguage, LanguageSupport, type StringStream } from '@codemirror/language'
 import {
   autocompletion,
   type CompletionContext,
@@ -25,7 +25,7 @@ import { hoverTooltip, type Tooltip } from '@codemirror/view'
 import { StateEffect, StateField, type EditorState } from '@codemirror/state'
 import type { SolHints, SolIndexField } from '../api/client'
 import { hintNotes, hintedFields, hintedValues, usableHints } from './sol-hints'
-import { eventTextStart, inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
+import { collapseCanStart, collapseEventTokens, collapseNameStart, eventTextStart, inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
 
@@ -72,6 +72,7 @@ const FUNCTION_SIGS: Record<string, FnSig> = {
   least:          { params: ['a', 'b'],                      returns: 'any',      desc: 'Smaller of two values, element-wise' },
   greatest:       { params: ['a', 'b'],                      returns: 'any',      desc: 'Larger of two values, element-wise' },
   after:          { params: ['Tag'],                         returns: 'events',   desc: "Events after the tag's last event" },
+  before:         { params: ['Tag'],                         returns: 'events',   desc: "Events before the tag's first event" },
   flatten:        { params: ['array'],                       returns: 'array',    desc: 'Flatten nested arrays one level' },
 }
 const FUNCTIONS = Object.keys(FUNCTION_SIGS)
@@ -84,40 +85,56 @@ function fnDetail(name: string): string {
 
 // ── Stream language (tokeniser) ────────────────────────────────────────────────
 
-const solStreamLanguage = StreamLanguage.define<{ inString: boolean }>({
+/** `goesOn`: the last token leaves a pattern or a list open, so the next line starts no statement. */
+interface StreamState { inString: boolean; goesOn: boolean }
+
+/** `collapse` is a keyword only where it starts a statement; elsewhere it is a name. */
+function isCollapseStatement(stream: StringStream, state: StreamState): boolean {
+  return stream.current() === 'collapse' && !state.goesOn && stream.string.slice(0, stream.start).trim() === ''
+    && /^[ \t]+(?:'|[^ \t()[\]{},.^*+?/=<>\-|:])/.test(stream.string.slice(stream.pos))
+}
+
+function readToken(stream: StringStream, state: StreamState): string | null {
+  if (state.inString) {
+    if (stream.skipTo("'")) { stream.next(); state.inString = false }
+    else stream.skipToEnd()
+    return 'string'
+  }
+  if (stream.peek() === "'") {
+    stream.next(); state.inString = true
+    if (stream.skipTo("'")) { stream.next(); state.inString = false }
+    else stream.skipToEnd()
+    return 'string'
+  }
+  if (stream.match('//')) { stream.skipToEnd(); return 'comment' }
+  if (stream.match(/^-?\d+(\.\d+)?(ms|min|h|d|w|s)?/)) return 'number'
+  if (stream.match('>>')) return 'operator'
+  if (stream.match(/^[*+?^|]/)) return 'operator'
+  if (stream.match(/^[<>!=]=?/)) return 'operator'
+  if (stream.match(/^[-+*/^]/)) return 'operator'
+  if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
+    const word = stream.current()
+    if (KEYWORDS.includes(word.toLowerCase()) || isCollapseStatement(stream, state)) return 'keyword'
+    if (FUNCTIONS.includes(word.toLowerCase()))   return 'builtin'
+    if (IMPLICIT_TAGS.includes(word))             return 'typeName'
+    if (/^[A-Z]/.test(word))                      return 'typeName'
+    return 'variableName'
+  }
+  if (stream.match(/^[()[\]{},.:@$]/)) return 'punctuation'
+  stream.next()
+  return null
+}
+
+const solStreamLanguage = StreamLanguage.define<StreamState>({
   name: 'sol',
-  startState: () => ({ inString: false }),
+  startState: () => ({ inString: false, goesOn: false }),
 
   // A doubled quote closes and reopens the string, which reads as one string token.
   token(stream, state) {
-    if (state.inString) {
-      if (stream.skipTo("'")) { stream.next(); state.inString = false }
-      else stream.skipToEnd()
-      return 'string'
-    }
-    if (stream.peek() === "'") {
-      stream.next(); state.inString = true
-      if (stream.skipTo("'")) { stream.next(); state.inString = false }
-      else stream.skipToEnd()
-      return 'string'
-    }
-    if (stream.match('//')) { stream.skipToEnd(); return 'comment' }
-    if (stream.match(/^-?\d+(\.\d+)?(ms|min|h|d|w|s)?/)) return 'number'
-    if (stream.match('>>')) return 'operator'
-    if (stream.match(/^[*+?^|]/)) return 'operator'
-    if (stream.match(/^[<>!=]=?/)) return 'operator'
-    if (stream.match(/^[-+*/^]/)) return 'operator'
-    if (stream.match(/^[A-Za-z_][A-Za-z0-9_]*/)) {
-      const word = stream.current()
-      if (KEYWORDS.includes(word.toLowerCase()))    return 'keyword'
-      if (FUNCTIONS.includes(word.toLowerCase()))   return 'builtin'
-      if (IMPLICIT_TAGS.includes(word))             return 'typeName'
-      if (/^[A-Z]/.test(word))                      return 'typeName'
-      return 'variableName'
-    }
-    if (stream.match(/^[()[\]{},.:@$]/)) return 'punctuation'
-    stream.next()
-    return null
+    const style = readToken(stream, state)
+    const text = stream.current().trim()
+    if (text && style !== 'comment') state.goesOn = /^(?:>>|[|,(]|match|split)$/.test(text)
+    return style
   },
 
   languageData: {
@@ -140,7 +157,7 @@ const hintsOf = (state: EditorState) => usableHints(state.field(solHintsField, f
 
 type CursorCtx =
   | 'match-pattern'   // after match / >> / | — wants event type names
-  | 'event-type'      // inside a tag's binding parens, e.g. `B(` — wants only event types
+  | 'event-type'      // inside a tag's binding parens, e.g. `B(`, or after `collapse` — wants only event types
   | 'tag-field'       // after Tag. or SEQ. etc. — wants bare field names
   | 'expression'      // after if/filter/set/=/operator — wants functions, tags, index fields
   | 'param-ref'       // after `$` — wants declared `param` names
@@ -154,6 +171,8 @@ function openTagField(text: string): { tag: string; tagStart: number; tagEnd: nu
 }
 
 export function detectContext(beforeCursor: string): CursorCtx {
+  if (collapseNameStart(beforeCursor, beforeCursor.length) !== null) return 'event-type'
+
   // Quoted text and comments blanked; strip trailing whitespace
   const text = maskSol(beforeCursor).trimEnd()
 
@@ -189,6 +208,9 @@ const FUNCTION_COMPLETIONS: Completion[] = FUNCTIONS.map(f => ({
   detail: fnDetail(f),
   boost: 0,
 }))
+
+/** Offered only where it starts a statement, unlike the other keywords. */
+const COLLAPSE_COMPLETION: Completion = { label: 'collapse', type: 'keyword', detail: 'keep the first of each run of an event' }
 
 const TAG_COMPLETIONS: Completion[] = IMPLICIT_TAGS.map(t => ({
   label: t, type: 'constant', detail: 'implicit tag', boost: 2,
@@ -239,7 +261,7 @@ export const OPERATOR_COMPLETIONS: Completion[] = [
 
 const RECIPE_SNIPPETS: Completion[] = [
   { label: 'match A >> * >> B',      type: 'text', detail: 'funnel pattern',   apply: 'match A(event_a) >> * >> B(event_b)' },
-  { label: 'match split Session()+', type: 'text', detail: 'sessionize',       apply: 'match split Session()+\nif duration(Session[-1], SUFFIX[0]) > 30min' },
+  { label: 'match split E()',        type: 'text', detail: 'sessionize',       apply: 'match split E()\nif E[0].dt > 30min' },
   { label: 'filter MATCHED',         type: 'keyword', detail: 'keep matched only' },
   { label: 'filter not MATCHED',     type: 'keyword', detail: 'keep unmatched only' },
   { label: 'set SEQ.label = ',       type: 'text', detail: 'add dimension' },
@@ -298,9 +320,9 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     const typeCompletions = types.completions
     const within = enclosing(doc, ctx.pos)
     if (within) {
-      // Inside quotes only an event name of a pattern, or the value of a field with hints, is completed.
+      // Inside quotes only an event name of a pattern or `collapse`, or the value of a field with hints, is completed.
       if (within.kind !== 'string') return null
-      const quoted = inPattern(doc, within.start) ? typeCompletions
+      const quoted = inPattern(doc, within.start) || collapseNameStart(doc, within.start) !== null ? typeCompletions
         : hints ? hintedValues(hints, doc, within.start + 1, true)?.options ?? [] : []
       if (quoted.length === 0) return null
       // A closed name is replaced up to its closing quote, unless what follows the cursor looks like the query
@@ -393,6 +415,9 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
         break
     }
 
+    if (ctxKind !== 'tag-field' && /(?:^|\n)[ \t]*$/.test(doc.slice(0, from)) && collapseCanStart(doc, from)) {
+      pool = [...pool, COLLAPSE_COMPLETION]
+    }
     if (!offerTypes) pool = pool.filter(c => !typeCompletions.includes(c))
     const filtered = [...valueOptions, ...text
       ? pool.filter(c => c.label.toLowerCase().includes(text.toLowerCase()))
@@ -471,9 +496,9 @@ export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: 
     diagnostics.push({ from: pos, to: pos + 1, severity: 'error', message: `Unclosed '${ch}'` })
   }
 
-  // 2. Unknown event type names in MATCH patterns (only if we have real data)
+  // 2. Unknown event type names in MATCH patterns and after `collapse` (only if we have real data)
   if (typesKnown) {
-    for (const t of patternEventTokens(doc)) {
+    for (const t of [...patternEventTokens(doc), ...collapseEventTokens(doc)]) {
       const name = unquoted(t)
       if (t.unclosed || typeSet.has(name.toLowerCase())) continue
       // an event without a message type is named by its topic, which only the hints list

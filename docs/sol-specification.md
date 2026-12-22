@@ -335,9 +335,10 @@ After splitting:
 // Split before every occurrence of event1
 match split event1
 
-// Sessionization: split when gap between session events exceeds 1 hour
-match split Session()+
-  if duration(Session[-1], SUFFIX[0]) > 1h
+// Split where the gap to the previous event exceeds 1 hour. The event after
+// the gap is the match, so it ends the earlier piece
+match split E()
+  if E[0].dt > 1h
 
 // Split on every event (one sub-sequence per event)
 match split Event()
@@ -504,25 +505,8 @@ combine
 
 ```
 // Count how many times event occurred
-match split event
-combine count_event = max(split_index)
-
-// Rename events then re-merge
-match split Event(event1)
-set Event.name = 'renamed_event'
-combine
-
-// Deduplicate: keep first occurrence of each event name
-match split Events()
-  if Events.name not in PREFIX.name
-replace SEQ with Events
-combine
-
-// Deduplicate: keep last occurrence of each event name
-match split Events()
-  if Events.name not in SUFFIX.name
-replace SEQ with Events
-combine
+match split E(event)
+combine count_event = SEQ.split_count
 ```
 
 ---
@@ -691,7 +675,7 @@ Duration literals: `5.5s`, `10min`, `1h`, `7d`, `52w` (units `ms`, `s`, `min`, `
 
 | Function | Description |
 |----------|-------------|
-| `duration(tag1, tag2)` | Shorthand: `tag2[-1].ts - tag1[0].ts` |
+| `duration(tag1, tag2)` | Shorthand: `tag2[0].ts - tag1[0].ts` |
 | `now()` | Current timestamp |
 | `date(ts)` | Returns `YYYY-MM-DD` string |
 | `time(ts)` | Returns `HH:MM:SS.XXX` string |
@@ -802,12 +786,13 @@ Built-ins (read-only):
 
 ```sol
 // How many times did checkout happen per user?
-match split checkout
-combine checkout_count = max(split_index)
+match split E(checkout)
+combine checkout_count = SEQ.split_count
 
-// Find sessions (gap > 30 min), label each session
-match split Session()+
-  if duration(Session[-1], SUFFIX[0]) > 30min
+// Split where the gap to the previous event exceeds 30 min (the event after
+// the gap ends the earlier piece)
+match split E()
+  if E[0].dt > 30min
 
 // All sequences where a purchase followed a search within 5 minutes
 match Search(search) >> * >> Buy(purchase)
@@ -819,10 +804,8 @@ match Login(login) >> * >> FirstPurchase(purchase)
 set time_to_purchase = duration(Login, FirstPurchase)
 filter MATCHED
 
-// Remove duplicate consecutive events (keep last of each run)
-match split A(event){2,}
-replace A with A[-1]
-combine
+// Remove duplicate consecutive events (keep first of each run)
+collapse event
 
 // Keep only sequences that contain event X but NOT event Y
 match start >> (^event_y)* >> event_x >> * >> end

@@ -18,6 +18,8 @@ import {
   removeFromPattern,
   renameTag,
   freeParamName,
+  scanSol,
+  statements,
   setDefaultsEdit,
   solString,
   timingEdit,
@@ -337,6 +339,29 @@ describe('appendLine', () => {
   });
 });
 
+describe('statements', () => {
+  const keywords = (q: string) => statements(q, scanSol(q)).map((s) => s.keyword);
+
+  it.each([
+    'match a\ncollapse x',
+    "match a\n  collapse 'x.y'",
+    'match a\ncollapse filter_2',
+    'match a // then >>\ncollapse x',
+  ])('reads collapse at a line start in %j', (q) => expect(keywords(q)).toEqual(['match', 'collapse']));
+
+  it.each([
+    ['match a >>\ncollapse >> b', ['match']],
+    ['match A(a |\ncollapse b)', ['match']],
+    ['match A(a,\ncollapse b)', ['match']],
+    ['match A(\ncollapse b)', ['match']],
+    ['match\ncollapse if x', ['match']],
+    ['match split\ncollapse if x', ['match']],
+    ['match\ncollapse\nfilter MATCHED', ['match', 'filter']],
+    ['match split a\ncombine\ncollapse = 1', ['match', 'combine']],
+    ['match a collapse x', ['match']],
+  ])('reads no collapse statement in %j', (q, expected) => expect(keywords(q)).toEqual(expected));
+});
+
 describe('renameTag', () => {
   it('renames every use, not literals or event names', () => {
     const q = "match A(x) >> *\nset A.pace = 0s\nset after(A).pace = 1s\nfilter 'A' in SEQ.name";
@@ -348,6 +373,16 @@ describe('renameTag', () => {
   it('leaves an event of the same spelling and comments alone', () => {
     const q = 'match A(A) >> * // A here\nset A.pace = 0s';
     expect(apply(q, renameTag(q, 'A', 'B'))).toBe('match B(A) >> * // A here\nset B.pace = 0s');
+  });
+
+  it('leaves the event a collapse names alone', () => {
+    const q = 'match X(a)\ncollapse X';
+    expect(apply(q, renameTag(q, 'X', 'Y'))).toBe('match Y(a)\ncollapse X');
+  });
+
+  it.each(['after', 'before'])('renames inside %s(X)', (fn) => {
+    const q = `match X(a)\nset ${fn}(X).pace = 0s\nfilter length(${fn}(X)) > 0\nreplace ${fn}(X) with null`;
+    expect(apply(q, renameTag(q, 'X', 'Y'))).toBe(q.replace('X(a)', 'Y(a)').replaceAll('(X)', '(Y)'));
   });
 
   it.each([

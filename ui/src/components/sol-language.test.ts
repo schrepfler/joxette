@@ -272,6 +272,82 @@ describe('solDiagnostics', () => {
   })
 })
 
+describe('collapse and before', () => {
+  const TYPES = ['home', 'orders.events', 'filter', 'collapse']
+  const complete = (doc: string) => {
+    const state = EditorState.create({ doc })
+    return makeCompletionProvider(TYPES, [])(new CompletionContext(state, doc.length, true)) as CompletionResult | null
+  }
+  const labels = (doc: string) => complete(doc)?.options.map(o => o.label) ?? []
+
+  it.each(['match a\ncollapse ', 'match a\ncollapse ho', "match a\ncollapse '", 'collapse '])(
+    'offers only the event types in %j', doc => {
+      expect(labels(doc)).toEqual(doc.endsWith('ho') ? ['home'] : TYPES)
+    })
+
+  it.each([
+    ['match a\ncollapse ord', 'orders.events', "'orders.events'"],
+    ['match a\ncollapse fil', 'filter', "'filter'"],
+    ['match a\ncollapse col', 'collapse', 'collapse'],
+    ['match a\ncollapse orders.ev', 'orders.events', "'orders.events'"],
+    ["match a\ncollapse 'ord", 'orders.events', "orders.events'"],
+  ])('completes %j with %s written as %s', (doc, label, apply) => {
+    const result = complete(doc)!
+    expect(result.options.find(o => o.label === label)?.apply).toBe(apply)
+    expect(result.from).toBe(doc.indexOf('\n') + (doc.includes("'") ? 11 : 10))
+  })
+
+  it("offers the event types inside the quotes of a collapse after another statement", () => {
+    expect(labels("filter MATCHED\ncollapse '")).toEqual(TYPES)
+  })
+
+  it.each(['match a\n', 'match a\ncoll'])('offers collapse where a statement starts: %j', doc => {
+    expect(complete(doc)?.options.filter(o => o.label === 'collapse').map(o => o.type)).toContain('keyword')
+  })
+
+  it.each(['match a >> coll', 'filter coll', 'match a >>\ncoll'])('not elsewhere: %j', doc => {
+    expect(complete(doc)?.options.filter(o => o.type === 'keyword').map(o => o.label) ?? []).not.toContain('collapse')
+  })
+
+  it.each([
+    ['collapse x', 'collapse', 'keyword'],
+    ["  collapse 'x.y'", 'collapse', 'keyword'],
+    ['match a >> collapse', 'collapse', 'variableName'],
+    ['collapse = 1', 'collapse', 'variableName'],
+    ['before(A)', 'before', 'variableName.standard'], // CodeMirror's name for a builtin
+  ])('highlights %j: %s as %s', (doc, word, token) => {
+    const state = EditorState.create({ doc, extensions: [solLanguage()] })
+    const node = ensureSyntaxTree(state, doc.length, 5000)!.resolveInner(doc.indexOf(word), 1)
+    expect(node.name).toBe(token)
+  })
+
+  it('offers before( with its description', () => {
+    const option = complete('match A(home)\nfilter bef')!.options.find(o => o.label === 'before()')!
+    expect(option.apply).toBe('before(')
+    expect(option.detail).toBe("before(Tag): events — Events before the tag's first event")
+  })
+
+  it.each([
+    ['match home\ncollapse nope', 'nope'],
+    ["match home\ncollapse 'no.pe'", "'no.pe'"],
+  ])('warns about the unknown event in %j', (doc, text) => {
+    const hints: SolHints = { sampledPerEvent: 200, events: [{ name: 'home', sampled: 1, fields: [] }], eventsCut: false }
+    const [d, ...rest] = solDiagnostics(doc, TYPES, [], hints)
+    expect(rest).toEqual([])
+    expect(doc.slice(d.from, d.to)).toBe(text)
+    expect(d.message).toContain('Unknown event type')
+  })
+
+  it("finds nothing wrong in a known event after collapse", () => {
+    expect(solDiagnostics("match home\ncollapse 'orders.events'", TYPES, [])).toEqual([])
+  })
+
+  it('writes the sessionize snippet with an index on its tag', () => {
+    const snippet = complete('')!.options.find(o => o.detail === 'sessionize')!
+    expect(snippet.apply).toBe('match split E()\nif E[0].dt > 30min')
+  })
+})
+
 describe('declaredParams', () => {
   it('ignores param lines inside text and comments', () => {
     expect(declaredParams("param a = 'x\nparam b = 1'\n// param c = 1\nparam d = 2")).toEqual(['a', 'd'])

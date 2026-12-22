@@ -117,7 +117,7 @@ const KEYWORDS = new Set([
 const IMPLICIT = new Set(['PREFIX', 'SUFFIX', 'MATCHED', 'SEQ']);
 export const RESERVED_DIMS = new Set(['name', 'ts', 'topic', 'partition', 'offset', 'recorded_at', 'key', 'entity_id', 'message_type', 'dt', 'pace']);
 const FUNCTIONS = new Set([
-  'after', 'abs', 'all', 'any', 'array_extract', 'array_position', 'array_remove', 'array_to_string', 'avg',
+  'after', 'before', 'abs', 'all', 'any', 'array_extract', 'array_position', 'array_remove', 'array_to_string', 'avg',
   'ceiling', 'coalesce', 'concat', 'date', 'datepart', 'datetime', 'duration', 'edit_distance', 'flatten',
   'floor', 'geo_area', 'geo_centroid', 'geo_contains', 'geo_distance', 'geo_intersection', 'geo_overlap',
   'greatest', 'if', 'least', 'length', 'log', 'lower', 'max', 'min', 'now', 'position', 'rand',
@@ -150,12 +150,26 @@ export interface Statement {
   toks: Tok[]; // comments removed
 }
 
+/** After one of these a pattern or a list goes on, on the next line too. */
+const GOES_ON = new Set(['>>', '|', ',', '(']);
+
+/**
+ * Whether `code[i]` starts a `collapse` statement. `collapse` is also a name, of an event, a tag or a dimension, so unlike
+ * the keywords it needs a name after it on its line, and doesn't start one where the line before goes on.
+ */
+function startsCollapse(query: string, code: Tok[], i: number): boolean {
+  const [before, prev, t, next] = [code[i - 2], code[i - 1], code[i], code[i + 1]];
+  if (t.text !== 'collapse' || next === undefined || next.kind === 'punct' || query.slice(t.end, next.start).includes('\n')) return false;
+  const opensPattern = prev?.text === 'match' || (prev?.text === 'split' && before?.text === 'match');
+  return !opensPattern && !GOES_ON.has(prev?.text);
+}
+
 export function statements(query: string, toks: Tok[]): Statement[] {
   const out: Statement[] = [];
-  for (const t of toks) {
-    if (t.kind === 'comment') continue;
+  const code = toks.filter((t) => t.kind !== 'comment');
+  for (const [i, t] of code.entries()) {
     const lineStart = query.slice(query.lastIndexOf('\n', t.start - 1) + 1, t.start).trim() === '';
-    if (t.kind === 'ident' && STATEMENT_KEYWORDS.has(t.text) && lineStart) {
+    if (t.kind === 'ident' && lineStart && (STATEMENT_KEYWORDS.has(t.text) || startsCollapse(query, code, i))) {
       out.push({ keyword: t.text, toks: [t] });
     } else if (out.length > 0) {
       out[out.length - 1].toks.push(t);
@@ -295,6 +309,20 @@ export function solString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+/** Whether a `collapse` statement can start at `pos`, the first text of its line. */
+export function collapseCanStart(query: string, pos: number): boolean {
+  const probe = `${query.slice(0, pos)}collapse x`;
+  const st = statements(probe, scanSol(probe)).at(-1);
+  return st?.keyword === 'collapse' && st.toks[0].start === pos;
+}
+
+/** Where the event name that `pos` is typing after `collapse` starts (`pos` itself when nothing is typed yet), or null. */
+export function collapseNameStart(query: string, pos: number): number | null {
+  const lineStart = query.lastIndexOf('\n', pos - 1) + 1;
+  const m = /^([ \t]*)collapse[ \t]+(?=(?:'[^']*|[^ \t']*)$)/.exec(query.slice(lineStart, pos));
+  return m && collapseCanStart(query, lineStart + m[1].length) ? lineStart + m[0].length : null;
+}
+
 /** Whether `pos` lies in the pattern of a `match` (before its condition and the next statement). */
 export function inPattern(query: string, pos: number): boolean {
   const before = query.slice(0, pos);
@@ -304,9 +332,12 @@ export function inPattern(query: string, pos: number): boolean {
 
 /**
  * Where the unquoted event text before `pos` starts: the first character after the last `>>`, `|`, `,`, `(`, `^` or the
- * `match [split]` of the pattern `pos` is in (`pos` itself when nothing is typed yet). Null outside a pattern.
+ * `match [split]` of the pattern `pos` is in, or after its `collapse` (`pos` itself when nothing is typed yet). Null outside
+ * a pattern and a `collapse`.
  */
 export function eventTextStart(query: string, pos: number): number | null {
+  const collapsed = collapseNameStart(query, pos);
+  if (collapsed !== null) return collapsed;
   if (!inPattern(query, pos)) return null;
   const before = query.slice(0, pos);
   const { toks } = statements(before, scanSol(before)).at(-1)!;
@@ -330,6 +361,11 @@ export function patternEventTokens(query: string): Tok[] {
     found.push(...pe.toks.slice(open + 1, close < 0 ? undefined : close).filter(isName));
   }
   return found;
+}
+
+/** The tokens that name events after `collapse`, quoted ones included. */
+export function collapseEventTokens(query: string): Tok[] {
+  return statements(query, scanSol(query)).filter((st) => st.keyword === 'collapse').map((st) => st.toks[1]);
 }
 
 /**
@@ -364,7 +400,7 @@ export function patternTags(query: string): string[] {
 function tagTokens(query: string, name: string): Tok[] {
   const found: Tok[] = [];
   for (const st of statements(query, scanSol(query))) {
-    if (st.keyword === 'param') continue;
+    if (st.keyword === 'param' || st.keyword === 'collapse') continue; // no tags: `collapse` names an event
     const [pFrom, pTo] = st.keyword === 'match' ? patternRange(st) : [0, 0];
     const stack: boolean[] = []; // true = a tag constructor's parens (its content is event names)
     st.toks.forEach((t, i) => {
