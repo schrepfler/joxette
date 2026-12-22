@@ -109,4 +109,11 @@ without fields. The request runs in the background, never blocks typing, and sta
 
 The endpoint does a little more than the timed statements: it reduces copies of a message to one, and reads the sizes
 first so that no statement returns more than 32 MB of values. On 1.5M synthetic rows in local files the first of these took
-the picking statement from 48 to 76 ms, warm. The endpoint itself was not timed on the fixture data here.
+the picking statement from 48 to 76 ms, warm.
+
+The endpoint through the service (90a5e75c, `local` profile, same fixture data): 7 events of 200 messages each, answer 63 KB.
+
+| Window | First request after a start (3 fresh starts) | Warm |
+|---|---|---|
+| 7 days | 3.27, 3.35, 3.34 s | median 0.66 s (n = 8, 0.64–0.74 s) |
+| none | not measured | 0.65 s |

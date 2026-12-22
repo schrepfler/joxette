@@ -561,18 +561,19 @@ that isn't listed may still exist.
   compares those as text). A null counts as present and never changes the kind; a field that is only null is `text`. An
   object is no field, its fields are.
 - **Values.** With at most 50 distinct values the 10 most common, by count then value, else a recent `example`. A text over
-  128 characters is counted but never returned, nor is a number SOL can't write (`NaN`, beyond a 64-bit integer, under
-  0.000001). `min` and `max` compare numbers as numbers and dates as time (UTC without an offset). Integers beyond 2^53 − 1
-  are texts.
+  128 characters is counted but never returned. `values` and `example` also leave out numbers SOL can't write (`NaN`, beyond
+  a 64-bit integer, closer to 0 than 0.000001), and an `example` is written without an exponent. `min` and `max` are the
+  range seen, so they may hold such numbers (never `NaN` or infinity); they compare numbers as numbers and dates as time
+  (UTC without an offset). Numbers in `values`, `min` and `max` are JSON numbers, which may have an exponent (`1.0E-4`);
+  integers beyond 2^53 − 1 are texts.
 - **Index fields.** The `ix_` fields of the topics the event's sampled messages came from, with their declared kind and
   `indexed: true`. One that reads the message value has the values SOL sees. One read from a header or the key has only
   name and kind (`present` and `distinct` are 0). A `timestamp` field has a range and an `example` but no `values`, because
   SOL holds it as a time, which equals no text.
 - **Cost.** It runs on the timeline's query threads, never on the shared connection, with one 10 s budget for all its
   statements (`503` past it): one picks the messages on the narrow columns and reads their sizes, then the values follow in
-  batches of at most 32 MB. Nothing is cached. Such statements took about 2.8 s cold and 0.34 s warm on 740k messages in
-  2,700 files:
-  `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
+  batches of at most 32 MB. Nothing is cached. On 740k messages in 2,700 files the first request
+  took about 3.3 s and later ones 0.66 s: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
 
 `404` for an unknown type; a type with nothing recorded has no events.
 

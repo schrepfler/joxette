@@ -56,7 +56,10 @@ public final class FieldHintSampler {
     public static final int MAX_VALUES = 10;
     /** Longer texts are counted by digest and never returned. */
     public static final int MAX_TEXT_CHARS = 128;
-    /** Paths counted before the {@link #MAX_FIELDS} most present are picked; the first ones seen, shallow ones first. */
+    /**
+     * Paths counted before the {@link #MAX_FIELDS} most present are picked, the first ones seen: this many top-level ones
+     * and this many nested ones, so an object keyed by id can't keep out a top-level field of older messages.
+     */
     private static final int MAX_CANDIDATES = 1000;
 
     private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
@@ -77,6 +80,8 @@ public final class FieldHintSampler {
     private final Set<String> topics = new TreeSet<>();
     private final Map<String, Stats> payload = new LinkedHashMap<>();
     private final Map<String, Stats> index = new HashMap<>();
+    private int topLevelCandidates;
+    private int nestedCandidates;
     private int sampled;
 
     /** @param indexFields topic → its indexed fields */
@@ -114,7 +119,7 @@ public final class FieldHintSampler {
             int depth = s.depth();
             if (depth > 0) {
                 Stats st = payload.get(s.name());
-                if (st == null && payload.size() < MAX_CANDIDATES) payload.put(s.name(), st = new Stats(depth));
+                if (st == null && admit(depth)) payload.put(s.name(), st = new Stats(depth));
                 if (st != null) st.add(node);
             }
             if (depth == MAX_DEPTH) continue;
@@ -128,6 +133,11 @@ public final class FieldHintSampler {
                 queue.add(new Step(s.name() + "[0]", node.get(0), depth + 1));
             }
         }
+    }
+
+    /** Takes a candidate's place, if one is left at its level. */
+    private boolean admit(int depth) {
+        return (depth == 1 ? topLevelCandidates++ : nestedCandidates++) < MAX_CANDIDATES;
     }
 
     private static boolean isHidden(String topLevelKey) {
@@ -286,10 +296,8 @@ public final class FieldHintSampler {
 
         private void count(Object value) {
             counts.merge(value, 1, Integer::sum);
-            if (example == null) {
-                Object v = json(value);
-                example = v == null ? null : v.toString();
-            }
+            // Always text, so what a number would read as in a mixed field doesn't matter.
+            if (example == null && isWritable(value, false)) example = plain(json(value));
         }
 
         /** False for what is only ever an object (or null): its fields are listed instead. */
@@ -368,6 +376,11 @@ public final class FieldHintSampler {
         if (n.abs().compareTo(BigDecimal.valueOf(MAX_SAFE_INTEGER)) <= 0) return n.longValueExact();
         String s = n.toBigIntegerExact().toString();
         return s.length() > MAX_TEXT_CHARS ? null : s;
+    }
+
+    /** A value as SOL text would have it: numbers without an exponent. */
+    private static String plain(Object json) {
+        return json instanceof Double d ? new BigDecimal(d.toString()).stripTrailingZeros().toPlainString() : json.toString();
     }
 
     /** The moment an ISO date or date-time names (UTC when it has no offset), null for any other text. */

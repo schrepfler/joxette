@@ -174,6 +174,27 @@ class FieldHintSamplerTest {
         assertThat(h.example()).isEqualTo("v0");
     }
 
+    /** An example is text the editor may write into SOL, which reads no exponents and no integer beyond a long. */
+    @ParameterizedTest
+    @CsvSource({"1766412345.123,1766412345.123", "0.0001,0.0001", "-1766412345.5,-1766412345.5", "5.0,5", "1.5e10,15000000000",
+            "1e17,100000000000000000", "9007199254740993,9007199254740993", "1e-9,1000", "99999999999999999999,1000", "NaN,1000"})
+    void anExampleIsAPlainNumberSolCanRead(String newest, String example) {
+        List<String> values = new ArrayList<>(List.of(newest));
+        IntStream.range(1000, 1060).forEach(i -> values.add(String.valueOf(i)));
+        FieldHint h = f(values);
+        assertThat(h.values()).isEmpty();
+        assertThat(h.example()).isEqualTo(example);
+    }
+
+    /** The range says what was seen, so it also holds numbers SOL can't write. */
+    @Test
+    void aRangeIsNotLimitedToNumbersSolCanWrite() {
+        FieldHint h = f("1e-9", "99999999999999999999", "7");
+        assertThat(h.min()).isEqualTo(1e-9);
+        assertThat(h.max()).isEqualTo("99999999999999999999");
+        assertThat(h.values()).containsExactly(new ValueCount(7L, 1));
+    }
+
     @Test
     void numbersAreEqualByValueAsInSolAndKeepTheirType() {
         FieldHint h = f("5", "5.0", "10", "0.5", "null");
@@ -270,6 +291,17 @@ class FieldHintSamplerTest {
         assertThat(e.fields()).hasSize(100);
         assertThat(names(e).subList(0, 99)).allMatch(n -> n.startsWith("z"));
         assertThat(names(e).get(99)).isEqualTo("r0");
+    }
+
+    /** Neither an object keyed by id nor a message keyed by id hides the common fields of older messages. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"{\"byId\":{%s}} | {\"plan\":\"pro\"} | plan", "{%s} | {\"a\":{\"b\":1}} | a.b"})
+    void aNewMessageWithVeryManyPathsDoesNotHideCommonFields(String newest, String older, String name) {
+        String many = IntStream.range(0, 1500).mapToObj(i -> "\"id" + i + "\":1").reduce((x, y) -> x + "," + y).orElseThrow();
+        EventHints e = sample(List.of(newest.formatted(many), older, older, older));
+        assertThat(names(e).getFirst()).isEqualTo(name);
+        assertThat(field(e, name).present()).isEqualTo(0.75);
+        assertThat(e.fields()).hasSize(100);
     }
 
     // ---- index fields
