@@ -421,6 +421,11 @@ function tagTokens(query: string, name: string): Tok[] {
         stack.pop();
         return;
       }
+      // `X(@A)` copies the tag: one word inside the parentheses, the name after its `@`
+      if (st.keyword === 'replace' && t.text === `@${name}` && st.toks[i - 1]?.text === '(') {
+        found.push({ kind: 'ident', text: name, start: t.start + 1, end: t.end });
+        return;
+      }
       if (t.kind !== 'ident' || t.text !== name) return;
       if (stack.some(Boolean)) return;
       const prev = st.toks[i - 1];
@@ -468,6 +473,18 @@ export function stepName(pe: PatternEl): string | null {
   return parsed.tag ?? unquoted(parsed.bare!)
 }
 
+/** The tag an element goes by: its own, or a bare event's name; null for an anchor and an element without either. */
+export function boundName(pe: PatternEl): string | null {
+  const parsed = parseElement(pe.toks)
+  if (!parsed || parsed.anchor) return null
+  return parsed.tag ?? (parsed.bare ? unquoted(parsed.bare) : null)
+}
+
+/** A free tag to suggest for a group that has none. */
+export function suggestedGroupName(query: string): string {
+  return freshName('A', allNames(query))
+}
+
 /** What can stand before the name where a tag is used; a `.` or `[` after it is a use too. */
 const BEFORE_TAG_USE = new Set(['(', ',', 'replace', 'with', '>>'])
 
@@ -481,6 +498,7 @@ function bareTagUses(query: string, pe: PatternEl, name: string): Tok[] {
   const toks = scanSol(query).filter((t) => t.kind !== 'comment')
   return tagTokens(query, name).filter((t) => {
     if (t.start < pe.end || t.start >= nextMatch) return false
+    if (query[t.start - 1] === '@') return true
     const i = toks.findIndex((x) => x.start === t.start)
     return ['.', '['].includes(toks[i + 1]?.text) || BEFORE_TAG_USE.has(toks[i - 1]?.text)
   })

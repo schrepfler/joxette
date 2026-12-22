@@ -1,77 +1,32 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
-import type { SolBatchResult, SolRecipe, SolSequenceExample } from '../../api/client'
+import type { SolRecipe, SolSequenceExample } from '../../api/client'
 import { segmentAt, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
 import {
   addToPattern, describeElement, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
-  removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
+  removeFromPattern, type ElementRef, type SolEdit, type TimingScope,
 } from './solEdits'
-import { recipeItems, type RecipeClick } from './solRecipes'
+import {
+  isStale, NO_POSITION_REASON, NOOP, previewOf, STALE_REASON,
+  type MenuAction, type MenuContext, type MenuItem, type RecipeClick,
+} from './menuShared'
+import { recipeItems } from './solRecipes'
 
-export interface MenuContext { query: string; resultQuery: string | null; result: SolBatchResult; entityType: string }
-export type MenuAction =
-  | { type: 'edit'; edit: SolEdit }
-  | { type: 'timing'; target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope }
-  | { type: 'rename'; el: ElementRef }
-  | { type: 'fold'; element: number; folded: boolean }
-  | { type: 'foldEdge'; edge: SeqEdge; folded: boolean }
-  | { type: 'open-message'; entityId: string; index: number }
-  | { type: 'open-entity'; entityId: string }
-  | { type: 'replay-entity'; entityId: string }
-  /** A recipe with blanks to fill, and what it was picked on. */
-  | { type: 'recipe'; recipe: SolRecipe; click: RecipeClick }
-  | { type: 'manage-recipes' }
-  /** `row`: the laid row the menu opened on; `example`: the example it shows. */
-  | { type: 'show-in'; tab: 'barcode' | 'paths'; element: number | null; row: number; example: number; segment: number }
-export interface MenuItem {
-  id: string
-  label: string
-  group: 'view' | 'sol' | 'recipe'
-  /** A recipe somebody saved, not a built-in one. */
-  saved?: boolean
-  preview?: string
-  disabledReason?: string
-  action: MenuAction
-}
+export { NO_POSITION_REASON, previewOf, STALE_REASON, isStale }
+export type { MenuAction, MenuContext, MenuItem }
 
 /** A menu item of the sunburst: the element items' actions plus zooming and filtering the examples. */
 export type SunMenuAction = MenuAction | { type: 'zoom'; id: number } | { type: 'filter-examples'; id: number }
 export interface SunMenuItem extends Omit<MenuItem, 'action'> { action: SunMenuAction }
 
-export const STALE_REASON = 'Preview is for an earlier query — wait for it to refresh'
-export const NO_POSITION_REASON = 'This element has no position in the query'
 export const NO_ELEMENT_GAP_REASON = 'This gap has no pattern element'
 const NOT_SINGLE_EVENT = 'SOL removes pattern elements, not single events'
-
-export const isStale = (ctx: MenuContext): boolean => ctx.resultQuery !== ctx.query
 
 export function elementRefFor(ctx: MenuContext, element: number): ElementRef | null {
   const row = ctx.result.model.find((r) => r.element === element)
   if (!row || row.sourceStart === null || row.sourceEnd === null) return null
   return { kind: row.kind === 'gap' ? 'gap' : 'tag', label: row.label, sourceStart: row.sourceStart, sourceEnd: row.sourceEnd }
 }
-
-function applyChanges(query: string, changes: TextChange[]): { text: string; at: number } {
-  let text = query
-  let delta = 0
-  const at = changes.length ? changes[0].from : 0
-  for (const c of [...changes].sort((a, b) => b.from - a.from)) text = text.slice(0, c.from) + c.insert + text.slice(c.to)
-  for (const c of changes) if (c.from < at) delta += c.insert.length - (c.to - c.from)
-  return { text, at: at + delta }
-}
-
-/** The SOL line an edit writes: the appended line when there is one, else the edited line. */
-export function previewOf(query: string, edit: SolEdit): string | undefined {
-  const appended = edit.changes.find((c) => c.insert.startsWith('\n'))
-  if (appended) return appended.insert.trim()
-  if (edit.changes.length === 0) return undefined
-  const { text, at } = applyChanges(query, edit.changes)
-  const start = text.lastIndexOf('\n', at - 1) + 1
-  const end = text.indexOf('\n', at)
-  return text.slice(start, end < 0 ? text.length : end).trim()
-}
-
-export const NOOP: MenuAction = { type: 'edit', edit: { changes: [] } }
 
 /** A SOL item from an edit or refusal; `rangeBased` items are disabled while the preview is stale. */
 export function solItem(id: string, label: string, ctx: MenuContext, rangeBased: boolean,

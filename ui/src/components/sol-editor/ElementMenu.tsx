@@ -32,10 +32,13 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
             <DropdownMenu.Group key={g.name}>
               {gi > 0 && <DropdownMenu.Separator style={{ height: 1, background: 'var(--rule)', margin: '4px 0' }} />}
               <DropdownMenu.Label style={{ padding: '2px 10px', fontSize: 11, color: 'var(--ink-secondary)' }}>{g.name}</DropdownMenu.Label>
-              {g.items.map((item) => (
+              {g.items.map((item) => {
+                // a reason that is all the item says is shown once
+                const why = item.disabledReason !== item.label ? item.disabledReason : undefined
+                return (
                 // A disabled item stays focusable (Radix would skip it) so keyboard and screen-reader users hear why.
                 <DropdownMenu.Item key={item.id} aria-disabled={item.disabledReason !== undefined ? true : undefined}
-                  aria-describedby={item.disabledReason !== undefined ? `${id}-${item.id}-why` : undefined}
+                  aria-describedby={why !== undefined ? `${id}-${item.id}-why` : undefined}
                   onSelect={(e) => { if (item.disabledReason !== undefined) e.preventDefault(); else onPick(item) }}
                   style={{ ...itemStyle, opacity: item.disabledReason ? 0.55 : 1, cursor: item.disabledReason ? 'not-allowed' : 'pointer' }}>
                   <span>
@@ -43,10 +46,11 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
                     {item.saved && <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}> saved</span>}
                   </span>
                   {item.disabledReason
-                    ? <span id={`${id}-${item.id}-why`} style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.disabledReason}</span>
+                    ? why && <span id={`${id}-${item.id}-why`} style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{why}</span>
                     : item.preview && <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-secondary)' }}>{item.preview}</code>}
                 </DropdownMenu.Item>
-              ))}
+                )
+              })}
             </DropdownMenu.Group>
           ))}
         </DropdownMenu.Content>

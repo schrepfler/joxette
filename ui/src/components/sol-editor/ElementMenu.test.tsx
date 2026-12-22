@@ -30,6 +30,17 @@ describe('ElementMenu', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('shows a reason that is the label once', async () => {
+    render(<ElementMenu items={[{ id: 'recipes-failed', label: "Recipes couldn't be loaded", group: 'recipe',
+      disabledReason: "Recipes couldn't be loaded", action: { type: 'manage-recipes' } }]}
+      anchor={new DOMRect(0, 0, 1, 1)} onPick={vi.fn()} onClose={vi.fn()} />)
+    await act(async () => {})
+    const item = screen.getByRole('menuitem')
+    expect(item.textContent).toBe("Recipes couldn't be loaded")
+    expect(item.getAttribute('aria-disabled')).toBe('true')
+    expect(item.hasAttribute('aria-describedby')).toBe(false)
+  })
+
   it('shows a Recipes group after SOL, with "saved" beside saved recipes', async () => {
     render(<ElementMenu items={[...items,
       { id: 'recipe-a', label: 'Start at B', group: 'recipe', action: { type: 'manage-recipes' } },

@@ -1,10 +1,12 @@
 // Recipes (`GET /sol-recipes`) as menu items: which ones a click offers, why one can't apply, and the lines it
 // appends to the query. Pure, like elementMenus.ts.
 import type { SolRecipe } from '../../api/client'
-import { isStale, NOOP, NO_POSITION_REASON, previewOf, STALE_REASON, type MenuContext, type MenuItem } from './elementMenus'
 import {
-  appendLine, eventTextStart, isRefusal, nameElement, patternEvent, patternsOf, scanSol, solString, statements, stepName,
-  type ElementRef, type PatternEl, type Refusal, type SolEdit, type Statement, type TextChange,
+  isStale, NO_POSITION_REASON, NOOP, previewOf, STALE_REASON, type MenuContext, type MenuItem, type RecipeClick,
+} from './menuShared'
+import {
+  appendLine, boundName, eventTextStart, isRefusal, nameElement, patternEvent, patternsOf, scanSol, solString, statements,
+  stepName, suggestedGroupName, type ElementRef, type PatternEl, type Refusal, type SolEdit, type Statement, type TextChange,
 } from './solEdits'
 
 /** A `{{name:type}}` blank of a template, as SolRecipe.java reads it. */
@@ -12,8 +14,7 @@ export const PLACEHOLDER = /\{\{\s*([A-Za-z_]\w*)\s*:\s*([A-Za-z]+)\s*\}\}/g
 
 type Target = ElementRef | 'PREFIX' | 'SUFFIX'
 
-/** What was clicked: the step (or PREFIX / SUFFIX), and the event of a chip. */
-export interface RecipeClick { place: 'tag' | 'gap' | 'prefix' | 'suffix' | 'row'; target: Target | null; event: string | null }
+export type { RecipeClick }
 /** A tag blank holds an element; every other blank holds SOL text, except `event`, which holds the event's name. */
 export type Fill = Record<string, Target | string>
 
@@ -61,6 +62,25 @@ export function recipeLabel(recipe: SolRecipe, query: string, click: RecipeClick
 
 const isSplit = (st: Statement) => st.keyword === 'match' && st.toks[1]?.text === 'split'
 
+/** Whether another element of `el`'s pattern goes by `name`, so that the name may not mean `el`. */
+function isShared(query: string, el: ElementRef, name: string, renamed: ReadonlyMap<number, string>): boolean {
+  const pattern = patternsOf(query).find((p) => p.some((pe) => holds(pe, el)))
+  return !!pattern?.some((pe) => !holds(pe, el) && (renamed.get(pe.start) ?? boundName(pe)) === name)
+}
+
+const sharedReason = (name: string) => `Another step is also named ${name}; rename one first`
+
+/** Why the clicked step itself can't be referred to by its name. */
+function unnameable(query: string, target: Target): string | null {
+  if (typeof target === 'string') return null
+  const pe = patternsOf(query).flat().find((e) => holds(e, target))
+  if (!pe) return null
+  if (pe.toks[0].text === '(') return `Give this group a name first: ${suggestedGroupName(query)}${pe.text}`
+  // a bare event gets a name of its own, a tag may already be another step's
+  const tag = pe.toks[1]?.text === '(' ? boundName(pe) : null
+  return tag !== null && isShared(query, target, tag, new Map()) ? sharedReason(tag) : null
+}
+
 /** Why the step `target` can't be referred to by a line appended to the query. */
 function lostStep(query: string, target: Target): string | null {
   const sts = statements(query, scanSol(query))
@@ -68,12 +88,12 @@ function lostStep(query: string, target: Target): string | null {
   const at = sts.reduce((found, st, i) => (st.keyword === 'match' && (typeof target === 'string'
     || (st.toks[0].start <= target.sourceStart && target.sourceStart < st.toks.at(-1)!.end)) ? i : found), -1)
   if (at < 0) return NO_POSITION_REASON
-  if (isSplit(sts[at])) return '`match split` leaves no steps to use'
+  if (isSplit(sts[at])) return 'match split leaves no steps to use'
   const later = sts.slice(at + 1).find((st) => st.keyword === 'match' || st.keyword === 'combine')
-  if (later) return `A later \`${isSplit(later) ? 'match split' : later.keyword}\` removes this step`
+  if (later) return `A later ${isSplit(later) ? 'match split' : later.keyword} removes this step`
   // the tags of a later match are one piece's, applied to every piece
   const joins = sts.slice(0, at).filter((st) => isSplit(st) || st.keyword === 'combine')
-  return joins.length > 0 && isSplit(joins.at(-1)!) ? 'The pieces of `match split` have no steps of their own' : null
+  return joins.length > 0 && isSplit(joins.at(-1)!) ? 'The pieces of match split have no steps of their own' : null
 }
 
 export function whyNot(recipe: SolRecipe, ctx: MenuContext, click: RecipeClick): string | null {
@@ -81,6 +101,8 @@ export function whyNot(recipe: SolRecipe, ctx: MenuContext, click: RecipeClick):
   if (tags.length > 0) {
     if (isStale(ctx)) return STALE_REASON
     if (click.target === null) return NO_POSITION_REASON
+    const unnamed = unnameable(ctx.query, click.target)
+    if (unnamed !== null) return unnamed
     if (tags.some((p) => !isTarget(p)) && stepsBefore(ctx.query, click.target).length === 0) return 'No step before this one'
     const lost = lostStep(ctx.query, click.target)
     if (lost !== null) return lost
@@ -110,6 +132,10 @@ export function fillRecipe(query: string, recipe: SolRecipe, click: RecipeClick,
     if (isRefusal(named)) return named
     names.set(el.sourceStart, named.tag!)
     changes.push(...named.changes)
+  }
+  for (const el of steps.values()) {
+    const name = names.get(el.sourceStart)!
+    if (isShared(query, el, name, names)) return { refused: sharedReason(name) }
   }
 
   const byName = new Map(recipe.placeholders.map((p) => [p.name, p]))

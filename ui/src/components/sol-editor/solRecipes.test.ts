@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult } from '../../api/client'
 import { STALE_REASON, NO_POSITION_REASON, type MenuContext } from './elementMenus'
-import { isRefusal, nameElement, patternsOf, type ElementRef, type Refusal, type SolEdit } from './solEdits'
+import { isRefusal, nameElement, patternsOf, renameTag, type ElementRef, type Refusal, type SolEdit } from './solEdits'
 import { blanks, fillRecipe, recipeItems, recipeLabel, stepsBefore, whyNot, type Fill, type RecipeClick } from './solRecipes'
 import { builtInRecipes, savedRecipe } from './testFixtures'
 
@@ -92,6 +92,18 @@ describe('fillRecipe', () => {
       'match a >> * >> b\nset b.pace = 0s\nset b = 1\nfilter b[0].n = 1 and \'b\' in SEQ.name', 'b', 'start-at',
       'match a >> * >> B(b)\nset B.pace = 0s\nset b = 1\nfilter B[0].n = 1 and \'b\' in SEQ.name\nreplace before(B) with null',
     ],
+    [
+      'match a >> * >> b\nreplace a with X(@b)', 'b', 'start-at',
+      'match a >> * >> B(b)\nreplace a with X(@B)\nreplace before(B) with null',
+    ],
+    [
+      'match a >> * >> b\nreplace a with X(@b[-1])', 'b', 'start-at',
+      'match a >> * >> B(b)\nreplace a with X(@B[-1])\nreplace before(B) with null',
+    ],
+    [
+      "match a >> * >> b\nreplace a with X(@b[0:]) >> Y('@b')", 'b', 'stop-after',
+      "match a >> * >> B(b)\nreplace a with X(@B[0:]) >> Y('@b')\nreplace after(B) with null",
+    ],
     // the references are the later step's: naming the first leaves them
     [
       'match b >> * >> b\nset b.pace = 0s', 'b', 'start-at',
@@ -104,6 +116,31 @@ describe('fillRecipe', () => {
   it('renames references when timing names a bare step too', () => {
     const q = 'match a >> * >> b\nfilter duration(a, b) < 1h'
     expect(apply(q, nameElement(q, ref(q, 'b')))).toBe('match a >> * >> B(b)\nfilter duration(a, B) < 1h')
+  })
+
+  it('renames @ copies with a tag too', () => {
+    const q = "match A(a) >> * >> b\nreplace b with X(@A) >> Y(@A[-1]) >> Z('@A')"
+    expect(apply(q, renameTag(q, 'A', 'Step')))
+      .toBe("match Step(a) >> * >> b\nreplace b with X(@Step) >> Y(@Step[-1]) >> Z('@A')")
+  })
+
+  it.each([
+    ['match A(b) >> * >> A(b)', 'A(b)', 0, 'start-at', {}],
+    ['match A(b) >> * >> A(b)', 'A(b)', 1, 'duration', { from: 0, is: '>', limit: '5s' }],
+    ['match x(a) >> * >> x', 'x(a)', 0, 'stop-after', {}],
+    ['match A() >> * >> A(b)', 'A(b)', 0, 'start-at', {}],
+    // the clicked step is fine, the chosen earlier one shares its tag
+    ['match A(x) >> A(y) >> B(z)', 'B(z)', 0, 'duration', { from: 0, is: '>', limit: '5s' }],
+  ] as const)('refuses a tag two steps share: %s, %s #%i, %s', (q, step, nth, id, fill) => {
+    const given: Fill = 'from' in fill ? { ...fill, from: ref(q, q.slice(6, q.indexOf(' >>')), fill.from) } : {}
+    expect(fillRecipe(q, builtIn(id), click(ref(q, step, nth)), given))
+      .toEqual({ refused: expect.stringMatching(/^Another step is also named (A|x); rename one first$/) })
+  })
+
+  it('names a bare step whose event another step has as its tag', () => {
+    const q = 'match x(a) >> * >> x'
+    expect(apply(q, fillRecipe(q, builtIn('duration'), click(ref(q, 'x')), { from: ref(q, 'x(a)'), is: '>', limit: '5s' })))
+      .toBe('match x(a) >> * >> X(x)\nfilter duration(x, X) > 5s')
   })
 
   it('refuses a target that is no longer in the query, as the other edits do', () => {
@@ -168,14 +205,19 @@ describe('whyNot', () => {
     ['match a >> b', 'b', two, null],
     ['match a >> b', 'a', two, 'No step before this one'],
     ['match * >> b', 'b', two, 'No step before this one'],
-    ['match split a >> b', 'b', tagRecipe, '`match split` leaves no steps to use'],
-    ['match split a >> b\ncombine n = SEQ.split_count', 'b', tagRecipe, '`match split` leaves no steps to use'],
-    ['match a >> b\ncombine n = 1', 'b', tagRecipe, 'A later `combine` removes this step'],
-    ['match a >> b\nmatch c', 'b', tagRecipe, 'A later `match` removes this step'],
-    ['match a >> b\nmatch split c\ncombine n = 1', 'b', tagRecipe, 'A later `match split` removes this step'],
-    ['match split c\nmatch a >> b', 'b', tagRecipe, 'The pieces of `match split` have no steps of their own'],
+    ['match split a >> b', 'b', tagRecipe, 'match split leaves no steps to use'],
+    ['match split a >> b\ncombine n = SEQ.split_count', 'b', tagRecipe, 'match split leaves no steps to use'],
+    ['match a >> b\ncombine n = 1', 'b', tagRecipe, 'A later combine removes this step'],
+    ['match a >> b\nmatch c', 'b', tagRecipe, 'A later match removes this step'],
+    ['match a >> b\nmatch split c\ncombine n = 1', 'b', tagRecipe, 'A later match split removes this step'],
+    ['match split c\nmatch a >> b', 'b', tagRecipe, 'The pieces of match split have no steps of their own'],
     ['match split c\ncombine n = 1\nmatch a >> b', 'b', tagRecipe, null],
     ['match a >> b\nfilter MATCHED', 'b', tagRecipe, null],
+    ['match a >> (b | c)', '(b | c)', tagRecipe, 'Give this group a name first: A(b | c)'],
+    ['match a >> (b | c)+', '(b | c)+', two, 'Give this group a name first: A(b | c)+'],
+    ['match A(a) >> (b)', '(b)', two, 'Give this group a name first: A2(b)'],
+    ['match A(b) >> * >> A(b)', 'A(b)', two, 'Another step is also named A; rename one first'],
+    ['match a >> * >> a', 'a', tagRecipe, null],
     ['match a >> b', 'b', savedRecipe('r', 'R', 'param d = 1s\nset {{target:tag}}.pace = $d'), 'This recipe declares a parameter'],
     ['match a >> b', 'b', savedRecipe('r', 'R', "filter 'param' in SEQ.name"), null],
   ])('%s, clicking %s', (q, step, recipe, reason) => {
@@ -189,15 +231,15 @@ describe('whyNot', () => {
     expect(whyNot(all, ctx(q), click(null))).toBe(NO_POSITION_REASON)
     expect(whyNot(all, ctx(q), click(ref(q, 'a')))).toBe('No step before this one')
     const second = 'match split x >> a'
-    expect(whyNot(all, ctx(second), click(ref(second, 'a')))).toBe('`match split` leaves no steps to use')
+    expect(whyNot(all, ctx(second), click(ref(second, 'a')))).toBe('match split leaves no steps to use')
   })
 
   it.each([
     ['match a', 'PREFIX', null],
     ['match a\nfilter MATCHED', 'SUFFIX', null],
-    ['match a\ncombine n = 1', 'PREFIX', 'A later `combine` removes this step'],
-    ['match b\nmatch split a', 'SUFFIX', '`match split` leaves no steps to use'],
-    ['match split b\nmatch a', 'PREFIX', 'The pieces of `match split` have no steps of their own'],
+    ['match a\ncombine n = 1', 'PREFIX', 'A later combine removes this step'],
+    ['match b\nmatch split a', 'SUFFIX', 'match split leaves no steps to use'],
+    ['match split b\nmatch a', 'PREFIX', 'The pieces of match split have no steps of their own'],
   ] as const)('%s, %s as the target', (q, target, reason) => {
     const recipe = savedRecipe('r', 'R', 'replace {{target:tag}} with null')
     expect(whyNot(recipe, ctx(q), click(target, { place: target === 'PREFIX' ? 'prefix' : 'suffix' }))).toBe(reason)
@@ -251,6 +293,14 @@ describe('recipeItems', () => {
     expect(byLabel('Remove repeats of b')).toMatchObject({ preview: 'collapse b', action: { type: 'edit' } })
     expect(byLabel('Keep only entities where…').preview).toBeUndefined()
     expect(byLabel('Keep only entities where…').action).toEqual({ type: 'recipe', recipe: recipes[0], click: onB('b') })
+  })
+
+  it('disables recipes with and without blanks on a group without a name', () => {
+    const q = 'match a >> (b | c)'
+    const items = recipeItems(recipes, ctx(q), click(ref(q, '(b | c)')))
+    expect(items.map((i) => [i.label, i.disabledReason])).toEqual(
+      ['Keep only entities where…', 'Start at this step', 'Stop after this step', 'Keep only slow or fast matches…']
+        .map((label) => [label, 'Give this group a name first: A(b | c)']))
   })
 
   it('disables what cannot apply, with the reason', () => {

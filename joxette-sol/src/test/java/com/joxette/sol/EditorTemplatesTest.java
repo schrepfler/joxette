@@ -445,6 +445,37 @@ class EditorTemplatesTest {
         assertEquals(kept ? 3 : 0, r.sequence().events().size());
     }
 
+    /** Further queries the UI tests expect (ui/.../solRecipes.test.ts), over the events each is about. */
+    static Stream<Arguments> expectedQueries() {
+        List<String> acb = List.of("a", "c", "b");
+        String copy = "match a >> * >> B(b)\nreplace a with ";
+        return Stream.of(
+                // naming a bare step renames the `@` copies of it
+                Arguments.of(copy + "X(@B)\nreplace before(B) with null", acb, List.of("b")),
+                Arguments.of(copy + "X(@B[-1])\nreplace before(B) with null", acb, List.of("b")),
+                Arguments.of(copy + "X(@B[0:]) >> Y('@b')\nreplace after(B) with null", acb, List.of("b", "@b", "c", "b")),
+                Arguments.of("match a >> * >> B(b)\nfilter duration(a, B) < 1h\nreplace after(B) with null", acb, acb),
+                Arguments.of("match x(a) >> * >> X(x)\nfilter duration(x, X) > 1s", List.of("a", "c", "x"),
+                        List.of("a", "c", "x")),
+                // an event blank inside a pattern and inside a condition
+                Arguments.of("match *\nmatch start >> x >> *", List.of("x", "y"), List.of("x", "y")),
+                Arguments.of("match *\nmatch A('a b' | other) >> *", List.of("a b", "y"), List.of("a b", "y")),
+                Arguments.of("match *\nmatch * if 'x' in SEQ.name", List.of("x", "y"), List.of("x", "y")),
+                Arguments.of("match A(a)\nset A.pace = 2s\nset after(A).pace = 2s", acb, acb),
+                Arguments.of("match a >> * >> Orders_events('orders.events')\nreplace after(Orders_events) with null",
+                        List.of("a", "orders.events", "z"), List.of("a", "orders.events")),
+                // the name the editor suggests for a group without one
+                Arguments.of("match a >> A(b | c)\nreplace after(A) with null", List.of("a", "c", "z"), List.of("a", "c")),
+                Arguments.of("match a >> A(b | c)+\nreplace after(A) with null", List.of("a", "c", "b", "z"),
+                        List.of("a", "c", "b")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("expectedQueries")
+    void expectedQueriesLeave(String query, List<String> names, List<String> left) {
+        assertEquals(left, run(query, "e1", names).sequence().events().stream().map(Event::name).toList());
+    }
+
     /** The repeats example of docs/sol-specification.md, as written there. */
     @Test
     void specificationRepeatsExample() {
