@@ -438,6 +438,10 @@ replace <old_tag_name> with <replace pattern>
 An index or slice reaching outside the tag gives no events there. As after any `replace`, the replaced tag
 then names the replacement. `match split` leaves no tags, so these work after a plain `match`.
 
+`dims` are the exception: they read the tags with their bounds from before the replacement, so `replace A with A[-1]
+dims A.k = 1` over `a a a b c`, with `A` on the three `a`s, also sets `k` on `b` and `c`, and fails on a sequence
+shorter than those bounds.
+
 New events get `ts` set to the first event's `ts` unless explicitly overridden in `dims`.
 
 #### Examples

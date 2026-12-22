@@ -470,6 +470,20 @@ class EditorTemplatesTest {
                 Arguments.of("match A(a)\nset A.pace = 2s\nset after(A).pace = 2s", acb, acb),
                 Arguments.of("match a >> * >> Orders_events('orders.events')\nreplace after(Orders_events) with null",
                         List.of("a", "orders.events", "z"), List.of("a", "orders.events")),
+                // naming a bare step leaves the other lines' own words
+                Arguments.of("match Null2('null') >> * >> b\nreplace b with null\nreplace Null2 with null",
+                        List.of("null", "c", "b"), List.of("c")),
+                Arguments.of("match True2('true') >> * >> b\nfilter coalesce(b[0].x, true)\nreplace True2 with null",
+                        List.of("true", "c", "b"), List.of("c", "b")),
+                Arguments.of("match False2('false') >> * >> b\nfilter coalesce(b[0].x, false)\nset False2.pace = 0s",
+                        List.of("false", "c", "b"), List.of()),
+                Arguments.of("match Not('not') >> * >> b\nfilter (not b[0].x)\nset Not.pace = 0s",
+                        List.of("not", "c", "b"), List.of()),
+                Arguments.of("match With('with') >> * >> b\nreplace b with with\nreplace With with null",
+                        List.of("with", "c", "b"), List.of("c")),
+                // without a constructor name, `(@b)` is an event called `@b`
+                Arguments.of("match a >> B(b)\nreplace a with (@b)", List.of("a", "b"), List.of("@b", "b")),
+                Arguments.of("match a >> B(b)\nreplace a with a >> (@b)", List.of("a", "b"), List.of("a", "@b", "b")),
                 // the name the editor suggests for a group without one
                 Arguments.of("match a >> A(b | c)\nreplace after(A) with null", List.of("a", "c", "z"), List.of("a", "c")),
                 Arguments.of("match a >> A(b | c)+\nreplace after(A) with null", List.of("a", "c", "b", "z"),
@@ -480,6 +494,30 @@ class EditorTemplatesTest {
     @MethodSource("expectedQueries")
     void expectedQueriesLeave(String query, List<String> names, List<String> left) {
         assertEquals(left, run(query, "e1", names).sequence().events().stream().map(Event::name).toList());
+    }
+
+    /** Where the editor disables "Remove repeats of x" (ui/.../solRecipes.ts): the line would do nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "match split x", "match split A(x)", "match split A(x | y)", "match split x\nfilter MATCHED",
+            "match split x\nmatch y", "match split x\nmatch split y", "match split y\nmatch split x",
+            "match split x\nreplace PREFIX with null"})
+    void collapseDoesNothingAfterASplitAtEveryOne(String query) {
+        assertEquals(eventNames(query), eventNames(query + "\ncollapse x"));
+    }
+
+    /** Where it stays enabled. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "match x", "match split x\ncombine n = 1", "match split y", "match split x >> y", "match split x+",
+            "match split A(x){2}", "match split A(^x)", "match split x if PREFIX[0].a = 1"})
+    void collapseRemovesRepeatsElsewhere(String query) {
+        assertTrue(eventNames(query + "\ncollapse x").size() < eventNames(query).size());
+    }
+
+    private static List<String> eventNames(String query) {
+        SolResult r = run(query, "e1", List.of("x", "x", "y", "x", "x", "z", "x"));
+        return r.sequence().events().stream().map(Event::name).toList();
     }
 
     /** The repeats example of docs/sol-specification.md, as written there. */

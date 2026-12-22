@@ -62,6 +62,10 @@ Each ruling reads: what was decided — why — what it costs if wrong.
     - `replace … dims` uses the tag bounds from before the replacement;
     - inserting through an empty `after(X)` leaves `SEQ` short;
     - an event name with characters outside ASCII needs quotes after `collapse`;
+    - saved recipes that use `PREFIX` or `SUFFIX` aren't disabled after a later `combine`;
+    - `replace before(B)` after a `match split` followed by `match` throws, like `after(B)`;
+    - keep-only recipes stay offered on a step an earlier line emptied (the count shows 0);
+    - entities a later `filter` removed appear as empty rows in the preview;
   - 5.6 timeline editing (cut, trim, copy, paste, duplicate, remove). Needs a settable pace for synthetic events by name first
     (phase 2 minor below);
   - the run menu (shift-click), "Pin as example" and "Drop this path" (SOL has no "not this path" form);

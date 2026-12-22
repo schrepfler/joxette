@@ -421,8 +421,11 @@ function tagTokens(query: string, name: string): Tok[] {
         stack.pop();
         return;
       }
-      // `X(@A)` copies the tag: one word inside the parentheses, the name after its `@`
-      if (st.keyword === 'replace' && t.text === `@${name}` && st.toks[i - 1]?.text === '(') {
+      // `X(@A)` copies the tag: one word inside the parentheses, the name after its `@`. Without a constructor
+      // name, `(@A)` is an event called `@A`.
+      const constructor = st.toks[i - 2]
+      if (st.keyword === 'replace' && t.text === `@${name}` && st.toks[i - 1]?.text === '('
+        && constructor?.kind === 'ident' && !KEYWORDS.has(constructor.text)) {
         found.push({ kind: 'ident', text: name, start: t.start + 1, end: t.end });
         return;
       }
@@ -496,7 +499,7 @@ function bareTagUses(query: string, pe: PatternEl, name: string): Tok[] {
   if (patterns[at].some((e) => e.start > pe.start && stepName(e) === name)) return []
   const nextMatch = patterns[at + 1]?.[0]?.start ?? query.length
   const isUse = usedAsTag(query)
-  return tagTokens(query, name).filter((t) => t.start >= pe.end && t.start < nextMatch && isUse(t))
+  return tagUses(query, name).filter((t) => t.start >= pe.end && t.start < nextMatch && isUse(t))
 }
 
 /** Whether what stands around a token says it is a tag, not a function call or a word of SOL. */

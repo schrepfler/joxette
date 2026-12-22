@@ -143,6 +143,18 @@ describe('fillRecipe', () => {
       .toBe('match x(a) >> * >> X(x)\nfilter duration(x, X) > 5s')
   })
 
+  it.each([
+    ['null', 'replace b with null', 'Null2'],
+    ['true', 'filter coalesce(b[0].x, true)', 'True2'],
+    ['false', 'filter coalesce(b[0].x, false)', 'False2'],
+    ['not', 'filter (not b[0].x)', 'Not'],
+    ['with', 'replace b with with', 'With'],
+  ])('names a bare step %s without rewriting that word in other lines', (word, line, tag) => {
+    const q = `match '${word}' >> * >> b\n${line}`
+    expect(apply(q, fillRecipe(q, builtIn('stop-after'), click(ref(q, `'${word}'`)), {})))
+      .toBe(`match ${tag}('${word}') >> * >> b\n${line}\nreplace after(${tag}) with null`)
+  })
+
   it('refuses a target that is no longer in the query, as the other edits do', () => {
     const q = 'match a >> * >> b'
     const gone: ElementRef = { kind: 'tag', label: 'b', sourceStart: 2, sourceEnd: 5 }
@@ -247,7 +259,36 @@ describe('whyNot', () => {
 
   it('lets a recipe without a tag blank work on a stale preview', () => {
     const q = 'match split a'
-    expect(whyNot(builtIn('remove-repeats'), ctx(q, { resultQuery: 'x' }), click(null, { event: 'a' }))).toBeNull()
+    expect(whyNot(builtIn('remove-repeats'), ctx(q, { resultQuery: 'x' }), click(null, { event: 'b' }))).toBeNull()
+  })
+
+  it.each([
+    ['match split x', 'x'],
+    ['match split A(x)', 'x'],
+    ['match split A(x | y)', 'x'],
+    ["match split 'x.y'", 'x.y'],
+    ['match split x\nfilter MATCHED', 'x'],
+    ['match split x\nmatch y', 'x'],
+    ['match split x\nmatch split y', 'x'],
+    ['match split y\nmatch split x', 'x'],
+    ['match split x\nreplace PREFIX with null', 'x'],
+  ])('has no repeats to remove after %j', (q, event) => {
+    expect(whyNot(builtIn('remove-repeats'), ctx(q), click(null, { event })))
+      .toBe(`Every ${event} ends its own piece of match split, so there are no repeats`)
+  })
+
+  it.each([
+    'match x',
+    'match split x\ncombine n = 1',
+    'match split y',
+    'match split x >> y',
+    'match split x+',
+    'match split A(x){2}',
+    'match split A(^x)',
+    'match split x if PREFIX[0].a = 1',
+    'match split x\nreplace PREFIX with x',
+  ])('can remove repeats of x after %j', (q) => {
+    expect(whyNot(builtIn('remove-repeats'), ctx(q), click(null, { event: 'x' }))).toBeNull()
   })
 })
 

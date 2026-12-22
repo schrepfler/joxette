@@ -1,7 +1,7 @@
 // An open panel holds a step of the query by its offsets, which an edit moves: it is found again in a newer preview.
 import type { SolBatchResult } from '../../api/client'
 import { elementRefFor } from './elementMenus'
-import { patternsOf, stepName, type ElementRef } from './solEdits'
+import { isName, patternsOf, stepName, unquoted, type ElementRef, type PatternEl } from './solEdits'
 
 export interface OpenStep {
   target: ElementRef | 'PREFIX' | 'SUFFIX'
@@ -17,17 +17,34 @@ export function followStep<T extends OpenStep>(open: T, result: SolBatchResult, 
   return ref ? { ...open, target: ref } : null
 }
 
+/** The events an element names, without its tag: naming or renaming a step doesn't change them. */
+function events(pe: PatternEl): string[] {
+  return pe.toks.filter((t, i) => isName(t) && pe.toks[i + 1]?.text !== '(').map(unquoted)
+}
+
 /**
- * What tells a step from the others whatever the offsets: its name, which of the steps of that name it is, and how many
- * there are. Null when there is no element at `ref`.
+ * A step without a name (a gap, an anchor, a group) goes by its own text and the events of the next named step: gaps
+ * all look alike, and what stands before one changes when a step is inserted there.
+ */
+function identity(pe: PatternEl): unknown {
+  const name = stepName(pe)
+  if (name !== null) return name
+  let next = pe.next
+  while (next && stepName(next) === null) next = next.next
+  return [pe.text, next ? events(next) : null]
+}
+
+/**
+ * What tells a step from the others whatever the offsets: its identity, which of the steps sharing it this is, and how
+ * many there are. Null when there is no element at `ref`.
  */
 export function stepKey(query: string, ref: ElementRef): string | null {
   const all = patternsOf(query).flat()
   const step = all.find((pe) => pe.start === ref.sourceStart && pe.end === ref.sourceEnd)
   if (!step) return null
-  const name = stepName(step)
-  const same = all.filter((pe) => stepName(pe) === name)
-  return JSON.stringify([name, same.indexOf(step), same.length])
+  const own = JSON.stringify(identity(step))
+  const same = all.filter((pe) => JSON.stringify(identity(pe)) === own)
+  return JSON.stringify([own, same.indexOf(step), same.length])
 }
 
 /** The offsets of the step `key` (see `stepKey`) in `query`; null when it isn't there. */

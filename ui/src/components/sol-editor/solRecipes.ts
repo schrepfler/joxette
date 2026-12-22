@@ -5,8 +5,9 @@ import {
   isStale, NO_POSITION_REASON, NOOP, previewOf, STALE_REASON, type MenuContext, type MenuItem, type RecipeClick,
 } from './menuShared'
 import {
-  appendLine, boundName, eventTextStart, isRefusal, nameElement, patternEvent, patternsOf, scanSol, solString, statements,
-  stepName, suggestedGroupName, type ElementRef, type PatternEl, type Refusal, type SolEdit, type Statement, type TextChange,
+  appendLine, boundName, eventTextStart, isName, isRefusal, nameElement, patternEvent, patternRange, patternsOf, scanSol,
+  solString, statements, stepName, suggestedGroupName, unquoted, type ElementRef, type PatternEl, type Refusal,
+  type SolEdit, type Statement, type TextChange,
 } from './solEdits'
 
 /** A `{{name:type}}` blank of a template, as SolRecipe.java reads it. */
@@ -96,6 +97,38 @@ function lostStep(query: string, target: Target): string | null {
   return joins.length > 0 && isSplit(joins.at(-1)!) ? 'The pieces of match split have no steps of their own' : null
 }
 
+/**
+ * Whether a `match split` cuts before every `event`: its pattern is one element that takes exactly one event, `event`
+ * or one of its alternatives, and has no condition.
+ */
+function splitsAtEvery(st: Statement, event: string): boolean {
+  const [from, to] = patternRange(st)
+  if (to < st.toks.length) return false
+  let toks = st.toks.slice(from, to)
+  if (isName(toks[0]) && toks[1]?.text === '(') toks = toks.slice(1)
+  if (toks[0]?.text === '(' && toks.at(-1)!.text === ')') toks = toks.slice(1, -1)
+  const alternatives = toks.length % 2 === 1 && toks.every((t, i) => (i % 2 === 0 ? isName(t) : t.text === '|'))
+  return alternatives && toks.some((t, i) => i % 2 === 0 && unquoted(t) === event)
+}
+
+/**
+ * Whether no two `event`s can follow each other within one piece of a `match split`, which is as far as `collapse`
+ * looks: a split cut before every one, and nothing since has joined the pieces or put events in.
+ */
+function aloneInPieces(query: string, event: string): boolean {
+  let alone = false
+  for (const st of statements(query, scanSol(query))) {
+    if (isSplit(st)) alone ||= splitsAtEvery(st, event)
+    else if (st.keyword === 'combine') alone = false
+    // `replace <tag> with null` only removes
+    else if (st.keyword === 'replace' && st.toks[st.toks.findIndex((t) => t.text === 'with') + 1]?.text !== 'null') alone = false
+  }
+  return alone
+}
+
+/** A template that only removes the repeats of the clicked event. */
+const COLLAPSE_EVENT = /^\s*collapse\s+\{\{\s*\w+\s*:\s*event\s*\}\}\s*$/
+
 /** Whether the recipe refers to steps, whose place in the query it then needs. */
 export const namesSteps = (recipe: SolRecipe): boolean => recipe.placeholders.some((p) => p.type === 'tag')
 
@@ -109,6 +142,9 @@ export function whyNot(recipe: SolRecipe, ctx: Pick<MenuContext, 'query' | 'resu
     if (tags.some((p) => !isTarget(p)) && stepsBefore(ctx.query, click.target).length === 0) return 'No step before this one'
     const lost = lostStep(ctx.query, click.target)
     if (lost !== null) return lost
+  }
+  if (click.event !== null && COLLAPSE_EVENT.test(recipe.template) && aloneInPieces(ctx.query, click.event)) {
+    return `Every ${click.event} ends its own piece of match split, so there are no repeats`
   }
   // a `param` line belongs at the top of a query, recipes are appended
   return statements(recipe.template, scanSol(recipe.template)).some((st) => st.keyword === 'param')

@@ -239,6 +239,44 @@ describe('nameElement', () => {
   });
 });
 
+describe('naming a bare step leaves SOL\'s own words in other lines', () => {
+  // the event is named like a word SOL reads as something else, and another line says that word
+  const CASES: [string, string, string][] = [
+    ['null', 'replace b with null', 'Null2'],
+    ['true', 'filter coalesce(b[0].x, true)', 'True2'],
+    ['false', 'filter coalesce(b[0].x, false)', 'False2'],
+    ['not', 'filter (not b[0].x)', 'Not'],
+    ['with', 'replace b with with', 'With'],
+  ];
+
+  it.each(CASES)('%s, with Timing', (word, line, tag) => {
+    const q = `match '${word}' >> * >> b\n${line}`;
+    expect(apply(q, timingEdit(q, ref(q, `'${word}'`), 'this', { kind: 'cut' })))
+      .toBe(`match ${tag}('${word}') >> * >> b\n${line}\nset ${tag}.pace = 0s`);
+  });
+
+  it.each(CASES)('%s, with "Remove events"', (word, line, tag) => {
+    const q = `match '${word}' >> * >> b\n${line}`;
+    expect(apply(q, removeElementEvents(q, ref(q, `'${word}'`))))
+      .toBe(`match ${tag}('${word}') >> * >> b\n${line}\nreplace ${tag} with null`);
+  });
+});
+
+describe('an unnamed constructor names an event, not a tag', () => {
+  it.each([
+    'replace a with (@b)',
+    'replace a with a >> (@b)',
+  ])('naming the step b leaves %j alone', (line) => {
+    const q = `match a >> b\n${line}`;
+    expect(apply(q, nameElement(q, ref(q, 'b')))).toBe(`match a >> B(b)\n${line}`);
+  });
+
+  it('renaming a tag leaves it alone, and renames a named constructor\'s copy', () => {
+    const q = 'match a >> b(c)\nreplace a with (@b) >> X(@b)';
+    expect(apply(q, renameTag(q, 'b', 'd'))).toBe('match a >> d(c)\nreplace a with (@b) >> X(@d)');
+  });
+});
+
 describe('timingEdit', () => {
   const gap = ref(Q, '*', 'gap');
   it.each<[string, 'this' | 'from-here', TimingRule, string]>([
