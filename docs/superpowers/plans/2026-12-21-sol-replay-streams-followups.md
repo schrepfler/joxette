@@ -196,7 +196,9 @@ Gaps, most important first, each with the direction we are looking at:
    `match split`). Ours draws full labelled bars for prefix and every gap. Direction:
    lighter bars for Prefix/Suffix/unnamed gaps, column headers, dimension columns for
    split sequences (check what ours shows after `match split` first).
-5. **Sequence model.** Motif: a vertical chain with arrows between steps, `*` shown as
+5. **Sequence model. Done 2026-12-22** (`sol-model-chain`: the panel is a chain from All to Matched with reach per step, the
+   largest drop marked, and a step highlight shared by Examples, Barcode and Paths; see
+   `docs/superpowers/specs/2026-12-22-sol-model-chain-design.md`). Text below is the analysis that led to it. Motif: a vertical chain with arrows between steps, `*` shown as
    "Unnamed Tag", Prefix ~0% when prefixes are empty, and per-step focus, dimension and
    outcome icons. Ours: a flat list where every row shows the same ~24% here. Direction:
    decide what the percentage means (share of sequences in which the step is non-empty)

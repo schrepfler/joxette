@@ -1,6 +1,7 @@
 import { interpolateRgb } from 'd3-interpolate'
 import type { SolSunburstNode } from '../../api/client'
 import { SOL_NEUTRAL, SOL_SUFFIX_GREY, type SolTagColor } from '../sol-colors'
+import type { StepHighlight } from './sequenceLayout'
 import { colourIndex } from './streamDraw'
 
 export interface SunArc {
@@ -30,6 +31,28 @@ export function findPath(root: SolSunburstNode, id: number): SolSunburstNode[] |
     if (sub) return [child, ...sub]
   }
   return null
+}
+
+/**
+ * The ids of a model step's nodes: a pattern element's own, the event nodes with no element node above them (prefix), or
+ * those with one above and none below (suffix; one below too is a removed record inside the match). Never the root.
+ */
+export function nodesOfStep(root: SolSunburstNode, h: StepHighlight): Set<number> {
+  const ids = new Set<number>()
+  /** Returns whether an element node lies below `parent`. */
+  const walk = (parent: SolSunburstNode, afterElement: boolean): boolean => {
+    let elementBelow = false
+    for (const c of parent.children) {
+      const isElement = c.kind === 'tag' || c.kind === 'gap'
+      const below = walk(c, afterElement || isElement)
+      if (typeof h === 'number' ? c.element === h
+        : !isElement && (h === 'prefix' ? !afterElement : afterElement && !below)) ids.add(c.id)
+      elementBelow ||= isElement || below
+    }
+    return elementBelow
+  }
+  walk(root, false)
+  return ids
 }
 
 /**

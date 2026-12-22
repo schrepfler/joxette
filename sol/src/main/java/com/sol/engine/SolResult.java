@@ -24,6 +24,10 @@ import java.util.Map;
  *                        element spans, in order, as indices into {@code sequence().events()} (kept through
  *                        {@code combine}; an occurrence whose sub-sequence a later {@code replace} changed is
  *                        absent, since split spans are not remapped); else empty
+ * @param reachedElements the largest number of leading non-anchor pattern elements of the last {@code match} /
+ *                        {@code match split} that any attempt satisfied (all start positions, searches and
+ *                        sequences; the {@code if} condition and end anchor don't lower it); 0 without a match
+ *                        operation or with no sequence left to search
  */
 public record SolResult(
         Sequence sequence,
@@ -33,7 +37,8 @@ public record SolResult(
         int matchOperation,
         List<ElementSpan> elementSpans,
         List<Piece> pieces,
-        List<List<ElementSpan>> occurrenceSpans
+        List<List<ElementSpan>> occurrenceSpans,
+        int reachedElements
 ) {
 
     public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
@@ -43,7 +48,7 @@ public record SolResult(
 
     public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
                      List<UnexpectedNull> unexpectedNulls, int matchOperation, List<ElementSpan> elementSpans) {
-        this(sequence, tags, matched, unexpectedNulls, matchOperation, elementSpans, List.of(), List.of());
+        this(sequence, tags, matched, unexpectedNulls, matchOperation, elementSpans, List.of(), List.of(), 0);
     }
 
     /**

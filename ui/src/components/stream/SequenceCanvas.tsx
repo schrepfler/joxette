@@ -8,8 +8,8 @@ import type { SolSequenceExample } from '../../api/client'
 import type { SolTagColor } from '../sol-colors'
 import {
   BARCODE_METRICS, CHIP_METRICS, CONTEXT, elementKey, elementOrder, fieldColumns, fieldText, firstRowOf, hitTest, layoutSequences, moveFocus,
-  rectOf, remapRow, rowHeaderW, segmentAt, type LaidBar, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics,
-  type SeqView, type SequenceLayout, type SplitView,
+  rectOf, remapRow, rowHeaderW, type LaidBar, type LaidRow, type LayoutMode, type SeqEdge, type SeqElement, type SeqMetrics,
+  type SeqView, type SequenceLayout, type SplitView, type StepHighlight,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
 
@@ -32,8 +32,8 @@ export interface SequenceCanvasProps {
   density?: 'chips' | 'barcode'
   /** Example indices to show, in order (default: all). */
   rows?: number[]
-  /** A pattern element: chips and bars of other segments are drawn faded. */
-  highlight?: number | null
+  /** A step of the sequence model: the chips, folds and bars of other steps are drawn faded. */
+  highlight?: StepHighlight | null
   /**
    * The scroller came within one viewport height of the bottom. Fires once per approach: again only after scrolling
    * away and back, or when new examples arrive. `scroll`: a user scroll brought the end into view (also a scroll while
@@ -279,15 +279,13 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     ctx.textBaseline = 'middle'
     const left = scroll.left
     const base = dimmed ? FADED_ALPHA : 1
-    const elementOf = (row: LaidRow, segment: number) => (examples[row.example] ? segmentAt(examples[row.example], segment)?.element ?? null : null)
-    const alphaFor = (row: LaidRow, el: SeqElement, removed: boolean) => {
-      if (removed) return FADED_ALPHA * base
-      if (typeof highlight !== 'number' || (el.kind !== 'bar' && el.kind !== 'chip' && el.kind !== 'fold')) return base
-      return elementOf(row, el.segment) === highlight ? base : FADED_ALPHA * base
-    }
+    const alphaFor = (on: StepHighlight | null, step: StepHighlight | null, removed: boolean) =>
+      (removed || (on != null && step !== on) ? FADED_ALPHA * base : base)
     for (let r = firstRow; r <= lastRow; r++) {
       const row = layout.rows[r]
       const y0 = row.y - scroll.top
+      // an unmatched sequence has no steps to tell apart: a highlight leaves it as it is
+      const on = examples[row.example]?.segments.length ? highlight ?? null : null
       ctx.save()
       ctx.beginPath()
       ctx.rect(hw, 0, stageW - hw, stageH)
@@ -296,7 +294,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       for (const b of row.bars) {
         const x = b.x - left
         if (x + b.w < hw || x > stageW) continue
-        ctx.globalAlpha = alphaFor(row, b.el, false)
+        ctx.globalAlpha = alphaFor(on, b.step, false)
         if (marks === 'markers') {
           drawMarker(ctx, b, x, y0, m, colors, mono, dpr)
           continue
@@ -313,7 +311,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         const x = c.x - left
         if (x + c.w < hw || x > stageW) continue
         const fold = c.el.kind === 'fold'
-        ctx.globalAlpha = alphaFor(row, c.el, c.removed)
+        ctx.globalAlpha = alphaFor(on, c.step, c.removed)
         ctx.fillStyle = m.labels ? c.colour.wash : c.colour.strong
         ctx.fillRect(snap(x, dpr), snap(y0 + m.chipTop, dpr), snap(c.w, dpr), m.chipH)
         if (m.labels) {
@@ -379,7 +377,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       ctx.fillRect(0, snap(y0 + m.rowH - 1, dpr), stageW, 1)
     }
     ctx.globalAlpha = 1
-  }, [layout, m, hw, examples, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks])
+  }, [layout, examples, m, hw, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks])
 
   /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
   const viewRect = useCallback((e: SeqElement) => {
@@ -548,7 +546,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
 
   return (
     <div className="sq-root" data-testid="sequence-root" data-dimmed={dimmed ? 'true' : 'false'}
-      data-highlight={typeof highlight === 'number' ? String(highlight) : undefined}>
+      data-highlight={highlight ?? undefined}>
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
           {/* Visual only: the hidden list below labels each row with its entity and fields. */}

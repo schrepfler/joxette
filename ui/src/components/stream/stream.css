@@ -322,3 +322,8 @@
 .sq-hfield { padding: 0 4px; }
 .sq-hmore { cursor: help; }
 .sq-hseq { flex: 1; }
+
+/* Sequence model panel: a step's name is a toggle that reads as text; pressed, it is highlighted in the result tabs. */
+.sm-step { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sm-step:hover { text-decoration: underline; }
+.sm-step[aria-pressed="true"] { background: var(--surface-sunken); font-weight: 600; text-decoration: underline; }

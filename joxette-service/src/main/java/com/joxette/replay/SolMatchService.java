@@ -233,6 +233,8 @@ public class SolMatchService {
      * <p>Model rows follow the last match operation's pattern: Prefix, each non-anchor
      * element, Suffix. A row's count is the number of matched sequences where that
      * element's segment is non-empty; median/p90 are over those segments' recorded time.
+     * {@code reached} is over every scanned sequence (see {@link ModelRow}), so the rows are there even when
+     * nothing matched.
      */
     public SolBatchResult matchAcrossEntities(
             String entityType,
@@ -692,32 +694,37 @@ public class SolMatchService {
         return kept;
     }
 
-    static List<ModelRow> buildModel(List<PatternElement> pattern, int matched,
-                                             Map<Integer, List<Long>> slotMs) {
-        if (matched == 0 || pattern.isEmpty() || slotMs.isEmpty()) return List.of();
+    static List<ModelRow> buildModel(List<PatternElement> pattern, int total, int matched,
+                                             List<Integer> reachCounts, Map<Integer, List<Long>> slotMs) {
+        if (total == 0 || pattern.isEmpty()) return List.of();
         List<ModelRow> rows = new ArrayList<>();
-        rows.add(row("Prefix", "prefix", null, null, null, slotMs.get(0)));
+        rows.add(row("Prefix", "prefix", null, null, null, slotMs.get(0), total, true));
+        int ordinal = 0; // among the non-anchor elements, as SolResult.reachedElements counts them
         for (int i = 0; i < pattern.size(); i++) {
             PatternElement el = pattern.get(i);
             if (el.isStartAnchor() || el.isEndAnchor()) continue;
             boolean tag = el.tagName() != null || el.eventNames().size() == 1 && el.excluded().isEmpty();
             String label = el.tagName() != null ? el.tagName() : tag ? el.eventNames().get(0) : null;
+            int reached = 0;
+            for (int k = ++ordinal; k < reachCounts.size(); k++) reached += reachCounts.get(k);
             rows.add(row(label, tag ? "tag" : "gap", i,
                     el.range() == null ? null : el.range().start(),
-                    el.range() == null ? null : el.range().end(), slotMs.get(i + 1)));
+                    el.range() == null ? null : el.range().end(), slotMs.get(i + 1),
+                    reached, el.quantifier().min() == 0));
         }
-        rows.add(row("Suffix", "suffix", null, null, null, slotMs.get(Integer.MAX_VALUE)));
+        rows.add(row("Suffix", "suffix", null, null, null, slotMs.get(Integer.MAX_VALUE), matched, true));
         return rows;
     }
 
     private static ModelRow row(String label, String kind, Integer element, Integer start, Integer end,
-                                List<Long> ms) {
+                                List<Long> ms, int reached, boolean optional) {
         if (ms == null || ms.isEmpty()) {
-            return new ModelRow(label, "gap".equals(kind), 0, kind, element, start, end, null, null);
+            return new ModelRow(label, "gap".equals(kind), 0, kind, element, start, end, null, null,
+                    reached, optional);
         }
         List<Long> sorted = ms.stream().sorted().toList();
         return new ModelRow(label, "gap".equals(kind), sorted.size(), kind, element, start, end,
-                nearestRank(sorted, 0.5), nearestRank(sorted, 0.9));
+                nearestRank(sorted, 0.5), nearestRank(sorted, 0.9), reached, optional);
     }
 
     private static long nearestRank(List<Long> sorted, double p) {
@@ -727,11 +734,17 @@ public class SolMatchService {
 
     /**
      * One row of the sequence model: a pattern element (or Prefix/Suffix) and how many
-     * sequences have a non-empty segment for it.
+     * matched sequences have a non-empty segment for it ({@code count}).
+     *
+     * <p>{@code reached} is how many scanned sequences got at least to this element: some start position satisfies
+     * the pattern's elements up to and including it. It is the scanned total for Prefix and the matched total for
+     * Suffix, and never rises down the rows. {@code optional} rows allow zero events (Prefix, Suffix and elements
+     * whose quantifier starts at 0), so they can't lose a sequence.
      */
     public record ModelRow(String label, boolean gap, int count, String kind, Integer element,
                            Integer sourceStart, Integer sourceEnd,
-                           Long medianOriginalMs, Long p90OriginalMs) {}
+                           Long medianOriginalMs, Long p90OriginalMs,
+                           int reached, boolean optional) {}
 
     /**
      * One example sequence for the examples pane. Spans and segments index into {@code events}; when

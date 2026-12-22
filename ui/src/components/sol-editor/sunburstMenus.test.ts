@@ -21,7 +21,7 @@ const example = (id: string, path: number[]): SolSequenceExample => withWholePie
   originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS, pathNodes: path, recordedPathNodes: path,
 })
 const row = (kind: SolModelRow['kind'], label: string | null, element: number, s: number, e: number): SolModelRow => ({
-  label, gap: kind === 'gap', count: 1, kind, element, sourceStart: s, sourceEnd: e, medianOriginalMs: null, p90OriginalMs: null,
+  label, gap: kind === 'gap', count: 1, kind, element, sourceStart: s, sourceEnd: e, medianOriginalMs: null, p90OriginalMs: null, reached: 1, optional: kind === 'gap',
 })
 const result = (): SolBatchResult => ({
   totalSequences: 3, entityTotal: 3, matchedSequences: 3,

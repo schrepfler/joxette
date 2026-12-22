@@ -23,13 +23,16 @@ import java.util.TreeMap;
  *
  * <p>{@code matchOperation}/{@code pattern} are the last values this page saw (-1 / empty when no sequence reached a
  * match operation); {@code matchedIds}/{@code unmatchedIds} are the scanned entities by outcome, in scan order.
+ * {@code reachCounts.get(n)} is the number of scanned sequences whose {@link SolResult#reachedElements()} is {@code n}.
  */
 public record SolScanPartial(int scanned, int matched, long originalMs, long replayedMs, int matchOperation,
-                             List<PatternElement> pattern, List<SlotDuration> slots, List<NextCount> next,
+                             List<PatternElement> pattern, List<Integer> reachCounts, List<SlotDuration> slots,
+                             List<NextCount> next,
                              List<SunburstAdd> sunburst, List<String> matchedIds, List<String> unmatchedIds) {
 
     public SolScanPartial {
         pattern = List.copyOf(pattern);
+        reachCounts = List.copyOf(reachCounts);
         slots = List.copyOf(slots);
         next = List.copyOf(next);
         sunburst = List.copyOf(sunburst);
@@ -65,6 +68,7 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
         long replayedMs = 0;
         int matchOp = -1;
         List<PatternElement> pattern = List.of();
+        List<Integer> reachCounts = new ArrayList<>();
         List<SlotDuration> slots = new ArrayList<>();
         // element -> event -> following event -> count
         Map<Integer, Map<String, Map<String, Integer>>> nextCounts = new TreeMap<>();
@@ -79,6 +83,7 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
 
             Sequence sequence = EntityRecordAdapter.toSequence(loaded.entityId(), records, loaded.ixDims());
             SolResult result = SolEngine.execute(ops, sequence);
+            addAt(reachCounts, result.reachedElements(), 1);
             if (result.matchOperation() >= 0) {
                 matchOp = result.matchOperation();
                 pattern = SolSegments.patternOf(ops.get(matchOp));
@@ -117,8 +122,8 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
         List<NextCount> next = new ArrayList<>();
         nextCounts.forEach((element, byEvent) -> byEvent.forEach((event, byFollowing) ->
                 byFollowing.forEach((following, count) -> next.add(new NextCount(element, event, following, count)))));
-        return new SolScanPartial(scanned, matched, originalMs, replayedMs, matchOp, pattern, slots, next, adds,
-                matchedIds, unmatchedIds);
+        return new SolScanPartial(scanned, matched, originalMs, replayedMs, matchOp, pattern, reachCounts, slots,
+                next, adds, matchedIds, unmatchedIds);
     }
 
     /** Merges consecutive pages' partials, first page first. */
@@ -129,6 +134,7 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
         long replayedMs = 0;
         int matchOp = -1;
         List<PatternElement> pattern = List.of();
+        List<Integer> reachCounts = new ArrayList<>();
         Map<Integer, List<Long>> slotMs = new TreeMap<>();
         Map<Integer, Map<String, Map<String, Integer>>> nextCounts = new TreeMap<>();
         SolSunburst.Builder sunburst = new SolSunburst.Builder();
@@ -142,6 +148,7 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
                 matchOp = p.matchOperation();
                 pattern = p.pattern();
             }
+            for (int i = 0; i < p.reachCounts().size(); i++) addAt(reachCounts, i, p.reachCounts().get(i));
             for (SlotDuration s : p.slots()) slotMs.computeIfAbsent(s.slot(), k -> new ArrayList<>()).add(s.ms());
             for (NextCount n : p.next()) {
                 nextCounts.computeIfAbsent(n.element(), x -> new TreeMap<>())
@@ -154,7 +161,13 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
             }
         }
         return new Merged(total, matched, originalMs, replayedMs, matchOp, pattern,
-                SolMatchService.buildModel(pattern, matched, slotMs), SolMatchService.buildNext(nextCounts),
+                SolMatchService.buildModel(pattern, total, matched, reachCounts, slotMs), SolMatchService.buildNext(nextCounts),
                 sunburst);
+    }
+
+    /** Adds {@code n} at {@code index}, growing the list with zeros as needed. */
+    private static void addAt(List<Integer> counts, int index, int n) {
+        while (counts.size() <= index) counts.add(0);
+        counts.set(index, counts.get(index) + n);
     }
 }

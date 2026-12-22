@@ -5,7 +5,7 @@ import type { SolSegment, SolSequenceExample } from '../../api/client'
 import { buildTagColors } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle, type SequenceCanvasProps } from './SequenceCanvas'
 import { BAR_H, BAR_TOP, CHIP_GAP, CHIP_METRICS, CHIP_TOP, CHIP_W, CONTEXT, HEADER_W, ROW_H, layoutSequences } from './sequenceLayout'
-import { EXAMPLE_EXTRAS, withWholePiece, recordedOf } from '../sol-editor/testFixtures'
+import { EXAMPLE_EXTRAS, recordCanvasText, withWholePiece, recordedOf } from '../sol-editor/testFixtures'
 
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number,
   originalMs = 0, replayedMs = 0): SolSegment => ({
@@ -258,6 +258,104 @@ describe('SequenceCanvas', () => {
     })
     setup({ examples: [cov], tagColors: buildTagColors(['Cov']), marks })
     expect(screen.getByTestId('sequence-canvas').getAttribute('data-tab-count')).toBe(tabs)
+  })
+
+  describe('step highlight', () => {
+    let canvas: ReturnType<typeof recordCanvasText>
+    beforeEach(() => { canvas = recordCanvasText() })
+    afterEach(() => canvas.restore())
+    /** The chip labels and bar labels drawn at full alpha, in order (row headers left out). */
+    const lit = () => canvas.texts().filter(([t, a]) => a === 1 && t !== 'e1').map(([t]) => t)
+    const all = () => canvas.texts().map(([t]) => t).filter(t => t !== 'e1')
+
+    /** p A x B | q… A y B | r…: occurrence 0 at 1–4, occurrence 1 after `q` events, then `r` events. */
+    const twice = (q: number, r: number): SolSequenceExample => {
+      const qs = Array.from({ length: q }, (_, i) => `q${i}`), rs = Array.from({ length: r }, (_, i) => `r${i}`)
+      const events = ['p', 'a0', 'x', 'b0', ...qs, 'a1', 'y', 'b1', ...rs]
+      const o = 4 + q
+      return {
+        ...example('e1'), events, recorded: recordedOf(events), sources: events.map((_, i) => i),
+        segments: [seg('prefix', null, null, 0, 1), seg('tag', 'A', 0, 1, 2), seg('gap', null, 1, 2, 3), seg('tag', 'B', 2, 3, 4),
+          seg('suffix', null, null, 4, events.length)],
+        occurrences: [
+          { occurrence: 1, kind: 'tag', label: 'A', element: 0, from: o, to: o + 1 },
+          { occurrence: 1, kind: 'gap', label: null, element: 1, from: o + 1, to: o + 2 },
+          { occurrence: 1, kind: 'tag', label: 'B', element: 2, from: o + 2, to: o + 3 },
+        ],
+        pieces: [{ from: 0, to: 4, fields: {} }, { from: 4, to: o + 3, fields: {} }, { from: o + 3, to: events.length, fields: {} }],
+      }
+    }
+
+    it.each([
+      ['prefix', ['prefix', 'p']],
+      ['suffix', ['suffix', 'r0']],
+      [0, ['A', 'A', 'a0', 'a1']],
+      [1, ['gap', 'gap', 'x', 'y']],
+      [2, ['B', 'B', 'b0', 'b1']],
+    ] as const)('%s lights only its own events, in every occurrence', (highlight, expected) => {
+      setup({ examples: [twice(1, 1)], marks: 'bars', split: 'off', highlight })
+      expect(screen.getByTestId('sequence-root').dataset.highlight).toBe(String(highlight))
+      expect(lit()).toEqual(expected)
+    })
+
+    it('lights an element only a later occurrence has events for', () => {
+      const ex = twice(1, 1)
+      // occurrence 0's gap was empty: the server drops its segment
+      setup({ examples: [{ ...ex, segments: ex.segments.filter(s => s.kind !== 'gap') }], marks: 'bars', split: 'off', highlight: 1 })
+      expect(lit()).toEqual(['gap', 'y'])
+    })
+
+    it('keeps an unmatched sequence (no segments) lit and fades a matched one without the step', () => {
+      const unmatched = withWholePiece({ ...example('e1'), events: ['u1', 'u2'], matched: false, segments: [] })
+      const without = withWholePiece({
+        ...example('e1'), events: ['m1', 'm2'], segments: [seg('prefix', null, null, 0, 1), seg('tag', 'A', 0, 1, 2)],
+      })
+      setup({ examples: [unmatched, without], marks: 'bars', highlight: 2 })
+      expect(lit()).toEqual(['u1', 'u2'])
+    })
+
+    it.each([undefined, null])('draws everything at full alpha without one (%s)', highlight => {
+      setup({ examples: [twice(1, 1)], marks: 'bars', split: 'off', highlight })
+      expect(lit()).toEqual(all())
+      expect(all().length).toBeGreaterThan(0)
+    })
+
+    it.each([
+      ['off', 'suffix', ['⋯ 5 events']],
+      ['rows', 'suffix', ['⋯ 5 events']],
+      ['rows', 0, ['a0', 'a1']],
+    ] as const)('a folded edge follows the bars it replaces (split %s, %s)', (split, highlight, expected) => {
+      // rows: the 4 events between the matches fold too, and stay faded
+      setup({ examples: [twice(4, 5)], split, mode: 'fold', highlight })
+      if (split === 'rows') expect(all()).toContain('⋯ 4 events')
+      expect(lit().filter(t => t !== 'A')).toEqual(expected)
+    })
+
+    it('lights a folded prefix and a folded gap', () => {
+      const pre = ['p0', 'p1', 'p2', 'p3']
+      const ex = withWholePiece({
+        ...example('e1'), events: [...pre, 'a', 'x', 'b'],
+        segments: [seg('prefix', null, null, 0, 4), seg('tag', 'A', 0, 4, 5), seg('gap', null, 1, 5, 6), seg('tag', 'B', 2, 6, 7)],
+      })
+      setup({ examples: [ex], mode: 'fold', highlight: 'prefix' })
+      expect(lit()).toEqual(['⋯ 4 events'])
+      cleanup()
+      setup({ examples: [ex], folded: new Set([1]), highlight: 1 })
+      expect(lit()).toEqual(['⋯ 1 event · 0s → 0s'])
+    })
+
+    it('keeps a removed record faded and the prefix fold lit in the Recorded view', () => {
+      const ex = withWholePiece({
+        ...example('e1'), events: ['p', 'a'], segments: [seg('prefix', null, null, 0, 1), seg('tag', 'A', 0, 1, 2)],
+        recorded: recordedOf(['gone', 'p', 'a']), sources: [1, 2],
+      })
+      setup({ examples: [ex], view: 'recorded', highlight: 'prefix' })
+      expect(lit()).toEqual(['p'])
+      cleanup()
+      const long = { ...ex, recorded: recordedOf(['gone', 'gone', 'gone', 'p', 'a']), sources: [3, 4] }
+      setup({ examples: [long], view: 'recorded', mode: 'fold', highlight: 'prefix' })
+      expect(lit()).toEqual(['⋯ 4 events · 3s'])
+    })
   })
 
   describe('align scroll', () => {

@@ -48,11 +48,11 @@ interface Call { query: string; opts: Record<string, unknown>; resolve(r: SolBat
 let calls: Call[]
 
 const model = (): SolModelRow[] => [
-  { label: null, gap: false, count: 2, kind: 'prefix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null },
-  { label: 'created', gap: false, count: 2, kind: 'tag', element: 0, sourceStart: 6, sourceEnd: 13, medianOriginalMs: null, p90OriginalMs: null },
-  { label: null, gap: true, count: 2, kind: 'gap', element: 1, sourceStart: 17, sourceEnd: 18, medianOriginalMs: 1000, p90OriginalMs: 2000 },
-  { label: 'paid', gap: false, count: 2, kind: 'tag', element: 2, sourceStart: 22, sourceEnd: 26, medianOriginalMs: null, p90OriginalMs: null },
-  { label: null, gap: false, count: 2, kind: 'suffix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null },
+  { label: null, gap: false, count: 2, kind: 'prefix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: true },
+  { label: 'created', gap: false, count: 2, kind: 'tag', element: 0, sourceStart: 6, sourceEnd: 13, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: false },
+  { label: null, gap: true, count: 2, kind: 'gap', element: 1, sourceStart: 17, sourceEnd: 18, medianOriginalMs: 1000, p90OriginalMs: 2000, reached: 2, optional: true },
+  { label: 'paid', gap: false, count: 2, kind: 'tag', element: 2, sourceStart: 22, sourceEnd: 26, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: false },
+  { label: null, gap: false, count: 2, kind: 'suffix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: true },
 ]
 
 const seg = (kind: 'prefix' | 'tag' | 'gap' | 'suffix', label: string | null, element: number | null, from: number, to: number) =>
@@ -622,7 +622,8 @@ describe('StreamEditor', () => {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve(result([])) })
-    expect(screen.getByText('No sequences in this window')).toBeTruthy()
+    // the example list and the sequence model panel both say it
+    expect(screen.getAllByText('No sequences in this window')).toHaveLength(2)
   })
 })
 
@@ -848,12 +849,73 @@ describe('StreamEditor result tabs', () => {
     await advance(0)
     expect(screen.getByRole('tab', { name: 'Barcode' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
-    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
-    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    const steps = within(screen.getByRole('list', { name: 'Sequence model' }))
+    expect(steps.getAllByRole('button', { pressed: true }).map((b) => b.textContent)).toEqual(['Unnamed'])
   })
 
-  it('switchingTheViewClearsTheSelectionAndHighlight', async () => {
+  const step = (name: string) => within(screen.getByRole('list', { name: 'Sequence model' })).getByRole('button', { name })
+  const drawn = (root = 'sequence-root') => screen.getByTestId(root).getAttribute('data-highlight')
+
+  it('aStepHighlightShowsInEveryTabAndBothViews', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
+    expect(drawn()).toBeNull()
+    fireEvent.click(step('created'))
+    expect(drawn()).toBe('0')
+    fireEvent.click(screen.getByRole('tab', { name: 'Barcode' }))
+    expect(drawn()).toBe('0')
+    fireEvent.click(screen.getByRole('tab', { name: 'Paths' }))
+    expect(drawn('sunburst-root')).toBe('0')
+    fireEvent.click(step('Suffix'))
+    expect(drawn('sunburst-root')).toBe('suffix')
+    fireEvent.click(screen.getByRole('tab', { name: 'Examples' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Recorded' }))
+    expect(drawn()).toBe('suffix')
+    fireEvent.click(step('Suffix'))
+    expect(drawn()).toBeNull()
+  })
+
+  it.each(['query', 'speed'])('aStepHighlightSurvivesPagesWithoutRowsAndClearsOnAChangedQueryObject (%s)', async (change) => {
+    const noRows = (totalSequences: number, nextCursor?: string): SolBatchResult =>
+      ({ ...result([]), model: model(), totalSequences, nextCursor })
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(noRows(1000, 'c1')) })
+    fireEvent.click(step('paid'))
+    expect(drawn()).toBe('2')
+    await advance(0)
+    expect(calls[1].opts.cursor).toBe('c1')
+    await act(async () => { calls[1].resolve(noRows(2000, 'c2')) })
+    expect(drawn()).toBe('2')
+    await advance(0)
+    await act(async () => { calls[2].resolve({ ...result(['e-1']), totalSequences: 3000 }) })
+    expect(listButton('entity e-1')).toBeTruthy()
+    expect(drawn()).toBe('2')
+    if (change === 'query') type('match created >> paid')
+    else fireEvent.change(screen.getByRole('combobox', { name: 'Speed' }), { target: { value: '2' } })
+    await advance(300)
+    await act(async () => { calls[3].resolve(noRows(1000)) })
+    expect(drawn()).toBeNull()
+  })
+
+  it('aStepHighlightSurvivesAnAppendedPageAndClearsOnANewResult', async () => {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve({ ...result(), nextCursor: 'c1' }) })
+    fireEvent.click(step('paid'))
+    await advance(0)
+    await act(async () => { calls[1].resolve(result(['e-2'])) })
+    expect(listButton('entity e-2')).toBeTruthy()
+    expect(drawn()).toBe('2')
+    type('match created >> paid')
+    await advance(300)
+    await act(async () => { calls[2].resolve(result(['e-3'])) })
+    expect(listButton('entity e-3')).toBeTruthy()
+    expect(drawn()).toBeNull()
+  })
+
+  it('switchingTheViewClearsTheSelectionAndKeepsTheHighlight', async () => {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve(resultFor(DEFAULT)) })
@@ -871,9 +933,9 @@ describe('StreamEditor result tabs', () => {
     await advance(0)
     expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
     fireEvent.click(viewButton('Recorded'))
-    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
     fireEvent.click(viewButton('Replayed'))
-    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBeNull()
+    expect(screen.getByTestId('sequence-root').getAttribute('data-highlight')).toBe('1')
   })
 })
 
@@ -1045,8 +1107,11 @@ describe('StreamEditor sunburst tab', () => {
 
   it('showInSunburstSelectsTheNodeAndFocusesIt', async () => {
     await open('Examples')
+    fireEvent.click(within(screen.getByRole('list', { name: 'Sequence model' })).getByRole('button', { name: 'created' }))
     fireEvent.keyDown(firstButton(/^paid/), { key: 'Enter' })
     await pick(/Show in Paths/)
+    // the highlight goes, so the selected node isn't faded
+    expect(screen.getByTestId('sunburst-root').getAttribute('data-highlight')).toBeNull()
     expect(screen.getByRole('tab', { name: 'Paths' }).getAttribute('aria-selected')).toBe('true')
     expect(treeItem(/^paid/).getAttribute('aria-selected')).toBe('true')
     expect(document.activeElement).toBe(treeItem(/^paid/))

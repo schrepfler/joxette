@@ -607,6 +607,48 @@ describe('split occurrences, label tabs and pieces', () => {
       .toHaveLength(5)
   })
 
+  describe('steps of a split sequence', () => {
+    /** A B | q | A B | r: occurrence 0 at 0–2, occurrence 1 at 3–5. `noise`: where a removed record sits in the recorded events. */
+    const split = (noise?: number, occurrences = true): SolSequenceExample => {
+      const events = ['A', 'B', 'q', 'A', 'B', 'r']
+      const names = noise === undefined ? events : [...events.slice(0, noise), 'noise', ...events.slice(noise)]
+      return withWholePiece({
+        ...example('s'), events, timestamps: ts(events.length),
+        segments: [seg('tag', 'A', 0, 0, 1), seg('tag', 'B', 1, 1, 2), seg('suffix', null, null, 2, 6)],
+        occurrences: occurrences ? [
+          { occurrence: 1, kind: 'tag', label: 'A', element: 0, from: 3, to: 4 },
+          { occurrence: 1, kind: 'tag', label: 'B', element: 1, from: 4, to: 5 },
+        ] : [],
+        recorded: recordedOf(names), sources: events.map((_, i) => (noise !== undefined && i >= noise ? i + 1 : i)),
+        recordedKept: names.map(e => e !== 'noise'),
+      })
+    }
+    const row = (ex: SolSequenceExample, opts: Parameters<typeof layoutSequences>[3] = {}) =>
+      layoutSequences([ex], tc, none, { split: 'off', view: 'recorded', ...opts }).rows[0]
+
+    it('recordedChipsHaveTheReplayedSteps', () => {
+      const steps = [0, 1, null, 0, 1, 'suffix']
+      expect(row(split(), { view: 'replayed' }).chips.map(c => c.step)).toEqual(steps)
+      expect(row(split()).chips.map(c => c.step)).toEqual(steps)
+      // a removed record has no step
+      expect(row(split(4)).chips.map(c => [c.label, c.step])).toEqual(
+        [['A', 0], ['B', 1], ['q', null], ['A', 0], ['noise', null], ['B', 1], ['r', 'suffix']])
+    })
+
+    it.each([
+      ['spans the later match', undefined, [0, 1, null]],
+      ['starts after the last match', 5, [0, 1, null, 'suffix']],
+    ] as const)('a recorded bar has a step only when all its events share it: the last bar %s', (_, noise, steps) => {
+      expect(row(split(noise)).bars.map(b => b.step)).toEqual(steps)
+    })
+
+    it.each([[true, null], [false, 'suffix']] as const)('a recorded fold has a step only when all its events share it (split %s)', (occurrences, step) => {
+      const fold = row(split(undefined, occurrences), { mode: 'fold' }).chips.at(-1)!
+      expect(fold.el).toMatchObject({ kind: 'fold', edge: 'suffix' })
+      expect(fold.step).toBe(step)
+    })
+  })
+
   it('recordedViewWithRowsFallsBackToOff', () => {
     const ex = { ...splitShape(), sources: [0, 1, 2, 3, 4, 5, 6], recorded: recordedOf(['p', 'A', 'B', 'q', 'A', 'B', 'r']) }
     const l = layoutSequences([ex, splitShape('b')], tc, none, { view: 'recorded', split: 'rows' })

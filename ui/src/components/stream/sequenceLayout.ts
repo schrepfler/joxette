@@ -64,20 +64,27 @@ export type SeqElement =
    *  `edge`: a folded leading (prefix) or trailing (suffix) untagged run; its `segment` is -1. */
   | { kind: 'fold'; row: number; segment: number; piece?: number; edge?: SeqEdge }
 
+/** A step of the sequence model to highlight: a pattern element, or the events before or after the match. */
+export type StepHighlight = number | 'prefix' | 'suffix'
+
 export interface LaidChip {
   x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; tip: string
   /** The accessible list item's label. */
   ariaLabel: string
   /** Recorded view: no reshaped copy of this record exists. */
   removed: boolean
+  step: StepHighlight | null
 }
 /**
+ * `step` (also on chips): the model step the events belong to, null for none or for a bar or fold over several steps. The
+ * runs between `match split` occurrences lie in occurrence 0's suffix segment but are no Suffix: only the events after the
+ * last occurrence are.
  * `tag`: the bar is a tag's. `tab`: it carries a label tab; `joinPrev`: it continues the previous tag bar (contiguous,
  * same label), so it gets no tab. Prefix, suffix and gap bars have all three false.
  */
 export interface LaidBar {
   x: number; w: number; label: string; colour: SolTagColor; el: SeqElement; ariaLabel: string
-  tag: boolean; tab: boolean; joinPrev: boolean
+  tag: boolean; tab: boolean; joinPrev: boolean; step: StepHighlight | null
 }
 /** A dashed divider where a piece after the first starts (dividers mode); `label` is its `split_index`. */
 export interface LaidDivider { x: number; label: string; tip: string }
@@ -297,6 +304,23 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     const folds = new Set<number>()
     /** Per cell: the x of the chip or fold showing it. */
     const cellX = new Array<number>(n).fill(-1)
+    // Steps come from the reshaped events in both views: the Recorded view draws no later occurrences, but its events
+    // belong to them all the same.
+    const stepSegs = view === 'replayed' ? segs : [...ex.segments, ...occurrenceSegments(ex)]
+    const lastEnd = Math.max(0, ...(ex.occurrences ?? []).filter(o => o.occurrence >= 1).map(o => o.to))
+    const steps = (view === 'replayed' ? all : cellsOf(ex, 'replayed', stepSegs)).map((c): StepHighlight | null => {
+      const s = stepSegs[c.cover]
+      if (!s) return null
+      if (s.kind === 'suffix') return c.index >= lastEnd ? 'suffix' : null
+      return s.kind === 'prefix' ? 'prefix' : s.element
+    })
+    /** A removed record has no step. */
+    const stepOf = (c: Cell): StepHighlight | null => (c.removed ? null : steps[c.index] ?? null)
+    /** The one step of the cells in `[from, to)`, null when they have several; cells no segment covers don't count. */
+    const commonStep = (from: number, to: number): StepHighlight | null => {
+      const found = new Set(cells.slice(from, to).filter(c => c.cover >= 0).map(stepOf))
+      return found.size === 1 ? [...found][0] : null
+    }
     // The leading and trailing untagged runs: cells before the first / after the last tag-covered cell.
     const isTag = (c: Cell) => segs[c.cover]?.kind === 'tag'
     const ft = cells.findIndex(isTag)
@@ -340,6 +364,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
         x, w: m.foldW, label, colour: SOL_NEUTRAL, el: piece === undefined ? { kind: 'fold', row: pos, segment: -1, edge } : { kind: 'fold', row: pos, segment: -1, piece, edge },
         tip: label,
         ariaLabel: `folded ${edge}, ${events}, entity ${ex.entityId}`, removed: false,
+        step: commonStep(from, to),
       })
       cellX.fill(x, from, to)
       x += m.foldW + m.chipGap
@@ -368,7 +393,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
           el: folds.has(si) ? { kind: 'fold', row: pos, segment: si, piece } : { kind: 'fold', row: pos, segment: si },
           tip: label,
           ariaLabel: k > 0 ? `folded gap, ${events}, entity ${ex.entityId}` : `folded gap, ${events}, ${timing(s)}, entity ${ex.entityId}`,
-          removed: false,
+          removed: false, step: commonStep(i, end),
         })
         folds.add(si)
         cellX.fill(x, i, end)
@@ -388,7 +413,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
         chips.push({
           x, w: m.chipW, label: c.event, colour: colourOf(s, tagColors), el, tip: chipTip(c.event, c.ts, c.prevTs),
           ariaLabel: `${c.event}, step ${offset + i + 1} of ${total}, entity ${ex.entityId}${c.removed ? ', removed by the query' : ''}`,
-          removed: c.removed,
+          removed: c.removed, step: stepOf(c),
         })
         cellX[i] = x
         x += step
@@ -406,7 +431,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
           ariaLabel: k > 0
             ? `${name}, ${i - first} ${i - first === 1 ? 'event' : 'events'}, occurrence ${k + 1}`
             : `${name}, ${s.count} events, ${timing(s)}`,
-          tag, tab: tag && !joinPrev, joinPrev,
+          tag, tab: tag && !joinPrev, joinPrev, step: commonStep(first, i),
         })
         if (tag) lastTag = { label: name, end: i }
         barred.add(runKey)

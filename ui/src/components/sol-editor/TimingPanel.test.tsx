@@ -9,7 +9,7 @@ afterEach(cleanup)
 
 const QUERY = 'match search_page >> Gap1()* >> checkout'
 const target: ElementRef = { kind: 'gap', label: 'Gap1', sourceStart: 21, sourceEnd: 28 }
-const row: SolModelRow = { label: 'Gap1', gap: true, count: 3, kind: 'gap', element: 1, sourceStart: 21, sourceEnd: 28, medianOriginalMs: 3000, p90OriginalMs: 120000 }
+const row: SolModelRow = { label: 'Gap1', gap: true, count: 3, kind: 'gap', element: 1, sourceStart: 21, sourceEnd: 28, medianOriginalMs: 3000, p90OriginalMs: 120000, reached: 3, optional: true }
 
 function setup(scope: 'this' | 'from-here' = 'this') {
   const onApply = vi.fn()

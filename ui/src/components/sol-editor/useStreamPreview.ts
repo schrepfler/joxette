@@ -21,6 +21,8 @@ export interface StreamPreviewState {
   rows: SolSequenceExample[]
   /** The last loaded page: its totals, model and sunburst cover all pages so far. */
   result: SolBatchResult | null
+  /** The first page of what `result` ends: the same object while pages are appended, another one for a new or reloaded query. */
+  firstPage: SolBatchResult | null
   /** The exact query text `result` and `rows` were computed for. */
   resultQuery: string | null
   /** The query text is in its debounce, or a first page (or a reset) is loading. Not set by `fetchMore`. */
@@ -196,6 +198,7 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
   return {
     rows,
     result: last?.result ?? null,
+    firstPage: pages[0]?.result ?? null,
     resultQuery: last?.query ?? null,
     pending: enabled && !blank && (inDebounce || loadingFirst || invalidCursor),
     fetchingMore: q.isFetchingNextPage,
