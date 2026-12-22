@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useState, type InputHTMLAttributes, type KeyboardEvent } from 'react'
 import { hashKey, useQuery } from '@tanstack/react-query'
 import { StreamUnavailableError } from '../../api/streamTimeline'
 import { useDebounce } from '../../hooks/useDebounce'
@@ -31,6 +31,15 @@ interface ComboboxCommon {
   describedBy?: string
   className?: string
   testId?: string
+  /**
+   * The suggestions are only a help: without one no list (and no "No suggestions") shows, and Escape is then left to
+   * what is around the box (a dialog closes).
+   */
+  quiet?: boolean
+  /** Just the text input for now: the same element, so one being typed in keeps its focus when suggestions come or go. */
+  plain?: boolean
+  /** More attributes of the input. */
+  inputProps?: InputHTMLAttributes<HTMLInputElement>
 }
 
 /**
@@ -113,12 +122,15 @@ function ComboboxView({ p, open, setOpen, options, status }: {
   useEffect(() => setActive(-1), [optionsKey, open])
   const active = rawActive < options.length ? rawActive : -1
 
+  const listed = open && !p.plain && !(p.quiet && options.length === 0)
+
   const pick = (o: ComboOption) => {
     setOpen(false)
     p.onChange(o.value)
     ;(p.onPick ?? p.onCommit)(o.value)
   }
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (p.plain) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (e.altKey || e.ctrlKey || e.metaKey) return
       e.preventDefault()
@@ -140,6 +152,7 @@ function ComboboxView({ p, open, setOpen, options, status }: {
       e.preventDefault()
       p.onBackspaceEmpty()
     } else if (e.key === 'Escape') {
+      if (p.quiet && !listed) return
       e.preventDefault()
       e.stopPropagation()
       // The first Escape closes a list of suggestions; with none showing it cancels.
@@ -152,16 +165,18 @@ function ComboboxView({ p, open, setOpen, options, status }: {
   return (
     <span className={`sv-combo${p.className ? ` ${p.className}` : ''}`}>
       <input
-        role="combobox" aria-label={p.label} aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
-        aria-activedescendant={open && active >= 0 ? `${id}-o${active}` : undefined} aria-invalid={p.invalid || undefined} aria-describedby={p.describedBy}
+        {...(p.plain ? {} : { role: 'combobox', 'aria-expanded': listed, 'aria-controls': listId, 'aria-autocomplete': 'list' as const })}
+        aria-label={p.label}
+        aria-activedescendant={listed && active >= 0 ? `${id}-o${active}` : undefined} aria-invalid={p.invalid || undefined} aria-describedby={p.describedBy}
         data-testid={p.testId} value={p.value} placeholder={p.placeholder} size={p.size} autoFocus={p.autoFocus}
         autoComplete="off" spellCheck={false}
         onFocus={e => { if (p.selectOnFocus) e.currentTarget.select(); setOpen(true) }}
         onChange={e => { p.onChange(e.target.value); setOpen(true) }}
         onKeyDown={onKeyDown}
         onBlur={() => { setOpen(false); p.onBlur?.() }}
+        {...p.inputProps}
       />
-      {open && (
+      {listed && (
         <ul id={listId} role="listbox" aria-label={`${p.label} suggestions`} className="sv-suggest sv-combo-list">
           {status === 'unavailable' && <li role="presentation" className="hint">Suggestions unavailable</li>}
           {status === 'failed' && <li role="presentation" className="hint">Could not load suggestions</li>}

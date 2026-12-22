@@ -759,7 +759,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               </div>}
           <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
             changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}
-            setDefaultsBlocked={isRefusal(defaultsEdit) ? defaultsEdit.refused : null} />
+            setDefaultsBlocked={isRefusal(defaultsEdit) ? defaultsEdit.refused : null} query={query} hints={hintsQuery.data} />
           {solOmitted && (
             <div role="status" data-testid="sol-omitted" style={{ ...hint, border: '1px solid var(--rule)', padding: '4px 8px' }}>
               {SOL_OMITTED}
@@ -883,7 +883,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       )}
 
       {replay && savedStream && !replayBlocked && (
-        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed}
+        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed} hints={hintsQuery.data}
           // as typed, so that one that can't be read shows there too instead of its default
           initialParams={Object.fromEntries(Object.entries(keepFitting(drafts, savedStream.solParams ?? [])).map(([n, d]) => [n, d.text]))}
           onClose={() => setReplay(null)} />

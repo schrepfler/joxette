@@ -139,4 +139,45 @@ describe('StreamCombobox', () => {
     fireEvent.change(box, { target: { value: 'x' } })
     expect((box as HTMLInputElement).value).toBe('x')
   })
+
+  describe('quiet', () => {
+    const setup = (plain = false) => {
+      const outer = vi.fn()
+      const Quiet = () => {
+        const [v, setV] = useState('')
+        return (
+          <div onKeyDown={outer}>
+            <StreamCombobox quiet plain={plain} label="Value" value={v} onChange={setV} onCommit={() => {}}
+              localOptions={t => ['pro', 'free'].filter(o => o.includes(t)).map(value => ({ value }))} inputProps={{ id: 'x', disabled: false, className: 'mine' }} />
+          </div>
+        )
+      }
+      render(<Quiet />)
+      return { outer, box: screen.getByLabelText('Value') as HTMLInputElement }
+    }
+
+    it('shows no list without a suggestion, and Escape then goes on', () => {
+      const { outer, box } = setup()
+      expect([box.id, box.className]).toEqual(['x', 'mine'])
+      fireEvent.focus(box)
+      expect(screen.getAllByRole('option')).toHaveLength(2)
+      fireEvent.keyDown(box, { key: 'Escape' })
+      expect(outer).not.toHaveBeenCalled()
+      fireEvent.change(box, { target: { value: 'other' } })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(box.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.keyDown(box, { key: 'Escape' })
+      expect(outer).toHaveBeenCalledTimes(1)
+    })
+
+    it('plain is a text input that leaves every key alone', () => {
+      const { outer, box } = setup(true)
+      fireEvent.focus(box)
+      fireEvent.change(box, { target: { value: 'p' } })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(box.getAttributeNames().filter(n => n === 'role' || n.startsWith('aria-'))).toEqual(['aria-label'])
+      for (const key of ['ArrowDown', 'Enter', 'Escape']) expect(fireEvent.keyDown(box, { key })).toBe(true)
+      expect(outer).toHaveBeenCalledTimes(3)
+    })
+  })
 })

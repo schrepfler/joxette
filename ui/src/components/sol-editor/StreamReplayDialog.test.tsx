@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { ReplayEstimate, ReplayProgress, StreamDefinition, StreamReplayRequest } from '../../api/client'
+import type { ReplayEstimate, ReplayProgress, SolHints, StreamDefinition, StreamReplayRequest } from '../../api/client'
 import { StreamReplayDialog } from './StreamReplayDialog'
 
 interface EstimateCall { body: StreamReplayRequest; speed: number; signal?: AbortSignal; resolve(e: ReplayEstimate): void }
@@ -256,5 +256,40 @@ describe('StreamReplayDialog parameters', () => {
     expect(['cap', 'plan', 'on'].map((n) => field(n).disabled)).toEqual([true, true, true])
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(field('cap').disabled).toBe(false)
+  })
+
+  describe('with field hints', () => {
+    const compared = { ...withParams, sol: "param plan = 'pro'\nmatch A(paid)\nfilter A[0].plan = $plan" }
+    const hints: SolHints = { sampledPerEvent: 200, eventsCut: false, events: [{ name: 'paid', sampled: 200, fields: [
+      { name: 'plan', kind: 'text', indexed: false, present: 1, distinct: 2, values: [{ value: 'pro', count: 140 }, { value: 'free', count: 60 }] },
+    ] }] }
+
+    it("offers the values of the field its saved query compares, and replays with a picked one", async () => {
+      render(<StreamReplayDialog stream={compared} hints={hints} onClose={vi.fn()} />)
+      fireEvent.focus(field('plan'))
+      fireEvent.mouseDown(screen.getByRole('option', { name: /free/ }))
+      expect(values()).toEqual(['cap=5min', 'plan=free', 'on=true'])
+      fireEvent.click(start())
+      expect(replay!.body.params).toEqual({ plan: 'free' })
+    })
+
+    it('Escape closes the list first, then the dialog', () => {
+      const onClose = vi.fn()
+      render(<StreamReplayDialog stream={compared} hints={hints} onClose={onClose} />)
+      fireEvent.focus(field('plan'))
+      fireEvent.keyDown(field('plan'), { key: 'Escape' })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(onClose).not.toHaveBeenCalled()
+      fireEvent.keyDown(field('plan'), { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('without them Escape in an input closes it at once', () => {
+      const onClose = vi.fn()
+      render(<StreamReplayDialog stream={compared} onClose={onClose} />)
+      fireEvent.focus(field('plan'))
+      fireEvent.keyDown(field('plan'), { key: 'Escape' })
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
   })
 })

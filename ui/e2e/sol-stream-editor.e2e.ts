@@ -718,4 +718,52 @@ test('field hints: completing a field and a value writes the query', async ({ pa
   await page.keyboard.type(" or A[0].plan = '")
   await popup.getByRole('option', { name: /^pro.*140 of 200/ }).click()
   await expect.poll(() => m.examples.at(-1)!.query).toBe(`${query} or A[0].plan = 'pro'`)
+
+  // a field no sampled message has: a note, and the query still runs
+  await page.keyboard.press('End')
+  await page.keyboard.type(' or A[0].colour = 1')
+  await expect.poll(() => m.examples.at(-1)!.query).toContain('A[0].colour = 1')
+  await page.locator('.cm-lintRange-info').first().hover()
+  await expect(page.locator('.cm-tooltip-lint')).toContainText("'colour' not seen in the 200 recent paid messages")
+  await expect(page.getByTestId('sol-error')).toHaveCount(0)
+})
+
+test('parameters: a value picked from those of the compared field, in the panel and the replay dialog', async ({ page }) => {
+  const m = await setup(page)
+  const params = [{ name: 'plan', type: 'string', default: 'pro' }, { name: 'min', type: 'number', default: 1 }]
+  const sol = "param plan = 'pro'\nparam min = 1.0\nmatch A(paid)\nfilter A[0].plan = $plan and $min <= A[0].amount"
+  const asked: { params?: Record<string, unknown> }[] = []
+  await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
+    const body = r.request().postDataJSON() as { query: string; params?: Record<string, unknown> }
+    asked.push(body)
+    return r.fulfill({ json: { ...examplesFor(body.query), params } })
+  })
+  const stored = { id: 's1', name: 'Plans', entityType: 'order', entityId: 'o-1', sol, solParams: params, solOutput: 'events', output: 'events',
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' }
+  await page.route(`${API}/v1/streams/s1`, (r) => r.fulfill({ json: stored }))
+  await page.goto('/streams/s1/edit')
+
+  const panel = page.getByRole('group', { name: 'Parameters' })
+  const plan = panel.getByRole('combobox', { name: 'plan' })
+  await expect(panel.getByLabel('min')).toHaveAccessibleDescription('default 1 0.5 to 940 in recent messages')
+  await plan.click()
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['pro140 of 200', "O'Brien60 of 200"])
+  await page.getByRole('option', { name: /O'Brien/ }).click()
+  await expect(plan).toHaveValue("O'Brien")
+  await expect(plan).toBeFocused()
+  await expect.poll(() => asked.at(-1)!.params).toEqual({ plan: "O'Brien" })
+
+  await page.getByRole('button', { name: 'Replay to topic' }).click()
+  const dialog = page.getByRole('dialog')
+  const again = dialog.getByRole('combobox', { name: 'plan' })
+  await expect(again).toHaveValue("O'Brien")
+  await again.click()
+  await again.press('ArrowDown')
+  await expect(dialog.getByRole('option', { name: /^pro/ })).toHaveAttribute('aria-selected', 'true')
+  await again.press('Escape')
+  await expect(dialog.getByRole('listbox')).toHaveCount(0)
+  await again.fill('gold')
+  await expect.poll(() => m.estimates.at(-1)?.body).toMatchObject({ params: { plan: 'gold' } })
+  await again.press('Escape')
+  await expect(dialog).toHaveCount(0)
 })

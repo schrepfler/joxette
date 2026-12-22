@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   streamStreamReplay, streamsApi, type PartitionStrategy, type ReplayEstimate, type ReplayProgress,
-  type StreamDefinition, type StreamReplayRequest,
+  type SolHints, type StreamDefinition, type StreamReplayRequest,
 } from '../../api/client'
 import { ModalDialog } from '../ModalDialog'
 import { compactDuration } from '../stream/streamDraw'
@@ -56,10 +56,12 @@ const fmt = (n: number) => n.toLocaleString('en-US')
 const field = { display: 'grid', gap: 2 } as const
 const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 
-export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initialParams, onClose }: {
+export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initialParams, hints, onClose }: {
   stream: StreamDefinition; entityId?: string; initialSpeed?: number
   /** Values to start from instead of the defaults, as typed; those the stream doesn't declare are ignored. */
   initialParams?: Record<string, ParamValue>
+  /** Values to suggest for the parameters the stream's query compares with a field. */
+  hints?: SolHints
   onClose(): void
 }) {
   // A stream bound to one entity replays only that entity, whatever row the dialog was opened from.
@@ -208,7 +210,7 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initial
         {declared.length > 0 && (
           <div role="group" aria-labelledby={paramsTitle} style={{ display: 'grid', gap: 6 }}>
             <span id={paramsTitle}>Parameters</span>
-            <ParameterInputs params={declared} drafts={drafts} onDrafts={setDrafts} disabled={running} />
+            <ParameterInputs params={declared} drafts={drafts} onDrafts={setDrafts} disabled={running} query={stream.sol ?? undefined} hints={hints} />
           </div>
         )}
 

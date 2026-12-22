@@ -8,6 +8,7 @@ import type { SolFieldHint, SolHints } from '../api/client'
 import {
   RESERVED_DIMS, decimalText, isName, patternRange, patternTags, patternsOf, scanSol, solString, statements, unquoted, type Tok,
 } from './sol-editor/solEdits'
+import { parseParam, type SolParam } from './sol-editor/solParams'
 
 /** The most fields the server lists per event: with as many, one that isn't listed may have been left out. */
 const MAX_FIELDS = 100
@@ -311,6 +312,123 @@ export function hintedValues(hints: SolHints, query: string, pos: number, quoted
   const options = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, MAX_VALUES)
     .map((v, rank): Completion => ({ label: v.label, type: 'constant', detail: `${v.count} of ${messages}`, boost: 6 - rank / 1000 }))
   return options.length > 0 ? { from, options } : null
+}
+
+// --- parameters ---------------------------------------------------------------------------
+
+const COMPARISONS = new Set(['=', '!=', '<', '>', '<=', '>='])
+const ONE_EVENT = /^-?\d+$/
+
+/** The indices of the `=` in a statement that give a name a value instead of comparing. */
+function assignments({ keyword, toks }: { keyword: string; toks: Tok[] }): Set<number> {
+  const found = new Set<number>()
+  if (keyword !== 'set' && keyword !== 'combine' && keyword !== 'replace') return found
+  let depth = 0
+  let target = keyword !== 'replace' // a name to give a value is next
+  toks.forEach(({ text }, i) => {
+    if (text === '(') depth++
+    else if (text === ')') depth--
+    else if (depth > 0) return
+    else if (text === 'dims' || (text === ',' && keyword !== 'set')) target = true
+    else if (text === '=' && target) {
+      found.add(i)
+      target = false
+    }
+  })
+  return found
+}
+
+/**
+ * The field the parameter `name` is compared with: by an operator on either side, in the list of an `in`, or as
+ * `$name in A.plan`, which looks for it among every event's value. Null when there is none or there are several, and where
+ * the two aren't compared as they are (`A[0].n = $x + 1`, `max(A.n) > $x`). `A.plan = $name` isn't one either: a list equals
+ * no value. Nor are the sequence's own fields, which no event has.
+ */
+export function fieldOfParam(query: string, name: string): { tag: string; field: string } | null {
+  const refs = fieldRefs(query).filter((r) => r.tag !== 'SEQ' && r.tag !== 'MATCHED')
+  const found = new Map<string, { tag: string; field: string }>()
+  for (const st of statements(query, scanSol(query))) {
+    if (st.keyword === 'param') continue
+    const { toks } = st
+    const assigned = assignments(st)
+    const opens = (i: number) => i === 0 || OPENS_OPERAND.has(toks[i].text) || assigned.has(i)
+      || (toks[i].text === 'if' && toks[i + 1]?.text !== '(')
+    const closes = (i: number) => i >= toks.length || CLOSES_OPERAND.has(toks[i].text)
+    const compares = (i: number) => COMPARISONS.has(toks[i]?.text) && !assigned.has(i)
+    /** The field that is the whole operand ending before, or starting at, token `i`. */
+    const before = (i: number) => refs.find((r) => r.end === toks[i - 1]?.end && opens(toks.findIndex((t) => t.start === r.start) - 1))
+    const from = (i: number) => refs.find((r) => r.start === toks[i]?.start && closes(toks.findIndex((t) => t.end === r.end) + 1))
+    toks.forEach((t, i) => {
+      if (t.text !== `$${name}`) return
+      let ref: FieldRef | undefined
+      let wantsList = false
+      if (compares(i - 1) && closes(i + 1)) ref = before(i - 1)
+      else if (opens(i - 1) && compares(i + 1)) ref = from(i + 2)
+      else if (opens(i - 1) && toks[i + 1]?.text === 'in') {
+        ref = from(i + 2)
+        wantsList = true
+      } else if (['(', ','].includes(toks[i - 1]?.text) && closes(i + 1)) {
+        let open = i - 1
+        for (let depth = 0; open > 0 && (depth > 0 || toks[open].text !== '('); open--) {
+          if (toks[open].text === ')') depth++
+          else if (toks[open].text === '(') depth--
+        }
+        if (toks[open - 1]?.text === 'in') ref = before(open - 1)
+      }
+      if (ref && wantsList !== (ref.index !== null && ONE_EVENT.test(ref.index))) {
+        found.set(`${ref.tag}.${ref.field}`, { tag: ref.tag, field: ref.field })
+      }
+    })
+  }
+  return found.size === 1 ? [...found.values()][0] : null
+}
+
+export interface ParamHint {
+  /** As typed into the parameter's input, not as SOL; most common first. */
+  values: { text: string; count: number }[]
+  /** The sampled messages that have the field. */
+  of: number
+  /** `0.5 to 940` */
+  range: string | null
+}
+
+/** A hinted value as the text a parameter of `type` takes; null when it isn't of that type. */
+function paramText(type: SolParam['type'], kind: SolFieldHint['kind'], value: string | number | boolean): string | null {
+  const sol = hintValue(kind, value)
+  if (sol === null) return null
+  if (type === 'string') return typeof value === 'string' && value !== '' && kind !== 'number' ? value : null
+  if ((type !== 'number' && type !== 'integer') || typeof value !== 'number') return null
+  return 'value' in parseParam({ name: '', type, default: '' }, sol) ? sol : null
+}
+
+/** What the sampled messages say about the field a parameter is compared with; null when nothing. */
+export function paramHint(hints: SolHints, query: string, p: Pick<SolParam, 'name' | 'type'>): ParamHint | null {
+  const compared = p.type === 'duration' || p.type === 'boolean' ? null : fieldOfParam(query, p.name)
+  if (!compared) return null
+  const numeric = p.type !== 'string'
+  const counts = new Map<string, number>()
+  let of = 0
+  let min: string | number | undefined
+  let max: string | number | undefined
+  // dates as text, as SOL compares them
+  const less = (a: string | number, b: string | number) => (numeric ? Number(a) < Number(b) : a < b)
+  for (const e of eventsFor(hints, query, compared.tag)) {
+    const f = e.fields.find((x) => x.name === compared.field)
+    if (!f || f.present === 0) continue
+    of += Math.round(f.present * e.sampled)
+    for (const v of f.values) {
+      const text = paramText(p.type, f.kind, v.value)
+      if (text !== null) counts.set(text, (counts.get(text) ?? 0) + v.count)
+    }
+    // an index field's date is a time, which SOL doesn't compare with a text
+    if (f.min === undefined || f.max === undefined || (numeric ? f.kind !== 'number' : f.kind !== 'date' || f.indexed)) continue
+    if (min === undefined || less(f.min, min)) min = f.min
+    if (max === undefined || less(max, f.max)) max = f.max
+  }
+  const values = [...counts].map(([text, count]) => ({ text, count })).sort((a, b) => b.count - a.count).slice(0, MAX_VALUES)
+  const shown = (v: string | number) => (typeof v === 'number' ? hintValue('number', v) ?? String(v) : v)
+  const range = min === undefined || max === undefined ? null : min === max ? shown(min) : `${shown(min)} to ${shown(max)}`
+  return values.length > 0 || range !== null ? { values, of, range } : null
 }
 
 // --- notes --------------------------------------------------------------------------------

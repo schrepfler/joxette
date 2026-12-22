@@ -2282,6 +2282,25 @@ describe('StreamEditor parameters', () => {
     expect(document.activeElement).toBe(el)
   })
 
+  it('a parameter compared with a field offers its values, in the panel and in the replay dialog', async () => {
+    vi.mocked(cassettesApi.solHints).mockResolvedValue({ sampledPerEvent: 200, eventsCut: false, events: [{ name: 'paid', sampled: 200, fields: [
+      { name: 'plan', kind: 'text', indexed: false, present: 1, distinct: 2, values: [{ value: 'pro', count: 140 }, { value: 'free', count: 60 }] },
+    ] }] })
+    await setup({ ...stream, sol: "param plan = 'pro'\nmatch A(paid)\nfilter A[0].plan = $plan", solParams: [PLAN] })
+    await advance(300)
+    await answer([PLAN])
+    fireEvent.focus(input('plan'))
+    fireEvent.mouseDown(screen.getByRole('option', { name: /free/ }))
+    await advance(300)
+    expect(sent().at(-1)).toEqual({ plan: 'free' })
+    await answer([PLAN])
+    fireEvent.click(button('Replay to topic'))
+    const box = within(screen.getByRole('dialog')).getByRole('combobox', { name: 'plan' }) as HTMLInputElement
+    expect(box.value).toBe('free')
+    fireEvent.focus(box)
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').map((o) => o.textContent)).toEqual(['pro140 of 200', 'free60 of 200'])
+  })
+
   it('another stream starts with its defaults', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const el = (st: StreamDefinition) => (
