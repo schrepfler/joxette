@@ -118,6 +118,34 @@ The endpoint through the service (90a5e75c, `local` profile, same fixture data):
 | 7 days | 3.27, 3.35, 3.34 s | median 0.66 s (n = 8, 0.64–0.74 s) |
 | none | not measured | 0.65 s |
 
+### At most 1000 files (2026-12-22)
+
+The time follows the number of files opened, and a window hardly helps (2,672 of the 2,737 files fall in the 7 days). So
+only the most recently recorded files are read (`joxette.sol.hints-max-files`). The picking statement alone, duckdb CLI,
+new process per run, 3 runs each; same fixture data and local rustfs as above:
+
+| Files | Time | Events found |
+|---|---|---|
+| 250 | 0.20–0.23 s | 4 of 7 |
+| 500 | 0.36–0.37 s | 7 of 7 |
+| 1000 | 0.77–0.81 s | 7 of 7 |
+| 2000 | 1.65–1.69 s | 7 of 7 |
+| all | 2.38–2.69 s | 7 of 7 |
+
+A generated lake (1M messages, 5,120 local files, 40 common and 10 rare event types recorded throughout, 5 only in the first
+hours): 1000 files take 0.08 s and find the 50, all files take 0.35 s and find 55. An event no longer recorded is what the
+limit leaves out.
+
+Through the service, no limit (85e9cc4c) and limit 1000 in turn, two fresh starts each. The request without a window ran after the 7-day request,
+so its files were partly cached:
+
+| | First request, 7 days | First request, no window | Warm median, 7 days | Warm median, no window |
+|---|---|---|---|---|
+| no limit | 4.86, 3.54 s | 0.99, 0.81 s | 0.73, 0.68 s | 0.81, 0.67 s |
+| 1000 files | 1.77, 1.62 s | 0.64, 0.61 s | 0.55, 0.55 s | 0.54, 0.53 s |
+
+Both find the 7 events with 200 messages each. Remote storage with real latency was not measured.
+
 ## Preview with nested fields and parameters (2026-12-22)
 
 Do nested fields, number equality by value and `params` in the answer slow the preview down? `main` (134bd93d) and the branch

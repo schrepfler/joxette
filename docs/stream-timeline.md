@@ -405,7 +405,8 @@ from the type's message types and fields. A new stream over a type without messa
 `event_a` and `event_b`, which the hints' first two event names replace (no undo step, not an edit), unless the text was
 edited, run or saved by then. The placeholders match nothing, so they are previewed only once no names can come, or at once
 with Ctrl/Cmd-Enter or "Include unmatched". The hints come from at most 200 messages per event, so a rare field or value may be missing, and a note doesn't prove that a field
-doesn't exist.
+doesn't exist. In a lake with many files they come from the recently recorded ones only: the line "Suggestions come from
+messages recorded since …" under the query says so, and no event is flagged as unknown then.
 
 ### Sequence model
 
@@ -609,6 +610,11 @@ values while typing"). It is a sample, never a rule: a field that isn't listed m
 - **Sample.** The newest 200 messages of each event (the message type, else the topic) in the window, for the 50 events with
   the newest messages; `eventsCut` says there are more. A message recorded twice counts once, as its latest copy. A
   message over 256 KiB is not read and not in `sampled`; a broken, empty or non-object one is.
+- **Limit.** At most `joxette.sol.hints-max-files` data files are read (default 1000, `0` = no limit): the most recently
+  recorded ones among those that touch the window, found in the catalog's file statistics without opening any. When there are
+  more, `recordedFrom` is the `recorded_at` from which on messages were looked at (absent otherwise), and an event or field
+  seen only before it is left out. After old data is recorded again, that data is the newest. The limit counts files, not
+  rows. Only with the embedded catalog; on Quack or PostgreSQL every file of the window is read.
 - **Names.** What follows `A[0].`: `address.city`, `items[0].sku` (only the first element of a list), at most 6 steps
   (`[0]` is one) and 100 fields per event, the most present ones. Left out with everything below them: keys that aren't
   plain names (letters, digits and `_`, at most 64 characters), top-level keys that SOL hides behind a built-in field

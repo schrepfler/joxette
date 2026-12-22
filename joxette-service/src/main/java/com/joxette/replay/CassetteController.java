@@ -1495,7 +1495,10 @@ public class CassetteController {
                       "Reads the newest 200 messages of each of the 50 events with the newest messages (`eventsCut` when " +
                       "there are more); a message recorded twice counts once, one over 256 KiB is skipped. At most 100 " +
                       "fields per event, 6 levels deep, only the first element of a list; texts over 128 characters are " +
-                      "never returned. Metadata-index fields (`ix_<name>`) come with their declared kind, and with values " +
+                      "never returned. At most `joxette.sol.hints-max-files` data files are read (default 1000, the most " +
+                      "recently recorded ones that touch the window; embedded catalog only); when there are more, " +
+                      "`recordedFrom` says from when on messages were looked at, and older ones are left out. " +
+                      "Metadata-index fields (`ix_<name>`) come with their declared kind, and with values " +
                       "when they read the message value. `from` and `to` are inclusive. A type with nothing recorded has " +
                       "no events. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request."
     )
