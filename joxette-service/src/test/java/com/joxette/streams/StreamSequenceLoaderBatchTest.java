@@ -16,7 +16,12 @@ import com.joxette.timeline.CancelToken;
 import com.joxette.timeline.Deadline;
 import com.joxette.timeline.SqlQuery;
 import com.joxette.timeline.StreamQueryExecutor;
+import com.sol.engine.SolEngine;
+import com.sol.engine.SolFieldRefs;
+import com.sol.engine.SolOperation;
 import com.sol.model.Event;
+import com.sol.model.Sequence;
+import com.sol.parser.SolParser;
 import org.duckdb.DuckDBConnection;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
@@ -356,6 +361,35 @@ class StreamSequenceLoaderBatchTest {
         assertThat(narrowEvent.ts()).isEqualTo(fullEvent.ts());
         if (narrowed) assertThat(narrow.value()).isNotEqualTo(full.value());
         else assertThat(narrow).isEqualTo(full);
+    }
+
+    static Stream<Arguments> nestedPayloads() {
+        return Stream.of(
+                Arguments.of("object", "{\"address\":{\"city\":\"X\",\"zip\":1},\"other\":1}", "X", null),
+                Arguments.of("list", "{\"address\":[{\"city\":\"Y\"}],\"other\":1}", null, "Y"),
+                Arguments.of("text", "{\"address\":\"X\",\"other\":1}", null, null),
+                Arguments.of("without the key", "{\"city\":\"X\",\"other\":1}", null, null));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("nestedPayloads")
+    void nestedFieldsReadTheSameFromAPreviewAndAReplayLoad(String name, String payload, Object city, Object firstCity)
+            throws Exception {
+        row("n1", "A", "orders.events", 0, 1, T1, R0, utf8(payload));
+        List<SolOperation> ops = SolParser.parse(
+                "match A(A)\nset city = A[0].address.city\nset first = A[0].address[0].city");
+        SolFieldPlan preview = SolFieldPlan.forPreview(SolFieldRefs.of(ops), Map.of());
+        assertThat(preview.fullPayload()).isFalse();
+        assertThat(preview.payloadKeys()).containsExactly("address");
+
+        for (SolFieldPlan plan : List.of(preview, SolFieldPlan.forReplay(SolFieldRefs.of(ops), Map.of()))) {
+            List<LoadedSequence> page = loader.loadPage(TYPE, HOUR, plan, null, 100).sequences();
+            assertThat(page).hasSize(1);
+            Sequence result = SolEngine.execute(ops,
+                    EntityRecordAdapter.toSequence("n1", page.getFirst().records())).sequence();
+            assertThat(result.dim("city")).as(plan.key()).isEqualTo(city);
+            assertThat(result.dim("first")).as(plan.key()).isEqualTo(firstCity);
+        }
     }
 
     @Test

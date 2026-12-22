@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -29,7 +30,7 @@ public final class ExpressionEvaluator {
         return switch (expr) {
             case Expr.Literal(var v)                         -> v;
             case Expr.TagRef(var name)                       -> evalTagRef(name, ctx);
-            case Expr.DimRef(var tag, var idx, var dim)      -> evalDimRef(tag, idx, dim, ctx);
+            case Expr.DimRef d                               -> evalDimRef(d, ctx);
             case Expr.BinaryOp(var op, var l, var r)         -> evalBinary(op, l, r, ctx);
             case Expr.UnaryOp(var op, var operand)           -> evalUnary(op, operand, ctx);
             case Expr.FunctionCall(var name, var args)       -> evalFunction(name, args, ctx);
@@ -65,11 +66,13 @@ public final class ExpressionEvaluator {
         return t != null ? t : ctx.recordNull("tag ref '" + name + "'", "tag not defined");
     }
 
-    private static Object evalDimRef(String tagName, Integer idx, String dimName, EvalContext ctx) {
+    private static Object evalDimRef(Expr.DimRef ref, EvalContext ctx) {
+        String tagName = ref.tagName(), dimName = ref.dimName();
+        Integer idx = ref.index();
         if ("SEQ".equals(tagName) && idx == null) {
             if (dimName == null) return ctx.sequence().events();
             Object seqDim = ctx.sequence().dim(dimName);
-            return seqDim != null ? seqDim : broadcast(ctx.sequence().events(), dimName);
+            return seqDim != null ? readPath(seqDim, ref, ctx) : broadcast(ctx.sequence().events(), ref);
         }
 
         Tag tag = ctx.tag(tagName);
@@ -83,23 +86,62 @@ public final class ExpressionEvaluator {
                 return ctx.recordNull("dim ref " + tagName + "[" + idx + "]." + dimName,
                                       "index out of range");
             Event ev = ctx.sequence().get(abs);
-            return dimName == null ? ev : ev.dim(dimName);
+            return dimName == null ? ev : readPath(ev.dim(dimName), ref, ctx);
         }
 
         List<Event> events = tag.events(ctx.sequence());
-        return dimName == null ? events : broadcast(events, dimName);
+        return dimName == null ? events : broadcast(events, ref);
     }
 
     /**
-     * Returns a lazy view of a dimension across all events in the list.
-     * No copying — the view reads {@code Event.dim(dimName)} on each access,
+     * Reads {@code ref}'s path below a dimension's value. A key an object lacks is null, like a missing dimension;
+     * a position out of range and a step into anything but an object or list are null and recorded.
+     *
+     * @param ctx where misses are recorded; null = nowhere
+     */
+    private static Object readPath(Object value, Expr.DimRef ref, EvalContext ctx) {
+        for (Object step : ref.path()) {
+            if (step instanceof String key && value instanceof Map<?, ?> object) {
+                value = object.get(key);
+            } else if (step instanceof Integer i && value instanceof List<?> list) {
+                int at = i < 0 ? list.size() + i : i;
+                if (at < 0 || at >= list.size()) return miss(ref, "index out of range", ctx);
+                value = list.get(at);
+            } else {
+                return miss(ref, step instanceof String key ? "no object to read '" + key + "' from"
+                                                            : "no list to read [" + step + "] from", ctx);
+            }
+        }
+        return value;
+    }
+
+    private static Object miss(Expr.DimRef ref, String reason, EvalContext ctx) {
+        if (ctx == null) return null;
+        StringBuilder where = new StringBuilder("dim ref ").append(ref.tagName());
+        if (ref.index() != null) where.append('[').append(ref.index()).append(']');
+        where.append('.').append(ref.dimName());
+        for (Object step : ref.path()) {
+            if (step instanceof String key) where.append('.').append(key);
+            else where.append('[').append(step).append(']');
+        }
+        return ctx.recordNull(where.toString(), reason);
+    }
+
+    /**
+     * Returns a lazy view of a dimension (and the path below it) across all events in the list.
+     * No copying — the view reads the event on each access,
      * so callers like {@code fnAny}/{@code fnAll}/{@code evalIn} can short-circuit
      * without materialising the full array.
+     *
+     * <p>A miss in one event is a null element and isn't recorded: {@code set} can store the view, which is then
+     * read again and again after the evaluation has ended.
      */
-    private static List<Object> broadcast(List<Event> events, String dimName) {
+    private static List<Object> broadcast(List<Event> events, Expr.DimRef ref) {
         return new AbstractList<>() {
-            @Override public Object get(int index) { return events.get(index).dim(dimName); }
-            @Override public int size()            { return events.size(); }
+            @Override public Object get(int index) {
+                return readPath(events.get(index).dim(ref.dimName()), ref, null);
+            }
+            @Override public int size() { return events.size(); }
         };
     }
 

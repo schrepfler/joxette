@@ -272,15 +272,23 @@ public final class SolParser {
 
     /**
      * Reads a set target up to {@code =} in canonical form without spaces ({@code dim},
-     * {@code Tag.dim}, {@code Tag[n:m].dim}) and rejects writes to read-only event dims.
+     * {@code Tag.dim}, {@code Tag[n:m].dim}) and rejects writes to read-only event dims and below a dim.
      */
     private String parseTarget() {
-        String target = ts.nextUntil("=").replace(" ", "");
-        int dot = target.lastIndexOf('.');
-        if (dot >= 0) {
-            String dim = target.substring(dot + 1);
-            if (Event.READ_ONLY_DIMS.contains(dim))
-                throw new SolParseException("cannot set read-only dimension '" + dim + "'");
+        StringBuilder read = new StringBuilder();
+        boolean dot = false, dim = false; // the token just read is the target's dot, the dim after it
+        while (ts.hasMore() && !ts.peek().equals("=")) {
+            if (dim && atPathStep()) throw new SolParseException("cannot set a nested field", ts.peekStart());
+            dim = dot;
+            dot = ts.peek().equals(".");
+            read.append(ts.next());
+        }
+        String target = read.toString().replace(" ", "");
+        int lastDot = target.lastIndexOf('.');
+        if (lastDot >= 0) {
+            String name = target.substring(lastDot + 1);
+            if (Event.READ_ONLY_DIMS.contains(name))
+                throw new SolParseException("cannot set read-only dimension '" + name + "'");
         }
         return target;
     }
@@ -538,7 +546,7 @@ public final class SolParser {
             if (ts.peek().equals(".")) {
                 ts.consume(".");
                 String dim = ts.next();
-                return new Expr.DimRef(name, index, dim);
+                return new Expr.DimRef(name, index, dim, parsePath());
             }
 
             if (hasSlice) {
@@ -550,6 +558,31 @@ public final class SolParser {
         }
 
         throw new SolParseException("Unexpected token in expression: '" + tok + "'");
+    }
+
+    private boolean atPathStep() {
+        return ts.peek().equals(".") || ts.peek().equals("[");
+    }
+
+    /** What follows a dimension: {@code .key} and {@code [position]} steps, empty when neither follows. */
+    private List<Object> parsePath() {
+        List<Object> path = new ArrayList<>();
+        while (atPathStep()) {
+            if (ts.tryConsume(".")) {
+                String key = ts.peek();
+                if (!key.matches("[^\\s()\\[\\]{},.^*+?/=<>\\-|:'!]+")) // a word token, as a dimension name is
+                    throw new SolParseException("expected a field name but got '"
+                            + (ts.hasMore() ? key : "end of input") + "'", ts.peekStart());
+                path.add(ts.next());
+            } else {
+                ts.consume("[");
+                Integer position = optionalInt("]", null, true, "index");
+                if (position == null) throw new SolParseException("expected an index", ts.peekStart());
+                path.add(position);
+                ts.consume("]");
+            }
+        }
+        return path;
     }
 
     // -----------------------------------------------------------------------

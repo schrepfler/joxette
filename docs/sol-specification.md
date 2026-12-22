@@ -112,6 +112,28 @@ replace A with null       // remove the original: order b, c, a; a.dt = 0s
 `entity_id`, `message_type`, `dt` and `pace` are reserved: in Joxette they always
 win over a payload field of the same name.
 
+### Nested fields
+
+After a field, `.name` reads a key of an object and `[n]` a position in a list (0-based, negative from the end), as deep as
+needed, wherever an expression can stand:
+
+```
+A[0].address.city
+A[-1].items[-1].sku
+filter max(A.price.amount) > 100     // no index on the tag: one value per event
+SEQ.address.city                     // the sequence's own field when it has one, else one value per event
+```
+
+- **Misses are null:** a missing key, a position outside the list, or a step into something that isn't an object or list
+  (`A[0].plan.x` on a text). With an index on the tag, all but a key missing from an object are also recorded as unexpected
+  nulls; in a list with one value per event a miss is just a null element.
+- **Read-only:** `set A[0].address.city = …`, and the same in `replace … dims`, fails to parse with
+  `cannot set a nested field`, at the first step below the field. Set the whole field, or a new one.
+- In `combine`, read them through `SEQ` (`combine top = max(SEQ.address.geo.lat)`): tags no longer exist there.
+- A position is one integer literal; slices (`items[0:2]`) exist only on tags.
+- A key that isn't a plain name (`first-name`) can't be written.
+- **Loading:** a query references the top-level field (`address`), which the preview loads whole.
+
 ### Index fields
 
 Fields of the metadata index (`docs/metadata-index.md`, `/v1/topics/{topic}/index`) are available as event dims named
@@ -535,6 +557,7 @@ exist only after `in`.
 | `Tag[n]` | Single element at index n (0-based, negative from end) |
 | `Tag[n:m]` | Slice |
 | `Tag.dim` | Broadcast dimension across all events in tag |
+| `Tag[n].dim.key`, `Tag[n].dim[i]` | Value inside an object or list (see Nested fields) |
 | `position(Tag)` | Index of Tag's first event within SEQ |
 
 ### String

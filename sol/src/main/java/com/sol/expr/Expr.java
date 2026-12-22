@@ -31,13 +31,24 @@ public sealed interface Expr
     /**
      * Reference to a dimension on a tag, a specific event, or the sequence.
      *
-     * <p>Examples: {@code event1.ts}, {@code SEQ.amount}, {@code Tag[0].name}
+     * <p>Examples: {@code event1.ts}, {@code SEQ.amount}, {@code Tag[0].name},
+     * {@code Tag[0].address.city}, {@code Tag[0].items[-1].sku}
      *
      * @param tagName   tag or "SEQ"
      * @param index     null = broadcast over whole tag; otherwise Python-style index
      * @param dimName   dimension name (null = the whole tag/event object)
+     * @param path      what to read below the dimension, outermost first: a {@code String} is a key of an object, an
+     *                  {@code Integer} a position in a list (negative from the end); empty = the dimension itself
      */
-    record DimRef(String tagName, Integer index, String dimName) implements Expr {}
+    record DimRef(String tagName, Integer index, String dimName, List<Object> path) implements Expr {
+        public DimRef {
+            path = List.copyOf(path);
+        }
+
+        public DimRef(String tagName, Integer index, String dimName) {
+            this(tagName, index, dimName, List.of());
+        }
+    }
 
     /**
      * Reference to a tag used as a boolean (MATCHED shorthand) or array.
