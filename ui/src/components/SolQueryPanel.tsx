@@ -6,7 +6,7 @@ import { JsonView } from './JsonView'
 import { SolEditor } from './SolEditor'
 import { SolResultSequence } from './SolResultSequence'
 import { SolSequenceInspector } from './SolSequenceInspector'
-import { SolToolbar } from './SolToolbar'
+import { SolToolbar, secondaryBtnSm } from './SolToolbar'
 import { buildTagColors, resolveTagOrder } from './sol-colors'
 import { decodeB64, tryParseValue } from '../lib/encoding'
 
@@ -92,13 +92,18 @@ export function SolQueryPanel({ mode, entityType, entityId, topic, from, to, hig
   const messageTypes = messageTypesQuery.data ?? []
 
   const [popupIdx, setPopupIdx] = useState<number | null>(null)
+  /** The running topic query: stopped by Cancel, and when the panel goes away. */
+  const running = useRef<AbortController | null>(null)
+  useEffect(() => () => running.current?.abort(), [])
   const mutation = useMutation({
     mutationFn: () => {
       if (mode === 'entity' && entityType && entityId) {
         return cassettesApi.solMatchEntity(entityType, entityId, query, from, to)
       }
       if (mode === 'topic' && topic) {
-        return cassettesApi.solMatchTopic(topic, query, from, to, typeField.trim() || undefined)
+        running.current?.abort()
+        running.current = new AbortController()
+        return cassettesApi.solMatchTopic(topic, query, from, to, typeField.trim() || undefined, running.current.signal)
       }
       return Promise.reject(new Error('Missing entity/topic params'))
     },
@@ -109,6 +114,7 @@ export function SolQueryPanel({ mode, entityType, entityId, topic, from, to, hig
     },
   })
 
+  const cancelled = (mutation.error as Error | null)?.name === 'AbortError'
   const result = mutation.data
   const hasResult = !!result
 
@@ -181,12 +187,22 @@ export function SolQueryPanel({ mode, entityType, entityId, topic, from, to, hig
             />
           </div>
         )}
+        {mode === 'topic' && mutation.isPending && (
+          <button type="button" style={secondaryBtnSm} onClick={() => running.current?.abort()}>Cancel</button>
+        )}
       </SolToolbar>
 
       {/* ── Error ─────────────────────────────────────────────────────── */}
-      {mutation.error && (
+      {mutation.error && !cancelled && (
         <div style={{ padding: '8px 12px', background: 'color-mix(in oklab, var(--signal-error) 10%, transparent)', border: '1px solid color-mix(in oklab, var(--signal-error) 30%, transparent)', borderRadius: 'var(--radius-sm)', fontSize: 'var(--type-body-sm-size)', color: 'var(--signal-error)', fontFamily: 'var(--font-mono)' }}>
           {(mutation.error as Error).message}
+        </div>
+      )}
+
+      {result?.searchedUntil && (
+        <div role="status" style={{ fontSize: 'var(--type-body-sm-size)', color: 'var(--signal-warn-ink)' }}>
+          Only the first messages of this window were searched, up to {result.searchedUntil.slice(0, 19).replace('T', ' ')} UTC.
+          Set a narrower time window to search the rest.
         </div>
       )}
 

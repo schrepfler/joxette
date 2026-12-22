@@ -150,6 +150,15 @@ public class CassetteController {
         if (timelineRequests != null) this.timelineRequests = timelineRequests;
     }
 
+    private com.joxette.timeline.StreamQueryExecutor solQueryExecutor;
+
+    /** Topic SOL queries load here, off the shared connection. */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSolQueryExecutor(@org.springframework.beans.factory.annotation.Qualifier("solQueryExecutor")
+                                    com.joxette.timeline.StreamQueryExecutor solQueryExecutor) {
+        this.solQueryExecutor = solQueryExecutor;
+    }
+
     private com.joxette.streams.hints.SolHintsService solHintsService;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -2662,8 +2671,15 @@ public class CassetteController {
             boolean                         matched,
             List<String>                    unexpectedNulls,
             Map<String, SolMatchService.TagSpan> tags,
-            int                             sequenceLength
+            int                             sequenceLength,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Topic queries only: the time of the last message searched, when the window holds more " +
+                              "messages than one query searches; null when all of them were searched")
+            Instant                         searchedUntil
     ) {}
+
+    /** A topic SOL query's sequence is held in memory and matched as one, so it searches at most this many messages. */
+    static final int SOL_TOPIC_MAX_MESSAGES = 20_000;
 
     @Operation(
         operationId = "solMatchEntity",
@@ -2696,21 +2712,22 @@ public class CassetteController {
         SolMatchService.SolMatchResult result =
                 solMatchService.match(entityType, entityId, req.query(), req.from(), req.to());
         return new SolMatchResponse(result.records(), result.matched(), result.unexpectedNulls(),
-                result.tags(), result.sequenceLength());
+                result.tags(), result.sequenceLength(), null);
     }
 
     @Operation(
         operationId = "solMatchTopic",
         summary     = "Run a SOL query against a topic cassette",
-        description = "Loads all messages for the given topic (grouped as a single sequence " +
-                      "ordered by timestamp), executes the SOL query, and returns the surviving events. " +
+        description = "Loads the topic's first 20,000 messages in the window (as a single sequence " +
+                      "ordered by timestamp; `searchedUntil` is set when the window holds more), executes the SOL query, and returns the surviving events. " +
                       "`matched` follows the same rule as for an entity: the last `match` found an occurrence, " +
-                      "or an occurrence of a last `match split` survives every later operation."
+                      "or an occurrence of a last `match split` survives every later operation. " +
+                      "With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "SOL match result"),
-        @ApiResponse(responseCode = "400", description = "SOL parse error"),
-        @ApiResponse(responseCode = "500", description = "Database error")
+        @ApiResponse(responseCode = "400", description = "SOL parse error or malformed `requestId`"),
+        @ApiResponse(responseCode = "503", description = "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or timed out (30 s)")
     })
     @PostMapping(value    = "/topics/{topic}/sol-match",
                  consumes = MediaType.APPLICATION_JSON_VALUE,
@@ -2718,22 +2735,27 @@ public class CassetteController {
     public SolMatchResponse solMatchTopic(
             @Parameter(description = "Kafka topic name", required = true, example = "orders")
             @PathVariable String topic,
-            @Valid @RequestBody SolMatchRequest req
+            @Valid @RequestBody SolMatchRequest req,
+            @Parameter(description = "Id (UUID) to cancel this request by")
+            @RequestParam(required = false) String requestId
     ) throws SQLException {
-        // General cassette: collect as a flat sequence keyed by topic name
-        List<EntityRecord> records = new ArrayList<>();
-        topicService.streamAll(topic, req.from(), req.to(), null, null, null,
-                r -> records.add(cassetteToEntity(r, topic, req.typeField())));
+        UUID id = com.joxette.timeline.StreamTimelineController.parseRequestId(requestId);
+        var program = com.sol.parser.SolParser.parse(req.query());   // before the load: a typo costs no scan
+        TopicReplayService.FirstRecords first = timelineRequests.run(id, () ->
+                topicService.loadFirst(solQueryExecutor, topic, req.from(), req.to(), SOL_TOPIC_MAX_MESSAGES));
+        // General cassette: a flat sequence keyed by topic name
+        List<EntityRecord> records = first.records().stream()
+                .map(r -> cassetteToEntity(r, topic, req.typeField())).toList();
         com.sol.model.Sequence sequence = EntityRecordAdapter.toSequence(topic, records);
-        com.sol.engine.SolResult result = com.sol.engine.SolEngine.execute(
-                com.sol.parser.SolParser.parse(req.query()), sequence);
+        com.sol.engine.SolResult result = com.sol.engine.SolEngine.execute(program, sequence);
         SolResultMapper.Mapped mapped = SolResultMapper.map(result, records);
         return new SolMatchResponse(
                 mapped.records(),
                 result.matched(),
                 result.unexpectedNulls().stream().map(u -> u.location() + ": " + u.reason()).toList(),
                 SolMatchService.toSpans(mapped.tags()),
-                mapped.records().size());
+                mapped.records().size(),
+                first.truncated() ? records.getLast().timestamp() : null);
     }
 
     /** Request body for the batch SOL examples endpoint. */
@@ -3054,11 +3076,13 @@ public class CassetteController {
                 r.key(), r.value(), r.headers());
     }
 
+    private static final tools.jackson.databind.ObjectMapper TYPE_FIELD_JSON = new tools.jackson.databind.ObjectMapper();
+
     private static String extractTypeFromValue(String base64Value, String fieldPath) {
         try {
             byte[] bytes = java.util.Base64.getUrlDecoder().decode(base64Value);
             tools.jackson.databind.JsonNode node =
-                    new tools.jackson.databind.ObjectMapper().readTree(bytes);
+                    TYPE_FIELD_JSON.readTree(bytes);
             for (String part : fieldPath.split("\\.")) {
                 if (node == null || !node.isObject()) return null;
                 node = node.get(part);

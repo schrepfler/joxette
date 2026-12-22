@@ -70,6 +70,7 @@ class CassetteControllerSolExamplesCancelTest {
     final BackgroundTaskRegistry registry = new BackgroundTaskRegistry();
     final CountDownLatch entered = new CountDownLatch(1);
     SolMatchService solMatchService;
+    TopicReplayService topicService;
     MockMvc mvc;
 
     @BeforeEach
@@ -94,9 +95,16 @@ class CassetteControllerSolExamplesCancelTest {
                     return null;
                 });
 
+        topicService = mock(TopicReplayService.class);
+        when(topicService.loadFirst(any(), eq("orders"), any(), any(), anyInt())).thenAnswer(inv -> {
+            entered.countDown();
+            executor.query(SLOW, rs -> rs.next());
+            return null;
+        });
+
         ObjectMapper mapper = new ObjectMapper();
         CassetteController controller = new CassetteController(
-                mock(TopicReplayService.class), mock(EntityReplayService.class), mock(SseReplayHandler.class),
+                topicService, mock(EntityReplayService.class), mock(SseReplayHandler.class),
                 mock(CassetteLifecycleService.class), mock(KafkaRecordSinkFactory.class),
                 mock(ScheduledReplayService.class), mock(ReplayMetadataInjector.class),
                 mock(TransformPresetRepository.class), new JoxetteProperties(), mapper,
@@ -133,7 +141,8 @@ class CassetteControllerSolExamplesCancelTest {
     }
 
     private static RequestBuilder preview(String endpoint, String requestId) {
-        String path = "/cassettes/entities/order/" + endpoint;
+        String path = endpoint.equals("sol-match") ? "/cassettes/topics/orders/sol-match"
+                : "/cassettes/entities/order/" + endpoint;
         var rb = endpoint.equals("sol-hints") ? get(path)
                 : post(path).contentType(MediaType.APPLICATION_JSON).content(BODY);
         return requestId == null ? rb : rb.param("requestId", requestId);
@@ -150,7 +159,7 @@ class CassetteControllerSolExamplesCancelTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"sol-examples", "sol-groups", "sol-hints"})
+    @CsvSource({"sol-examples", "sol-groups", "sol-hints", "sol-match"})
     void aCancelledPreviewEndsWith503RequestCancelled(String endpoint) throws Exception {
         UUID id = UUID.randomUUID();
         CompletableFuture<MockHttpServletResponse> pending = async(preview(endpoint, id.toString()));
@@ -173,5 +182,29 @@ class CassetteControllerSolExamplesCancelTest {
         assertThat(r.getStatus()).isEqualTo(400);
         assertThat(r.getContentAsString()).contains("\"field\":\"requestId\"");
         assertThat(entered.getCount()).isEqualTo(1);   // never ran
+    }
+
+    /** A topic query searches the window's first messages only, and says how far it got; a typo reads nothing. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aTopicQuerySaysHowFarItSearched(boolean truncated) throws Exception {
+        java.time.Instant t = java.time.Instant.parse("2024-06-01T00:00:00Z");
+        CassetteRecord home = new CassetteRecord("short", 0, 1L, t, t, null, null, List.of(), "home");
+        when(topicService.loadFirst(any(), eq("short"), any(), any(), eq(CassetteController.SOL_TOPIC_MAX_MESSAGES)))
+                .thenReturn(new TopicReplayService.FirstRecords(List.of(home), truncated));
+
+        String body = mvc.perform(post("/cassettes/topics/short/sol-match").contentType(MediaType.APPLICATION_JSON)
+                .content(BODY)).andReturn().getResponse().getContentAsString();
+
+        assertThat(body).contains("\"matched\":true");
+        assertThat(body.contains("\"searchedUntil\":\"2024-06-01T00:00:00Z\"")).isEqualTo(truncated);
+    }
+
+    @Test
+    void aTopicQueryWithATypoReadsNothing() throws Exception {
+        MockHttpServletResponse r = mvc.perform(post("/cassettes/topics/orders/sol-match")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"query\":\"frobnicate home\"}")).andReturn().getResponse();
+        assertThat(r.getStatus()).isEqualTo(400);
+        assertThat(entered.getCount()).isEqualTo(1);
     }
 }

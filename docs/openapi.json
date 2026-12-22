@@ -2166,7 +2166,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Run a SOL query against a topic cassette",
-        "description" : "Loads all messages for the given topic (grouped as a single sequence ordered by timestamp), executes the SOL query, and returns the surviving events. `matched` follows the same rule as for an entity: the last `match` found an occurrence, or an occurrence of a last `match split` survives every later operation.",
+        "description" : "Loads the topic's first 20,000 messages in the window (as a single sequence ordered by timestamp; `searchedUntil` is set when the window holds more), executes the SOL query, and returns the surviving events. `matched` follows the same rule as for an entity: the last `match` found an occurrence, or an occurrence of a last `match split` survives every later operation. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request.",
         "operationId" : "solMatchTopic",
         "parameters" : [ {
           "name" : "topic",
@@ -2177,6 +2177,14 @@
             "type" : "string"
           },
           "example" : "orders"
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Id (UUID) to cancel this request by",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "requestBody" : {
           "content" : {
@@ -2200,7 +2208,7 @@
             }
           },
           "400" : {
-            "description" : "SOL parse error",
+            "description" : "SOL parse error or malformed `requestId`",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -2209,8 +2217,8 @@
               }
             }
           },
-          "500" : {
-            "description" : "Database error",
+          "503" : {
+            "description" : "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or timed out (30 s)",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -11056,6 +11064,11 @@
           "sequenceLength" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "searchedUntil" : {
+            "type" : "string",
+            "format" : "date-time",
+            "description" : "Topic queries only: the time of the last message searched, when the window holds more messages than one query searches; null when all of them were searched"
           }
         }
       },

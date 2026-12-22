@@ -378,7 +378,7 @@ Replay-to-topic takes a `?speed=` multiplier (1.0 = real-time) and a `ReplayToTo
 |---|---|---|
 | `POST` | `/cassettes/topics/{topic}/match-sequences` | NFA-style sequence match over a topic; returns match stats + examples |
 | `POST` | `/cassettes/entities/{entity_type}/match-sequences` | Sequence match over an entity (via `entityId` param) |
-| `POST` | `/cassettes/topics/{topic}/sol-match` | Run a SOL query over a topic's messages |
+| `POST` | `/cassettes/topics/{topic}/sol-match` | Run a SOL query over a topic's messages (the window's first 20,000) |
 | `POST` | `/cassettes/entities/{entity_type}/{entity_id}/sol-match` | Run a SOL query over an entity's event sequence |
 
 **Cassette lifecycle:**

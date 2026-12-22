@@ -161,6 +161,8 @@ export interface SolMatchResponse {
   unexpectedNulls: string[]
   tags: Record<string, SolTagSpan>
   sequenceLength: number
+  /** Topic queries: the last message searched, when the window holds more than one query searches. */
+  searchedUntil?: string | null
 }
 
 export type SolSegmentKind = 'prefix' | 'tag' | 'gap' | 'suffix'
@@ -980,18 +982,25 @@ export const cassettesApi = {
       { method: 'POST', body: JSON.stringify({ query, from, to }) },
     ),
 
-  /** Run a SOL query against a topic cassette (flat sequence). */
-  solMatchTopic: (
+  /** Run a SOL query against a topic cassette (flat sequence); an aborted `signal` stops it on the server too. */
+  solMatchTopic: async (
     topic: string,
     query: string,
     from?: string,
     to?: string,
     typeField?: string,
-  ) =>
-    request<SolMatchResponse>(
-      `/cassettes/topics/${encodeURIComponent(topic)}/sol-match`,
-      { method: 'POST', body: JSON.stringify({ query, from, to, typeField: typeField || undefined }) },
-    ),
+    signal?: AbortSignal,
+  ): Promise<SolMatchResponse> => {
+    const href = `${API_V1_BASE}/cassettes/topics/${encodeURIComponent(topic)}/sol-match`
+    const res = await cancellable(signal, (id) => fetch(id ? `${href}?${REQUEST_ID_PARAM}=${id}` : href, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, from, to, typeField: typeField || undefined }),
+      signal,
+    }))
+    if (!res.ok) throw await problemFrom(res)
+    return res.json() as Promise<SolMatchResponse>
+  },
 
   /** Run a SOL query across many entity sequences — examples-pane data. */
   solExamples: async (entityType: string, query: string, opts: SolExamplesOptions = {}): Promise<SolBatchResult> => {

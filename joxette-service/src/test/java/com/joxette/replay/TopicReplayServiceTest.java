@@ -199,6 +199,83 @@ class TopicReplayServiceTest {
     }
 
     // -------------------------------------------------------------------------
+    // Late fetch: the dedup never carries message bodies
+    // -------------------------------------------------------------------------
+
+    /** The window that drops duplicates runs over the key columns only; bodies are read for the page's rows. */
+    @ParameterizedTest
+    @EnumSource(Order.class)
+    void pageStatement_dedupsWithoutTheBodies(Order order) {
+        String sql = service.pageSql(TOPIC, order, 500);
+
+        String narrow = sql.substring(sql.indexOf("from (") + 6, sql.indexOf(" join "));
+        assertThat(narrow).contains("row_number()").contains("limit")
+                .doesNotContain("kafka_value").doesNotContain("headers").doesNotContain("kafka_key");
+    }
+
+    /** Duplicates never shift a page's boundary, whatever the direction: each message once, its newest copy. */
+    @ParameterizedTest
+    @EnumSource(Order.class)
+    void query_pagesOverDuplicates_returnEachMessageOnce(Order order) throws Exception {
+        Instant base = Instant.parse("2024-06-01T00:00:00Z");
+        for (int i = 0; i < 7; i++) {
+            // two messages per instant, so the cursor's instant holds a row of the next page too
+            Instant ts = base.plusSeconds(i / 2);
+            for (int copy = 0; copy < 3; copy++) {
+                DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, i % 2, i, ts, base.plusSeconds(100 + copy),
+                        "k" + i, b("v" + i + "-" + copy));
+            }
+        }
+
+        List<String> values = new ArrayList<>();
+        String cursor = null;
+        do {
+            PagedResponse<CassetteRecord> page = service.query(TOPIC, null, null, null, null, null, 2, cursor,
+                    TransformPipeline.IDENTITY, "", order);
+            page.data().forEach(r -> values.add(new String(Base64.getUrlDecoder().decode(r.value()))));
+            cursor = page.nextCursor();
+        } while (cursor != null);
+
+        List<String> expected = new ArrayList<>(List.of("v0-2", "v1-2", "v2-2", "v3-2", "v4-2", "v5-2", "v6-2"));
+        if (order == Order.DESC) java.util.Collections.reverse(expected);
+        assertThat(values).isEqualTo(expected);
+    }
+
+    /** Copies that share even their recorded_at are one message. */
+    @Test
+    void query_identicalCopies_areOneMessage() throws Exception {
+        Instant ts = Instant.parse("2024-06-01T00:00:00Z");
+        DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, 0, 0L, ts, ts, "k", b("v"));
+        DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, 0, 0L, ts, ts, "k", b("v"));
+
+        assertThat(service.query(TOPIC, null, null, null, null, null, 50, null).data()).hasSize(1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Bounded read off the shared connection (topic SOL match)
+    // -------------------------------------------------------------------------
+
+    @ParameterizedTest(name = "max {0}: {1} records")
+    @org.junit.jupiter.params.provider.CsvSource({"2, 2, true", "3, 3, false", "10, 3, false"})
+    void loadFirst_stopsAtTheLimitAndSaysSo(int max, int expected, boolean truncated) throws Exception {
+        Instant base = Instant.parse("2024-06-01T00:00:00Z");
+        for (int i = 0; i < 4; i++) {
+            DuckDBTestSupport.insertCassetteRow(duckDB, TOPIC, 0, i, base.plusSeconds(i), base, "k" + i, b("v" + i), "t");
+        }
+        try (var st = duckDB.createStatement()) {
+            st.execute("UPDATE lake.main.general_orders_events SET headers = [{'key': 'h', 'value': 'x'}]");
+        }
+        try (var executor = new com.joxette.timeline.StreamQueryExecutor(duckDB, java.time.Duration.ofSeconds(20), 1)) {
+            TopicReplayService.FirstRecords first =
+                    service.loadFirst(executor, TOPIC, base.plusSeconds(1), null, max);
+
+            assertThat(first.records()).hasSize(expected).isEqualTo(
+                    service.query(TOPIC, base.plusSeconds(1), null, null, null, null, max, null).data());
+            assertThat(first.truncated()).isEqualTo(truncated);
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Timestamp range filter
     // -------------------------------------------------------------------------
 

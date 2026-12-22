@@ -6,6 +6,7 @@ import org.jooq.Field;
 import org.jooq.Record;
 import org.jooq.Record2;
 import org.jooq.Result;
+import org.jooq.ResultQuery;
 import org.jooq.Table;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
@@ -30,6 +31,8 @@ import com.joxette.replay.transform.ReplayMessage;
 import com.joxette.replay.transform.TransformContext;
 import com.joxette.replay.transform.TransformPipeline;
 import com.joxette.replay.transform.steps.SqlPushdownAnalyzer;
+import com.joxette.timeline.SqlQuery;
+import com.joxette.timeline.StreamQueryExecutor;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -91,6 +94,12 @@ public class TopicReplayService implements CassetteSource {
     private static final Field<byte[]>         F_VALUE        = DSL.field(DSL.name("kafka_value"),      byte[].class);
     private static final Field<Object>         F_HEADERS      = DSL.field(DSL.name("headers"),          Object.class);
     private static final Field<String>         F_MESSAGE_TYPE = DSL.field(DSL.name("message_type"),     String.class);
+
+    // The page's keys (see pageSelect): named apart from the table's columns they are joined to.
+    private static final Field<Integer>        PG_PARTITION   = DSL.field(DSL.name("pg_partition"),   Integer.class);
+    private static final Field<Long>           PG_OFFSET      = DSL.field(DSL.name("pg_offset"),      Long.class);
+    private static final Field<OffsetDateTime> PG_TIMESTAMP   = DSL.field(DSL.name("pg_timestamp"),   OffsetDateTime.class);
+    private static final Field<OffsetDateTime> PG_RECORDED_AT = DSL.field(DSL.name("pg_recorded_at"), OffsetDateTime.class);
 
     // QUALIFY deduplication: keep the row with the latest recorded_at per
     // (kafka_partition, kafka_offset).
@@ -190,36 +199,10 @@ public class TopicReplayService implements CassetteSource {
         if (offsetTo != null)   cond = cond.and(F_OFFSET.le(offsetTo));
         final Condition finalCond = cond;
 
-        boolean desc = order == Order.DESC;
         final String topicFinal = topic;
         List<CassetteRecord> records = withObjectStoreRetry("query:" + topic, () -> {
             synchronized (duckDB) {
-                var selectBase = dsl
-                        .select(F_PARTITION, F_OFFSET, F_TIMESTAMP, F_RECORDED_AT, F_KEY, F_VALUE, F_HEADERS, F_MESSAGE_TYPE)
-                        .from(table)
-                        .where(finalCond)
-                        .qualify(QUALIFY_DEDUP)
-                        .orderBy(desc ? F_TIMESTAMP.desc() : F_TIMESTAMP.asc(),
-                                 desc ? F_PARTITION.desc() : F_PARTITION.asc(),
-                                 desc ? F_OFFSET.desc()    : F_OFFSET.asc());
-
-                // jOOQ's seekAfter is direction-aware: it inspects the ORDER BY
-                // clause and generates `WHERE (cols) > (vals)` for ASC or
-                // `WHERE (cols) < (vals)` for DESC.  So a single code path
-                // serves both directions correctly as long as the ORDER BY
-                // matches.
-                if (decoded != null) {
-                    return selectBase
-                            .seekAfter(decoded.timestamp().atOffset(ZoneOffset.UTC),
-                                       decoded.partition(),
-                                       decoded.offset())
-                            .limit(limit + 1)
-                            .fetch(r -> mapRecord(topicFinal, r));
-                } else {
-                    return selectBase
-                            .limit(limit + 1)
-                            .fetch(r -> mapRecord(topicFinal, r));
-                }
+                return pageSelect(table, finalCond, order, decoded, limit + 1).fetch(r -> mapRecord(topicFinal, r));
             }
         });
 
@@ -236,6 +219,69 @@ public class TopicReplayService implements CassetteSource {
         return buildPage(records, limit,
                 r -> new TopicCursor(r.timestamp(), r.partition(), r.offset()).encode(),
                 transformApplied);
+    }
+
+    /**
+     * One page's statement, reading the message bodies late: the inner select drops duplicates, seeks and limits over
+     * the key columns only (a blocking window over the bodies of everything after the cursor took gigabytes per page),
+     * then the page's rows are joined back on their key, {@code kafka_timestamp} (whose join filter prunes the second
+     * scan to the page's span) and {@code recorded_at} (the very copy the dedup kept). Copies that share even their
+     * {@code recorded_at} are one row again through the outer window. As the timeline's {@code StreamSql.events}.
+     */
+    private ResultQuery<?> pageSelect(Table<?> table, Condition cond, Order order, TopicCursor after, int rows) {
+        boolean desc = order == Order.DESC;
+        if (after != null) {
+            // implied by the seek below, but a row comparison doesn't prune files and row groups, this does
+            OffsetDateTime at = after.timestamp().atOffset(ZoneOffset.UTC);
+            cond = cond.and(desc ? F_TIMESTAMP.le(at) : F_TIMESTAMP.ge(at));
+        }
+        var keys = dsl
+                .select(F_PARTITION.as(PG_PARTITION), F_OFFSET.as(PG_OFFSET), F_TIMESTAMP.as(PG_TIMESTAMP),
+                        F_RECORDED_AT.as(PG_RECORDED_AT))
+                .from(table)
+                .where(cond)
+                .qualify(QUALIFY_DEDUP)
+                .orderBy(desc ? F_TIMESTAMP.desc() : F_TIMESTAMP.asc(),
+                         desc ? F_PARTITION.desc() : F_PARTITION.asc(),
+                         desc ? F_OFFSET.desc()    : F_OFFSET.asc());
+        // jOOQ's seekAfter is direction-aware: it generates (cols) > (vals) for ASC and (cols) < (vals) for DESC.
+        Table<?> page = (after == null
+                ? keys.limit(rows)
+                : keys.seekAfter(after.timestamp().atOffset(ZoneOffset.UTC), after.partition(), after.offset()).limit(rows))
+                .asTable("pg");
+        return dsl
+                .select(F_PARTITION, F_OFFSET, F_TIMESTAMP, F_RECORDED_AT, F_KEY, F_VALUE, F_HEADERS, F_MESSAGE_TYPE)
+                .from(page)
+                .join(table).on(F_PARTITION.eq(PG_PARTITION), F_OFFSET.eq(PG_OFFSET),
+                                F_TIMESTAMP.eq(PG_TIMESTAMP), F_RECORDED_AT.eq(PG_RECORDED_AT))
+                .qualify(DSL.rowNumber().over(DSL.partitionBy(PG_PARTITION, PG_OFFSET)).eq(1))
+                .orderBy(desc ? PG_TIMESTAMP.desc() : PG_TIMESTAMP.asc(),
+                         desc ? PG_PARTITION.desc() : PG_PARTITION.asc(),
+                         desc ? PG_OFFSET.desc()    : PG_OFFSET.asc());
+    }
+
+    /** Test seam: the first page's statement. */
+    String pageSql(String topic, Order order, int limit) {
+        return dsl.render(pageSelect(tableFor(topic), DSL.noCondition(), order, null, limit + 1));
+    }
+
+    /** The first messages of a window, and whether it holds more. */
+    public record FirstRecords(List<CassetteRecord> records, boolean truncated) {}
+
+    /**
+     * The first {@code max} messages in {@code [from, to]} by timestamp, in one statement on {@code executor}: never on
+     * the shared connection, within the executor's timeout, and stopped by the calling request's cancel.
+     */
+    public FirstRecords loadFirst(StreamQueryExecutor executor, String topic, Instant from, Instant to, int max) {
+        Condition cond = DSL.noCondition();
+        if (from != null) cond = cond.and(F_TIMESTAMP.ge(from.atOffset(ZoneOffset.UTC)));
+        if (to != null)   cond = cond.and(F_TIMESTAMP.le(to.atOffset(ZoneOffset.UTC)));
+        ResultQuery<?> select = pageSelect(tableFor(topic), cond, Order.ASC, null, max + 1);
+        List<CassetteRecord> records = executor.query(new SqlQuery(dsl.render(select), select.getBindValues()),
+                rs -> dsl.fetch(rs, select.fields()).map(r -> mapRecord(topic, r)));
+        return records.size() > max
+                ? new FirstRecords(List.copyOf(records.subList(0, max)), true)
+                : new FirstRecords(records, false);
     }
 
     /**
