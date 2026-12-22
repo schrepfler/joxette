@@ -376,13 +376,15 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // An open Timing panel follows its pattern element instead, and closes when the element is gone.
   // A next page appends rows (indices stay), so only the sunburst's state goes; a new query object resets the rows' too.
   const shownResult = useRef(result)
+  const { firstPage } = preview
+  const shownFirstPage = useRef(firstPage)
   useEffect(() => {
     const prev = shownResult.current
     if (prev === result) return
     shownResult.current = result
-    const before = prev?.examples ?? []
-    const appended = result !== null && before.length > 0 && result.examples.length >= before.length
-      && before.every((ex, i) => result.examples[i] === ex)
+    // not judged by the rows: a page can come without any
+    const appended = firstPage !== null && shownFirstPage.current === firstPage
+    shownFirstPage.current = firstPage
     setSunMenu(null)
     // An appended page rebuilds the tree: the filter follows its node by path, and goes when the path is pruned away.
     setPathFilter((f) => f === null || !appended || !prev ? null : samePath(prev.sunburst[view], f, result!.sunburst[view]))

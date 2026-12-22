@@ -76,8 +76,9 @@ export interface LaidChip {
   step: StepHighlight | null
 }
 /**
- * `step` (also on chips): the model step the events belong to, null for none. The runs between `match split` occurrences
- * lie in occurrence 0's suffix segment but are no Suffix: only the events after the last occurrence are.
+ * `step` (also on chips): the model step the events belong to, null for none or for a bar or fold over several steps. The
+ * runs between `match split` occurrences lie in occurrence 0's suffix segment but are no Suffix: only the events after the
+ * last occurrence are.
  * `tag`: the bar is a tag's. `tab`: it carries a label tab; `joinPrev`: it continues the previous tag bar (contiguous,
  * same label), so it gets no tab. Prefix, suffix and gap bars have all three false.
  */
@@ -303,14 +304,22 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
     const folds = new Set<number>()
     /** Per cell: the x of the chip or fold showing it. */
     const cellX = new Array<number>(n).fill(-1)
-    // The Recorded view draws no later occurrences: its whole suffix segment is the Suffix.
-    const lastEnd = view === 'replayed'
-      ? Math.max(0, ...(ex.occurrences ?? []).filter(o => o.occurrence >= 1).map(o => o.to)) : 0
-    const stepOf = (c: Cell | undefined): StepHighlight | null => {
-      const s = c && segs[c.cover]
+    // Steps come from the reshaped events in both views: the Recorded view draws no later occurrences, but its events
+    // belong to them all the same.
+    const stepSegs = view === 'replayed' ? segs : [...ex.segments, ...occurrenceSegments(ex)]
+    const lastEnd = Math.max(0, ...(ex.occurrences ?? []).filter(o => o.occurrence >= 1).map(o => o.to))
+    const steps = (view === 'replayed' ? all : cellsOf(ex, 'replayed', stepSegs)).map((c): StepHighlight | null => {
+      const s = stepSegs[c.cover]
       if (!s) return null
       if (s.kind === 'suffix') return c.index >= lastEnd ? 'suffix' : null
       return s.kind === 'prefix' ? 'prefix' : s.element
+    })
+    /** A removed record has no step. */
+    const stepOf = (c: Cell): StepHighlight | null => (c.removed ? null : steps[c.index] ?? null)
+    /** The one step of the cells in `[from, to)`, null when they have several; cells no segment covers don't count. */
+    const commonStep = (from: number, to: number): StepHighlight | null => {
+      const found = new Set(cells.slice(from, to).filter(c => c.cover >= 0).map(stepOf))
+      return found.size === 1 ? [...found][0] : null
     }
     // The leading and trailing untagged runs: cells before the first / after the last tag-covered cell.
     const isTag = (c: Cell) => segs[c.cover]?.kind === 'tag'
@@ -355,8 +364,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
         x, w: m.foldW, label, colour: SOL_NEUTRAL, el: piece === undefined ? { kind: 'fold', row: pos, segment: -1, edge } : { kind: 'fold', row: pos, segment: -1, piece, edge },
         tip: label,
         ariaLabel: `folded ${edge}, ${events}, entity ${ex.entityId}`, removed: false,
-        // removed records in the run belong to no step
-        step: stepOf(cells.slice(from, to).find(c => c.cover >= 0)),
+        step: commonStep(from, to),
       })
       cellX.fill(x, from, to)
       x += m.foldW + m.chipGap
@@ -385,7 +393,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
           el: folds.has(si) ? { kind: 'fold', row: pos, segment: si, piece } : { kind: 'fold', row: pos, segment: si },
           tip: label,
           ariaLabel: k > 0 ? `folded gap, ${events}, entity ${ex.entityId}` : `folded gap, ${events}, ${timing(s)}, entity ${ex.entityId}`,
-          removed: false, step: stepOf(cells[i]),
+          removed: false, step: commonStep(i, end),
         })
         folds.add(si)
         cellX.fill(x, i, end)
@@ -423,7 +431,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
           ariaLabel: k > 0
             ? `${name}, ${i - first} ${i - first === 1 ? 'event' : 'events'}, occurrence ${k + 1}`
             : `${name}, ${s.count} events, ${timing(s)}`,
-          tag, tab: tag && !joinPrev, joinPrev, step: stepOf(cells[first]),
+          tag, tab: tag && !joinPrev, joinPrev, step: commonStep(first, i),
         })
         if (tag) lastTag = { label: name, end: i }
         barred.add(runKey)

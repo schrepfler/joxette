@@ -876,6 +876,29 @@ describe('StreamEditor result tabs', () => {
     expect(drawn()).toBeNull()
   })
 
+  it.each(['query', 'speed'])('aStepHighlightSurvivesPagesWithoutRowsAndClearsOnAChangedQueryObject (%s)', async (change) => {
+    const noRows = (totalSequences: number, nextCursor?: string): SolBatchResult =>
+      ({ ...result([]), model: model(), totalSequences, nextCursor })
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(noRows(1000, 'c1')) })
+    fireEvent.click(step('paid'))
+    expect(drawn()).toBe('2')
+    await advance(0)
+    expect(calls[1].opts.cursor).toBe('c1')
+    await act(async () => { calls[1].resolve(noRows(2000, 'c2')) })
+    expect(drawn()).toBe('2')
+    await advance(0)
+    await act(async () => { calls[2].resolve({ ...result(['e-1']), totalSequences: 3000 }) })
+    expect(listButton('entity e-1')).toBeTruthy()
+    expect(drawn()).toBe('2')
+    if (change === 'query') type('match created >> paid')
+    else fireEvent.change(screen.getByRole('combobox', { name: 'Speed' }), { target: { value: '2' } })
+    await advance(300)
+    await act(async () => { calls[3].resolve(noRows(1000)) })
+    expect(drawn()).toBeNull()
+  })
+
   it('aStepHighlightSurvivesAnAppendedPageAndClearsOnANewResult', async () => {
     await setup()
     await advance(300)

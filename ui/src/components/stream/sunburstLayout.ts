@@ -34,17 +34,22 @@ export function findPath(root: SolSunburstNode, id: number): SolSunburstNode[] |
 }
 
 /**
- * The ids of a model step's nodes: a pattern element's own, or the event nodes with no element node above them (prefix) or
- * with one (suffix). Never the root.
+ * The ids of a model step's nodes: a pattern element's own, the event nodes with no element node above them (prefix), or
+ * those with one above and none below (suffix; one below too is a removed record inside the match). Never the root.
  */
 export function nodesOfStep(root: SolSunburstNode, h: StepHighlight): Set<number> {
   const ids = new Set<number>()
-  const walk = (parent: SolSunburstNode, afterElement: boolean) => {
+  /** Returns whether an element node lies below `parent`. */
+  const walk = (parent: SolSunburstNode, afterElement: boolean): boolean => {
+    let elementBelow = false
     for (const c of parent.children) {
       const isElement = c.kind === 'tag' || c.kind === 'gap'
-      if (typeof h === 'number' ? c.element === h : !isElement && afterElement === (h === 'suffix')) ids.add(c.id)
-      walk(c, afterElement || isElement)
+      const below = walk(c, afterElement || isElement)
+      if (typeof h === 'number' ? c.element === h
+        : !isElement && (h === 'prefix' ? !afterElement : afterElement && !below)) ids.add(c.id)
+      elementBelow ||= isElement || below
     }
+    return elementBelow
   }
   walk(root, false)
   return ids

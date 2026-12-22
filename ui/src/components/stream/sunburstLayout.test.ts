@@ -33,6 +33,18 @@ describe('nodesOfStep', () => {
   ] as const)('%s → %j', (step, ids) => {
     expect([...nodesOfStep(steps, step)].sort((a, b) => a - b)).toEqual(ids)
   })
+
+  it('a removed record inside the match is no suffix', () => {
+    // recorded: search > ⋯ > noise > paid > after, and search > ⋯ > noise > left (no match step below)
+    const recorded = n({ id: 0, count: 2, children: [
+      n({ id: 1, name: 'search', kind: 'tag', element: 0, count: 2, children: [
+        n({ id: 2, name: '⋯', kind: 'gap', element: 1, count: 2, children: [
+          n({ id: 3, name: 'noise', kind: 'event', count: 1, children: [
+            n({ id: 4, name: 'paid', kind: 'tag', element: 2, count: 1, children: [n({ id: 5, name: 'after', kind: 'event', count: 1 })] })] }),
+          n({ id: 6, name: 'left', kind: 'event', count: 1 })] })] })] })
+    expect([...nodesOfStep(recorded, 'suffix')].sort((a, b) => a - b)).toEqual([5, 6])
+    expect([...nodesOfStep(recorded, 'prefix')]).toEqual([])
+  })
 })
 
 describe('sunburstLayout', () => {

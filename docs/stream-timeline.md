@@ -367,10 +367,13 @@ no timings), so the panel shows where a query loses its sequences.
 
 A step's name is a toggle: pressed, the step keeps its colour in Examples, Barcode and Paths and everything else fades.
 Clicking it again, or Escape inside the panel, clears it. After `match split`, Examples and Barcode highlight every
-occurrence of the step in the Replayed view, and the events between two matches are neither prefix nor suffix. The Recorded
-view and Paths know only the first match: everything after it counts as the suffix there. The highlight survives a tab or
-view switch and an appended page, clears on a new result, and isn't in the URL. "Show its events in Barcode" sets the same
-highlight; "Show in Paths" and "Show these k in Examples" clear it.
+occurrence of the step, and the events between two matches are neither prefix nor suffix. The Recorded view lights the same
+events as Replayed; its bars and folds don't follow the later matches, so one that spans several steps stays faded, as do
+removed records. In a split row cut at 80 events, the events after the last shown match count as Suffix. In Paths a step
+lights only the first match after `match split`, and later matches count as the suffix there; a removed record inside the
+match is neither. The highlight survives a tab or view switch and an appended page (one without rows too), clears on a new
+result, and isn't in the URL. "Show its events in Barcode" sets the same highlight; "Show in Paths" and "Show these k in
+Examples" clear it.
 
 ### Result tabs
 
