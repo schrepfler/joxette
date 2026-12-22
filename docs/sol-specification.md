@@ -769,20 +769,34 @@ The replay-stream editor (`ui/src/components/sol-editor/solEdits.ts`) changes be
 
 With "Use a parameter", a cap or fixed wait writes two changes in one edit: `param cap = 2s` below the last `param` line (or as the first line), and `$cap` in place of the duration (`set X.pace = least(X.dt, $cap)`). "Set as default" in the Parameters panel changes only the literals of the `param` lines. See `docs/stream-timeline.md`, "Parameters".
 
+A recipe picked in an element menu appends the lines of its template (below), naming the steps it refers to in the same edit (`ev` becomes `Ev(ev)`). "Remove repeats of `<event>`" appends `collapse <event>`; "Start at" and "Stop after" a step append `replace before(Tag) with null` and `replace after(Tag) with null`. See `docs/stream-timeline.md`, "Recipes".
+
 ## Recipe templates
 
-A recipe is a SOL snippet with typed placeholders, saved instance-wide (`/v1/sol-recipes`). The syntax is `{{name:type}}` (double braces, because `{n,m}` is a quantifier); `type` is one of `tag`, `event`, `duration`, `number`, `string`. A name used twice is one placeholder (and must keep one type). Before saving, the server substitutes samples (`tag`→`X`, `event`→`x`, `duration`→`1s`, `number`→`1`, `string`→`'s'`) and parses the result; a parse error is `400 ERR_SOL_PARSE` with a `position` in the substituted text. `appliesTo` says where the editor offers it: `chip, tag, gap, prefix, suffix, row, run`.
+A recipe is a SOL snippet with typed placeholders, saved instance-wide (`/v1/sol-recipes`). The syntax is `{{name:type}}` (double braces, because `{n,m}` is a quantifier). A name used twice is one placeholder (and must keep one type). Before saving, the server substitutes a sample for each placeholder and parses the result; a parse error is `400 ERR_SOL_PARSE` with a `position` in the substituted text.
 
-Built-ins (read-only):
+| Type | Sample | How the editor fills it |
+|---|---|---|
+| `tag` | `X` | `target` is the clicked step; any other name is a choice of the steps before it |
+| `event` | `x` | the clicked event, quoted where SOL needs it |
+| `field` | `f` | typed, with the fields of the step's events as suggestions |
+| `operator` | `=` | one of `=`, `!=`, `>`, `>=`, `<`, `<=` |
+| `value` | `'v'` | typed; a number or boolean when the field hints say the field is one, else a quoted text |
+| `duration` | `1s` | a duration |
+| `number` | `1` | a number |
+| `string` | `'s'` | a text, quoted |
 
-| Id | Template |
-|---|---|
-| `builtin-cap-pauses` | `set {{target:tag}}.pace = least({{target:tag}}.dt, {{cap:duration}})` |
-| `builtin-fixed-wait` | `set {{target:tag}}.pace = {{wait:duration}}` |
-| `builtin-remove-events` | `replace {{target:tag}} with null` |
-| `builtin-split-on-gap` | `match split Event() if Event[0].dt > {{gap:duration}}` |
+`appliesTo` says where a recipe is offered: `chip, tag, gap, prefix, suffix, row, run` (the editor has no run menu yet).
 
-"Remove consecutive repeats" is not offered: SOL has no back-references to say "same as the previous event". The split-on-gap built-in indexes its tag (`Event[0].dt`): an index-less `Event.dt` broadcasts to a list, and a list in a condition is never true, so the split would never happen.
+Built-ins (read-only). None names an entity type, event or field:
+
+| Id | Label | Template | `appliesTo` |
+|---|---|---|---|
+| `builtin-keep-where` | Keep only entities where… | `filter {{target:tag}}[0].{{field:field}} {{is:operator}} {{value:value}}` | `tag` |
+| `builtin-start-at` | Start at this step | `replace before({{target:tag}}) with null` | `tag` |
+| `builtin-stop-after` | Stop after this step | `replace after({{target:tag}}) with null` | `tag` |
+| `builtin-duration` | Keep only slow or fast matches… | `filter duration({{from:tag}}, {{target:tag}}) {{is:operator}} {{limit:duration}}` | `tag` |
+| `builtin-remove-repeats` | Remove repeats of this event | `collapse {{event:event}}` | `chip` |
 
 ## Quick Reference Examples
 

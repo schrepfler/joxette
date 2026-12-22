@@ -36,8 +36,9 @@ Every recipe is appended to the query.
 - `builtin-cap-pauses`, `builtin-fixed-wait` and `builtin-remove-events` are removed: the Timing panel and "Remove … events" do
   this. `builtin-split-on-gap` is removed too (decided by the user): it changes only the Table, not the replay, and later clicks
   on steps stop working. It stays in the SOL query panel's dropdown. No UI used these ids; an API client that did gets a 404.
-- **Start at / Stop after** use the matched occurrence (the first), keep a repeated step's whole run, and leave an entity
-  without the step whole. With `filter MATCHED`, entities that don't match aren't replayed anyway. They don't change the waits
+- **Start at / Stop after** use the matched occurrence (the first) and keep a repeated step's whole run. They leave an entity
+  that doesn't match the pattern whole; one that matched while the (optional) step took no event is cut at the position the
+  step would have had. With `filter MATCHED`, entities that don't match aren't replayed anyway. They don't change the waits
   between the events that remain.
 - **Slow or fast** measures from the first event of `from` to the first event of the clicked step, as `duration` does today.
   `from` offers only steps before the clicked one, so the recipe is disabled on the first step.

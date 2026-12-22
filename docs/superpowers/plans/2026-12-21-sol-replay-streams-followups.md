@@ -52,7 +52,16 @@ Each ruling reads: what was decided — why — what it costs if wrong.
   - 5.1 controls inside menu items (a duration or value field whose effect the preview shows before Enter writes it);
   - 5.2 items computed from the clicked element: "Only where `<field>` `<op>` `<value>`" (the field hints have what it needs), the
     next events (the server sends them as `next`, the UI doesn't use them), the number of sessions on the same path;
-  - 5.4 recipes in the element menus and "Save the last edit as a recipe" (`/sol-recipes` exists, the UI doesn't call it);
+  - 5.4 recipes in the element menus and "Save the last edit as a recipe". **Done 2026-12-22** (branch `sol-recipes-menu`,
+    `docs/superpowers/specs/2026-12-22-sol-recipes-menu-design.md`), with 5.2's field filter as "Keep only entities where…".
+    Deferred:
+    - a recipe writes a number quoted when the field hints don't know the field or say `mixed`;
+    - `appliesTo: run` is offered nowhere until the run menu exists;
+    - `set`, `replace` and `filter` by tag after a `match split` followed by `match` hit the wrong pieces or throw (older than
+      this work);
+    - `replace … dims` uses the tag bounds from before the replacement;
+    - inserting through an empty `after(X)` leaves `SEQ` short;
+    - an event name with characters outside ASCII needs quotes after `collapse`;
   - 5.6 timeline editing (cut, trim, copy, paste, duplicate, remove). Needs a settable pace for synthetic events by name first
     (phase 2 minor below);
   - the run menu (shift-click), "Pin as example" and "Drop this path" (SOL has no "not this path" form);

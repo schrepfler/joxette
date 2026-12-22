@@ -408,6 +408,63 @@ with Ctrl/Cmd-Enter or "Include unmatched". The hints come from at most 200 mess
 doesn't exist. In a lake with many files they come from the recently recorded ones only: the line "Suggestions come from
 messages recorded since …" under the query says so, and no event is flagged as unknown then.
 
+### Recipes
+
+The element menus have a third group, **Recipes**, after View and SOL: the built-ins in the server's order, then the saved
+ones by name, marked *saved*. The Paths menu and the sequence model panel have none. A recipe appends lines to the query
+(`docs/sol-specification.md`, "Recipe templates"); a step it refers to is named in the same edit when it has no name.
+
+| Recipe | Offered on | Appends |
+|---|---|---|
+| Keep only entities where… | a step's bar or its events (not a gap) | `filter Tag[0].<field> <op> <value>` |
+| Start at `<step>` | the same | `replace before(Tag) with null` |
+| Stop after `<step>` | the same | `replace after(Tag) with null` |
+| Keep only slow or fast matches… | the same | `filter duration(From, Tag) <op> <duration>` |
+| Remove repeats of `<event>` | any event | `collapse <event>` |
+
+- **Start at / Stop after** use the matched occurrence (the first) and keep a repeated step's whole run. An entity that
+  doesn't match the pattern is left whole; one that matched while the (optional) step took no event is cut at the position
+  the step would have had. They don't change the waits between the events that remain.
+- **Keep only… and slow or fast** also drop an entity that doesn't have the step they read, one whose optional step took no
+  event included. The effect line shows it. The duration runs from the first event of `from` to the first event of the
+  clicked step.
+- An event in a gap, the prefix or the suffix has no step of its own, so only recipes that name no step are offered there.
+
+A recipe that can't apply is listed but disabled, with the reason: the preview is for an earlier query, the element has no
+position in the query, no step comes before this one, a group needs a name first, two steps share a name, or a later
+`match split`, `match` or `combine` took the step away. While the recipes load, or when loading fails, the group says so and
+the rest of the menu works.
+
+**Without blanks** (Start at, Stop after, Remove repeats) the item shows its SOL and adds it at once, as one undo step.
+
+**With blanks** a form opens where the Timing panel does (one of the two at a time), showing the line it will write:
+
+- The clicked step (`target`) and the clicked event are filled in. Another step is a choice of the steps before the clicked
+  one, the first selected. The operator starts as `=`, or `>` before a duration.
+- A field suggests the fields of the step's events, nested and `ix_` ones included, and a value the field's common values
+  ("Field hints"). A value is written as a number or boolean when the hints say the field is one, else quoted, so also when
+  they don't know the field or say `mixed`.
+- **Effect.** 300 ms after the last change the candidate query is counted over the first 100 entities (`sol-groups`,
+  `remaining`), with the preview's window, message types, parameter values and speed; a newer change cancels the request.
+  It reads "53 of the first 100 entities stay" ("N of M entities stay" when M is all of them): the entities with an event
+  left after the whole query. A slow or failed count never blocks Add.
+- The query changes only on **Add** or Enter, as one undo step. Escape and Cancel leave it. Add is off while a blank is
+  empty or wrong.
+- When the query is edited the form follows its step, and closes when the step is gone.
+
+**Save as recipe…** appears under the query after a menu, Timing or recipe edit that appended whole lines, until the text
+changes again. The dialog asks for a name and shows the template; the id is made from the name. Every step in the lines
+becomes a blank (the clicked one is `target`). The clicked event is a blank unless unticked; fields, values, durations,
+numbers and texts become blanks when ticked. The recipe is offered on the kind of place the edit was made on (a step, a
+gap, the prefix, the suffix or an entity row). With a blank for the event it is offered on events instead; one made on an
+event that names no step is offered on such events too. It isn't offered for an edit that changes the pattern (naming a
+step aside), that declares or uses a parameter, or that refers to a step other than the clicked one and those before it.
+
+**Manage recipes…**, at the end of the group once something is saved, lists the saved recipes with Rename and Delete
+(Delete asks first). Built-ins aren't listed. Saved recipes are shared by everyone who uses the installation, and both
+dialogs say so. The editor sends no `X-API-Key`, so where one is configured, saving, renaming and deleting are refused
+unless something in front of the service adds it; the error shows in the dialog.
+
 ### Sequence model
 
 The panel under the query shows the pattern as a chain: All (scanned sequences), the model's rows, Matched. Each `model`
@@ -569,7 +626,9 @@ own, unmatched piece.
 `POST /v1/cassettes/entities/{type}/sol-groups` answers it: body
 `{query, from, to, messageTypes, params, speed, maxSequences, groupBy, measure, refresh}`, optional `requestId`, errors as
 `sol-examples`. It returns one row per value of `groupBy` plus an `all` row over everything: units, matched, median
-recorded and replayed time, and the sum and average of the `measure` field (a number or duration).
+recorded and replayed time, and the sum and average of the `measure` field (a number or duration). `remaining` is the number
+of scanned entities with at least one event left after the whole query, every filter applied, the skipped `filter MATCHED`
+(below) included; a recipe's form shows it ("Recipes").
 
 - **Unit.** A split piece after a `match split` with no `combine` after it (`unit` = `piece`), else the whole sequence
   (`sequence`). A piece left without events is not counted; a sequence is unless a filter removed it, with null times
