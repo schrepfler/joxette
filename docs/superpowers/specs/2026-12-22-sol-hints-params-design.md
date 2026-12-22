@@ -16,11 +16,14 @@ and timeline editing get their own designs.
 | `A.address.city` | parse error, only top-level fields can be read |
 | `A.plan = 'pro'` | parses, never matches: `A.plan` is a list |
 | `A[0].plan = 'pro'` | works |
+| `A[0].n = 5` | parses, never matches a JSON `5`: whole numbers of different Java types are never equal (`>= 5` works) |
+| `A[0].plan in ('pro', 'free')` | parse error, SOL has no lists of values |
+| `match A(orders.events)`, `match A('x')` | parse error / never matches: events named by a topic with dots can't be written |
 
 ## Goals
 
 1. Try parameter values in the editor, and give them when replaying, without editing the query.
-2. SOL reads nested fields: `A[0].address.city`.
+2. SOL reads nested fields (`A[0].address.city`), and the conditions people naturally write do what they say.
 3. The editor suggests, per event, only what SOL accepts: fields with a likely type, and their common values.
 4. Hints come from sampled messages and the metadata index. No schema registry (see `docs/roadmap.md`) and no DuckDB
    community extension.
@@ -60,7 +63,9 @@ Parameters
 - **Set as default** writes the changed values into the `param` lines, as one undo step. **Reset** drops them.
 - Inputs by type: duration (`2min`), integer, number, text, checkbox for booleans. An invalid value shows its problem under
   the field and isn't sent; the last good preview stays, marked as not current.
-- A value survives edits of the query while a parameter with that name and type is declared.
+- A value survives edits of the query while a parameter with that name and type is declared. When an edit renames, removes
+  or retypes one, the server's `ERR_SOL_PARAM` answer carries the current `params`; the UI drops the values that no
+  longer fit and asks once more.
 - Values aren't in the page URL or the saved stream, so a reload goes back to the defaults.
 
 ### Make this a parameter
@@ -78,11 +83,14 @@ The suggested name is `cap` or `wait`, with a number if taken. An invalid or tak
 
 - `sol-examples` answers gain `params: [{name, type, default}]`, the declarations in order (`[]` without any). `type` is
   `duration | integer | number | string | boolean`; a duration's default is SOL text (`"5min"`), the exact value.
+- An `ERR_SOL_PARAM` problem of `sol-examples` and `sol-groups` carries the same `params`.
 - `GET /streams` and `GET /streams/{id}` gain `solParams`, the same list, computed when read. It is left out when the stream
   has no SOL or its SOL doesn't parse; it is ignored when sent back.
 - Values are sent as today: `params: {cap: "2min", plan: "pro"}`.
 
-## Part 2: nested fields in SOL
+## Part 2: SOL
+
+### Nested fields
 
 - After a field, `.name` and `[n]` go one level deeper: `A[0].address.city`, `A[0].items[0].sku`, `A[-1].items[-1].sku`.
 - Reading a missing key, a missing position, or into something that isn't an object or list gives null, as a missing
@@ -93,7 +101,18 @@ The suggested name is `cap` or `wait`, with a number if taken. An invalid or tak
 - The sequence's own fields work the same way after `SEQ`.
 - A key that isn't a plain name (`first-name`) can't be written in SOL, so hints leave it out.
 - Loading doesn't change: the preview fetches the top-level field `address` whole, a replay the whole message.
-- `docs/sol-specification.md` describes it; the UI's highlighting and edit helpers must leave nested names intact.
+
+### Conditions that do what they say
+
+- **Numbers compare by value** in `=`, `!=` and `in`, as they already do in `<` and `>=`: `5`, `5.0` and a JSON `5` are equal.
+  This changes results of saved queries that compare numbers for equality: `=` starts to match, and `!=` stops being true
+  for equal numbers.
+- **Lists of values:** `A[0].plan in ('pro', 'free', $other)`. A single value in brackets is a list of one after `in`.
+- **Quoted event names** in patterns: `match A('orders.events')`, also negated and in alternatives.
+- **A quote in text** is written twice: `'O''Brien'`.
+
+`docs/sol-specification.md` describes all of Part 2; the UI's highlighting and edit helpers must leave the new forms
+intact, and items they disable today because a name or value can't be quoted become available.
 
 ## Part 3: field hints
 
@@ -117,7 +136,8 @@ The suggested name is `cap` or `wait`, with a number if taken. An invalid or tak
 - Event names are SOL's: the message type, else the topic.
 - Per event: the newest 200 messages in the window, at most 50 events (the most recent ones; `eventsCut` says so) and 100
   fields each. Messages over 256 KiB are skipped, depth is at most 6, only the first element of a list is read (`[0]`).
-- `name` is what follows `A[0].`, only names SOL accepts.
+- `name` is what follows `A[0].`, only names SOL accepts. Payload fields hidden by a built-in one (`name`, `key`, `topic`,
+  `offset`…) are left out with everything below them, since SOL returns the built-in value.
 - `kind`: `text`, `number`, `boolean`, `date` (every non-null text is an ISO date or date-time), `list`, or `mixed`. Null
   never changes the kind. `date` is only a label: SOL compares it as text.
 - `values`: the 10 most common with counts, when the field has at most 50 distinct values in the sample; otherwise an
@@ -147,18 +167,19 @@ fixture data. The target is under 2 s cold for a 7-day window. If it is missed, 
 
 ## Order
 
-One plan, three parts, each working on its own: parameters, nested fields, hints.
+One plan, three parts, each working on its own: SOL first (hints and parameter values rely on it), then parameters, then
+hints.
 
 ## Tests
 
-- **SOL:** nested reads, misses, list positions, broadcast in aggregates, refused writes with position, field references
+- **SOL:** number equality across types, lists, quoted names and quotes; nested reads, misses, list positions, broadcast in aggregates, refused writes with position, field references
   (only the top-level name is loaded), and nested reads giving the same result from a preview load and a full load.
 - **Server:** `params` and `solParams` for every type, exact duration text that parses back, a stream with broken SOL; hints:
   kinds, nulls, dates, ids without values, limits, event names by topic, index fields, a rare event next to a busy one.
 - **UI:** panel values reach preview, table, estimate and replay; invalid values; set as default as one undo; parameter from
   the Timing panel; completion after `A[0].`, `A.` in a condition and in a function, values with quotes; hints failing.
-- **Every suggested form is parsed by the real parser** (as `EditorTemplatesTest` does for edits), so the editor can't suggest
-  SOL that doesn't exist again.
+- **Every suggested form is parsed and evaluated by the real engine** against an event with that value (as
+  `EditorTemplatesTest` does for edits), so the editor can't suggest SOL that doesn't exist or never matches.
 - One timing: hints cold and warm on the fixture data, and the preview's first page unchanged.
 
 ## Left to the builder
