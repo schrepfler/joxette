@@ -148,7 +148,7 @@ describe('fillRecipe', () => {
     ['true', 'filter coalesce(b[0].x, true)', 'True2'],
     ['false', 'filter coalesce(b[0].x, false)', 'False2'],
     ['not', 'filter (not b[0].x)', 'Not'],
-    ['with', 'replace b with with', 'With'],
+    ['with', 'replace b with null', 'With'],
   ])('names a bare step %s without rewriting that word in other lines', (word, line, tag) => {
     const q = `match '${word}' >> * >> b\n${line}`
     expect(apply(q, fillRecipe(q, builtIn('stop-after'), click(ref(q, `'${word}'`)), {})))
@@ -271,10 +271,17 @@ describe('whyNot', () => {
     ['match split x\nmatch y', 'x'],
     ['match split x\nmatch split y', 'x'],
     ['match split y\nmatch split x', 'x'],
+    ["match split 'end'", 'end'],
+    ['match split A(start)', 'start'],
     ['match split x\nreplace PREFIX with null', 'x'],
   ])('has no repeats to remove after %j', (q, event) => {
     expect(whyNot(builtIn('remove-repeats'), ctx(q), click(null, { event })))
       .toBe(`Every ${event} ends its own piece of match split, so there are no repeats`)
+  })
+
+  // unquoted and alone, these are the anchors, not events
+  it.each(['start', 'end'])('can remove repeats of %s after a split at that anchor', (event) => {
+    expect(whyNot(builtIn('remove-repeats'), ctx(`match split ${event}`), click(null, { event }))).toBeNull()
   })
 
   it.each([

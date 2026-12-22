@@ -25,6 +25,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -479,8 +480,6 @@ class EditorTemplatesTest {
                         List.of("false", "c", "b"), List.of()),
                 Arguments.of("match Not('not') >> * >> b\nfilter (not b[0].x)\nset Not.pace = 0s",
                         List.of("not", "c", "b"), List.of()),
-                Arguments.of("match With('with') >> * >> b\nreplace b with with\nreplace With with null",
-                        List.of("with", "c", "b"), List.of("c")),
                 // without a constructor name, `(@b)` is an event called `@b`
                 Arguments.of("match a >> B(b)\nreplace a with (@b)", List.of("a", "b"), List.of("@b", "b")),
                 Arguments.of("match a >> B(b)\nreplace a with a >> (@b)", List.of("a", "b"), List.of("a", "@b", "b")),
@@ -496,12 +495,49 @@ class EditorTemplatesTest {
         assertEquals(left, run(query, "e1", names).sequence().events().stream().map(Event::name).toList());
     }
 
+    /**
+     * Naming a bare step called like a word of SOL (ui/.../solEdits.test.ts writes the same): the line reads the tag, and
+     * still does the same with the step's new name.
+     */
+    @ParameterizedTest(name = "{0} {2}")
+    @MethodSource("wordSteps")
+    void namingAStepCalledLikeAWordKeepsWhatItsLineDoes(String word, String tag, String form) {
+        String bare = "match '" + word + "' >> * >> b";
+        List<String> names = List.of(word, "c", "b", "d");
+        List<String> before = outcome(bare + "\n" + form.replace("T", word), names);
+        // a constructor's own name stays
+        String renamed = form.replace("T(@T)", word + "(@T)").replace("T", tag);
+        assertEquals(before, outcome("match " + tag + "('" + word + "') >> * >> b\n" + renamed, names));
+        assertNotEquals(outcome(bare, names), before);
+    }
+
+    static Stream<Arguments> wordSteps() {
+        List<String> forms = List.of("set T.pace = 1s", "set T[0].pace = 1s", "set after(T).pace = 1s", "replace T with null",
+                "replace after(T) with null", "replace b with T", "replace b with b >> T", "replace b with X(@T)",
+                "replace b with T(@T)", "replace b with b dims b.k = 1, T.k = 2", "set b.pace = T[0].dt");
+        return Stream.of("null Null2", "true True2", "false False2", "not Not", "with With", "start Start", "end End",
+                        "by By", "as As", "where Where", "then Then", "else Else", "split Split", "and And", "or Or",
+                        "in In", "between Between", "if If2")
+                .map(pair -> pair.split(" "))
+                .flatMap(p -> forms.stream()
+                        // `with null` is a removal; the parser refuses `(` after it, and a literal or `not` before `[`
+                        .filter(f -> !(p[0].equals("null") && f.startsWith("replace b with T")))
+                        .filter(f -> !(List.of("null", "true", "false", "not").contains(p[0]) && f.endsWith("T[0].dt")))
+                        .map(f -> Arguments.of(p[0], p[1], f)));
+    }
+
+    /** Each event's name, pace and {@code k}. */
+    private static List<String> outcome(String query, List<String> names) {
+        return run(query, "e1", names).sequence().events().stream()
+                .map(e -> e.name() + " " + e.dim("pace") + " " + e.dim("k")).toList();
+    }
+
     /** Where the editor disables "Remove repeats of x" (ui/.../solRecipes.ts): the line would do nothing. */
     @ParameterizedTest
     @ValueSource(strings = {
             "match split x", "match split A(x)", "match split A(x | y)", "match split x\nfilter MATCHED",
             "match split x\nmatch y", "match split x\nmatch split y", "match split y\nmatch split x",
-            "match split x\nreplace PREFIX with null"})
+            "match split x\nreplace PREFIX with null", "match split 'x'", "match split A(x|end)"})
     void collapseDoesNothingAfterASplitAtEveryOne(String query) {
         assertEquals(eventNames(query), eventNames(query + "\ncollapse x"));
     }

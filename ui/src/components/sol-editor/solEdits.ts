@@ -404,17 +404,29 @@ export function patternTags(query: string): string[] {
   return tags;
 }
 
+/** Where a `replace` statement's replacement lies in its tokens: after `with`, up to `dims`. */
+function replacementRange(st: Statement): { withAt: number; end: number } {
+  const withAt = st.toks[2]?.text === '(' ? 5 : 2 // `replace after(X) with`
+  // right after `with` or `>>`, `dims` is the name of a tag
+  const dims = st.toks.findIndex((t, i) => i > withAt + 1 && t.text === 'dims' && st.toks[i - 1].text !== '>>')
+  return { withAt, end: dims < 0 ? st.toks.length : dims }
+}
+
 /** Ranges of the tokens that reference or define the tag `name` (not events, strings, comments). */
 function tagTokens(query: string, name: string): Tok[] {
   const found: Tok[] = [];
   for (const st of statements(query, scanSol(query))) {
     if (st.keyword === 'param' || st.keyword === 'collapse') continue; // no tags: `collapse` names an event
     const [pFrom, pTo] = st.keyword === 'match' ? patternRange(st) : [0, 0];
-    const stack: boolean[] = []; // true = a tag constructor's parens (its content is event names)
+    const replacement = st.keyword === 'replace' ? replacementRange(st) : null;
+    const replaces = (i: number) => replacement !== null && i > replacement.withAt && i < replacement.end;
+    const stack: boolean[] = []; // true = parens whose content is event names
     st.toks.forEach((t, i) => {
       if (t.text === '(') {
         const prev = st.toks[i - 1];
-        stack.push(prev?.kind === 'ident' && !FUNCTIONS.has(prev.text) && !KEYWORDS.has(prev.text) && st.toks[i - 2]?.text !== '.');
+        // in a replacement every `(` holds an event's name, with or without a constructor name before it
+        stack.push(replaces(i)
+          || (prev?.kind === 'ident' && !FUNCTIONS.has(prev.text) && !KEYWORDS.has(prev.text) && st.toks[i - 2]?.text !== '.'));
         return;
       }
       if (t.text === ')') {
@@ -423,9 +435,7 @@ function tagTokens(query: string, name: string): Tok[] {
       }
       // `X(@A)` copies the tag: one word inside the parentheses, the name after its `@`. Without a constructor
       // name, `(@A)` is an event called `@A`.
-      const constructor = st.toks[i - 2]
-      if (st.keyword === 'replace' && t.text === `@${name}` && st.toks[i - 1]?.text === '('
-        && constructor?.kind === 'ident' && !KEYWORDS.has(constructor.text)) {
+      if (t.text === `@${name}` && st.toks[i - 1]?.text === '(' && replaces(i - 2) && st.toks[i - 2].kind === 'ident') {
         found.push({ kind: 'ident', text: name, start: t.start + 1, end: t.end });
         return;
       }
@@ -513,10 +523,44 @@ function usedAsTag(query: string): (t: Tok) => boolean {
   }
 }
 
-/** The uses of the step `name` in `lines`: none for a word SOL reads as something else wherever a tag could stand. */
+/**
+ * Where the server's parser reads `name`, a word of SOL too, as the tag of that name: as a target, inside `after(…)` and
+ * `before(…)`, as a copy in a replacement, and in an expression unless it is a literal or an operator there.
+ */
+function readAsTag(lines: string, name: string): (t: Tok) => boolean {
+  const sts = statements(lines, scanSol(lines))
+  return (t) => {
+    if (lines[t.start - 1] === '@') return true
+    const st = sts.find((s) => s.toks.some((x) => x.start === t.start))!
+    const i = st.toks.findIndex((x) => x.start === t.start)
+    const [before, prev, next] = [st.toks[i - 2]?.text, st.toks[i - 1]?.text, st.toks[i + 1]?.text]
+    if (i === 0 || next === '(') return false // the statement's keyword, a function or a constructor
+    if (prev === '(' && next === ')' && (before === 'after' || before === 'before')) return true
+    const path = next === '.' || next === '['
+    if (st.keyword === 'set' && i === 1) return path // without a path it is a dimension
+    if (st.keyword === 'replace') {
+      const { withAt, end } = replacementRange(st)
+      if (i === 1) return true
+      if (i === withAt) return false
+      // `with null` removes; anywhere else in a replacement a word is a copy of the tag
+      if (i === withAt + 1) return t.text !== 'null'
+      if (i > withAt && i < end) return prev === '>>'
+      // a target after `dims`
+      if (path && (i === end + 1 || (i > end && prev === ','))) return true
+    }
+    // an expression: a literal or `not` is the parser's own, and so is an operator anywhere but where an operand starts
+    if (LITERALS.has(name.toLowerCase()) || name === 'not') return false
+    return path || prev === '(' || prev === ','
+  }
+}
+
+/** The uses of the step `name` in `lines`: for a word of SOL, only where the parser reads it as the tag. */
 export function tagUses(lines: string, name: string): Tok[] {
+  if (IMPLICIT.has(name)) return []
   const lower = name.toLowerCase()
-  if (KEYWORDS.has(name) || PATTERN_ENDS.has(lower) || LITERALS.has(lower) || IMPLICIT.has(name)) return []
+  if (KEYWORDS.has(name) || PATTERN_ENDS.has(lower) || LITERALS.has(lower)) {
+    return tagTokens(lines, name).filter(readAsTag(lines, name))
+  }
   const code = scanSol(lines).filter((t) => t.kind !== 'comment')
   const isUse = usedAsTag(lines)
   return tagTokens(lines, name).filter((t) => {

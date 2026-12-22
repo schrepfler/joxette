@@ -105,6 +105,8 @@ function splitsAtEvery(st: Statement, event: string): boolean {
   const [from, to] = patternRange(st)
   if (to < st.toks.length) return false
   let toks = st.toks.slice(from, to)
+  // alone and unquoted they are the anchors, not events
+  if (toks.length === 1 && (toks[0].text === 'start' || toks[0].text === 'end')) return false
   if (isName(toks[0]) && toks[1]?.text === '(') toks = toks.slice(1)
   if (toks[0]?.text === '(' && toks.at(-1)!.text === ')') toks = toks.slice(1, -1)
   const alternatives = toks.length % 2 === 1 && toks.every((t, i) => (i % 2 === 0 ? isName(t) : t.text === '|'))

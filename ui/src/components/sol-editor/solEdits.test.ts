@@ -20,6 +20,7 @@ import {
   freeParamName,
   scanSol,
   statements,
+  tagUses,
   setDefaultsEdit,
   solString,
   timingEdit,
@@ -246,7 +247,7 @@ describe('naming a bare step leaves SOL\'s own words in other lines', () => {
     ['true', 'filter coalesce(b[0].x, true)', 'True2'],
     ['false', 'filter coalesce(b[0].x, false)', 'False2'],
     ['not', 'filter (not b[0].x)', 'Not'],
-    ['with', 'replace b with with', 'With'],
+    ['with', 'replace b with null', 'With'],
   ];
 
   it.each(CASES)('%s, with Timing', (word, line, tag) => {
@@ -262,10 +263,62 @@ describe('naming a bare step leaves SOL\'s own words in other lines', () => {
   });
 });
 
+describe('naming a bare step called like a word of SOL renames it where the parser reads the tag', () => {
+  // the word, and the tag naming it gives
+  const WORDS: [string, string][] = [
+    ['null', 'Null2'], ['true', 'True2'], ['false', 'False2'], ['not', 'Not'], ['with', 'With'], ['start', 'Start'],
+    ['end', 'End'], ['by', 'By'], ['as', 'As'], ['where', 'Where'], ['then', 'Then'], ['else', 'Else'], ['split', 'Split'],
+    ['and', 'And'], ['or', 'Or'], ['in', 'In'], ['between', 'Between'], ['if', 'If2'],
+  ];
+  // lines naming the tag `T`; EditorTemplatesTest runs them
+  const FORMS = [
+    'set T.pace = 1s',
+    'set T[0].pace = 1s',
+    'set after(T).pace = 1s',
+    'replace T with null',
+    'replace after(T) with null',
+    'replace b with T',
+    'replace b with b >> T',
+    'replace b with X(@T)',
+    'replace b with T(@T)',
+    'replace b with b dims b.k = 1, T.k = 2',
+    'set b.pace = T[0].dt',
+  ];
+  const parserOwn = (word: string, form: string) =>
+    (word === 'null' && form.startsWith('replace b with T')) // a removal; the parser refuses `(` after it
+    || (['null', 'true', 'false', 'not'].includes(word) && form === 'set b.pace = T[0].dt'); // refused
+
+  it.each(WORDS.flatMap(([word, tag]) => FORMS.filter((f) => !parserOwn(word, f)).map((f) => [word, f, tag])))(
+    '%s in %j', (word, form, tag) => {
+      const q = `match '${word}' >> * >> b\n${form.replaceAll('T', word)}`;
+      expect(apply(q, nameElement(q, ref(q, `'${word}'`))))
+        // a constructor's own name is no use of the tag: it stays, as it does for any name
+        .toBe(`match ${tag}('${word}') >> * >> b\n${form.replace('T(@T)', `${word}(@T)`).replaceAll('T', tag)}`);
+    });
+
+  it.each([
+    ['null', 'replace b with null'],
+    ['true', 'filter coalesce(b[0].x, true)'],
+    ['false', 'set b.pace = if(false, 1s, 2s)'],
+    ['not', 'filter (not b[0].x)'],
+    ['not', 'filter b[0].x = 1 and not (b[0].y = 1)'],
+    ['and', 'filter (b[0].x and b[0].y)'],
+    ['in', "filter b[0].x in ('a', 'b')"],
+    ['with', 'replace b with (with)'],
+    ['end', 'replace b with X(end)'],
+    ['end', 'replace b with end(b)'],
+  ])('%s is left in %j', (word, line) => {
+    const q = `match '${word}' >> * >> b\n${line}`;
+    expect(tagUses(line, word)).toEqual([]);
+    expect(apply(q, nameElement(q, ref(q, `'${word}'`)))).toMatch(new RegExp(`\n${line.replace(/[()[\]]/g, '\\$&')}$`));
+  });
+});
+
 describe('an unnamed constructor names an event, not a tag', () => {
   it.each([
     'replace a with (@b)',
     'replace a with a >> (@b)',
+    'replace a with (b)',
   ])('naming the step b leaves %j alone', (line) => {
     const q = `match a >> b\n${line}`;
     expect(apply(q, nameElement(q, ref(q, 'b')))).toBe(`match a >> B(b)\n${line}`);
