@@ -1980,6 +1980,46 @@ describe('StreamEditor parameters', () => {
     expect(calls[1]).toMatchObject({ query: `${SOL} `, opts: { params: { cap: '2min' } } })
   })
 
+  it('an invalid value over a default dims the table until it is valid again', async () => {
+    await open('/streams/orders/edit?tab=table')
+    await act(async () => { groupCalls[0].resolve(groupsResult()) })
+    await advance(0)
+    const tableDimmed = () => screen.getByTestId('group-table').getAttribute('data-dimmed')
+    expect(tableDimmed()).toBe('false')
+    change('cap', 'abc')
+    expect(tableDimmed()).toBe('true')
+    await advance(1000)
+    expect(tableDimmed()).toBe('true')
+    change('cap', '5min')
+    expect(tableDimmed()).toBe('false')
+    expect(groupCalls).toHaveLength(1)
+  })
+
+  it('an invalid value over a default dims the session panel until it is valid again', async () => {
+    await open()
+    const stale = () => screen.getByTestId('session-panel').getAttribute('data-stale')
+    expect(stale()).toBeNull()
+    change('cap', 'abc')
+    expect(stale()).toBe('true')
+    change('cap', '5min')
+    expect(stale()).toBeNull()
+  })
+
+  it('Ctrl-Enter with an invalid value over a default reloads neither the preview nor the table', async () => {
+    await open('/streams/orders/edit?tab=table')
+    await act(async () => { groupCalls[0].resolve(groupsResult()) })
+    await advance(0)
+    const run = () => act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'editor') })
+    change('cap', 'abc')
+    run()
+    await advance(1000)
+    expect([calls.length, groupCalls.length]).toEqual([1, 1])
+    change('cap', '5min')
+    run()
+    await advance(0)
+    expect([calls.length, groupCalls.length]).toEqual([2, 2])
+  })
+
   it('back from an invalid value to the default asks nothing', async () => {
     await open()
     change('cap', '5mi')

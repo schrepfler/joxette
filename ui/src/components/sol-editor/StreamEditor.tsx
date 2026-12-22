@@ -276,6 +276,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   }
   /** Ctrl/Cmd-Enter: an unchanged text reloads the preview, and with it every table, open or cached. */
   const run = () => {
+    // nothing is asked while a value can't be read: the tables on show stay too
+    if (invalid) return
     if (query.trim() !== '' && !newer) groups.reload()
     runNow()
   }
@@ -781,7 +783,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 onGroup={(group) => setUrl((s) => ({ ...s, group }))} onMeasure={(measure) => setUrl((s) => ({ ...s, measure }))} />
             )}>
             {onTable && (
-              <GroupsPanel groups={groups} textIsNewer={newer}
+              <GroupsPanel groups={groups} textIsNewer={newer || invalid}
                 emptyText={query.trim() === '' && text !== null ? 'Write a query to see the table' : 'Loading table…'} />
             )}
             {tab === 'paths' && (
@@ -817,7 +819,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           </ResultTabs>
           {!onTable && result && result.examples.length > 0 && (
             <div style={{ maxHeight: '45%', overflow: 'auto', flexShrink: 0 }}>
-              <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && (isStale(ctx) || newer)}
+              <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && (isStale(ctx) || newer || invalid)}
                 row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
                 onRow={setSessionRow} />
             </div>

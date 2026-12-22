@@ -70,7 +70,7 @@ export function groupsStatus(r: SolGroupsResult, limitReached: boolean): string 
 
 export interface GroupsPanelProps {
   groups: SolGroupsState
-  /** The editor's text is newer than the one the groups were asked for. */
+  /** The editor's text or parameter values are newer than those the groups were asked for, or a value is invalid. */
   textIsNewer: boolean
   /** Shown while there is no table yet. */
   emptyText: string
