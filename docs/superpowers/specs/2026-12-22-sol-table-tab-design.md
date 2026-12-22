@@ -25,7 +25,7 @@ does this by grouping on a field the query computed, and its outcome and opportu
   free                170     34%       21%           3h 02m             4m 10s       11,100         89.5
   (none)               20      4%        0%              12s                12s            —            —
 
-  Scanned 500 of 12,340 sequences, in ID order · 3 left empty by the query       [Scan 500 more]
+  Scanned 500 of 12,340 sequences, in ID order · 3 left out by the query         [Scan 500 more]
 ```
 
 Non-goals: grouping by two fields; listing a group's sequences on click (natural follow-up); CSV; charts;
@@ -50,8 +50,13 @@ The user picked a grouped summary over a one-row-per-sequence list. Ways to buil
 ### The unit
 
 - One unit per entry of `SolResult.pieces()`: a piece where a split survives, otherwise the whole sequence.
-- A unit with no events left (removed by `filter` or `replace`) is not counted in any row. The footer counts the
-  entities that ended with no units ("left empty by the query").
+- A sequence that a `filter` removed is not counted in any row. The footer counts the entities that ended with no
+  units ("N left out by the query").
+- A sequence that no filter removed but that has no events left (`replace SEQ with …` on a sequence without the
+  pattern) is still a unit: it keeps its fields and its matched flag, and has no times, so it is left out of the
+  medians. A median over no times is `—`. Without this, the stock recipe "Explore before or after a specific event"
+  would drop every unmatched sequence and show Matched 100 %.
+- After a split, a piece without events is not counted.
 - `unit` is `piece` when the program has a `match split` with no `combine` after it, else `sequence`. It sets the
   column name and which time rule applies (below). A dim test won't do: `split_count` survives a `combine`.
 - With pieces, the events after the last match are their own, unmatched piece. That is how the engine splits, and
@@ -68,7 +73,8 @@ sequences count as unmatched and keep the fields the query sets.
   so does a `filter MATCHED` before the last match: it says which sequences the last match is asked about.
 - After `match split` it is not skipped. A split sets no `MATCHED` tag, so today `filter MATCHED` there removes
   everything; the table shows that as Examples does.
-- When a filter was skipped the footer says `includes sequences removed by filter MATCHED`.
+- The footer says `includes N sequences removed by filter MATCHED`, N being the units that filter would have
+  removed; it says nothing when N is 0.
 - Examples, Paths, Barcode, the model panel and replay keep following the filter. The table's units need a second
   engine run for the sequences the filter removed; the events are already in memory.
 
@@ -91,8 +97,9 @@ hidden.
 ### Group by
 
 - Choices: every field seen in the scanned units, plus **Matched** (yes / no) when the query has a match.
-- Default: the first sequence field the query sets (`set name = …` without a tag), else Matched, else the single
-  All row. Fields made by `combine` can be chosen but are never the default, because the parser doesn't keep their order.
+- Default: the first sequence field the query sets (`set name = …` without a tag) that some unit has and that isn't a
+  duration, else Matched, else the first duration field, else the single All row. Durations differ for almost every
+  sequence, so they make a poor first group; a duration group is labelled with its exact value, never rounded. Fields made by `combine` can be chosen but are never the default, because the parser doesn't keep their order.
 - A chosen field the units don't have gives one `(none)` row, not an error: the query is being edited.
 - With no fields to choose, a line under the picker says:
   `To group by an event field, add for example: set plan = SEQ[0].plan`
@@ -124,6 +131,11 @@ hidden.
 - Entities are scanned in ID order, which the footer states: it is not a random sample.
 - The previous table stays, dimmed, while a new one loads, and the existing stale and error handling applies. A
   failed "Scan more" keeps the table and offers Retry.
+- A reload (Ctrl/Cmd-Enter) sends `refresh: true`, so the table doesn't answer from scans older than the preview's
+  page max age (60 s by default).
+- A page keeps at most 50,000 units and one answer covers at most 200,000, so a `match split` over long sequences
+  can't use unbounded memory. The scan stops before the page that would pass the limit, `scanned` says how far it
+  got, and the footer says `stopped at the limit of 200,000 pieces` instead of offering more.
 - Nothing is scanned for the table until its tab is open.
 - On this tab the table's status line replaces the preview footer's status, "Keep scanning" and "Include unmatched";
   Speed stays. The preview doesn't load further pages by itself while the tab is open.
@@ -137,10 +149,12 @@ hidden.
 { query, from, to, messageTypes, params, speed,        // as sol-examples
   maxSequences: 500,                                    // rounded up to whole pages of 100, at most 5000
   groupBy: "plan",                                      // a field, "#matched", or absent for the default
-  measure: "amount" }                                   // a field, or absent
+  measure: "amount",                                    // a field, or absent
+  refresh: false }                                      // true: rescan pages scanned longer ago than the page max age
 
 { unit: "sequence", hasMatch: true, scanned: 500, entityTotal: 12340, empty: 3, hasMore: true,
-  matchedFilterSkipped: true,
+  matchedFilterSkipped: true, restored: 290,            // units that filter MATCHED would have removed
+  unitLimitReached: false,                              // the scan stopped at the unit limit
   fields: [{name: "plan", kind: "text"}, {name: "amount", kind: "number"}],
   groupBy: "plan", measure: "amount",
   all: {…row}, groups: [{value: "pro", units: 310, matched: 170, medianOriginalMs, medianReplayedMs,
@@ -158,7 +172,7 @@ hidden.
 
 ## Server parts
 
-- `SolScanPartial` gains `units`: per unit its fields, matched flag, recorded and replayed ms. Page mode and the table
+- `SolScanPartial` gains `units`: per unit its fields, matched flag, recorded and replayed ms (absent for a unit without events). Page mode and the table
   use the same `PartialKey`, so they share partials. `SequencePageCache.weightOf` counts the units.
 - New `SolGroups`: a pure function from partials, `groupBy` and `measure` to the answer above.
 - `SolMatchService.groups(…)` walks pages through the existing `PageScan` and calls it. No example rows are loaded.
