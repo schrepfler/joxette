@@ -438,6 +438,12 @@ class EditorTemplatesTest {
     @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
             "filter B[0].plan = 'pro'      | true",
             "filter B[0].plan = 'free'     | false",
+            "filter B[0].amount > 11       | true",
+            "filter B[0].amount >= 12      | true",
+            "filter B[0].amount < 12       | false",
+            "filter B[0].amount <= 12      | true",
+            "filter B[0].neg < -4          | true",
+            "filter B[0].plan > 'free'     | true",
             "filter duration(A, B) > 500ms | true",
             "filter duration(A, B) > 5s    | false"})
     void recipeFiltersKeepOrDrop(String line, boolean kept) {

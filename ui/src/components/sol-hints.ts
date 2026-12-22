@@ -165,12 +165,14 @@ function wantsOneEvent(query: string, pos: number): boolean {
 
 type EventHints = SolHints['events'][number]
 
-/** The hints of the events `tag` can be, or all of them when that isn't clear. */
-function eventsFor(hints: SolHints, query: string, tag: string): EventHints[] {
-  const names = eventsOfTag(query, tag)
+/** The hints of the events named, or all of them when none is known or `names` is null. */
+function eventsNamed(hints: SolHints, names: string[] | null): EventHints[] {
   const known = hints.events.filter((e) => e.sampled > 0 && names?.includes(e.name))
   return known.length > 0 ? known : hints.events
 }
+
+/** The hints of the events `tag` can be, or all of them when that isn't clear. */
+const eventsFor = (hints: SolHints, query: string, tag: string): EventHints[] => eventsNamed(hints, eventsOfTag(query, tag))
 
 interface MergedField { name: string; kind: string; indexed: boolean; present: number }
 
@@ -312,6 +314,45 @@ export function hintedValues(hints: SolHints, query: string, pos: number, quoted
   const options = [...counts.values()].sort((a, b) => b.count - a.count).slice(0, MAX_VALUES)
     .map((v, rank): Completion => ({ label: v.label, type: 'constant', detail: `${v.count} of ${messages}`, boost: 6 - rank / 1000 }))
   return options.length > 0 ? { from, options } : null
+}
+
+// --- recipe blanks -------------------------------------------------------------------------
+
+/** The fields of the events named (`null` = every event), most present first. */
+export function fieldNames(hints: SolHints | undefined, events: string[] | null): string[] {
+  return hints ? mergedFields(eventsNamed(hints, events)).map((f) => f.name) : []
+}
+
+/** A field's common values as they are typed (a text without quotes), most common first. */
+export function fieldValues(hints: SolHints | undefined, events: string[] | null, field: string): string[] {
+  if (!hints) return []
+  const counts = new Map<string, number>()
+  for (const e of eventsNamed(hints, events)) {
+    const f = e.fields.find((x) => x.name === field)
+    for (const v of f?.values ?? []) {
+      const sol = hintValue(f!.kind, v.value)
+      if (sol === null) continue
+      const text = typeof v.value === 'number' ? sol : String(v.value)
+      counts.set(text, (counts.get(text) ?? 0) + v.count)
+    }
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_VALUES).map(([text]) => text)
+}
+
+/** Whether `text` is a number SOL reads as it is written: no exponent, and no integer it would round or refuse. */
+function isSolNumber(text: string): boolean {
+  if (!/^-?\d+(\.\d+)?$/.test(text)) return false
+  if (text.includes('.')) return true
+  return text.startsWith('-') ? Number.isSafeInteger(Number(text)) : BigInt(text) <= MAX_LONG
+}
+
+/** `typed` as SOL: a number or a boolean when the hints say the field is one and it reads as one, else a text. */
+export function valueText(hints: SolHints | undefined, events: string[] | null, field: string, typed: string): string {
+  const kind = hints && mergedFields(eventsNamed(hints, events)).find((f) => f.name === field)?.kind
+  const text = typed.trim()
+  if (kind === 'number' && isSolNumber(text)) return text
+  if (kind === 'boolean' && /^(true|false)$/i.test(text)) return text.toLowerCase()
+  return solString(typed)
 }
 
 // --- parameters ---------------------------------------------------------------------------

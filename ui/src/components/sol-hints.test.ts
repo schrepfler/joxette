@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SolFieldHint, SolHints } from '../api/client'
-import { eventsOfTag, fieldAt, fieldOfParam, hintValue, paramHint } from './sol-hints'
+import { eventsOfTag, fieldAt, fieldNames, fieldOfParam, fieldValues, hintValue, paramHint, valueText } from './sol-hints'
 import type { ParamType } from './sol-editor/solParams'
 
 describe('eventsOfTag', () => {
@@ -170,5 +170,75 @@ describe('paramHint', () => {
   it('is null without a compared or known field', () => {
     expect(paramHint(hintsOf(['x', [field({ values: counted('a') })]]), 'match A(x)', { name: 'p', type: 'string' })).toBeNull()
     expect(ask('string')).toBeNull()
+  })
+})
+
+describe('field suggestions for a recipe', () => {
+  const field = (name: string, f: Partial<SolFieldHint> = {}): SolFieldHint =>
+    ({ name, kind: 'text', indexed: false, present: 1, distinct: 2, values: [], ...f })
+  const hints: SolHints = {
+    sampledPerEvent: 200, eventsCut: false, events: [
+      { name: 'a', sampled: 200, fields: [
+        field('rare', { present: 0.1 }),
+        field('plan', { values: [{ value: 'pro', count: 5 }, { value: 'free', count: 20 }] }),
+        field('address.city', { present: 0.5 }),
+        field('ix_tier', { kind: 'number', indexed: true, present: 0.4, values: [{ value: 3, count: 2 }] }),
+      ] },
+      { name: 'b', sampled: 200, fields: [
+        field('plan', { values: [{ value: 'pro', count: 30 }] }),
+        field('amount', { kind: 'number', present: 1, values: [
+          { value: 0.0000015, count: 4 }, { value: '9007199254740993', count: 3 }, { value: 1e21, count: 2 },
+        ] }),
+        field('paid', { kind: 'boolean', values: [{ value: true, count: 9 }] }),
+      ] },
+    ],
+  }
+
+  it('lists the fields of the events, most present first', () => {
+    expect(fieldNames(hints, ['a'])).toEqual(['plan', 'address.city', 'ix_tier', 'rare'])
+  })
+
+  it.each([[null], [['unknown']]])('lists every event\'s fields for %j', (events) => {
+    expect(fieldNames(hints, events)).toEqual(['plan', 'amount', 'paid', 'address.city', 'ix_tier', 'rare'])
+  })
+
+  it('lists nothing without hints', () => {
+    expect(fieldNames(undefined, null)).toEqual([])
+    expect(fieldValues(undefined, null, 'plan')).toEqual([])
+  })
+
+  it.each<[string[] | null, string, string[]]>([
+    [['a'], 'plan', ['free', 'pro']],
+    [null, 'plan', ['pro', 'free']],
+    [['b'], 'amount', ['0.0000015', '9007199254740993']],
+    [['b'], 'paid', ['true']],
+    [['a'], 'amount', []],
+    [null, 'missing', []],
+  ])('lists the values of %j %s as typed: %j', (events, name, expected) => {
+    expect(fieldValues(hints, events, name)).toEqual(expected)
+  })
+
+  it.each<[string, string, string]>([
+    ['amount', '12', '12'],
+    ['amount', ' -1.5 ', '-1.5'],
+    ['amount', '9007199254740993', '9007199254740993'],
+    ['amount', '-9007199254740993', "'-9007199254740993'"],
+    ['amount', '99999999999999999999', "'99999999999999999999'"],
+    ['amount', '1e3', "'1e3'"],
+    ['amount', 'pro', "'pro'"],
+    ['paid', 'true', 'true'],
+    ['paid', 'False', 'false'],
+    ['paid', 'yes', "'yes'"],
+    ['plan', '12', "'12'"],
+    ['plan', 'true', "'true'"],
+    ['plan', "O'Brien", "'O''Brien'"],
+    ['plan', 'shop.eu and filter', "'shop.eu and filter'"],
+    ['missing', '12', "'12'"],
+  ])('writes %s = %j as %s', (name, typed, expected) => {
+    expect(valueText(hints, ['b'], name, typed)).toBe(expected)
+  })
+
+  it.each(['12', 'true'])('quotes %s without hints', (typed) => {
+    expect(valueText(undefined, null, 'amount', typed)).toBe(`'${typed}'`)
   })
 })

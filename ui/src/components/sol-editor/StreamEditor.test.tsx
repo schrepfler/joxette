@@ -2648,7 +2648,7 @@ describe('StreamEditor recipes', () => {
   it.each([
     ['one with blanks', /Keep only entities where/],
     ['Manage recipes', /Manage recipes/],
-  ])('leaves the query alone on %s', async (_, name) => {
+  ])('leaves the query alone on a pick of %s', async (_, name) => {
     vi.mocked(solRecipesApi.list).mockResolvedValue([...builtInRecipes(), savedRecipe('m', 'Mine', 'filter MATCHED', ['tag'])])
     await start()
     fireEvent.contextMenu(screen.getByRole('button', { name: /^created, step 1 of 3/ }))
@@ -2657,5 +2657,118 @@ describe('StreamEditor recipes', () => {
     await advance(0)
     expect(screen.queryByRole('menu')).toBeNull()
     expect(text()).toBe(DEFAULT)
+  })
+})
+
+describe('StreamEditor recipe form', () => {
+  const PICKED = `${DEFAULT.replace('>> paid', '>> Paid(paid)')}\nfilter Paid[0].plan = 'pro'`
+  const form = () => screen.queryByRole('dialog', { name: 'Keep only entities where' })
+  const field = () => screen.getByLabelText('field') as HTMLInputElement
+  const addButton = () => screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement
+  const fill = () => {
+    fireEvent.change(field(), { target: { value: 'plan' } })
+    fireEvent.change(screen.getByLabelText('value'), { target: { value: 'pro' } })
+  }
+  async function pick() {
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^paid, step 3 of 3/ }))
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Keep only entities where/ })) })
+    await advance(0)
+    expect(form()).toBeTruthy()
+  }
+  async function start(stream: StreamDefinition | null = null) {
+    await setup(stream)
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+  }
+  beforeEach(() => {
+    vi.spyOn(cassettesApi, 'solGroups').mockResolvedValue(groupsResult({ remaining: 53, scanned: 100, hasMore: true }))
+  })
+
+  it('opens with the first control focused, counts with the saved window, and adds as one undo step', async () => {
+    await start({ ...saved, source: { from: '2026-12-01T00:00:00Z', messageTypes: ['paid'] } } as StreamDefinition)
+    await pick()
+    expect(document.activeElement).toBe(field())
+    expect(text()).toBe(DEFAULT)
+    fill()
+    await advance(300)
+    expect(vi.mocked(cassettesApi.solGroups).mock.calls[0][1]).toMatchObject({
+      query: PICKED, maxSequences: 100, speed: 1, from: '2026-12-01T00:00:00Z', messageTypes: ['paid'],
+    })
+    expect(screen.getByTestId('recipe-effect').textContent).toBe('53 of the first 100 entities stay')
+    fireEvent.click(addButton())
+    await advance(0)
+    expect(form()).toBeNull()
+    expect(text()).toBe(PICKED)
+    act(() => { undo(view()) })
+    expect(text()).toBe(DEFAULT)
+  })
+
+  it('Cancel leaves the query and returns focus to the step', async () => {
+    await start()
+    const chip = () => screen.getByRole('button', { name: /^paid, step 3 of 3/ })
+    chip().focus()
+    await pick()
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    await advance(0)
+    expect(form()).toBeNull()
+    expect(text()).toBe(DEFAULT)
+    expect(document.activeElement).toBe(chip())
+  })
+
+  it('replaces an open Timing panel, and Timing replaces it', async () => {
+    await start()
+    fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
+    await pick()
+    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(form()).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
+    expect(form()).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Timing' })).toBeTruthy()
+    await pick()
+    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+  })
+
+  it('still targets its step after text above it is edited, keeping what was typed', async () => {
+    await start()
+    await pick()
+    fill()
+    const shifted = `// a note\n${DEFAULT}`
+    type(shifted)
+    await advance(0)
+    expect(addButton().disabled).toBe(true)
+    await advance(300)
+    await act(async () => { calls[1].resolve(resultFor(shifted)) })
+    expect(field().value).toBe('plan')
+    fireEvent.click(addButton())
+    expect(text()).toBe(`// a note\n${PICKED}`)
+  })
+
+  it('closes when its step is removed from the pattern', async () => {
+    await start()
+    await pick()
+    const without = 'match created >> *\nfilter MATCHED'
+    type(without)
+    await advance(300)
+    const r = resultFor(without)
+    r.model = r.model.filter((m) => m.label !== 'paid')
+    await act(async () => { calls[1].resolve(r) })
+    await advance(0)
+    expect(form()).toBeNull()
+    expect(text()).toBe(without)
+  })
+
+  it('closes when another step takes its element number', async () => {
+    await start()
+    await pick()
+    const renamed = 'match created >> * >> sent\nfilter MATCHED'
+    type(renamed)
+    await advance(300)
+    const r = resultFor(renamed)
+    r.model = r.model.map((m) => m.label === 'paid'
+      ? { ...m, label: 'sent', sourceStart: renamed.indexOf('sent'), sourceEnd: renamed.indexOf('sent') + 4 } : m)
+    await act(async () => { calls[1].resolve(r) })
+    await advance(0)
+    expect(form()).toBeNull()
   })
 })

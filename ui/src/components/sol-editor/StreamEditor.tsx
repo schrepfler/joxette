@@ -4,7 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  cassettesApi, solRecipesApi, streamsApi, type CreateStreamRequest, type SolHints, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
+  cassettesApi, solRecipesApi, streamsApi, type CreateStreamRequest, type SolHints, type SolRecipe, type SolSunburstNode, type StreamDefinition,
+  type UpdateStreamRequest,
 } from '../../api/client'
 import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
@@ -18,9 +19,12 @@ import { MAX_RINGS, findPath, revealNode } from '../stream/sunburstLayout'
 import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
-import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
+import { isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
+import { followStep, stepKey } from './followStep'
+import type { RecipeClick } from './menuShared'
 import { ParametersPanel } from './ParametersPanel'
 import { PreviewFooter } from './PreviewFooter'
+import { RecipePanel } from './RecipePanel'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
@@ -147,6 +151,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const [timing, setTiming] = useState<{
     target: ElementRef | 'PREFIX' | 'SUFFIX'; element: number | null; scope: TimingScope; rule?: TimingRule['kind']
   } | null>(null)
+  /** The recipe whose blanks are being filled. `at`: the query `click.target`'s offsets are in; `serial`: a new pick is a new form. */
+  const [recipeForm, setRecipeForm] = useState<{
+    recipe: SolRecipe; click: RecipeClick; element: number | null; at: string; serial: number
+  } | null>(null)
+  const recipeSerial = useRef(0)
   const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
   const [replay, setReplay] = useState<{ entityId?: string } | null>(null)
   const tab = url.tab
@@ -501,7 +510,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const ctx: MenuContext | null = result ? { query, resultQuery, result, entityType } : null
 
   // A new result re-numbers rows and segments: an open menu or selection would silently point at another element.
-  // An open Timing panel follows its pattern element instead, and closes when the element is gone.
+  // An open Timing panel or recipe form follows its pattern element instead, and closes when the element is gone.
   // A next page appends rows (indices stay), so only the sunburst's state goes; a new query object resets the rows' too.
   const shownResult = useRef(result)
   const { firstPage } = preview
@@ -525,18 +534,22 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     // Node ids are renumbered per result.
     setSunSelected(null)
     setSunFocus(0)
-    setTiming((t) => {
-      if (!t || typeof t.target === 'string' || !result) return t
-      const ref = t.element === null
-        ? null : elementRefFor({ query: '', resultQuery: null, result, entityType }, t.element)
-      return ref ? { ...t, target: ref } : null
+    if (!result || resultQuery === null) return
+    setTiming((t) => t && followStep(t, result, entityType))
+    setRecipeForm((f) => {
+      const target = f?.click.target
+      if (!f || !target || typeof target === 'string') return f && { ...f, at: resultQuery }
+      const next = followStep({ target, element: f.element }, result, entityType)
+      // an element number alone may by now be another step's
+      if (!next || typeof next.target === 'string' || stepKey(f.at, target) !== stepKey(resultQuery, next.target)) return null
+      return { ...f, click: { ...f.click, target: next.target }, at: resultQuery }
     })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, entityType])
 
   // Where keyboard focus goes back to once the menu and whatever it opened are closed.
   const returnTo = useRef<{ el?: SeqElement; node?: HTMLElement } | null>(null)
-  const overlayOpen = menu !== null || sunMenu !== null || timing !== null || rename !== null || replay !== null
+  const overlayOpen = menu !== null || sunMenu !== null || timing !== null || recipeForm !== null || rename !== null || replay !== null
   useEffect(() => {
     if (overlayOpen) return
     const shown = focusAfterShow.current
@@ -654,6 +667,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     open?.()
   }
 
+  /** Timing and a recipe's form open in the same place: one at a time. */
+  const openTiming = (next: NonNullable<typeof timing>) => {
+    setRecipeForm(null)
+    setTiming(next)
+  }
+
   const onPick = (item: SunMenuItem) => {
     const a = item.action
     switch (a.type) {
@@ -661,7 +680,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         if (a.edit.changes.length > 0) editorRef.current?.apply(a.edit.changes)
         break
       case 'timing':
-        afterMenu.current = () => setTiming({ target: a.target, element: elementOf(a.target), scope: a.scope })
+        afterMenu.current = () => openTiming({ target: a.target, element: elementOf(a.target), scope: a.scope })
         break
       case 'rename':
         afterMenu.current = () => setRename({ el: a.el, value: a.el.label ?? '' })
@@ -713,8 +732,16 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         setSelected(null)
         setHighlight(null)
         break
-      // a recipe with blanks and the saved recipes have no panel to open yet
       case 'recipe':
+        afterMenu.current = () => {
+          setTiming(null)
+          setRecipeForm({
+            recipe: a.recipe, click: a.click, element: a.click.target && elementOf(a.click.target),
+            at: query, serial: ++recipeSerial.current,
+          })
+        }
+        break
+      // the saved recipes have no dialog to open yet
       case 'manage-recipes':
         break
       case 'replay-entity':
@@ -813,6 +840,16 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               onApply={(edit) => { editorRef.current?.apply(edit.changes); setTiming(null) }}
               onCancel={() => setTiming(null)} />
           )}
+          {recipeForm && (
+            <RecipePanel key={recipeForm.serial} recipe={recipeForm.recipe} click={recipeForm.click} query={query} hints={hints}
+              scan={{
+                entityType, params: preview.debouncedParams, speed,
+                from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
+              }}
+              stale={recipeForm.recipe.placeholders.some((p) => p.type === 'tag') && recipeForm.at !== query}
+              onAdd={(edit) => { editorRef.current?.apply(edit.changes); setRecipeForm(null) }}
+              onCancel={() => setRecipeForm(null)} />
+          )}
           {ctx && (
             <div style={{ opacity: notCurrent ? 0.6 : 1 }}>
               <SequenceModelPanel ctx={ctx} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
@@ -821,7 +858,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 onEdit={(edit) => editorRef.current?.apply(edit.changes)}
                 onTiming={(target, scope, rule) => {
                   if (document.activeElement instanceof HTMLElement) returnTo.current = { node: document.activeElement }
-                  setTiming({ target, element: elementOf(target), scope, rule })
+                  openTiming({ target, element: elementOf(target), scope, rule })
                 }} />
             </div>
           )}

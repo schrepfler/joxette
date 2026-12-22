@@ -41,7 +41,7 @@ export const NO_POSITION_REASON = 'This element has no position in the query'
 
 export const isStale = (ctx: MenuContext): boolean => ctx.resultQuery !== ctx.query
 
-function applyChanges(query: string, changes: TextChange[]): { text: string; at: number } {
+export function applyChanges(query: string, changes: TextChange[]): { text: string; at: number } {
   let text = query
   let delta = 0
   const at = changes.length ? changes[0].from : 0
