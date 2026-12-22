@@ -15,7 +15,9 @@ import com.sol.parser.SolProgram;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.SQLException;
 import java.time.Duration;
@@ -178,7 +180,9 @@ class SolScanPartialTest {
         // and that of the same program without the filter
         SolScanPartial without = scan(FILTERED.replace("filter MATCHED\n", ""), 2.0,
                 SEQUENCES.toArray(LoadedSequence[]::new));
-        assertThat(p).usingRecursiveComparison().isEqualTo(without);
+        assertThat(p).usingRecursiveComparison().ignoringFields("restored").isEqualTo(without);
+        assertThat(p.restored()).isEqualTo(270);
+        assertThat(without.restored()).isZero();
     }
 
     /** A match whose events were then removed fails {@code filter MATCHED} too, and its unit is kept as well. */
@@ -189,7 +193,109 @@ class SolScanPartialTest {
 
         assertThat(p.matched()).isOne();
         assertThat(p.emptied()).isZero();
-        assertThat(p.units()).containsExactly(new Unit(Map.of("n", 1L), true, 5_000, 0));
+        assertThat(p.units()).containsExactly(new Unit(Map.of("n", 1L), true, 5_000L, 0L));
+    }
+
+    /** The stock recipe "Explore before or after a specific event" (ui/src/components/sol-recipes.ts). */
+    private static final String EXPLORE =
+            "match start >> PREFIX()* >> Target(event_name)\nset plan = SEQ[0].message_type\nreplace SEQ with PREFIX >> Target";
+
+    /** {@code replace SEQ} empties a sequence without the pattern; no filter removed it, so it stays a unit. */
+    @ParameterizedTest
+    @CsvSource({
+            "set plan,                 0",
+            "'filter MATCHED\nset plan', 1",   // the unmatched one
+    })
+    void aSequenceEmptiedByAReplaceIsAUnitWithoutTimes(String set, int restored) {
+        SolScanPartial p = scan(EXPLORE.replace("set plan", set), 1.0,
+                at("e1", null, "start@0 x@10 event_name@30 y@50"), at("e2", null, "view@0 start@5"));
+
+        assertThat(p.units()).containsExactly(
+                new Unit(Map.of("plan", "start"), true, 50_000L, 30_000L),
+                new Unit(Map.of("plan", "view"), false, null, null));
+        assertThat(p.emptied()).isZero();
+        assertThat(p.restored()).isEqualTo(restored);
+        assertThat(p.matched()).isOne();
+    }
+
+    /** Passed the skipped filter, then lost its events: the first run already is the unit's. */
+    @Test
+    void aMatchedSequenceEmptiedAfterTheFilterIsNotRestored() {
+        SolScanPartial p = scan("match home\nfilter MATCHED\nreplace SEQ with null", 1.0, at("e1", null, "home@0 b@5"));
+
+        assertThat(p.units()).containsExactly(new Unit(Map.of(), true, null, null));
+        assertThat(p.restored()).isZero();
+        assertThat(p.emptied()).isZero();
+    }
+
+    static Stream<Arguments> restoredUnits() {
+        return Stream.of(
+                Arguments.of("match a\nfilter MATCHED", "b@0", 1, 1),
+                // removed by the other filter as well, so it is no unit in either run
+                Arguments.of("match a\nfilter MATCHED\nfilter length(SEQ) > 1", "b@0", 0, 0),
+                Arguments.of("match split a\nmatch b\nfilter MATCHED", "a@0 c@1", 2, 2),
+                // after a split the filter is not skipped
+                Arguments.of("match split a\nfilter MATCHED", "a@0 b@1", 0, 0));
+    }
+
+    @ParameterizedTest
+    @MethodSource("restoredUnits")
+    void restoredCountsTheUnitsOnlyTheSkippedFilterRemoves(String query, String events, int units, int restored) {
+        SolScanPartial p = scan(query, 1.0, at("e1", null, events));
+
+        assertThat(p.units()).hasSize(units);
+        assertThat(p.restored()).isEqualTo(restored);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a@0 b@1 a@2", "b@0"})
+    void aPieceWithoutEventsIsNoUnit(String events) {
+        SolScanPartial p = scan("match split a\nreplace SEQ with null", 1.0, at("e1", null, events));
+
+        assertThat(p.units()).isEmpty();
+        assertThat(p.emptied()).isOne();
+    }
+
+    /** Past the limit a page keeps no units at all; everything else is as without a limit. */
+    @ParameterizedTest
+    @CsvSource({"5, false", "4, true", "0, true"})
+    void aPageWithTooManyUnitsIsCut(int maxUnits, boolean cut) {
+        List<LoadedSequence> sequences = List.of(at("e1", null, "a@0 a@1 a@2"), at("e2", null, "a@0 a@1"),
+                at("e3", null, ""));
+        List<SolOperation> ops = SolParser.parse("match split a");
+
+        SolScanPartial p = SolScanPartial.scan(sequences, ops, 1.0, maxUnits);
+        SolScanPartial all = SolScanPartial.scan(sequences, ops, 1.0);
+
+        assertThat(p.unitsCut()).isEqualTo(cut);
+        assertThat(p.units()).hasSize(cut ? 0 : 5);
+        assertThat(all.units()).hasSize(5);
+        assertThat(p).usingRecursiveComparison().ignoringFields("units", "unitsCut").isEqualTo(all);
+    }
+
+    @Test
+    void withoutUnitsKeepsEverythingElse() {
+        SolScanPartial p = scan(FILTERED, 2.0, SEQUENCES.toArray(LoadedSequence[]::new));
+
+        SolScanPartial bare = p.withoutUnits();
+
+        assertThat(bare.units()).isEmpty();
+        assertThat(bare).usingRecursiveComparison().ignoringFields("units").isEqualTo(p);
+    }
+
+    /** A long list set before a split is on every piece: it becomes text once. */
+    @Test
+    void aValueSharedByPiecesBecomesTextOnce() {
+        String long501 = "x".repeat(501);
+        SolScanPartial p = scan("match a\nset types = SEQ.message_type\nset k = SEQ[0].key\nmatch split a", 1.0,
+                at("e1", long501, "a@0 a@1 a@2"));
+
+        assertThat(p.units()).hasSize(3);
+        for (String field : List.of("types", "k")) {
+            Object first = p.units().getFirst().fields().get(field);
+            assertThat(p.units()).allSatisfy(u -> assertThat(u.fields().get(field)).isSameAs(first));
+        }
+        assertThat(p.units().getFirst().fields().get("types")).isEqualTo("[a, a, a]");
     }
 
     @Test
@@ -198,7 +304,7 @@ class SolScanPartialTest {
                 at("e2", null, "a@0"), at("e3", null, ""), at("e4", null, "a@0 b@1 c@2"));
 
         assertThat(p.scanned()).isEqualTo(3);
-        assertThat(p.units()).containsExactly(new Unit(Map.of(), false, 3_000, 3_000));
+        assertThat(p.units()).containsExactly(new Unit(Map.of(), false, 3_000L, 3_000L));
         assertThat(p.emptied()).isEqualTo(2);
     }
 

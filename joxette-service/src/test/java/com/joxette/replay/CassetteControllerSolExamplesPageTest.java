@@ -1,6 +1,5 @@
 package com.joxette.replay;
 
-import com.github.benmanes.caffeine.cache.Ticker;
 import com.joxette.api.error.GlobalExceptionHandler;
 import com.joxette.config.JoxetteProperties;
 import com.joxette.management.ConfigRepository;
@@ -35,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,6 +44,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -57,12 +59,15 @@ class CassetteControllerSolExamplesPageTest {
     static final Instant TO = Instant.parse("2026-02-01T00:00:00Z");
 
     final ObjectMapper mapper = new ObjectMapper();
+    /** The page cache's clock (max age 60 s). */
+    final AtomicLong nanos = new AtomicLong();
+    StreamSequenceLoader loader;
     MockMvc mvc;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        StreamSequenceLoader loader = mock(StreamSequenceLoader.class);
+        loader = mock(StreamSequenceLoader.class);
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < 150; i++) ids.add("e%04d".formatted(i));
         when(loader.countEntities(eq("order"), any())).thenReturn(150L);
@@ -81,7 +86,7 @@ class CassetteControllerSolExamplesPageTest {
         SolIndexFields indexFields = mock(SolIndexFields.class);
         when(indexFields.fieldsByTopic("order")).thenReturn(Map.of());
         SolMatchService solMatchService = new SolMatchService(mock(EntityReplayService.class), loader, indexFields,
-                new SequencePageCache(64L << 20, Ticker.systemTicker()));
+                new SequencePageCache(64L << 20, nanos::get));
 
         CassetteController controller = new CassetteController(
                 mock(TopicReplayService.class), mock(EntityReplayService.class), mock(SseReplayHandler.class),
@@ -175,7 +180,7 @@ class CassetteControllerSolExamplesPageTest {
         assertThat(r.getStatus()).isEqualTo(200);
         JsonNode json = mapper.readTree(r.getContentAsString());
         assertThat(json.propertyNames()).containsExactlyInAnyOrder("unit", "hasMatch", "matchedFilterSkipped",
-                "scanned", "entityTotal", "empty", "hasMore", "fields", "groupBy", "measure", "all", "groups",
+                "restored", "unitLimitReached", "scanned", "entityTotal", "empty", "hasMore", "fields", "groupBy", "measure", "all", "groups",
                 "other", "otherValues");
         assertThat(json.get("unit").asString()).isEqualTo("sequence");
         assertThat(json.get("scanned").asInt()).isEqualTo(150);   // whole pages
@@ -206,6 +211,23 @@ class CassetteControllerSolExamplesPageTest {
     void groupsDefaultAndBoundMaxSequences(String extra, int scanned) throws Exception {
         MockHttpServletResponse r = postGroups("{\"query\":\"match home\"" + extra + "}");
         assertThat(mapper.readTree(r.getContentAsString()).get("scanned").asInt()).isEqualTo(scanned);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "''                | 1",
+            ",\"refresh\":false | 1",
+            ",\"refresh\":null  | 1",
+            ",\"refresh\":true  | 2",
+    })
+    void groupsRescanOldScansOnlyOnRefresh(String extra, int firstPageLoads) throws Exception {
+        postGroups("{\"query\":\"match home\"}");
+        nanos.addAndGet(java.time.Duration.ofSeconds(61).toNanos());
+
+        assertThat(postGroups("{\"query\":\"match home\"" + extra + "}").getStatus()).isEqualTo(200);
+
+        verify(loader, times(firstPageLoads)).loadPage(eq("order"), any(), any(), org.mockito.ArgumentMatchers.isNull(),
+                anyInt());
     }
 
     @Test

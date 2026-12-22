@@ -92,7 +92,7 @@ class SolGroupsTest {
     }
 
     private static Unit unit(Object... namesAndValues) {
-        return new Unit(fields(namesAndValues), false, 0, 0);
+        return new Unit(fields(namesAndValues), false, 0L, 0L);
     }
 
     /** One unit per value, in field {@code v}. */
@@ -101,8 +101,12 @@ class SolGroupsTest {
     }
 
     private static SolScanPartial partial(int emptied, List<Unit> units) {
+        return partial(emptied, 0, units);
+    }
+
+    private static SolScanPartial partial(int emptied, int restored, List<Unit> units) {
         return new SolScanPartial(units.size() + emptied, 0, 0, 0, -1, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), units, emptied);
+                List.of(), List.of(), List.of(), units, emptied, restored, false);
     }
 
     private static Result group(Shape shape, String groupBy, String measure, List<Unit> units) {
@@ -193,16 +197,16 @@ class SolGroupsTest {
     @Test
     void aRowCountsMatchedUnitsAndTakesNearestRankMedians() {
         Result r = group(shape(true), "v", "n", List.of(
-                new Unit(fields("v", "a", "n", 5L), true, 40, 4),
-                new Unit(fields("v", "a", "n", 7L), false, 10, 3),
-                new Unit(fields("v", "a"), true, 30, 2),
-                new Unit(fields("v", "a"), true, 20, 1),
-                new Unit(fields("v", "b"), false, 99, 9)));
+                new Unit(fields("v", "a", "n", 5L), true, 40L, 4L),
+                new Unit(fields("v", "a", "n", 7L), false, 10L, 3L),
+                new Unit(fields("v", "a"), true, 30L, 2L),
+                new Unit(fields("v", "a"), true, 20L, 1L),
+                new Unit(fields("v", "b"), false, 99L, 9L)));
 
         assertThat(r.groups()).containsExactly(
-                new Row("a", 4, 3, 20, 2, 2, 12.0, 6.0),
-                new Row("b", 1, 0, 99, 9, 0, null, null));
-        assertThat(r.all()).isEqualTo(new Row(null, 5, 3, 30, 3, 2, 12.0, 6.0));
+                new Row("a", 4, 3, 20L, 2L, 2, 12.0, 6.0),
+                new Row("b", 1, 0, 99L, 9L, 0, null, null));
+        assertThat(r.all()).isEqualTo(new Row(null, 5, 3, 30L, 3L, 2, 12.0, 6.0));
     }
 
     @ParameterizedTest
@@ -211,7 +215,7 @@ class SolGroupsTest {
         // each value's units: the first 200 have two, any further one a single unit with its own times
         List<Unit> units = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            for (int k = 0; k < (i < 200 ? 2 : 1); k++) units.add(new Unit(fields("v", (long) i), i >= 201, i, 2L * i));
+            for (int k = 0; k < (i < 200 ? 2 : 1); k++) units.add(new Unit(fields("v", (long) i), i >= 201, (long) i, 2L * i));
         }
         Result r = group(PLAIN, "v", "v", units);
 
@@ -221,7 +225,7 @@ class SolGroupsTest {
             assertThat(r.other()).isNull();
         } else {
             double sum = LongStream.of(200, 201, 202).sum();
-            assertThat(r.other()).isEqualTo(new Row(null, 3, 2, 201, 402, 3, sum, sum / 3));
+            assertThat(r.other()).isEqualTo(new Row(null, 3, 2, 201L, 402L, 3, sum, sum / 3));
         }
     }
 
@@ -240,6 +244,46 @@ class SolGroupsTest {
                 Arguments.of("matched without a match", shape(false), "#matched", null, List.of()),
                 Arguments.of("matched without a match, a set field", shape(false, "b"), "#matched", "b", List.of("Long 2:1")),
                 Arguments.of("an unseen name", shape(true, "b"), "zzz", "zzz", List.of("null:1")));
+    }
+
+    static Stream<Arguments> groupChoicesWithDurations() {
+        return Stream.of(
+                Arguments.of("a later field that isn't a duration", shape(true, "wait", "plan"), "plan"),
+                Arguments.of("matched before a duration", shape(true, "wait", "gap"), "#matched"),
+                Arguments.of("the first duration without a match", shape(false, "gone", "wait", "gap"), "wait"),
+                Arguments.of("durations mixed with text are text", shape(true, "wait", "mixed"), "mixed"));
+    }
+
+    /** Durations differ for almost every sequence, so they are the last choice. */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("groupChoicesWithDurations")
+    void aDurationIsTheDefaultGroupOnlyWhenNothingElseFits(String name, Shape shape, String used) {
+        Result r = group(shape, null, null, List.of(
+                unit("wait", Duration.ofMillis(1200), "gap", Duration.ZERO, "plan", "pro", "mixed", Duration.ZERO),
+                unit("wait", Duration.ofMillis(1240), "gap", null, "plan", null, "mixed", "x")));
+
+        assertThat(r.groupBy()).isEqualTo(used);
+    }
+
+    /** An emptied sequence counts, but has no times. */
+    @Test
+    void mediansLeaveOutUnitsWithoutTimes() {
+        Result r = group(shape(true), "v", null, List.of(
+                new Unit(fields("v", "a"), true, 40L, 4L),
+                new Unit(fields("v", "a"), false, null, null),
+                new Unit(fields("v", "a"), false, null, null),
+                new Unit(fields("v", "b"), false, null, null)));
+
+        assertThat(r.groups()).containsExactly(
+                new Row("a", 3, 1, 40L, 4L, 0, null, null),
+                new Row("b", 1, 0, null, null, 0, null, null));
+    }
+
+    @Test
+    void restoredUnitsAddUpOverThePages() {
+        Result r = SolGroups.of(List.of(partial(0, 1, values(1L)), partial(2, 3, values(1L, 2L, 3L))), PLAIN, "v", null);
+
+        assertThat(r.restored()).isEqualTo(4);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -267,7 +311,7 @@ class SolGroupsTest {
         Result r = SolGroups.of(List.of(partial(2, List.of())),
                 new Shape(true, pieces, true, List.of(), List.of("a")), null, null);
 
-        assertThat(r).isEqualTo(new Result(unit, true, true, 2, 2, List.of(), "#matched", null,
-                new Row(null, 0, 0, 0, 0, 0, null, null), List.of(), null, 0));
+        assertThat(r).isEqualTo(new Result(unit, true, true, 0, 2, 2, List.of(), "#matched", null,
+                new Row(null, 0, 0, null, null, 0, null, null), List.of(), null, 0));
     }
 }

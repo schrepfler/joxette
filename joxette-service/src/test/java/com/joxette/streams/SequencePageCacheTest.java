@@ -220,7 +220,7 @@ class SequencePageCacheTest {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < matchedIds; i++) ids.add("e" + i);
         return new SolScanPartial(matchedIds, matchedIds, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), List.of(), ids,
-                List.of(), List.of(), 0);
+                List.of(), List.of(), 0, 0, false);
     }
 
     /** A partial of {@code matchedIds} ids with the link of the page it was scanned from. */
@@ -240,7 +240,7 @@ class SequencePageCacheTest {
                 List.of(new SolScanPartial.SlotDuration(0, 5)),
                 List.of(new SolScanPartial.NextCount(0, "home", "click", 2)),
                 List.of(new SolScanPartial.SunburstAdd(List.of(home, end), List.of(home), 10, 5)),
-                List.of("e1", "e22"), List.of("e333"), List.of(), 0);
+                List.of("e1", "e22"), List.of("e333"), List.of(), 0, 0, false);
 
         int ids = 3 * 48 + 2 * (2 + 3 + 4);
         int next = 32 + 2 * (4 + 5);
@@ -248,7 +248,7 @@ class SequencePageCacheTest {
         assertThat(SequencePageCache.weightOf(p)).isEqualTo(200 + ids + 32 + next + 48 + steps);
     }
 
-    /** 200 per unit, 80 per field and 2 per char of a field's name and text value. */
+    /** 232 per unit, 80 per field and 2 per char of a field's name and text value. */
     @Test
     void aPartialWeighsItsUnits() {
         Map<String, Object> fields = new java.util.HashMap<>();
@@ -256,11 +256,11 @@ class SequencePageCacheTest {
         fields.put("amount", 12L);
         fields.put("gone", null);
         SolScanPartial with = new SolScanPartial(2, 0, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(new SolScanPartial.Unit(fields, true, 1, 1),
-                        new SolScanPartial.Unit(Map.of(), false, 1, 1)), 0);
+                List.of(), List.of(), List.of(new SolScanPartial.Unit(fields, true, 1L, 1L),
+                        new SolScanPartial.Unit(Map.of(), false, 1L, 1L)), 0, 0, false);
 
         assertThat(SequencePageCache.weightOf(with) - SequencePageCache.weightOf(scanPartial(0)))
-                .isEqualTo(2 * 200 + 3 * 80 + 2 * (4 + 4 + 6 + 4));
+                .isEqualTo(2 * 232 + 3 * 80 + 2 * (4 + 4 + 6 + 4));
     }
 
     /**
@@ -290,6 +290,30 @@ class SequencePageCacheTest {
         cache.invalidate("order");
         get.run();
         assertThat(scans).hasValue(3);
+    }
+
+    /** A refresh ignores a partial scanned at least the max age ago; the new scan replaces it and counts from now. */
+    @Test
+    void aRefreshRescansAPartialOlderThanTheMaxAge() {
+        SequencePageCache cache = new SequencePageCache(Duration.ofSeconds(60), 1_000_000, nanos::get);
+        PartialKey key = new PartialKey(key(null), "p");
+        AtomicInteger scans = new AtomicInteger();
+        java.util.function.Consumer<Boolean> get =
+                refresh -> cache.partial(key, refresh, () -> partial(scans.incrementAndGet()));
+
+        get.accept(true);                               // t0
+        advance(Duration.ofSeconds(59));
+        get.accept(true);
+        assertThat(scans).hasValue(1);
+        advance(Duration.ofSeconds(1));
+        get.accept(false);                              // t60: only a refresh minds the age
+        assertThat(scans).hasValue(1);
+        get.accept(true);
+        assertThat(scans).hasValue(2);
+        advance(Duration.ofSeconds(59));
+        get.accept(true);                               // reading doesn't renew it, scanning did
+        assertThat(scans).hasValue(2);
+        assertThat(cache.partial(key, () -> { throw new AssertionError("rescanned"); }).partial().scanned()).isEqualTo(2);
     }
 
     @Test

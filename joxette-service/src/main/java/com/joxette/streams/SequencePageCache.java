@@ -42,7 +42,9 @@ import java.util.function.Supplier;
  * once that page has expired and been reloaded with other boundaries. Pages and partials share the one weight bound and
  * are invalidated alike, but a partial has no max age: it goes only after {@link #EXPIRE_AFTER_ACCESS} without use (or
  * by eviction or invalidation), so a scroll after a minute of reading doesn't rescan every earlier page. Its totals can
- * then lag data recorded since its scan for as long as the preview keeps reading it.
+ * then lag data recorded since its scan for as long as the preview keeps reading it. A caller that wants newer ones asks
+ * with {@code refresh}, which scans again what was scanned at least the max age ago (from a cached page if that is
+ * younger than the max age, so the data is at most twice that old).
  *
  * <p>A load runs outside the cache's locks (two requests for the same missing page may both load it), so a slow load
  * never blocks other keys. A load that overlapped an invalidation of its type is returned but not cached.
@@ -89,7 +91,7 @@ public class SequencePageCache {
     /** A non-string {@code ix_} value (a boxed number or boolean). */
     private static final int BOXED_VALUE_BYTES = 16;
     private static final int MAX_TOTALS = 10_000;
-    /** Per partial: the record and its seven lists. */
+    /** Per partial: the record and its eight lists. */
     static final int PARTIAL_OVERHEAD_BYTES = 200;
     /** Per entity id beyond its chars: the String, its array and the list slot. */
     static final int ID_OVERHEAD_BYTES = 48;
@@ -101,17 +103,18 @@ public class SequencePageCache {
     static final int ADD_OVERHEAD_BYTES = 48;
     /** Per sunburst step beyond its chars: the record, its boxed element and replayed time, the list slot. */
     static final int STEP_OVERHEAD_BYTES = 64;
-    /** Per unit beyond its fields: the record, its map and table, the list slot. */
-    static final int UNIT_OVERHEAD_BYTES = 200;
+    /** Per unit beyond its fields: the record, its two boxed times, its map and table, the list slot. */
+    static final int UNIT_OVERHEAD_BYTES = 232;
     /** Per field of a unit beyond its name's and text value's chars: the map entry and the value object. */
     static final int FIELD_OVERHEAD_BYTES = 80;
-    /** Per page link beyond its id's chars. */
+    /** Per page link beyond its id's chars, with the entry that holds it and its partial. */
     static final int LINK_OVERHEAD_BYTES = 64;
 
     private final long maxWeight;
     private final Ticker ticker;
+    private final long maxAgeNanos;
     /**
-     * Pages ({@link PageKey} → {@link TimedPage}) and partials ({@link PartialKey} → {@link PagePartial}), under one
+     * Pages ({@link PageKey} → {@link TimedPage}) and partials ({@link PartialKey} → {@link TimedPartial}), under one
      * weight bound; {@link EntryExpiry} gives each kind its own expiry.
      */
     private final Cache<Object, Object> entries;
@@ -142,10 +145,11 @@ public class SequencePageCache {
     public SequencePageCache(Duration maxAge, long maxBytes, LongSupplier maxMemory, Ticker ticker) {
         this.maxWeight = Math.min(maxBytes, maxMemory.getAsLong() / HEAP_FRACTION_DIVISOR);
         this.ticker = ticker;
+        this.maxAgeNanos = maxAge.toNanos();
         this.entries = Caffeine.newBuilder()
                 .maximumWeight(maxWeight)
                 .weigher((Object k, Object v) -> weightOfEntry(v))
-                .expireAfter(new EntryExpiry(maxAge.toNanos(), EXPIRE_AFTER_ACCESS.toNanos()))
+                .expireAfter(new EntryExpiry(maxAgeNanos, EXPIRE_AFTER_ACCESS.toNanos()))
                 .ticker(ticker)
                 .executor(Runnable::run)
                 .build();
@@ -169,13 +173,20 @@ public class SequencePageCache {
 
     /** The cached partial for {@code key}, or {@code scan}'s (cached unless it throws or overlapped an invalidation). */
     public PagePartial partial(PartialKey key, Supplier<PagePartial> scan) {
-        if (entries.getIfPresent(key) instanceof PagePartial cached) return cached;
-        long generation = generation(key.page().entityType());
-        PagePartial scanned = scan.get();
-        if (generation(key.page().entityType()) == generation) entries.put(key, scanned);
-        return scanned;
+        return partial(key, false, scan);
     }
 
+    /** {@link #partial(PartialKey, Supplier)}; {@code refresh} replaces a partial scanned at least the max age ago. */
+    public PagePartial partial(PartialKey key, boolean refresh, Supplier<PagePartial> scan) {
+        if (entries.getIfPresent(key) instanceof TimedPartial cached
+                && !(refresh && ticker.read() - cached.scannedAt() >= maxAgeNanos)) return cached.partial();
+        long generation = generation(key.page().entityType());
+        PagePartial scanned = scan.get();
+        if (generation(key.page().entityType()) == generation) {
+            entries.put(key, new TimedPartial(scanned, ticker.read()));
+        }
+        return scanned;
+    }
 
     /** The cached total for {@code key}, or {@code count}'s (cached unless it throws or overlapped an invalidation). */
     public long entityTotal(TotalKey key, LongSupplier count) {
@@ -201,6 +212,9 @@ public class SequencePageCache {
 
     /** A cached page and when it was loaded (ticker nanos), which its max age counts from. */
     private record TimedPage(SequencePage page, long loadedAt) {}
+
+    /** A cached partial and when its scan ended (ticker nanos), which only a refresh looks at. */
+    private record TimedPartial(PagePartial partial, long scannedAt) {}
 
     /**
      * A page expires {@code maxAge} after its load or {@code idle} after its last access, whichever comes first. A
@@ -243,7 +257,8 @@ public class SequencePageCache {
     private static int weightOfEntry(Object value) {
         return switch (value) {
             case TimedPage p -> weightOf(p.page());
-            case PagePartial p -> weightOf(p.partial()) + LINK_OVERHEAD_BYTES + 2 * len(p.link().lastEntityId());
+            case TimedPartial p -> weightOf(p.partial().partial()) + LINK_OVERHEAD_BYTES
+                    + 2 * len(p.partial().link().lastEntityId());
             default -> throw new IllegalStateException("unexpected value " + value);
         };
     }

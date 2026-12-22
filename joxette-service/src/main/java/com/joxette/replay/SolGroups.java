@@ -14,8 +14,9 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Objects;
 import java.util.TreeMap;
+import java.util.stream.Stream;
 
 /**
  * Groups the units (split pieces, or whole sequences) of merged {@link SolScanPartial}s by one field: per value how
@@ -98,25 +99,26 @@ public final class SolGroups {
     /**
      * One row. {@code value} is a String, Boolean, Long or Double (a duration in milliseconds), or null for units
      * without one; {@code sum} and {@code average} cover the {@code measureCount} units with a finite measure, and are
-     * null when there are none (or the sum overflows).
+     * null when there are none (or the sum overflows). The medians cover the units with events, and are null when there
+     * are none.
      */
     @Schema(name = "SolGroupRow")
-    public record Row(Object value, int units, int matched, long medianOriginalMs, long medianReplayedMs,
+    public record Row(Object value, int units, int matched, Long medianOriginalMs, Long medianReplayedMs,
                       int measureCount, Double sum, Double average) {}
 
     /**
      * {@code groups} are the {@value #MAX_GROUPS} largest groups; {@code other} covers the units of the
      * {@code otherValues} remaining ones (null when there are none). {@code groupBy} is the one used, null when only
-     * {@code all} is given.
+     * {@code all} is given. {@code restored} counts the units that the skipped {@code filter MATCHED} would have removed.
      */
-    public record Result(String unit, boolean hasMatch, boolean matchedFilterSkipped, int scanned, int empty,
+    public record Result(String unit, boolean hasMatch, boolean matchedFilterSkipped, int restored, int scanned, int empty,
                          List<Field> fields, String groupBy, String measure, Row all, List<Row> groups,
                          Row other, int otherValues) {}
 
     /**
      * @param groupBy a field name, {@link #MATCHED}, or null for the default (as is {@link #MATCHED} without
-     *                a match operation): the first field the program sets that some unit has, else {@link #MATCHED}
-     *                with a match operation, else none
+     *                a match operation): the first field the program sets that some unit has and that isn't a
+     *                duration, else {@link #MATCHED} with a match operation, else the first such duration, else none
      * @param measure a field name or null
      */
     public static Result of(List<SolScanPartial> partials, Shape shape, String groupBy, String measure) {
@@ -124,7 +126,7 @@ public final class SolGroups {
         Map<String, String> kinds = kindsOf(units);
 
         String group = groupBy == null || groupBy.equals(MATCHED) && !shape.hasMatch()
-                ? defaultGroup(shape, kinds.keySet()) : groupBy;
+                ? defaultGroup(shape, kinds) : groupBy;
         String groupKind = kinds.getOrDefault(group == null ? "" : group, TEXT);
         String measureKind = kinds.getOrDefault(measure == null ? "" : measure, TEXT);
 
@@ -152,6 +154,7 @@ public final class SolGroups {
             }
         }
         return new Result(shape.pieces() ? "piece" : "sequence", shape.hasMatch(), shape.matchedFilterSkipped(),
+                partials.stream().mapToInt(SolScanPartial::restored).sum(),
                 partials.stream().mapToInt(SolScanPartial::scanned).sum(),
                 partials.stream().mapToInt(SolScanPartial::emptied).sum(),
                 fields(kinds, shape.setFields()), group, measure, row(null, units, measure, measureKind),
@@ -163,9 +166,14 @@ public final class SolGroups {
         return dim.equals("entity_id") || dim.startsWith("#");
     }
 
-    /** A set field no unit has (a later {@code combine} can drop it) would give one null group, so it is passed over. */
-    private static String defaultGroup(Shape shape, Set<String> seen) {
-        return shape.setFields().stream().filter(seen::contains).findFirst().orElse(shape.hasMatch() ? MATCHED : null);
+    /**
+     * A set field no unit has (a later {@code combine} can drop it) would give one null group, so it is passed over. A
+     * duration differs for almost every unit, so it is only taken when nothing else is left.
+     */
+    private static String defaultGroup(Shape shape, Map<String, String> kinds) {
+        List<String> seen = shape.setFields().stream().filter(kinds::containsKey).toList();
+        return seen.stream().filter(f -> !kinds.get(f).equals(DURATION)).findFirst()
+                .orElse(shape.hasMatch() ? MATCHED : seen.isEmpty() ? null : seen.getFirst());
     }
 
     /** Every field some unit has, by name: the one kind of its non-null values, or text when they differ. */
@@ -265,8 +273,8 @@ public final class SolGroups {
                 measured, hasSum ? sum : null, hasSum ? sum / measured : null);
     }
 
-    private static long median(java.util.stream.Stream<Long> ms) {
-        List<Long> sorted = ms.sorted().toList();
-        return sorted.isEmpty() ? 0 : SolMatchService.nearestRank(sorted, 0.5);
+    private static Long median(Stream<Long> ms) {
+        List<Long> sorted = ms.filter(Objects::nonNull).sorted().toList();
+        return sorted.isEmpty() ? null : SolMatchService.nearestRank(sorted, 0.5);
     }
 }

@@ -38,10 +38,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.when;
 
@@ -429,12 +433,104 @@ class SolMatchServicePageTest {
     }
 
     private SolGroupsResult groups(String query, int maxSequences, String groupBy, String measure) {
+        return groups(query, maxSequences, groupBy, measure, false);
+    }
+
+    private SolGroupsResult groups(String query, int maxSequences, String groupBy, String measure, boolean refresh) {
         try {
             return service.groups("order", query, SolParser.parseProgram(query), Map.of(), OPTIONS, 2.0, maxSequences,
-                    groupBy, measure);
+                    groupBy, measure, refresh);
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** The service with small unit limits. */
+    private void limitUnits(int perPage, int perAnswer) {
+        SolIndexFields indexFields = mock(SolIndexFields.class);
+        when(indexFields.fieldsByTopic("order")).thenReturn(Map.of());
+        service = new SolMatchService(mock(EntityReplayService.class), loader, indexFields,
+                new SequencePageCache(Duration.ofSeconds(60), 64L << 20, nanos::get), perPage, perAnswer);
+    }
+
+    /** 250 entities of three pieces each: 300 units on a whole page, 150 on the last. */
+    @ParameterizedTest
+    @CsvSource({
+            // per page, per answer, asked, scanned, limit reached, has more
+            "300, 750, 5000, 250, false, false",
+            "300, 749, 5000, 200, true,  true",
+            "300, 600, 200,  200, false, true",
+            "300, 599, 200,  100, true,  true",
+            "300, 299, 5000, 0,   true,  true",
+            "299, 750, 5000, 0,   true,  true",
+    })
+    void groupsStopBeforeThePageThatPassesTheUnitLimit(int perPage, int perAnswer, int asked, int scanned,
+                                                       boolean limitReached, boolean hasMore) {
+        for (int i = 0; i < 250; i++) {
+            sequences.put("e%04d".formatted(i), List.of("a", "a", "a"));
+            flagged.put("e%04d".formatted(i), true);
+        }
+        limitUnits(perPage, perAnswer);
+
+        SolGroupsResult r = groups("match split a", asked, null, null);
+
+        assertThat(r.unitLimitReached()).isEqualTo(limitReached);
+        assertThat(r.scanned()).isEqualTo(scanned);
+        assertThat(r.all().units()).isEqualTo(3 * scanned);
+        assertThat(r.hasMore()).isEqualTo(hasMore);
+        assertThat(r.unit()).isEqualTo("piece");
+        assertThat(r.groupBy()).isEqualTo("#matched");
+        if (scanned == 0) {
+            assertThat(r.groups()).isEmpty();
+            assertThat(r.fields()).isEmpty();
+            assertThat(r.all()).isEqualTo(new SolGroups.Row(null, 0, 0, null, null, 0, null, null));
+        }
+    }
+
+    @Test
+    void theUnitLimits() {
+        assertThat(SolMatchService.MAX_PAGE_UNITS).isEqualTo(50_000);
+        assertThat(SolMatchService.MAX_GROUP_UNITS).isEqualTo(200_000);
+    }
+
+    /** The previews need no units, so a request over many pages must not hold them. */
+    @Test
+    void thePreviewsMergePartialsWithoutUnits() {
+        entities(250, i -> i % 3 != 1);
+        String cursor = page(QUERY, null, false).nextCursor();
+        try (var partials = mockStatic(SolScanPartial.class, CALLS_REAL_METHODS)) {
+            page(QUERY, cursor, false);
+            countMode(QUERY, 250);
+            partials.verify(() -> SolScanPartial.merge(argThat(ps ->
+                    ps.size() >= 2 && ps.stream().allMatch(p -> p.units().isEmpty()))), times(2));
+        }
+        // the cached ones keep theirs for the table
+        assertThat(groups(QUERY, 200, null, null).all().units()).isEqualTo(200);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // seconds since the scan, refresh, pages read again
+            "59, true,  0",
+            "60, true,  3",
+            "70, true,  3",
+            "70, false, 0",
+    })
+    void aRefreshRescansPagesScannedBeforeTheMaxAge(int seconds, boolean refresh, int reloaded) {
+        entities(250, i -> i % 3 != 1);
+        groups(QUERY, 5000, null, null);
+        sequences.put("e0000a", List.of("home", "search"));   // recorded since
+        flagged.put("e0000a", true);
+        int before = loadPageCalls();
+        advance(Duration.ofSeconds(seconds));
+
+        SolGroupsResult r = groups(QUERY, 5000, null, null, refresh);
+
+        assertThat(loadPageCalls() - before).isEqualTo(reloaded);
+        assertThat(r.scanned()).isEqualTo(reloaded > 0 ? 251 : 250);
+        // the new scans replaced the old ones
+        assertThat(groups(QUERY, 5000, null, null).scanned()).isEqualTo(r.scanned());
+        assertThat(loadPageCalls() - before).isEqualTo(reloaded);
     }
 
     private int calls(String method) {
@@ -546,6 +642,6 @@ class SolMatchServicePageTest {
     @ValueSource(doubles = {0, -1, Double.NaN, Double.POSITIVE_INFINITY})
     void groupsRejectABadSpeed(double speed) {
         assertThatThrownBy(() -> service.groups("order", QUERY, SolParser.parseProgram(QUERY), Map.of(), OPTIONS,
-                speed, 500, null, null)).isInstanceOf(com.joxette.api.error.ValidationException.class);
+                speed, 500, null, null, false)).isInstanceOf(com.joxette.api.error.ValidationException.class);
     }
 }

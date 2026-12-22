@@ -306,10 +306,11 @@ so Back to the editor shows the same rows without a request, and a cached previe
 **URL.** The editor's query object lives in the URL, written with `replace` (editing, switching tabs or selecting an
 example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
 throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
-query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`paths` | `barcode`; an old `sunburst` link opens Paths), `chart=radial` (the Paths chart; the default `tree` is left out), `example` (the selected entity id; cleared when
+query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`paths` | `barcode` | `table`; an old `sunburst` link opens Paths), `chart=radial` (the Paths chart; the default `tree` is left out), `example` (the selected entity id; cleared when
 the query text, speed or toggle change, or when it isn't among the loaded rows), `layout` (`full` | `fold` | `align`;
 the default `both` and unknown values are left out), `marks=bars` (the default `markers` is left out), `split`
-(`off` | `rows`; the default `dividers` is left out; unknown values of either read as the default) and `pages` (pages loaded; a refresh or
+(`off` | `rows`; the default `dividers` is left out; unknown values of either read as the default), `group` and `measure`
+(the Table tab's choices, below) and `pages` (pages loaded; a refresh or
 shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
 then puts the rows back at the scroll offset saved in sessionStorage under
 `sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
@@ -488,28 +489,51 @@ Merged mode lays every session on one timeline, each shifted by its start relati
 `speed`), synthetic events left out; it covers every shown example and ignores the sunburst's path filter. Switching
 Replayed/Recorded clears the selection, the path filter and the sunburst zoom.
 
-**Table.** `POST /v1/cassettes/entities/{type}/sol-groups` groups the preview's scanned sequences by one field: body
-`{query, from, to, messageTypes, params, speed, maxSequences, groupBy, measure}`, optional `requestId`, errors as
-`sol-examples`. It answers with one row per value of `groupBy` plus an `all` row over everything: units, matched,
-median recorded and replayed time, and the sum and average of the `measure` field (a number or duration).
+**Table.** The fourth tab groups the scanned sequences by a field, one row per value, with counts, the share that
+matched and median times. **Group by** offers every field the query sets on the sequence (`set plan = SEQ[0].plan`) plus
+Matched; **Measure** adds the sum and average of a number or duration field. All is pinned first; a click on a header
+sorts the rest. After `match split` a row counts pieces instead of sequences; the events after the last match are their
+own, unmatched piece.
+
+- **URL.** `tab=table`, `group` (a field or `#matched`; left out for the default) and `measure`. The sorting and how much
+  is scanned are not kept.
+- **How much is scanned.** The first 500 entities, in ID order, so not a random sample; **Scan 500 more** goes up to 5,000
+  (`limit reached`). An edit of the query, speed, window or types starts again at 500. One table covers at most 200,000
+  sequences or pieces, and a page of 100 entities at most 50,000: the scan stops before the page that would pass either,
+  and the footer says `stopped at the limit of 200,000 pieces` instead of offering more.
+- **What is counted.** The footer says how many entities the query left out: those whose sequence (or every piece) a
+  filter removed. `filter MATCHED` after the last plain `match` is the exception. The table skips it, or every group would
+  read 100 % matched; the footer says how many sequences that adds (`includes 290 sequences removed by filter MATCHED`).
+- **Emptied sequences.** A sequence that `replace SEQ with …` left without events, but no filter removed, still counts,
+  with its fields and whether it matched. It has no times, so the medians leave it out; `—` is a median over none.
+- **Refresh.** A new group or measure is answered from the scans already made while they are cached. Ctrl/Cmd-Enter
+  reloads: pages scanned longer ago than `joxette.sol.preview-cache-max-age` (60 s) are scanned again.
+
+`POST /v1/cassettes/entities/{type}/sol-groups` answers it: body
+`{query, from, to, messageTypes, params, speed, maxSequences, groupBy, measure, refresh}`, optional `requestId`, errors as
+`sol-examples`. It returns one row per value of `groupBy` plus an `all` row over everything: units, matched, median
+recorded and replayed time, and the sum and average of the `measure` field (a number or duration).
 
 - **Unit.** A split piece after a `match split` with no `combine` after it (`unit` = `piece`), else the whole sequence
-  (`sequence`). A piece left without events is not counted; `empty` counts the entities that ended with no unit.
+  (`sequence`). A piece left without events is not counted; a sequence is unless a filter removed it, with null times
+  when it has no events. `empty` counts the entities that ended with no unit.
 - **`filter MATCHED`.** A bare `filter MATCHED` after the last operation that matches is not applied when that operation
   is a plain `match`, so the removed sequences are counted as unmatched, with the fields the query sets
-  (`matchedFilterSkipped`). Every other filter narrows the table, and after `match split` it is kept. One consequence:
-  `replace MATCHED with X` after a skipped `filter MATCHED` inserts `X` into unmatched sequences too, as the engine does
-  without the filter.
+  (`matchedFilterSkipped`; `restored` = the units it would have removed). Every other filter narrows the table, and after
+  `match split` it is kept. One consequence: `replace MATCHED with X` after a skipped `filter MATCHED` inserts `X` into
+  unmatched sequences too, as the engine does without the filter.
 - **Extent.** `maxSequences` counts scanned entities: default 500, rounded up to whole pages of 100, at most 5,000 (0 or
   less scans one page). `scanned` of `entityTotal` were read and `hasMore` says some are left. The request is not a
   cursor, it names the whole extent; the pages are the preview's, so with the same query a new group or measure reads
-  nothing again. No example rows are loaded.
-- **ID order.** Entities are scanned by `entity_id`, so a partial extent is not a random sample.
-- **Groups.** Without `groupBy` (or blank) it is the first field the query sets that some unit has, else `#matched` when
-  the query has a match, else `groupBy` is null and only `all` is given. An unknown name gives one group with a null
-  value. Null also stands for an unset field. In a `number` field, NaN, the infinities and integers beyond 2^53 − 1 are
-  strings. At most 200 `groups` come back, largest first; `other` covers the `otherValues` remaining ones. Nulls are
-  not omitted from the JSON.
+  nothing again while the scans are cached (10 min after their last use). `refresh: true` repeats the scans older than the
+  page max age. `unitLimitReached` says that the unit limit stopped the scan; `scanned` is then what the rows cover,
+  possibly 0. No example rows are loaded.
+- **Groups.** Without `groupBy` (or blank) it is the first field the query sets that some unit has and that isn't a
+  duration (those differ for almost every sequence), else `#matched` when the query has a match, else the first such
+  duration, else `groupBy` is null and only `all` is given. An unknown name gives one group with a null value. Null also
+  stands for an unset field. In a `number` field, NaN, the infinities and integers beyond 2^53 − 1 are strings. At most
+  200 `groups` come back, largest first; `other` covers the `otherValues` remaining ones. Nulls are not omitted from the
+  JSON.
 
 ## Known limits
 

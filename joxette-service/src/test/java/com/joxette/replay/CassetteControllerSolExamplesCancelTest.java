@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -84,7 +85,7 @@ class CassetteControllerSolExamplesCancelTest {
                     executor.query(SLOW, rs -> rs.next());   // a page load on the solQueryExecutor
                     return null;
                 });
-        when(solMatchService.groups(eq("order"), any(), any(), any(), any(), anyDouble(), anyInt(), any(), any()))
+        when(solMatchService.groups(eq("order"), any(), any(), any(), any(), anyDouble(), anyInt(), any(), any(), anyBoolean()))
                 .thenAnswer(inv -> {
                     entered.countDown();
                     executor.query(SLOW, rs -> rs.next());

@@ -30,6 +30,7 @@ import com.sol.parser.SolParseException;
 import com.sol.parser.SolParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.sol.model.Tag;
@@ -61,13 +62,24 @@ public class SolMatchService {
     private final StreamSequenceLoader sequenceLoader;
     private final SolIndexFields indexFields;
     private final SequencePageCache pageCache;
+    private final int maxPageUnits;
+    private final int maxGroupUnits;
 
+    @Autowired
     public SolMatchService(EntityReplayService entityReplayService, StreamSequenceLoader sequenceLoader,
                            SolIndexFields indexFields, SequencePageCache pageCache) {
+        this(entityReplayService, sequenceLoader, indexFields, pageCache, MAX_PAGE_UNITS, MAX_GROUP_UNITS);
+    }
+
+    /** With other unit limits (tests). */
+    SolMatchService(EntityReplayService entityReplayService, StreamSequenceLoader sequenceLoader,
+                    SolIndexFields indexFields, SequencePageCache pageCache, int maxPageUnits, int maxGroupUnits) {
         this.entityReplayService = entityReplayService;
         this.sequenceLoader = sequenceLoader;
         this.indexFields = indexFields;
         this.pageCache = pageCache;
+        this.maxPageUnits = maxPageUnits;
+        this.maxGroupUnits = maxGroupUnits;
     }
 
     /**
@@ -268,7 +280,7 @@ public class SolMatchService {
                     new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(),
                             afterId),
                     () -> sequenceLoader.loadPage(entityType, options, plan, afterId, PAGE_SIZE));
-            SolScanPartial partial = SolScanPartial.scan(upTo(page.sequences(), maxSequences - total), ops, speed);
+            SolScanPartial partial = SolScanPartial.scan(upTo(page.sequences(), maxSequences - total), ops, speed, 0);
             partials.add(partial);
             total += partial.scanned();
             if (!page.hasMore()) break;
@@ -348,7 +360,7 @@ public class SolMatchService {
         String after = start;
         while (true) {
             Scanned page = scan.page(after);
-            partials.add(page.partial());
+            partials.add(page.partial().withoutUnits());
             pagesScanned++;
             last = page.link();
             if (includeUnmatched) {
@@ -379,6 +391,11 @@ public class SolMatchService {
                 pagesScanned);
     }
 
+    /** Most units ({@link SolScanPartial.Unit}) a cached page keeps; one with more has none for the table. */
+    static final int MAX_PAGE_UNITS = 50_000;
+    /** Most units one {@link #groups} answer covers. */
+    static final int MAX_GROUP_UNITS = 200_000;
+
     /** Most pages one {@link #groups} call scans: 5,000 entities. */
     static final int MAX_GROUP_PAGES = 50;
 
@@ -386,15 +403,18 @@ public class SolMatchService {
      * The preview's scanned sequences grouped by a field ({@link SolGroups}). Scans whole pages of
      * {@value #PAGE_SIZE} entities until {@code maxSequences} (rounded up to pages, 1 to {@value #MAX_GROUP_PAGES} of
      * them) or the end. The pages' partials are those {@link #previewPage} caches, so another group or measure reads
-     * nothing again. No example rows are loaded.
+     * no page again while they are cached. It stops before a page that would take it past {@value #MAX_GROUP_UNITS}
+     * units, or that has more than {@value #MAX_PAGE_UNITS} itself ({@code unitLimitReached}): the answer covers the
+     * pages before it, possibly none. No example rows are loaded.
      *
      * @param query   the text {@code program} was parsed from, as for {@link #previewPage}
      * @param groupBy a field, {@link SolGroups#MATCHED}, or null or blank for the default
      * @param measure a field, or null or blank for none
+     * @param refresh scan the pages again that were scanned at least {@code joxette.sol.preview-cache-max-age} ago
      */
     public SolGroupsResult groups(String entityType, String query, SolProgram program, Map<String, ?> params,
                                   LoadOptions options, double speed, int maxSequences, String groupBy,
-                                  String measure) throws SQLException {
+                                  String measure, boolean refresh) throws SQLException {
         if (!(speed > 0) || !Double.isFinite(speed)) {
             throw ValidationException.field("speed", "must be greater than 0");
         }
@@ -410,8 +430,16 @@ public class SolMatchService {
         List<SolScanPartial> partials = new ArrayList<>();
         String after = null;
         boolean hasMore;
+        int units = 0;
+        boolean unitLimitReached = false;
         do {
-            Scanned page = scan.page(after);
+            Scanned page = scan.page(after, refresh);
+            units += page.partial().units().size();
+            if (page.partial().unitsCut() || units > maxGroupUnits) {
+                unitLimitReached = true;
+                hasMore = true;
+                break;
+            }
             partials.add(page.partial());
             hasMore = page.link().hasMore();
             after = page.link().lastEntityId();
@@ -419,8 +447,8 @@ public class SolMatchService {
 
         SolGroups.Result r = SolGroups.of(partials, SolGroups.Shape.of(ops), blankToNull(groupBy),
                 blankToNull(measure));
-        return new SolGroupsResult(r.unit(), r.hasMatch(), r.matchedFilterSkipped(), r.scanned(), entityTotal,
-                r.empty(), hasMore, r.fields(), r.groupBy(), r.measure(), r.all(), r.groups(), r.other(),
+        return new SolGroupsResult(r.unit(), r.hasMatch(), r.matchedFilterSkipped(), r.restored(),
+                unitLimitReached, r.scanned(), entityTotal, r.empty(), hasMore, r.fields(), r.groupBy(), r.measure(), r.all(), r.groups(), r.other(),
                 r.otherValues());
     }
 
@@ -515,10 +543,16 @@ public class SolMatchService {
          * together, so they always describe the same entities; the page is loaded only when the partial is missing.
          */
         Scanned page(String after) {
+            return page(after, false);
+        }
+
+        /** {@link #page(String)}; with {@code refresh} a partial scanned at least the page max age ago is missing too. */
+        Scanned page(String after, boolean refresh) {
             PageKey key = key(after);
-            PagePartial cached = pageCache.partial(new PartialKey(key, programFingerprint), () -> {
+            PagePartial cached = pageCache.partial(new PartialKey(key, programFingerprint), refresh, () -> {
                 SequencePage page = load(key);
-                return new PagePartial(SolScanPartial.scan(page.sequences(), ops, speed), PageLink.of(page));
+                return new PagePartial(SolScanPartial.scan(page.sequences(), ops, speed, maxPageUnits),
+                        PageLink.of(page));
             });
             return new Scanned(cached.partial(), cached.link());
         }
@@ -526,7 +560,7 @@ public class SolMatchService {
         /**
          * The partials of the pages from the start through the one ending at {@code until}. Should the pages have
          * shifted since (entities recorded or removed), the page that crosses {@code until} is scanned only up to it,
-         * so no entity is counted twice.
+         * so no entity is counted twice. They carry no units: the preview needs none, and a deep cursor covers many pages.
          */
         List<SolScanPartial> upTo(String until) {
             List<SolScanPartial> out = new ArrayList<>();
@@ -537,10 +571,10 @@ public class SolMatchService {
                 if (compareIds(s.link().lastEntityId(), until) > 0) {
                     List<LoadedSequence> head = load(key(after)).sequences().stream()
                             .filter(q -> compareIds(q.entityId(), until) <= 0).toList();
-                    out.add(SolScanPartial.scan(head, ops, speed));
+                    out.add(SolScanPartial.scan(head, ops, speed, 0));
                     return out;
                 }
-                out.add(s.partial());
+                out.add(s.partial().withoutUnits());
                 if (s.link().lastEntityId().equals(until) || !s.link().hasMore()) return out;
                 after = s.link().lastEntityId();
             }
@@ -857,11 +891,12 @@ public class SolMatchService {
 
     /**
      * The result of {@link #groups}: {@link SolGroups.Result}'s components, plus {@code entityTotal} (entities with
-     * events in the window and types) and {@code hasMore} (some of them are past the scanned pages).
+     * events in the window and types), {@code hasMore} (some of them are past the scanned pages) and
+     * {@code unitLimitReached} (the scan stopped at the unit limit).
      */
-    public record SolGroupsResult(String unit, boolean hasMatch, boolean matchedFilterSkipped, int scanned,
-            long entityTotal, int empty, boolean hasMore, List<SolGroups.Field> fields, String groupBy, String measure,
-            SolGroups.Row all, List<SolGroups.Row> groups, SolGroups.Row other, int otherValues) {}
+    public record SolGroupsResult(String unit, boolean hasMatch, boolean matchedFilterSkipped, int restored,
+            boolean unitLimitReached, int scanned, long entityTotal, int empty, boolean hasMore,
+            List<SolGroups.Field> fields, String groupBy, String measure, SolGroups.Row all, List<SolGroups.Row> groups, SolGroups.Row other, int otherValues) {}
 
     /** What follows {@code event} inside pattern {@code element}'s segment, over matched sequences. */
     public record NextEvents(int element, String event, List<Share> next) {}

@@ -2805,7 +2805,11 @@ public class CassetteController {
             String groupBy,
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "A number or duration field to sum and average; absent or blank for none")
-            String measure
+            String measure,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Scan pages again that were scanned at least `joxette.sol.preview-cache-max-age` ago " +
+                              "(default 60 s) instead of answering from those scans (default false)")
+            Boolean refresh
     ) {}
 
     @Operation(
@@ -2815,15 +2819,20 @@ public class CassetteController {
                       "pages of 100 entities by `entity_id` as the preview (`sol-examples`) does and from the same " +
                       "cache, and returns one row per value of `groupBy` plus the `all` row. The unit is the split " +
                       "piece after `match split` (with no `combine` after it), else the sequence; `empty` counts " +
-                      "entities the query left without events. A `filter MATCHED` after the last `match` is not " +
-                      "applied, so the removed sequences count as unmatched (`matchedFilterSkipped`). Without " +
-                      "`groupBy` the group is the first field the query sets that some unit has, else `#matched` " +
-                      "when the query has a match, else `groupBy` is null and only `all` is given. An unknown name " +
+                      "entities the query left without a unit. A sequence that no filter removed but that has no " +
+                      "events left is a unit without times, left out of the medians (null when no unit has one). A " +
+                      "`filter MATCHED` after the last `match` is not applied, so the sequences it removes count " +
+                      "as unmatched (`matchedFilterSkipped`; `restored` of them). Without " +
+                      "`groupBy` the group is the first field the query sets that some unit has and that isn't a " +
+                      "duration, else `#matched` when the query has a match, else the first such duration, else " +
+                      "`groupBy` is null and only `all` is given. An unknown name " +
                       "gives one group with a null value. In a `number` field, NaN, the infinities and integers " +
                       "beyond 2^53 - 1 are strings. At most 200 `groups` are returned; `other` covers the " +
                       "`otherValues` remaining ones. `hasMore` says entities are left past the scanned pages " +
-                      "(`entityTotal` in all). Nulls are not omitted: `groupBy`, `measure`, `other` and a row's " +
-                      "`value`, `sum` and `average` are present as null. With `requestId`, " +
+                      "(`entityTotal` in all). The scan stops before the page that would pass 200,000 units, or that " +
+                      "has more than 50,000 itself (`unitLimitReached`; `scanned` says how far it got). Scans are " +
+                      "reused while cached; `refresh` repeats the old ones. Nulls are not omitted: `groupBy`, " +
+                      "`measure`, `other` and a row's `value`, medians, `sum` and `average` are present as null. With `requestId`, " +
                       "`POST /timeline/requests/{id}/cancel` stops the request."
     )
     @ApiResponses({
@@ -2850,7 +2859,7 @@ public class CassetteController {
         var options = previewOptions(req.from(), req.to(), req.messageTypes());
         var program = com.sol.parser.SolParser.parseProgram(req.query());
         return timelineRequests.run(id, () -> solMatchService.groups(entityType, req.query(), program, req.params(),
-                options, speed, maxSequences, req.groupBy(), req.measure()));
+                options, speed, maxSequences, req.groupBy(), req.measure(), Boolean.TRUE.equals(req.refresh())));
     }
 
     /** A SOL preview request's speed: 1 when absent. */
