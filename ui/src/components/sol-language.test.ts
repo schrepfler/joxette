@@ -280,6 +280,10 @@ describe('collapse and before', () => {
   }
   const labels = (doc: string) => complete(doc)?.options.map(o => o.label) ?? []
 
+  it("offers the event types inside a quote written right after collapse", () => {
+    expect(labels("filter MATCHED\ncollapse'")).toEqual(TYPES)
+  })
+
   it.each(['match a\ncollapse ', 'match a\ncollapse ho', "match a\ncollapse '", 'collapse '])(
     'offers only the event types in %j', doc => {
       expect(labels(doc)).toEqual(doc.endsWith('ho') ? ['home'] : TYPES)
@@ -314,6 +318,9 @@ describe('collapse and before', () => {
     ["  collapse 'x.y'", 'collapse', 'keyword'],
     ['match a >> collapse', 'collapse', 'variableName'],
     ['collapse = 1', 'collapse', 'variableName'],
+    ["collapse'x'", 'collapse', 'keyword'],
+    ['match a >> split\ncollapse x', 'collapse', 'keyword'],
+    ['match split\ncollapse if x', 'collapse', 'variableName'],
     ['before(A)', 'before', 'variableName.standard'], // CodeMirror's name for a builtin
   ])('highlights %j: %s as %s', (doc, word, token) => {
     const state = EditorState.create({ doc, extensions: [solLanguage()] })

@@ -18,10 +18,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,8 +46,8 @@ class DropdownRecipesTest {
             assertFalse(run(q, "event_b", "event_a").matched());
         });
         CHECKS.put("Funnel with time constraint", q -> {
-            assertTrue(runAt(q, List.of("event_a", "event_b"), 0, 4).matched());
-            assertFalse(runAt(q, List.of("event_a", "event_b"), 0, 6).matched());
+            assertEquals(List.of("event_a", "event_b"), names(runAt(q, List.of("event_a", "event_b"), 0, 4)));
+            assertEquals(List.of(), names(runAt(q, List.of("event_a", "event_b"), 0, 6)));
         });
         CHECKS.put("Filter to matched sequences", q -> {
             assertEquals(List.of("a", "event_name"), names(run(q, "a", "event_name")));
@@ -66,8 +69,11 @@ class DropdownRecipesTest {
         });
         CHECKS.put("Remove consecutive repeated events", q ->
                 assertEquals(List.of("a", "event_name", "b"), names(run(q, "a", "event_name", "event_name", "b"))));
-        CHECKS.put("Count occurrences of an event", q ->
-                assertEquals(3L, run(q, "event_name", "a", "event_name", "event_name").sequence().dim("count")));
+        CHECKS.put("Count occurrences of an event", q -> {
+            assertEquals(3L, run(q, "event_name", "a", "event_name", "event_name").sequence().dim("count"));
+            assertEquals(1L, run(q, "a", "event_name", "b").sequence().dim("count"));
+            assertEquals(0L, run(q, "a", "b").sequence().dim("count"));
+        });
         CHECKS.put("Compute attribution", q -> {
             SolResult r = run(q, "event_a", "x", "event_b", "y", "outcome_event");
             assertTrue(r.matched());
@@ -76,7 +82,7 @@ class DropdownRecipesTest {
     }
 
     private static void assertPiecesStartAt(List<Integer> starts, String query, long... minutes) {
-        List<String> names = java.util.Collections.nCopies(minutes.length, "a");
+        List<String> names = Collections.nCopies(minutes.length, "a");
         SolResult r = runAt(query, names, minutes);
         assertEquals(starts, r.pieces().stream().map(SolResult.Piece::from).toList(), r.pieces()::toString);
     }
@@ -111,11 +117,11 @@ class DropdownRecipesTest {
     }
 
     private static SolResult run(String query, String... names) {
-        return runAtSeconds(query, List.of(names), java.util.stream.LongStream.range(0, names.length).toArray());
+        return runAtSeconds(query, List.of(names), LongStream.range(0, names.length).toArray());
     }
 
     private static SolResult runAt(String query, List<String> names, long... minutes) {
-        return runAtSeconds(query, names, java.util.Arrays.stream(minutes).map(m -> m * 60).toArray());
+        return runAtSeconds(query, names, Arrays.stream(minutes).map(m -> m * 60).toArray());
     }
 
     private static SolResult runAtSeconds(String query, List<String> names, long... seconds) {

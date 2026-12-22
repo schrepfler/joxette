@@ -347,6 +347,8 @@ describe('statements', () => {
     "match a\n  collapse 'x.y'",
     'match a\ncollapse filter_2',
     'match a // then >>\ncollapse x',
+    "match a\ncollapse'x'",
+    'match a >> split\ncollapse x',
   ])('reads collapse at a line start in %j', (q) => expect(keywords(q)).toEqual(['match', 'collapse']));
 
   it.each([
@@ -499,12 +501,22 @@ describe('keepOnlyPath', () => {
       .toEqual({ refused: "This path's order differs from the pattern" });
   });
 
+  const RESHAPED = 'Not available while the query reshapes the prefix or suffix';
   it.each([
-    'replace PREFIX with null', 'replace  SUFFIX  with null',
-  ])('refuses while the query reshapes the prefix or suffix: %s', (line) => {
+    ['replace PREFIX with null', RESHAPED],
+    ['replace  SUFFIX  with null', RESHAPED],
+    ['replace before(search_page) with null', RESHAPED],
+    ['replace after(checkout) with null', RESHAPED],
+    ['collapse search_page', 'Not available while the query collapses repeats'],
+  ])('refuses while the query reshapes what it showed: %s', (line, refused) => {
     const q = `${Q1}\n${line}`;
-    expect(keepOnlyPath(q, [ev('home')], { ...span(q), elements: [0, 1, 2] }))
-      .toEqual({ refused: 'Not available while the query reshapes the prefix or suffix' });
+    expect(keepOnlyPath(q, [ev('home')], { ...span(q), elements: [0, 1, 2] })).toEqual({ refused });
+  });
+
+  it('takes a replaced tag named before for a tag', () => {
+    const q = 'match before >> checkout\nreplace before with null';
+    expect(isRefusal(keepOnlyPath(q, [tag('before', 0)], { firstStart: 6, lastEnd: 'match before >> checkout'.length, elements: [0, 1] })))
+      .toBe(false);
   });
 
   it('refuses a query with two matches', () => {

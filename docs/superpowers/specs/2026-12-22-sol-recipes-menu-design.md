@@ -60,7 +60,8 @@ Every recipe is appended to the query.
 
 **The SOL query panel's dropdown.** Three of its recipes don't work: removing repeats becomes `collapse event_name`; splitting on a
 time gap becomes `match split E()` with `if SUFFIX[0].dt > 30min` (a piece ends with its match, so the match has to be the last
-event before the gap, not the first after it); counting becomes `combine count = SEQ.split_count`. Every recipe
+event before the gap, not the first after it); counting becomes `combine count = if('event_name' in SEQ.name, SEQ.split_count, 0)`
+(without the `if`, an absent event leaves a list of nulls). Every recipe
 there gets a test that it does what its description says. The specification's examples of the same three are corrected, and so is
 its description of `duration(tag1, tag2)`: it ends at tag2's first event, not its last.
 

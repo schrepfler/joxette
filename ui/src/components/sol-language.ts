@@ -25,7 +25,7 @@ import { hoverTooltip, type Tooltip } from '@codemirror/view'
 import { StateEffect, StateField, type EditorState } from '@codemirror/state'
 import type { SolHints, SolIndexField } from '../api/client'
 import { hintNotes, hintedFields, hintedValues, usableHints } from './sol-hints'
-import { collapseCanStart, collapseEventTokens, collapseNameStart, eventTextStart, inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
+import { collapseCanStart, collapseEventTokens, collapseNameStart, eventTextStart, inPattern, maskSol, opensCollapse, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
 
@@ -85,13 +85,13 @@ function fnDetail(name: string): string {
 
 // ── Stream language (tokeniser) ────────────────────────────────────────────────
 
-/** `goesOn`: the last token leaves a pattern or a list open, so the next line starts no statement. */
-interface StreamState { inString: boolean; goesOn: boolean }
+/** `prev` and `beforePrev`: the last two tokens, comments left out. */
+interface StreamState { inString: boolean; prev?: string; beforePrev?: string }
 
 /** `collapse` is a keyword only where it starts a statement; elsewhere it is a name. */
 function isCollapseStatement(stream: StringStream, state: StreamState): boolean {
-  return stream.current() === 'collapse' && !state.goesOn && stream.string.slice(0, stream.start).trim() === ''
-    && /^[ \t]+(?:'|[^ \t()[\]{},.^*+?/=<>\-|:])/.test(stream.string.slice(stream.pos))
+  return stream.current() === 'collapse' && stream.string.slice(0, stream.start).trim() === ''
+    && opensCollapse(state.beforePrev, state.prev, scanSol(stream.string.slice(stream.pos))[0])
 }
 
 function readToken(stream: StringStream, state: StreamState): string | null {
@@ -127,13 +127,16 @@ function readToken(stream: StringStream, state: StreamState): string | null {
 
 const solStreamLanguage = StreamLanguage.define<StreamState>({
   name: 'sol',
-  startState: () => ({ inString: false, goesOn: false }),
+  startState: () => ({ inString: false }),
 
   // A doubled quote closes and reopens the string, which reads as one string token.
   token(stream, state) {
     const style = readToken(stream, state)
     const text = stream.current().trim()
-    if (text && style !== 'comment') state.goesOn = /^(?:>>|[|,(]|match|split)$/.test(text)
+    if (text && style !== 'comment') {
+      state.beforePrev = state.prev
+      state.prev = text
+    }
     return style
   },
 

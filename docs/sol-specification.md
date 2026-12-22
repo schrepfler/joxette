@@ -508,7 +508,7 @@ combine
 ```
 // Count how many times event occurred
 match split E(event)
-combine count_event = SEQ.split_count
+combine count_event = if('event' in SEQ.name, SEQ.split_count, 0)
 ```
 
 ---
@@ -789,7 +789,7 @@ Built-ins (read-only):
 ```sol
 // How many times did checkout happen per user?
 match split E(checkout)
-combine checkout_count = SEQ.split_count
+combine checkout_count = if('checkout' in SEQ.name, SEQ.split_count, 0)
 
 // Find sessions: pieces end where the next event comes more than 30 min later
 match split E()

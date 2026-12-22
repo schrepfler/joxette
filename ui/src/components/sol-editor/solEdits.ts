@@ -154,14 +154,20 @@ export interface Statement {
 const GOES_ON = new Set(['>>', '|', ',', '(']);
 
 /**
- * Whether `code[i]` starts a `collapse` statement. `collapse` is also a name, of an event, a tag or a dimension, so unlike
- * the keywords it needs a name after it on its line, and doesn't start one where the line before goes on.
+ * Whether the word `collapse` at a line start opens a statement, given the two tokens before it (comments left out) and
+ * the next one on its line. `collapse` is also a name, of an event, a tag or a dimension, so unlike the keywords it needs
+ * a name after it, and doesn't start a statement where the line before goes on. The highlighting uses this too.
  */
+export function opensCollapse(beforePrev: string | undefined, prev: string | undefined, next: Tok | undefined): boolean {
+  const opensPattern = prev === 'match' || (prev === 'split' && beforePrev === 'match');
+  return isName(next) && !opensPattern && !GOES_ON.has(prev ?? '');
+}
+
+/** Whether `code[i]` starts a `collapse` statement. */
 function startsCollapse(query: string, code: Tok[], i: number): boolean {
-  const [before, prev, t, next] = [code[i - 2], code[i - 1], code[i], code[i + 1]];
-  if (t.text !== 'collapse' || next === undefined || next.kind === 'punct' || query.slice(t.end, next.start).includes('\n')) return false;
-  const opensPattern = prev?.text === 'match' || (prev?.text === 'split' && before?.text === 'match');
-  return !opensPattern && !GOES_ON.has(prev?.text);
+  const [t, next] = [code[i], code[i + 1]];
+  if (t.text !== 'collapse' || next === undefined || query.slice(t.end, next.start).includes('\n')) return false;
+  return opensCollapse(code[i - 2]?.text, code[i - 1]?.text, next);
 }
 
 export function statements(query: string, toks: Tok[]): Statement[] {
@@ -319,8 +325,10 @@ export function collapseCanStart(query: string, pos: number): boolean {
 /** Where the event name that `pos` is typing after `collapse` starts (`pos` itself when nothing is typed yet), or null. */
 export function collapseNameStart(query: string, pos: number): number | null {
   const lineStart = query.lastIndexOf('\n', pos - 1) + 1;
-  const m = /^([ \t]*)collapse[ \t]+(?=(?:'[^']*|[^ \t']*)$)/.exec(query.slice(lineStart, pos));
-  return m && collapseCanStart(query, lineStart + m[1].length) ? lineStart + m[0].length : null;
+  const m = /^([ \t]*)collapse([ \t]*)('[^']*|[^ \t']*)$/.exec(query.slice(lineStart, pos));
+  // a quote needs no space before it: `pos` may be that quote's own position
+  if (!m || (m[2] === '' && !(m[3] || query.slice(pos)).startsWith("'"))) return null;
+  return collapseCanStart(query, lineStart + m[1].length) ? pos - m[3].length : null;
 }
 
 /** Whether `pos` lies in the pattern of a `match` (before its condition and the next statement). */
@@ -612,9 +620,15 @@ export function keepOnlyPath(
 ): SolEdit | Refusal {
   const patterns = patternsOf(query);
   if (patterns.length !== 1) return { refused: 'Only for queries with one match' };
-  const reshaped = statements(query, scanSol(query)).some(
-    (st) => st.keyword === 'replace' && (st.toks[1]?.text === 'PREFIX' || st.toks[1]?.text === 'SUFFIX'));
+  const sts = statements(query, scanSol(query));
+  const reshaped = sts.some((st) => {
+    const [, target, open] = st.toks.map((t) => t.text);
+    return st.keyword === 'replace'
+      && (target === 'PREFIX' || target === 'SUFFIX' || ((target === 'before' || target === 'after') && open === '('));
+  });
   if (reshaped) return { refused: 'Not available while the query reshapes the prefix or suffix' };
+  // the path is what is left after `collapse`: as a pattern it would miss the events it removed
+  if (sts.some((st) => st.keyword === 'collapse')) return { refused: 'Not available while the query collapses repeats' };
   const prefix: string[] = [];
   const suffix: string[] = [];
   const elements: number[] = [];

@@ -390,15 +390,38 @@ class EditorTemplatesTest {
         }
     }
 
-    /** The examples of docs/sol-specification.md that were corrected, as written there. */
+    /** The repeats example of docs/sol-specification.md, as written there. */
+    @Test
+    void specificationRepeatsExample() {
+        SolResult r = run("collapse event", "e1", List.of("event", "event", "a", "event"));
+        assertEquals(List.of("event", "a", "event"), r.sequence().events().stream().map(Event::name).toList());
+    }
+
+    /** The time-gap examples of docs/sol-specification.md, as written there, with the minutes of their gap. */
     @ParameterizedTest
-    @ValueSource(strings = {
-            "match split E()\n  if SUFFIX[0].dt > 1h",
-            "match split E(event)\ncombine count_event = SEQ.split_count",
-            "match split E(checkout)\ncombine checkout_count = SEQ.split_count",
-            "match split E()\n  if SUFFIX[0].dt > 30min",
-            "collapse event"})
-    void specificationExamplesParse(String query) {
-        SolParser.parseProgram(query);
+    @CsvSource(delimiter = ';', value = {
+            "'match split E()\n  if SUFFIX[0].dt > 1h'; 60",
+            "'match split E()\n  if SUFFIX[0].dt > 30min'; 30"})
+    void specificationTimeGapExample(String query, long gap) {
+        // \n stays two characters in a @CsvSource value
+        List<Long> minutes = List.of(0L, 1L, 2 + gap, 3 + gap, 3 + 2 * gap); // a gap above, one not above
+        List<EntityRecord> records = new ArrayList<>();
+        for (int i = 0; i < minutes.size(); i++) {
+            Instant at = Instant.ofEpochSecond(minutes.get(i) * 60);
+            records.add(new EntityRecord("e1", "a", "t", 0, i, at, at, null, "{}", List.of()));
+        }
+        SolResult r = SolEngine.execute(SolParser.parse(query.replace("\\n", "\n")),
+                EntityRecordAdapter.toSequence("e1", records));
+        assertEquals(List.of(0, 2), r.pieces().stream().map(SolResult.Piece::from).toList());
+    }
+
+    /** The counting examples of docs/sol-specification.md, as written there, over three, one and no events. */
+    @ParameterizedTest
+    @CsvSource({"event, count_event", "checkout, checkout_count"})
+    void specificationCountingExample(String event, String dim) {
+        String query = "match split E(" + event + ")\ncombine " + dim + " = if('" + event + "' in SEQ.name, SEQ.split_count, 0)";
+        assertEquals(3L, run(query, "e1", List.of(event, "a", event, event)).sequence().dim(dim));
+        assertEquals(1L, run(query, "e1", List.of("a", event, "b")).sequence().dim(dim));
+        assertEquals(0L, run(query, "e1", List.of("a", "b")).sequence().dim(dim));
     }
 }

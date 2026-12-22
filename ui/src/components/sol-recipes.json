@@ -7,7 +7,7 @@
   {
     "label": "Funnel with time constraint",
     "description": "Same funnel, but only keep sequences that complete within 5 minutes.",
-    "sol": "match A(event_a) >> * >> B(event_b)\nif duration(A, B) < 5min"
+    "sol": "match A(event_a) >> * >> B(event_b)\nif duration(A, B) < 5min\nfilter MATCHED"
   },
   {
     "label": "Filter to matched sequences",
@@ -42,7 +42,7 @@
   {
     "label": "Count occurrences of an event",
     "description": "Count how many times an event appears using split + combine.",
-    "sol": "match split E(event_name)\ncombine count = SEQ.split_count"
+    "sol": "match split E(event_name)\ncombine count = if('event_name' in SEQ.name, SEQ.split_count, 0)"
   },
   {
     "label": "Compute attribution",
