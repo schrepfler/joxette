@@ -16,7 +16,7 @@
   },
   {
     "label": "Compute duration between events",
-    "description": "Annotate each sequence with the elapsed time between two events.",
+    "description": "Annotate each sequence with the elapsed time between two events; sequences without both events are dropped.",
     "sol": "match A(event_a) >> * >> B(event_b)\nset time_between = duration(A, B)\nfilter MATCHED"
   },
   {
