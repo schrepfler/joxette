@@ -28,15 +28,69 @@ function setup(ctx = ctxOf()) {
 }
 
 describe('SequenceModelPanel', () => {
-  it('lists rows in order with share and timing', () => {
+  it('lists All, the rows and Matched in order with reach, share of matches and timing', () => {
     setup()
     const items = screen.getAllByRole('listitem').map((li) => li.textContent)
-    expect(items[0]).toContain('Prefix')
-    expect(items[1]).toContain('search_page')
-    expect(items[2]).toContain('(gap)')
-    expect(items[2]).toContain('~32%')
-    expect(items[2]).toContain('median 3s · p90 2m')
-    expect(items[3]).toContain('Suffix')
+    expect(items).toHaveLength(6)
+    expect(items[0]).toContain('All')
+    expect(items[0]).toContain('100%')
+    expect(items[0]).toContain('500')
+    expect(items[1]).toContain('Prefix')
+    expect(items[2]).toContain('search_page')
+    expect(items[3]).toContain('Gap1')
+    expect(items[3]).toContain('in 100% of matches')
+    expect(items[3]).toContain('median 3s · p90 2m')
+    expect(items[4]).toContain('Suffix')
+    expect(items[5]).toContain('Matched')
+    expect(items[5]).toContain('32%')
+    expect(screen.getByRole('list', { name: 'Sequence model' })).toBeTruthy()
+  })
+
+  const dropOff = (matched: number): MenuContext => {
+    const r = (label: string | null, kind: SolModelRow['kind'], count: number, reached: number): SolModelRow => ({
+      ...rows[1], label, kind, gap: kind === 'gap', count, reached, optional: kind !== 'tag',
+    })
+    const model = [r(null, 'prefix', 96, 500), r('A', 'tag', matched, 355), r(null, 'gap', matched ? 74 : 0, 355),
+      r('B', 'tag', matched, 130), r(null, 'suffix', 0, matched)]
+    const ctx = ctxOf({}, model)
+    return { ...ctx, result: { ...ctx.result, matchedSequences: matched } }
+  }
+
+  it('shows the reach, count and largest drop of a step, and only the share on a step that allows zero events', () => {
+    setup(dropOff(120))
+    const items = screen.getAllByRole('listitem')
+    expect(items[4].textContent).toContain('26%')
+    expect(items[4].textContent).toContain('130')
+    expect(items[4].textContent).toContain('(\u221245 pts)')
+    expect(items.filter((li) => li.textContent?.includes('pts'))).toHaveLength(1)
+    expect(items[3].textContent).toContain('Unnamed')
+    expect(items[3].textContent).toContain('in 62% of matches')
+    expect(items[3].textContent?.replace('in 62% of matches', '')).not.toContain('%')
+  })
+
+  it('renders the chain when nothing matched', () => {
+    setup(dropOff(0))
+    const list = screen.getByRole('list', { name: 'Sequence model' })
+    expect(screen.getAllByRole('listitem')).toHaveLength(7)
+    expect(list.textContent).not.toContain('NaN')
+    expect(list.textContent).not.toContain('of matches')
+  })
+
+  const WHY = 'These sequences had every step but failed the if condition, the end of the pattern or a later operation'
+
+  it('says why Matched is below the last step', () => {
+    setup(dropOff(120))
+    const matched = screen.getAllByRole('listitem').at(-1)!
+    expect(matched.getAttribute('title')).toBe(WHY)
+    const description = document.getElementById(matched.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent).toBe(WHY)
+    expect(description?.className).toBe('sv-visually-hidden')
+  })
+
+  it('has no explanation when Matched equals the last step', () => {
+    setup(dropOff(130))
+    expect(screen.getAllByRole('listitem').at(-1)!.getAttribute('title')).toBeNull()
+    expect(screen.queryByText(WHY)).toBeNull()
   })
 
   it('cuts, caps and offers from-here-on on a tag', () => {
@@ -65,6 +119,6 @@ describe('SequenceModelPanel', () => {
 
   it('shows the empty text', () => {
     setup(ctxOf({}, []))
-    expect(screen.getByText('No sequence matched — the model appears once one does')).toBeTruthy()
+    expect(screen.getByText('Add a match to the query to see its steps')).toBeTruthy()
   })
 })

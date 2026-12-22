@@ -6,6 +6,7 @@ import '../stream/stream.css'
 import { NO_POSITION_REASON, STALE_REASON, elementRefFor, isStale, type MenuContext } from './elementMenus'
 import { isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope } from './solEdits'
 import { btnCompact } from './buttonStyles'
+import { modelChain } from './modelChain'
 
 export interface SequenceModelPanelProps {
   ctx: MenuContext
@@ -14,64 +15,83 @@ export interface SequenceModelPanelProps {
   onTiming(target: ElementRef | 'PREFIX' | 'SUFFIX', scope: TimingScope, rule?: TimingRule['kind']): void
 }
 
-
-function rowName(row: SolModelRow): string {
-  if (row.kind === 'prefix') return 'Prefix'
-  if (row.kind === 'suffix') return 'Suffix'
-  return row.gap || row.kind === 'gap' ? '(gap)' : row.label ?? '(unnamed)'
-}
+const NOT_MATCHED_WHY = 'These sequences had every step but failed the if condition, the end of the pattern or a later operation'
+const BAR_WIDTH = 80
+const secondary = { color: 'var(--ink-secondary)' }
 
 export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: SequenceModelPanelProps) {
   const uid = useId()
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
-    return <p style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>No sequence matched — the model appears once one does</p>
+    return <p style={{ ...secondary, fontSize: 13 }}>Add a match to the query to see its steps</p>
   }
   const stale = isStale(ctx)
+  const steps = modelChain(model, totalSequences, ctx.result.matchedSequences)
+
+  const actions = (row: SolModelRow, i: number, name: string) => {
+    const implicit = row.kind === 'prefix' || row.kind === 'suffix'
+    const ref = implicit || row.element === null ? null : elementRefFor(ctx, row.element)
+    const target: ElementRef | 'PREFIX' | 'SUFFIX' | null =
+      row.kind === 'prefix' ? 'PREFIX' : row.kind === 'suffix' ? 'SUFFIX' : ref
+    const reason = implicit ? undefined : stale ? STALE_REASON : target === null ? NO_POSITION_REASON : undefined
+    if (target === null && !reason) return null
+    const what = implicit ? row.kind : row.kind === 'gap' ? `gap ${row.element ?? i}` : name
+    const cut = target !== null && !reason ? timingEdit(ctx.query, target, 'this', { kind: 'cut' }) : null
+    const cutReason = reason ?? (cut && isRefusal(cut) ? cut.refused : undefined)
+    // Disabled buttons stay focusable (aria-disabled) and point at their reason, so keyboard and screen-reader users get it.
+    const action = (label: string, text: string, why: string | undefined, onClick: () => void) => {
+      const whyId = `${uid}-${i}-${label}`
+      return <>
+        <button type="button" style={{ ...btnCompact, opacity: why ? 0.55 : 1, cursor: why ? 'not-allowed' : 'pointer' }}
+          aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
+          aria-describedby={why !== undefined ? whyId : undefined} title={why}
+          onClick={() => { if (why === undefined) onClick() }}>{text}</button>
+        {why !== undefined && <span id={whyId} className="sv-visually-hidden">{why}</span>}
+      </>
+    }
+    return (
+      <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4 }}>
+        {action('Cut', '✂', cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
+        {action('Cap…', '⏱', reason, () => target && onTiming(target, 'this', 'cap'))}
+        {action('Scale…', 'Scale…', reason, () => target && onTiming(target, 'this', 'scale'))}
+        {row.kind === 'tag' && target !== null && typeof target !== 'string'
+          ? action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))
+          // keeps ✂ ⏱ Scale… in the same columns on every row
+          : <span aria-hidden style={{ ...btnCompact, visibility: 'hidden' }}>From here on…</span>}
+      </span>
+    )
+  }
+
   return (
-    <ul aria-label="Sequence model" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 4 }}>
-      {model.map((row, i) => {
-        const implicit = row.kind === 'prefix' || row.kind === 'suffix'
-        const isGap = row.kind === 'gap'
-        const ref = implicit || row.element === null ? null : elementRefFor(ctx, row.element)
-        const target: ElementRef | 'PREFIX' | 'SUFFIX' | null =
-          row.kind === 'prefix' ? 'PREFIX' : row.kind === 'suffix' ? 'SUFFIX' : ref
-        const reason = implicit ? undefined : stale ? STALE_REASON : target === null ? NO_POSITION_REASON : undefined
-        const what = implicit ? row.kind : isGap ? `gap ${row.element ?? i}` : rowName(row)
-        const color = (row.label && tagColors[row.label]) || SOL_NEUTRAL
-        const share = totalSequences > 0 ? Math.round((100 * row.count) / totalSequences) : 0
-        const timing = row.medianOriginalMs !== null && row.p90OriginalMs !== null
+    <ul aria-label="Sequence model" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2 }}>
+      {steps.map((step, i) => {
+        const { row, reach } = step
+        const color = (row?.label && tagColors[row.label]) || SOL_NEUTRAL
+        const timing = row && row.medianOriginalMs !== null && row.p90OriginalMs !== null
           ? `median ${compactDuration(row.medianOriginalMs)} · p90 ${compactDuration(row.p90OriginalMs)}` : null
-        const cut = target !== null && !reason ? timingEdit(ctx.query, target, 'this', { kind: 'cut' }) : null
-        const cutReason = reason ?? (cut && isRefusal(cut) ? cut.refused : undefined)
-        // Disabled buttons stay focusable (aria-disabled) and point at their reason, so keyboard and screen-reader users get it.
-        const action = (label: string, text: string, why: string | undefined, onClick: () => void) => {
-          const whyId = `${uid}-${i}-${label}`
-          return <>
-            <button type="button" style={{ ...btnCompact, opacity: why ? 0.55 : 1, cursor: why ? 'not-allowed' : 'pointer' }}
-              aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
-              aria-describedby={why !== undefined ? whyId : undefined} title={why}
-              onClick={() => { if (why === undefined) onClick() }}>{text}</button>
-            {why !== undefined && <span id={whyId} className="sv-visually-hidden">{why}</span>}
-          </>
-        }
+        // the last step before Matched that shows a reach (All always does)
+        const why = step.kind === 'matched' && reach !== null
+          && reach.count < steps.slice(0, i).flatMap((s) => s.reach ?? []).at(-1)!.count
+          ? NOT_MATCHED_WHY : undefined
         return (
-          <li key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            <span aria-hidden style={{ width: 8, height: 8, background: color.strong, flex: 'none' }} />
-            <span style={{ minWidth: 80, fontFamily: isGap || implicit ? undefined : 'var(--font-mono)' }}>{rowName(row)}</span>
-            <span style={{ color: 'var(--ink-secondary)' }}>{`~${share}%`}</span>
-            {timing && <span style={{ color: 'var(--ink-secondary)' }}>{timing}</span>}
-            <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-              {target !== null || reason ? <>
-                {action('Cut', '✂', cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
-                {action('Cap…', '⏱', reason, () => target && onTiming(target, 'this', 'cap'))}
-                {action('Scale…', 'Scale…', reason, () => target && onTiming(target, 'this', 'scale'))}
-                {row.kind === 'tag' && target !== null && typeof target !== 'string'
-                  ? action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))
-                  // keeps ✂ ⏱ Scale… in the same columns on every row
-                  : <span aria-hidden style={{ ...btnCompact, visibility: 'hidden' }}>From here on…</span>}
-              </> : null}
-            </span>
+          <li key={i} title={why} aria-describedby={why ? `${uid}-why` : undefined} style={{ fontSize: 13 }}>
+            {i > 0 && <div aria-hidden style={{ ...secondary, lineHeight: 1, marginBottom: 2 }}>↓</div>}
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 }}>
+              <span aria-hidden style={{ width: 8, height: 8, background: row ? color.strong : undefined, flex: 'none' }} />
+              <span style={{ minWidth: 64, fontFamily: step.kind === 'tag' ? 'var(--font-mono)' : undefined }}>{step.name}</span>
+              {reach && <>
+                <span style={{ width: 36, textAlign: 'right', flex: 'none' }}>{`${reach.percent}%`}</span>
+                <span aria-hidden style={{ width: BAR_WIDTH, height: 8, flex: 'none', background: SOL_NEUTRAL.wash }}>
+                  <span style={{ display: 'block', width: `${reach.percent}%`, height: '100%', background: color.strong }} />
+                </span>
+                <span style={secondary}>{reach.count}</span>
+              </>}
+              {step.drop !== null && <span>{`(\u2212${step.drop} pts)`}</span>}
+              {step.inMatches !== null && <span style={secondary}>{`in ${step.inMatches}% of matches`}</span>}
+              {timing && <span style={secondary}>{timing}</span>}
+              {row && actions(row, i - 1, step.name)}
+            </div>
+            {why && <span id={`${uid}-why`} className="sv-visually-hidden">{why}</span>}
           </li>
         )
       })}
