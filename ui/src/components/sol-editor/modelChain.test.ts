@@ -65,6 +65,14 @@ describe('modelChain', () => {
     expect(steps.map((s) => s.name)).toEqual(['All', 'Unnamed', 'Wait', 'Matched'])
   })
 
+  it('shows the share of matches for a row without reached (an older server)', () => {
+    const old = [tag('A', 0), gap(0, 3)].map((r) => ({ ...r, count: 3, reached: undefined as unknown as number }))
+    const steps = modelChain(old, 10, 4)
+    expect(steps[1]).toMatchObject({ reach: null, inMatches: 75 })
+    expect(steps[2]).toMatchObject({ reach: null, inMatches: 75 })
+    expect(JSON.stringify(steps)).not.toContain('"percent":null')
+  })
+
   it('never divides by zero', () => {
     const steps = modelChain([tag('A', 0)], 0, 0)
     expect(steps.map((s) => s.reach?.percent)).toEqual([0, 0, 0])

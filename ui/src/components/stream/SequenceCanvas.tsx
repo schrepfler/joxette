@@ -279,11 +279,13 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     ctx.textBaseline = 'middle'
     const left = scroll.left
     const base = dimmed ? FADED_ALPHA : 1
-    const alphaFor = (step: StepHighlight | null, removed: boolean) =>
-      (removed || (highlight != null && step !== highlight) ? FADED_ALPHA * base : base)
+    const alphaFor = (on: StepHighlight | null, step: StepHighlight | null, removed: boolean) =>
+      (removed || (on != null && step !== on) ? FADED_ALPHA * base : base)
     for (let r = firstRow; r <= lastRow; r++) {
       const row = layout.rows[r]
       const y0 = row.y - scroll.top
+      // an unmatched sequence has no steps to tell apart: a highlight leaves it as it is
+      const on = examples[row.example]?.segments.length ? highlight ?? null : null
       ctx.save()
       ctx.beginPath()
       ctx.rect(hw, 0, stageW - hw, stageH)
@@ -292,7 +294,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       for (const b of row.bars) {
         const x = b.x - left
         if (x + b.w < hw || x > stageW) continue
-        ctx.globalAlpha = alphaFor(b.step, false)
+        ctx.globalAlpha = alphaFor(on, b.step, false)
         if (marks === 'markers') {
           drawMarker(ctx, b, x, y0, m, colors, mono, dpr)
           continue
@@ -309,7 +311,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         const x = c.x - left
         if (x + c.w < hw || x > stageW) continue
         const fold = c.el.kind === 'fold'
-        ctx.globalAlpha = alphaFor(c.step, c.removed)
+        ctx.globalAlpha = alphaFor(on, c.step, c.removed)
         ctx.fillStyle = m.labels ? c.colour.wash : c.colour.strong
         ctx.fillRect(snap(x, dpr), snap(y0 + m.chipTop, dpr), snap(c.w, dpr), m.chipH)
         if (m.labels) {
@@ -375,7 +377,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       ctx.fillRect(0, snap(y0 + m.rowH - 1, dpr), stageW, 1)
     }
     ctx.globalAlpha = 1
-  }, [layout, m, hw, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks])
+  }, [layout, examples, m, hw, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks])
 
   /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
   const viewRect = useCallback((e: SeqElement) => {

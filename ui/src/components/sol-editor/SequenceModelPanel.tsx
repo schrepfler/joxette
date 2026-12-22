@@ -19,12 +19,17 @@ export interface SequenceModelPanelProps {
   onHighlight(h: StepHighlight | null): void
 }
 
-const NOT_MATCHED_WHY = 'These sequences had every step but failed the if condition, the end of the pattern or a later operation'
-// Fixed columns, so every bar starts at the same x; together they fit the panel's 320px minimum.
+const NOT_MATCHED_WHY = "These sequences had every step but don't count as matched: the if condition, the end of the pattern, an empty match or another operation ruled them out"
+// Fixed columns, so every bar starts at the same x. A step's first line never wraps: the widest one (100%, a
+// 5-digit count and a loss in points) fits the panel's 320px minimum, scrollbar included.
+const SWATCH = 8
+const GAP = 6
 const NAME_WIDTH = 88
-const BAR_WIDTH = 72
-const COUNT_WIDTH = 48
+const PERCENT_WIDTH = 34
+const BAR_WIDTH = 48
+const COUNT_WIDTH = 38
 const secondary = { color: 'var(--ink-secondary)' }
+const nowrap: CSSProperties = { flex: 'none', whiteSpace: 'nowrap' }
 
 export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight, onHighlight }: SequenceModelPanelProps) {
   const uid = useId()
@@ -61,14 +66,12 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
       </>
     }
     return (
-      <span style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4 }}>
+      <span style={{ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
         {action('Cut', '✂', cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
         {action('Cap…', '⏱', reason, () => target && onTiming(target, 'this', 'cap'))}
         {action('Scale…', 'Scale…', reason, () => target && onTiming(target, 'this', 'scale'))}
         {row.kind === 'tag' && target !== null && typeof target !== 'string'
-          ? action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))
-          // keeps ✂ ⏱ Scale… in the same columns on every row
-          : <span aria-hidden style={{ ...btnCompact, visibility: 'hidden' }}>From here on…</span>}
+          && action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))}
       </span>
     )
   }
@@ -92,27 +95,33 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
         const why = step.kind === 'matched' && reach !== null
           && reach.count < steps.slice(0, i).flatMap((s) => s.reach ?? []).at(-1)!.count
           ? NOT_MATCHED_WHY : undefined
+        const buttons = row && actions(row, i - 1, step.name)
         return (
           <li key={i} title={why} aria-describedby={why ? `${uid}-why` : undefined} style={{ fontSize: 13 }}>
             {i > 0 && <div aria-hidden style={{ ...secondary, lineHeight: 1, marginBottom: 2 }}>↓</div>}
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 }}>
-              <span aria-hidden style={{ width: 8, height: 8, background: row ? color.strong : undefined, flex: 'none' }} />
+            <div data-line="1" style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', columnGap: GAP }}>
+              <span aria-hidden style={{ width: SWATCH, height: SWATCH, background: row ? color.strong : undefined, flex: 'none' }} />
               {target === null
                 ? <span title={row ? step.name : undefined} style={nameStyle}>{step.name}</span>
                 : <button type="button" className="sm-step" title={step.name} aria-pressed={pressed} style={nameStyle}
                     onClick={() => onHighlight(pressed ? null : target)}>{step.name}</button>}
               {reach && <>
-                <span style={{ width: 36, textAlign: 'right', flex: 'none' }}>{`${reach.percent}%`}</span>
+                <span style={{ ...nowrap, width: PERCENT_WIDTH, textAlign: 'right' }}>{`${reach.percent}%`}</span>
+                <span className="sv-visually-hidden"> of scanned sequences, </span>
                 <span aria-hidden style={{ width: BAR_WIDTH, height: 8, flex: 'none', background: SOL_NEUTRAL.wash }}>
                   <span style={{ display: 'block', width: `${reach.percent}%`, height: '100%', background: color.strong }} />
                 </span>
-                <span style={{ ...secondary, width: COUNT_WIDTH, flex: 'none' }}>{reach.count}</span>
+                <span style={{ ...secondary, ...nowrap, width: COUNT_WIDTH }}>{reach.count}</span>
               </>}
-              {step.drop !== null && <span>{`(\u2212${step.drop} pts)`}</span>}
-              {step.inMatches !== null && <span style={secondary}>{`in ${step.inMatches}% of matches`}</span>}
-              {timing && <span style={secondary}>{timing}</span>}
-              {row && actions(row, i - 1, step.name)}
+              {step.drop !== null && <span style={nowrap}>{`(\u2212${step.drop} pts)`}</span>}
+              {step.inMatches !== null && <span style={{ ...secondary, ...nowrap }}>{`in ${step.inMatches}% of matches`}</span>}
             </div>
+            {(timing || buttons) && (
+              <div data-line="2" style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', columnGap: GAP, paddingLeft: SWATCH + GAP, marginTop: 2 }}>
+                {timing && <span style={{ ...secondary, ...nowrap }}>{timing}</span>}
+                {buttons}
+              </div>
+            )}
             {why && <span id={`${uid}-why`} className="sv-visually-hidden">{why}</span>}
           </li>
         )

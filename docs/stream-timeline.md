@@ -361,8 +361,13 @@ no timings), so the panel shows where a query loses its sequences.
 - A step that isn't optional shows its reach: a percentage of the scanned sequences, a bar and the count. The one with the
   largest loss since the previous shown reach adds it in points, `(−45 pts)`.
 - An optional step, the prefix and the suffix show only "in N% of matches" (left out when nothing matched).
-- When Matched is below the last step's reach, its tooltip says why: those sequences had every step but failed the `if`
-  condition, the end of the pattern or a later operation.
+- When Matched is below the last step's reach, its tooltip says why: those sequences had every step but don't count as
+  matched: the `if` condition, the end of the pattern, an empty match or another operation ruled them out. A later operation
+  lowers Matched only after `match split`; a plain `match` followed by a `filter` still counts as matched.
+- After `match split`, the suffix's share and timing cover everything after the first match, while its highlight lights only
+  the events after the last one.
+- Each step is two lines: name, percentage, bar, count and loss on the first (the bars start at the same x), the timings and
+  the actions on the second. A highlight leaves unmatched sequences as they are; matched ones without the step fade.
 - A step without a name reads "Unnamed".
 
 A step's name is a toggle: pressed, the step keeps its colour in Examples, Barcode and Paths and everything else fades.

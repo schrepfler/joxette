@@ -78,7 +78,7 @@ describe('SequenceModelPanel', () => {
     expect(list.textContent).not.toContain('of matches')
   })
 
-  const WHY = 'These sequences had every step but failed the if condition, the end of the pattern or a later operation'
+  const WHY = "These sequences had every step but don't count as matched: the if condition, the end of the pattern, an empty match or another operation ruled them out"
 
   it('says why Matched is below the last step', () => {
     setup(dropOff(120))
@@ -173,5 +173,49 @@ describe('SequenceModelPanel', () => {
     expect(full.style.overflow).toBe('hidden')
     expect(full.style.whiteSpace).toBe('nowrap')
     expect(full.getAttribute('title')).toBe(long)
+  })
+
+  const lines = (li: HTMLElement) => [li.querySelector<HTMLElement>('[data-line="1"]')!, li.querySelector<HTMLElement>('[data-line="2"]')] as const
+
+  it('puts name, reach and loss on a first line that never wraps, timing and actions on a second', () => {
+    setup(dropOff(120))
+    const [, , a, gap, b] = screen.getAllByRole('listitem')
+    const [bFirst, bSecond] = lines(b)
+    expect(bFirst.style.flexWrap).toBe('nowrap')
+    expect(bFirst.textContent).toMatch(/^B26%.*130\(\u221245 pts\)$/)
+    expect(bFirst.querySelectorAll('button')).toHaveLength(1)
+    expect(bSecond!.querySelector('[aria-label="Cap… B"]')).not.toBeNull()
+    expect(lines(gap)[0].textContent).toBe('Unnamedin 62% of matches')
+    expect(lines(a)[0].textContent).toContain('A71%')
+  })
+
+  it('puts the timing first on the second line, the buttons right after it and only they wrap', () => {
+    setup()
+    const [first, second] = lines(screen.getAllByRole('listitem')[3])
+    expect(first.textContent).not.toContain('median')
+    const [timing, buttons] = Array.from(second!.children) as HTMLElement[]
+    expect(timing.textContent).toBe('median 3s · p90 2m')
+    expect(timing.style.whiteSpace).toBe('nowrap')
+    expect(second!.style.flexWrap).toBe('nowrap')
+    expect(buttons.style.flexWrap).toBe('wrap')
+    expect(buttons.style.marginLeft).toBe('')
+    expect(buttons.querySelectorAll('button')).toHaveLength(3)
+    expect(second!.style.paddingLeft).not.toBe('')
+  })
+
+  it('has no second line without timing or actions, and no hidden button to hold a column', () => {
+    setup()
+    const items = screen.getAllByRole('listitem')
+    expect(lines(items[0])[1]).toBeNull()
+    expect(lines(items.at(-1)!)[1]).toBeNull()
+    expect(items[3].textContent).not.toContain('From here on…')
+  })
+
+  it('says what the numbers are to screen readers', () => {
+    setup(dropOff(120))
+    const b = screen.getAllByRole('listitem')[4]
+    expect(b.textContent).toContain('26% of scanned sequences, 130')
+    const hidden = screen.getAllByText(/of scanned sequences,/)[0]
+    expect(hidden.className).toBe('sv-visually-hidden')
   })
 })

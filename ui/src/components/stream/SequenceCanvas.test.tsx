@@ -305,6 +305,15 @@ describe('SequenceCanvas', () => {
       expect(lit()).toEqual(['gap', 'y'])
     })
 
+    it('keeps an unmatched sequence (no segments) lit and fades a matched one without the step', () => {
+      const unmatched = withWholePiece({ ...example('e1'), events: ['u1', 'u2'], matched: false, segments: [] })
+      const without = withWholePiece({
+        ...example('e1'), events: ['m1', 'm2'], segments: [seg('prefix', null, null, 0, 1), seg('tag', 'A', 0, 1, 2)],
+      })
+      setup({ examples: [unmatched, without], marks: 'bars', highlight: 2 })
+      expect(lit()).toEqual(['u1', 'u2'])
+    })
+
     it.each([undefined, null])('draws everything at full alpha without one (%s)', highlight => {
       setup({ examples: [twice(1, 1)], marks: 'bars', split: 'off', highlight })
       expect(lit()).toEqual(all())

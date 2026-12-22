@@ -24,8 +24,10 @@ export function modelChain(model: SolModelRow[], total: number, matched: number)
     step('all', 'All', null, reachOf(total)),
     ...model.map((row) => {
       const name = row.kind === 'prefix' ? 'Prefix' : row.kind === 'suffix' ? 'Suffix' : row.label ?? 'Unnamed'
-      const s = step(row.kind, name, row, row.optional ? null : reachOf(row.reached))
-      if (row.optional && matched > 0) s.inMatches = percentOf(row.count, matched)
+      // an older server sends no `reached`
+      const canDrop = !row.optional && row.reached !== undefined
+      const s = step(row.kind, name, row, canDrop ? reachOf(row.reached) : null)
+      if (!canDrop && matched > 0) s.inMatches = percentOf(row.count, matched)
       return s
     }),
     step('matched', 'Matched', null, reachOf(matched)),
