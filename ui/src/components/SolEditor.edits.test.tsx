@@ -134,6 +134,13 @@ describe('SolEditor hints', () => {
     expect(view().state.doc.toString()).toBe(START)
   })
 
+  it.each([[undefined, 1], ['2026-12-12T12:00:00Z', 0]])('without events, recordedFrom %s leaves %i unknown-event warnings', async (recordedFrom, count) => {
+    render(<SolEditor value="match nope >> (" onChange={noop} messageTypes={TYPES} hints={{ ...HINTS, events: [], recordedFrom }} />)
+    // the unclosed bracket shows that the linter ran
+    await waitFor(() => expect(diagnostics().some(d => d.severity === 'error')).toBe(true), { timeout: 3000 })
+    expect(diagnostics().filter(d => d.message.startsWith('Unknown event'))).toHaveLength(count)
+  })
+
   it('are used by the next completion, and a pick is one undo step', async () => {
     const { rerender } = render(el())
     rerender(el(HINTS))

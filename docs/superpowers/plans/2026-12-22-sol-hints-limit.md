@@ -24,6 +24,9 @@ overlaps the window. It comes from the catalog's file statistics, so finding it 
 - `joxette.sol.hints-max-files`, default 1000, `0` = no limit. Files at the cutoff's exact time are read too.
 - At most N files in the window: nothing changes and no cutoff is reported.
 - More: only messages with `recorded_at >= cutoff` are sampled; the answer has `recordedFrom` (absent otherwise).
+- Added after the review: a file's time range can touch the window without a message in it (backfills, merged files), so the
+  cutoff could hide the whole window. Fewer than 200 messages found with it = all files of the window are read after all,
+  without `recordedFrom`; if that fails and some were found, those are the answer.
 - The editor then says "Suggestions come from messages recorded since …" and flags no event as unknown.
 - Embedded catalog only (its metadata tables are read by name). On Quack or PostgreSQL, or when the statistics can't be
   read, hints work without a limit, as before.

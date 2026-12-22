@@ -611,9 +611,11 @@ values while typing"). It is a sample, never a rule: a field that isn't listed m
   the newest messages; `eventsCut` says there are more. A message recorded twice counts once, as its latest copy. A
   message over 256 KiB is not read and not in `sampled`; a broken, empty or non-object one is.
 - **Limit.** At most `joxette.sol.hints-max-files` data files are read (default 1000, `0` = no limit): the most recently
-  recorded ones among those that touch the window, found in the catalog's file statistics without opening any. When there are
-  more, `recordedFrom` is the `recorded_at` from which on messages were looked at (absent otherwise), and an event or field
-  seen only before it is left out. After old data is recorded again, that data is the newest. The limit counts files, not
+  recorded ones among those whose range of Kafka times touches the window, found in the catalog's file statistics without
+  opening any. When there are more, `recordedFrom` is the `recorded_at` from which on messages were looked at (absent
+  otherwise): older messages are left out, in the files that are read too, and so is an event or field seen only in them. A
+  range can touch the window without a message in it, so when fewer than 200 messages are found that way, every file of the
+  window is read after all, without `recordedFrom`; if that takes too long, the few are the answer. After old data is recorded again, that data is the newest. The limit counts files, not
   rows. Only with the embedded catalog; on Quack or PostgreSQL every file of the window is read.
 - **Names.** What follows `A[0].`: `address.city`, `items[0].sku` (only the first element of a list), at most 6 steps
   (`[0]` is one) and 100 fields per event, the most present ones. Left out with everything below them: keys that aren't

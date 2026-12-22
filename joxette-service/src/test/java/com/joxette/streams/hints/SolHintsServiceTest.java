@@ -273,10 +273,80 @@ class SolHintsServiceTest {
         assertThatThrownBy(() -> service(TIMEOUT, 1000).hints("nope", null, null)).isInstanceOf(ResourceNotFoundException.class);
     }
 
-    /** One data file per call: an event of its own, {@code minutes} after the first, messages and recording alike. */
+    /** One data file: 200 messages of one event, {@code minutes} after the first file's, messages and recording alike. */
     private void file(String type, int minutes) throws Exception {
-        row("e1", type, "t", offset++, T0.plusSeconds(60L * minutes), R0.plusSeconds(60L * minutes), "{\"a\":1}");
+        file(type, 200, T0.plusSeconds(60L * minutes), T0.plusSeconds(60L * minutes), R0.plusSeconds(60L * minutes));
+    }
+
+    /** One data file: {@code n} messages of one event, half of them sent at each time. */
+    private void file(String type, int n, Instant sent, Instant alsoSent, Instant recordedAt) throws Exception {
+        try (Statement st = duckDB.createStatement()) {
+            st.execute("""
+                    INSERT INTO lake.main.entity_order (recorded_at, entity_id, bucket, message_type, topic, kafka_offset,
+                        kafka_partition, kafka_timestamp, kafka_value)
+                    SELECT TIMESTAMPTZ '%s', 'e1', 0, '%s', 't', %d + i, 0,
+                        CASE WHEN i %% 2 = 0 THEN TIMESTAMPTZ '%s' ELSE TIMESTAMPTZ '%s' END, CAST('{"a":1}' AS BLOB)
+                    FROM range(%d) r(i)""".formatted(recordedAt, type, offset, sent, alsoSent, n));
+        }
+        offset += n;
         DuckDBTestSupport.flushInlinedData(duckDB);
+    }
+
+    private static final Duration DAY = Duration.ofDays(1);
+
+    /** 300 messages in the window of day 4 to 6, then three files whose range covers it, with {@code inside} of theirs in it. */
+    private void wideFiles(int inside) throws Exception {
+        file("early", 300, T0.plus(DAY.multipliedBy(5)), T0.plus(DAY.multipliedBy(5)), R0);
+        for (int i = 1; i <= 3; i++) file("wide", 400, T0, T0.plus(DAY.multipliedBy(10)), R0.plusSeconds(60L * i));
+        if (inside > 0) file("late", inside, T0.plus(DAY.multipliedBy(5)), T0.plus(DAY.multipliedBy(5)), R0.plusSeconds(600));
+    }
+
+    private static final Instant DAY_4 = T0.plus(DAY.multipliedBy(4)), DAY_6 = T0.plus(DAY.multipliedBy(6));
+
+    @ParameterizedTest
+    @CsvSource({"0,early", "10,late early", "199,late early"})
+    void whenTheNewestFilesHoldLittleOfTheWindowAllAreRead(int inside, String events) throws Exception {
+        wideFiles(inside);
+
+        SolHints h = limited(2, DAY_4, DAY_6);
+
+        assertThat(names(h)).containsExactlyInAnyOrder(events.split(" "));
+        assertThat(event(h, "early").sampled()).isEqualTo(200);
+        assertThat(h.recordedFrom()).isNull();
+    }
+
+    @Test
+    void enoughMessagesInTheNewestFilesAreKept() throws Exception {
+        wideFiles(200);
+
+        SolHints h = limited(2, DAY_4, DAY_6);
+
+        assertThat(names(h)).containsExactly("late");
+        assertThat(h.recordedFrom()).isEqualTo(R0.plusSeconds(180));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 10})
+    void theFewMessagesFoundAreTheAnswerWhenReadingAllFails(int inside) throws Exception {
+        wideFiles(inside);
+        StreamQueryExecutor slow = org.mockito.Mockito.spy(executor);
+        org.mockito.Mockito.doAnswer(call -> {
+            String sql = call.<SqlQuery>getArgument(0).sql();
+            if (sql.contains("WITH messages") && !sql.contains("recorded_at >= ?")) {
+                throw UpstreamUnavailableException.database("timed out", null);
+            }
+            return call.callRealMethod();
+        }).when(slow).query(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(com.joxette.timeline.Deadline.class));
+        SolHintsService service = new SolHintsService(slow, indexFields, config, TIMEOUT, SolHintsService.BATCH_BYTES, 2);
+
+        if (inside == 0) {
+            assertThatThrownBy(() -> service.hints(TYPE, DAY_4, DAY_6)).isInstanceOf(UpstreamUnavailableException.class);
+        } else {
+            SolHints h = service.hints(TYPE, DAY_4, DAY_6);
+            assertThat(event(h, "late").sampled()).isEqualTo(inside);
+            assertThat(h.recordedFrom()).isEqualTo(R0.plusSeconds(180));
+        }
     }
 
     private SolHints limited(int maxFiles, Instant from, Instant to) throws Exception {

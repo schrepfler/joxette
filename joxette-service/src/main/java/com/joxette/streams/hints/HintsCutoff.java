@@ -26,7 +26,8 @@ final class HintsCutoff {
     /**
      * The newest {@code recorded_at} in the {@code maxFiles}-th most recently recorded live file that overlaps the window
      * on the Kafka timestamp; null when no more files than that do, or when the statistics can't be read. Files with that
-     * same time are read too, so a bound never leaves nothing to read.
+     * same time are read too. A file's range may overlap the window without a message in it, or only with ones recorded before
+     * the bound, so what the bound leaves may still be little or nothing.
      */
     static Instant find(StreamQueryExecutor executor, String table, Instant from, Instant to, int maxFiles, Deadline deadline) {
         List<Object> binds = new ArrayList<>();

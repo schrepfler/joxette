@@ -33,7 +33,8 @@ import java.util.function.ToLongFunction;
  * the newest messages, read into {@link FieldHintSampler}s.
  *
  * <p>A lake may have any number of files, so at most {@code joxette.sol.hints-max-files} of them are read, the most
- * recently recorded ones ({@link HintsCutoff}); {@link SolHints#recordedFrom} says so.
+ * recently recorded ones ({@link HintsCutoff}); {@link SolHints#recordedFrom} says so. When they hold fewer than
+ * {@link #PER_EVENT} messages of the window, all of its files are read after all.
  *
  * <p>The first of the other statements picks the messages on the narrow columns only, one row per Kafka position (the latest recorded
  * copy, as SOL sees it, so copies don't use up the {@link #PER_EVENT}), and joins back for the size of each value. The
@@ -102,6 +103,14 @@ public class SolHintsService {
         Picks picks;
         try {
             picks = pick(table, from, to, recordedFrom, deadline);
+            if (recordedFrom != null && picks.messages().size() < PER_EVENT) {
+                // the newest files are chosen by their time ranges and may hold little or nothing of the window
+                Picks all = pickAll(table, from, to, picks.messages().isEmpty(), deadline);
+                if (all != null) {
+                    picks = all;
+                    recordedFrom = null;
+                }
+            }
         } catch (UpstreamUnavailableException e) {
             // dropped since
             if (StreamSequenceLoader.isMissingTable(e)) return new SolHints(PER_EVENT, List.of(), false);
@@ -128,6 +137,17 @@ public class SolHintsService {
         }
         finish(picks, samplers, done, samplers.length);
         return new SolHints(PER_EVENT, List.of(done), picks.cut(), recordedFrom);
+    }
+
+    /** The picks from every file; null when that fails and {@code needed} is false: then the few found so far will do. */
+    private Picks pickAll(String table, Instant from, Instant to, boolean needed, Deadline deadline) {
+        if (needed) return pick(table, from, to, null, deadline);
+        try {
+            // leaves time to read the values of the few
+            return pick(table, from, to, null, Deadline.in(deadline.remaining().dividedBy(2)));
+        } catch (UpstreamUnavailableException e) {
+            return null;
+        }
     }
 
     private boolean exists(String table, Deadline deadline) {

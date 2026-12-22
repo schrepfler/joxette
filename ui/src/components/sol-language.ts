@@ -532,7 +532,8 @@ export function solLanguage(opts: SolLanguageOptions = {}): LanguageSupport {
       maxRenderedOptions: 30,
     }),
     makeSigTooltip(),
-    linter(view => solDiagnostics(view.state.doc.toString(), messageTypes, fieldPaths, hintsOf(view.state)), {
+    // hints without events still say that not every message was looked at
+    linter(view => solDiagnostics(view.state.doc.toString(), messageTypes, fieldPaths, view.state.field(solHintsField, false)), {
       delay: 400, needsRefresh: u => u.transactions.some(t => t.effects.some(e => e.is(setSolHints))),
     }),
   ])
