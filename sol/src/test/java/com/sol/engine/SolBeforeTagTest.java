@@ -89,7 +89,30 @@ class SolBeforeTagTest {
         assertEquals(List.of(1, 2), range(r.tags().get("M")));
         assertEquals(List.of(1, 2), range(r.tags().get("MATCHED")));
         assertEquals(List.of(new ElementSpan(0, 1, 2)), r.elementSpans());
+        assertEquals(List.of(0, 3), range(r.tags().get("SEQ")));
         assertNoDerivedTags(r);
+    }
+
+    @Test
+    void seqCopiedAfterAnInsertionBeforeTheFirstEventIsWhole() {
+        SolResult r = run("match M(m)\nreplace before(M) with (n)\nreplace SUFFIX with SEQ", events("m@5 a@6"));
+
+        assertEquals(List.of("n", "m", "n", "m", "a"), names(r));
+    }
+
+    @Test
+    void anInsertionBeforeAnEmptyTagGoesInFrontOfItAndWhatFollowsIt() {
+        SolResult r = run("match Z(z)* >> A(a)* >> C(c)* >> B(b)\nreplace before(A) with (n)\nset after(A).k = 1",
+                events("b@0 d@1"));
+
+        assertEquals(List.of("n", "b", "d"), names(r));
+        assertEquals(Arrays.asList(null, 1L, 1L), dims(r, "k"));
+        assertEquals(List.of(0, 0), range(r.tags().get("Z")));
+        assertEquals(List.of(1, 1), range(r.tags().get("A")));
+        assertEquals(List.of(1, 1), range(r.tags().get("C")));
+        assertEquals(List.of(1, 2), range(r.tags().get("B")));
+        assertEquals(List.of(new ElementSpan(0, 0, 0), new ElementSpan(1, 1, 1), new ElementSpan(2, 1, 1),
+                new ElementSpan(3, 1, 2)), r.elementSpans());
     }
 
     @ParameterizedTest(name = "{0} -> kept: {1}")

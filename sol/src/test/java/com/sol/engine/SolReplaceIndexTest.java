@@ -6,7 +6,6 @@ import com.sol.parser.SolParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 
@@ -41,6 +40,7 @@ class SolReplaceIndexTest {
 
         assertEquals(List.of(expected.split(" ")), names(r));
         Tag a = r.tags().get("A");
+        assertEquals(1, a.from());
         assertEquals(length, a.length());
     }
 
@@ -52,10 +52,20 @@ class SolReplaceIndexTest {
         assertEquals(3, r.sequence().get(1).ts().getEpochSecond());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"A[]", "A[x]", "A[0", "(e)[0]", "B(e)[0]", "B(@A[])"})
-    void malformedIndexesDoNotParse(String replacement) {
-        assertThrows(SolParseException.class, () -> SolParser.parse(MATCH + "replace A with " + replacement));
+    @ParameterizedTest(name = "{0} fails at {1}")
+    @CsvSource({
+            "A[],     2",
+            "A[x],    2",
+            "A[0,     3",
+            "(e)[0],  3",
+            "B(e)[0], 4",
+            "B(@A[]), 5"})
+    void malformedIndexesDoNotParse(String replacement, int position) {
+        String before = MATCH + "replace A with ";
+
+        SolParseException e = assertThrows(SolParseException.class, () -> SolParser.parse(before + replacement));
+
+        assertEquals(before.length() + position, e.position());
     }
 
     @Test

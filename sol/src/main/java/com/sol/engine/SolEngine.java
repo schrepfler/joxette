@@ -53,6 +53,7 @@ public final class SolEngine {
         List<SolResult.ElementSpan> elementSpans = List.of();
         boolean spansHidden = false;
         boolean lastMatchSplit = false;
+        List<PatternElement> matchPattern = List.of(); // of the last match: what the state's tags come from
         int[] reach = new int[1]; // of the last match operation
         recomputeDt(input);
 
@@ -73,7 +74,7 @@ public final class SolEngine {
                 case MatchSplitOp m -> applyMatch(new MatchOp(m.pattern(), m.condition()), state, true, spansOut, reach);
                 case FilterOp f     -> applyFilter(f, state);
                 case SetOp s        -> applySet(s, state);
-                case ReplaceOp r    -> applyReplace(r, state);
+                case ReplaceOp r    -> applyReplace(r, state, matchPattern);
                 case CombineOp c    -> applyCombine(c, state);
                 case CollapseOp c   -> applyCollapse(c, state);
             };
@@ -81,7 +82,8 @@ public final class SolEngine {
                 matched = state.tags().containsKey("MATCHED") && !state.tags().get("MATCHED").isEmpty();
                 matchOperation = opIndex;
                 lastMatchSplit = op instanceof MatchSplitOp;
-                if (op instanceof MatchOp) {
+                if (op instanceof MatchOp m) {
+                    matchPattern = m.pattern();
                     // Kept as hidden tags so later operations (replace) remap them with the rest.
                     elementSpans = List.of();
                     spansHidden = true;
@@ -361,7 +363,7 @@ public final class SolEngine {
     // REPLACE
     // -----------------------------------------------------------------------
 
-    private static State applyReplace(ReplaceOp op, State state) {
+    private static State applyReplace(ReplaceOp op, State state, List<PatternElement> pattern) {
         List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
         List<Sequence> out = new ArrayList<>();
         Map<String, Tag> newTags = new LinkedHashMap<>(state.tags());
@@ -396,11 +398,16 @@ public final class SolEngine {
             int replEnd = tag.from() + replacement.size();
             int delta = replacement.size() - tag.length();
             // An empty before(X) sits where X and the tags enclosing it start: what is inserted goes in front of
-            // them. Elsewhere an insertion at a tag's start joins the tag.
+            // X. Elsewhere an insertion at a tag's start joins the tag.
             boolean inFront = op.tagName().startsWith("before(") && tag.isEmpty();
             for (var entry : newTags.entrySet()) {
                 Tag t = entry.getValue();
-                boolean stays = t.from() < tag.from() || t.from() == tag.from() && !(inFront && !t.isEmpty());
+                if (inFront && "SEQ".equals(t.name())) {
+                    entry.setValue(new Tag("SEQ", 0, newEvents.size()));
+                    continue;
+                }
+                boolean stays = t.from() < tag.from()
+                        || t.from() == tag.from() && !(inFront && followsInsertion(t, op.tagName(), pattern));
                 int from = stays ? t.from() : t.from() >= tag.to() ? t.from() + delta : replEnd;
                 int to   = t.to()   <= tag.from() ? t.to()   : t.to()   >= tag.to() ? t.to()   + delta : tag.from();
                 entry.setValue(new Tag(t.name(), from, Math.max(from, to)));
@@ -409,6 +416,26 @@ public final class SolEngine {
                 newTags.put(op.tagName(), new Tag(op.tagName(), tag.from(), tag.from() + replacement.size()));
         }
         return new State(out, newTags, nulls);
+    }
+
+    /**
+     * Whether a tag starting where events are inserted through the empty {@code before(X)} comes after them: every
+     * tag with events does, an empty one only when it is X or belongs to a pattern element at or after X's.
+     */
+    private static boolean followsInsertion(Tag t, String beforeName, List<PatternElement> pattern) {
+        if (!t.isEmpty()) return true;
+        String x = beforeName.substring("before(".length(), beforeName.length() - 1);
+        if (t.name().equals(x)) return true;
+        int xElement = elementOf(x, pattern);
+        return xElement >= 0 && elementOf(t.name(), pattern) >= xElement;
+    }
+
+    /** The pattern element a tag (or a hidden {@code #n} span) belongs to, or -1. */
+    private static int elementOf(String tagName, List<PatternElement> pattern) {
+        if (tagName.startsWith(SPAN_PREFIX)) return Integer.parseInt(tagName.substring(SPAN_PREFIX.length()));
+        for (int i = pattern.size() - 1; i >= 0; i--) // a repeated tag name means its last element
+            if (tagName.equals(pattern.get(i).tagName())) return i;
+        return -1;
     }
 
     private static List<Event> buildReplacement(ReplaceOp op, Tag tag, Sequence seq, Map<String, Tag> tags) {
