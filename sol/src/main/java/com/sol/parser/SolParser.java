@@ -332,16 +332,16 @@ public final class SolParser {
                 ts.consume("(");
                 String inner = ts.next();
                 ts.consume(")");
-                if (inner.startsWith("@")) {
+                if (inner.startsWith("@")) { // the raw token: '@x' in quotes is an event name
                     elements.add(new ReplacementElement.CopyTag(name, inner.substring(1)));
                 } else {
-                    elements.add(new ReplacementElement.NewEvent(name, inner));
+                    elements.add(new ReplacementElement.NewEvent(name, TokenStream.unquote(inner)));
                 }
             } else if (tok.equals("(")) {
                 ts.consume("(");
                 String inner = ts.next();
                 ts.consume(")");
-                elements.add(new ReplacementElement.NewEvent(null, inner));
+                elements.add(new ReplacementElement.NewEvent(null, TokenStream.unquote(inner)));
             } else {
                 // bare tag reference = copy
                 String name = ts.next();

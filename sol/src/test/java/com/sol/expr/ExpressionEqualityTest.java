@@ -22,6 +22,8 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ExpressionEqualityTest {
@@ -65,6 +67,18 @@ class ExpressionEqualityTest {
         var seq = new Sequence("s", List.of(new Event("a", Instant.EPOCH, Map.of("s", "pro"))));
         var result = SolEngine.execute(SolParser.parse("match A(a)\nset out = " + expr), seq);
         assertEquals(expected, result.sequence().dim("out"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "not A[0].missing in ('a', 'b')", "not A[0].s in (A[0].missing)", "not A[0].missing = 'x'",
+            "not A[0].missing", "-A[0].missing", "1 - -A[0].missing"})
+    void notAndMinusOfNullAreNull(String expr) {
+        var seq = new Sequence("s", List.of(new Event("a", Instant.EPOCH, Map.of("s", "pro"))));
+        var result = SolEngine.execute(SolParser.parse("match A(a)\nset out = " + expr), seq);
+        assertNull(result.sequence().dim("out"));
+        assertEquals(List.of(), result.unexpectedNulls());
+        assertFalse(matches("match A(a) if " + expr, Map.of()));
     }
 
     static Stream<Arguments> valuesEqual() {

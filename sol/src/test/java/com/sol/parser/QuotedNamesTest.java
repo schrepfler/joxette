@@ -45,6 +45,24 @@ class QuotedNamesTest {
         assertEquals(expected ? 1 : 0, result.sequence().size());
     }
 
+    @ParameterizedTest(name = "replace with {0}, match {1} -> {2}")
+    @CsvSource(delimiter = ';', quoteCharacter = '"', value = {
+            "B('x.y') ; C('x.y') ; x.y",
+            "('x.y') ; C('x.y') ; x.y",
+            "B('O''Brien') ; C('O''Brien') ; O'Brien",
+            "('O''Brien') ; C('O''Brien') ; O'Brien",
+            "B('@x') ; C('@x') ; @x",
+            "('@x') ; C('@x') ; @x",
+            // unquoted forms are unchanged: a new event, and a copy of tag A
+            "B(b) ; C(b) ; b",
+            "B(@A) ; C(a) ; a"})
+    void replacedEventsAreFoundByTheirQuotedName(String replacement, String pattern, String name) {
+        Sequence seq = new Sequence("s", List.of(new Event("a", Instant.EPOCH)));
+        var result = SolEngine.execute(SolParser.parse(
+                "match A(a)\nreplace A with " + replacement + "\nmatch " + pattern + "\nfilter MATCHED"), seq);
+        assertEquals(List.of(name), result.sequence().events().stream().map(Event::name).toList());
+    }
+
     @Test
     void namesAreStoredWithoutQuotes() {
         MatchOp m = (MatchOp) SolParser.parse("match A('x.y' | b) >> (^'O''Brien') >> 'end'").getFirst();

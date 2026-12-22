@@ -302,10 +302,12 @@ public final class ExpressionEvaluator {
         Object v = eval(operand, ctx);
         return switch (op) {
             case "not" -> switch (v) {
+                case null      -> null;
                 case Boolean b -> !b;
                 default        -> ctx.recordNull("not", "non-boolean operand");
             };
             case "-" -> switch (v) {
+                case null       -> null;
                 case Number n   -> -n.doubleValue();
                 case Duration d -> d.negated();
                 default         -> ctx.recordNull("negate", "non-numeric operand");

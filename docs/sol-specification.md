@@ -173,6 +173,8 @@ Only the **first** occurrence is matched. For all occurrences, use `match split`
 An event name that isn't a plain word, such as a topic with dots, is written in
 quotes: `match A('orders.events')`, `match A(^'x.y')`. A quote inside it is
 written twice. `'start'` and `'end'` in quotes are event names, not anchors.
+The name of a new event in `replace` is quoted the same way:
+`replace A with B('x.y')` adds an event that `match C('x.y')` finds.
 
 A tag with an empty event list, `Tag()`, is a **named wildcard**: it matches any
 event and keeps the span, so `Wander()*` names the events between two steps.
@@ -515,7 +517,8 @@ An unknown name or a value of another type is rejected (`SolParamException`).
 | `v in (a, b, …)` | `v` equals one of the listed values |
 
 **Number equality.** `=`, `!=` and `in` compare two numbers by their exact value, whatever their type: `5`, `5.0` and a
-JSON `5` are equal, and 2^53 + 1 is not 2^53. A number never equals a text (`5 = '5'` is false). This changed on
+JSON `5` are equal, and 2^53 + 1 is not 2^53. A number never equals a text (`5 = '5'` is false). This
+holds for single values: numbers inside two compared lists still compare by type as well. Number equality changed on
 2026-12-22: before, numbers of different types were never equal, so for a JSON `5` `A[0].n = 5` was false and
 `A[0].n != 5` true. A saved query that compares numbers with `=`, `!=` or `in` can give other results since
 then.
