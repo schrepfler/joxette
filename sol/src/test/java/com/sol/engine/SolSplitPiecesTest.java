@@ -202,4 +202,22 @@ class SolSplitPiecesTest {
         assertEquals(List.of(), input.dims().keySet().stream().filter(k -> k.startsWith("#")).toList());
         assertEquals(List.of(false), run("set n = 1", input).pieces().stream().map(Piece::matched).toList());
     }
+
+    /** Only a filter removes a sequence; a replace can leave it without events. */
+    @ParameterizedTest(name = "{0} over {1}")
+    @CsvSource(delimiter = '|', value = {
+            // the "Explore before or after a specific event" recipe
+            "match start >> PREFIX()* >> Target(b)\\nreplace SEQ with PREFIX >> Target | y@9 start@10 x@11 b@12 c@13 | 4 | false",
+            "match start >> PREFIX()* >> Target(b)\\nreplace SEQ with PREFIX >> Target | start@0 x@1     | 0 | false",
+            "match a\\nreplace SEQ with null\\nfilter length(SEQ) = 0                 | a@0             | 0 | false",
+            "match a\\nfilter MATCHED                                               | b@0             | 0 | true",
+            "match a\\nreplace SEQ with null\\nfilter MATCHED                        | a@0             | 0 | true",
+            "match split a\\nfilter MATCHED\\ncombine                               | a@0 b@1         | 0 | true",
+            "match split a\\nfilter SEQ.split_index = 1                              | a@0 b@1         | 1 | false"})
+    void removedSaysThatNoSequenceWasLeft(String query, String seq, int events, boolean removed) {
+        SolResult r = run(query.replace("\\n", "\n"), events(seq));
+
+        assertEquals(events, r.sequence().size());
+        assertEquals(removed, r.removed());
+    }
 }

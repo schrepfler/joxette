@@ -28,6 +28,9 @@ import java.util.Map;
  *                        {@code match split} that any attempt satisfied (all start positions, searches and
  *                        sequences; the {@code if} condition and end anchor don't lower it); 0 without a match
  *                        operation or with no sequence left to search
+ * @param removed         filters removed every sequence, so there is no result: {@code sequence()} is empty and
+ *                        {@code pieces()} means nothing. False for a sequence that only lost its events to a
+ *                        {@code replace}
  */
 public record SolResult(
         Sequence sequence,
@@ -38,8 +41,16 @@ public record SolResult(
         List<ElementSpan> elementSpans,
         List<Piece> pieces,
         List<List<ElementSpan>> occurrenceSpans,
-        int reachedElements
+        int reachedElements,
+        boolean removed
 ) {
+
+    public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
+                     List<UnexpectedNull> unexpectedNulls, int matchOperation, List<ElementSpan> elementSpans,
+                     List<Piece> pieces, List<List<ElementSpan>> occurrenceSpans, int reachedElements) {
+        this(sequence, tags, matched, unexpectedNulls, matchOperation, elementSpans, pieces, occurrenceSpans,
+                reachedElements, false);
+    }
 
     public SolResult(Sequence sequence, Map<String, Tag> tags, boolean matched,
                      List<UnexpectedNull> unexpectedNulls) {

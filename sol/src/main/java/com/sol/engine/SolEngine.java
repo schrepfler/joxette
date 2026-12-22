@@ -171,7 +171,8 @@ public final class SolEngine {
         }
 
         return new SolResult(finalSeq, visibleTags, matched, List.copyOf(state.nulls()),
-                matchOperation, elementSpans, List.copyOf(pieces), List.copyOf(occurrenceSpans), reach[0]);
+                matchOperation, elementSpans, List.copyOf(pieces), List.copyOf(occurrenceSpans), reach[0],
+                state.sequences().isEmpty());
     }
 
     // -----------------------------------------------------------------------
