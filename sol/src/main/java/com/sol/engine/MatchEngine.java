@@ -41,21 +41,27 @@ final class MatchEngine {
             Expr condition,
             int startIndex,
             EvalContext ctx) {
-        return findFirstMatch(seq, pattern, condition, startIndex, ctx).map(MatchResult::tags);
+        return findFirstMatch(seq, pattern, condition, startIndex, ctx, new int[1]).map(MatchResult::tags);
     }
 
-    /** Like {@link #findFirst}, also returning each pattern element's span. */
+    /**
+     * Like {@link #findFirst}, also returning each pattern element's span.
+     *
+     * @param reach {@code reach[0]} is raised to the largest number of leading non-anchor elements any
+     *              attempt satisfies, whether or not the match succeeds
+     */
     static Optional<MatchResult> findFirstMatch(
             Sequence seq,
             List<PatternElement> pattern,
             Expr condition,
             int startIndex,
-            EvalContext ctx) {
+            EvalContext ctx,
+            int[] reach) {
 
         int n = seq.size();
         // Try every possible start position
         for (int anchor = startIndex; anchor <= n; anchor++) {
-            Optional<MatchResult> result = tryMatch(seq, pattern, condition, anchor, ctx);
+            Optional<MatchResult> result = tryMatch(seq, pattern, condition, anchor, ctx, reach);
             if (result.isPresent()) return result;
         }
         return Optional.empty();
@@ -63,13 +69,15 @@ final class MatchEngine {
 
     /**
      * Finds all non-overlapping matches, returning each as a tag-map + the
-     * exclusive end index of the match (start of next search).
+     * exclusive end index of the match (start of next search). {@code reach} as in
+     * {@link #findFirstMatch}, over all searches.
      */
     static List<MatchOccurrence> findAll(
             Sequence seq,
             List<PatternElement> pattern,
             Expr condition,
-            EvalContext ctx) {
+            EvalContext ctx,
+            int[] reach) {
 
         List<MatchOccurrence> results = new ArrayList<>();
         int searchFrom = 0;
@@ -78,7 +86,7 @@ final class MatchEngine {
         while (searchFrom <= n) {
             boolean found = false;
             for (int anchor = searchFrom; anchor <= n; anchor++) {
-                Optional<MatchResult> result = tryMatch(seq, pattern, condition, anchor, ctx);
+                Optional<MatchResult> result = tryMatch(seq, pattern, condition, anchor, ctx, reach);
                 if (result.isPresent()) {
                     Map<String, Tag> tags = result.get().tags();
                     int end = matchedEnd(tags);
@@ -113,7 +121,8 @@ final class MatchEngine {
             List<PatternElement> pattern,
             Expr condition,
             int anchor,
-            EvalContext ctx) {
+            EvalContext ctx,
+            int[] reach) {
 
         // Filter to non-anchor elements only (START/END anchors are position checks)
         List<PatternElement> elems = new ArrayList<>();
@@ -129,7 +138,7 @@ final class MatchEngine {
 
         Map<String, Tag> tags = new LinkedHashMap<>();
         List<SolResult.ElementSpan> spans = new ArrayList<>();
-        int pos = matchElements(seq, elems, elemIndex, 0, anchor, tags, spans, ctx);
+        int pos = matchElements(seq, elems, elemIndex, 0, anchor, tags, spans, ctx, reach);
 
         if (pos < 0) return Optional.empty();
         if (needEnd && pos != seq.size()) return Optional.empty();
@@ -165,8 +174,10 @@ final class MatchEngine {
             int pos,
             Map<String, Tag> tags,
             List<SolResult.ElementSpan> spans,
-            EvalContext ctx) {
+            EvalContext ctx,
+            int[] reach) {
 
+        reach[0] = Math.max(reach[0], elemIdx); // entering element k means the k before it are satisfied
         if (elemIdx == elems.size()) return pos; // all elements consumed
 
         PatternElement elem = elems.get(elemIdx);
@@ -187,7 +198,7 @@ final class MatchEngine {
                 Map<String, Tag> attempt = new LinkedHashMap<>(tags);
                 addTag(attempt, elem, pos, count);
                 List<SolResult.ElementSpan> spanAttempt = withSpan(spans, elemIndex.get(elemIdx), pos, count);
-                int next = matchElements(seq, elems, elemIndex, elemIdx + 1, pos + count, attempt, spanAttempt, ctx);
+                int next = matchElements(seq, elems, elemIndex, elemIdx + 1, pos + count, attempt, spanAttempt, ctx, reach);
                 if (next >= 0) { tags.putAll(attempt); spans.clear(); spans.addAll(spanAttempt); return next; }
             }
         } else {
@@ -198,7 +209,7 @@ final class MatchEngine {
                 Map<String, Tag> attempt = new LinkedHashMap<>(tags);
                 addTag(attempt, elem, pos, count);
                 List<SolResult.ElementSpan> spanAttempt = withSpan(spans, elemIndex.get(elemIdx), pos, count);
-                int next = matchElements(seq, elems, elemIndex, elemIdx + 1, pos + count, attempt, spanAttempt, ctx);
+                int next = matchElements(seq, elems, elemIndex, elemIdx + 1, pos + count, attempt, spanAttempt, ctx, reach);
                 if (next >= 0) { tags.putAll(attempt); spans.clear(); spans.addAll(spanAttempt); return next; }
             }
         }
