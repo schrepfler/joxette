@@ -84,7 +84,7 @@ class SolHintsServiceTest {
     }
 
     private SolHintsService service(Duration timeout, long batchBytes) {
-        return new SolHintsService(executor, indexFields, config, timeout, batchBytes);
+        return new SolHintsService(executor, indexFields, config, timeout, batchBytes, 0);
     }
 
     private SolHints hints(Instant from, Instant to) throws Exception {
@@ -271,6 +271,81 @@ class SolHintsServiceTest {
     @Test
     void anUnknownTypeIsNotFound() {
         assertThatThrownBy(() -> service(TIMEOUT, 1000).hints("nope", null, null)).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    /** One data file per call: an event of its own, {@code minutes} after the first, messages and recording alike. */
+    private void file(String type, int minutes) throws Exception {
+        row("e1", type, "t", offset++, T0.plusSeconds(60L * minutes), R0.plusSeconds(60L * minutes), "{\"a\":1}");
+        DuckDBTestSupport.flushInlinedData(duckDB);
+    }
+
+    private SolHints limited(int maxFiles, Instant from, Instant to) throws Exception {
+        return new SolHintsService(executor, indexFields, config, TIMEOUT, SolHintsService.BATCH_BYTES, maxFiles).hints(TYPE, from, to);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2,2", "3,", "4,", "0,"})
+    void onlyTheMostRecentlyRecordedFilesAreRead(int maxFiles, Integer read) throws Exception {
+        for (int i = 0; i < 3; i++) file("ev" + i, i);
+
+        SolHints h = limited(maxFiles, null, null);
+
+        assertThat(names(h)).isEqualTo(read == null ? List.of("ev2", "ev1", "ev0") : List.of("ev2", "ev1"));
+        assertThat(h.recordedFrom()).isEqualTo(read == null ? null : R0.plusSeconds(60));
+    }
+
+    @Test
+    void filesOutsideTheWindowDontCount() throws Exception {
+        for (int i = 0; i < 5; i++) file("ev" + i, i);
+
+        SolHints h = limited(2, T0, T0.plusSeconds(60));
+        assertThat(names(h)).containsExactly("ev1", "ev0");
+        assertThat(h.recordedFrom()).isNull();
+
+        h = limited(2, T0.plusSeconds(60), T0.plusSeconds(180));
+        assertThat(names(h)).containsExactly("ev3", "ev2");
+        assertThat(h.recordedFrom()).isEqualTo(R0.plusSeconds(120));
+    }
+
+    @Test
+    void anotherTypesFilesDontCount() throws Exception {
+        DuckDBTestSupport.createEntityTable(duckDB, "user");
+        for (int i = 0; i < 3; i++) {
+            DuckDBTestSupport.insertEntityRow(duckDB, "user", "u", 0, "login", "t", 0, i, T0, R0.plusSeconds(i), "k", "{}".getBytes());
+            DuckDBTestSupport.flushInlinedData(duckDB);
+        }
+        file("ev0", 0);
+        file("ev1", 1);
+
+        assertThat(limited(2, null, null).recordedFrom()).isNull();
+        assertThat(names(limited(2, null, null))).containsExactly("ev1", "ev0");
+    }
+
+    @Test
+    void filesRecordedAtTheSameTimeAreAllRead() throws Exception {
+        for (int i = 0; i < 4; i++) file("ev" + i, 0);
+
+        SolHints h = limited(2, null, null);
+
+        assertThat(names(h)).containsExactly("ev0", "ev1", "ev2", "ev3");
+        assertThat(h.recordedFrom()).isEqualTo(R0);
+    }
+
+    @Test
+    void messagesNotYetInAFileAreRead() throws Exception {
+        for (int i = 0; i < 3; i++) file("ev" + i, i);
+        row("e1", "inlined", "t", offset++, T0.plusSeconds(600), R0.plusSeconds(600), "{\"b\":1}");
+
+        assertThat(names(limited(1, null, null))).containsExactly("inlined", "ev2");
+    }
+
+    @Test
+    void withoutReadableStatisticsThereIsNoLimit() throws Exception {
+        try (Connection plain = java.sql.DriverManager.getConnection("jdbc:duckdb:");
+             StreamQueryExecutor noLake = new StreamQueryExecutor(plain, TIMEOUT, 1)) {
+            assertThat(HintsCutoff.find(noLake, "lake.main.entity_order", null, null, 1,
+                    com.joxette.timeline.Deadline.in(TIMEOUT))).isNull();
+        }
     }
 
     @Test

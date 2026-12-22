@@ -1696,11 +1696,21 @@ public class JoxetteProperties {
          * the JVM's max heap. Default 256 MB.
          */
         private DataSize previewCacheMaxBytes = DataSize.ofMegabytes(256);
+        /**
+         * Most data files the editor's field hints read, the most recently recorded ones; {@code 0} = no limit. Embedded
+         * catalog only. Default 1000.
+         */
+        private int hintsMaxFiles = 1000;
 
         public Duration getPreviewCacheMaxAge() { return previewCacheMaxAge; }
         public void setPreviewCacheMaxAge(Duration previewCacheMaxAge) { this.previewCacheMaxAge = previewCacheMaxAge; }
         public DataSize getPreviewCacheMaxBytes() { return previewCacheMaxBytes; }
         public void setPreviewCacheMaxBytes(DataSize previewCacheMaxBytes) { this.previewCacheMaxBytes = previewCacheMaxBytes; }
+        public int getHintsMaxFiles() { return hintsMaxFiles; }
+        public void setHintsMaxFiles(int hintsMaxFiles) {
+            if (hintsMaxFiles < 0) throw new IllegalArgumentException("joxette.sol.hints-max-files must be >= 0 (0 = no limit), got " + hintsMaxFiles);
+            this.hintsMaxFiles = hintsMaxFiles;
+        }
     }
 
     public Sol getSol() { return sol; }

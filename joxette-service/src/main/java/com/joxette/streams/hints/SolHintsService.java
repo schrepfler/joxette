@@ -2,6 +2,8 @@ package com.joxette.streams.hints;
 
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.UpstreamUnavailableException;
+import com.joxette.config.JoxetteProperties;
+import com.joxette.db.CatalogBackend;
 import com.joxette.management.ConfigRepository;
 import com.joxette.streams.SolIndexFields;
 import com.joxette.streams.StreamSequenceLoader;
@@ -30,7 +32,10 @@ import java.util.function.ToLongFunction;
  * Field hints for the SOL editor: the newest {@link #PER_EVENT} messages of each of the {@link #MAX_EVENTS} events with
  * the newest messages, read into {@link FieldHintSampler}s.
  *
- * <p>The first statement picks the messages on the narrow columns only, one row per Kafka position (the latest recorded
+ * <p>A lake may have any number of files, so at most {@code joxette.sol.hints-max-files} of them are read, the most
+ * recently recorded ones ({@link HintsCutoff}); {@link SolHints#recordedFrom} says so.
+ *
+ * <p>The first of the other statements picks the messages on the narrow columns only, one row per Kafka position (the latest recorded
  * copy, as SOL sees it, so copies don't use up the {@link #PER_EVENT}), and joins back for the size of each value. The
  * values are then read in statements of at most {@link #BATCH_BYTES}, since the driver holds a statement's whole result in
  * memory; messages over {@link #MAX_MESSAGE_BYTES} are never read. Everything runs on the hints' own two
@@ -63,20 +68,26 @@ public class SolHintsService {
     private final ConfigRepository config;
     private final Duration timeout;
     private final long batchBytes;
+    /** 0 = no limit. */
+    private final int maxFiles;
 
     @Autowired
     public SolHintsService(@Qualifier("solHintsQueryExecutor") StreamQueryExecutor executor, SolIndexFields indexFields,
-                           ConfigRepository config) {
-        this(executor, indexFields, config, StreamLimits.QUERY_TIMEOUT, BATCH_BYTES);
+                           ConfigRepository config, JoxetteProperties properties) {
+        this(executor, indexFields, config, StreamLimits.QUERY_TIMEOUT, BATCH_BYTES,
+                // the file statistics are read by the embedded catalog's table names
+                CatalogBackend.detect(properties.getCatalog().getPath()) == CatalogBackend.EMBEDDED_DUCKDB
+                        ? properties.getSol().getHintsMaxFiles() : 0);
     }
 
     SolHintsService(StreamQueryExecutor executor, SolIndexFields indexFields, ConfigRepository config,
-                    Duration timeout, long batchBytes) {
+                    Duration timeout, long batchBytes, int maxFiles) {
         this.executor = executor;
         this.indexFields = indexFields;
         this.config = config;
         this.timeout = timeout;
         this.batchBytes = batchBytes;
+        this.maxFiles = maxFiles;
     }
 
     /** The window {@code [from, to]} on the Kafka timestamp is inclusive, as the preview's; either end may be null. */
@@ -87,9 +98,10 @@ public class SolHintsService {
         Deadline deadline = Deadline.in(timeout);
         // asked first: the executor logs a failed statement, and a type nothing was recorded for yet is no failure
         if (!exists(table, deadline)) return new SolHints(PER_EVENT, List.of(), false);
+        Instant recordedFrom = maxFiles > 0 ? HintsCutoff.find(executor, table, from, to, maxFiles, deadline) : null;
         Picks picks;
         try {
-            picks = pick(table, from, to, deadline);
+            picks = pick(table, from, to, recordedFrom, deadline);
         } catch (UpstreamUnavailableException e) {
             // dropped since
             if (StreamSequenceLoader.isMissingTable(e)) return new SolHints(PER_EVENT, List.of(), false);
@@ -115,7 +127,7 @@ public class SolHintsService {
             start = end;
         }
         finish(picks, samplers, done, samplers.length);
-        return new SolHints(PER_EVENT, List.of(done), picks.cut());
+        return new SolHints(PER_EVENT, List.of(done), picks.cut(), recordedFrom);
     }
 
     private boolean exists(String table, Deadline deadline) {
@@ -142,10 +154,10 @@ public class SolHintsService {
         return end;
     }
 
-    private Picks pick(String table, Instant from, Instant to, Deadline deadline) {
+    private Picks pick(String table, Instant from, Instant to, Instant recordedFrom, Deadline deadline) {
         List<Object> binds = new ArrayList<>();
-        String messagesWindow = window("", from, to, binds);
-        String valuesWindow = window("t.", from, to, binds);   // again on the join, so it prunes files there too
+        String messagesWindow = window("", from, to, recordedFrom, binds);
+        String valuesWindow = window("t.", from, to, recordedFrom, binds);   // again on the join, so it prunes files there too
         String sql = """
                 WITH messages AS (
                     SELECT topic, kafka_partition, kafka_offset,
@@ -231,7 +243,7 @@ public class SolHintsService {
         return Instant.EPOCH.plus(epochMicros, ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
     }
 
-    private static String window(String alias, Instant from, Instant to, List<Object> binds) {
+    private static String window(String alias, Instant from, Instant to, Instant recordedFrom, List<Object> binds) {
         String sql = "";
         if (from != null) {
             sql += " AND " + alias + "kafka_timestamp >= ?";
@@ -240,6 +252,10 @@ public class SolHintsService {
         if (to != null) {
             sql += " AND " + alias + "kafka_timestamp <= ?";
             binds.add(to.atOffset(ZoneOffset.UTC));
+        }
+        if (recordedFrom != null) {
+            sql += " AND " + alias + "recorded_at >= ?";
+            binds.add(recordedFrom.atOffset(ZoneOffset.UTC));
         }
         return sql;
     }

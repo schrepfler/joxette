@@ -3,6 +3,7 @@ package com.joxette.streams.hints;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -12,15 +13,25 @@ import java.util.List;
  * @param sampledPerEvent most messages read per event
  * @param events          the events with the newest messages first
  * @param eventsCut       there are more events than returned
+ * @param recordedFrom    only messages recorded at or after this were looked at, as the lake has more files than one request
+ *                        reads; null when all of the window's were
  */
 @Schema(description = "Fields seen in the newest messages of each event of an entity type")
 public record SolHints(
         @Schema(description = "Most messages read per event") int sampledPerEvent,
         @Schema(description = "At most 50 events, the ones with the newest messages first") List<EventHints> events,
-        @Schema(description = "There are more events than returned") boolean eventsCut) {
+        @Schema(description = "There are more events than returned") boolean eventsCut,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(description = "Only messages recorded at or after this were looked at, because the lake has more files "
+                + "than one request reads; absent when all of the window's messages were", nullable = true) Instant recordedFrom) {
 
     public SolHints {
         events = List.copyOf(events);
+    }
+
+    /** Hints from every message of the window. */
+    public SolHints(int sampledPerEvent, List<EventHints> events, boolean eventsCut) {
+        this(sampledPerEvent, events, eventsCut, null);
     }
 
     /** @param name the event's name in SOL: the message type, else the topic */
