@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SolGroupRow } from '../../api/client'
-import { groupText, measureText, percentText, sortGroups, type SortKey } from './groupTable'
+import { groupText, measureText, percentText, sortGroups, type SortKey } from './groupRows'
 import { groupRow } from './testFixtures'
 
 describe('groupText', () => {

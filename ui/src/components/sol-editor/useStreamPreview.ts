@@ -46,6 +46,8 @@ export interface StreamPreviewState {
   pagesLoaded: number
   /** Loads pages one after another until `min(pages, 20)` are loaded or the last page is reached. */
   restore(pages: number): Promise<void>
+  /** Ends a running `restore` after the page in flight; another `restore` goes on from there. */
+  stopRestore(): void
   /** Ctrl/Cmd-Enter: skip the debounce, or reload an unchanged query from page 1. */
   runNow(): void
 }
@@ -156,7 +158,7 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
 
   const latest = useRef(q)
   latest.current = q
-  // bumped on unmount and on a key change: a running restore stops (its pending page is cancelled with the observer)
+  // bumped on unmount, on a key change and by stopRestore: a running restore stops (its pending page is cancelled with the observer)
   const restoreToken = useRef(0)
   useEffect(() => () => { restoreToken.current++ }, [keyHash])
 
@@ -179,6 +181,8 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
       cur = await cur.fetchNextPage({ cancelRefetch: false })
     }
   }, [])
+
+  const stopRestore = useCallback(() => { restoreToken.current++ }, [])
 
   const keyRef = useRef(queryKey)
   keyRef.current = queryKey
@@ -213,6 +217,7 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
     retryMore: fetchMore,
     pagesLoaded,
     restore,
+    stopRestore,
     runNow,
   }
 }

@@ -536,6 +536,19 @@ test('table: groups, sorting, scanning more, and a reload that keeps group and m
   await expect(page.getByRole('combobox', { name: 'Group by' })).toHaveValue('plan')
   expect(await pageOverflow()).toEqual([0, 0])
 
+  // The arrow has its own slot: beside its title, never touching it, and sorting doesn't move a column.
+  const widths = () => table.getByRole('columnheader').evaluateAll((hs) => hs.map((h) => h.getBoundingClientRect().width))
+  const before = await widths()
+  for (const i of [0, 4, 1]) {
+    await table.getByRole('columnheader').nth(i).getByRole('button').click()
+    expect(await widths()).toEqual(before)
+  }
+  const gap = await table.getByRole('columnheader', { name: 'Sequences' }).getByRole('button').evaluate((b) => {
+    const text = (el: Element) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect() }
+    return text(b.children[1]).left - text(b.children[0]).right
+  })
+  expect(gap).toBeGreaterThanOrEqual(3)
+
   await page.getByRole('columnheader', { name: 'Matched' }).getByRole('button').click()
   await expect(names).toHaveText(['All', 'free', 'pro', '(none)'])
   await expect(page.getByRole('columnheader', { name: 'Matched' })).toHaveAttribute('aria-sort', 'descending')

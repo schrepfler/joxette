@@ -2,8 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { SolGroupsResult } from '../../api/client'
-// with its extension: on a case-insensitive disk './GroupTable' is groupTable.ts
-import { GroupTable } from './GroupTable.tsx'
+import { GroupTable } from './GroupTable'
 import { groupRow, groupsResult } from './testFixtures'
 
 afterEach(cleanup)
@@ -25,7 +24,6 @@ describe('GroupTable', () => {
       ['free', '170', '34%', '21%', '3h02m', '4m10s'],
       ['(none)', '20', '4%', '0%', '12s', '12s'],
     ])
-    expect(screen.queryByText('Sorting covers the 200 largest groups')).toBeNull()
   })
 
   it('shows Sum and Average only with a measure', () => {
@@ -72,7 +70,6 @@ describe('GroupTable', () => {
     sortBy('Median recorded')
     expect(ariaSort('Median recorded')).toBe('descending')
     expect(names()).toEqual(['All', 'free', 'pro', '(none)', 'Other (1,234 values)'])
-    expect(screen.getByText('Sorting covers the 200 largest groups')).toBeTruthy()
   })
 
   it('goes back to the default order when the sorted column goes', () => {

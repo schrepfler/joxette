@@ -27,13 +27,15 @@ export interface SolGroupsState {
   loading: boolean
   /** Why the current request failed. */
   error: PreviewError | null
-  /** `result` answers another request than the current one, apart from how many sequences it scans. */
+  /** `result` is from before a reload, or answers another request apart from how many sequences it scans. */
   stale: boolean
   /** More can be scanned after `result`; stays true while that loads. */
   canScanMore: boolean
   scanMore(): void
   /** Sends the current request again. */
   retry(): void
+  /** Drops every cached answer, whatever its group, measure or extent; the current one loads again once enabled. */
+  reload(): void
 }
 
 /**
@@ -85,7 +87,8 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
   }, [active, queryClient, queryKey])
 
   // kept here: TanStack drops placeholder data once the new key has failed
-  const answerHash = hashKey([scanHash, groupBy ?? null, measure ?? null])
+  const [reloads, setReloads] = useState(0)
+  const answerHash = hashKey([scanHash, groupBy ?? null, measure ?? null, reloads])
   const shown = useRef<{ entityType: string; answerHash: string; result: SolGroupsResult } | null>(null)
   if (q.data) shown.current = { entityType, answerHash, result: q.data }
   const last = shown.current?.entityType === entityType ? shown.current : null
@@ -102,5 +105,10 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
   }
   const { refetch } = q
   const retry = useCallback(() => { void refetch() }, [refetch])
-  return { result, loading, error, stale, canScanMore, scanMore, retry }
+  const reload = useCallback(() => {
+    // with the reset, so `result` counts as old until a new answer is there, also when that fails
+    setReloads((n) => n + 1)
+    void queryClient.resetQueries({ queryKey: ['sol-groups'] })
+  }, [queryClient])
+  return { result, loading, error, stale, canScanMore, scanMore, retry, reload }
 }

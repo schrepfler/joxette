@@ -26,7 +26,7 @@ import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule,
 import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { GroupPickers, GroupsPanel, HIGHLIGHT_OFF } from './TableTab'
-import { numberText } from './groupTable'
+import { numberText } from './groupRows'
 import { TimingPanel } from './TimingPanel'
 import { useSolGroups } from './useSolGroups'
 import { useStreamPreview } from './useStreamPreview'
@@ -235,9 +235,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
     groupBy: url.group, measure: url.measure, enabled: onTable,
   })
-  /** Ctrl/Cmd-Enter: an unchanged text reloads the open table with the preview (a changed one is a new request anyway). */
+  /** Ctrl/Cmd-Enter: an unchanged text reloads the preview, and with it every table, open or cached. */
   const run = () => {
-    if (onTable && query.trim() !== '' && query === preview.debouncedQuery) groups.retry()
+    if (query.trim() !== '' && query === preview.debouncedQuery) groups.reload()
     runNow()
   }
 
@@ -248,25 +248,34 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const lastTop = useRef<number | null>(null)
   const lastScrollKey = useRef<string | null>(null)
   const restoreStarted = useRef(false)
-  /** The query object an editor opened on Table started with: the link's pages are restored only for that one. */
+  /** The query object Table was opened with before the pages were restored: the link's pages are restored only for that one. */
   const linkedKey = useRef<string | null>(null)
-  const { pagesLoaded, restore } = preview
+  /** Bumped when Table stops a restore, whose end then doesn't count: `restoring` holds until the rest is loaded. */
+  const restoreRun = useRef(0)
+  const { pagesLoaded, restore, stopRestore } = preview
   useEffect(() => {
-    if (restoreStarted.current || pagesLoaded < 1) return
-    // the Table tab shows no rows: they are restored when another tab opens
+    if (!restoring || pagesLoaded < 1) return
+    // the Table tab shows no rows: they are restored (or the rest of them) when another tab opens
     if (onTable) {
       linkedKey.current ??= autoKey
+      if (restoreStarted.current) {
+        restoreStarted.current = false
+        restoreRun.current++
+        stopRestore()
+      }
       return
     }
+    if (restoreStarted.current) return
     restoreStarted.current = true
     if (linkedKey.current !== null && linkedKey.current !== autoKey) {
       initialPages.current = 1
       scrollApplied.current = true
     }
     // restore() stops by itself on unmount or a key change; a state update after unmount is a no-op
-    void restore(initialPages.current).finally(() => setRestoring(false))
+    const run = restoreRun.current
+    void restore(initialPages.current).finally(() => { if (restoreRun.current === run) setRestoring(false) })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pagesLoaded, restore, onTable])
+  }, [restoring, pagesLoaded, restore, stopRestore, onTable])
   useEffect(() => {
     if (restoring || pagesLoaded < 1) return
     setUrl((s) => (s.pages === pagesLoaded ? s : { ...s, pages: pagesLoaded }))

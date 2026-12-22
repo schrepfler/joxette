@@ -2,9 +2,8 @@ import { useMemo, useState, type CSSProperties } from 'react'
 import type { SolGroupRow, SolGroupsResult } from '../../api/client'
 import {
   MATCHED_GROUP, groupText, measureText, medianText, numberText, percentText, sortGroups, type SortDir, type SortKey,
-} from './groupTable'
+} from './groupRows'
 
-export const SORT_NOTE = 'Sorting covers the 200 largest groups'
 /** The order the server sends. */
 const DEFAULT_SORT: { key: SortKey; dir: SortDir } = { key: 'units', dir: 'descending' }
 
@@ -39,7 +38,7 @@ const head: CSSProperties = {
   position: 'sticky', top: 0, zIndex: 1, background: 'var(--surface-paper)', whiteSpace: 'normal', verticalAlign: 'bottom',
 }
 const headButton: CSSProperties = {
-  display: 'flex', alignItems: 'flex-end', width: '100%', font: 'inherit', fontWeight: 600, textAlign: 'inherit', padding: 0, border: 0,
+  display: 'flex', alignItems: 'flex-end', gap: 4, width: '100%', font: 'inherit', fontWeight: 600, textAlign: 'inherit', padding: 0, border: 0,
   background: 'none', color: 'inherit', cursor: 'pointer',
 }
 const headTitle: CSSProperties = { minWidth: 0, maxWidth: 140, overflowWrap: 'break-word' }
@@ -61,7 +60,8 @@ export function GroupTable({ result, dimmed }: { result: SolGroupsResult; dimmed
     // the first click shows the largest first, but names from A
     const first: SortDir = key === 'value' ? 'ascending' : 'descending'
     const dir: SortDir = !active ? first : sort.dir === 'ascending' ? 'descending' : 'ascending'
-    const arrow = <span aria-hidden style={{ flex: 'none', width: 14 }}>{active ? (sort.dir === 'ascending' ? '▲' : '▼') : ''}</span>
+    // every header keeps the slot, so sorting changes no width
+    const arrow = <span aria-hidden style={{ flex: 'none', width: 10, fontSize: 9, textAlign: 'center' }}>{active ? (sort.dir === 'ascending' ? '▲' : '▼') : ''}</span>
     return (
       <th key={key} scope="col" aria-sort={active ? sort.dir : undefined}
         style={{ ...(key === 'value' ? nameCell : cell), ...head, ...(key === 'value' ? { zIndex: 2 } : {}) }}>
@@ -93,7 +93,6 @@ export function GroupTable({ result, dimmed }: { result: SolGroupsResult; dimmed
           {other && row('other', `Other (${numberText(otherValues)} values)`, other, { fontWeight: 400, color: 'var(--ink-secondary)' })}
         </tbody>
       </table>
-      {other && <p style={{ margin: 0, padding: '4px 10px', fontSize: 12, color: 'var(--ink-secondary)' }}>{SORT_NOTE}</p>}
     </div>
   )
 }
