@@ -55,8 +55,17 @@ public record SolResult(
      * Events {@code [from, to)} of {@link #sequence()} that were one piece of a {@code match split},
      * with that piece's sequence dims (hidden {@code #} dims excluded): the union of its
      * sub-sequences' dims, the match's winning over the run before it.
+     *
+     * <p>{@code matched}: the piece holds a match of the last {@code match} / {@code match split} that looked
+     * at it (a later {@code replace} or {@code combine} keeps it). Where no split survives, the single piece
+     * is matched when {@link SolResult#matched()} is true or any final sequence holds a match, so it can be
+     * true while {@code matched()} is false.
      */
-    public record Piece(int from, int to, Map<String, Object> dims) {}
+    public record Piece(int from, int to, Map<String, Object> dims, boolean matched) {
+        public Piece(int from, int to, Map<String, Object> dims) {
+            this(from, to, dims, false);
+        }
+    }
 
     /**
      * The events one pattern element matched: {@code element} indexes the match

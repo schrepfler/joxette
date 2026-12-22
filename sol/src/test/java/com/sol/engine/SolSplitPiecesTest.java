@@ -2,6 +2,7 @@ package com.sol.engine;
 
 import com.sol.engine.SolResult.ElementSpan;
 import com.sol.engine.SolResult.Piece;
+import com.sol.model.Sequence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -57,7 +58,7 @@ class SolSplitPiecesTest {
     void noSplitGivesOnePieceWithTheFinalDims() {
         SolResult r = run("match A(a)\nset tagged = 1", events(XABXABX));
 
-        assertEquals(List.of(new Piece(0, 7, r.sequence().dims())), r.pieces());
+        assertEquals(List.of(new Piece(0, 7, r.sequence().dims(), true)), r.pieces());
         assertEquals(1L, ((Number) r.pieces().getFirst().dims().get("tagged")).longValue());
         assertEquals(List.of(), r.occurrenceSpans());
     }
@@ -66,7 +67,7 @@ class SolSplitPiecesTest {
     void combineAfterSplitGivesOnePiece() {
         SolResult r = run(SPLIT_AB + "\ncombine total = SEQ.split_count", events(XABXABX));
 
-        assertEquals(List.of(new Piece(0, 7, r.sequence().dims())), r.pieces());
+        assertEquals(List.of(new Piece(0, 7, r.sequence().dims(), true)), r.pieces());
         assertEquals(2L, ((Number) r.sequence().dim("total")).longValue());
     }
 
@@ -167,5 +168,38 @@ class SolSplitPiecesTest {
 
         assertEquals(matched, r.matched());
         assertEquals(matched, !r.occurrenceSpans().isEmpty());
+    }
+
+    private static final String XABCBY = "x@0 a@1 b@2 c@3 b@4 y@5";
+
+    @ParameterizedTest(name = "{0} over {1} -> {2}")
+    @CsvSource(delimiter = '|', value = {
+            "match split b                          | x@0 a@1 b@2 c@3 b@4 y@5 | true true false",
+            "match a >> b                           | x@0 a@1 b@2 c@3 b@4 y@5 | true",
+            "match z                                | x@0 a@1 b@2 c@3 b@4 y@5 | false",
+            "set n = 1                              | x@0 a@1 b@2 c@3 b@4 y@5 | false",
+            "match split b\\nmatch c                 | x@0 a@1 b@2 c@3 b@4 y@5 | false true false",
+            "match split b\\nreplace b with q        | x@0 a@1 b@2 c@3 b@4 y@5 | true true false",
+            "match split b\\ncombine                 | x@0 a@1 b@2 c@3 b@4 y@5 | true",
+            // matched() reflects only the last sequence, the combined piece any of them
+            "match split b\\nmatch a\\ncombine        | x@0 a@1 b@2 c@3 b@4 y@5 | true",
+            // a match of no events is no match, as for matched()
+            "match Z(z)*                            | x@0 a@1 b@2 c@3 b@4 y@5 | false"})
+    void piecesSayWhetherTheyMatched(String query, String seq, String matched) {
+        SolResult r = run(query.replace("\\n", "\n"), events(seq));
+
+        assertEquals(Stream.of(matched.split(" ")).map(Boolean::valueOf).toList(),
+                r.pieces().stream().map(Piece::matched).toList());
+        for (Piece p : r.pieces())
+            assertTrue(p.dims().keySet().stream().noneMatch(k -> k.startsWith("#")), p.dims().toString());
+    }
+
+    @Test
+    void matchMarksDoNotSurviveOnTheInput() {
+        Sequence input = events(XABCBY);
+        run("match a\nfilter false", input);
+
+        assertEquals(List.of(), input.dims().keySet().stream().filter(k -> k.startsWith("#")).toList());
+        assertEquals(List.of(false), run("set n = 1", input).pieces().stream().map(Piece::matched).toList());
     }
 }
