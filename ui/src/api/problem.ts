@@ -1,3 +1,5 @@
+import type { SolParam } from '../components/sol-editor/solParams'
+
 /** An RFC 7807 problem body as `GlobalExceptionHandler` writes it (docs/error-handling.md). */
 export interface ProblemBody {
   type?: string
@@ -15,6 +17,8 @@ export interface ProblemBody {
   position?: number
   /** On ERR_SOL_PARAM: the offending parameter name. */
   param?: string
+  /** On ERR_SOL_PARAM: the query's declared parameters. */
+  params?: SolParam[]
   errors?: { field: string; message: string }[]
 }
 

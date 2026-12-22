@@ -1,8 +1,8 @@
 // The replay-stream editor: SOL text on the left with its sequence model, the live preview
 // (ordinal sequence canvas + replay totals) on the right. Every behaviour change edits the SOL text.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useRouter } from '@tanstack/react-router'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   cassettesApi, streamsApi, type CreateStreamRequest, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
 } from '../../api/client'
@@ -18,11 +18,13 @@ import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { elementRefFor, isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
+import { ParametersPanel } from './ParametersPanel'
 import { PreviewFooter } from './PreviewFooter'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
-import { isRefusal, patternEvent, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
+import { declaredParams, isRefusal, patternEvent, renameTag, setDefaultsEdit, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
+import { changedValues, keepFitting, withTextDefaults, type ParamDrafts, type SolParam } from './solParams'
 import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { GroupPickers, GroupsPanel, HIGHLIGHT_OFF } from './TableTab'
@@ -215,11 +217,16 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     }
   }, [router, setUrl])
 
+  // Parameter values tried here: never in the text, the URL or the saved stream.
+  const [drafts, setDrafts] = useState<ParamDrafts>({})
+  const inText = useMemo(() => declaredParams(query), [query])
+  const { values, invalid } = useMemo(() => changedValues(drafts, inText), [drafts, inText])
+
   // Window and message types come from the saved stream, not the URL; a change of them is a new key (page 1).
   const preview = useStreamPreview({
     entityType, query, speed, includeUnmatched: url.unmatched,
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
-    enabled: true,
+    params: values, enabled: true, hold: invalid,
   })
   const { resultQuery, pending, error, errorQuery, moreError, runNow } = preview
   // Every loaded page's rows under the last page's totals: row indices stay stable as pages are appended.
@@ -229,14 +236,47 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
 
   // ---- the Table tab: its own scan, only while it is open ----
   const onTable = tab === 'table'
-  const groups = useSolGroups({
-    entityType, query: preview.debouncedQuery, speed,
+  const answered = useSolGroups({
+    entityType, query: preview.debouncedQuery, params: preview.debouncedParams, speed,
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
     groupBy: url.group, measure: url.measure, enabled: onTable,
   })
+  // a parameter problem of older text or values is moot, as in the preview
+  const groups = preview.newer && answered.error?.code === 'ERR_SOL_PARAM' ? { ...answered, error: null } : answered
+
+  // ---- parameters: values whose name or type is gone from the query are dropped ----
+  const params = useMemo(() => withTextDefaults(preview.params, inText), [preview.params, inText])
+  /** The request that dropping values led to: a problem of that one is an error, not another try. */
+  const recovery = useRef<string | null>(null)
+  const dropUnfit = (declared: SolParam[]) => {
+    const kept = keepFitting(drafts, declared)
+    if (Object.keys(kept).length === Object.keys(drafts).length) return
+    recovery.current = hashKey([query, changedValues(kept, inText).values])
+    setDrafts(kept)
+  }
+  // The preview and the groups can both be refused for one change; either drops the same values, so each asks once more.
+  // Newer text or values are judged by their own answer. Layout effects: the problem isn't painted before it is handled.
+  const { newer, requestKey } = preview
+  const previewProblem = preview.error?.params
+  const groupsProblem = groups.error?.params
+  useLayoutEffect(() => {
+    const declared = previewProblem ?? groupsProblem
+    if (declared && !newer && requestKey !== recovery.current) dropUnfit(declared)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewProblem, groupsProblem, newer, requestKey])
+  useLayoutEffect(() => {
+    if (!newer && !pending && error === null && preview.pagesLoaded > 0) dropUnfit(preview.params)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview.params, newer, pending, error])
+  const defaultsEdit = useMemo(() => setDefaultsEdit(query, values), [query, values])
+  const setDefaults = () => {
+    if (isRefusal(defaultsEdit)) return
+    editorRef.current?.apply(defaultsEdit.changes)
+    setDrafts({})
+  }
   /** Ctrl/Cmd-Enter: an unchanged text reloads the preview, and with it every table, open or cached. */
   const run = () => {
-    if (query.trim() !== '' && query === preview.debouncedQuery) groups.reload()
+    if (query.trim() !== '' && !newer) groups.reload()
     runNow()
   }
 
@@ -305,14 +345,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // Requests started without a user scroll (the first page, a row-less page's continuation, filling the viewport)
   // count per query object; after AUTO_REQUESTS the editor stops and offers "Keep scanning". A user scroll to the end
   // always loads, and starts the count again, as does the button or a new query object.
-  // keyed on the text the preview runs (after its debounce): typing and undoing a character is no new query object
-  const autoKey = JSON.stringify([entityType, preview.debouncedQuery, speed, url.unmatched, source?.from ?? null,
+  // keyed on the text and values the preview runs (after their debounce): typing and undoing a character is no new query object
+  const autoKey = JSON.stringify([entityType, requestKey, speed, url.unmatched, source?.from ?? null,
     source?.to ?? null, source?.messageTypes ?? null])
   const autoCount = useRef({ key: autoKey, n: 1 })
   const [autoStopped, setAutoStopped] = useState<string | null>(null)
   if (autoCount.current.key !== autoKey) autoCount.current = { key: autoKey, n: 1 }
   // a failed next page stops automatic loading until its Retry succeeds; the Table tab needs no rows
-  const canLoad = !onTable && !restoring && hasMore && !fetchingMore && !pending && error === null && moreError === null
+  const canLoad = !onTable && !restoring && hasMore && !fetchingMore && !pending && !invalid && error === null && moreError === null
   const loadAuto = () => {
     if (!canLoad) return
     if (autoCount.current.n >= AUTO_REQUESTS) {
@@ -641,6 +681,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const tree = result?.sunburst[view] ?? EMPTY_TREE
   const filterName = pathFilter === null ? null : findPath(tree, pathFilter)?.at(-1)?.name ?? null
 
+  const notCurrent = pending || invalid || error !== null
   const emptyText = result === null
     ? error ? 'Fix the query to see examples' : query.trim() === '' ? 'Write a query to see examples' : 'Loading preview…'
     : result.totalSequences === 0 ? 'No sequences in this window' : 'No sequence matched'
@@ -683,9 +724,15 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'auto', position: 'relative' }}>
           {text === null
             ? <p style={hint}>Loading message types…</p>
-            : <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={run}
-                serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
-                messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data} tagColors={tagColors} minHeight={160} />}
+            // not squeezed by the panels below: the column scrolls
+            : <div style={{ flex: 'none' }}>
+                <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={run}
+                  serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
+                  messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data} tagColors={tagColors} minHeight={160} />
+              </div>}
+          <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
+            changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}
+            setDefaultsBlocked={isRefusal(defaultsEdit) ? defaultsEdit.refused : null} />
           {solOmitted && (
             <div role="status" data-testid="sol-omitted" style={{ ...hint, border: '1px solid var(--rule)', padding: '4px 8px' }}>
               {SOL_OMITTED}
@@ -705,7 +752,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               onCancel={() => setTiming(null)} />
           )}
           {ctx && (
-            <div style={{ opacity: pending || error ? 0.6 : 1 }}>
+            <div style={{ opacity: notCurrent ? 0.6 : 1 }}>
               <SequenceModelPanel ctx={ctx} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
                 extentNote={onTable ? `first ${numberText(ctx.result.totalSequences)} scanned` : undefined}
                 highlightOff={onTable ? HIGHLIGHT_OFF : undefined}
@@ -734,11 +781,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 onGroup={(group) => setUrl((s) => ({ ...s, group }))} onMeasure={(measure) => setUrl((s) => ({ ...s, measure }))} />
             )}>
             {onTable && (
-              <GroupsPanel groups={groups} textIsNewer={query !== preview.debouncedQuery}
+              <GroupsPanel groups={groups} textIsNewer={newer}
                 emptyText={query.trim() === '' && text !== null ? 'Write a query to see the table' : 'Loading table…'} />
             )}
             {tab === 'paths' && (
-              <SunburstCanvas handleRef={sunRef} chart={url.chart} onChart={setChart} root={tree} tagColors={tagColors} dimmed={pending || error !== null} highlight={highlight}
+              <SunburstCanvas handleRef={sunRef} chart={url.chart} onChart={setChart} root={tree} tagColors={tagColors} dimmed={notCurrent} highlight={highlight}
                 selected={sunSelected} onSelect={setSunSelected} focus={sunFocus} onFocus={setSunFocus}
                 onMenu={(id, anchor) => {
                   if (!ctx) return
@@ -756,7 +803,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             )}
             {showsRows && (
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
-                dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
+                dimmed={notCurrent} selected={selected} onSelect={setSelected} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={highlight}
                 mode={url.layout} openEdges={openEdges} marks={url.marks} split={split}
                 onReachEnd={onReachEnd} onScrollTop={onScrollTop}
@@ -770,7 +817,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           </ResultTabs>
           {!onTable && result && result.examples.length > 0 && (
             <div style={{ maxHeight: '45%', overflow: 'auto', flexShrink: 0 }}>
-              <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && isStale(ctx)}
+              <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && (isStale(ctx) || newer)}
                 row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
                 onRow={setSessionRow} />
             </div>

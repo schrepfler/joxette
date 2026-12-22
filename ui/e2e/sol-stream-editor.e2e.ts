@@ -571,3 +571,50 @@ test('table: groups, sorting, scanning more, and a reload that keeps group and m
   expect(requests.at(-1)).toMatchObject({ maxSequences: 500, groupBy: 'source', measure: 'amount' })
   expect(await pageOverflow()).toEqual([0, 0])
 })
+
+test('parameters: a tried value goes with the request only; Set as default writes it into the query', async ({ page }) => {
+  await setup(page)
+  const sol = "param cap = 5min // at most\nparam plan = 'pro'\nmatch search >> * >> paid\nset paid.pace = least(paid.dt, $cap)"
+  const asked: { query: string; params?: Record<string, unknown> }[] = []
+  await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
+    const body = r.request().postDataJSON() as { query: string; params?: Record<string, unknown> }
+    asked.push(body)
+    const cap = /param cap = (\S+)/.exec(body.query)![1]
+    return r.fulfill({ json: { ...examplesFor(body.query), params: [
+      { name: 'cap', type: 'duration', default: cap }, { name: 'plan', type: 'string', default: 'pro' }] } })
+  })
+  await page.goto(`/streams/new?entityType=order&sol=${encodeURIComponent(sol)}`)
+  const panel = page.getByRole('group', { name: 'Parameters' })
+  const cap = panel.getByLabel('cap')
+  await expect(cap).toHaveValue('5min')
+  await expect(panel.getByLabel('plan')).toHaveValue('pro')
+  expect(asked).toHaveLength(1)
+  const url = page.url()
+  // the column scrolls; the query is not squeezed to make room for the panel and the model
+  expect((await page.getByTestId('sol-editor').boundingBox())!.height).toBeGreaterThanOrEqual(160)
+
+  await cap.fill('2 mi')
+  await expect(cap).toHaveAccessibleDescription('default 5min Use a duration like 2s, 5min, 1h')
+  await expect(page.getByTestId('sequence-root')).toHaveAttribute('data-dimmed', 'true')
+  await page.waitForTimeout(600)
+  expect(asked).toHaveLength(1)
+
+  await cap.fill('2min')
+  await expect.poll(() => asked.length).toBe(2)
+  expect(asked[1]).toMatchObject({ query: sol, params: { cap: '2min' } })
+  await expect(page.getByTestId('sequence-root')).toHaveAttribute('data-dimmed', 'false')
+  await expect(cap).toBeFocused()
+  expect(page.url()).toBe(url)
+
+  await panel.getByRole('button', { name: 'Set as default' }).click()
+  await expect.poll(() => asked.length).toBe(3)
+  expect(asked[2].query).toBe(sol.replace('5min', '2min'))
+  expect(asked[2].params).toBeUndefined()
+  await expect(cap).toHaveValue('2min')
+  await expect(panel.getByRole('button', { name: 'Reset' })).toBeDisabled()
+
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(editorText.bind(null, page)).toContain('param cap = 5min // at most')
+  await expect(cap).toHaveValue('5min')
+})

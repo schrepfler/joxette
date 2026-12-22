@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addToPattern,
   appendLine,
+  declaredParams,
   excludeEntity,
   formatSolDuration,
   isRefusal,
@@ -16,6 +17,7 @@ import {
   removeElementEvents,
   removeFromPattern,
   renameTag,
+  setDefaultsEdit,
   solString,
   timingEdit,
   timingLine,
@@ -487,3 +489,52 @@ describe('keepOnlyPath', () => {
     expect(out.match(/start/g)).toHaveLength(1);
   });
 });
+
+describe('declaredParams', () => {
+  it.each<[string, string, unknown[]]>([
+    ['every type', "param a = 5min\nparam b = -3\nparam c = 2.50\nparam d = 'it''s'\nparam e = TRUE\nmatch x", [
+      ['a', 'duration', '5min'], ['b', 'integer', -3], ['c', 'number', 2.5], ['d', 'string', "it's"], ['e', 'boolean', true]]],
+    ['odd spacing, comments and one line', "// first\nparam a // name\n = - 5 // five\n min param b=1 match x", [['a', 'duration', '-5min'], ['b', 'integer', 1]]],
+    ['stops at the first operation', 'match x\nparam a = 1', []],
+    ['stops at what it cannot read', 'param a = 1\nparam b = \nparam c = 2', [['a', 'integer', 1]]],
+    ['a commented or quoted param is none', "// param a = 1\nparam b = 'param c = 2'", [['b', 'string', 'param c = 2']]],
+    ['an unclosed text', "param a = 'x", []],
+    ['a unit the parser lacks', 'param a = 1y', []],
+    ['no text', '', []],
+  ])('%s', (_, query, expected) => {
+    expect(declaredParams(query).map((p) => [p.name, p.type, p.default])).toEqual(expected)
+  })
+})
+
+describe('setDefaultsEdit', () => {
+  const M = '\nmatch a >> b if a.dt < $cap'
+  it.each<[string, string, Record<string, string | number | boolean>, string]>([
+    ['one duration', `param cap = 5min${M}`, { cap: '2min' }, `param cap = 2min${M}`],
+    ['only the changed one, comments kept', `param cap = 5min // the 5min cap\nparam plan = 'pro'${M}`, { plan: "it's" },
+      `param cap = 5min // the 5min cap\nparam plan = 'it''s'${M}`],
+    ['several on one line, given in another order', "param a=1 param  b =  'x'  param c = true match a", { c: false, a: -2 },
+      "param a=-2 param  b =  'x'  param c = false match a"],
+    ['a literal of several tokens', `param cap = - 5 min // c${M}`, { cap: '90s' }, `param cap = 90s // c${M}`],
+    ['a comment inside the literal', `param cap = 5 // five\n min${M}`, { cap: '90s' }, `param cap = 90s // five\n ${M}`],
+    ['a comment between the name and the literal', `param cap // 5min\n = 5min${M}`, { cap: '-2s' }, `param cap // 5min\n = -2s${M}`],
+    ['a number stays a number', 'param r = 1.5 match a', { r: 2 }, 'param r = 2.0 match a'],
+    ['a huge number', 'param r = 1.5 match a', { r: -1e21 }, 'param r = -1000000000000000000000.0 match a'],
+    ['a tiny number', 'param r = 1.5 match a', { r: 1.25e-7 }, 'param r = 0.000000125 match a'],
+    ['an empty text', "param s = 'a' match a", { s: '' }, "param s = '' match a"],
+    ['a text that looks like a declaration', "param s = 'param cap = 5min'\nparam cap = 5min", { cap: '1h' }, "param s = 'param cap = 5min'\nparam cap = 1h"],
+    ['a text over two lines', "param s = 'a\nb'\nparam n = 1", { s: 'c', n: 2 }, "param s = 'c'\nparam n = 2"],
+    ['nothing', `param cap = 5min${M}`, {}, `param cap = 5min${M}`],
+  ])('%s', (_, query, values, expected) => {
+    expect(apply(query, setDefaultsEdit(query, values))).toBe(expected)
+  })
+
+  it.each<[string, string, Record<string, string | number | boolean>]>([
+    ['a name not declared', 'param limit = 5min', { cap: '2min' }],
+    ['another type now', "param cap = '5min'", { cap: 3 }],
+    ['a text for a duration', 'param cap = 5min', { cap: 'x' }],
+    ['a fraction for an integer', 'param n = 1', { n: 1.5 }],
+    ['a name declared twice', 'param n = 1 param n = 2', { n: 3 }],
+  ])('refuses %s', (_, query, values) => {
+    expect(setDefaultsEdit(query, values)).toEqual({ refused: 'The query changed — run the preview again' })
+  })
+})

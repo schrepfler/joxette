@@ -1,4 +1,5 @@
 import { problemFrom } from './problem'
+import type { SolParam } from '../components/sol-editor/solParams'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8080'
 
@@ -304,6 +305,8 @@ export interface SolBatchResult {
   originalTotalMs: number
   replayedTotalMs: number
   matchOperation: number
+  /** The query's `param` lines in order, with their declared defaults (not the values sent). */
+  params: SolParam[]
   next: SolNextEvents[]
   sunburst: { replayed: SolSunburstNode; recorded: SolSunburstNode }
   /** Page mode: the cursor of the next page; missing or null after the last page. */

@@ -3,6 +3,8 @@
 // non-overlapping) or a refusal with a reason the UI shows. Tokens are found with a
 // small scanner that cuts the text as the server's lexer (TokenStream.java) does, never with regexes over raw text.
 
+import { solDurationMs, type ParamValue, type SolParam } from './solParams';
+
 export interface TextChange {
   from: number;
   to: number;
@@ -589,4 +591,88 @@ export function keepOnlyPath(
   if (lead !== '') changes.push({ from: pattern.firstStart, to: pattern.firstStart, insert: lead });
   if (suffix.length > 0) changes.push({ from: pattern.lastEnd, to: pattern.lastEnd, insert: suffix.map((e) => ` >> ${e}`).join('') });
   return { changes };
+}
+
+// --- param lines -------------------------------------------------------------------------
+
+/** The `param` declarations a query starts with and the tokens of each default, read as the server's parser does. */
+function paramLiterals(query: string): { param: SolParam; toks: Tok[] }[] {
+  const toks = scanSol(query).filter((t) => t.kind !== 'comment');
+  const out: { param: SolParam; toks: Tok[] }[] = [];
+  let i = 0;
+  while (toks[i]?.text === 'param' && toks[i + 1]?.kind === 'ident' && toks[i + 2]?.text === '=') {
+    const start = i + 3;
+    const negative = toks[start]?.text === '-';
+    let end = negative ? start + 1 : start;
+    const t = toks[end++];
+    const sign = negative ? '-' : '';
+    let value: Pick<SolParam, 'type' | 'default'> | null = null;
+    if (t?.kind === 'number') {
+      const next = toks[end]?.text ?? '';
+      if (solDurationMs(t.text) !== null) {
+        value = { type: 'duration', default: sign + t.text };
+      } else if (/^[\d.]+$/.test(t.text)) {
+        // the unit may be a word of its own
+        if (solDurationMs(t.text + next) !== null) {
+          value = { type: 'duration', default: sign + t.text + next };
+          end++;
+        } else {
+          value = { type: t.text.includes('.') ? 'number' : 'integer', default: Number(sign + t.text) + 0 };
+        }
+      }
+    } else if (t && !negative && t.kind === 'string' && !t.unclosed) {
+      value = { type: 'string', default: unquoted(t) };
+    } else if (t && !negative && /^(true|false)$/i.test(t.text)) {
+      value = { type: 'boolean', default: t.text.toLowerCase() === 'true' };
+    }
+    if (value === null) break;
+    out.push({ param: { name: toks[i + 1].text, ...value }, toks: toks.slice(start, end) });
+    i = end;
+  }
+  return out;
+}
+
+/** The parameters a query text declares, with their defaults as written; stops at the first one it can't read. */
+export function declaredParams(query: string): SolParam[] {
+  return paramLiterals(query).map((p) => p.param);
+}
+
+/** A finite number in SOL's only form, digits with a decimal point: without the point it would be an integer. */
+function decimalText(n: number): string {
+  const text = String(n);
+  const small = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/.exec(text);
+  if (small) return `${small[1]}0.${'0'.repeat(Number(small[4]) - 1)}${small[2]}${small[3] ?? ''}`;
+  const plain = text.includes('e') ? BigInt(n).toString() : text;
+  return plain.includes('.') ? plain : `${plain}.0`;
+}
+
+/** `value` as a literal of the declared type; null when it has another type. */
+function paramLiteral(type: SolParam['type'], value: ParamValue): string | null {
+  switch (type) {
+    case 'duration': return typeof value === 'string' && solDurationMs(value) !== null ? value.replace(/\s/g, '') : null;
+    case 'integer': return Number.isSafeInteger(value) ? String(value) : null;
+    case 'number': return typeof value === 'number' && Number.isFinite(value) ? decimalText(value) : null;
+    case 'string': return typeof value === 'string' ? solString(value) : null;
+    case 'boolean': return typeof value === 'boolean' ? String(value) : null;
+  }
+}
+
+/** Writes `values` into their `param` lines: only those literals change, not the comments or spacing around them. */
+export function setDefaultsEdit(query: string, values: Record<string, ParamValue>): SolEdit | Refusal {
+  const literals = paramLiterals(query);
+  const changes: TextChange[] = [];
+  for (const [name, value] of Object.entries(values)) {
+    const found = literals.filter((l) => l.param.name === name);
+    const insert = found.length === 1 ? paramLiteral(found[0].param.type, value) : null;
+    if (insert === null) return STALE;
+    const [first, ...rest] = found[0].toks;
+    const change = { from: first.start, to: first.end, insert };
+    changes.push(change);
+    for (const t of rest) {
+      // a comment inside the literal stays: the tokens after it go one by one
+      if (query.slice(change.to, t.start).trim() === '') change.to = t.end;
+      else changes.push({ from: t.start, to: t.end, insert: '' });
+    }
+  }
+  return { changes: changes.sort((a, b) => a.from - b.from) };
 }

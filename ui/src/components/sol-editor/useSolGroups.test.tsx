@@ -115,7 +115,7 @@ describe('useSolGroups', () => {
 
   it.each<[string, Partial<SolGroupsInput>, number]>([
     ['query', { query: 'match b' }, 500], ['speed', { speed: 2 }, 500], ['from', { from: 'f' }, 500], ['to', { to: 't' }, 500],
-    ['types', { messageTypes: ['a'] }, 500],
+    ['types', { messageTypes: ['a'] }, 500], ['a parameter value', { params: { cap: '2min' } }, 500],
     ['group', { groupBy: 'plan' }, 1000], ['measure', { measure: 'amount' }, 1000],
   ])('after a change of %s asks for the right extent', async (_, change, extent) => {
     const { result: r, rerender } = render()
@@ -304,5 +304,19 @@ describe('useSolGroups', () => {
     unmount()
     await flush()
     expect(calls[2].signal.aborted).toBe(true)
+  })
+
+  it('sends the values; equal ones in a new object ask nothing', async () => {
+    const { rerender } = render({ ...base, params: { cap: '2min' } })
+    await flush()
+    expect(calls[0].body.params).toEqual({ cap: '2min' })
+    await settle(groupsResult())
+    rerender({ ...base, params: { cap: '2min' } })
+    await flush()
+    expect(calls).toHaveLength(1)
+    rerender({ ...base, params: {} })
+    await flush()
+    expect(calls).toHaveLength(2)
+    expect(calls[1].body.params).toBeUndefined()
   })
 })

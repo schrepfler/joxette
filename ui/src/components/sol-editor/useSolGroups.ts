@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { cassettesApi, type SolGroupsResult } from '../../api/client'
+import type { ParamValue } from './solParams'
 import { toPreviewError, type PreviewError } from './useStreamPreview'
 
 export const GROUPS_STEP = 500
@@ -15,6 +16,8 @@ export interface SolGroupsInput {
   from?: string
   to?: string
   messageTypes?: string[]
+  /** The parameter values after the preview's debounce. */
+  params?: Record<string, ParamValue>
   /** Absent = the server's default. */
   groupBy?: string
   measure?: string
@@ -44,15 +47,15 @@ export interface SolGroupsState {
 }
 
 /**
- * The Table tab's groups over the first 500 sequences, 500 more per `scanMore`. Another query, speed, window, types or
+ * The Table tab's groups over the first 500 sequences, 500 more per `scanMore`. Another query, parameter value, speed, window, types or
  * entity type goes back to 500; another group or measure keeps the extent, since the server answers it from the scans
  * it has. A superseded, unmounted or disabled request is aborted, which cancels it on the server.
  */
 export function useSolGroups(input: SolGroupsInput): SolGroupsState {
-  const { entityType, query, speed, from, to, messageTypes, groupBy, measure, enabled } = input
+  const { entityType, query, speed, from, to, messageTypes, params, groupBy, measure, enabled } = input
   const queryClient = useQueryClient()
 
-  const scan = { query, speed, from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null }
+  const scan = { query, params: params && Object.keys(params).length > 0 ? params : null, speed, from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null }
   const scanHash = hashKey([entityType, scan])
   const [extent, setExtent] = useState({ scanHash, n: GROUPS_STEP })
   // reset during render, so no request goes out with another scan's extent
@@ -74,6 +77,7 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
       const asked = refresh.current
       const answer = await cassettesApi.solGroups(type, {
         query: k.query,
+        params: k.params ?? undefined,
         speed: k.speed,
         from: k.from ?? undefined,
         to: k.to ?? undefined,

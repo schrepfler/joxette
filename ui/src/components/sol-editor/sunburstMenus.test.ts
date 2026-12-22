@@ -27,7 +27,7 @@ const result = (): SolBatchResult => ({
   totalSequences: 3, entityTotal: 3, matchedSequences: 3,
   model: [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)],
   examples: [example('a', [1, 2, 3, 4, 5]), example('b', [1, 2, 3, 4]), example('c', [6])],
-  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [], sunburst: { replayed: tree(), recorded: tree() },
+  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, params: [], next: [], sunburst: { replayed: tree(), recorded: tree() },
 })
 const ctx = (over: Partial<MenuContext> = {}): MenuContext => ({
   query: QUERY, resultQuery: QUERY, result: result(), entityType: 'order', ...over,

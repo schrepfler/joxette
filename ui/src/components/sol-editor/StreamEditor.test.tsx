@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
+import { undo } from '@codemirror/commands'
 import { cassettesApi, streamsApi, type SolBatchResult, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
+import type { SolParam } from './solParams'
 import { createElement } from 'react'
 
 const seenRows = vi.hoisted(() => ({ list: [] as (number[] | undefined)[], last: null as null | { split?: string; marks?: string } }))
@@ -65,7 +67,7 @@ const result = (entityIds: string[] = ['e-1']): SolBatchResult => ({
     segments: [seg('tag', 'created', 0, 0, 1), seg('gap', null, 1, 1, 2), seg('tag', 'paid', 2, 2, 3)],
     timestamps: [], originalTotalMs: 1000, replayedTotalMs: 1000, ...EXAMPLE_EXTRAS,
   })),
-  originalTotalMs: 1000, replayedTotalMs: 1000, matchOperation: 0, next: [], sunburst: EMPTY_SUNBURST,
+  originalTotalMs: 1000, replayedTotalMs: 1000, matchOperation: 0, params: [], next: [], sunburst: EMPTY_SUNBURST,
 })
 
 const saved: StreamDefinition = {
@@ -1868,5 +1870,336 @@ describe('StreamEditor table tab', () => {
     await openTab('Examples')
     expect(screen.queryByTestId('model-extent')).toBeNull()
     expect(screen.getByRole('button', { name: 'created' }).hasAttribute('aria-disabled')).toBe(false)
+  })
+})
+
+describe('StreamEditor parameters', () => {
+  interface GroupsCall { body: SolGroupsBody; signal: AbortSignal; resolve(r: SolGroupsResult): void; reject(e: unknown): void }
+  let groupCalls: GroupsCall[]
+  beforeEach(() => {
+    groupCalls = []
+    vi.spyOn(cassettesApi, 'solGroups').mockImplementation((_t, body, signal) =>
+      new Promise<SolGroupsResult>((resolve, reject) => { groupCalls.push({ body, signal: signal!, resolve, reject }) }))
+  })
+
+  const BODY = `\n${DEFAULT}\nset paid.pace = least(paid.dt, $cap)`
+  const SOL = `param cap = 5min // the cap\nparam plan = 'pro'${BODY}`
+  const CAP: SolParam = { name: 'cap', type: 'duration', default: '5min' }
+  const PLAN: SolParam = { name: 'plan', type: 'string', default: 'pro' }
+  const stream = { ...saved, sol: SOL }
+  const problem = (params: SolParam[], detail = 'unknown parameter cap') =>
+    new ApiProblem(400, { errorCode: 'ERR_SOL_PARAM', detail, param: 'cap', params })
+  const input = (name: string) => screen.getByLabelText(name) as HTMLInputElement
+  const change = (name: string, value: string) => fireEvent.change(input(name), { target: { value } })
+  const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement
+  const answer = async (params: SolParam[] = [CAP, PLAN], i = calls.length - 1) => {
+    await act(async () => { calls[i].resolve({ ...result(), params }) })
+    await advance(0)
+  }
+  const refuse = async (e: unknown, i = calls.length - 1) => { await act(async () => { calls[i].reject(e) }); await advance(0) }
+  const dimmed = () => screen.getByTestId('sequence-root').getAttribute('data-dimmed')
+  const sent = () => calls.map((c) => c.opts.params)
+  const paramInputs = () => [...screen.getByRole('group', { name: 'Parameters' }).querySelectorAll('input')].map((i) => `${i.labels![0].textContent}=${i.value}`)
+
+  async function open(path?: string) {
+    await setup(stream, path)
+    await advance(300)
+    await answer()
+  }
+
+  it('has no panel without parameters', async () => {
+    await setup(saved)
+    await advance(300)
+    await answer([])
+    expect(screen.queryByRole('group', { name: 'Parameters' })).toBeNull()
+  })
+
+  it('a changed value goes with the preview after the debounce; the text, the URL and Save know nothing of it', async () => {
+    await open()
+    expect(paramInputs()).toEqual(['cap=5min', 'plan=pro'])
+    const url = nav.router.history.location.href
+    input('cap').focus()
+    change('cap', '2min')
+    expect(dimmed()).toBe('true')
+    await advance(299)
+    expect(calls).toHaveLength(1)
+    await advance(1)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toMatchObject({ query: SOL, opts: { params: { cap: '2min' } } })
+    expect(paramInputs()).toEqual(['cap=2min', 'plan=pro'])
+    await answer()
+    expect(dimmed()).toBe('false')
+    expect(document.activeElement).toBe(input('cap'))
+    expect(text()).toBe(SOL)
+    await advance(1000)
+    expect(nav.router.history.location.href).toBe(url)
+    expect(JSON.stringify(Object.entries(sessionStorage))).not.toContain('2min')
+    expect(screen.queryByText('unsaved changes')).toBeNull()
+    await act(async () => { fireEvent.click(button('Save')) })
+    const body = vi.mocked(streamsApi.update).mock.calls[0][1]
+    expect(body.sol).toBe(SOL)
+    expect(JSON.stringify(body)).not.toContain('2min')
+    expect(body).not.toHaveProperty('params')
+    expect(body).not.toHaveProperty('solParams')
+  })
+
+  it('a value written differently from the default is no change', async () => {
+    await open()
+    change('cap', '300s')
+    await advance(1000)
+    expect(calls).toHaveLength(1)
+    expect(button('Set as default').disabled).toBe(true)
+  })
+
+  it('the Table tab asks with the same values, once', async () => {
+    await open('/streams/orders/edit?tab=table')
+    expect(groupCalls).toHaveLength(1)
+    await act(async () => { groupCalls[0].resolve(groupsResult()) })
+    change('plan', 'free')
+    expect(screen.getByTestId('group-table').getAttribute('data-dimmed')).toBe('true')
+    await advance(300)
+    expect(groupCalls.map((c) => c.body.params)).toEqual([undefined, { plan: 'free' }])
+    expect(sent()).toEqual([undefined, { plan: 'free' }])
+  })
+
+  it('an invalid value asks nothing, also with an edited text; the last preview stays, not current', async () => {
+    await open()
+    change('cap', '2mi')
+    await advance(1000)
+    expect(calls).toHaveLength(1)
+    expect(dimmed()).toBe('true')
+    expect(screen.getByText('Use a duration like 2s, 5min, 1h')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'entity e-1' })).toBeTruthy()
+    act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'editor') })
+    type(`${SOL} `)
+    await advance(1000)
+    expect(calls).toHaveLength(1)
+    change('cap', '2min')
+    await advance(300)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toMatchObject({ query: `${SOL} `, opts: { params: { cap: '2min' } } })
+  })
+
+  it('back from an invalid value to the default asks nothing', async () => {
+    await open()
+    change('cap', '5mi')
+    change('cap', '5min')
+    await advance(1000)
+    expect(calls).toHaveLength(1)
+    expect(dimmed()).toBe('false')
+  })
+
+  it('an invalid value of a parameter removed from the text no longer blocks', async () => {
+    await open()
+    change('cap', 'x')
+    type(`param plan = 'pro'\n${DEFAULT}`)
+    await advance(300)
+    expect(sent()).toEqual([undefined, undefined])
+    await answer([PLAN])
+    expect(paramInputs()).toEqual(['plan=pro'])
+    expect(button('Reset').disabled).toBe(true)
+  })
+
+  it('Set as default rewrites only the changed literals, asks once, and one undo restores the text', async () => {
+    await open()
+    change('cap', '2min')
+    await advance(300)
+    await answer()
+    fireEvent.click(button('Set as default'))
+    const edited = SOL.replace('5min', '2min')
+    expect(text()).toBe(edited)
+    expect(paramInputs()).toEqual(['cap=2min', 'plan=pro'])
+    expect(button('Set as default').disabled).toBe(true)
+    expect(button('Reset').disabled).toBe(true)
+    await advance(300)
+    expect(calls).toHaveLength(3)
+    expect(calls[2].query).toBe(edited)
+    expect(calls[2].opts.params).toBeUndefined()
+    await answer([{ ...CAP, default: '2min' }, PLAN])
+    await advance(1000)
+    expect(calls).toHaveLength(3)
+    act(() => { undo(view()) })
+    expect(text()).toBe(SOL)
+    expect(paramInputs()).toEqual(['cap=5min', 'plan=pro'])
+  })
+
+  it('typing the value into the param line keeps it, without a second request', async () => {
+    await open()
+    change('cap', '2min')
+    await advance(300)
+    await answer()
+    type(SOL.replace('5min', '2min'))
+    await advance(300)
+    expect(calls[2].opts.params).toBeUndefined()
+    await answer([{ ...CAP, default: '2min' }, PLAN])
+    await advance(1000)
+    expect(calls).toHaveLength(3)
+  })
+
+  it('Reset goes back to the defaults', async () => {
+    await open()
+    change('cap', '2min')
+    change('plan', '')
+    await advance(300)
+    expect(calls[1].opts.params).toEqual({ cap: '2min', plan: '' })
+    fireEvent.click(button('Reset'))
+    expect(paramInputs()).toEqual(['cap=5min', 'plan=pro'])
+    expect(button('Reset').disabled).toBe(true)
+    await advance(300)
+    // the defaults' answer is still cached
+    expect(calls).toHaveLength(2)
+    expect(dimmed()).toBe('false')
+  })
+
+  it('a value survives an edit that keeps its parameter; an edit of both asks once', async () => {
+    await open()
+    change('cap', '2min')
+    await advance(100)
+    type(SOL.replace('paid\nfilter', 'paid >> paid\nfilter'))
+    await advance(300)
+    expect(sent()).toEqual([undefined, { cap: '2min' }])
+    expect(calls[1].query).toContain('paid >> paid')
+    await answer()
+    expect(paramInputs()).toEqual(['cap=2min', 'plan=pro'])
+  })
+
+  const RENAMED = SOL.replace('param cap', 'param limit').replace('$cap', '$limit')
+  const LIMIT: SolParam = { ...CAP, name: 'limit' }
+
+  /** `cap` and `plan` changed, then `cap` renamed in the text; the preview (and groups) asked with both. */
+  async function renamed(path?: string) {
+    await open(path)
+    change('cap', '2min')
+    change('plan', 'free')
+    await advance(300)
+    await answer()
+    type(RENAMED)
+    await advance(300)
+    expect(sent().at(-1)).toEqual({ cap: '2min', plan: 'free' })
+  }
+
+  it('after a rename it drops the value that no longer fits and asks once more', async () => {
+    await renamed()
+    const n = calls.length
+    await refuse(problem([LIMIT, PLAN]))
+    expect(screen.queryByTestId('sol-error')).toBeNull()
+    expect(paramInputs()).toEqual(['limit=5min', 'plan=free'])
+    await advance(300)
+    expect(calls).toHaveLength(n + 1)
+    expect(calls[n]).toMatchObject({ query: RENAMED, opts: { params: { plan: 'free' } } })
+    expect(screen.queryByTestId('sol-error')).toBeNull()
+    await answer([LIMIT, PLAN])
+    await advance(1000)
+    expect(calls).toHaveLength(n + 1)
+    expect(dimmed()).toBe('false')
+  })
+
+  it('a second problem is an error, not another try', async () => {
+    await renamed()
+    const n = calls.length
+    await refuse(problem([LIMIT, PLAN]))
+    await advance(300)
+    await refuse(problem([LIMIT], 'unknown parameter plan'))
+    await advance(2000)
+    expect(calls).toHaveLength(n + 1)
+    expect(screen.getByTestId('sol-error').textContent).toBe('unknown parameter plan')
+    // the next change of the user may try again
+    type(`${RENAMED} `)
+    await advance(300)
+    await refuse(problem([LIMIT], 'unknown parameter plan'))
+    await advance(300)
+    expect(sent().slice(n + 1)).toEqual([{ plan: 'free' }, undefined])
+  })
+
+  it('a problem no dropped value explains is shown at once', async () => {
+    await open()
+    change('cap', '2min')
+    await advance(300)
+    await refuse(problem([CAP, PLAN], 'parameter cap expects duration'))
+    await advance(1000)
+    expect(calls).toHaveLength(2)
+    expect(screen.getByTestId('sol-error').textContent).toBe('parameter cap expects duration')
+    expect(paramInputs()).toEqual(['cap=2min', 'plan=pro'])
+  })
+
+  it.each([['the preview first', true, false], ['the table first', false, false], ['both before either is handled', true, true]])(
+    'preview and table both refused, %s: each asks once more', async (_, previewFirst, together) => {
+      await renamed('/streams/orders/edit?tab=table')
+      const [n, g] = [calls.length, groupCalls.length]
+      const refusePreview = () => calls[n - 1].reject(problem([LIMIT, PLAN]))
+      const refuseTable = () => groupCalls[g - 1].reject(problem([LIMIT, PLAN]))
+      const [first, second] = previewFirst ? [refusePreview, refuseTable] : [refuseTable, refusePreview]
+      if (together) await act(async () => { first(); second() })
+      else { await act(async () => { first() }); await advance(0); await act(async () => { second() }) }
+      await advance(0)
+      expect(screen.queryByTestId('groups-error')).toBeNull()
+      expect(screen.queryByTestId('sol-error')).toBeNull()
+      await advance(300)
+      expect(sent().slice(n)).toEqual([{ plan: 'free' }])
+      expect(groupCalls.slice(g).map((c) => c.body.params)).toEqual([{ plan: 'free' }])
+      await act(async () => { calls[n].reject(problem([LIMIT], 'no plan')); groupCalls[g].reject(problem([LIMIT], 'no plan')) })
+      await advance(2000)
+      expect([calls.length, groupCalls.length]).toEqual([n + 1, g + 1])
+      expect(screen.getByTestId('sol-error').textContent).toBe('no plan')
+      expect(screen.getByTestId('groups-error').textContent).toBe('no plan')
+    })
+
+  it('a rename undone before the refusal arrives keeps the value', async () => {
+    await renamed()
+    const n = calls.length
+    type(SOL)
+    await refuse(problem([LIMIT, PLAN]))
+    await advance(300)
+    expect(paramInputs()).toEqual(['cap=2min', 'plan=free'])
+    // answered before the rename
+    expect(calls).toHaveLength(n)
+  })
+
+  it('a retyped parameter drops its value even when the server takes it', async () => {
+    await open()
+    change('cap', '2min')
+    await advance(300)
+    await answer()
+    const retyped = SOL.replace('5min', "'x'")
+    type(retyped)
+    await advance(300)
+    await answer([{ ...CAP, type: 'string', default: 'x' }, PLAN])
+    await advance(300)
+    expect(paramInputs()).toEqual(['cap=x', 'plan=pro'])
+    expect(calls.at(-1)!.opts.params).toBeUndefined()
+  })
+
+  it('the panel stays, with its text and focus, while a broken query is typed', async () => {
+    await open()
+    change('cap', '2min')
+    const el = input('cap')
+    el.focus()
+    type(`${SOL}\nset (`)
+    await advance(300)
+    await refuse(new ApiProblem(400, { errorCode: 'ERR_SOL_PARSE', detail: 'bad', position: 3 }))
+    expect(input('cap')).toBe(el)
+    expect(el.value).toBe('2min')
+    expect(document.activeElement).toBe(el)
+  })
+
+  it('another stream starts with its defaults', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const el = (st: StreamDefinition) => (
+      <QueryClientProvider client={qc}>
+        <ToastProvider><StreamEditor key={st.id} entityType="order" stream={st} /></ToastProvider>
+      </QueryClientProvider>)
+    nav.router = fakeRouter('/streams/orders/edit')
+    const { rerender } = render(el(stream))
+    await advance(300)
+    await answer()
+    change('cap', '2min')
+    await advance(300)
+    await answer()
+    nav.router = fakeRouter('/streams/other/edit')
+    rerender(el({ ...stream, id: 'other', sol: `${SOL}\n` }))
+    await advance(300)
+    await answer()
+    expect(paramInputs()).toEqual(['cap=5min', 'plan=pro'])
+    expect(calls.at(-1)!.opts.params).toBeUndefined()
   })
 })

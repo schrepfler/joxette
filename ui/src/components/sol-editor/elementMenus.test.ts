@@ -17,7 +17,7 @@ const row = (kind: SolModelRow['kind'], label: string | null, element: number, s
 })
 const result = (model: SolModelRow[], ids = ['o1']): SolBatchResult => ({
   totalSequences: 1, entityTotal: 1, matchedSequences: 1, model, examples: ids.map(example),
-  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, next: [], sunburst: EMPTY_SUNBURST,
+  originalTotalMs: 0, replayedTotalMs: 0, matchOperation: 0, params: [], next: [], sunburst: EMPTY_SUNBURST,
 })
 const MODEL = [row('tag', 'search_page', 0, 6, 17), row('gap', null, 1, 21, 22), row('tag', 'checkout', 2, 26, 34)]
 const ctx = (over: Partial<MenuContext> = {}): MenuContext => ({

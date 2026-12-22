@@ -4,6 +4,7 @@ import {
   formatSolDuration, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
 } from './solEdits'
 import { btn } from './buttonStyles'
+import { DURATION_HINT } from './solParams'
 
 type Kind = TimingRule['kind']
 const RULES: { kind: Kind; label: string }[] = [
@@ -13,7 +14,6 @@ const RULES: { kind: Kind; label: string }[] = [
   { kind: 'scale', label: 'Scale by' },
 ]
 const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, min: 60000, h: 3600000, d: 86400000 }
-export const DURATION_HINT = 'Use a duration like 2s, 5min, 1h'
 
 /** `<number>(ms|s|min|h|d)` to milliseconds, or null. */
 export function parseDuration(text: string): number | null {
