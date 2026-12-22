@@ -1,7 +1,7 @@
 // Pure SOL text edits for the replay-stream editor. Every function takes the query
 // text and returns changes against it (offsets into the ORIGINAL text, ascending,
 // non-overlapping) or a refusal with a reason the UI shows. Tokens are found with a
-// small scanner that skips string literals and comments, never with regexes over raw text.
+// small scanner that cuts the text as the server's lexer (TokenStream.java) does, never with regexes over raw text.
 
 export interface TextChange {
   from: number;
@@ -34,50 +34,76 @@ const STALE: Refusal = { refused: 'The query changed — run the preview again' 
 
 // --- scanner -----------------------------------------------------------------------------
 
-type TokKind = 'ident' | 'string' | 'comment' | 'number' | 'punct';
-interface Tok {
+/** `word` is anything else the lexer reads as one word: `$cap`, `@A`, `2fa` is a `number`, non-Latin letters. */
+type TokKind = 'ident' | 'string' | 'comment' | 'number' | 'word' | 'punct';
+export interface Tok {
   kind: TokKind;
   text: string;
   start: number;
   end: number;
+  /** A string whose closing quote is missing: it runs to the end of the text. */
+  unclosed?: true;
 }
 
-function scan(query: string): Tok[] {
+// The lexer's whitespace is ASCII only, so a no-break space belongs to a word.
+const SPACE = /[ \t\n\v\f\r]/;
+const TOKEN = /(\/\/[^\n]*)|(>>|<=|>=|!=)|(\d+\.\d+[A-Za-z]*)|([()[\]{},.^*+?/=<>\-|:])|([^ \t\n\v\f\r()[\]{},.^*+?/=<>\-|:']+)/y;
+const IDENT = /^[A-Za-z_]\w*$/;
+
+/** Offset after the string starting at `start` (`''` inside is a quote), or -1 when it is never closed. */
+function stringEnd(text: string, start: number): number {
+  for (let i = start + 1; ; i += 2) {
+    i = text.indexOf("'", i);
+    if (i < 0) return -1;
+    if (text[i + 1] !== "'") return i + 1;
+  }
+}
+
+/** The tokens of a SOL text, comments included. A quoted text is one token, whatever it contains. */
+export function scanSol(query: string): Tok[] {
   const toks: Tok[] = [];
   let i = 0;
-  const n = query.length;
-  while (i < n) {
-    const c = query[i];
-    if (/\s/.test(c)) {
+  while (i < query.length) {
+    if (SPACE.test(query[i])) {
       i++;
-    } else if (c === '/' && query[i + 1] === '/') {
-      let j = i;
-      while (j < n && query[j] !== '\n') j++;
-      toks.push({ kind: 'comment', text: query.slice(i, j), start: i, end: j });
-      i = j;
-    } else if (c === "'") {
-      let j = i + 1;
-      while (j < n && query[j] !== "'") j += query[j] === '\\' ? 2 : 1;
-      j = Math.min(n, j + 1);
-      toks.push({ kind: 'string', text: query.slice(i, j), start: i, end: j });
-      i = j;
-    } else if (/[A-Za-z_]/.test(c)) {
-      let j = i + 1;
-      while (j < n && /\w/.test(query[j])) j++;
-      toks.push({ kind: 'ident', text: query.slice(i, j), start: i, end: j });
-      i = j;
-    } else if (/\d/.test(c)) {
-      const m = /^\d+(?:\.\d+)?[A-Za-z]*/.exec(query.slice(i))!;
-      toks.push({ kind: 'number', text: m[0], start: i, end: i + m[0].length });
-      i += m[0].length;
-    } else {
-      const two = query.slice(i, i + 2);
-      const text = ['>>', '!=', '<=', '>=', '=='].includes(two) ? two : c;
-      toks.push({ kind: 'punct', text, start: i, end: i + text.length });
-      i += text.length;
+      continue;
     }
+    if (query[i] === "'") {
+      const end = stringEnd(query, i);
+      const tok: Tok = { kind: 'string', text: query.slice(i, end < 0 ? undefined : end), start: i, end: end < 0 ? query.length : end };
+      if (end < 0) tok.unclosed = true;
+      toks.push(tok);
+      i = tok.end;
+      continue;
+    }
+    TOKEN.lastIndex = i;
+    const m = TOKEN.exec(query)!; // the groups cover every character but whitespace and a quote
+    const text = m[0];
+    const kind: TokKind = m[1] ? 'comment' : m[3] ? 'number' : m[5] === undefined ? 'punct'
+      : IDENT.test(text) ? 'ident' : /^\d/.test(text) ? 'number' : 'word';
+    toks.push({ kind, text, start: i, end: i + text.length });
+    i += text.length;
   }
   return toks;
+}
+
+/** What a token says: a quoted text without its quotes, any other token as it is. */
+export function unquoted(t: Tok): string {
+  return t.kind === 'string' ? t.text.slice(1, t.unclosed ? undefined : -1).replaceAll("''", "'") : t.text;
+}
+
+/** `query` with comments and the inside of quoted texts blanked, offsets kept: safe to search with regexes. */
+export function maskSol(query: string): string {
+  let out = '';
+  let at = 0;
+  for (const t of scanSol(query)) {
+    if (t.kind !== 'comment' && t.kind !== 'string') continue;
+    const from = t.kind === 'string' ? t.start + 1 : t.start;
+    const to = t.kind === 'string' && !t.unclosed ? t.end - 1 : t.end;
+    out += query.slice(at, from) + ' '.repeat(to - from);
+    at = to;
+  }
+  return out + query.slice(at);
 }
 
 const STATEMENT_KEYWORDS = new Set(['match', 'filter', 'set', 'replace', 'combine', 'param']);
@@ -95,15 +121,25 @@ const FUNCTIONS = new Set([
   'regex_count', 'regex_replace', 'regex_substr', 'round', 'strlen', 'sum', 'time_bucket', 'time', 'unique',
   'upper',
 ]);
-const IDENT = /^[A-Za-z_]\w*$/;
 
-/** Whether `name` can stand as an event in a match pattern (an identifier, not a keyword). */
-export function isPatternEvent(name: string): boolean {
-  return IDENT.test(name) && !KEYWORDS.has(name);
+// Read in any case where a pattern element starts: they end the pattern.
+const PATTERN_ENDS = new Set([...STATEMENT_KEYWORDS, 'if']);
+// Read in any case where an expression starts: a tag of that name can't be referenced.
+const LITERALS = new Set(['true', 'false', 'null']);
+
+/**
+ * `name` as an event in a pattern: bare when the parser reads it as that one event name anywhere in a pattern, else quoted
+ * (dots, spaces, keywords, `*`, the empty name, …; quotes never change what is matched).
+ */
+export function patternEvent(name: string): string {
+  const plain = IDENT.test(name) && !KEYWORDS.has(name) && !PATTERN_ENDS.has(name.toLowerCase());
+  return plain ? name : solString(name);
 }
 
 function forbiddenName(name: string): boolean {
-  return KEYWORDS.has(name) || IMPLICIT.has(name) || RESERVED_DIMS.has(name) || FUNCTIONS.has(name);
+  const lower = name.toLowerCase();
+  return KEYWORDS.has(name) || PATTERN_ENDS.has(lower) || LITERALS.has(lower)
+    || IMPLICIT.has(name) || RESERVED_DIMS.has(name) || FUNCTIONS.has(name);
 }
 
 interface Statement {
@@ -129,6 +165,7 @@ interface PatternEl {
   start: number;
   end: number;
   text: string;
+  toks: Tok[];
   /** Position of this element within its match statement's pattern, and that pattern's length. */
   index: number;
   count: number;
@@ -157,7 +194,7 @@ function patternRange(st: Statement): [number, number] {
 
 function patternsOf(query: string): PatternEl[][] {
   const result: PatternEl[][] = [];
-  for (const st of statements(query, scan(query))) {
+  for (const st of statements(query, scanSol(query))) {
     if (st.keyword !== 'match') continue;
     const [from, to] = patternRange(st);
     const groups: Tok[][] = [[]];
@@ -175,6 +212,7 @@ function patternsOf(query: string): PatternEl[][] {
         start: g[0].start,
         end: g[g.length - 1].end,
         text: query.slice(g[0].start, g[g.length - 1].end),
+        toks: g,
         index,
         count: all.length,
       }));
@@ -187,31 +225,50 @@ function patternsOf(query: string): PatternEl[][] {
   return result;
 }
 
-const ELEMENT = /^(?:(\*)|([A-Za-z_]\w*)(\([^()]*\))?(?:[+*?]|\{[^{}]*\})?)$/;
-
 interface Parsed {
   gap: boolean;
   /** Tag name when the element is `Name(...)`. */
   tag: string | null;
-  /** The bare event when the element is a plain event name. */
-  bare: string | null;
+  /** The event token when the element is a plain event name. */
+  bare: Tok | null;
   anchor: boolean;
+  /** The element is exactly one event, tagged or not: no quantifier, alternative or exclusion. */
+  single: boolean;
 }
 
-function parseElement(text: string): Parsed | null {
-  const m = ELEMENT.exec(text);
-  if (!m) return null;
-  if (m[1]) return { gap: true, tag: null, bare: null, anchor: false };
-  const id = m[2];
-  if (m[3] !== undefined) return { gap: id !== null && m[3] === '()', tag: id, bare: null, anchor: false };
-  return { gap: false, tag: null, bare: id, anchor: id === 'start' || id === 'end' };
+const isName = (t: Tok | undefined): t is Tok => t !== undefined && t.kind !== 'punct' && t.kind !== 'comment';
+
+function parseElement(toks: Tok[]): Parsed | null {
+  if (toks.length === 1 && toks[0].text === '*') return { gap: true, tag: null, bare: null, anchor: false, single: false };
+  const [name] = toks;
+  if (!isName(name)) return null;
+  const tagged = toks[1]?.text === '(';
+  if (tagged && name.kind !== 'ident') return null;
+  const close = tagged ? toks.findIndex((t) => t.text === ')') : 0;
+  if (close < 0) return null;
+  const inside = tagged ? toks.slice(2, close) : [];
+  const quantifier = toks.slice(close + 1);
+  const quantified = quantifier.length > 0;
+  if (quantified && !(quantifier.length === 1 && ['+', '*', '?'].includes(quantifier[0].text))
+    && !(quantifier[0].text === '{' && quantifier.findIndex((t) => t.text === '}') === quantifier.length - 1)) return null;
+  if (tagged) {
+    return { gap: inside.length === 0, tag: name.text, bare: null, anchor: false, single: !quantified && inside.length === 1 && isName(inside[0]) };
+  }
+  const anchor = name.text === 'start' || name.text === 'end';
+  return { gap: false, tag: null, bare: name, anchor, single: !quantified && !anchor };
+}
+
+/** What a pattern element's text is: whether it has a tag, and whether it is exactly one event. */
+export function describeElement(text: string): { named: boolean; single: boolean } {
+  const toks = scanSol(text).filter((t) => t.kind !== 'comment');
+  return { named: toks[0]?.kind === 'ident' && toks[1]?.text === '(', single: parseElement(toks)?.single ?? false };
 }
 
 function findElement(query: string, el: ElementRef): { pe: PatternEl; parsed: Parsed } | Refusal {
   for (const pattern of patternsOf(query)) {
     for (const pe of pattern) {
       if (pe.start === el.sourceStart && pe.end === el.sourceEnd) {
-        const parsed = parseElement(pe.text);
+        const parsed = parseElement(pe.toks);
         return parsed ? { pe, parsed } : STALE;
       }
     }
@@ -230,16 +287,47 @@ export function formatSolDuration(ms: number): string {
   return `${Number((v / 1000).toFixed(3))}s`;
 }
 
-export function solString(value: string): string | Refusal {
-  if (/['\\:]/.test(value)) {
-    return { refused: `SOL can't write ${JSON.stringify(value)} as a string (it contains ', \\ or :)` };
+/** `value` as SOL text; a quote inside is written twice. */
+export function solString(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+/** Whether `pos` lies in the pattern of a `match` (before its condition and the next statement). */
+export function inPattern(query: string, pos: number): boolean {
+  const before = query.slice(0, pos);
+  const st = statements(before, scanSol(before)).at(-1);
+  return st?.keyword === 'match' && patternRange(st)[1] === st.toks.length;
+}
+
+/** The tokens that name events in the patterns of a query, quoted ones included (compare them {@link unquoted}). */
+export function patternEventTokens(query: string): Tok[] {
+  const found: Tok[] = [];
+  for (const pe of patternsOf(query).flat()) {
+    const open = pe.toks.findIndex((t) => t.text === '(');
+    if (open < 0) {
+      const [t] = pe.toks;
+      if (isName(t) && t.text !== 'start' && t.text !== 'end') found.push(t);
+      continue;
+    }
+    const close = pe.toks.findIndex((t) => t.text === ')');
+    found.push(...pe.toks.slice(open + 1, close < 0 ? undefined : close).filter(isName));
   }
-  return `'${value}'`;
+  return found;
+}
+
+/**
+ * The labels of the first pattern's elements, in order: the tag, or the event's name for a bare event (the engine tags it
+ * so). Gaps, anchors and untagged groups have none. Reads unfinished elements too (`match A(`).
+ */
+export function patternLabels(query: string): string[] {
+  const labels = (patternsOf(query)[0] ?? []).map((pe) => pe.toks[0])
+    .filter((t) => isName(t) && !t.unclosed && t.text !== 'start' && t.text !== 'end').map(unquoted);
+  return [...new Set(labels)];
 }
 
 export function patternTags(query: string): string[] {
   const tags: string[] = [];
-  for (const st of statements(query, scan(query))) {
+  for (const st of statements(query, scanSol(query))) {
     if (st.keyword !== 'match') continue;
     const [from, to] = patternRange(st);
     let depth = 0;
@@ -258,7 +346,7 @@ export function patternTags(query: string): string[] {
 /** Ranges of the tokens that reference or define the tag `name` (not events, strings, comments). */
 function tagTokens(query: string, name: string): Tok[] {
   const found: Tok[] = [];
-  for (const st of statements(query, scan(query))) {
+  for (const st of statements(query, scanSol(query))) {
     if (st.keyword === 'param') continue;
     const [pFrom, pTo] = st.keyword === 'match' ? patternRange(st) : [0, 0];
     const stack: boolean[] = []; // true = a tag constructor's parens (its content is event names)
@@ -275,7 +363,7 @@ function tagTokens(query: string, name: string): Tok[] {
       if (t.kind !== 'ident' || t.text !== name) return;
       if (stack.some(Boolean)) return;
       const prev = st.toks[i - 1];
-      if (prev && (prev.text === '.' || prev.text === '$')) return;
+      if (prev?.text === '.') return; // a field
       const inPattern = st.keyword === 'match' && i >= pFrom && i < pTo;
       if (inPattern && st.toks[i + 1]?.text !== '(') return; // a bare name in a pattern is an event
       found.push(t);
@@ -284,8 +372,21 @@ function tagTokens(query: string, name: string): Tok[] {
   return found;
 }
 
-function allIdents(query: string): Set<string> {
-  return new Set(scan(query).filter((t) => t.kind === 'ident').map((t) => t.text));
+/** Every name in use: words, and event names in quotes (a bare one is a tag of its own). */
+function allNames(query: string): Set<string> {
+  const names = scanSol(query).filter((t) => t.kind === 'ident').map((t) => t.text);
+  return new Set([...names, ...patternEventTokens(query).map(unquoted)]);
+}
+
+/** A tag for `event`: its Latin letters and digits, `_` for the rest; starts with `Event` when no letter can start it. */
+function tagBase(event: string): string {
+  let base = event;
+  if (!IDENT.test(event)) {
+    base = event.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+  if (!/[A-Za-z]/.test(base)) base = base.replace(/^_+|_+$/g, '');
+  if (base === '') return 'Event';
+  return /^\d/.test(base) ? `Event_${base}` : base[0].toUpperCase() + base.slice(1);
 }
 
 function freshName(base: string, taken: Set<string>): string {
@@ -305,7 +406,7 @@ export function nameElement(query: string, el: ElementRef): SolEdit | Refusal {
   const { pe, parsed } = found;
   if (parsed.anchor) return { refused: `"${pe.text}" is an anchor and can't be named` };
   if (parsed.tag !== null) return { changes: [], tag: parsed.tag };
-  const taken = allIdents(query);
+  const taken = allNames(query);
   if (parsed.gap) {
     let i = 1;
     while (taken.has(`Gap${i}`)) i++;
@@ -313,8 +414,8 @@ export function nameElement(query: string, el: ElementRef): SolEdit | Refusal {
     return { changes: [{ from: pe.start, to: pe.start, insert: `${tag}()` }], tag };
   }
   const event = parsed.bare!;
-  const tag = freshName(event[0].toUpperCase() + event.slice(1), taken);
-  return { changes: [{ from: pe.start, to: pe.start + event.length, insert: `${tag}(${event})` }], tag };
+  const tag = freshName(tagBase(unquoted(event)), taken);
+  return { changes: [{ from: event.start, to: event.end, insert: `${tag}(${event.text})` }], tag };
 }
 
 function timingLine_(target: string, rule: TimingRule): string {
@@ -371,7 +472,7 @@ export function renameTag(query: string, from: string, to: string): SolEdit | Re
   if (forbiddenName(to)) return { refused: `"${to}" is reserved` };
   if (!patternTags(query).includes(from)) return { refused: `There is no tag ${from}` };
   if (from === to) return { changes: [], tag: to };
-  if (allIdents(query).has(to)) return { refused: `"${to}" is already used in the query` };
+  if (allNames(query).has(to)) return { refused: `"${to}" is already used in the query` };
   const changes = tagTokens(query, from).map((t) => ({ from: t.start, to: t.end, insert: to }));
   return { changes, tag: to };
 }
@@ -397,35 +498,29 @@ export function addToPattern(
   where: { kind: 'prefix' | 'suffix' | 'gap'; el?: ElementRef; firstStart?: number; lastEnd?: number },
   event: string,
 ): SolEdit | Refusal {
-  if (!isPatternEvent(event)) {
-    return { refused: `SOL can't write "${event}" as an event name in a pattern` };
-  }
+  const name = patternEvent(event);
   if (where.kind === 'gap') {
     if (!where.el) return STALE;
     const found = findElement(query, where.el);
     if (isRefusal(found)) return found;
     if (found.pe.text !== '*') return { refused: 'Only an unnamed gap can take an event' };
-    return { changes: [{ from: found.pe.start, to: found.pe.end, insert: `* >> ${event} >> *` }] };
+    return { changes: [{ from: found.pe.start, to: found.pe.end, insert: `* >> ${name} >> *` }] };
   }
   const patterns = patternsOf(query).filter((p) => p.length > 0);
   if (where.kind === 'prefix') {
     if (!patterns.some((p) => p[0].start === where.firstStart)) return STALE;
-    return { changes: [{ from: where.firstStart!, to: where.firstStart!, insert: `${event} >> * >> ` }] };
+    return { changes: [{ from: where.firstStart!, to: where.firstStart!, insert: `${name} >> * >> ` }] };
   }
   if (!patterns.some((p) => p[p.length - 1].end === where.lastEnd)) return STALE;
-  return { changes: [{ from: where.lastEnd!, to: where.lastEnd!, insert: ` >> * >> ${event}` }] };
+  return { changes: [{ from: where.lastEnd!, to: where.lastEnd!, insert: ` >> * >> ${name}` }] };
 }
 
-export function onlySessionsWith(query: string, event: string): SolEdit | Refusal {
-  const s = solString(event);
-  if (isRefusal(s)) return s;
-  return { changes: [appendLine(query, `filter ${s} in SEQ.name`)] };
+export function onlySessionsWith(query: string, event: string): SolEdit {
+  return { changes: [appendLine(query, `filter ${solString(event)} in SEQ.name`)] };
 }
 
-export function excludeEntity(query: string, entityId: string): SolEdit | Refusal {
-  const s = solString(entityId);
-  if (isRefusal(s)) return s;
-  return { changes: [appendLine(query, `filter SEQ.entity_id != ${s}`)] };
+export function excludeEntity(query: string, entityId: string): SolEdit {
+  return { changes: [appendLine(query, `filter SEQ.entity_id != ${solString(entityId)}`)] };
 }
 
 export function dropPrefix(query: string): SolEdit {
@@ -453,8 +548,9 @@ export function keepOnlyPath(
   path: PathStep[],
   pattern: { firstStart: number; lastEnd: number; elements: number[] },
 ): SolEdit | Refusal {
-  if (patternsOf(query).length !== 1) return { refused: 'Only for queries with one match' };
-  const reshaped = statements(query, scan(query)).some(
+  const patterns = patternsOf(query);
+  if (patterns.length !== 1) return { refused: 'Only for queries with one match' };
+  const reshaped = statements(query, scanSol(query)).some(
     (st) => st.keyword === 'replace' && (st.toks[1]?.text === 'PREFIX' || st.toks[1]?.text === 'SUFFIX'));
   if (reshaped) return { refused: 'Not available while the query reshapes the prefix or suffix' };
   const prefix: string[] = [];
@@ -462,8 +558,7 @@ export function keepOnlyPath(
   const elements: number[] = [];
   for (const step of path) {
     if (step.kind === 'event') {
-      if (!isPatternEvent(step.name)) return { refused: `"${step.name}" can't be written as a pattern event` };
-      (elements.length === 0 ? prefix : suffix).push(step.name);
+      (elements.length === 0 ? prefix : suffix).push(patternEvent(step.name));
     } else if (step.element !== null) {
       elements.push(step.element);
     }
@@ -474,7 +569,7 @@ export function keepOnlyPath(
   if (order.some((o, i) => o < 0 || (i > 0 && o <= order[i - 1]))) return orderRefusal;
   if (path.length === 0) return { changes: [] };
 
-  const hasStart = /\bstart\s*>>\s*$/.test(query.slice(0, pattern.firstStart));
+  const hasStart = patterns[0].some((e) => e.text === 'start' && e.next?.start === pattern.firstStart);
   const lead = (hasStart ? '' : 'start >> ') + prefix.map((e) => `${e} >> `).join('') + (elements.length === 0 ? '* >> ' : '');
   const changes: TextChange[] = [];
   if (lead !== '') changes.push({ from: pattern.firstStart, to: pattern.firstStart, insert: lead });

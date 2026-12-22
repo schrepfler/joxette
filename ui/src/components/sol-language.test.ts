@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { EditorState } from '@codemirror/state'
 import { CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
-import { detectContext, makeCompletionProvider, OPERATOR_COMPLETIONS } from './sol-language'
+import { ensureSyntaxTree } from '@codemirror/language'
+import { declaredParams, detectContext, makeCompletionProvider, OPERATOR_COMPLETIONS, solDiagnostics, solLanguage } from './sol-language'
 
 describe('detectContext', () => {
   it('wants only event types right after a tag binding paren', () => {
@@ -72,12 +73,12 @@ describe('timing vocabulary', () => {
     expect(run('param cap = 2s\nset X.pace = $c')).toEqual(['$cap'])
   })
 
-  it('still offers field paths after $ when no param is declared', () => {
-    expect(run('filter $', ['$.value.x'])).toEqual(['$.value.x'])
-  })
-
-  it('offers params and field paths together after $', () => {
-    expect(run('param cap = 2s\nfilter $', ['$.value.x'])).toEqual(['$cap', '$.value.x'])
+  it.each([
+    ['filter $', []],
+    ['param cap = 2s\nfilter $', ['$cap']],
+    ['filter $.va', []],
+  ])('offers only params after $: %j', (doc, expected) => {
+    expect(run(doc, ['$.value.x', '$.key'])).toEqual(expected)
   })
 
   it('offers dt and pace after Tag.', () => {
@@ -118,5 +119,116 @@ describe('nan/inf functions', () => {
     const state = EditorState.create({ doc })
     const r = makeCompletionProvider([], [])(new CompletionContext(state, doc.length, true)) as CompletionResult | null
     expect((r?.options ?? []).map(c => c.label)).toEqual(expect.arrayContaining(['is_nan()', 'is_inf()']))
+  })
+})
+
+describe('field names', () => {
+  const PATHS = ['$.value.plan', '$.value.address.city', '$.value.first-name', '$.value.a.first-name.b', '$.key']
+  const complete = (doc: string) => {
+    const state = EditorState.create({ doc })
+    return makeCompletionProvider([], PATHS)(new CompletionContext(state, doc.length, true)) as CompletionResult | null
+  }
+  const fields = (doc: string) => (complete(doc)?.options ?? []).map(o => o.label).filter(l => !['dt', 'pace'].includes(l))
+
+  it.each(['A.', 'A[0].', 'SEQ.', 'A[-1].', "match A('x.y') if A[0]."])('offers names SOL can write after %s', tail => {
+    expect(fields(tail.startsWith('match') ? tail : `match A(a)\nfilter ${tail}`)).toEqual(['plan', 'address.city'])
+  })
+
+  it('completes a nested name from the dot after the tag', () => {
+    const doc = 'match A(a)\nfilter A[0].address.ci'
+    const r = complete(doc)!
+    expect(r.options.map(o => o.label)).toEqual(['address.city'])
+    expect(r.from).toBe(doc.indexOf('address'))
+  })
+
+  it.each(['', 'filter ', 'match A(a)\nfilter A[0].n = ', 'match A(a)\nset '])('offers no $. path and no bare field in %j', doc => {
+    const labels = fields(doc)
+    expect(labels.filter(l => l.startsWith('$') || l === 'plan')).toEqual([])
+  })
+})
+
+describe('event names', () => {
+  const TYPES = ['home', 'orders.events', "it's"]
+  /** The document after picking `label` at the end of `before` (`after` follows the cursor). */
+  const pick = (before: string, label: string, after = '') => {
+    const state = EditorState.create({ doc: before + after })
+    const r = makeCompletionProvider(TYPES, [])(new CompletionContext(state, before.length, true)) as CompletionResult | null
+    const c = r?.options.find(o => o.label === label)
+    if (!c) return null
+    return before.slice(0, r!.from) + ((c.apply as string | undefined) ?? c.label) + after
+  }
+
+  it.each([
+    ['match ho', 'home', '', 'match home'],
+    ['match ', 'orders.events', '', "match 'orders.events'"],
+    ['match orders.ev', 'orders.events', '', "match 'orders.events'"],
+    ['match A(', "it's", ')', "match A('it''s')"],
+    ["match A('ord", 'orders.events', '', "match A('orders.events'"],
+    ["match A('", 'orders.events', "')", "match A('orders.events')"],
+    ["match A(^'", 'home', "')", "match A(^'home')"],
+    ["match A('x' | '", "it's", "'", "match A('x' | 'it''s'"],
+  ])('%s + %s', (before, label, after, expected) => {
+    expect(pick(before, label, after)).toBe(expected)
+  })
+
+  it.each(["filter 'ho", '// match ho', "match A(a) if A[0].x = 'match ho"])('offers nothing inside %s', doc => {
+    const state = EditorState.create({ doc })
+    expect(makeCompletionProvider(TYPES, [])(new CompletionContext(state, doc.length, true))).toBeNull()
+  })
+
+  it.each([
+    ["match A('x) >> B(') >> ", 'match-pattern'],
+    ["match A(a) if A[0].x = ' >> '", 'general'],
+    ["match A('a // b') >> B(", 'event-type'],
+    ["match 'x' >> Orders.", 'match-pattern'],
+  ])('reads quoted text as one token: %s', (doc, ctx) => expect(detectContext(doc)).toBe(ctx))
+})
+
+describe('highlighting', () => {
+  /** `[text, highlight tag]` of every styled token. */
+  const tokens = (doc: string) => {
+    const state = EditorState.create({ doc, extensions: solLanguage() })
+    const out: [string, string][] = []
+    ensureSyntaxTree(state, doc.length, 5000)!.iterate({
+      enter: n => { if (n.name !== 'Document') out.push([doc.slice(n.from, n.to), n.name]) },
+    })
+    return out
+  }
+
+  it.each(["'O''Brien'", "''", "''''", "'a // b'", "'a) ; >> -- b'"])('reads %s as one string', text => {
+    expect(tokens(`match ${text} // c`)).toEqual([['match', 'keyword'], [text, 'string'], ['// c', 'comment']])
+  })
+
+  it('keeps a string open over lines', () => {
+    expect(tokens("set x = 'a''\nmatch' // c").map(t => t[1])).toEqual(
+      ['keyword', 'variableName', 'operator', 'string', 'string', 'comment'])
+  })
+})
+
+describe('solDiagnostics', () => {
+  const TYPES = ['home', 'orders.events', "it's)"]
+  it.each([
+    "match A('it''s)') >> 'orders.events' >> * >> end",
+    "match home // it's (fine",
+    "match A(a) if A[0].x = '('".replace('(a)', '(home)'),
+    "match A(home | 'orders.events'){2,3} >> B()\nfilter A[0].plan in ('other', 'x')",
+  ])('finds nothing wrong in %s', doc => {
+    expect(solDiagnostics(doc, TYPES, ['$.value.x'])).toEqual([])
+  })
+
+  it.each([
+    ["match 'x.y' >> home", "'x.y'", "Unknown event type 'x.y'"],
+    ["match A(home | nope)", 'nope', "Unknown event type 'nope'"],
+  ])('warns about an unknown name in %s', (doc, text, message) => {
+    const [d, ...rest] = solDiagnostics(doc, TYPES, [])
+    expect(rest).toEqual([])
+    expect(doc.slice(d.from, d.to)).toBe(text)
+    expect(d.message).toContain(message)
+  })
+})
+
+describe('declaredParams', () => {
+  it('ignores param lines inside text and comments', () => {
+    expect(declaredParams("param a = 'x\nparam b = 1'\n// param c = 1\nparam d = 2")).toEqual(['a', 'd'])
   })
 })

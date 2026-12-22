@@ -58,6 +58,13 @@ describe('sunburstMenuItems', () => {
     expect(item.preview).toBe('match start >> home >> search_page >> * >> checkout')
   })
 
+  it('keepOnlyPathQuotesTopicNames', () => {
+    const c = ctx()
+    c.result.sunburst.replayed.children[0].name = 'orders.events'
+    expect(byLabel(sunburstMenuItems(3, c, 'replayed', 0), 'Keep only this path').preview)
+      .toBe("match start >> 'orders.events' >> search_page >> * >> checkout")
+  })
+
   it('recordedViewDisablesKeepOnlyPath', () => {
     expect(byLabel(sunburstMenuItems(2, ctx(), 'recorded', 0), 'Keep only this path').disabledReason)
       .toBe('Switch to Replayed to keep a path')

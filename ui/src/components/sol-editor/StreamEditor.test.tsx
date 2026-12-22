@@ -125,7 +125,7 @@ describe('defaultStreamSol', () => {
     [['created', 'paid', 'shipped'], 'match created >> * >> paid\nfilter MATCHED'],
     [['created'], 'match event_a >> * >> event_b\nfilter MATCHED'],
     [[], 'match event_a >> * >> event_b\nfilter MATCHED'],
-    [["it's", 'a.b', 'match', 'created', 'paid'], 'match created >> * >> paid\nfilter MATCHED'],
+    [['orders.events', "it's", 'created'], "match 'orders.events' >> * >> 'it''s'\nfilter MATCHED"],
   ])('%j → %j', (types, expected) => {
     expect(defaultStreamSol(types)).toBe(expected)
   })

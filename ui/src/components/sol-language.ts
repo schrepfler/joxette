@@ -5,8 +5,8 @@
  *   - Syntax highlighting via a hand-rolled stream tokeniser
  *   - Context-aware autocompletion:
  *       · After `match` / `>>` / `|`  → event type names (message types)
- *       · After `Tag.` or `SEQ.`      → field names (bare, without `$.value.` prefix)
- *       · After `if`/`filter`/`set`/`=`/operators → field paths + functions
+ *       · After `Tag.` or `SEQ.`      → field names, nested ones included (`plan`, `address.city`)
+ *       · After `if`/`filter`/`set`/`=`/operators → functions, tags, index fields
  *       · General                     → keywords + snippets + all of the above
  *   - Function signature tooltips when cursor is inside a function call
  *   - Live syntax linting (balanced brackets, unknown names)
@@ -22,6 +22,7 @@ import {
 import { linter, type Diagnostic } from '@codemirror/lint'
 import { hoverTooltip, type Tooltip } from '@codemirror/view'
 import type { SolIndexField } from '../api/client'
+import { inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
 
@@ -84,6 +85,7 @@ const solStreamLanguage = StreamLanguage.define<{ inString: boolean }>({
   name: 'sol',
   startState: () => ({ inString: false }),
 
+  // A doubled quote closes and reopens the string, which reads as one string token.
   token(stream, state) {
     if (state.inString) {
       if (stream.skipTo("'")) { stream.next(); state.inString = false }
@@ -127,32 +129,36 @@ type CursorCtx =
   | 'match-pattern'   // after match / >> / | — wants event type names
   | 'event-type'      // inside a tag's binding parens, e.g. `B(` — wants only event types
   | 'tag-field'       // after Tag. or SEQ. etc. — wants bare field names
-  | 'expression'      // after if/filter/set/=/operator — wants field paths + functions
+  | 'expression'      // after if/filter/set/=/operator — wants functions, tags, index fields
   | 'param-ref'       // after `$` — wants declared `param` names
   | 'general'         // anywhere else
 
+/** Offset after the dot of the tag whose field ends `text` (`A[0].address.ci` → the `a`), or null. */
+function tagFieldStart(text: string): number | null {
+  const m = /(?<![\w.])((?:[A-Z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\.)(?:\w|\.|\[-?\d*\])*$/.exec(text)
+  return m && !inPattern(text, m.index) ? m.index + m[1].length : null
+}
+
 export function detectContext(beforeCursor: string): CursorCtx {
-  // Strip trailing partial word being typed
-  const text = beforeCursor.trimEnd()
+  // Quoted text and comments blanked; strip trailing whitespace
+  const text = maskSol(beforeCursor).trimEnd()
 
   // `$name` reference to a declared param
-  if (/\$\w*$/.test(text) && !/\$\.\w*$/.test(text)) return 'param-ref'
+  if (/\$\w*$/.test(text)) return 'param-ref'
 
   // Dot after an implicit tag or capitalised tag name → field access
-  if (/(?:SEQ|MATCHED|PREFIX|SUFFIX|[A-Z][A-Za-z0-9_]*)\s*(?:\[.*?\])?\s*\.$/.test(text)) {
-    return 'tag-field'
-  }
+  if (tagFieldStart(text) !== null) return 'tag-field'
 
   // Inside a tag's binding parens — e.g. `B(` or `B(foot` — wants only event types
-  if (/(?:>>|\||match(?:\s+split)?)\s+[A-Za-z_][A-Za-z0-9_]*\(\s*[\w]*$/.test(text)) {
+  if (/(?:>>|\||match(?:\s+split)?)\s+[A-Za-z_][A-Za-z0-9_]*\(\s*[\w.]*$/.test(text)) {
     return 'event-type'
   }
 
   // After >> or | — inside a MATCH pattern
-  if (/(?:>>|\|)\s*[\w]*$/.test(text)) return 'match-pattern'
+  if (/(?:>>|\|)\s*[\w.]*$/.test(text)) return 'match-pattern'
 
   // Opening of a match clause (start of line or after newline, possibly after "match split")
-  if (/(?:^|[\n;])\s*match(?:\s+split)?\s+[\w]*$/.test(text)) return 'match-pattern'
+  if (/(?:^|[\n;])\s*match(?:\s+split)?\s+[\w.]*$/.test(text)) return 'match-pattern'
 
   // Inside if / filter / set / after = or comparison operator
   if (/(?:if|filter|set|and|or|not|=|<|>|!|,)\s*[\w$.]*$/.test(text)) return 'expression'
@@ -230,9 +236,7 @@ const RECIPE_SNIPPETS: Completion[] = [
 /** Names declared by `param <name> = <literal>` lines in a SOL document. */
 export function declaredParams(doc: string): string[] {
   const names: string[] = []
-  const re = /^\s*param\s+([A-Za-z_]\w*)\s*=/gm
-  let m: RegExpExecArray | null
-  while ((m = re.exec(doc)) !== null) if (!names.includes(m[1])) names.push(m[1])
+  for (const m of maskSol(doc).matchAll(/^\s*param\s+([A-Za-z_]\w*)\s*=/gm)) if (!names.includes(m[1])) names.push(m[1])
   return names
 }
 
@@ -241,24 +245,27 @@ const TIMING_COMPLETIONS: Completion[] = [
   { label: 'pace', type: 'property', detail: 'replay wait before this event', boost: 4 },
 ]
 
+/** A field path SOL can write after a tag's dot: plain names only, since `first-name` would be a subtraction. */
+const SOL_FIELD = /^[A-Za-z_]\w*(?:\[\d+\])*(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*$/
+
+/** The quoted text or comment `pos` is inside, if any. */
+function enclosing(doc: string, pos: number): Tok | undefined {
+  return scanSol(doc).find(t => t.start < pos
+    && (t.kind === 'comment' ? pos <= t.end : t.kind === 'string' && (pos < t.end || t.unclosed === true)))
+}
+
 export function makeCompletionProvider(messageTypes: string[], fieldPaths: string[], indexFields: SolIndexField[] = []) {
   // Build completions from live data
   const typeCompletions: Completion[] = messageTypes.map(name => ({
-    label: name, type: 'variable', detail: 'event type', boost: 3,
+    label: name, type: 'variable', detail: 'event type', boost: 3, apply: patternEvent(name),
   }))
 
-  // Full paths for expression contexts: "$.value.orderId"
-  const fieldPathCompletions: Completion[] = fieldPaths.map(path => ({
-    label: path, type: 'property', detail: 'field path', boost: 1,
-  }))
-
-  // Bare names after a dot: "orderId" (strip $.value. prefix)
-  const bareFieldCompletions: Completion[] = fieldPaths
+  // Payload fields after a tag's dot: `orderId`, `address.city`. SOL has no `$.` paths.
+  const fieldCompletions: Completion[] = fieldPaths
     .filter(p => p.startsWith('$.value.'))
-    .map(p => ({
-      label: p.replace(/^\$\.value\./, ''), type: 'property',
-      detail: p, boost: 3,
-    }))
+    .map(p => p.slice('$.value.'.length))
+    .filter(p => SOL_FIELD.test(p))
+    .map(p => ({ label: p, type: 'property', detail: 'field', boost: 3 }))
 
   // Index fields are plain dims in SOL: `A.ix_name`, or `ix_name` in an expression
   const indexFieldCompletions: Completion[] = indexFields.map(f => ({
@@ -266,31 +273,39 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
   }))
 
   return (ctx: CompletionContext): CompletionResult | null => {
+    const doc = ctx.state.doc.toString()
+    const within = enclosing(doc, ctx.pos)
+    if (within) {
+      // Inside quotes only an event name of a pattern is completed; the closing quote may be there already.
+      if (within.kind !== 'string' || !inPattern(doc, within.start) || messageTypes.length === 0) return null
+      const close = doc[ctx.pos] === "'" ? '' : "'"
+      return {
+        from: within.start + 1,
+        options: typeCompletions.map(c => ({ ...c, apply: solString(c.label).slice(1, -1) + close })),
+        validFor: /^[^']*$/,
+      }
+    }
     const word = ctx.matchBefore(/[\w$.]*/)
     if (!word && !ctx.explicit) return null
 
     let from  = word?.from ?? ctx.pos
     let text  = word?.text ?? ''
-    const before = ctx.state.doc.sliceString(0, ctx.pos)
+    const before = doc.slice(0, ctx.pos)
     const ctxKind = detectContext(before)
 
     if (ctxKind === 'param-ref') {
-      // `$` starts either a declared param (`$cap`) or a JSONPath field (`$.value.x`)
       const ref = ctx.matchBefore(/\$\w*/)
       if (!ref) return null
       const typed = ref.text.toLowerCase()
-      const options = [
-        ...declaredParams(ctx.state.doc.toString()).map((n): Completion =>
-          ({ label: '$' + n, type: 'variable', detail: 'param', boost: 5 })),
-        ...fieldPathCompletions,
-      ].filter(c => c.label.toLowerCase().startsWith(typed))
+      const options = declaredParams(doc).map((n): Completion =>
+        ({ label: '$' + n, type: 'variable', detail: 'param', boost: 5 }),
+      ).filter(c => c.label.toLowerCase().startsWith(typed))
       return options.length ? { from: ref.from, options, validFor: /^\$\w*$/ } : null
     }
     if (ctxKind === 'tag-field') {
-      // complete after the last dot, not the whole `Tag.` run
-      const dot = text.lastIndexOf('.')
-      from += dot + 1
-      text = text.slice(dot + 1)
+      // complete the whole path after the tag's dot (`address.ci`), not the `Tag.` run
+      from = /\s$/.test(before) ? ctx.pos : tagFieldStart(maskSol(before))!
+      text = before.slice(from)
     }
 
     let pool: Completion[]
@@ -302,10 +317,10 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
         pool = typeCompletions
         break
       case 'tag-field':
-        pool = [...TIMING_COMPLETIONS, ...indexFieldCompletions, ...bareFieldCompletions, ...fieldPathCompletions]
+        pool = [...TIMING_COMPLETIONS, ...indexFieldCompletions, ...fieldCompletions]
         break
       case 'expression':
-        pool = [...indexFieldCompletions, ...fieldPathCompletions, ...FUNCTION_COMPLETIONS, ...TAG_COMPLETIONS, ...OPERATOR_COMPLETIONS]
+        pool = [...indexFieldCompletions, ...FUNCTION_COMPLETIONS, ...TAG_COMPLETIONS, ...OPERATOR_COMPLETIONS]
         break
       case 'general':
       default:
@@ -317,7 +332,6 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
           ...OPERATOR_COMPLETIONS,
           ...RECIPE_SNIPPETS,
           ...indexFieldCompletions,
-          ...fieldPathCompletions,
         ]
         break
     }
@@ -336,6 +350,7 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
 function makeSigTooltip() {
   return hoverTooltip((view, pos): Tooltip | null => {
     // Find the word under the cursor
+    if (enclosing(view.state.doc.toString(), pos)) return null
     const line = view.state.doc.lineAt(pos)
     const lineText = line.text
     const colInLine = pos - line.from
@@ -369,78 +384,62 @@ function makeSigTooltip() {
 
 // ── Linter ─────────────────────────────────────────────────────────────────────
 
-function makeLinter(messageTypes: string[], fieldPaths: string[]) {
+/** Local diagnostics: unbalanced brackets and names the sampled data doesn't have. */
+export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: string[]): Diagnostic[] {
   const typeSet  = new Set(messageTypes.map(t => t.toLowerCase()))
   const fieldSet = new Set(fieldPaths)
+  const diagnostics: Diagnostic[] = []
 
-  return linter(view => {
-    const diagnostics: Diagnostic[] = []
-    const doc = view.state.doc.toString()
-
-    // 1. Balanced parens/brackets
-    const stack: Array<{ ch: string; pos: number }> = []
-    const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
-    for (let i = 0; i < doc.length; i++) {
-      const ch = doc[i]
-      if (ch === '(' || ch === '[' || ch === '{') {
-        stack.push({ ch, pos: i })
-      } else if (ch === ')' || ch === ']' || ch === '}') {
-        if (stack.length === 0 || stack[stack.length - 1].ch !== pairs[ch]) {
-          diagnostics.push({ from: i, to: i + 1, severity: 'error', message: `Unmatched '${ch}'` })
-        } else {
-          stack.pop()
-        }
+  // 1. Balanced parens/brackets
+  const stack: Array<{ ch: string; pos: number }> = []
+  const pairs: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+  for (const { kind, text: ch, start } of scanSol(doc)) {
+    if (kind !== 'punct') continue
+    if (ch === '(' || ch === '[' || ch === '{') {
+      stack.push({ ch, pos: start })
+    } else if (ch === ')' || ch === ']' || ch === '}') {
+      if (stack.length === 0 || stack[stack.length - 1].ch !== pairs[ch]) {
+        diagnostics.push({ from: start, to: start + 1, severity: 'error', message: `Unmatched '${ch}'` })
+      } else {
+        stack.pop()
       }
     }
-    for (const { ch, pos } of stack) {
-      diagnostics.push({ from: pos, to: pos + 1, severity: 'error', message: `Unclosed '${ch}'` })
-    }
+  }
+  for (const { ch, pos } of stack) {
+    diagnostics.push({ from: pos, to: pos + 1, severity: 'error', message: `Unclosed '${ch}'` })
+  }
 
-    // 2. Unknown event type names in MATCH patterns (only if we have real data)
-    if (typeSet.size > 0) {
-      // Find match clauses and check uppercase identifiers used as event names
-      const matchPattern = /\bmatch(?:\s+split)?\s+([\s\S]+?)(?=\n(?:if|filter|set|replace|combine|match|\s*$)|$)/gm
-      let m: RegExpExecArray | null
-      while ((m = matchPattern.exec(doc)) !== null) {
-        const clause = m[1]
-        const clauseStart = m.index + m[0].indexOf(clause)
-        // Find capitalised identifiers (tag names with event types) like Tag(event_name)
-        const identRe = /\b([a-z][a-z0-9_]*)\b/g
-        let id: RegExpExecArray | null
-        while ((id = identRe.exec(clause)) !== null) {
-          const name = id[1]
-          // Skip keywords, operators pseudo-words
-          if (KEYWORDS.includes(name) || IMPLICIT_TAGS.map(t => t.toLowerCase()).includes(name)) continue
-          if (!typeSet.has(name)) {
-            const absPos = clauseStart + id.index
-            diagnostics.push({
-              from: absPos, to: absPos + name.length,
-              severity: 'warning',
-              message: `Unknown event type '${name}' — not seen in sampled data`,
-            })
-          }
-        }
+  // 2. Unknown event type names in MATCH patterns (only if we have real data)
+  if (typeSet.size > 0) {
+    for (const t of patternEventTokens(doc)) {
+      const name = unquoted(t)
+      if (t.unclosed || typeSet.has(name.toLowerCase())) continue
+      diagnostics.push({
+        from: t.start, to: t.end,
+        severity: 'warning',
+        message: `Unknown event type '${name}' — not seen in sampled data`,
+      })
+    }
+  }
+
+  // 3. Flag `$.value.xxx` field references not in the field set (only if we have real data)
+  if (fieldSet.size > 0) {
+    const code = maskSol(doc)
+    const fieldRefRe = /\$\.value\.\w[\w.]*/g
+    let fr: RegExpExecArray | null
+    while ((fr = fieldRefRe.exec(code)) !== null) {
+      const ref = fr[0]
+      if (!fieldSet.has(ref)) {
+        diagnostics.push({
+          from: fr.index, to: fr.index + ref.length,
+          severity: 'warning',
+          message: `Field '${ref}' not found in sampled data`,
+        })
       }
     }
+  }
 
-    // 3. Flag `$.value.xxx` field references not in the field set (only if we have real data)
-    if (fieldSet.size > 0) {
-      const fieldRefRe = /\$\.value\.\w[\w.]*/g
-      let fr: RegExpExecArray | null
-      while ((fr = fieldRefRe.exec(doc)) !== null) {
-        const ref = fr[0]
-        if (!fieldSet.has(ref)) {
-          diagnostics.push({
-            from: fr.index, to: fr.index + ref.length,
-            severity: 'warning',
-            message: `Field '${ref}' not found in sampled data`,
-          })
-        }
-      }
-    }
-
-    return diagnostics
-  }, { delay: 400 })
+  return diagnostics
 }
 
 // ── Public factory ─────────────────────────────────────────────────────────────
@@ -448,7 +447,7 @@ function makeLinter(messageTypes: string[], fieldPaths: string[]) {
 export interface SolLanguageOptions {
   /** Distinct message_type values from the cassette — for MATCH autocompletion */
   messageTypes?: string[]
-  /** Full JSONPath field suggestions ($.value.x, $.key, …) — for expression autocompletion */
+  /** Sampled JSONPaths; the `$.value.` ones are offered as `x` after a tag's dot */
   fieldPaths?: string[]
   /** `ix_` index fields of the entity type */
   indexFields?: SolIndexField[]
@@ -466,7 +465,7 @@ export function solLanguage(opts: SolLanguageOptions = {}): LanguageSupport {
       maxRenderedOptions: 30,
     }),
     makeSigTooltip(),
-    makeLinter(messageTypes, fieldPaths),
+    linter(view => solDiagnostics(view.state.doc.toString(), messageTypes, fieldPaths), { delay: 400 }),
   ])
 }
 

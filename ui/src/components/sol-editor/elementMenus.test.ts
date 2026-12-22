@@ -65,10 +65,30 @@ describe('menuItems', () => {
     }
   })
 
-  it('refuses an entity id SOL cannot quote', () => {
+  it('offers the edits for events and ids that need quotes', () => {
+    const q = "match 'orders.events' >> * >> A('it''s)')"
+    const named = ctx({
+      query: q, resultQuery: q,
+      result: result([row('tag', 'orders.events', 0, 6, 21), row('gap', null, 1, 25, 26), row('tag', 'A', 2, 30, q.length)]),
+    })
+    named.result.examples[0].events = ['x y', 'orders.events', 'a', 'b.c', 'b', "it's)"]
+    const chip = (segment: number, index: number) => menuItems({ kind: 'chip', row: 0, segment, index }, named, new Set())
+    expect(byLabel(chip(2, 3), 'Add to pattern here').preview).toBe("match 'orders.events' >> * >> 'b.c' >> * >> A('it''s)')")
+    expect(byLabel(chip(0, 0), 'Add to pattern here').preview).toBe("match 'x y' >> * >> 'orders.events' >> * >> A('it''s)')")
+    expect(byLabel(chip(2, 3), 'Only sessions with b.c').preview).toBe("filter 'b.c' in SEQ.name")
+    expect(byLabel(chip(1, 1), 'Remove orders.events events')).toMatchObject({
+      preview: 'replace Orders_events with null', action: { edit: { changes: [{ insert: "Orders_events('orders.events')" }, {}] } },
+    })
+    expect(byLabel(chip(3, 5), "Remove it's) events").preview).toBe('replace A with null')
+    const bar = (segment: number) => byLabel(menuItems({ kind: 'bar', row: 0, segment }, named, new Set()), 'Rename tag')
+    expect(bar(1).disabledReason).toBe('Name the element first')
+    expect(bar(3).disabledReason).toBeUndefined()
+  })
+
+  it('quotes an entity id', () => {
     const items = menuItems({ kind: 'row', row: 0 }, ctx({ result: result(MODEL, ["o'1"]) }), new Set())
     expect(items.map((i) => i.label)).toEqual(['Open entity', 'Replay just this entity…', 'Exclude this entity'])
-    expect(byLabel(items, 'Exclude this entity').disabledReason).toContain("SOL can't write")
+    expect(byLabel(items, 'Exclude this entity').preview).toBe("filter SEQ.entity_id != 'o''1'")
     expect(byLabel(menuItems({ kind: 'row', row: 0 }, ctx(), new Set()), 'Exclude this entity').preview).toBe("filter SEQ.entity_id != 'o1'")
   })
 

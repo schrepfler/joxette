@@ -22,7 +22,7 @@ import { PreviewFooter } from './PreviewFooter'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
-import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
+import { isRefusal, patternEvent, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { GroupPickers, GroupsPanel, HIGHLIGHT_OFF } from './TableTab'
@@ -76,10 +76,9 @@ export function samePath(from: SolSunburstNode, id: number, to: SolSunburstNode)
   return cur?.id ?? null
 }
 
-/** A new stream's SOL: the first two message types SOL can write as pattern events, else placeholders. */
+/** A new stream's SOL: the first two message types, else placeholders. */
 export function defaultStreamSol(messageTypes: string[]): string {
-  const usable = messageTypes.filter(isPatternEvent)
-  const [a, b] = usable.length >= 2 ? usable : ['event_a', 'event_b']
+  const [a, b] = messageTypes.length >= 2 ? messageTypes.map(patternEvent) : ['event_a', 'event_b']
   return `match ${a} >> * >> ${b}\nfilter MATCHED`
 }
 

@@ -73,3 +73,13 @@ describe('SolEditor server error', () => {
     expect(diagnostics()[0]).toMatchObject({ from: 0, to: 0 })
   })
 })
+
+describe('SolEditor tag colours', () => {
+  it('colours the tokens that are the name, not text that contains it', () => {
+    const color = { strong: '#111111', wash: '#eeeeee' }
+    const doc = "match 'orders.events' >> A('it''s') // A\nset A.x = 'orders.events A' // orders.events"
+    render(<SolEditor value={doc} onChange={() => {}} tagColors={{ 'orders.events': color, A: color, "it's": color }} />)
+    const marked = [...screen.getByTestId('sol-editor').querySelectorAll('.cm-line [style*="border-bottom"]')].map(e => e.textContent)
+    expect(marked).toEqual(['orders.events', 'A', "it''s", 'A'])
+  })
+})

@@ -5,6 +5,8 @@
  * blue in the results).
  */
 
+import { patternLabels } from './sol-editor/solEdits'
+
 export interface SolTagColor {
   /** Saturated colour: span label background, editor underline. */
   strong: string
@@ -63,22 +65,10 @@ export function resolveTagOrder(query: string, resultTagNames: string[] | undefi
 /**
  * Client-side extraction of the taggable element names from the first MATCH
  * clause, in pattern order — used to colour editor tokens before the first run.
- * `Tag(event)` yields the tag name; a bare event name yields itself (the engine
- * auto-tags bare single-event elements); wildcards and untagged alternations
- * yield nothing.
+ * `Tag(event)` yields the tag name; a bare event name yields itself, without its
+ * quotes (the engine auto-tags bare single-event elements); wildcards and untagged
+ * alternations yield nothing.
  */
 export function extractPatternTags(query: string): string[] {
-  const m = query.match(/\bmatch(?:\s+split)?\s+([^\n]*)/i)
-  if (!m) return []
-  const tags: string[] = []
-  for (const rawEl of m[1].split('>>')) {
-    const el = rawEl.trim()
-    if (!el || el.startsWith('*') || el.startsWith('(')) continue
-    const id = el.match(/^([A-Za-z_][A-Za-z0-9_]*)/)
-    if (!id) continue
-    const name = id[1]
-    if (name === 'start' || name === 'end') continue
-    if (!tags.includes(name)) tags.push(name)
-  }
-  return tags
+  return patternLabels(query)
 }

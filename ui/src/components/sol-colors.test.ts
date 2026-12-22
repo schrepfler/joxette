@@ -16,7 +16,12 @@ describe('extractPatternTags', () => {
     expect(extractPatternTags('match start >> (a | b) >> * >> end')).toEqual([])
   })
 
-  it('only reads the first line of the match clause', () => {
+  it('reads quoted names without their quotes, in every line of the pattern', () => {
+    expect(extractPatternTags("match 'orders.events'\n  >> A('a >> b') >> 'it''s'\nfilter 'x' in SEQ.name"))
+      .toEqual(['orders.events', 'A', "it's"])
+  })
+
+  it('stops at the condition', () => {
     expect(extractPatternTags('match home >> tail\nif duration(home, tail) < 5min'))
       .toEqual(['home', 'tail'])
   })

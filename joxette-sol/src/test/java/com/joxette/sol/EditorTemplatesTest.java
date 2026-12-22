@@ -4,11 +4,13 @@ import com.joxette.replay.EntityRecord;
 import com.sol.engine.SolEngine;
 import com.sol.engine.SolResult;
 import com.sol.model.Event;
+import com.sol.parser.SolParseException;
 import com.sol.parser.SolParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -19,6 +21,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Pins the exact SOL lines the stream editor's text edits write (ui/.../solEdits.ts). */
@@ -28,13 +31,17 @@ class EditorTemplatesTest {
             List.of("home", "click", "search_page", "idle", "idle", "checkout");
 
     private static SolResult run(String query) {
+        return run(query, "e1", NAMES);
+    }
+
+    private static SolResult run(String query, String entityId, List<String> names) {
         List<EntityRecord> records = new ArrayList<>();
-        for (int i = 0; i < NAMES.size(); i++) {
-            records.add(new EntityRecord("e1", NAMES.get(i), "t", 0, i,
+        for (int i = 0; i < names.size(); i++) {
+            records.add(new EntityRecord(entityId, names.get(i), "t", 0, i,
                     Instant.ofEpochSecond(i), Instant.ofEpochSecond(i), null, "{}", List.of()));
         }
         return SolEngine.execute(SolParser.parseProgram(query).bind(Map.of()),
-                EntityRecordAdapter.toSequence("e1", records));
+                EntityRecordAdapter.toSequence(entityId, records));
     }
 
     private static List<Duration> tagPaces(SolResult r, String tag) {
@@ -114,5 +121,101 @@ class EditorTemplatesTest {
         SolResult r = run(query);
         assertEquals(kept, !r.sequence().events().isEmpty());
         if (kept) assertTrue(r.sequence().events().size() == NAMES.size());
+    }
+
+    /** An event's name, how the editor writes it in a pattern ({@code patternEvent}) and the tag it gives it. */
+    static Stream<Arguments> eventNames() {
+        return Stream.of(
+                Arguments.of("home", "home", "Home"),
+                Arguments.of("dims", "dims", "Dims"),
+                Arguments.of("Started", "Started", "Started2"),
+                Arguments.of("orders.events", "'orders.events'", "Orders_events"),
+                Arguments.of("O'Brien", "'O''Brien'", "O_Brien"),
+                Arguments.of("''", "''''''", "Event"),
+                Arguments.of("a b", "'a b'", "A_b"),
+                Arguments.of("2fa.login", "'2fa.login'", "Event_2fa_login"),
+                Arguments.of("1.5", "'1.5'", "Event_1_5"),
+                Arguments.of("\u0437\u0430\u043a\u0430\u0437", "'\u0437\u0430\u043a\u0430\u0437'", "Event"),
+                Arguments.of("*", "'*'", "Event"),
+                Arguments.of("", "''", "Event"),
+                Arguments.of("@x", "'@x'", "X"),
+                Arguments.of("start", "'start'", "Start"),
+                Arguments.of("end", "'end'", "End"),
+                Arguments.of("split", "'split'", "Split"),
+                Arguments.of("if", "'if'", "If2"),
+                Arguments.of("Match", "'Match'", "Match2"),
+                Arguments.of("FILTER", "'FILTER'", "FILTER2"),
+                Arguments.of("true", "'true'", "True2"),
+                Arguments.of("null", "'null'", "Null2"),
+                Arguments.of("a)b", "'a)b'", "A_b"),
+                Arguments.of("a;b", "'a;b'", "A_b"),
+                Arguments.of("a >> b", "'a >> b'", "A_b"),
+                Arguments.of("a -- b // c", "'a -- b // c'", "A_b_c"),
+                Arguments.of("a\\", "'a\\'", "A"),
+                Arguments.of("a\nfilter MATCHED", "'a\nfilter MATCHED'", "A_filter_MATCHED"));
+    }
+
+    @ParameterizedTest(name = "{1}")
+    @MethodSource("eventNames")
+    void writtenEventNamesMatchTheirEvent(String name, String written, String tag) {
+        String quoted = "'" + name.replace("'", "''") + "'";
+        List<String> with = List.of("x", name, "y");
+        List<String> without = List.of("x", "z", "y");
+        for (String query : List.of(
+                // Add to pattern here: into a gap, before the first and after the last element
+                "match x >> * >> " + written + " >> * >> y\nfilter MATCHED",
+                "match " + written + " >> * >> y\nfilter MATCHED",
+                "match x >> * >> " + written + "\nfilter MATCHED",
+                // Keep only this path, and a new stream's text
+                "match start >> x >> " + written + " >> y\nfilter MATCHED",
+                "match start >> x >> " + written + " >> * >> y >> end\nfilter MATCHED",
+                // Only sessions with
+                "match *\nfilter " + quoted + " in SEQ.name")) {
+            assertEquals(3, run(query, "e1", with).sequence().events().size(), query);
+            assertEquals(0, run(query, "e1", without).sequence().events().size(), query);
+        }
+        // naming the element, its timing and removing its events
+        String named = "match " + tag + "(" + written + ") >> *\n";
+        SolResult paced = run(named + "set " + tag + ".pace = least(" + tag + ".dt, 0.5s)", "e1", with);
+        assertEquals(List.of(Duration.ofMillis(500)), tagPaces(paced, tag));
+        SolResult after = run(named + "set after(" + tag + ").pace = 2s", "e1", with);
+        assertEquals(Duration.ofSeconds(2), after.sequence().events().getLast().dim("pace"));
+        SolResult removed = run(named + "replace " + tag + " with null", "e1", with);
+        assertEquals(List.of("x", "y"), removed.sequence().events().stream().map(Event::name).toList());
+    }
+
+    /** Why the editor quotes these: bare, the query fails or doesn't ask for that event. */
+    @ParameterizedTest
+    @ValueSource(strings = {"orders.events", "a b", "a-b", "*", "", "end", "if", "IF", "match", "Match", "FILTER", "O'Brien"})
+    void bareFormsOfQuotedNamesDoNotMatchOnlyTheirEvent(String name) {
+        String query = "match x >> " + name + " >> y\nfilter MATCHED";
+        try {
+            boolean event = !run(query, "e1", List.of("x", name, "y")).sequence().events().isEmpty();
+            boolean other = !run(query, "e1", List.of("x", "z", "y")).sequence().events().isEmpty();
+            assertFalse(event && !other, query);
+        } catch (SolParseException expected) {
+            // not a query at all
+        }
+    }
+
+    /** Tags the editor never gives: the parser reads the word as a keyword or a literal. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Match", "If", "True", "Null"})
+    void keywordTagsCannotBeUsed(String tag) {
+        assertThrows(SolParseException.class, () -> run("match x >> " + tag + "(y)\nset " + tag + ".pace = least(" + tag + ".dt, 1s)"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"o'1", "a\\b", "urn:order:1", "a b", "'", "\u0437\u0430\u043a\u0430\u0437 // 1"})
+    void excludingAnEntityWorksForEveryId(String id) {
+        String query = "match *\nfilter SEQ.entity_id != '" + id.replace("'", "''") + "'";
+        assertEquals(0, run(query, id, NAMES).sequence().events().size());
+        assertEquals(NAMES.size(), run(query, "other", NAMES).sequence().events().size());
+    }
+
+    @Test
+    void renamedTagsWorkInListsAndNestedFields() {
+        SolResult r = run("match Step('home' | 'x.A') >> *\nfilter Step[0].name in ('home', Step[-1].address.city)");
+        assertEquals(NAMES.size(), r.sequence().events().size());
     }
 }

@@ -9,6 +9,9 @@ import {
   type PathStep,
   nameElement,
   onlySessionsWith,
+  patternEvent,
+  patternEventTokens,
+  patternLabels,
   patternTags,
   removeElementEvents,
   removeFromPattern,
@@ -59,10 +62,134 @@ describe('formatSolDuration', () => {
 });
 
 describe('solString', () => {
-  it('quotes a plain value', () => expect(solString('checkout')).toBe("'checkout'"));
-  it.each(["o'neil", 'a\\b', 'urn:order'])('refuses %s', (v) => {
-    expect(isRefusal(solString(v))).toBe(true);
+  it.each([
+    ['checkout', "'checkout'"],
+    ["O'Brien", "'O''Brien'"],
+    ["'", "''''"],
+    ['', "''"],
+    ['a\\b', "'a\\b'"],
+    ['urn:order', "'urn:order'"],
+  ])('%j -> %s', (v, expected) => expect(solString(v)).toBe(expected));
+});
+
+describe('patternEvent', () => {
+  it.each(['home', 'search_page', '_x', 'Home', 'Started', 'dims'])('writes %s bare', (name) => {
+    expect(patternEvent(name)).toBe(name);
   });
+  it.each([
+    ['orders.events', "'orders.events'"],
+    ['1.5', "'1.5'"],
+    ['@x', "'@x'"],
+    ['true', "'true'"],
+    ["it's", "'it''s'"],
+    ['a b', "'a b'"],
+    ['a-b', "'a-b'"],
+    ['2fa', "'2fa'"],
+    ['\u0437\u0430\u043a\u0430\u0437', "'\u0437\u0430\u043a\u0430\u0437'"],
+    ['*', "'*'"],
+    ['', "''"],
+    ['start', "'start'"],
+    ['end', "'end'"],
+    ['split', "'split'"],
+    ['if', "'if'"],
+    ['match', "'match'"],
+    // the parser reads these keywords in any case
+    ['Match', "'Match'"],
+    ['FILTER', "'FILTER'"],
+    ['If', "'If'"],
+  ])('quotes %j', (name, expected) => expect(patternEvent(name)).toBe(expected));
+});
+
+/** Text that ends an element, a statement or the query when a scanner doesn't treat it as one token. */
+const TRICKY = ['a)b', 'a;b', 'a >> b', 'a -- b', 'a // b', "it's", "''", 'a(b', 'a{b', 'a\nfilter MATCHED', 'a\\', 'if'];
+
+describe('quoted event names', () => {
+  it.each([
+    ['orders.events', 'Orders_events'],
+    ['urn:order/created', 'Urn_order_created'],
+    ["it's", 'It_s'],
+    ['2fa.login', 'Event_2fa_login'],
+    ['caf\u00e9.open', 'Cafe_open'],
+    ['\u0437\u0430\u043a\u0430\u0437', 'Event'],
+    ['***', 'Event'],
+    ['', 'Event'],
+    ['123', 'Event_123'],
+    // these tags would end the pattern or read as a literal
+    ['match', 'Match2'],
+    ['if', 'If2'],
+    ['true', 'True2'],
+    ['null', 'Null2'],
+    ['FILTER', 'FILTER2'],
+    ['@x', 'X'],
+    ['1.5', 'Event_1_5'],
+    ['a\nfilter MATCHED', 'A_filter_MATCHED'],
+  ])('names %j %s', (event, tag) => {
+    const lit = solString(event);
+    const q = `match ${lit}+ >> *`;
+    const edit = nameElement(q, ref(q, `${lit}+`));
+    expect(apply(q, edit)).toBe(`match ${tag}(${lit})+ >> *`);
+    expect((edit as SolEdit).tag).toBe(tag);
+  });
+
+  it.each([
+    ["match Orders_events(x) >> 'orders.events'", "match Orders_events(x) >> Orders_events2('orders.events')"],
+    // a quoted single event is its own tag too
+    ["match 'Orders' >> 'orders'", "match 'Orders' >> Orders2('orders')"],
+    ["match '\u0437' >> Event(x) >> '\u0438'", "match '\u0437' >> Event(x) >> Event2('\u0438')"],
+  ])('gives a tag no other name in %s has', (q, expected) => {
+    const lit = q.slice(q.lastIndexOf('>>') + 3);
+    expect(apply(q, nameElement(q, ref(q, lit)))).toBe(expected);
+  });
+
+  it.each(TRICKY)('treats %j as one token', (event) => {
+    const lit = solString(event);
+    const q = `match A(${lit}) >> * >> ${lit}\nset A.pace = 0s\nfilter ${lit} in SEQ.name`;
+    expect(patternTags(q)).toEqual(['A']);
+    expect(patternLabels(q)).toEqual(['A', event]);
+    expect(patternEventTokens(q).map((t) => t.text)).toEqual([lit, lit]);
+    expect(apply(q, renameTag(q, 'A', 'Step'))).toBe(q.replace('A(', 'Step(').replace('A.pace', 'Step.pace'));
+    expect(apply(q, nameElement(q, ref(q, '*', 'gap', event.includes('*') ? 1 : 0)))).toBe(q.replace(' * ', ' Gap1()* '));
+    const at = q.indexOf(`>> ${lit}`) + 3;
+    const el: ElementRef = { kind: 'tag', label: event, sourceStart: at, sourceEnd: at + lit.length };
+    expect(apply(q, removeFromPattern(q, el))).toBe(`match A(${lit}) >> *\nset A.pace = 0s\nfilter ${lit} in SEQ.name`);
+    expect(apply(q, addToPattern(q, { kind: 'suffix', lastEnd: el.sourceEnd }, event)))
+      .toBe(`match A(${lit}) >> * >> ${lit} >> * >> ${patternEvent(event)}\nset A.pace = 0s\nfilter ${lit} in SEQ.name`);
+  });
+
+  it('renames a tag in lists and nested fields, not inside names or below a field', () => {
+    const q = "match A('A' | 'x.A') >> B(b)\nfilter A[0].A.city in ('A', A[-1].items[0].A)";
+    expect(apply(q, renameTag(q, 'A', 'Z'))).toBe(
+      "match Z('A' | 'x.A') >> B(b)\nfilter Z[0].A.city in ('A', Z[-1].items[0].A)");
+  });
+
+  it('refuses a new tag name that a quoted event has', () => {
+    const q = "match A(x) >> 'Home'";
+    expect(isRefusal(renameTag(q, 'A', 'Home'))).toBe(true);
+  });
+
+  it.each(['Match', 'If', 'True', 'NULL'])('refuses the tag name %s, which the parser reads as a keyword', (to) => {
+    expect(isRefusal(renameTag('match A(x)', 'A', to))).toBe(true);
+  });
+
+  it('names a bare event the lexer reads as one word', () => {
+    const q = 'match 2fa >> \u0437\u0430\u043a\u0430\u0437';
+    expect(apply(q, nameElement(q, ref(q, '2fa')))).toBe('match Event_2fa(2fa) >> \u0437\u0430\u043a\u0430\u0437');
+    expect(apply(q, nameElement(q, ref(q, '\u0437\u0430\u043a\u0430\u0437')))).toBe('match 2fa >> Event(\u0437\u0430\u043a\u0430\u0437)');
+  });
+
+  it("reads a quoted 'start' as an event, not the anchor", () => {
+    const q = "match 'start' >> *";
+    expect(apply(q, nameElement(q, ref(q, "'start'")))).toBe("match Start('start') >> *");
+  });
+});
+
+describe('patternLabels', () => {
+  it.each([
+    ["match start >> 'orders.events'+ >> * >> (a | b) >> Pay('x' | y) >> pay >> end", ['orders.events', 'Pay', 'pay']],
+    ['match A(', ['A']],
+    ["// match x\nmatch 'a", []],
+    ['filter MATCHED', []],
+  ])('%s', (q, labels) => expect(patternLabels(q)).toEqual(labels));
 });
 
 describe('patternTags', () => {
@@ -225,9 +352,13 @@ describe('addToPattern', () => {
   it('refuses a named gap', () => {
     expect(isRefusal(addToPattern(NAMED, { kind: 'gap', el: ref(NAMED, 'Gap1()*', 'gap') }, 'pay'))).toBe(true);
   });
-  it('refuses an event SOL cannot write', () => {
-    expect(isRefusal(addToPattern(Q, { kind: 'gap', el: ref(Q, '*', 'gap') }, "o'1"))).toBe(true);
-    expect(isRefusal(addToPattern(Q, { kind: 'gap', el: ref(Q, '*', 'gap') }, 'a:b'))).toBe(true);
+  it('quotes an event that is no plain name', () => {
+    expect(apply(Q, addToPattern(Q, { kind: 'gap', el: ref(Q, '*', 'gap') }, "o'1"))).toBe(
+      "match home >> * >> 'o''1' >> * >> checkout",
+    );
+    expect(apply(Q, addToPattern(Q, { kind: 'prefix', firstStart: 6 }, 'orders.events'))).toBe(
+      "match 'orders.events' >> * >> home >> * >> checkout",
+    );
   });
   it('refuses a stale prefix position', () => {
     expect(isRefusal(addToPattern(Q, { kind: 'prefix', firstStart: 9 }, 'pay'))).toBe(true);
@@ -237,11 +368,11 @@ describe('addToPattern', () => {
 describe('filters and drops', () => {
   it('onlySessionsWith', () => {
     expect(apply(Q, onlySessionsWith(Q, 'checkout'))).toBe(`${Q}\nfilter 'checkout' in SEQ.name`);
-    expect(isRefusal(onlySessionsWith(Q, "o'neil"))).toBe(true);
+    expect(apply(Q, onlySessionsWith(Q, "o'neil"))).toBe(`${Q}\nfilter 'o''neil' in SEQ.name`);
   });
   it('excludeEntity', () => {
     expect(apply(Q, excludeEntity(Q, 'e1'))).toBe(`${Q}\nfilter SEQ.entity_id != 'e1'`);
-    expect(isRefusal(excludeEntity(Q, "o'1"))).toBe(true);
+    expect(apply(Q, excludeEntity(Q, "o'1"))).toBe(`${Q}\nfilter SEQ.entity_id != 'o''1'`);
   });
   it('dropPrefix', () => {
     expect(apply(Q, dropPrefix(Q))).toBe(`${Q}\nreplace PREFIX with null`);
@@ -296,9 +427,16 @@ describe('keepOnlyPath', () => {
     expect(keepOnlyPath(q, [ev('home')], { ...span(q), elements: [0, 1, 2] })).toEqual({ refused: 'Only for queries with one match' });
   });
 
-  it('refuses an event SOL cannot write', () => {
-    expect(keepOnlyPath(Q1, [ev('urn:order')], { ...span(Q1), elements: [0, 1, 2] }))
-      .toEqual({ refused: '"urn:order" can\'t be written as a pattern event' });
+  it('quotes the events that are no plain names', () => {
+    const path = [ev('urn:order'), tag('search_page', 0), tag('checkout', 2), ev("it's")];
+    expect(apply(Q1, keepOnlyPath(Q1, path, { ...span(Q1), elements: [0, 1, 2] })))
+      .toBe("match start >> 'urn:order' >> search_page >> Wander()* >> checkout >> 'it''s'");
+  });
+
+  it("takes a quoted 'start' before the pattern for an event, not the anchor", () => {
+    const q = "match 'start' >> x";
+    expect(apply(q, keepOnlyPath(q, [ev('home'), tag('start', 0), tag('x', 1)], { firstStart: 6, lastEnd: q.length, elements: [0, 1] })))
+      .toBe("match start >> home >> 'start' >> x");
   });
 
   it('writes nothing when the query already is the path', () => {

@@ -3,7 +3,7 @@
 import type { SolBatchResult, SolSequenceExample } from '../../api/client'
 import { segmentAt, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
 import {
-  addToPattern, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
+  addToPattern, describeElement, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
   removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
 } from './solEdits'
 
@@ -91,8 +91,8 @@ export function timingItem(id: string, label: string, ctx: MenuContext,
 }
 
 const sourceText = (ctx: MenuContext, el: ElementRef) => ctx.query.slice(el.sourceStart, el.sourceEnd)
-const isNamed = (ctx: MenuContext, el: ElementRef) => /^[A-Za-z_]\w*\(/.test(sourceText(ctx, el))
-const isSingleEvent = (ctx: MenuContext, el: ElementRef) => /^[A-Za-z_]\w*(\(\s*[A-Za-z_]\w*\s*\))?$/.test(sourceText(ctx, el))
+const isNamed = (ctx: MenuContext, el: ElementRef) => describeElement(sourceText(ctx, el)).named
+const isSingleEvent = (ctx: MenuContext, el: ElementRef) => describeElement(sourceText(ctx, el)).single
 
 function gapItems(ctx: MenuContext, element: number | null): MenuItem[] {
   const ref = element === null ? null : elementRefFor(ctx, element)
