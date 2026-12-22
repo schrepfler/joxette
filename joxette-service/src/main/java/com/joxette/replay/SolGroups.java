@@ -3,6 +3,7 @@ package com.joxette.replay;
 import com.joxette.replay.SolScanPartial.Unit;
 import com.sol.engine.SolOperation;
 import com.sol.expr.Expr;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -91,6 +92,7 @@ public final class SolGroups {
     }
 
     /** {@code kind} is {@code number}, {@code duration}, {@code boolean} or {@code text}. */
+    @Schema(name = "SolGroupField")
     public record Field(String name, String kind) {}
 
     /**
@@ -98,6 +100,7 @@ public final class SolGroups {
      * without one; {@code sum} and {@code average} cover the {@code measureCount} units with a finite measure, and are
      * null when there are none (or the sum overflows).
      */
+    @Schema(name = "SolGroupRow")
     public record Row(Object value, int units, int matched, long medianOriginalMs, long medianReplayedMs,
                       int measureCount, Double sum, Double average) {}
 

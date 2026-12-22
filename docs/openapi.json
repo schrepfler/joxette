@@ -1329,7 +1329,7 @@
       "post" : {
         "tags" : [ "Stream Timeline" ],
         "summary" : "Cancel a timeline read",
-        "description" : "Cancels the running density, events, values, range, fields or header-keys request, or SOL preview (POST /cassettes/entities/{type}/sol-examples), sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
+        "description" : "Cancels the running density, events, values, range, fields or header-keys request, or SOL preview (POST /cassettes/entities/{type}/sol-examples or sol-groups), sent with requestId={id}; it then ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known only to its requester, and cancelling only aborts a read; see docs/security.md).",
         "operationId" : "cancelRequest",
         "parameters" : [ {
           "name" : "id",
@@ -11686,7 +11686,7 @@
         },
         "required" : [ "query" ]
       },
-      "Field" : {
+      "SolGroupField" : {
         "type" : "object",
         "properties" : {
           "name" : {
@@ -11697,7 +11697,7 @@
           }
         }
       },
-      "Row" : {
+      "SolGroupRow" : {
         "type" : "object",
         "properties" : {
           "value" : { },
@@ -11761,7 +11761,7 @@
           "fields" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/Field"
+              "$ref" : "#/components/schemas/SolGroupField"
             }
           },
           "groupBy" : {
@@ -11771,16 +11771,16 @@
             "type" : "string"
           },
           "all" : {
-            "$ref" : "#/components/schemas/Row"
+            "$ref" : "#/components/schemas/SolGroupRow"
           },
           "groups" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/Row"
+              "$ref" : "#/components/schemas/SolGroupRow"
             }
           },
           "other" : {
-            "$ref" : "#/components/schemas/Row"
+            "$ref" : "#/components/schemas/SolGroupRow"
           },
           "otherValues" : {
             "type" : "integer",
