@@ -3085,7 +3085,7 @@
       "post" : {
         "tags" : [ "Cassette Replay" ],
         "summary" : "Group the preview's scanned sequences by a field",
-        "description" : "The stream editor's table: runs a SOL query over the sequences of `entityType`, scanned in pages of 100 entities by `entity_id` as the preview (`sol-examples`) does and from the same cache, and returns one row per value of `groupBy` plus the `all` row. The unit is the split piece after `match split` (with no `combine` after it), else the sequence; `empty` counts entities the query left without a unit. A sequence that no filter removed but that has no events left is a unit without times, left out of the medians (null when no unit has one). A `filter MATCHED` after the last `match` is not applied, so the sequences it removes count as unmatched (`matchedFilterSkipped`; `restored` of them). Without `groupBy` the group is the first field the query sets that some unit has and that isn't a duration, else `#matched` when the query has a match, else the first such duration, else `groupBy` is null and only `all` is given. An unknown name gives one group with a null value. In a `number` field, NaN, the infinities and integers beyond 2^53 - 1 are strings. At most 200 `groups` are returned; `other` covers the `otherValues` remaining ones. `hasMore` says entities are left past the scanned pages (`entityTotal` in all). The scan stops before the page that would pass 200,000 units, or that has more than 50,000 itself (`unitLimitReached`; `scanned` says how far it got). Scans are reused while cached; `refresh` repeats the old ones. Nulls are not omitted: `groupBy`, `measure`, `other` and a row's `value`, medians, `sum` and `average` are present as null. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request.",
+        "description" : "The stream editor's table: runs a SOL query over the sequences of `entityType`, scanned in pages of 100 entities by `entity_id` as the preview (`sol-examples`) does and from the same cache, and returns one row per value of `groupBy` plus the `all` row. The unit is the split piece after `match split` (with no `combine` after it), else the sequence; `empty` counts entities the query left without a unit. `remaining`: scanned entities with an event left after the whole query. A sequence that no filter removed but that has no events left is a unit without times, left out of the medians (null when no unit has one). A `filter MATCHED` after the last `match` is not applied, so the sequences it removes count as unmatched (`matchedFilterSkipped`; `restored` of them). Without `groupBy` the group is the first field the query sets that some unit has and that isn't a duration, else `#matched` when the query has a match, else the first such duration, else `groupBy` is null and only `all` is given. An unknown name gives one group with a null value. In a `number` field, NaN, the infinities and integers beyond 2^53 - 1 are strings. At most 200 `groups` are returned; `other` covers the `otherValues` remaining ones. `hasMore` says entities are left past the scanned pages (`entityTotal` in all). The scan stops before the page that would pass 200,000 units, or that has more than 50,000 itself (`unitLimitReached`; `scanned` says how far it got). Scans are reused while cached; `refresh` repeats the old ones. Nulls are not omitted: `groupBy`, `measure`, `other` and a row's `value`, medians, `sum` and `average` are present as null. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request.",
         "operationId" : "solGroups",
         "parameters" : [ {
           "name" : "entityType",
@@ -11913,6 +11913,10 @@
             "format" : "int64"
           },
           "empty" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "remaining" : {
             "type" : "integer",
             "format" : "int32"
           },
