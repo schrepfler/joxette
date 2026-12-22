@@ -6,6 +6,7 @@ import com.joxette.replay.SolMatchService.SolGroupsResult;
 import com.joxette.replay.SolMatchService.SolSequenceExample;
 import com.joxette.streams.SequencePageCache;
 import com.joxette.streams.SolIndexFields;
+import com.joxette.streams.SolParam;
 import com.joxette.streams.StreamSequenceLoader;
 import com.joxette.streams.StreamSequenceLoader.LoadOptions;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
@@ -161,6 +162,19 @@ class SolMatchServicePageTest {
         assertThat(page.replayedTotalMs()).isEqualTo(count.replayedTotalMs());
         assertThat(page.matchOperation()).isEqualTo(count.matchOperation());
         assertThat(page.entityTotal()).isEqualTo(count.entityTotal());
+    }
+
+    @Test
+    void bothModesListTheDeclaredParamsInOrder() {
+        entities(3, i -> true);
+        String declared = "param plan = 'pro'\nparam cap = 2h\n" + QUERY;
+        List<SolParam> expected = List.of(new SolParam("plan", "string", "pro"),
+                new SolParam("cap", "duration", "2h"));
+
+        assertThat(page(declared, null, false).params()).isEqualTo(expected);
+        assertThat(countMode(declared, 100).params()).isEqualTo(expected);
+        assertThat(page(QUERY, null, false).params()).isEmpty();
+        assertThat(countMode(QUERY, 100).params()).isEmpty();
     }
 
     @Test

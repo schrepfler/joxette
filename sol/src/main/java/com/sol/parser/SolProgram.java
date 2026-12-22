@@ -17,7 +17,20 @@ public record SolProgram(List<ParamDecl> params, List<SolOperation> operations) 
      * One {@code param <name> = <literal>} line; {@code defaultValue} is a Duration, Long,
      * Double, String or Boolean.
      */
-    public record ParamDecl(String name, Object defaultValue) {}
+    public record ParamDecl(String name, Object defaultValue) {
+
+        /** The type an override must have: duration, integer, number, string or boolean. */
+        public String type() {
+            return switch (defaultValue) {
+                case Duration d -> "duration";
+                case Long l     -> "integer";
+                case Double d   -> "number";
+                case String s   -> "string";
+                case Boolean b  -> "boolean";
+                default         -> throw new IllegalStateException("not a parameter default: " + defaultValue);
+            };
+        }
+    }
 
     /**
      * Returns the operations with every parameter reference replaced by its value: the
@@ -26,19 +39,24 @@ public record SolProgram(List<ParamDecl> params, List<SolOperation> operations) 
      * @throws SolParamException for an unknown name or a value of another type
      */
     public List<SolOperation> bind(Map<String, ?> overrides) {
+        Map<String, ParamDecl> declared = new LinkedHashMap<>();
+        for (ParamDecl p : params) declared.put(p.name(), p);
         Map<String, Object> values = new LinkedHashMap<>();
         for (ParamDecl p : params) values.put(p.name(), p.defaultValue());
         for (var e : overrides.entrySet()) {
-            Object declared = values.get(e.getKey());
-            if (declared == null && !values.containsKey(e.getKey()))
-                throw new SolParamException(e.getKey(), "unknown parameter " + e.getKey());
-            values.put(e.getKey(), coerce(e.getKey(), declared, e.getValue()));
+            String name = e.getKey();
+            ParamDecl p = declared.get(name);
+            if (p == null) throw new SolParamException(name, "unknown parameter " + name, params);
+            Object v = coerce(p.defaultValue(), e.getValue());
+            if (v == null) throw new SolParamException(name, "parameter " + name + " expects " + p.type(), params);
+            values.put(name, v);
         }
         return ParamBinder.bind(operations, values);
     }
 
-    private static Object coerce(String name, Object declared, Object value) {
-        Object v = switch (declared) {
+    /** The override as the declared default's type; null when it has another one. */
+    private static Object coerce(Object declared, Object value) {
+        return switch (declared) {
             case Duration d -> value instanceof Duration ? value
                     : value instanceof String s ? SolParser.parseDurationLiteral(s) : null;
             case Long l     -> value instanceof Integer || value instanceof Long ? ((Number) value).longValue() : null;
@@ -46,20 +64,6 @@ public record SolProgram(List<ParamDecl> params, List<SolOperation> operations) 
             case String s   -> value instanceof String ? value : null;
             case Boolean b  -> value instanceof Boolean ? value : null;
             default         -> null;
-        };
-        if (v == null)
-            throw new SolParamException(name, "parameter " + name + " expects " + typeName(declared));
-        return v;
-    }
-
-    private static String typeName(Object declared) {
-        return switch (declared) {
-            case Duration d -> "duration";
-            case Long l     -> "integer";
-            case Double d   -> "number";
-            case String s   -> "string";
-            case Boolean b  -> "boolean";
-            default         -> "a literal";
         };
     }
 }

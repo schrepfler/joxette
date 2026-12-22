@@ -83,6 +83,7 @@ class SolParamsTest {
         var ex = assertThrows(SolParamException.class, () -> p.bind(Map.of(name, override)));
         assertTrue(ex.getMessage().contains(fragment), ex.getMessage());
         assertEquals(name, ex.name());
+        assertEquals(p.params(), ex.declared());
     }
 
     static Stream<Arguments> widening() {

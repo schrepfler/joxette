@@ -27,6 +27,7 @@ import com.joxette.replay.SolSegments;
 import com.joxette.sol.EntityRecordAdapter;
 import com.sol.engine.SolEngine;
 import com.sol.parser.SolParamException;
+import com.sol.parser.SolProgram.ParamDecl;
 import com.sol.parser.SolParser;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
@@ -398,7 +399,10 @@ class StreamReplayServiceTest {
     void badParamsAreSolParamErrors() {
         StreamReplayRequest r = req(null, null, null, null, Map.of("nope", 1));
         assertThatThrownBy(() -> service.run(def("e1", "param cap = 2s\n" + PACED), r, 1.0, new FakeClock(), p -> {}))
-                .isInstanceOf(SolParamException.class);
+                .isInstanceOfSatisfying(SolParamException.class,
+                        e -> assertThat(e.declared()).extracting(ParamDecl::name).containsExactly("cap"));
+        assertThatThrownBy(() -> service.run(def("e1", null), r, 1.0, new FakeClock(), p -> {}))
+                .isInstanceOfSatisfying(SolParamException.class, e -> assertThat(e.declared()).isEmpty());
     }
 
     @Test

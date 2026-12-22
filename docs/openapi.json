@@ -8545,6 +8545,26 @@
         },
         "required" : [ "entityType", "name" ]
       },
+      "SolParam" : {
+        "type" : "object",
+        "description" : "One `param` declaration of a SOL query",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "description" : "Parameter name, the key in a request's `params`",
+            "example" : "cap"
+          },
+          "type" : {
+            "type" : "string",
+            "description" : "Type a value must have",
+            "enum" : [ "duration", "integer", "number", "string", "boolean" ]
+          },
+          "default" : {
+            "description" : "Declared default; a duration is SOL text of exactly the same value",
+            "example" : "5min"
+          }
+        }
+      },
       "StreamDefinition" : {
         "type" : "object",
         "description" : "Named derived stream definition. Stores all query, filter, transform, and output options under a reusable slug.",
@@ -8663,6 +8683,14 @@
             "type" : "string",
             "format" : "date-time",
             "description" : "Timestamp at which this stream definition was last updated"
+          },
+          "solParams" : {
+            "type" : "array",
+            "description" : "The `param` declarations of `sol`, in order, computed when the stream is read. Left out when the stream has no SOL or it does not parse; ignored when sent.",
+            "items" : {
+              "$ref" : "#/components/schemas/SolParam"
+            },
+            "readOnly" : true
           }
         }
       },
@@ -12095,6 +12123,12 @@
           "entityTotal" : {
             "type" : "integer",
             "format" : "int64"
+          },
+          "params" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SolParam"
+            }
           },
           "nextCursor" : {
             "type" : "string"

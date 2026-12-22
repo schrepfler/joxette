@@ -86,7 +86,9 @@ public class StreamController {
     public List<StreamDefinition> listStreams(
             @Parameter(description = "Filter by entity type", example = "order")
             @RequestParam(name = "entity_type", required = false) String entityType) {
-        return entityType != null ? repository.listByEntityType(entityType) : repository.listAll();
+        List<StreamDefinition> streams = entityType != null
+                ? repository.listByEntityType(entityType) : repository.listAll();
+        return streams.stream().map(StreamDefinition::withSolParams).toList();
     }
 
     @Operation(
@@ -111,7 +113,7 @@ public class StreamController {
                 req.source(), req.sol(), req.solOutput(),
                 req.transform() != null ? req.transform() : List.of(),
                 req.output(), req.stateFold());
-        return ResponseEntity.status(201).body(created);
+        return ResponseEntity.status(201).body(created.withSolParams());
     }
 
     @Operation(
@@ -130,6 +132,7 @@ public class StreamController {
             @Parameter(description = "Stream id", required = true, example = "order-lifecycle")
             @PathVariable String id) {
         return repository.findById(id)
+                .map(StreamDefinition::withSolParams)
                 .orElseThrow(() -> ResourceNotFoundException.stream(id));
     }
 
@@ -158,7 +161,7 @@ public class StreamController {
                 id, req.name(), req.entityType(), req.entityId(),
                 req.source(), req.sol(), req.solOutput(),
                 req.transform() != null ? req.transform() : List.of(),
-                req.output(), req.stateFold());
+                req.output(), req.stateFold()).withSolParams();
     }
 
     @Operation(

@@ -168,7 +168,8 @@ public class StreamReplayService {
         if (def.sol() == null || def.sol().isBlank()) {
             if (!params.isEmpty()) {
                 String name = params.keySet().iterator().next();
-                throw new SolParamException(name, "unknown parameter " + name + " (the stream has no SOL)");
+                throw new SolParamException(name, "unknown parameter " + name + " (the stream has no SOL)",
+                        List.of());
             }
             ops = List.of();
         } else {

@@ -255,4 +255,44 @@ class CassetteControllerSolExamplesPageTest {
         assertThat(r.getStatus()).isEqualTo(400);
         assertThat(r.getContentAsString()).contains("\"errorCode\":\"" + errorCode + "\"");
     }
+
+    private static final String DECLARED = "param cap = 90s\\nparam plan = 'pro'\\nparam n = 3\\nmatch home";
+    private static final String DECLARED_PARAMS = """
+            [{"name":"cap","type":"duration","default":"90s"},{"name":"plan","type":"string","default":"pro"},
+             {"name":"n","type":"integer","default":3}]""";
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void examplesListTheDeclaredParams(boolean paged) throws Exception {
+        String rest = "\",\"paged\":" + paged + ",\"params\":{\"cap\":\"1s\"}}";
+        JsonNode with = mapper.readTree(post("{\"query\":\"" + DECLARED + rest).getContentAsString());
+        assertThat(with.get("params")).isEqualTo(mapper.readTree(DECLARED_PARAMS));   // defaults, not the sent values
+
+        JsonNode without = mapper.readTree(post("{\"query\":\"match home\",\"paged\":" + paged + "}")
+                .getContentAsString());
+        assertThat(without.get("params")).isEqualTo(mapper.createArrayNode());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "sol-examples | false | {\"nope\":1}    | nope",
+            "sol-examples | false | {\"cap\":5}     | cap",
+            "sol-examples | true  | {\"nope\":1}    | nope",
+            "sol-examples | true  | {\"n\":\"x\"}   | n",
+            "sol-examples | true  | {\"plan\":null} | plan",
+            "sol-groups   | false | {\"nope\":1}    | nope",
+            "sol-groups   | false | {\"cap\":\"5\"} | cap",
+    })
+    void aRejectedParamListsTheDeclaredOnes(String endpoint, boolean paged, String params, String name)
+            throws Exception {
+        String body = "{\"query\":\"" + DECLARED + "\"" + (paged ? ",\"paged\":true" : "")
+                + ",\"params\":" + params + "}";
+        MockHttpServletResponse r = endpoint.equals("sol-groups") ? postGroups(body) : post(body);
+
+        assertThat(r.getStatus()).isEqualTo(400);
+        JsonNode problem = mapper.readTree(r.getContentAsString());
+        assertThat(problem.get("errorCode").asString()).isEqualTo("ERR_SOL_PARAM");
+        assertThat(problem.get("param").asString()).isEqualTo(name);
+        assertThat(problem.get("params")).isEqualTo(mapper.readTree(DECLARED_PARAMS));
+    }
 }

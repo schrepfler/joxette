@@ -21,6 +21,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import com.joxette.streams.SolParam;
 import com.sol.parser.SolParamException;
 import com.sol.parser.SolParseException;
 
@@ -89,6 +90,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         body.setTitle("SOL Parameter Error");
         decorate(body, ErrorCodes.SOL_PARAM, request.getRequestURI());
         body.setProperty("param", ex.name());
+        body.setProperty("params", SolParam.of(ex.declared()));
         log.debug("SOL parameter error [{}]: {}", ex.name(), ex.getMessage());
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
     }

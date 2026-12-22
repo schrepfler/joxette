@@ -6,6 +6,7 @@ import com.joxette.replay.ReplayOutputMode;
 import com.joxette.replay.SolOutput;
 import com.joxette.replay.StateFoldStrategy;
 import com.joxette.replay.transform.TransformStep;
+import com.sol.parser.SolParser;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.Instant;
@@ -67,8 +68,37 @@ public record StreamDefinition(
         Instant createdAt,
 
         @Schema(description = "Timestamp at which this stream definition was last updated")
-        Instant updatedAt
+        Instant updatedAt,
+
+        @Schema(description = "The `param` declarations of `sol`, in order, computed when the stream is read. "
+                              + "Left out when the stream has no SOL or it does not parse; ignored when sent.",
+                accessMode = Schema.AccessMode.READ_ONLY)
+        List<SolParam> solParams
 ) {
+
+    /** A definition as it is stored: without {@code solParams}. */
+    public StreamDefinition(String id, String name, String entityType, String entityId, SourceOptions source,
+                            String sol, SolOutput solOutput, List<TransformStep> transform, ReplayOutputMode output,
+                            StateFoldStrategy stateFold, Instant createdAt, Instant updatedAt) {
+        this(id, name, entityType, entityId, source, sol, solOutput, transform, output, stateFold, createdAt,
+                updatedAt, null);
+    }
+
+    /** This definition as an API answer: with the parameters its SOL text declares, when that parses. */
+    StreamDefinition withSolParams() {
+        return new StreamDefinition(id, name, entityType, entityId, source, sol, solOutput, transform, output,
+                stateFold, createdAt, updatedAt, solParams(sol));
+    }
+
+    private static List<SolParam> solParams(String sol) {
+        if (sol == null || sol.isBlank()) return null;
+        try {
+            return SolParam.of(SolParser.parseProgram(sol));
+        } catch (RuntimeException | StackOverflowError e) {
+            // saved SOL isn't checked, and one broken text (or one nested too deep) must not fail a list of streams
+            return null;
+        }
+    }
 
     /**
      * Source filter options embedded in a {@link StreamDefinition}.

@@ -72,5 +72,7 @@ class SolErrorsIT {
                 });
         assertThat(body.get("errorCode")).isEqualTo("ERR_SOL_PARAM");
         assertThat(body.get("param")).isEqualTo("cap");
+        assertThat(body.get("params"))
+                .isEqualTo(java.util.List.of(Map.of("name", "cap", "type", "duration", "default", "2s")));
     }
 }

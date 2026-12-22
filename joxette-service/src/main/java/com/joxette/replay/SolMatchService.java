@@ -11,6 +11,7 @@ import com.joxette.streams.SequencePageCache.PartialKey;
 import com.joxette.streams.SequencePageCache.TotalKey;
 import com.joxette.streams.SolFieldPlan;
 import com.joxette.streams.SolIndexFields;
+import com.joxette.streams.SolParam;
 import com.joxette.streams.StreamSequenceLoader;
 import com.joxette.streams.StreamSequenceLoader.LoadOptions;
 import com.joxette.streams.StreamSequenceLoader.LoadedSequence;
@@ -313,7 +314,8 @@ public class SolMatchService {
             }
         }
         return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
-                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal, null, null);
+                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal,
+                SolParam.of(program), null, null);
     }
 
     /** Pages one page-mode request scans at most while they hold no row. */
@@ -387,8 +389,8 @@ public class SolMatchService {
         String nextCursor = last.hasMore()
                 ? new PreviewCursor(last.lastEntityId(), windowFingerprint).encode() : null;
         return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
-                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal, nextCursor,
-                pagesScanned);
+                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, entityTotal,
+                SolParam.of(program), nextCursor, pagesScanned);
     }
 
     /** Most units ({@link SolScanPartial.Unit}) a cached page keeps; one with more has none for the table. */
@@ -881,6 +883,8 @@ public class SolMatchService {
             SolSunburst.Trees sunburst,
             /** Entities with events in the window and types, of which {@code totalSequences} were scanned. */
             long entityTotal,
+            /** The query's {@code param} declarations, in order, with their defaults (not the values sent). */
+            List<SolParam> params,
             /** Page mode: the cursor of the next page, null after the last; absent in count mode. */
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             String nextCursor,
