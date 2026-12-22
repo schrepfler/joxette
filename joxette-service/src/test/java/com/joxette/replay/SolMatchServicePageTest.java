@@ -2,6 +2,7 @@ package com.joxette.replay;
 
 import com.joxette.api.error.InvalidCursorException;
 import com.joxette.replay.SolMatchService.SolBatchResult;
+import com.joxette.replay.SolMatchService.SolGroupsResult;
 import com.joxette.replay.SolMatchService.SolSequenceExample;
 import com.joxette.streams.SequencePageCache;
 import com.joxette.streams.SolIndexFields;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.SQLException;
 import java.nio.charset.StandardCharsets;
@@ -423,5 +426,126 @@ class SolMatchServicePageTest {
         assertThat(ex.fields()).containsEntry("n", 2L).containsEntry("s", "x").containsEntry("on", true)
                 .containsEntry("d", "PT1S").doesNotContainKey("entity_id");
         assertThat(ex.pieces().getFirst().fields()).containsEntry("d", "PT1S");
+    }
+
+    private SolGroupsResult groups(String query, int maxSequences, String groupBy, String measure) {
+        try {
+            return service.groups("order", query, SolParser.parseProgram(query), Map.of(), OPTIONS, 2.0, maxSequences,
+                    groupBy, measure);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private int calls(String method) {
+        return (int) mockingDetails(loader).getInvocations().stream()
+                .filter(i -> i.getMethod().getName().equals(method)).count();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "150,        200, true",
+            "100,        100, true",
+            "101,        200, true",
+            "200,        200, true",
+            "201,        250, false",
+            "5000,       250, false",
+            "2147483647, 250, false",
+            "0,          100, true",
+            "-5,         100, true",
+    })
+    void groupsScanWholePagesUpToMaxSequencesOrTheEnd(int maxSequences, int scanned, boolean hasMore) {
+        entities(250, i -> i % 3 != 1);
+
+        SolGroupsResult r = groups(QUERY, maxSequences, null, null);
+
+        assertThat(r.scanned()).isEqualTo(scanned);
+        assertThat(r.hasMore()).isEqualTo(hasMore);
+        assertThat(r.entityTotal()).isEqualTo(250);
+        assertThat(r.scanned()).isEqualTo(countMode(QUERY, scanned).totalSequences());
+    }
+
+    @Test
+    void groupsScanAtMostFiftyPages() {
+        entities(5100, i -> false);
+
+        SolGroupsResult r = groups(QUERY, Integer.MAX_VALUE, null, null);
+
+        assertThat(r.scanned()).isEqualTo(5000);
+        assertThat(r.hasMore()).isTrue();
+        assertThat(loadPageCalls()).isEqualTo(50);
+    }
+
+    @Test
+    void groupsAfterASkippedMatchedFilterCountTheMatchedAsCountModeDoes() {
+        entities(250, i -> i % 3 != 1);
+        String query = QUERY + "\nfilter MATCHED";
+
+        SolGroupsResult r = groups(query, 5000, null, null);
+        SolBatchResult count = countMode(query, 5000);
+
+        assertThat(r.matchedFilterSkipped()).isTrue();
+        assertThat(r.scanned()).isEqualTo(count.totalSequences());
+        assertThat(r.all().units()).isEqualTo(250);
+        assertThat(r.all().matched()).isEqualTo(count.matchedSequences());
+        assertThat(r.groupBy()).isEqualTo("#matched");
+        assertThat(r.groups()).extracting(SolGroups.Row::value, SolGroups.Row::units)
+                .containsExactly(tuple(true, count.matchedSequences()), tuple(false, 250 - count.matchedSequences()));
+    }
+
+    @Test
+    void anotherGroupAndMeasureReadNoPageAndNoEntity() {
+        entities(250, i -> i % 3 != 1);
+        String query = QUERY + "\nset first = SEQ[0].name\nset n = 2";
+
+        SolGroupsResult first = groups(query, 5000, null, null);
+        int pageLoads = loadPageCalls();
+        advance(Duration.ofSeconds(70));   // the pages have expired; the partials have not
+        SolGroupsResult second = groups(query, 5000, "n", "n");
+
+        assertThat(pageLoads).isEqualTo(3);
+        assertThat(loadPageCalls()).isEqualTo(pageLoads);
+        assertThat(calls("loadEntities")).isZero();
+        assertThat(first.groupBy()).isEqualTo("first");
+        assertThat(second.groupBy()).isEqualTo("n");
+        assertThat(second.measure()).isEqualTo("n");
+        assertThat(second.all().sum()).isEqualTo(500.0);
+    }
+
+    @Test
+    void groupsReuseThePartialsThePreviewScanned() {
+        entities(250, i -> i % 3 != 1);
+        String cursor = null;
+        do {
+            cursor = page(QUERY, cursor, false).nextCursor();
+        } while (cursor != null);
+        int pageLoads = loadPageCalls();
+        int entityLoads = calls("loadEntities");
+        advance(Duration.ofSeconds(70));
+
+        SolGroupsResult r = groups(QUERY, 5000, null, null);
+
+        assertThat(r.scanned()).isEqualTo(250);
+        assertThat(loadPageCalls()).isEqualTo(pageLoads);
+        assertThat(calls("loadEntities")).isEqualTo(entityLoads);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  "})
+    void aBlankGroupByOrMeasureIsAbsent(String blank) {
+        entities(10, i -> true);
+
+        SolGroupsResult r = groups(QUERY, 500, blank, blank);
+
+        assertThat(r.groupBy()).isEqualTo("#matched");
+        assertThat(r.measure()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {0, -1, Double.NaN, Double.POSITIVE_INFINITY})
+    void groupsRejectABadSpeed(double speed) {
+        assertThatThrownBy(() -> service.groups("order", QUERY, SolParser.parseProgram(QUERY), Map.of(), OPTIONS,
+                speed, 500, null, null)).isInstanceOf(com.joxette.api.error.ValidationException.class);
     }
 }

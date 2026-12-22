@@ -488,6 +488,29 @@ Merged mode lays every session on one timeline, each shifted by its start relati
 `speed`), synthetic events left out; it covers every shown example and ignores the sunburst's path filter. Switching
 Replayed/Recorded clears the selection, the path filter and the sunburst zoom.
 
+**Table.** `POST /v1/cassettes/entities/{type}/sol-groups` groups the preview's scanned sequences by one field: body
+`{query, from, to, messageTypes, params, speed, maxSequences, groupBy, measure}`, optional `requestId`, errors as
+`sol-examples`. It answers with one row per value of `groupBy` plus an `all` row over everything: units, matched,
+median recorded and replayed time, and the sum and average of the `measure` field (a number or duration).
+
+- **Unit.** A split piece after a `match split` with no `combine` after it (`unit` = `piece`), else the whole sequence
+  (`sequence`). A piece left without events is not counted; `empty` counts the entities that ended with no unit.
+- **`filter MATCHED`.** A bare `filter MATCHED` after the last operation that matches is not applied when that operation
+  is a plain `match`, so the removed sequences are counted as unmatched, with the fields the query sets
+  (`matchedFilterSkipped`). Every other filter narrows the table, and after `match split` it is kept. One consequence:
+  `replace MATCHED with X` after a skipped `filter MATCHED` inserts `X` into unmatched sequences too, as the engine does
+  without the filter.
+- **Extent.** `maxSequences` counts scanned entities: default 500, rounded up to whole pages of 100, at most 5,000 (0 or
+  less scans one page). `scanned` of `entityTotal` were read and `hasMore` says some are left. The request is not a
+  cursor, it names the whole extent; the pages are the preview's, so with the same query a new group or measure reads
+  nothing again. No example rows are loaded.
+- **ID order.** Entities are scanned by `entity_id`, so a partial extent is not a random sample.
+- **Groups.** Without `groupBy` (or blank) it is the first field the query sets that some unit has, else `#matched` when
+  the query has a match, else `groupBy` is null and only `all` is given. An unknown name gives one group with a null
+  value. Null also stands for an unset field. In a `number` field, NaN, the infinities and integers beyond 2^53 − 1 are
+  strings. At most 200 `groups` come back, largest first; `other` covers the `otherValues` remaining ones. Nulls are
+  not omitted from the JSON.
+
 ## Known limits
 
 - Exponent doubles in JSON lanes can render differently live (`1.0E21`) than in history (`1e21`).

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -45,7 +46,10 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** Page mode of {@code POST /cassettes/entities/{type}/sol-examples}: {@code paged}, {@code cursor}, {@code nextCursor}. */
+/**
+ * Page mode of {@code POST /cassettes/entities/{type}/sol-examples} ({@code paged}, {@code cursor}, {@code nextCursor}),
+ * and {@code POST /cassettes/entities/{type}/sol-groups} over the same pages.
+ */
 @ExtendWith(CursorSigningKeyTestExtension.class)
 class CassetteControllerSolExamplesPageTest {
 
@@ -155,5 +159,78 @@ class CassetteControllerSolExamplesPageTest {
         assertThat(json.get("examples").size()).isEqualTo(25);
         assertThat(json.has("nextCursor")).isFalse();
         assertThat(json.has("pagesScanned")).isFalse();
+    }
+
+    private MockHttpServletResponse postGroups(String body) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/cassettes/entities/order/sol-groups")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andReturn().getResponse();
+    }
+
+    @Test
+    void groupsAnswerFlatWithNullsPresent() throws Exception {
+        MockHttpServletResponse r = postGroups("{\"query\":\"match home >> search\",\"maxSequences\":120}");
+
+        assertThat(r.getStatus()).isEqualTo(200);
+        JsonNode json = mapper.readTree(r.getContentAsString());
+        assertThat(json.propertyNames()).containsExactlyInAnyOrder("unit", "hasMatch", "matchedFilterSkipped",
+                "scanned", "entityTotal", "empty", "hasMore", "fields", "groupBy", "measure", "all", "groups",
+                "other", "otherValues");
+        assertThat(json.get("unit").asString()).isEqualTo("sequence");
+        assertThat(json.get("scanned").asInt()).isEqualTo(150);   // whole pages
+        assertThat(json.get("entityTotal").asInt()).isEqualTo(150);
+        assertThat(json.get("hasMore").asBoolean()).isFalse();
+        assertThat(json.get("groupBy").asString()).isEqualTo("#matched");
+        assertThat(json.get("measure").isNull()).isTrue();
+        assertThat(json.get("other").isNull()).isTrue();
+        JsonNode all = json.get("all");
+        assertThat(all.propertyNames()).containsExactlyInAnyOrder("value", "units", "matched", "medianOriginalMs",
+                "medianReplayedMs", "measureCount", "sum", "average");
+        assertThat(all.get("value").isNull()).isTrue();
+        assertThat(all.get("sum").isNull()).isTrue();
+        assertThat(all.get("average").isNull()).isTrue();
+        assertThat(all.get("units").asInt()).isEqualTo(150);
+        assertThat(all.get("medianOriginalMs").asLong()).isEqualTo(1000);
+        assertThat(all.get("medianReplayedMs").asLong()).isEqualTo(1000);   // speed defaults to 1
+        assertThat(json.get("groups").get(0).get("value").asBoolean()).isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "''                      | 150",   // default 500
+            ",\"maxSequences\":100    | 100",
+            ",\"maxSequences\":999999 | 150",
+            ",\"maxSequences\":0      | 100",
+    })
+    void groupsDefaultAndBoundMaxSequences(String extra, int scanned) throws Exception {
+        MockHttpServletResponse r = postGroups("{\"query\":\"match home\"" + extra + "}");
+        assertThat(mapper.readTree(r.getContentAsString()).get("scanned").asInt()).isEqualTo(scanned);
+    }
+
+    @Test
+    void groupsPassGroupByMeasureSpeedAndParams() throws Exception {
+        MockHttpServletResponse r = postGroups("{\"query\":\"param n = 1\\nmatch home\\nset k = $n\","
+                + "\"params\":{\"n\":3},\"groupBy\":\"k\",\"measure\":\"k\",\"speed\":2}");
+
+        assertThat(r.getStatus()).as(r.getContentAsString()).isEqualTo(200);
+        JsonNode json = mapper.readTree(r.getContentAsString());
+        assertThat(json.get("groupBy").asString()).isEqualTo("k");
+        assertThat(json.get("measure").asString()).isEqualTo("k");
+        assertThat(json.get("groups").get(0).get("value").asInt()).isEqualTo(3);
+        assertThat(json.get("all").get("sum").asDouble()).isEqualTo(450.0);
+        assertThat(json.get("all").get("medianReplayedMs").asLong()).isEqualTo(500);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"query\":\"nonsense\"}                 | ERR_SOL_PARSE",
+            "{\"query\":\" \"}                        | ERR_VALIDATION",
+            "{\"query\":\"match home\",\"speed\":0}   | ERR_VALIDATION",
+    })
+    void aBadGroupsRequestIs400(String body, String errorCode) throws Exception {
+        MockHttpServletResponse r = postGroups(body);
+        assertThat(r.getStatus()).isEqualTo(400);
+        assertThat(r.getContentAsString()).contains("\"errorCode\":\"" + errorCode + "\"");
     }
 }

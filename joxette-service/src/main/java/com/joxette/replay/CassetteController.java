@@ -2766,13 +2766,8 @@ public class CassetteController {
                 ? Math.min(req.maxSequences(), 5_000) : SolMatchService.DEFAULT_MAX_SEQUENCES;
         int exampleLimit = req.exampleLimit() != null
                 ? Math.min(req.exampleLimit(), 200) : SolMatchService.DEFAULT_EXAMPLE_LIMIT;
-        double speed = req.speed() != null ? req.speed() : 1.0;
-        if (!(speed > 0) || !Double.isFinite(speed)) {
-            throw com.joxette.api.error.ValidationException.field("speed", "must be greater than 0");
-        }
-        var options = new com.joxette.streams.StreamSequenceLoader.LoadOptions(
-                req.from(), req.to(),
-                req.messageTypes() == null || req.messageTypes().isEmpty() ? null : req.messageTypes());
+        double speed = previewSpeed(req.speed());
+        var options = previewOptions(req.from(), req.to(), req.messageTypes());
         var program = com.sol.parser.SolParser.parseProgram(req.query());
         if (Boolean.TRUE.equals(req.paged())) {
             boolean includeUnmatched = Boolean.TRUE.equals(req.includeUnmatched());
@@ -2781,6 +2776,97 @@ public class CassetteController {
         }
         return timelineRequests.run(id, () -> solMatchService.matchAcrossEntities(entityType, program, req.params(),
                 options, speed, maxSequences, exampleLimit));
+    }
+
+    /** Request body for the SOL table endpoint: the preview's query and window, plus what to group and measure. */
+    public record SolGroupsRequest(
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "SOL query string",
+                example = "match home_page >> * >> search_page",
+                requiredMode = io.swagger.v3.oas.annotations.media.Schema.RequiredMode.REQUIRED)
+            @jakarta.validation.constraints.NotBlank String query,
+            Instant from,
+            Instant to,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Only load events of these message types")
+            List<String> messageTypes,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Values for the query's `param` declarations, by name (a wrong type is 400 ERR_SOL_PARAM)")
+            Map<String, Object> params,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Replay speed multiplier for the replayed times (default 1, must be > 0)")
+            Double speed,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Entity sequences to scan, rounded up to whole pages of 100 (default 500, cap 5000; " +
+                              "0 or less scans one page)")
+            Integer maxSequences,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "The field to group by, or `#matched`; absent or blank for the default")
+            String groupBy,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "A number or duration field to sum and average; absent or blank for none")
+            String measure
+    ) {}
+
+    @Operation(
+        operationId = "solGroups",
+        summary     = "Group the preview's scanned sequences by a field",
+        description = "The stream editor's table: runs a SOL query over the sequences of `entityType`, scanned in " +
+                      "pages of 100 entities by `entity_id` as the preview (`sol-examples`) does and from the same " +
+                      "cache, and returns one row per value of `groupBy` plus the `all` row. The unit is the split " +
+                      "piece after `match split` (with no `combine` after it), else the sequence; `empty` counts " +
+                      "entities the query left without events. A `filter MATCHED` after the last `match` is not " +
+                      "applied, so the removed sequences count as unmatched (`matchedFilterSkipped`). Without " +
+                      "`groupBy` the group is the first field the query sets that some unit has, else `#matched` " +
+                      "when the query has a match, else `groupBy` is null and only `all` is given. An unknown name " +
+                      "gives one group with a null value. In a `number` field, NaN, the infinities and integers " +
+                      "beyond 2^53 - 1 are strings. At most 200 `groups` are returned; `other` covers the " +
+                      "`otherValues` remaining ones. `hasMore` says entities are left past the scanned pages " +
+                      "(`entityTotal` in all). Nulls are not omitted: `groupBy`, `measure`, `other` and a row's " +
+                      "`value`, `sum` and `average` are present as null. With `requestId`, " +
+                      "`POST /timeline/requests/{id}/cancel` stops the request."
+    )
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Grouped sequences"),
+        @ApiResponse(responseCode = "503", description = "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out"),
+        @ApiResponse(responseCode = "400", description = "SOL parse error (ERR_SOL_PARSE) or parameter (ERR_SOL_PARAM), a missing or blank `query`, `speed` of 0 or less or invalid entity type (ERR_VALIDATION)"),
+        @ApiResponse(responseCode = "404", description = "Entity type not found"),
+        @ApiResponse(responseCode = "500", description = "Database error")
+    })
+    @PostMapping(value    = "/entities/{entityType}/sol-groups",
+                 consumes = MediaType.APPLICATION_JSON_VALUE,
+                 produces = MediaType.APPLICATION_JSON_VALUE)
+    public SolMatchService.SolGroupsResult solGroups(
+            @Parameter(description = "Entity type name (must match `[a-z][a-z0-9_]*`)", required = true, example = "order")
+            @PathVariable String entityType,
+            @Valid @RequestBody SolGroupsRequest req,
+            @Parameter(description = com.joxette.timeline.StreamTimelineController.REQUEST_ID_DESCRIPTION)
+            @RequestParam(required = false) String requestId
+    ) throws SQLException {
+        java.util.UUID id = com.joxette.timeline.StreamTimelineController.parseRequestId(requestId);
+        int maxSequences = req.maxSequences() != null
+                ? Math.min(req.maxSequences(), 5_000) : SolMatchService.DEFAULT_MAX_SEQUENCES;
+        double speed = previewSpeed(req.speed());
+        var options = previewOptions(req.from(), req.to(), req.messageTypes());
+        var program = com.sol.parser.SolParser.parseProgram(req.query());
+        return timelineRequests.run(id, () -> solMatchService.groups(entityType, req.query(), program, req.params(),
+                options, speed, maxSequences, req.groupBy(), req.measure()));
+    }
+
+    /** A SOL preview request's speed: 1 when absent. */
+    private static double previewSpeed(Double requested) {
+        double speed = requested != null ? requested : 1.0;
+        if (!(speed > 0) || !Double.isFinite(speed)) {
+            throw com.joxette.api.error.ValidationException.field("speed", "must be greater than 0");
+        }
+        return speed;
+    }
+
+    /** What a SOL preview request loads; an empty type list means every type. */
+    private static com.joxette.streams.StreamSequenceLoader.LoadOptions previewOptions(
+            Instant from, Instant to, List<String> messageTypes) {
+        return new com.joxette.streams.StreamSequenceLoader.LoadOptions(
+                from, to, messageTypes == null || messageTypes.isEmpty() ? null : messageTypes);
     }
 
     // =========================================================================

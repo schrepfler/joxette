@@ -23,6 +23,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -50,7 +51,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * {@code requestId} on {@code POST /cassettes/entities/{type}/sol-examples}: the stream editor cancels a preview it
+ * {@code requestId} on {@code POST /cassettes/entities/{type}/sol-examples} and {@code .../sol-groups}: the stream editor cancels a preview it
  * superseded with {@code POST /timeline/requests/{id}/cancel}, as the timeline reads do.
  */
 class CassetteControllerSolExamplesCancelTest {
@@ -83,6 +84,12 @@ class CassetteControllerSolExamplesCancelTest {
                     executor.query(SLOW, rs -> rs.next());   // a page load on the solQueryExecutor
                     return null;
                 });
+        when(solMatchService.groups(eq("order"), any(), any(), any(), any(), anyDouble(), anyInt(), any(), any()))
+                .thenAnswer(inv -> {
+                    entered.countDown();
+                    executor.query(SLOW, rs -> rs.next());
+                    return null;
+                });
 
         ObjectMapper mapper = new ObjectMapper();
         CassetteController controller = new CassetteController(
@@ -112,7 +119,11 @@ class CassetteControllerSolExamplesCancelTest {
     }
 
     private static RequestBuilder examples(String requestId) {
-        var rb = post("/cassettes/entities/order/sol-examples").contentType(MediaType.APPLICATION_JSON).content(BODY);
+        return preview("sol-examples", requestId);
+    }
+
+    private static RequestBuilder preview(String endpoint, String requestId) {
+        var rb = post("/cassettes/entities/order/" + endpoint).contentType(MediaType.APPLICATION_JSON).content(BODY);
         return requestId == null ? rb : rb.param("requestId", requestId);
     }
 
@@ -126,10 +137,11 @@ class CassetteControllerSolExamplesCancelTest {
         });
     }
 
-    @Test
-    void aCancelledPreviewEndsWith503RequestCancelled() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"sol-examples", "sol-groups"})
+    void aCancelledPreviewEndsWith503RequestCancelled(String endpoint) throws Exception {
         UUID id = UUID.randomUUID();
-        CompletableFuture<MockHttpServletResponse> pending = async(examples(id.toString()));
+        CompletableFuture<MockHttpServletResponse> pending = async(preview(endpoint, id.toString()));
         assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(requests.size()).isEqualTo(1);
 

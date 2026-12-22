@@ -3081,6 +3081,94 @@
         }
       }
     },
+    "/v1/cassettes/entities/{entityType}/sol-groups" : {
+      "post" : {
+        "tags" : [ "Cassette Replay" ],
+        "summary" : "Group the preview's scanned sequences by a field",
+        "description" : "The stream editor's table: runs a SOL query over the sequences of `entityType`, scanned in pages of 100 entities by `entity_id` as the preview (`sol-examples`) does and from the same cache, and returns one row per value of `groupBy` plus the `all` row. The unit is the split piece after `match split` (with no `combine` after it), else the sequence; `empty` counts entities the query left without events. A `filter MATCHED` after the last `match` is not applied, so the removed sequences count as unmatched (`matchedFilterSkipped`). Without `groupBy` the group is the first field the query sets that some unit has, else `#matched` when the query has a match, else `groupBy` is null and only `all` is given. An unknown name gives one group with a null value. In a `number` field, NaN, the infinities and integers beyond 2^53 - 1 are strings. At most 200 `groups` are returned; `other` covers the `otherValues` remaining ones. `hasMore` says entities are left past the scanned pages (`entityTotal` in all). Nulls are not omitted: `groupBy`, `measure`, `other` and a row's `value`, `sum` and `average` are present as null. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request.",
+        "operationId" : "solGroups",
+        "parameters" : [ {
+          "name" : "entityType",
+          "in" : "path",
+          "description" : "Entity type name (must match `[a-z][a-z0-9_]*`)",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          },
+          "example" : "order"
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SolGroupsRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "Grouped sequences",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolGroupsResult"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or a load timed out",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolGroupsResult"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "SOL parse error (ERR_SOL_PARSE) or parameter (ERR_SOL_PARAM), a missing or blank `query`, `speed` of 0 or less or invalid entity type (ERR_VALIDATION)",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolGroupsResult"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Entity type not found",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolGroupsResult"
+                }
+              }
+            }
+          },
+          "500" : {
+            "description" : "Database error",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolGroupsResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/cassettes/entities/{entityType}/sol-examples" : {
       "post" : {
         "tags" : [ "Cassette Replay" ],
@@ -11543,6 +11631,158 @@
             }
           },
           "totalSequences" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "SolGroupsRequest" : {
+        "type" : "object",
+        "properties" : {
+          "query" : {
+            "type" : "string",
+            "description" : "SOL query string",
+            "example" : "match home_page >> * >> search_page",
+            "minLength" : 1
+          },
+          "from" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "to" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "messageTypes" : {
+            "type" : "array",
+            "description" : "Only load events of these message types",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "params" : {
+            "type" : "object",
+            "additionalProperties" : { },
+            "description" : "Values for the query's `param` declarations, by name (a wrong type is 400 ERR_SOL_PARAM)"
+          },
+          "speed" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "Replay speed multiplier for the replayed times (default 1, must be > 0)"
+          },
+          "maxSequences" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Entity sequences to scan, rounded up to whole pages of 100 (default 500, cap 5000; 0 or less scans one page)"
+          },
+          "groupBy" : {
+            "type" : "string",
+            "description" : "The field to group by, or `#matched`; absent or blank for the default"
+          },
+          "measure" : {
+            "type" : "string",
+            "description" : "A number or duration field to sum and average; absent or blank for none"
+          }
+        },
+        "required" : [ "query" ]
+      },
+      "Field" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string"
+          },
+          "kind" : {
+            "type" : "string"
+          }
+        }
+      },
+      "Row" : {
+        "type" : "object",
+        "properties" : {
+          "value" : { },
+          "units" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "matched" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "medianOriginalMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "medianReplayedMs" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "measureCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "sum" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "average" : {
+            "type" : "number",
+            "format" : "double"
+          }
+        }
+      },
+      "SolGroupsResult" : {
+        "type" : "object",
+        "properties" : {
+          "unit" : {
+            "type" : "string"
+          },
+          "hasMatch" : {
+            "type" : "boolean"
+          },
+          "matchedFilterSkipped" : {
+            "type" : "boolean"
+          },
+          "scanned" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "entityTotal" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "empty" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "hasMore" : {
+            "type" : "boolean"
+          },
+          "fields" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Field"
+            }
+          },
+          "groupBy" : {
+            "type" : "string"
+          },
+          "measure" : {
+            "type" : "string"
+          },
+          "all" : {
+            "$ref" : "#/components/schemas/Row"
+          },
+          "groups" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/Row"
+            }
+          },
+          "other" : {
+            "$ref" : "#/components/schemas/Row"
+          },
+          "otherValues" : {
             "type" : "integer",
             "format" : "int32"
           }

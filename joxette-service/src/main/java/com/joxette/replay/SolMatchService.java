@@ -379,6 +379,55 @@ public class SolMatchService {
                 pagesScanned);
     }
 
+    /** Most pages one {@link #groups} call scans: 5,000 entities. */
+    static final int MAX_GROUP_PAGES = 50;
+
+    /**
+     * The preview's scanned sequences grouped by a field ({@link SolGroups}). Scans whole pages of
+     * {@value #PAGE_SIZE} entities until {@code maxSequences} (rounded up to pages, 1 to {@value #MAX_GROUP_PAGES} of
+     * them) or the end. The pages' partials are those {@link #previewPage} caches, so another group or measure reads
+     * nothing again. No example rows are loaded.
+     *
+     * @param query   the text {@code program} was parsed from, as for {@link #previewPage}
+     * @param groupBy a field, {@link SolGroups#MATCHED}, or null or blank for the default
+     * @param measure a field, or null or blank for none
+     */
+    public SolGroupsResult groups(String entityType, String query, SolProgram program, Map<String, ?> params,
+                                  LoadOptions options, double speed, int maxSequences, String groupBy,
+                                  String measure) throws SQLException {
+        if (!(speed > 0) || !Double.isFinite(speed)) {
+            throw ValidationException.field("speed", "must be greater than 0");
+        }
+        List<SolOperation> ops = program.bind(params == null ? Map.of() : params);
+        Map<String, List<IndexedFieldConfig>> fields = indexFields.fieldsByTopic(entityType);
+        PageScan scan = new PageScan(entityType, options, SolFieldPlan.forPreview(SolFieldRefs.of(ops), fields), ops,
+                programFingerprint(query, params, speed), speed);
+        long entityTotal = pageCache.entityTotal(
+                new TotalKey(entityType, options.from(), options.to(), options.messageTypes()),
+                () -> sequenceLoader.countEntities(entityType, options));
+
+        int pages = Math.clamp(Math.ceilDiv((long) maxSequences, PAGE_SIZE), 1, MAX_GROUP_PAGES);
+        List<SolScanPartial> partials = new ArrayList<>();
+        String after = null;
+        boolean hasMore;
+        do {
+            Scanned page = scan.page(after);
+            partials.add(page.partial());
+            hasMore = page.link().hasMore();
+            after = page.link().lastEntityId();
+        } while (hasMore && partials.size() < pages);
+
+        SolGroups.Result r = SolGroups.of(partials, SolGroups.Shape.of(ops), blankToNull(groupBy),
+                blankToNull(measure));
+        return new SolGroupsResult(r.unit(), r.hasMatch(), r.matchedFilterSkipped(), r.scanned(), entityTotal,
+                r.empty(), hasMore, r.fields(), r.groupBy(), r.measure(), r.all(), r.groups(), r.other(),
+                r.otherValues());
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
+    }
+
     /**
      * The key of a program's cached partials: the SHA-256 (hex) of the query text, the parameters sorted by name with
      * each value's type, and the speed. The text, not the bound operations' printed form, which drops literal types:
@@ -805,6 +854,14 @@ public class SolMatchService {
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             Integer pagesScanned
     ) {}
+
+    /**
+     * The result of {@link #groups}: {@link SolGroups.Result}'s components, plus {@code entityTotal} (entities with
+     * events in the window and types) and {@code hasMore} (some of them are past the scanned pages).
+     */
+    public record SolGroupsResult(String unit, boolean hasMatch, boolean matchedFilterSkipped, int scanned,
+            long entityTotal, int empty, boolean hasMore, List<SolGroups.Field> fields, String groupBy, String measure,
+            SolGroups.Row all, List<SolGroups.Row> groups, SolGroups.Row other, int otherValues) {}
 
     /** What follows {@code event} inside pattern {@code element}'s segment, over matched sequences. */
     public record NextEvents(int element, String event, List<Share> next) {}
