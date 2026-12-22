@@ -116,6 +116,38 @@ describe('ManageRecipesDialog', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close' }))
   })
 
+  it.each([
+    ['Rename Alpha', 'Save', 'update'], ['Delete Alpha', 'Delete', 'remove'],
+  ] as const)('keeps the row of %s as it is while the request runs, and shows its late error', async (begin, confirm, method) => {
+    let reject!: (e: Error) => void
+    vi.mocked(solRecipesApi[method]).mockImplementation(() => new Promise<never>((_, r) => { reject = r }))
+    await open()
+    await click(row(0).getByRole('button', { name: begin }))
+    await click(row(0).getByRole('button', { name: confirm }))
+    const cancel = () => row(0).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+    await vi.waitFor(() => expect(cancel().disabled).toBe(true))
+    await click(cancel())
+    await act(async () => { fireEvent.keyDown(cancel(), { key: 'Escape' }) })
+    for (const other of ['Rename Beta', 'Delete Beta']) {
+      expect((row(1).getByRole('button', { name: other }) as HTMLButtonElement).disabled).toBe(true)
+      await click(row(1).getByRole('button', { name: other }))
+    }
+    expect(cancel()).toBeTruthy()
+    expect(onClose).not.toHaveBeenCalled()
+    await act(async () => { reject(new ApiProblem(401, { detail: 'Missing or invalid API key' })) })
+    expect((await row(0).findByRole('alert')).textContent).toBe('Missing or invalid API key')
+  })
+
+  it('ties the delete question to the buttons that answer it', async () => {
+    await open()
+    await click(row(0).getByRole('button', { name: 'Delete Alpha' }))
+    const question = row(0).getByText('Delete "Alpha"? This can\'t be undone.')
+    for (const name of ['Cancel', 'Delete']) {
+      expect(row(0).getByRole('button', { name }).getAttribute('aria-describedby')).toBe(question.id)
+    }
+    expect(question.id).not.toBe('')
+  })
+
   it('says when there is none, and closes', async () => {
     stored = builtInRecipes()
     await open()

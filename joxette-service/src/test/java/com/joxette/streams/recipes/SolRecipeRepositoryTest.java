@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
 import java.time.Instant;
@@ -115,6 +116,21 @@ class SolRecipeRepositoryTest {
             case "validation" -> assertThatThrownBy(() -> SolRecipe.validate(template, applies)).isInstanceOf(ValidationException.class);
             default -> SolRecipe.validate(template, applies);
         }
+    }
+
+    /** Templates the stream editor makes from its own edits (ui/.../recipeDraft.ts). */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "set {{target:tag}}.pace = least({{target:tag}}.dt, {{duration:duration}})",
+            "set after({{target:tag}}).pace = least(after({{target:tag}}).dt, 2 s)",
+            "set {{target:tag}}.pace = {{target:tag}}.dt / {{number:number}}",
+            "filter duration({{from:tag}}, {{target:tag}}) > {{duration:duration}}",
+            "filter {{event:event}} in SEQ.name",
+            "filter {{target:tag}}[0].{{field:field}} = {{value:value}}",
+            // next to an event named like a word of SOL, the word stays
+            "replace {{target:tag}} with null"})
+    void editorTemplatesValidate(String template) {
+        SolRecipe.validate(template, List.of("tag", "chip"));
     }
 
     @Test

@@ -405,7 +405,7 @@ export function patternTags(query: string): string[] {
 }
 
 /** Ranges of the tokens that reference or define the tag `name` (not events, strings, comments). */
-export function tagTokens(query: string, name: string): Tok[] {
+function tagTokens(query: string, name: string): Tok[] {
   const found: Tok[] = [];
   for (const st of statements(query, scanSol(query))) {
     if (st.keyword === 'param' || st.keyword === 'collapse') continue; // no tags: `collapse` names an event
@@ -495,12 +495,32 @@ function bareTagUses(query: string, pe: PatternEl, name: string): Tok[] {
   // a later element of the same name is the one they mean
   if (patterns[at].some((e) => e.start > pe.start && stepName(e) === name)) return []
   const nextMatch = patterns[at + 1]?.[0]?.start ?? query.length
+  const isUse = usedAsTag(query)
+  return tagTokens(query, name).filter((t) => t.start >= pe.end && t.start < nextMatch && isUse(t))
+}
+
+/** Whether what stands around a token says it is a tag, not a function call or a word of SOL. */
+function usedAsTag(query: string): (t: Tok) => boolean {
   const toks = scanSol(query).filter((t) => t.kind !== 'comment')
-  return tagTokens(query, name).filter((t) => {
-    if (t.start < pe.end || t.start >= nextMatch) return false
+  return (t) => {
     if (query[t.start - 1] === '@') return true
     const i = toks.findIndex((x) => x.start === t.start)
-    return ['.', '['].includes(toks[i + 1]?.text) || BEFORE_TAG_USE.has(toks[i - 1]?.text)
+    const next = toks[i + 1]?.text
+    return next !== '(' && (next === '.' || next === '[' || BEFORE_TAG_USE.has(toks[i - 1]?.text))
+  }
+}
+
+/** The uses of the step `name` in `lines`: none for a word SOL reads as something else wherever a tag could stand. */
+export function tagUses(lines: string, name: string): Tok[] {
+  const lower = name.toLowerCase()
+  if (KEYWORDS.has(name) || PATTERN_ENDS.has(lower) || LITERALS.has(lower) || IMPLICIT.has(name)) return []
+  const code = scanSol(lines).filter((t) => t.kind !== 'comment')
+  const isUse = usedAsTag(lines)
+  return tagTokens(lines, name).filter((t) => {
+    // after a number it is a unit: `5 s`
+    if (code[code.findIndex((x) => x.start === t.start) - 1]?.kind === 'number') return false
+    // a function's name is a tag only where one is used
+    return !FUNCTIONS.has(name) || isUse(t)
   })
 }
 

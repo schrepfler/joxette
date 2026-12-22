@@ -1,5 +1,5 @@
 // The saved recipes of the installation: rename and delete. Built-ins are read-only and not listed.
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { solRecipesApi, type SolRecipe } from '../../api/client'
 import { isProblem, problemText } from '../../api/problem'
@@ -15,6 +15,7 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
   /** The row being renamed or asked about. */
   const [open, setOpen] = useState<Change | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const questionId = useId()
   /** Where focus goes after the next render: the control it was on is gone. */
   const focusNext = useRef<string | null>(null)
   useEffect(() => {
@@ -52,10 +53,10 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
     focusNext.current = `${c.type}-${c.recipe.id}`
   }
   const onKeyDown = (e: KeyboardEvent) => {
-    // Escape leaves the row, not the dialog
+    // Escape leaves the row, not the dialog; not while its request runs, whose answer belongs to the row
     if (e.key === 'Escape' && open) {
       e.stopPropagation()
-      cancel(open)
+      if (!change.isPending) cancel(open)
     }
   }
   const rename = (e: FormEvent) => {
@@ -65,8 +66,10 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
 
   const row = (r: SolRecipe) => {
     const active = open?.recipe.id === r.id ? open : null
+    const describedBy = active?.type === 'delete' ? questionId : undefined
     const cancelButton = active && (
-      <button type="button" style={btnCompact} data-focus="cancel" onClick={() => cancel(active)}>Cancel</button>
+      <button type="button" style={btnCompact} data-focus="cancel" aria-describedby={describedBy} disabled={change.isPending}
+        onClick={() => cancel(active)}>Cancel</button>
     )
     if (active?.type === 'rename') {
       return (
@@ -83,15 +86,18 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
         <span data-name style={{ flex: 1, overflowWrap: 'anywhere' }}>{r.name}</span>
         {active ? (
           <>
-            <span>{`Delete "${r.name}"? This can't be undone.`}</span>
+            <span id={questionId}>{`Delete "${r.name}"? This can't be undone.`}</span>
             {cancelButton}
-            <button type="button" style={btnCompact} disabled={change.isPending} onClick={() => change.mutate(active)}>Delete</button>
+            <button type="button" style={btnCompact} aria-describedby={describedBy} disabled={change.isPending}
+              onClick={() => change.mutate(active)}>Delete</button>
           </>
         ) : (
           <>
             <button type="button" style={btnCompact} data-focus={`rename-${r.id}`} aria-label={`Rename ${r.name}`}
+              disabled={change.isPending}
               onClick={() => start({ type: 'rename', recipe: r, name: r.name })}>Rename</button>
             <button type="button" style={btnCompact} data-focus={`delete-${r.id}`} aria-label={`Delete ${r.name}`}
+              disabled={change.isPending}
               onClick={() => start({ type: 'delete', recipe: r })}>Delete</button>
           </>
         )}

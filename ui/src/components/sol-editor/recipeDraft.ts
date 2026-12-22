@@ -3,7 +3,7 @@
 import { applyChanges, type RecipeClick } from './menuShared'
 import {
   boundName, collapseEventTokens, isName, isRefusal, nameElement, patternEventTokens, patternsOf, RESERVED_DIMS, scanSol,
-  statements, tagTokens, unquoted, type ElementRef, type PatternEl, type SolEdit, type TextChange, type Tok,
+  statements, tagUses, unquoted, type ElementRef, type PatternEl, type SolEdit, type TextChange, type Tok,
 } from './solEdits'
 import { solDurationMs } from './solParams'
 import { stepsBefore } from './solRecipes'
@@ -65,7 +65,7 @@ function stepSpans(before: string, named: string, lines: string, target: RecipeC
   const local = new Set(patternsOf(lines).flat().map(boundName))
   const found = [...new Set(patterns.flat().map(boundName))]
     .filter((name): name is string => name !== null && !local.has(name))
-    .flatMap((name) => tagTokens(lines, name).map((t) => ({ name, start: t.start, end: t.end })))
+    .flatMap((name) => tagUses(lines, name).map((t) => ({ name, start: t.start, end: t.end })))
     .sort((a, b) => a.start - b.start)
   const blanks = new Map<string, string>()
   for (const { name } of found) {
@@ -133,11 +133,16 @@ function optionSpans(lines: string, event: string | null): Span[] {
       const field = comparedField(i)
       add(field === null ? 'string' : 'value', t.text, t.start, t.end, field ?? '')
     } else if (t.kind === 'number') {
-      const type = solDurationMs(t.text) !== null ? 'duration' : /^\d+(\.\d+)?$/.test(t.text) ? 'number' : null
+      const plain = /^\d+(\.\d+)?$/.test(t.text)
+      // the unit may be a word of its own: `5 min`
+      const unit = plain && solDurationMs(t.text + (text(i + 1) ?? '')) !== null ? code[i + 1] : undefined
+      const type = unit || solDurationMs(t.text) !== null ? 'duration' : plain ? 'number' : null
+      const end = unit?.end ?? t.end
       // a sign is part of the literal
       const signed = text(i - 1) === '-' && (COMPARISONS.has(text(i - 2) ?? '') || ['(', ',', '*', '/', '+', '-'].includes(text(i - 2) ?? ''))
       const start = signed ? code[i - 1].start : t.start
-      if (type) add(type, lines.slice(start, t.end), start, t.end)
+      if (type) add(type, lines.slice(start, end), start, end)
+      if (unit) i++
     }
   }
   return spans
@@ -195,11 +200,13 @@ export function draftOf(before: string, edit: SolEdit, click: RecipeClick): Reci
   // what stays as written must not read as a blank
   if (BRACES.test(templateOf(lines, spans, new Set(options.map((o) => o.key)), () => ''))) return null
 
+  /** With the event written in, a line without steps still belongs on such an event: the place alone may not offer it. */
+  const written = click.event !== null && steps.length === 0 ? [click.place, 'chip'] : [click.place]
   return {
     options,
     build: (on) => ({
       template: templateOf(lines, spans, on),
-      appliesTo: options.some((o) => o.type === 'event' && (on.has(o.key) || o.locked)) ? ['chip'] : [click.place],
+      appliesTo: options.some((o) => o.type === 'event' && (on.has(o.key) || o.locked)) ? ['chip'] : written,
     }),
   }
 }

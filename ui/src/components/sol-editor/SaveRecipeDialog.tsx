@@ -20,19 +20,23 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
   const [on, setOn] = useState<ReadonlySet<string>>(() => new Set(draft.options.filter((o) => o.on).map((o) => o.key)))
   const { template, appliesTo } = draft.build(on)
   const reload = () => qc.invalidateQueries({ queryKey: ['sol-recipes'] })
+  /** Ids the server refused as taken, which the list may not show yet. */
+  const [refused, setRefused] = useState<readonly string[]>([])
   const save = useMutation({
-    mutationFn: () => solRecipesApi.create({ id: recipeId(name, taken), name: name.trim(), template, appliesTo }),
-    onSuccess: () => {
+    mutationFn: (id: string) => solRecipesApi.create({ id, name: name.trim(), template, appliesTo }),
+    onSuccess: () => { void reload() },
+    // somebody else took the id
+    onError: (e, id) => {
+      if (!isProblem(e, 409)) return
+      setRefused((ids) => [...ids, id])
       void reload()
-      onClose()
     },
-    // somebody else took the id: the reloaded list gives the next try another one
-    onError: (e) => { if (isProblem(e, 409)) void reload() },
   })
   const ready = name.trim() !== '' && !save.isPending
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (ready) save.mutate()
+    // closing goes with this call: not made when the answer comes after the dialog is gone
+    if (ready) save.mutate(recipeId(name, new Set([...taken, ...refused])), { onSuccess: onClose })
   }
   const toggle = (key: string) => setOn((prev) => {
     const next = new Set(prev)
@@ -62,7 +66,9 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
           style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{template}</code>
         <p style={{ margin: 0, fontSize: 12, color: 'var(--ink-secondary)' }}>{SHARED_NOTE}</p>
         {save.error && (
-          <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--signal-error-ink)' }}>{problemText(save.error)}</p>
+          <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--signal-error-ink)' }}>
+            {problemText(save.error)}{isProblem(save.error, 409) && ' — saving again uses another id'}
+          </p>
         )}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button type="button" style={btn} onClick={onClose}>Cancel</button>

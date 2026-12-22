@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { applyChanges, type RecipeClick } from './menuShared'
 import { draftOf, recipeId, type RecipeDraft } from './recipeDraft'
 import {
-  addToPattern, appendLine, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeFromPattern, renameTag,
-  timingEdit, type ElementRef, type SolEdit,
+  addToPattern, appendLine, excludeEntity, isRefusal, nameElement, onlySessionsWith, patternEvent, removeFromPattern, renameTag,
+  removeElementEvents, timingEdit, type ElementRef, type SolEdit,
 } from './solEdits'
 import { fillRecipe, stepsBefore, type Fill } from './solRecipes'
 import { recipe } from './testFixtures'
@@ -68,7 +68,52 @@ describe('draftOf', () => {
     const d = draft(QUERY, e, onStep(B, 'tag', 'x'))
     expect(shown(d)).toEqual([['event', 'x', true]])
     expect(d.build(defaults(d))).toEqual({ template, appliesTo: ['chip'] })
-    expect(d.build(new Set())).toEqual({ template: literal, appliesTo: ['tag'] })
+    expect(d.build(new Set())).toEqual({ template: literal, appliesTo: ['tag', 'chip'] })
+  })
+
+  it.each(['gap', 'prefix', 'suffix'] as const)(
+    'stays on offer on an event of the %s with the event written in', (place) => {
+      const d = draft(QUERY, onlySessionsWith(QUERY, 'x'), onStep(null, place, 'x'))
+      expect(d.build(new Set()).appliesTo).toEqual([place, 'chip'])
+    })
+
+  it('keeps to the clicked place when the written-in template names a step', () => {
+    const d = draft(QUERY, line(QUERY, 'filter b[0].n > 1'), onStep(B, 'tag', 'b'))
+    expect(d.build(new Set()).appliesTo).toEqual(['tag'])
+  })
+
+  // an event named like a word of SOL: the word in the line is not a use of it
+  const WORDS = ['set', 'least', 'null', 'filter', 'replace', 'after', 'with', 'PREFIX', 'duration', 'min']
+  const around = WORDS.flatMap((word) => [
+    [word, `match ${patternEvent(word)} >> * >> b`], [word, `match b >> * >> ${patternEvent(word)}`],
+  ])
+  it.each(around)('leaves %s alone in a Timing and a removal line: %s', (_, query) => {
+    const b = ref(query, 'b', 'tag', 5)
+    const cap = edit(timingEdit(query, b, 'from-here', { kind: 'cap', ms: 2000, text: '2 s' }))
+    expect(draft(query, cap, onStep(b)).build(new Set()).template)
+      .toBe('set after({{target:tag}}).pace = least(after({{target:tag}}).dt, 2 s)')
+    const remove = edit(removeElementEvents(query, b))
+    expect(draft(query, remove, onStep(b)).build(new Set()).template).toBe('replace {{target:tag}} with null')
+  })
+
+  it.each([
+    ['least', 'filter duration(least, b) > 1s', 'filter duration({{from:tag}}, {{target:tag}}) > 1s'],
+    ['least', 'filter least[0].n > least(b[0].n, 1)', 'filter {{from:tag}}[0].n > least({{target:tag}}[0].n, 1)'],
+    ['duration', 'filter duration(duration, b) > 1s', 'filter duration({{from:tag}}, {{target:tag}}) > 1s'],
+    ['s', 'set b.pace = 5 s', 'set {{target:tag}}.pace = 5 s'],
+  ])('still takes a use of the step %s: %s', (event, text, template) => {
+    const query = `match ${event} >> * >> b`
+    const d = draft(query, line(query, text), onStep(ref(query, 'b', 'tag', query.length - 1)))
+    expect(d.build(new Set()).template).toBe(template)
+  })
+
+  it.each([
+    ['5 min', 'filter b[0].dt > 5 min', 'filter {{target:tag}}[0].dt > {{duration:duration}}'],
+    ['2.5 h', 'set b.pace = least(b.dt, 2.5 h)', 'set {{target:tag}}.pace = least({{target:tag}}.dt, {{duration:duration}})'],
+  ])('takes %s as one duration', (literal, text, template) => {
+    const d = draft(QUERY, line(QUERY, text), onStep(B))
+    expect(shown(d)).toEqual([['duration', literal, false]])
+    expect(d.build(all(d)).template).toBe(template)
   })
 
   it.each<[string, string, [string, string, boolean][], string]>([

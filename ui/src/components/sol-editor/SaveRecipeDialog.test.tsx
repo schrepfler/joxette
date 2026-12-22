@@ -47,6 +47,30 @@ describe('SaveRecipeDialog', () => {
     expect(template()).toBe("filter {{target:tag}}[0].plan = 'pro'")
   })
 
+  it('does not send a refused id again while the list is not reloaded', async () => {
+    vi.mocked(solRecipesApi.create).mockRejectedValue(new ApiProblem(409, { detail: 'Recipe already exists' }))
+    open()
+    fireEvent.change(name(), { target: { value: 'Keep' } })
+    for (const id of ['keep', 'keep-2', 'keep-3']) {
+      await submit()
+      await vi.waitFor(() => expect(save().disabled).toBe(false))
+      expect(vi.mocked(solRecipesApi.create).mock.lastCall![0].id).toBe(id)
+    }
+  })
+
+  it('reloads but closes nothing when it is answered after the dialog is gone', async () => {
+    let resolve!: () => void
+    vi.mocked(solRecipesApi.create).mockImplementation((body) =>
+      new Promise((r) => { resolve = () => r(savedRecipe(body.id, body.name, body.template)) }))
+    const invalidate = open()
+    fireEvent.change(name(), { target: { value: 'Keep' } })
+    await submit()
+    cleanup()
+    await act(async () => { resolve() })
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalled())
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it.each(['', '   '])('cannot save the name %j', (typed) => {
     open()
     fireEvent.change(name(), { target: { value: typed } })
@@ -68,7 +92,7 @@ describe('SaveRecipeDialog', () => {
 
   it.each([
     [401, { detail: 'Missing or invalid API key' }, 'Missing or invalid API key'],
-    [409, { detail: 'Recipe already exists: keep' }, 'Recipe already exists: keep'],
+    [409, { detail: 'Recipe already exists: keep' }, 'Recipe already exists: keep — saving again uses another id'],
     [400, { detail: 'Validation failed', errors: [{ field: 'template', message: 'must not be blank' }] }, 'must not be blank'],
   ])('shows the server\'s text of a %i and keeps what was typed', async (status, body, shown) => {
     vi.mocked(solRecipesApi.create).mockRejectedValue(new ApiProblem(status, body))
