@@ -24,9 +24,9 @@ export interface ElementRef {
 }
 export type TimingRule =
   | { kind: 'cut' }
-  /** With `param`, the wait is written as the default of a new parameter of that name. */
-  | { kind: 'cap'; ms: number; param?: string }
-  | { kind: 'fixed'; ms: number; param?: string }
+  /** `text`: the literal to write instead of `ms` formatted. With `param`, it is the default of a new parameter of that name. */
+  | { kind: 'cap'; ms: number; text?: string; param?: string }
+  | { kind: 'fixed'; ms: number; text?: string; param?: string }
   | { kind: 'scale'; factor: number };
 export type TimingScope = 'this' | 'from-here';
 
@@ -435,7 +435,8 @@ export function nameElement(query: string, el: ElementRef): SolEdit | Refusal {
   return { changes: [{ from: event.start, to: event.end, insert: `${tag}(${event.text})` }], tag };
 }
 
-const waitText = (rule: { ms: number; param?: string }) => rule.param === undefined ? formatSolDuration(rule.ms) : `$${rule.param}`;
+const waitLiteral = (rule: { ms: number; text?: string }) => rule.text ?? formatSolDuration(rule.ms);
+const waitText = (rule: { ms: number; text?: string; param?: string }) => rule.param === undefined ? waitLiteral(rule) : `$${rule.param}`;
 
 function timingLine_(target: string, rule: TimingRule): string {
   switch (rule.kind) {
@@ -486,7 +487,7 @@ export function timingEdit(
     const refused = paramNameProblem(query, rule.param);
     if (refused) return { refused };
     // before the pattern, so before every other change
-    changes = [paramLineChange(query, `param ${rule.param} = ${formatSolDuration(rule.ms)}`), ...changes];
+    changes = [paramLineChange(query, `param ${rule.param} = ${waitLiteral(rule)}`), ...changes];
   }
   const ref = scope === 'this' ? tag : `after(${tag})`;
   return { changes: [...changes, appendLine(query, timingLine(ref, rule))], tag };

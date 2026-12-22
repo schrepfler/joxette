@@ -9,6 +9,7 @@ import com.sol.parser.SolParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -59,6 +60,23 @@ class EditorTemplatesTest {
                 Arguments.of("param n = 1 // one\nparam cap = 0.5s\n" + m + "set Gap1.pace = least(Gap1.dt, $cap)", 500L),
                 Arguments.of("param wait = 90s\n\n// top\n" + m + "set Gap1.pace = $wait", 90_000L),
                 Arguments.of("param wait = 2s\n" + m + "set after(home).pace = $wait", 2000L));
+    }
+
+    /** The timing lines take a duration as it was typed, spaces removed (TimingPanel). */
+    @ParameterizedTest
+    @CsvSource({"4.1min, 246000", "8.7min, 522000", "2.3h, 8280000", "1.5s, 1500", "2s, 2000", "500ms, 500", "0.5d, 43200000", "1w, 604800000"})
+    void durationsAsTyped(String typed, long ms) {
+        String m = "match home >> Gap1()* >> checkout\n";
+        for (String query : List.of(
+                m + "set Gap1.pace = " + typed,
+                "param wait = " + typed + "\n" + m + "set Gap1.pace = $wait",
+                m + "set Gap1.pace = least(" + typed + ", " + typed + ")",
+                "param cap = " + typed + "\n" + m + "set Gap1.pace = least($cap, $cap)")) {
+            List<Duration> paces = tagPaces(run(query), "Gap1");
+            assertEquals(4, paces.size(), query);
+            // the parser cuts to whole ms, so 4.1min may be read 1 ms short
+            paces.forEach(p -> assertTrue(Math.abs(p.toMillis() - ms) <= 1, query + ": " + p));
+        }
     }
 
     @ParameterizedTest(name = "{0}")

@@ -53,7 +53,8 @@ describe('TimingPanel', () => {
     fireEvent.click(screen.getByLabelText('Cap at'))
     fireEvent.change(duration(), { target: { value: '500ms' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
-    expect(onApply).toHaveBeenCalledWith(timingEdit(QUERY, target, 'this', { kind: 'cap', ms: 500 }))
+    expect(onApply).toHaveBeenCalledWith(timingEdit(QUERY, target, 'this', { kind: 'cap', ms: 500, text: '500ms' }))
+    expect(onApply.mock.calls[0][0].changes.at(-1).insert).toBe('\nset Gap1.pace = least(Gap1.dt, 500ms)')
   })
 
   it('disables Apply for an unparsable duration', () => {
@@ -152,6 +153,29 @@ describe('TimingPanel', () => {
     expect(apply().disabled).toBe(false)
   })
 
+  const LITERALS = [
+    ['4.1min', '4.1min'], ['8.7min', '8.7min'], ['2.3h', '2.3h'], ['1.5s', '1.5s'], ['2s', '2s'], ['1w', '1w'], ['90s', '90s'],
+    ['  4.1  min ', '4.1min'],
+  ]
+  const WAITS = [
+    { rule: 'Cap at', name: 'cap', pace: (d: string) => `least(Gap1.dt, ${d})` },
+    { rule: 'Fixed wait', name: 'wait', pace: (d: string) => d },
+  ]
+  it.each(WAITS.flatMap((w) => LITERALS.map(([typed, written]) => ({ ...w, typed, written }))))(
+    '$rule writes $typed as $written, also as a parameter', ({ rule, name, pace, typed, written }) => {
+      const onApply = open('match a >> * >> b')
+      const inserts = (call: number) => onApply.mock.calls[call][0].changes.map((c: { insert: string }) => c.insert)
+      fireEvent.click(screen.getByLabelText(rule))
+      fireEvent.change(duration(), { target: { value: typed } })
+      expect(screen.getByText(`set Gap1.pace = ${pace(written)}`)).toBeTruthy()
+      fireEvent.click(apply())
+      expect(inserts(0)).toEqual(['Gap1()', `\nset Gap1.pace = ${pace(written)}`])
+      fireEvent.click(useParam())
+      expect(screen.getByText(`param ${name} = ${written}`)).toBeTruthy()
+      fireEvent.click(apply())
+      expect(inserts(1)).toEqual([`param ${name} = ${written}\n`, 'Gap1()', `\nset Gap1.pace = ${pace(`$${name}`)}`])
+    })
+
   it('a negative duration is refused as before', () => {
     setup()
     fireEvent.change(duration(), { target: { value: '-2s' } })
@@ -159,6 +183,6 @@ describe('TimingPanel', () => {
     expect(apply().disabled).toBe(true)
   })
 
-  it.each([['500ms', 500], ['2s', 2000], ['1.5min', 90000], ['1h', 3600000], ['1d', 86400000], ['1w', 604800000], ['-2s', null], ['2 hours', null], ['', null]])(
+  it.each([['500ms', 500], ['2s', 2000], ['1.5min', 90000], ['1h', 3600000], ['1d', 86400000], ['1w', 604800000], ['-2s', null], ['-0s', null], ['-0.5ms', null], ['2 hours', null], ['', null]])(
     'parses %s', (text, ms) => expect(parseDuration(text)).toBe(ms))
 })

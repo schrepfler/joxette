@@ -17,7 +17,8 @@ const RULES: { kind: Kind; label: string }[] = [
 /** A SOL duration of 0 or more in milliseconds, or null. */
 export function parseDuration(text: string): number | null {
   const ms = solDurationMs(text)
-  return ms !== null && ms >= 0 ? ms : null
+  // not `ms >= 0`: `-0.5ms` is cut to 0
+  return ms !== null && !text.trim().startsWith('-') ? ms : null
 }
 
 export interface TimingPanelProps {
@@ -56,7 +57,10 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
         : { rule: null, problem: 'Use a number greater than 0' }
     }
     const ms = parseDuration(duration)
-    return ms === null ? { rule: null, problem: DURATION_HINT } : { rule: { kind, ms, ...(useParam ? { param: paramName } : {}) }, problem: null }
+    if (ms === null) return { rule: null, problem: DURATION_HINT }
+    // written as typed: from `ms`, 4.1min would be 245.999s
+    const text = duration.replace(/\s/g, '')
+    return { rule: { kind, ms, text, ...(useParam ? { param: paramName } : {}) }, problem: null }
   }, [kind, duration, factor, useParam, paramName])
 
   const edit = rule ? timingEdit(query, target, scope, rule) : null
