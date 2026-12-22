@@ -389,7 +389,37 @@ describe('hints in completion', () => {
     expect(options(`${match}\nfilter A.pa`).filter(o => o.label === 'page')).toHaveLength(1)
   })
 
+  it.each(['filter MATCHED.', 'filter MATCHED.pl', 'filter not MATCHED[0].pl', 'filter 1 in MATCHED.pl'])('offers no field in %s, which SOL cannot read', tail => {
+    expect(complete(`match A(checkout)\n${tail}`).result).toBeNull()
+    expect(complete(`match A(checkout)\n${tail}`, null).result).toBeNull()
+  })
+  it('offers the first and the last event before and after the match', () => {
+    expect(pick('match A(checkout)\nfilter PREFIX.pl', 'plan', 'PREFIX[0].plan')).toBe('match A(checkout)\nfilter PREFIX[0].plan')
+    expect(pick('match A(checkout)\nfilter SUFFIX.pl', 'plan', 'SUFFIX[-1].plan')).toBe('match A(checkout)\nfilter SUFFIX[-1].plan')
+  })
+
+  it('adds the names of today when an event may have more fields than listed', () => {
+    const full = (n: number): SolHints => ({ ...HINTS, events: [
+      { name: 'checkout', sampled: 9, fields: [field('plan', 'text', 1), ...Array.from({ length: n - 1 }, (_, i) => field(`f${i}`, 'text', 1))] },
+      HINTS.events[1],
+    ] })
+    const more = makeCompletionProvider([], ['$.value.old', '$.value.plan'], [{ name: 'ix_old', type: 'long', source: 'key', expression: '$', topics: [] }])
+    const labels = (match: string, n: number) => {
+      const doc = `match ${match}\nfilter A[0].`
+      return (more(new CompletionContext(stateOf(doc, full(n)), doc.length, true)) as CompletionResult).options.map(o => o.label)
+    }
+    expect(labels('A(checkout)', 100)).toEqual(expect.arrayContaining(['f98', 'old', 'ix_old']))
+    expect(labels('A(checkout)', 100).filter(l => l === 'plan')).toHaveLength(1)
+    expect(labels('A(checkout)', 99)).not.toContain('old')
+    expect(labels('A(view)', 100)).not.toContain('old')
+  })
+
   const C = 'match A(checkout)\nfilter '
+  it.each([
+    ['A[0].amount = 5-le', 'least()'], ['A[0].amount = -le', 'length()'], ['A[0].address.city = 5-le', 'least()'],
+  ])('still offers functions in %s', (tail, label) => expect(options(C + tail).map(o => o.label)).toContain(label))
+  it.each(['A[0].amount = 1', 'A[0].amount = 12.', 'A[0].amount = -5', 'A[0].amount in (1', 'A[0].paid = true', "A[0].plan = 'pro'"])(
+    'offers nothing for the complete value in %s', tail => expect(complete(C + tail).result).toBeNull())
   it.each([
     ['A[0].plan = ', "'pro'", '140 of 200', "A[0].plan = 'pro'"],
     ['A[0].plan = ', "'O''Brien'", '60 of 200', "A[0].plan = 'O''Brien'"],
@@ -510,7 +540,7 @@ describe('hints in notes', () => {
 
   it.each([
     "A[0].plan = 'pro'", "'pro' in A.plan", 'A.amount > 5', 'max(A.amount) = 5', "any(A.plan = 'pro')", 'A.plan = A.plan',
-    'A.plan = unique(A.plan)', "SEQ.plan = 'pro'", "B.plan = 'pro'", "'x' in (A.plan)", 'A.plan = ', 'A[0:2].plan = 1',
+    "MATCHED.plan = 'pro'", 'A.plan = unique(A.plan)', "SEQ.plan = 'pro'", "B.plan = 'pro'", "'x' in (A.plan)", 'A.plan = ', 'A[0:2].plan = 1',
   ])('no such note for %s', tail => expect(notes(A + tail)).toEqual([]))
   it('no such note where a field is written', () => {
     expect(notes("match A(checkout)\nset A.plan = 'pro'")).toEqual([])

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRef, type MutableRefObject } from 'react'
 import { render, screen, waitFor, act, cleanup } from '@testing-library/react'
-import { EditorView } from '@codemirror/view'
+import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { undo } from '@codemirror/commands'
 import { acceptCompletion, completionStatus, currentCompletions, startCompletion } from '@codemirror/autocomplete'
 import { forEachDiagnostic } from '@codemirror/lint'
@@ -135,6 +135,47 @@ describe('SolEditor hints', () => {
     expect(view().state.selection.main.head).toBe(view().state.doc.length)
     act(() => { undo(view()) })
     expect(view().state.doc.toString()).toBe(`${START}pl`)
+  })
+
+  describe('and Enter', () => {
+    const value = (value: string | number | boolean) => ({ value, count: 9 })
+    const field = (name: string, kind: 'text' | 'number' | 'boolean', ...values: ReturnType<typeof value>[]) =>
+      ({ name, kind, indexed: false, present: 1, distinct: values.length, values })
+    const VALUES: SolHints = { ...HINTS, events: [{ name: 'home', sampled: 200, fields: [
+      field('amount', 'number', value(12.5), value(100), value(-15)), field('plan', 'text', value('pro plus'), value('true story')),
+      field('paid', 'boolean', value(true), value(false)),
+    ] }] }
+    const wait = (ms: number) => act(async () => { await new Promise(r => setTimeout(r, ms)) })
+    /** Types `head`, waits for its list, then types `rest` key by key and presses Enter `pause` ms later. */
+    async function typeAndEnter(head: string, rest: string, pause: number) {
+      render(<SolEditor value={'match A(home)\nfilter '} onChange={noop} messageTypes={TYPES} hints={VALUES}
+        indexFields={[{ name: 'ix_t12', type: 'long', source: 'key', expression: '$', topics: [] }]} />)
+      act(() => view().focus())
+      typeAtEnd(head)
+      await waitFor(() => expect(completionStatus(view().state)).toBe('active'))
+      await wait(100) // Enter is ignored just after a list opens
+      for (const key of rest) {
+        typeAtEnd(key)
+        await wait(pause)
+      }
+      act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13 }), 'editor') })
+      return view().state.doc.toString().replace('match A(home)\nfilter ', '')
+    }
+
+    it.each([
+      ['A[0].amount = ', '1'], ['A[0].amount = ', '12'], ['A[0].amount = ', '12.5'], ['A[0].amount = ', '2.5'], ['A[0].amount = ', '-1'],
+      ['A[0].amount in (', '1'], ['A[0].paid = ', 'true'], ['A[0].plan = ', 'true'], ['A[0].plan = ', "'pro'"], ['A[0].plan = ', "'x'"],
+    ].flatMap(([head, rest]) => [[head, rest, 0], [head, rest, 250]] as [string, string, number][]))(
+      'keep the complete value %s%s (%i ms a key)', async (head, rest, pause) => {
+        expect((await typeAndEnter(head, rest, pause)).trimEnd()).toBe(head + rest)
+      })
+
+    it.each([
+      ['A[0].amount = ', '', 'A[0].amount = 12.5'], ['A[0].amount = ', '-', 'A[0].amount = -15'], ['A[0].plan = ', 'pro', "A[0].plan = 'pro plus'"],
+      ['A[0].plan = ', "'pr", "A[0].plan = 'pro plus'"],
+    ])('pick a value for the unfinished %s%s', async (head, rest, expected) => {
+      expect(await typeAndEnter(head, rest, 250)).toBe(expected)
+    })
   })
 
   it('survive a rebuild of the editor, and their notes come and go with them', async () => {

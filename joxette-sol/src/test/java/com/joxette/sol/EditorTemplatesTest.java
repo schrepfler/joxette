@@ -253,17 +253,18 @@ class EditorTemplatesTest {
         List<String> values = List.of(
                 """
                 {"plan":"free","note":"x","amount":1,"small":0.5,"neg":3,"big":1,"paid":false,"day":"2026-11-30",
-                 "address":{"city":"Split"},"items":[{"sku":"s0"}]}""",
+                 "address":{"city":"Split"},"items":[{"sku":"s0"}],"area":"x","site":"x","town":"x"}""",
                 "{\"page\":\"home\"}",
                 """
                 {"plan":"pro","note":"O'Brien","amount":12.0,"small":0.0000015,"neg":-5,"big":9007199254740993,"paid":true,
-                 "day":"2026-12-01","address":{"city":"Zagreb"},"items":[{"sku":"s1"}]}""");
+                 "day":"2026-12-01","address":{"city":"Zagreb"},"items":[{"sku":"s1"}],
+                 "area":"Novi Zagreb","site":"shop.eu","town":"Загреб"}""");
         List<Map<String, Object>> index = List.of(Map.of("ix_tier", 1L), Map.of(), Map.of("ix_tier", 3L));
         List<EntityRecord> records = new ArrayList<>();
         for (int i = 0; i < names.size(); i++) {
             String value = Base64.getUrlEncoder().encodeToString(values.get(i).getBytes(StandardCharsets.UTF_8));
             records.add(new EntityRecord("e1", names.get(i), "t", 0, i,
-                    Instant.ofEpochSecond(i), Instant.ofEpochSecond(i), null, value, List.of()));
+                    Instant.ofEpochSecond(i), Instant.ofEpochSecond(i), "k" + i, value, List.of()));
         }
         return SolEngine.execute(SolParser.parseProgram(query).bind(Map.of()),
                 EntityRecordAdapter.toSequence("e1", records, index));
@@ -287,7 +288,20 @@ class EditorTemplatesTest {
             "A[0].address.city = 'Zagreb'",         // a nested field
             "A[0].items[0].sku = 's1'",             // the first element of a list
             "A[0].ix_tier = 3",                     // an index field
-            "A[0].name = 'checkout' and A[0].amount > 5",   // a built-in one
+            "A[0].area = 'Novi Zagreb'",            // a space, a dot, other letters
+            "A[0].site = 'shop.eu'",
+            "A[0].town = 'Загреб'",
+            // built-in fields; those all events share go with the offset
+            "A[0].offset = 2",
+            "A[0].key = 'k2'",
+            "A[0].dt = 1s",
+            "A[0].ts > PREFIX[0].ts",
+            "A[0].recorded_at > PREFIX[0].recorded_at",
+            "A[0].offset = 2 and A[0].name = 'checkout'",
+            "A[0].offset = 2 and A[0].message_type = 'checkout'",
+            "A[0].offset = 2 and A[0].topic = 't'",
+            "A[0].offset = 2 and A[0].partition = 0",
+            "A[0].offset = 2 and A[0].entity_id = 'e1'",
     })
     void suggestedComparisonsMatchTheEventWithThatValue(String condition) {
         String last = "match A(checkout) >> end";
@@ -296,6 +310,28 @@ class EditorTemplatesTest {
             assertEquals(3, runOnPayloads(query.formatted(last)).sequence().events().size(), query);
             assertEquals(0, runOnPayloads(query.formatted(first)).sequence().events().size(), query);
         }
+    }
+
+    /** `pace` has a value once the query sets it. */
+    @ParameterizedTest
+    @CsvSource({"2s, true", "3s, false"})
+    void suggestedPace(String pace, boolean kept) {
+        SolResult r = runOnPayloads("match A(checkout)\nset A.pace = 2s\nfilter A[0].pace = " + pace);
+        assertEquals(kept ? 3 : 0, r.sequence().events().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '"', value = {"PREFIX[0].plan = 'free', true", "PREFIX[-1].plan = 'pro', false", "SUFFIX[-1].plan = 'pro', true", "SUFFIX[0].plan = 'free', false"})
+    void suggestedFormsAroundTheMatch(String condition, boolean kept) {
+        SolResult r = runOnPayloads("match V(view)\nfilter " + condition);
+        assertEquals(kept ? 3 : 0, r.sequence().events().size());
+    }
+
+    /** Why the editor offers no fields after `MATCHED.`. */
+    @ParameterizedTest
+    @ValueSource(strings = {"MATCHED.plan = 'pro'", "MATCHED[0].plan = 'pro'", "MATCHED[-1].plan = 'pro'"})
+    void matchedHasNoFields(String condition) {
+        assertThrows(SolParseException.class, () -> runOnPayloads("match V(view)\nfilter " + condition));
     }
 
     /** An element that can match several events: its first and its last one, and what takes its whole list. */

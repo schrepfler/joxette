@@ -268,6 +268,9 @@ function enclosing(doc: string, pos: number): Tok | undefined {
     && (t.kind === 'comment' ? pos <= t.end : t.kind === 'string' && (pos < t.end || t.unclosed === true)))
 }
 
+/** A number (or its start), `true`, `false` or `null`: complete as typed, and no name starts so. */
+const COMPLETE_VALUE = /^(?:\d.*|true|false|null)$/i
+
 export function makeCompletionProvider(messageTypes: string[], fieldPaths: string[], indexFields: SolIndexField[] = []) {
   // Build completions from live data
   const typesWith = (hints: SolHints | undefined): Completion[] =>
@@ -313,6 +316,9 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     }
     const word = ctx.matchBefore(/[\w$.]*/)
     if (!word && !ctx.explicit) return null
+    // Enter takes the first suggestion of an open list, so there is none behind a complete value.
+    if (!inPattern(doc, ctx.pos) && (COMPLETE_VALUE.test(word?.text ?? '')
+      || (!word?.text && scanSol(doc).some(t => t.kind === 'string' && !t.unclosed && t.end === ctx.pos)))) return null
 
     // An unquoted event name may hold characters no word has (`order-cr`, `urn:or`): replace all of it. Names are
     // left out behind text that is in none of them.
@@ -344,16 +350,17 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     if (ctxKind === 'tag-field') {
       // complete the whole path after the tag's dot (`address.ci`), not the `Tag.` run
       const open = openTagField(maskSol(before).trimEnd())!
+      if (open.tag === 'MATCHED') return null // SOL reads `MATCHED` alone, never a field of it
       from = /\s$/.test(before) ? ctx.pos : open.start
       text = before.slice(from)
-      if (hints) tagFields = hintedFields(hints, doc, { ...open, from }, TIMING_COMPLETIONS)
+      if (hints) tagFields = hintedFields(hints, doc, { ...open, from }, TIMING_COMPLETIONS, [...indexFieldCompletions, ...fieldCompletions])
     } else if (hints) {
       const values = hintedValues(hints, doc, ctx.pos)
       if (values) {
         const typed = before.slice(values.from).toLowerCase()
-        valueOptions = values.options.filter(c => c.label.toLowerCase().includes(typed))
-        // `-` is in no word: a negative number is replaced from its sign
-        if (values.from < from) return valueOptions.length ? { from: values.from, options: valueOptions, validFor: /^-[\d.]*$/ } : null
+        const signed = values.from < from // `-` is in no word: a negative number is replaced from its sign
+        valueOptions = values.options.filter(c => signed ? typed === '-' && c.label.startsWith('-') : c.label.toLowerCase().includes(typed))
+        if (signed && valueOptions.length > 0) return { from: values.from, options: valueOptions, validFor: /^-$/ }
       }
     }
 
@@ -391,7 +398,7 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
       : pool]
 
     if (filtered.length === 0) return null
-    return { from, options: filtered, validFor: /^[\w$.]*$/ }
+    return { from, options: filtered, validFor: typed => /^[\w$.]*$/.test(typed) && !COMPLETE_VALUE.test(typed) }
   }
 }
 

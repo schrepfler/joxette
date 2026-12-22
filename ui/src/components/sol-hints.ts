@@ -95,7 +95,7 @@ export function eventsOfTag(query: string, tag: string): string[] | null {
 
 /** Whether `tag` can stand for more than one event. */
 function matchesMany(query: string, tag: string): boolean {
-  if (['PREFIX', 'SUFFIX', 'MATCHED', 'SEQ'].includes(tag)) return true
+  if (['PREFIX', 'SUFFIX', 'SEQ'].includes(tag)) return true
   return elementsOf(query, tag).some((toks) => {
     const quantifier = toks.slice(toks.findIndex((t) => t.text === ')') + 1).map((t) => t.text).join('')
     return quantifier !== '' && quantifier !== '?' && !/^\{(?:\d*,)?[01]\}$/.test(quantifier)
@@ -208,16 +208,21 @@ const BUILT_IN: Completion[] = Object.entries({
 /**
  * Completions after `tag.` or `tag[index].`: `timing` and the other built-in fields, and the fields of the tag's events.
  * In a condition a tag without an index gets one, since its field would be a list. `tagEnd`: the offset after the tag's name;
- * `from`: where the field starts.
+ * `from`: where the field starts. `today`: the names known without hints, for an event that may have more fields than listed.
  */
 export function hintedFields(
   hints: SolHints, query: string, ref: { tag: string; tagStart: number; tagEnd: number; index: string | null; from: number }, timing: Completion[],
+  today: Completion[],
 ): Completion[] {
-  const fields = mergedFields(eventsFor(hints, query, ref.tag)).map((f, rank): Completion => ({
+  const events = eventsFor(hints, query, ref.tag)
+  const fields = mergedFields(events).map((f, rank): Completion => ({
     // the rank only orders equal matches: how well the typed text fits comes first
     label: f.name, type: 'property', detail: fieldDetail(f), boost: 3 - rank / 1000,
   }))
-  const all = [...timing, ...fields, ...BUILT_IN]
+  const listed = new Set([...timing, ...fields, ...BUILT_IN].map((c) => c.label))
+  const more = events.some((e) => e.fields.length >= MAX_FIELDS)
+    ? today.filter((c) => !listed.has(c.label)).map((c) => ({ ...c, boost: 0 })) : []
+  const all = [...timing, ...fields, ...more, ...BUILT_IN]
   if (ref.index !== null || ref.tag === 'SEQ' || !wantsOneEvent(query, ref.tagStart)) return all
   const back = ref.from - ref.tagEnd // offsets may have moved by the time one is picked
   const at = (index: string) => (view: EditorView, picked: Completion, from: number, to: number) => {
@@ -273,7 +278,7 @@ function comparedField(query: string, pos: number): FieldRef | null {
   } else if (toks[op]?.text !== '=' && toks[op]?.text !== '!=') return null
   const ref = op > 0 ? fieldRefs(query.slice(0, pos)).find((r) => r.end === toks[op - 1].end) : undefined
   // without an index it is a list, which equals no value
-  if (!ref || ref.index === null || !/^-?\d+$/.test(ref.index)) return null
+  if (!ref || ref.tag === 'MATCHED' || ref.index === null || !/^-?\d+$/.test(ref.index)) return null
   const before = toks.findIndex((t) => t.start === ref.start) - 1
   return before < 0 || OPENS_OPERAND.has(toks[before].text) ? ref : null
 }
@@ -287,7 +292,7 @@ export interface HintedValues {
 
 /** The common values of the field compared at `pos`; `quoted` when `pos` is right after an opening quote. */
 export function hintedValues(hints: SolHints, query: string, pos: number, quoted = false): HintedValues | null {
-  const from = quoted ? pos : pos - /[-\w$.]*$/.exec(query.slice(0, pos))![0].length
+  const from = quoted ? pos : pos - /-?[\w$.]*$/.exec(query.slice(0, pos))![0].length
   const ref = comparedField(query, quoted ? pos - 1 : from)
   if (!ref) return null
   const counts = new Map<string, { label: string; count: number }>()
@@ -385,7 +390,7 @@ function equalsOneValue(query: string, ref: FieldRef): boolean {
 export function hintNotes(query: string, hints: SolHints): Diagnostic[] {
   const notes: Diagnostic[] = []
   const written = writtenNames(query)
-  const tags = new Set([...patternTags(query), 'PREFIX', 'SUFFIX', 'MATCHED',
+  const tags = new Set([...patternTags(query), 'PREFIX', 'SUFFIX',
     ...patternsOf(query).flat().filter((pe) => pe.toks[0].kind === 'ident').map((pe) => pe.toks[0].text)])
   for (const ref of fieldRefs(query)) {
     const { tag, field, start: from, end: to } = ref
