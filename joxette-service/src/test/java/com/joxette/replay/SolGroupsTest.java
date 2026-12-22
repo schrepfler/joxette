@@ -228,6 +228,12 @@ class SolGroupsTest {
     static Stream<Arguments> groupChoices() {
         return Stream.of(
                 Arguments.of("first set field", shape(true, "b", "a"), null, "b", List.of("Long 2:1")),
+                Arguments.of("first set field some unit has", shape(true, "gone", "b", "a"), null, "b", List.of("Long 2:1")),
+                Arguments.of("no unit has a set field, a match", shape(true, "gone"), null, "#matched",
+                        List.of("Boolean false:1")),
+                Arguments.of("no unit has a set field, no match", shape(false, "gone"), null, null, List.of()),
+                Arguments.of("matched without a match, no unit has a set field", shape(false, "gone"), "#matched", null,
+                        List.of()),
                 Arguments.of("matched", shape(true), null, "#matched", List.of("Boolean false:1")),
                 Arguments.of("nothing", shape(false), null, null, List.of()),
                 Arguments.of("asked for matched", shape(true, "b"), "#matched", "#matched", List.of("Boolean false:1")),
@@ -261,7 +267,7 @@ class SolGroupsTest {
         Result r = SolGroups.of(List.of(partial(2, List.of())),
                 new Shape(true, pieces, true, List.of(), List.of("a")), null, null);
 
-        assertThat(r).isEqualTo(new Result(unit, true, true, 2, 2, List.of(), "a", null,
+        assertThat(r).isEqualTo(new Result(unit, true, true, 2, 2, List.of(), "#matched", null,
                 new Row(null, 0, 0, 0, 0, 0, null, null), List.of(), null, 0));
     }
 }

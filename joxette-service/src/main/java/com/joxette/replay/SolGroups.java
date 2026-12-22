@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -110,15 +111,17 @@ public final class SolGroups {
                          Row other, int otherValues) {}
 
     /**
-     * @param groupBy a field name, {@link #MATCHED}, or null for the default: the first field the program sets, else
-     *                {@link #MATCHED} with a match operation, else none
+     * @param groupBy a field name, {@link #MATCHED}, or null for the default (as is {@link #MATCHED} without
+     *                a match operation): the first field the program sets that some unit has, else {@link #MATCHED}
+     *                with a match operation, else none
      * @param measure a field name or null
      */
     public static Result of(List<SolScanPartial> partials, Shape shape, String groupBy, String measure) {
         List<Unit> units = partials.stream().flatMap(p -> p.units().stream()).toList();
         Map<String, String> kinds = kindsOf(units);
 
-        String group = groupBy == null || groupBy.equals(MATCHED) && !shape.hasMatch() ? defaultGroup(shape) : groupBy;
+        String group = groupBy == null || groupBy.equals(MATCHED) && !shape.hasMatch()
+                ? defaultGroup(shape, kinds.keySet()) : groupBy;
         String groupKind = kinds.getOrDefault(group == null ? "" : group, TEXT);
         String measureKind = kinds.getOrDefault(measure == null ? "" : measure, TEXT);
 
@@ -157,9 +160,9 @@ public final class SolGroups {
         return dim.equals("entity_id") || dim.startsWith("#");
     }
 
-    private static String defaultGroup(Shape shape) {
-        if (!shape.setFields().isEmpty()) return shape.setFields().getFirst();
-        return shape.hasMatch() ? MATCHED : null;
+    /** A set field no unit has (a later {@code combine} can drop it) would give one null group, so it is passed over. */
+    private static String defaultGroup(Shape shape, Set<String> seen) {
+        return shape.setFields().stream().filter(seen::contains).findFirst().orElse(shape.hasMatch() ? MATCHED : null);
     }
 
     /** Every field some unit has, by name: the one kind of its non-null values, or text when they differ. */
