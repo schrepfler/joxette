@@ -9,6 +9,7 @@ import {
 import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
 import { useToast } from '../Toast'
+import { fmtUtcInstant } from '../../lib/utcInstant'
 import { buildTagColors, extractPatternTags } from '../sol-colors'
 import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas, type PathsChart } from '../stream/SunburstCanvas'
@@ -778,6 +779,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                   serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
                   messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data}
                   hints={hints} tagColors={tagColors} minHeight={160} />
+                {hints?.recordedFrom && (
+                  <p data-testid="hints-since" style={{ ...hint, margin: '4px 0 0' }}>
+                    Suggestions come from messages recorded since {fmtUtcInstant(hints.recordedFrom)}
+                  </p>
+                )}
               </div>}
           <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
             changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}

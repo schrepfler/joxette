@@ -446,8 +446,9 @@ function makeSigTooltip() {
 export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: string[], sampled?: SolHints): Diagnostic[] {
   const hints = usableHints(sampled)
   const typeSet  = new Set([...messageTypes, ...hints?.events.map(e => e.name) ?? []].map(t => t.toLowerCase()))
-  // hints that left events out can't tell that a name is unknown
-  const typesKnown = messageTypes.length > 0 || (hints !== undefined && !hints.eventsCut)
+  // hints that left events out can't tell that a name is unknown; those that only looked at recently recorded messages
+  // may miss any event named by its topic, whatever the message types say
+  const typesKnown = !sampled?.recordedFrom && (messageTypes.length > 0 || (hints !== undefined && !hints.eventsCut))
   const fieldSet = new Set(fieldPaths)
   const diagnostics: Diagnostic[] = []
 

@@ -291,6 +291,8 @@ export interface SolHints {
   events: { name: string; sampled: number; fields: SolFieldHint[] }[]
   /** There are more events than listed. */
   eventsCut: boolean
+  /** Only messages recorded since then were looked at (the lake has more files than one request reads); absent = all. */
+  recordedFrom?: string
 }
 
 /** `send(requestId)`, stopped on the server too when `signal` aborts before the response arrives. */

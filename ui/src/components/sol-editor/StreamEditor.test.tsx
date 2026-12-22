@@ -2358,6 +2358,20 @@ describe('StreamEditor field hints', () => {
     expect(spy).toHaveBeenCalledTimes(3)
   })
 
+  it('says from when on messages were looked at, only when older ones were not', async () => {
+    const h = pendingHints()
+    await setup(saved)
+    expect(screen.queryByTestId('hints-since')).toBeNull()
+    await h.resolve({ ...BY_TOPIC, recordedFrom: '2026-12-12T12:32:56.916912Z' })
+    expect(screen.getByTestId('hints-since').textContent)
+      .toBe('Suggestions come from messages recorded since 2026-12-12 12:32:56 UTC')
+    cleanup()
+    const all = pendingHints()
+    await setup(saved)
+    await all.resolve(BY_TOPIC)
+    expect(screen.queryByTestId('hints-since')).toBeNull()
+  })
+
   it('a slow answer does not hold up the preview, and its arrival keeps the text and the undo history', async () => {
     const h = pendingHints()
     await setup(saved)

@@ -567,4 +567,8 @@ describe('hints in notes', () => {
     // more events than listed, and nothing else to judge by
     expect(unknown('match view >> nope', [], { ...HINTS, eventsCut: true })).toEqual([])
   })
+  it.each([[[]], [['checkout']]])('flags no event when older messages were not looked at (types %j)', types => {
+    expect(unknown('match view >> nope', types, { ...HINTS, recordedFrom: '2026-12-12T12:00:00Z' })).toEqual([])
+    expect(unknown('match view >> nope', types, { ...HINTS, events: [], recordedFrom: '2026-12-12T12:00:00Z' })).toEqual([])
+  })
 })
