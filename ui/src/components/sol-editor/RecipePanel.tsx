@@ -1,51 +1,21 @@
 // The form for a recipe's blanks: the line it will add to the query, and how many entities would stay.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { SolHints, SolRecipe } from '../../api/client'
-import { eventsOfTag, fieldNames, fieldValues, valueText } from '../sol-hints'
+import { fieldNames, fieldValues, valueText } from '../sol-hints'
 import { btn } from './buttonStyles'
 import { stepKey } from './followStep'
 import { numberText } from './groupRows'
 import { applyChanges, STALE_REASON, type RecipeClick } from './menuShared'
-import { DURATION_HINT, parseParam } from './solParams'
-import { decimalText, isRefusal, nameElement, solString, type ElementRef, type SolEdit } from './solEdits'
-import { blanks, fillRecipe, PLACEHOLDER, recipeLabel, stepsBefore, type Fill } from './solRecipes'
+import { blankName, comparedWith, eventsOfStep, FIELD_HINT, isField } from './recipeBlanks'
+import { DURATION_HINT } from './solParams'
+import { isRefusal, numberLiteral, solString, type ElementRef, type SolEdit } from './solEdits'
+import { blanks, fillRecipe, formReason, namesSteps, recipeLabel, stepsBefore, type Fill } from './solRecipes'
 import { parseDuration } from './TimingPanel'
 import { useRemaining, type Remaining, type RemainingScan } from './useRemaining'
 
-export const FIELD_HINT = 'Use a field name such as address.city'
 const OPERATORS = ['=', '!=', '>', '>=', '<', '<=']
 
-/** A field SOL can write after `A[0].`: names joined by dots, each with positions of a list if need be. */
-const SEGMENT = String.raw`[^\s()\[\]{},.^*+?/=<>\-|:'!$][^\s()\[\]{},.^*+?/=<>\-|:'!]*`
-const FIELD = new RegExp(String.raw`^${SEGMENT}(\.${SEGMENT}|\[-?\d+\])*$`)
-// the lexer reads `1.5` as one number, not as two names
-const isField = (text: string) => FIELD.test(text) && !/(^|\.)\d+\.\d/.test(text)
-
-/** The events of the step `el`; null when that can't be told. */
-function eventsOfStep(query: string, el: ElementRef): string[] | null {
-  const named = nameElement(query, el)
-  return isRefusal(named) ? null : eventsOfTag(applyChanges(query, named.changes).text, named.tag!)
-}
-
 type Placeholder = SolRecipe['placeholders'][number]
-
-/** A `.field` and its operator at the end of the text before a value, and the tag it is read from. */
-const COMPARED = /(\{\{[^}]*\}\}|\w+)\s*(?:\[-?\d+\]\s*)?\.\s*(\{\{[^}]*\}\}|[^\s=<>!{}]+)\s*(?:\{\{[^}]*\}\}|[=<>!]+)\s*$/
-
-/** The blank a template part is, or null. */
-const blankName = (part: string): string | null => new RegExp(PLACEHOLDER.source).exec(part)?.[1] ?? null
-
-/** What a `field` or `value` blank is about, as the template writes it: the step's tag blank and the field. */
-function comparedWith(template: string, p: Placeholder): { tag: string | null; field: string | null } {
-  const at = [...template.matchAll(PLACEHOLDER)].find((m) => m[1] === p.name)?.index ?? 0
-  const before = template.slice(0, at)
-  if (p.type === 'field') {
-    const tag = /(\{\{[^}]*\}\})\s*(?:\[-?\d+\]\s*)?\.\s*$/.exec(before)
-    return { tag: tag && blankName(tag[1]), field: null }
-  }
-  const m = COMPARED.exec(before)
-  return m ? { tag: blankName(m[1]), field: m[2] } : { tag: null, field: null }
-}
 
 export interface RecipePanelProps {
   recipe: SolRecipe
@@ -54,7 +24,7 @@ export interface RecipePanelProps {
   query: string
   hints?: SolHints
   scan: RemainingScan
-  /** The query was edited and the step isn't found in it yet: nothing is added or counted. */
+  /** The query was edited and the click's step isn't found in it yet: a recipe that names steps adds and counts nothing. */
   stale?: boolean
   onAdd(edit: SolEdit): void
   onCancel(): void
@@ -67,6 +37,8 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
   /** The step chosen for each tag blank, by what doesn't move with the text. */
   const [chosen, setChosen] = useState<Record<string, string | null>>(() => Object.fromEntries(fields
     .filter((p) => p.type === 'tag').map((p) => [p.name, steps.length > 0 ? stepKey(query, steps[0]) : null])))
+  /** Until something is typed or picked, an empty blank is not yet a mistake. */
+  const [edited, setEdited] = useState(false)
   const id = useId()
   const rootRef = useRef<HTMLFormElement>(null)
   useEffect(() => {
@@ -74,7 +46,8 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
   }, [])
 
   const stepOf = (name: string): ElementRef | undefined => steps.find((s) => stepKey(query, s) === chosen[name])
-  const gone = !stale && Object.entries(chosen).some(([name, key]) => key !== null && !stepOf(name))
+  const blocked = stale && namesSteps(recipe)
+  const gone = !blocked && Object.entries(chosen).some(([name, key]) => key !== null && !stepOf(name))
   useEffect(() => {
     if (gone) onCancel()
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -86,9 +59,10 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
   /** The events of the step a `field` or `value` blank reads, and the field a `value` is compared with. */
   const context = (p: Placeholder): { events: string[] | null; field: string } => {
     const { tag, field } = comparedWith(recipe.template, p)
-    const el = tag !== null && tag !== 'target' ? stepOf(tag)
-      : click.target !== null && typeof click.target !== 'string' ? click.target : undefined
-    const events = el ? eventsOfStep(query, el) : click.event !== null ? [click.event] : null
+    // the click's offsets are no use in a newer text
+    const clicked = !stale && click.target !== null && typeof click.target !== 'string' ? click.target : undefined
+    const el = tag !== null && tag !== 'target' ? stepOf(tag) : clicked
+    const events = (el && eventsOfStep(query, el)) ?? (click.event !== null ? [click.event] : null)
     // a template that doesn't show which field: the last one asked for
     const name = field === null
       ? fields.slice(0, fields.indexOf(p)).reverse().find((f) => f.type === 'field')?.name : blankName(field)
@@ -115,23 +89,25 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
         // written as typed, as the Timing panel does
         return parseDuration(text) === null ? { problem: DURATION_HINT } : { fill: text.replace(/\s/g, '') }
       case 'number': {
-        const read = parseParam({ name: p.name, type: 'number', default: 0 }, text)
-        if ('problem' in read) return read
-        const n = read.value as number
-        return Number.isInteger(n) && !Number.isSafeInteger(n)
-          ? { problem: `Use a number up to ${Number.MAX_SAFE_INTEGER}` }
-          : { fill: Number.isInteger(n) ? String(n) : decimalText(n) }
+        const written = numberLiteral(text)
+        return 'sol' in written ? { fill: written.sol } : written
       }
       default: return text === '' ? empty : { fill: solString(text) }
     }
   }
 
   const fill: Fill = {}
-  let problem: string | null = stale ? STALE_REASON : null
+  const chosenSteps = Object.keys(chosen).map(stepOf).filter((s) => s !== undefined)
+  let problem = blocked ? STALE_REASON : formReason(recipe, query, click, chosenSteps)
+  /** The blank `problem` is about, when it is about one. */
+  let wrong: string | null = null
   for (const p of fields) {
     const got = read(p)
     if ('fill' in got) fill[p.name] = got.fill
-    else problem ??= got.problem
+    else if (problem === null) {
+      problem = got.problem
+      wrong = p.name
+    }
   }
   const edit = problem === null ? fillRecipe(query, recipe, click, fill) : null
   if (edit && isRefusal(edit)) problem = edit.refused
@@ -151,14 +127,23 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
       add()
     }
   }
-  const set = (name: string, value: string) => setTyped((t) => ({ ...t, [name]: value }))
+  const set = (name: string, value: string) => {
+    setTyped((t) => ({ ...t, [name]: value }))
+    setEdited(true)
+  }
+  const marks = (name: string) => name !== wrong ? {}
+    : { 'aria-invalid': edited || undefined, 'aria-describedby': `${id}-problem` }
   const mono = { fontFamily: 'var(--font-mono)' } as const
 
   const control = (p: Placeholder) => {
     if (p.type === 'tag') {
       const names = steps.map((s) => s.label!)
       return (
-        <select value={chosen[p.name] ?? ''} onChange={(e) => setChosen((c) => ({ ...c, [p.name]: e.target.value }))} style={mono}>
+        <select {...marks(p.name)} value={chosen[p.name] ?? ''} style={mono}
+          onChange={(e) => {
+            setChosen((c) => ({ ...c, [p.name]: e.target.value }))
+            setEdited(true)
+          }}>
           {steps.map((s, i) => {
             const before = names.slice(0, i).filter((n) => n === names[i]).length
             const shared = names.filter((n) => n === names[i]).length > 1
@@ -169,7 +154,7 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     }
     if (p.type === 'operator') {
       return (
-        <select value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} style={mono}>
+        <select {...marks(p.name)} value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} style={mono}>
           {OPERATORS.map((o) => <option key={o} value={o}>{o}</option>)}
         </select>
       )
@@ -183,7 +168,7 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     const list = options === null ? undefined : `${id}-${p.name}`
     return (
       <>
-        <input value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} list={list}
+        <input {...marks(p.name)} value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} list={list}
           autoComplete="off" spellCheck={false} style={mono} />
         {options !== null && <datalist id={list}>{options.map((o) => <option key={o} value={o} />)}</datalist>}
       </>
@@ -201,9 +186,9 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
         </label>
       ))}
       {line !== undefined && <code data-testid="recipe-line" style={{ ...mono, color: 'var(--ink-primary)' }}>{line}</code>}
-      {problem !== null && (
-        <div data-testid="recipe-problem" id={`${id}-problem`} style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{problem}</div>
-      )}
+      {/* always there, so that a change is announced */}
+      <div aria-live="polite" data-testid="recipe-problem" id={`${id}-problem`}
+        style={{ color: wrong !== null && !edited ? 'var(--ink-secondary)' : 'var(--signal-error-ink)', fontSize: 12 }}>{problem}</div>
       <div role="status" data-testid="recipe-effect" style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{effectText(counted)}</div>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" style={btn} onClick={onCancel}>Cancel</button>

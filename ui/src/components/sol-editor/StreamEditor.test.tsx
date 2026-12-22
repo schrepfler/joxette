@@ -2771,4 +2771,63 @@ describe('StreamEditor recipe form', () => {
     await advance(0)
     expect(form()).toBeNull()
   })
+
+  it.each([
+    ['a later combine', `${DEFAULT}\ncombine n = 1`, 'A later combine removes this step'],
+    ['a later match', `${DEFAULT}\nmatch Z(z)`, 'A later match removes this step'],
+    ['match split', DEFAULT.replace('match ', 'match split '), 'match split leaves no steps to use'],
+  ])('turns Add off once a preview shows %s', async (_, edited, reason) => {
+    await start()
+    await pick()
+    fill()
+    type(edited)
+    await advance(300)
+    await act(async () => { calls[1].resolve(resultFor(edited)) })
+    await advance(300)
+    expect(addButton().disabled).toBe(true)
+    expect(screen.getByTestId('recipe-problem').textContent).toBe(reason)
+    expect(cassettesApi.solGroups).not.toHaveBeenCalled()
+  })
+
+  it('follows its step when another is inserted before it', async () => {
+    await start()
+    await pick()
+    fill()
+    const longer = DEFAULT.replace('match ', 'match x >> ')
+    type(longer)
+    await advance(300)
+    const r = resultFor(longer)
+    r.model = [r.model[0], { ...r.model[1], label: 'x', sourceStart: 6, sourceEnd: 7 },
+      ...r.model.slice(1).map((m) => m.element === null ? m : { ...m, element: m.element + 1 })]
+    r.model[1] = { ...r.model[1], element: 0 }
+    await act(async () => { calls[1].resolve(r) })
+    await advance(0)
+    expect(form()).toBeTruthy()
+    fireEvent.click(addButton())
+    expect(text()).toBe(`${longer.replace('>> paid', '>> Paid(paid)')}\nfilter Paid[0].plan = 'pro'`)
+  })
+
+  it.each([
+    ['moves', `// a note\n${DEFAULT}`],
+    ['goes', 'match created >> *\nfilter MATCHED'],
+  ])('keeps a form without tag blanks, picked on an old preview, when the step %s', async (_, edited) => {
+    vi.mocked(solRecipesApi.list).mockResolvedValue(
+      [savedRecipe('m', 'Mine', 'filter {{name:string}} in SEQ.name', ['tag'])])
+    await start()
+    // picked before the preview of the edited text is there: the click's offsets are the old query's
+    type(edited)
+    await advance(0)
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^paid, step 3 of 3/ }))
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Mine/ })) })
+    await advance(300)
+    const r = resultFor(edited)
+    if (!edited.includes('paid')) r.model = r.model.filter((m) => m.label !== 'paid')
+    await act(async () => { calls[1].resolve(r) })
+    await advance(0)
+    const mine = screen.getByRole('dialog', { name: 'Mine' })
+    fireEvent.change(within(mine).getByLabelText('name'), { target: { value: 'paid' } })
+    fireEvent.click(within(mine).getByRole('button', { name: 'Add' }))
+    expect(text()).toBe(`${edited}\nfilter 'paid' in SEQ.name`)
+  })
 })

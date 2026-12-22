@@ -39,7 +39,7 @@ export interface MenuItem {
 export const STALE_REASON = 'Preview is for an earlier query — wait for it to refresh'
 export const NO_POSITION_REASON = 'This element has no position in the query'
 
-export const isStale = (ctx: MenuContext): boolean => ctx.resultQuery !== ctx.query
+export const isStale = (ctx: Pick<MenuContext, 'query' | 'resultQuery'>): boolean => ctx.resultQuery !== ctx.query
 
 export function applyChanges(query: string, changes: TextChange[]): { text: string; at: number } {
   let text = query

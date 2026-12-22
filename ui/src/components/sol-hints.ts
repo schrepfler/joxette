@@ -6,7 +6,7 @@ import type { Diagnostic } from '@codemirror/lint'
 import type { EditorView } from '@codemirror/view'
 import type { SolFieldHint, SolHints } from '../api/client'
 import {
-  RESERVED_DIMS, decimalText, isName, patternRange, patternTags, patternsOf, scanSol, solString, statements, unquoted, type Tok,
+  RESERVED_DIMS, decimalText, isName, numberLiteral, patternRange, patternTags, patternsOf, scanSol, solString, statements, unquoted, type Tok,
 } from './sol-editor/solEdits'
 import { parseParam, type SolParam } from './sol-editor/solParams'
 
@@ -350,7 +350,13 @@ function isSolNumber(text: string): boolean {
 export function valueText(hints: SolHints | undefined, events: string[] | null, field: string, typed: string): string {
   const kind = hints && mergedFields(eventsNamed(hints, events)).find((f) => f.name === field)?.kind
   const text = typed.trim()
-  if (kind === 'number' && isSolNumber(text)) return text
+  if (kind === 'number') {
+    // kept as typed where SOL reads it: an integer past 2^53 would be rounded on the way
+    if (isSolNumber(text)) return text
+    // digits alone that SOL can't hold stay a text
+    const written = /^-?\d+$/.test(text) ? null : numberLiteral(text)
+    if (written && 'sol' in written) return written.sol
+  }
   if (kind === 'boolean' && /^(true|false)$/i.test(text)) return text.toLowerCase()
   return solString(typed)
 }

@@ -20,11 +20,12 @@ import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
-import { followStep, stepKey } from './followStep'
+import { findStep, followStep, stepKey } from './followStep'
 import type { RecipeClick } from './menuShared'
 import { ParametersPanel } from './ParametersPanel'
 import { PreviewFooter } from './PreviewFooter'
 import { RecipePanel } from './RecipePanel'
+import { namesSteps } from './solRecipes'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
@@ -153,7 +154,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   } | null>(null)
   /** The recipe whose blanks are being filled. `at`: the query `click.target`'s offsets are in; `serial`: a new pick is a new form. */
   const [recipeForm, setRecipeForm] = useState<{
-    recipe: SolRecipe; click: RecipeClick; element: number | null; at: string; serial: number
+    recipe: SolRecipe; click: RecipeClick; at: string; serial: number
   } | null>(null)
   const recipeSerial = useRef(0)
   const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
@@ -510,7 +511,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const ctx: MenuContext | null = result ? { query, resultQuery, result, entityType } : null
 
   // A new result re-numbers rows and segments: an open menu or selection would silently point at another element.
-  // An open Timing panel or recipe form follows its pattern element instead, and closes when the element is gone.
+  // An open Timing panel or recipe form follows its step instead; it closes when that is gone (a form that names steps).
   // A next page appends rows (indices stay), so only the sunburst's state goes; a new query object resets the rows' too.
   const shownResult = useRef(result)
   const { firstPage } = preview
@@ -539,10 +540,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     setRecipeForm((f) => {
       const target = f?.click.target
       if (!f || !target || typeof target === 'string') return f && { ...f, at: resultQuery }
-      const next = followStep({ target, element: f.element }, result, entityType)
-      // an element number alone may by now be another step's
-      if (!next || typeof next.target === 'string' || stepKey(f.at, target) !== stepKey(resultQuery, next.target)) return null
-      return { ...f, click: { ...f.click, target: next.target }, at: resultQuery }
+      // by what the step is, not its element number: that moves when a step is added before it
+      const key = stepKey(f.at, target)
+      const next = key === null ? null : findStep(resultQuery, key)
+      // a recipe that names no steps only uses the target for its suggestions
+      if (!next && namesSteps(f.recipe)) return null
+      return { ...f, click: { ...f.click, target: next && { ...target, ...next } }, at: resultQuery }
     })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, entityType])
@@ -735,10 +738,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       case 'recipe':
         afterMenu.current = () => {
           setTiming(null)
-          setRecipeForm({
-            recipe: a.recipe, click: a.click, element: a.click.target && elementOf(a.click.target),
-            at: query, serial: ++recipeSerial.current,
-          })
+          // the click's offsets are the shown result's, which may be of an older text
+          setRecipeForm({ recipe: a.recipe, click: a.click, at: resultQuery ?? query, serial: ++recipeSerial.current })
         }
         break
       // the saved recipes have no dialog to open yet
@@ -846,7 +847,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 entityType, params: preview.debouncedParams, speed,
                 from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
               }}
-              stale={recipeForm.recipe.placeholders.some((p) => p.type === 'tag') && recipeForm.at !== query}
+              stale={recipeForm.at !== query}
               onAdd={(edit) => { editorRef.current?.apply(edit.changes); setRecipeForm(null) }}
               onCancel={() => setRecipeForm(null)} />
           )}

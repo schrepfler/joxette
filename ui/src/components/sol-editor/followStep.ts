@@ -29,3 +29,10 @@ export function stepKey(query: string, ref: ElementRef): string | null {
   const same = all.filter((pe) => stepName(pe) === name)
   return JSON.stringify([name, same.indexOf(step), same.length])
 }
+
+/** The offsets of the step `key` (see `stepKey`) in `query`; null when it isn't there. */
+export function findStep(query: string, key: string): { sourceStart: number; sourceEnd: number } | null {
+  const step = patternsOf(query).flat()
+    .find((pe) => stepKey(query, { kind: 'tag', label: null, sourceStart: pe.start, sourceEnd: pe.end }) === key)
+  return step ? { sourceStart: step.start, sourceEnd: step.end } : null
+}

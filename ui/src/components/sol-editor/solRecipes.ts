@@ -96,7 +96,10 @@ function lostStep(query: string, target: Target): string | null {
   return joins.length > 0 && isSplit(joins.at(-1)!) ? 'The pieces of match split have no steps of their own' : null
 }
 
-export function whyNot(recipe: SolRecipe, ctx: MenuContext, click: RecipeClick): string | null {
+/** Whether the recipe refers to steps, whose place in the query it then needs. */
+export const namesSteps = (recipe: SolRecipe): boolean => recipe.placeholders.some((p) => p.type === 'tag')
+
+export function whyNot(recipe: SolRecipe, ctx: Pick<MenuContext, 'query' | 'resultQuery'>, click: RecipeClick): string | null {
   const tags = recipe.placeholders.filter((p) => p.type === 'tag')
   if (tags.length > 0) {
     if (isStale(ctx)) return STALE_REASON
@@ -110,6 +113,12 @@ export function whyNot(recipe: SolRecipe, ctx: MenuContext, click: RecipeClick):
   // a `param` line belongs at the top of a query, recipes are appended
   return statements(recipe.template, scanSol(recipe.template)).some((st) => st.keyword === 'param')
     ? 'This recipe declares a parameter' : null
+}
+
+/** Why an open form can't add to `query`: the menu's reason, or that of a step chosen in a tag blank. */
+export function formReason(recipe: SolRecipe, query: string, click: RecipeClick, chosen: ElementRef[]): string | null {
+  const reason = whyNot(recipe, { query, resultQuery: query }, click)
+  return reason ?? chosen.map((el) => lostStep(query, el)).find((r) => r !== null) ?? null
 }
 
 /** The recipe's lines, appended to the query, naming the steps they refer to. */

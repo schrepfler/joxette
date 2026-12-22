@@ -216,6 +216,54 @@ describe('RecipePanel', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['keep-where', `${QUERY}\ncombine n = 1`, 'A later combine removes this step'],
+    ['keep-where', `match split ${QUERY.slice('match '.length)}`, 'match split leaves no steps to use'],
+    ['keep-where', `${QUERY}\nmatch D(d)`, 'A later match removes this step'],
+    ['duration', `${QUERY}\ncombine n = 1`, 'A later combine removes this step'],
+    ['duration', `${QUERY}\nmatch split D()`, 'A later match split removes this step'],
+    ['duration', `${QUERY}\nmatch D(d)`, 'A later match removes this step'],
+  ])('%s: adds and counts nothing once an edit loses the step: %j', async (id, edited, reason) => {
+    const { props, onAdd, rerender } = open(builtIn(id), 'B(b)')
+    if (id === 'duration') type('limit', '5s')
+    else {
+      type('field', 'plan')
+      type('value', 'pro')
+    }
+    expect(add().disabled).toBe(false)
+    rerender(<RecipePanel {...props} query={edited} click={{ ...props.click, target: ref(edited, 'B(b)') }} />)
+    expect(add().disabled).toBe(true)
+    expect(screen.getByTestId('recipe-problem').textContent).toBe(reason)
+    expect(line()).toBeNull()
+    await advance()
+    expect(bodies).toHaveLength(0)
+    fireEvent.keyDown(screen.getByRole('dialog').querySelector('input')!, { key: 'Enter' })
+    expect(onAdd).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['field', { field: 'content-type', value: 'x' }],
+    ['value', { field: 'plan' }],
+  ])('marks %s as the input that is wrong, and announces why politely', (label, typed) => {
+    open(builtIn('keep-where'))
+    for (const [name, value] of Object.entries(typed)) type(name, value as string)
+    const message = screen.getByTestId('recipe-problem')
+    expect(message.getAttribute('aria-live')).toBe('polite')
+    for (const name of ['field', 'value']) {
+      expect(input(name).getAttribute('aria-invalid')).toBe(name === label ? 'true' : null)
+      expect(input(name).getAttribute('aria-describedby')).toBe(name === label ? message.id : null)
+    }
+  })
+
+  it('says what is missing in a neutral colour until something is typed', () => {
+    open(builtIn('keep-where'))
+    const message = () => screen.getByTestId('recipe-problem')
+    expect(message().style.color).toBe('var(--ink-secondary)')
+    expect(input('field').getAttribute('aria-invalid')).toBeNull()
+    type('field', 'a b')
+    expect(message().style.color).toBe('var(--signal-error-ink)')
+  })
+
   it('follows a chosen step when the text above it changes, and closes when it is gone', () => {
     const { props, onCancel, rerender } = open(builtIn('duration'), 'C(c)')
     const from = () => screen.getByLabelText('from') as HTMLSelectElement

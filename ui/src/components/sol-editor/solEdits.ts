@@ -3,7 +3,7 @@
 // non-overlapping) or a refusal with a reason the UI shows. Tokens are found with a
 // small scanner that cuts the text as the server's lexer (TokenStream.java) does, never with regexes over raw text.
 
-import { solDurationMs, type ParamValue, type SolParam } from './solParams';
+import { parseParam, solDurationMs, type ParamValue, type SolParam } from './solParams';
 
 export interface TextChange {
   from: number;
@@ -780,6 +780,15 @@ export function decimalText(n: number): string {
   if (small) return `${small[1]}0.${'0'.repeat(Number(small[4]) - 1)}${small[2]}${small[3] ?? ''}`;
   const plain = text.includes('e') ? BigInt(n).toString() : text;
   return plain.includes('.') ? plain : `${plain}.0`;
+}
+
+/** A typed number as SOL reads it (no `+`, exponent or bare point; no integer it would round), or why it isn't one. */
+export function numberLiteral(text: string): { sol: string } | { problem: string } {
+  const read = parseParam({ name: '', type: 'number', default: 0 }, text);
+  if ('problem' in read) return read;
+  const n = read.value as number;
+  if (!Number.isInteger(n)) return { sol: decimalText(n) };
+  return Number.isSafeInteger(n) ? { sol: String(n) } : { problem: `Use a number up to ${Number.MAX_SAFE_INTEGER}` };
 }
 
 /** `value` as a literal of the declared type; null when it has another type. */
