@@ -48,11 +48,11 @@ interface Call { query: string; opts: Record<string, unknown>; resolve(r: SolBat
 let calls: Call[]
 
 const model = (): SolModelRow[] => [
-  { label: null, gap: false, count: 2, kind: 'prefix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null },
-  { label: 'created', gap: false, count: 2, kind: 'tag', element: 0, sourceStart: 6, sourceEnd: 13, medianOriginalMs: null, p90OriginalMs: null },
-  { label: null, gap: true, count: 2, kind: 'gap', element: 1, sourceStart: 17, sourceEnd: 18, medianOriginalMs: 1000, p90OriginalMs: 2000 },
-  { label: 'paid', gap: false, count: 2, kind: 'tag', element: 2, sourceStart: 22, sourceEnd: 26, medianOriginalMs: null, p90OriginalMs: null },
-  { label: null, gap: false, count: 2, kind: 'suffix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null },
+  { label: null, gap: false, count: 2, kind: 'prefix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: true },
+  { label: 'created', gap: false, count: 2, kind: 'tag', element: 0, sourceStart: 6, sourceEnd: 13, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: false },
+  { label: null, gap: true, count: 2, kind: 'gap', element: 1, sourceStart: 17, sourceEnd: 18, medianOriginalMs: 1000, p90OriginalMs: 2000, reached: 2, optional: true },
+  { label: 'paid', gap: false, count: 2, kind: 'tag', element: 2, sourceStart: 22, sourceEnd: 26, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: false },
+  { label: null, gap: false, count: 2, kind: 'suffix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: true },
 ]
 
 const seg = (kind: 'prefix' | 'tag' | 'gap' | 'suffix', label: string | null, element: number | null, from: number, to: number) =>

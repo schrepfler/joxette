@@ -423,6 +423,48 @@ class SolMatchServiceBatchTest {
     }
 
     @Test
+    void modelRowsCarryReach() {
+        sequences.put("e1", List.of("a", "x", "b"));
+        sequences.put("e2", List.of("a", "x"));
+        sequences.put("e3", List.of("x"));
+        stubEntities("e1", "e2", "e3");
+
+        SolBatchResult r = run("match A(a) >> * >> B(b)", Map.of(), 1.0, 100, 25);
+
+        assertThat(r.model()).extracting(SolMatchService.ModelRow::reached).containsExactly(3, 2, 2, 1, 1);
+        assertThat(r.model()).extracting(SolMatchService.ModelRow::optional)
+                .containsExactly(true, false, true, false, true);
+    }
+
+    @Test
+    void modelHasReachWhenNothingMatched() {
+        sequences.put("e1", List.of("a", "x"));
+        stubEntities("e1");
+
+        SolBatchResult r = run("match A(a) >> B(b)", Map.of(), 1.0, 100, 25);
+
+        assertThat(r.matchedSequences()).isZero();
+        assertThat(r.model()).extracting(SolMatchService.ModelRow::reached).containsExactly(1, 1, 0, 0);
+        assertThat(r.model()).allSatisfy(m -> {
+            assertThat(m.count()).isZero();
+            assertThat(m.medianOriginalMs()).isNull();
+        });
+    }
+
+    @Test
+    void reachSkipsAnchors() {
+        sequences.put("e1", List.of("a", "b"));
+        sequences.put("e2", List.of("a", "x"));
+        stubEntities("e1", "e2");
+
+        SolBatchResult r = run("match start >> A(a) >> B(b)", Map.of(), 1.0, 100, 25);
+
+        assertThat(r.model()).extracting(SolMatchService.ModelRow::kind)
+                .containsExactly("prefix", "tag", "tag", "suffix");
+        assertThat(r.model()).extracting(SolMatchService.ModelRow::reached).containsExactly(2, 2, 1, 1);
+    }
+
+    @Test
     void paramsAreBound() {
         sequences.put("e1", List.of("a", "b"));
         stubEntities("e1");

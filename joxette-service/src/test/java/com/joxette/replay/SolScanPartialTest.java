@@ -113,6 +113,9 @@ class SolScanPartialTest {
         assertThat(split.matchOperation()).isEqualTo(one.matchOperation()).isZero();
         assertThat(split.pattern()).isEqualTo(one.pattern()).isNotEmpty();
         assertThat(split.model()).isEqualTo(one.model()).isNotEmpty();
+        // reach never rises down the chain
+        assertThat(split.model()).extracting(SolMatchService.ModelRow::reached)
+                .isSortedAccordingTo(java.util.Comparator.reverseOrder());
         assertThat(split.next()).isEqualTo(one.next()).isNotEmpty();
         assertThat(split.sunburst().build()).isEqualTo(one.sunburst().build());
         assertThat(partials.stream().flatMap(p -> p.matchedIds().stream()).toList()).isEqualTo(whole.matchedIds());

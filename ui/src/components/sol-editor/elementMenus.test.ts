@@ -13,7 +13,7 @@ const example = (entityId: string): SolSequenceExample => withWholePiece({
   timestamps: [], originalTotalMs: 0, replayedTotalMs: 0, ...EXAMPLE_EXTRAS,
 })
 const row = (kind: SolModelRow['kind'], label: string | null, element: number, sourceStart: number | null, sourceEnd: number | null): SolModelRow => ({
-  label, gap: kind === 'gap', count: 1, kind, element, sourceStart, sourceEnd, medianOriginalMs: null, p90OriginalMs: null,
+  label, gap: kind === 'gap', count: 1, kind, element, sourceStart, sourceEnd, medianOriginalMs: null, p90OriginalMs: null, reached: 1, optional: kind === 'gap',
 })
 const result = (model: SolModelRow[], ids = ['o1']): SolBatchResult => ({
   totalSequences: 1, entityTotal: 1, matchedSequences: 1, model, examples: ids.map(example),

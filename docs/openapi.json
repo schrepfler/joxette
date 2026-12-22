@@ -11642,6 +11642,13 @@
           "p90OriginalMs" : {
             "type" : "integer",
             "format" : "int64"
+          },
+          "reached" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "optional" : {
+            "type" : "boolean"
           }
         }
       },

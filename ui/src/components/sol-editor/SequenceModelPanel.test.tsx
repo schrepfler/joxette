@@ -10,10 +10,10 @@ afterEach(cleanup)
 
 const QUERY = 'match search_page >> Gap1()* >> checkout'
 const rows: SolModelRow[] = [
-  { label: null, gap: false, count: 160, kind: 'prefix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null },
-  { label: 'search_page', gap: false, count: 160, kind: 'tag', element: 1, sourceStart: 6, sourceEnd: 17, medianOriginalMs: null, p90OriginalMs: null },
-  { label: 'Gap1', gap: true, count: 160, kind: 'gap', element: 2, sourceStart: 21, sourceEnd: 28, medianOriginalMs: 3000, p90OriginalMs: 120000 },
-  { label: null, gap: false, count: 160, kind: 'suffix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null },
+  { label: null, gap: false, count: 160, kind: 'prefix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null, reached: 160, optional: true },
+  { label: 'search_page', gap: false, count: 160, kind: 'tag', element: 1, sourceStart: 6, sourceEnd: 17, medianOriginalMs: null, p90OriginalMs: null, reached: 160, optional: false },
+  { label: 'Gap1', gap: true, count: 160, kind: 'gap', element: 2, sourceStart: 21, sourceEnd: 28, medianOriginalMs: 3000, p90OriginalMs: 120000, reached: 160, optional: true },
+  { label: null, gap: false, count: 160, kind: 'suffix', element: null, sourceStart: null, sourceEnd: null, medianOriginalMs: null, p90OriginalMs: null, reached: 160, optional: true },
 ]
 const ctxOf = (over: Partial<MenuContext> = {}, model = rows): MenuContext => ({
   query: QUERY, resultQuery: QUERY, entityType: 'user', ...over,

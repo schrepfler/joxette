@@ -30,7 +30,7 @@ function examplesFor(query: string) {
   const at = (needle: string) => { const i = query.indexOf(needle); return i < 0 ? 0 : i }
   const row = (label: string | null, kind: string, element: number, start: number, len: number) => ({
     label, gap: kind === 'gap', count: 1, kind, element, sourceStart: start, sourceEnd: start + len,
-    medianOriginalMs: null, p90OriginalMs: null,
+    medianOriginalMs: null, p90OriginalMs: null, reached: 2, optional: kind === 'gap',
   })
   const o1 = {
     entityId: 'o-1', events: ['search', 'view', 'view', 'paid'], tags: {}, matched: true, truncated: false,

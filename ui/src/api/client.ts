@@ -189,6 +189,10 @@ export interface SolModelRow {
   sourceEnd: number | null
   medianOriginalMs: number | null
   p90OriginalMs: number | null
+  /** Scanned sequences that got at least this far: the scanned total for prefix, the matched total for suffix. */
+  reached: number
+  /** The step allows zero events, so it can't lose a sequence. */
+  optional: boolean
 }
 
 export interface SolShare { event: string; count: number; share: number }

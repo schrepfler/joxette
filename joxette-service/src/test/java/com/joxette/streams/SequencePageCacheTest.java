@@ -219,7 +219,7 @@ class SequencePageCacheTest {
     private static SolScanPartial scanPartial(int matchedIds) {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < matchedIds; i++) ids.add("e" + i);
-        return new SolScanPartial(matchedIds, matchedIds, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), ids,
+        return new SolScanPartial(matchedIds, matchedIds, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), List.of(), ids,
                 List.of());
     }
 
@@ -236,7 +236,7 @@ class SequencePageCacheTest {
     void aPartialWeighsItsIdsCountsAndSunburstSteps() {
         SolSunburst.Step home = new SolSunburst.Step("home", "tag", 0, "H", 5, 3L);
         SolSunburst.Step end = new SolSunburst.Step("search", "suffix", null, null, 0, null);
-        SolScanPartial p = new SolScanPartial(3, 2, 10, 5, 0, List.of(), 
+        SolScanPartial p = new SolScanPartial(3, 2, 10, 5, 0, List.of(), List.of(),
                 List.of(new SolScanPartial.SlotDuration(0, 5)),
                 List.of(new SolScanPartial.NextCount(0, "home", "click", 2)),
                 List.of(new SolScanPartial.SunburstAdd(List.of(home, end), List.of(home), 10, 5)),
