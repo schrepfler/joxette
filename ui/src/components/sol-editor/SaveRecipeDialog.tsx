@@ -9,6 +9,11 @@ import { recipeId, type RecipeDraft } from './recipeDraft'
 
 export const SHARED_NOTE = 'Saved recipes are shared by everyone who uses this installation'
 
+// one grid cell for every copy
+const templateText = {
+  gridArea: '1 / 1', fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+} as const
+
 export function SaveRecipeDialog({ draft, taken, onClose }: {
   draft: RecipeDraft
   /** The ids in use. */
@@ -19,6 +24,8 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
   const [name, setName] = useState('')
   const [on, setOn] = useState<ReadonlySet<string>>(() => new Set(draft.options.filter((o) => o.on).map((o) => o.key)))
   const { template, appliesTo } = draft.build(on)
+  // laid out unseen behind the template, so that ticking a box doesn't move the buttons
+  const extremes = [new Set<string>(), new Set(draft.options.map((o) => o.key))].map((keys) => draft.build(keys).template)
   const reload = () => qc.invalidateQueries({ queryKey: ['sol-recipes'] })
   /** Ids the server refused as taken, which the list may not show yet. */
   const [refused, setRefused] = useState<readonly string[]>([])
@@ -45,8 +52,8 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
   })
 
   return (
-    <ModalDialog title="Save as recipe" onClose={onClose}>
-      <form onSubmit={submit} style={{ display: 'grid', gap: 10 }}>
+    <ModalDialog title="Save as recipe" onClose={onClose} style={{ width: 'min(520px, 100%)' }}>
+      <form onSubmit={submit} style={{ display: 'grid', gap: 10, gridTemplateColumns: 'minmax(0, 1fr)' }}>
         <label style={{ display: 'grid', gap: 4 }}>
           <span>Name</span>
           <input className="jx-input-box" value={name} required onChange={(e) => setName(e.target.value)} />
@@ -62,8 +69,10 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
             ))}
           </fieldset>
         )}
-        <code data-testid="recipe-template"
-          style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{template}</code>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' }}>
+          {extremes.map((t, i) => <code key={i} aria-hidden="true" style={{ ...templateText, visibility: 'hidden' }}>{t}</code>)}
+          <code data-testid="recipe-template" style={templateText}>{template}</code>
+        </div>
         <p style={{ margin: 0, fontSize: 12, color: 'var(--ink-secondary)' }}>{SHARED_NOTE}</p>
         {save.error && (
           <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--signal-error-ink)' }}>

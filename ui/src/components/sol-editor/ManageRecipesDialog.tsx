@@ -83,16 +83,17 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
     }
     return (
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-        <span data-name style={{ flex: 1, overflowWrap: 'anywhere' }}>{r.name}</span>
         {active ? (
           <>
-            <span id={questionId}>{`Delete "${r.name}"? This can't be undone.`}</span>
+            {/* in the name's place: the question names the recipe */}
+            <span id={questionId} style={{ flex: 1, overflowWrap: 'anywhere' }}>{`Delete "${r.name}"? This can't be undone.`}</span>
             {cancelButton}
             <button type="button" style={btnCompact} aria-describedby={describedBy} disabled={change.isPending}
               onClick={() => change.mutate(active)}>Delete</button>
           </>
         ) : (
           <>
+            <span data-name style={{ flex: 1, overflowWrap: 'anywhere' }}>{r.name}</span>
             <button type="button" style={btnCompact} data-focus={`rename-${r.id}`} aria-label={`Rename ${r.name}`}
               disabled={change.isPending}
               onClick={() => start({ type: 'rename', recipe: r, name: r.name })}>Rename</button>
@@ -106,7 +107,7 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
   }
 
   return (
-    <ModalDialog title="Manage recipes" onClose={onClose}>
+    <ModalDialog title="Manage recipes" onClose={onClose} style={{ width: 'min(520px, 100%)' }}>
       <div ref={rootRef} onKeyDown={onKeyDown} style={{ display: 'grid', gap: 10 }}>
         {saved.length === 0 ? <p style={{ margin: 0 }}>No saved recipes</p> : (
           <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 8, maxHeight: '50vh', overflow: 'auto' }}>

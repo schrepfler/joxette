@@ -2,7 +2,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { SolHints, SolRecipe } from '../../api/client'
 import { fieldNames, fieldValues, valueText } from '../sol-hints'
-import { btn } from './buttonStyles'
+import { btn, btnOff } from './buttonStyles'
 import { stepKey } from './followStep'
 import { numberText } from './groupRows'
 import { applyChanges, STALE_REASON, type RecipeClick } from './menuShared'
@@ -139,7 +139,7 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     if (p.type === 'tag') {
       const names = steps.map((s) => s.label!)
       return (
-        <select {...marks(p.name)} value={chosen[p.name] ?? ''} style={mono}
+        <select {...marks(p.name)} className="jx-input-box" value={chosen[p.name] ?? ''} style={mono}
           onChange={(e) => {
             setChosen((c) => ({ ...c, [p.name]: e.target.value }))
             setEdited(true)
@@ -154,7 +154,8 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     }
     if (p.type === 'operator') {
       return (
-        <select {...marks(p.name)} value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} style={mono}>
+        <select {...marks(p.name)} className="jx-input-box" value={textOf(p)} onChange={(e) => set(p.name, e.target.value)}
+          style={mono}>
           {OPERATORS.map((o) => <option key={o} value={o}>{o}</option>)}
         </select>
       )
@@ -168,7 +169,7 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     const list = options === null ? undefined : `${id}-${p.name}`
     return (
       <>
-        <input {...marks(p.name)} value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} list={list}
+        <input {...marks(p.name)} className="jx-input-box" value={textOf(p)} onChange={(e) => set(p.name, e.target.value)} list={list}
           autoComplete="off" spellCheck={false} style={mono} />
         {options !== null && <datalist id={list}>{options.map((o) => <option key={o} value={o} />)}</datalist>}
       </>
@@ -177,10 +178,13 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
 
   return (
     <form ref={rootRef} role="dialog" aria-label={title} onKeyDown={onKeyDown} onSubmit={(e) => e.preventDefault()}
-      style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360 }}>
+      style={{
+        background: 'var(--surface-paper)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360,
+        gridTemplateColumns: 'minmax(0, 1fr)', overflowWrap: 'anywhere',
+      }}>
       <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{title}</div>
       {fields.map((p) => (
-        <label key={p.name} style={{ display: 'grid', gap: 2 }}>
+        <label key={p.name} style={{ display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)' }}>
           <span>{p.name}</span>
           {control(p)}
         </label>
@@ -192,7 +196,7 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
       <div role="status" data-testid="recipe-effect" style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{effectText(counted)}</div>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" style={btn} onClick={onCancel}>Cancel</button>
-        <button type="button" style={btn} disabled={!ready} aria-describedby={problem !== null ? `${id}-problem` : undefined}
+        <button type="button" style={btnOff(!ready)} disabled={!ready} aria-describedby={problem !== null ? `${id}-problem` : undefined}
           onClick={add}>Add</button>
       </div>
     </form>

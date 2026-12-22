@@ -10,6 +10,10 @@ export const btn: CSSProperties = {
   cursor: 'pointer', whiteSpace: 'nowrap', flex: 'none',
 }
 
+/** A button that can be disabled, and then looks it. */
+export const btnOff = (disabled: boolean): CSSProperties =>
+  disabled ? { ...btn, opacity: 0.55, cursor: 'not-allowed' } : btn
+
 /** A pressed tab or toggle segment. */
 export const btnActive = (active: boolean): CSSProperties => ({
   ...btn,

@@ -66,6 +66,8 @@ describe('ManageRecipesDialog', () => {
     await open()
     await click(row(0).getByRole('button', { name: 'Delete Alpha' }))
     expect(row(0).getByText('Delete "Alpha"? This can\'t be undone.')).toBeTruthy()
+    // the question alone: the name is in it
+    expect(row(0).queryByText('Alpha')).toBeNull()
     expect(solRecipesApi.remove).not.toHaveBeenCalled()
     await click(row(0).getByRole('button', { name: 'Delete' }))
     expect(solRecipesApi.remove).toHaveBeenCalledWith('alpha')

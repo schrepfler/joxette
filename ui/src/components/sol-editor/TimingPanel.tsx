@@ -3,7 +3,7 @@ import type { SolModelRow } from '../../api/client'
 import {
   formatSolDuration, freeParamName, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
 } from './solEdits'
-import { btn } from './buttonStyles'
+import { btn, btnOff } from './buttonStyles'
 import { DURATION_HINT, solDurationMs } from './solParams'
 
 type Kind = TimingRule['kind']
@@ -96,7 +96,7 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
         <>
           <label style={{ display: 'grid', gap: 2 }}>
             <span>Duration</span>
-            <input value={duration} onChange={(e) => setDuration(e.target.value)} aria-invalid={problem !== null}
+            <input className="jx-input-box" value={duration} onChange={(e) => setDuration(e.target.value)} aria-invalid={problem !== null}
               style={{ fontFamily: 'var(--font-mono)' }} />
           </label>
           <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -106,7 +106,7 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
           {useParam && (
             <label style={{ display: 'grid', gap: 2 }}>
               <span>Parameter name</span>
-              <input value={paramName} onChange={(e) => setTypedName(e.target.value)} aria-invalid={nameRefused}
+              <input className="jx-input-box" value={paramName} onChange={(e) => setTypedName(e.target.value)} aria-invalid={nameRefused}
                 autoComplete="off" spellCheck={false} style={{ fontFamily: 'var(--font-mono)' }} />
             </label>
           )}
@@ -115,7 +115,7 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
       {kind === 'scale' && (
         <label style={{ display: 'grid', gap: 2 }}>
           <span>Factor</span>
-          <input value={factor} onChange={(e) => setFactor(e.target.value)} aria-invalid={problem !== null}
+          <input className="jx-input-box" value={factor} onChange={(e) => setFactor(e.target.value)} aria-invalid={problem !== null}
             style={{ fontFamily: 'var(--font-mono)' }} />
         </label>
       )}
@@ -124,7 +124,8 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
       {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" style={btn} onClick={onCancel}>Cancel</button>
-        <button type="button" style={btn} disabled={error !== null || !edit || isRefusal(edit)}
+        <button type="button" style={btnOff(error !== null || !edit || isRefusal(edit))}
+          disabled={error !== null || !edit || isRefusal(edit)}
           onClick={() => { if (edit && !isRefusal(edit)) onApply(edit) }}>Apply</button>
       </div>
     </div>
