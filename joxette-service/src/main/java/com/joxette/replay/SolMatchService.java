@@ -884,6 +884,8 @@ public class SolMatchService {
             /** Entities with events in the window and types, of which {@code totalSequences} were scanned. */
             long entityTotal,
             /** The query's {@code param} declarations, in order, with their defaults (not the values sent). */
+            @io.swagger.v3.oas.annotations.media.Schema(description = "The query's `param` declarations, in order, "
+                    + "with the defaults it declares, not the values sent; empty without any")
             List<SolParam> params,
             /** Page mode: the cursor of the next page, null after the last; absent in count mode. */
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)

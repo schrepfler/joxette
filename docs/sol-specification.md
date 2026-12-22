@@ -648,7 +648,7 @@ null whose reason starts with `type error:`. Division by zero is null too.
 
 ### Time & Duration
 
-Duration literals: `5.5s`, `10min`, `1h`, `7d`, `52w`, `1y`
+Duration literals: `5.5s`, `10min`, `1h`, `7d`, `52w` (units `ms`, `s`, `min`, `h`, `d`, `w`)
 
 | Function | Description |
 |----------|-------------|
@@ -740,7 +740,9 @@ record by `(topic, partition, offset)`:
 
 ## Editor edits
 
-The replay-stream editor (`ui/src/components/sol-editor/solEdits.ts`) changes behaviour only by editing the query text, and writes these lines: "Only sessions with `<event>`" appends `filter '<event>' in SEQ.name` (SOL has no `==`); "Exclude this entity" appends `filter SEQ.entity_id != '<id>'`; a new stream starts with `filter MATCHED`. Timing appends `set X.pace = 0s` (cut), `set X.pace = least(X.dt, 2s)` (cap), `set X.pace = 2s` (fixed) or `set X.pace = X.dt / 10` (speed up), with `after(X)` in place of `X` for "from here on"; "Don't replay the prefix" and "Remove" write `replace PREFIX with null` and `replace X with null`. The engine only tags named elements, so an action on an unnamed element names it in the same edit first: `*` becomes `Gap1()*`, `ev` becomes `Ev(ev)`. Durations are written in the largest exact unit (`1d`, `2h`, `2min`, `2s`, `1.5s`). A value SOL cannot quote (an event name or id with `'`, `\` or `:`) disables the item with a reason instead of being written.
+The replay-stream editor (`ui/src/components/sol-editor/solEdits.ts`) changes behaviour only by editing the query text, and writes these lines: "Only sessions with `<event>`" appends `filter '<event>' in SEQ.name` (SOL has no `==`); "Exclude this entity" appends `filter SEQ.entity_id != '<id>'`; a new stream starts with `filter MATCHED`. Timing appends `set X.pace = 0s` (cut), `set X.pace = least(X.dt, 2s)` (cap), `set X.pace = 2s` (fixed) or `set X.pace = X.dt / 10` (speed up), with `after(X)` in place of `X` for "from here on"; "Don't replay the prefix" and "Remove" write `replace PREFIX with null` and `replace X with null`. The engine only tags named elements, so an action on an unnamed element names it in the same edit first: `*` becomes `Gap1()*`, `ev` becomes `Ev(ev)`. Durations are written in the largest exact unit (`1d`, `2h`, `2min`, `2s`, `1.5s`). An event name that isn't a plain name is written in quotes (`match 'orders.events'`), and a quote inside a name or value is written twice (`'it''s'`), so any name or id can be used.
+
+With "Use a parameter", a cap or fixed wait writes two changes in one edit: `param cap = 2s` below the last `param` line (or as the first line), and `$cap` in place of the duration (`set X.pace = least(X.dt, $cap)`). "Set as default" in the Parameters panel changes only the literals of the `param` lines. See `docs/stream-timeline.md`, "Parameters".
 
 ## Recipe templates
 

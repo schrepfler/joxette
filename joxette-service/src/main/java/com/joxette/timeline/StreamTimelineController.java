@@ -315,8 +315,9 @@ public class StreamTimelineController {
     }
 
     @Operation(summary = "Cancel a timeline read",
-            description = "Cancels the running density, events, values, range, fields or header-keys request, or SOL "
-                    + "preview (POST /cassettes/entities/{type}/sol-examples or sol-groups), sent with requestId={id}; it then "
+            description = "Cancels the running density, events, values, range, fields or header-keys request, SOL "
+                    + "preview (POST /cassettes/entities/{type}/sol-examples or sol-groups) or field hints request (GET "
+                    + "/cassettes/entities/{type}/sol-hints), sent with requestId={id}; it then "
                     + "ends with 503 ERR_REQUEST_CANCELLED. No body. Always 204: unknown, "
                     + "finished and malformed ids are ignored. Needs no X-API-Key (the id is an unguessable UUID known "
                     + "only to its requester, and cancelling only aborts a read; see docs/security.md).")

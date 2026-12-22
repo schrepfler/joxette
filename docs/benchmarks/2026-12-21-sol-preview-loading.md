@@ -117,3 +117,19 @@ The endpoint through the service (90a5e75c, `local` profile, same fixture data):
 |---|---|---|
 | 7 days | 3.27, 3.35, 3.34 s | median 0.66 s (n = 8, 0.64–0.74 s) |
 | none | not measured | 0.65 s |
+
+## Preview with nested fields and parameters (2026-12-22)
+
+Do nested fields, number equality by value and `params` in the answer slow the preview down? `main` (134bd93d) and the branch
+(8ed9cd58; later commits change only the UI, tests, docs and API descriptions) in turn, two runs each; `local` profile, same
+fixture data, local rustfs. ms, median of 20 requests (count mode 10); cold is one request. Runs 1 and 2 overlapped with a
+UI build and tests on the same machine.
+
+| Run | First page, cold | First page, same query | First page, edited query | Count mode 500, cold | Count mode 500 |
+|---|---|---|---|---|---|
+| main 1 | 3939 | 575 | 582 | 2432 | 210 |
+| branch 1 | 4152 | 598 | 603 | 2472 | 214 |
+| main 2 | 3804 | 565 | 570 | 2409 | 210 |
+| branch 2 | 3803 | 560 | 570 | 2396 | 209 |
+
+No difference beyond noise. The matches are the same in every run (24 of 100, 53 of 500).

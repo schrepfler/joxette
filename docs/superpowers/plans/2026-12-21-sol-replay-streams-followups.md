@@ -44,7 +44,20 @@ Each ruling reads: what was decided — why — what it costs if wrong.
 ## Deferred to later phases
 
 - **Phase 4 (visual tabs):** original-vs-reshaped toggle, Barcode and Sunburst views, scrubber.
-- **Phase 5 (dynamic editing):** run menu, "Pin as example", params in the replay dialog, recipes in element menus. Needs settable synthetic-event pace by name first (phase 2 minor below).
+- **Phase 5 (dynamic editing), first part. Done 2026-12-22** (branch `sol-hints-params`,
+  `docs/superpowers/specs/2026-12-22-sol-hints-params-design.md`): the Parameters panel, "Use a parameter" in the Timing panel,
+  parameters in the replay dialog; nested fields (`A[0].address.city`), numbers equal by value, lists after `in` and quoted
+  event names in SOL; field hints (`sol-hints`) for completion, notes and parameter values.
+- **Phase 5, still open** (numbers from the replay-stream editor design):
+  - 5.1 controls inside menu items (a duration or value field whose effect the preview shows before Enter writes it);
+  - 5.2 items computed from the clicked element: "Only where `<field>` `<op>` `<value>`" (the field hints have what it needs), the
+    next events (the server sends them as `next`, the UI doesn't use them), the number of sessions on the same path;
+  - 5.4 recipes in the element menus and "Save the last edit as a recipe" (`/sol-recipes` exists, the UI doesn't call it);
+  - 5.6 timeline editing (cut, trim, copy, paste, duplicate, remove). Needs a settable pace for synthetic events by name first
+    (phase 2 minor below);
+  - the run menu (shift-click), "Pin as example" and "Drop this path" (SOL has no "not this path" form);
+  - left over from the first part: saving parameter values with a stream and field hints for topic SOL (non-goals there), and
+    suggestions for a parameter in `between`.
 
 ## Deferred minors — phase 2
 
@@ -203,7 +216,7 @@ Gaps, most important first, each with the direction we are looking at:
    outcome icons. Ours: a flat list where every row shows the same ~24% here. Direction:
    decide what the percentage means (share of sequences in which the step is non-empty)
    and lay the list out as a chain; focus = highlight in Examples/Sunburst.
-6. **Left-panel tools.** Missing: Events and Dimensions sub-tabs (catalog of event names
+6. **Left-panel tools.** Partly done (2026-12-22): completion now knows each event's fields and values. Missing: Events and Dimensions sub-tabs (catalog of event names
    and fields, which the UI already fetches for completion), Add recipe (phase 5), Shuffle
    sample (needs 1d), query history (Motif's clock icon), a View options side panel
    (colour by events or tags, alignment, path details).

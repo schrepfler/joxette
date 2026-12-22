@@ -351,6 +351,54 @@ while the shown result is for an earlier query text. "Replay to topic" runs the 
 (`POST /v1/streams/{id}/replay-estimate`, then `replay-to-topic`), so it is disabled while the text differs from the saved SOL.
 The entity-type page's SOL view and the Streams page link here ("New replay stream", "Open in editor").
 
+### Parameters
+
+A query can start with `param` lines and use them as `$name` (`docs/sol-specification.md`, "Parameters"). The **Parameters**
+panel under the query lists them in order, each with its default, so other values can be tried without editing the query:
+
+- **A value** goes to the preview and every tab 300 ms after the last keystroke. It isn't in the query text, the URL or the
+  saved stream, so a reload goes back to the defaults. One that can't be read (`2 mi` for a duration) shows why and isn't
+  sent; the last valid result stays, dimmed.
+- **Set as default** writes the changed values into the `param` lines, as one undo step. **Reset** drops them.
+- **Editing the query** keeps a value while a parameter of that name and type is declared. When one was renamed, removed or
+  retyped, its value is dropped and the preview runs with the rest.
+- **Suggestions.** When the query compares a parameter with a field of an event (`A[0].plan = $plan`, `$min <= A[0].amount`,
+  `A[0].plan in ('free', $plan)`, `$plan in A.plan`), its input offers the field's common values that fit the parameter's type,
+  or shows the range of a number or date (`0.5 to 940 in recent messages`). They come from the field hints (below); any other
+  value can be typed. There are none for a parameter compared with several fields, used in a calculation
+  (`A[0].n > $min + 1`, `max(A.n) > $min`), or compared with a list (`A.plan = $plan`, which never matches) or a field of the
+  sequence (`SEQ.plan`), nor for durations.
+
+**Use a parameter**, in the Timing panel for "Cap at" and "Fixed wait", makes the wait a parameter: it adds
+`param cap = 2s` below the other `param` lines (or as the first line) and writes `$cap` instead of the duration, as one undo
+step. A name that is taken or invalid blocks Apply.
+
+**The replay dialog** lists the stream's parameters too, starting from the values in the panel, with the same suggestions.
+They go with the estimate, which follows each change, and with the replay. A value that can't be read disables Start.
+
+In the API: `sol-examples` answers with `params`, the declarations in order (`[{name, type, default}]`, `[]` without any; `type`
+is `duration`, `integer`, `number`, `string` or `boolean`, a duration's default is SOL text such as `"5min"`). A
+`400 ERR_SOL_PARAM` carries the same list. `GET /v1/streams` and `GET /v1/streams/{id}` have it as `solParams`, left out when
+the stream has no SOL or it doesn't parse. Values are sent as `params: {"cap": "2min"}`.
+
+### Fields and values while typing
+
+The editor suggests what SOL accepts, from the newest messages of each event ("Field hints", below):
+
+- After `A[0].`: the fields of the events `A` can match, most present first, with their kind and how often they are present
+  (`number · 92%`), nested ones included (`address.city`, `items[0].sku`), along with the built-in ones (`ts`, `dt`, `topic`…).
+- After `A.` in a condition: the same, and picking one writes the index too (`A[0].plan`), because `A.plan` is a list with one
+  value per event. A tag that can match several events offers `[0]` and `[-1]`. Inside a function that takes a list
+  (`max(A.amount)`) no index is written.
+- After `A[0].plan =`, `!=` or `in (`: the field's common values, quoted.
+- Notes, never errors: `'plann' not seen in the 200 recent checkout messages`, and on `A.plan = 'pro'` that a list never equals
+  one value, with a button that writes `A[0].plan`.
+
+The hints load when the editor opens and are kept for 10 minutes per entity type and window. They are optional: until
+they arrive, or when they fail, names come from the type's message types and fields, and nothing waits for them. They
+come from at most 200 messages per event, so a rare field or value may be missing, and a note doesn't prove that a field
+doesn't exist.
+
 ### Sequence model
 
 The panel under the query shows the pattern as a chain: All (scanned sequences), the model's rows, Matched. Each `model`
@@ -538,8 +586,8 @@ recorded and replayed time, and the sum and average of the `measure` field (a nu
 ### Field hints
 
 `GET /v1/cassettes/entities/{type}/sol-hints?from=&to=` (both optional, inclusive; optional `requestId`) says what the
-newest messages of each event look like, so the editor can suggest fields and values. It is a sample, never a rule: a field
-that isn't listed may still exist.
+newest messages of each event look like, so the editor can suggest fields and values ("Fields and
+values while typing"). It is a sample, never a rule: a field that isn't listed may still exist.
 
 ```json
 { "sampledPerEvent": 200, "eventsCut": false,
