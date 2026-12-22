@@ -596,6 +596,8 @@ class SolMatchServicePageTest {
 
         assertThat(r.matchedFilterSkipped()).isTrue();
         assertThat(r.scanned()).isEqualTo(count.totalSequences());
+        // over all pages; the skipped filter does apply to what is left
+        assertThat(r.remaining()).isEqualTo(count.matchedSequences()).isLessThan(r.scanned());
         assertThat(r.all().units()).isEqualTo(250);
         assertThat(r.all().matched()).isEqualTo(count.matchedSequences());
         assertThat(r.groupBy()).isEqualTo("#matched");

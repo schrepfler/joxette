@@ -105,7 +105,7 @@ class SolGroupsTest {
     }
 
     private static SolScanPartial partial(int emptied, int restored, List<Unit> units) {
-        return new SolScanPartial(units.size() + emptied, 0, 0, 0, -1, List.of(), List.of(), List.of(), List.of(),
+        return new SolScanPartial(units.size() + emptied, 0, units.size(), 0, 0, -1, List.of(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), List.of(), units, emptied, restored, false);
     }
 
@@ -286,6 +286,14 @@ class SolGroupsTest {
         assertThat(r.restored()).isEqualTo(4);
     }
 
+    @Test
+    void remainingAddsUpOverThePages() {
+        Result r = SolGroups.of(List.of(partial(0, values(1L)), partial(2, values(1L, 2L, 3L))), PLAIN, "v", null);
+
+        assertThat(r.remaining()).isEqualTo(4);
+        assertThat(r.scanned()).isEqualTo(6);
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("groupChoices")
     void picksTheGroup(String name, Shape shape, String asked, String used, List<String> expected) {
@@ -311,7 +319,7 @@ class SolGroupsTest {
         Result r = SolGroups.of(List.of(partial(2, List.of())),
                 new Shape(true, pieces, true, List.of(), List.of("a")), null, null);
 
-        assertThat(r).isEqualTo(new Result(unit, true, true, 0, 2, 2, List.of(), "#matched", null,
+        assertThat(r).isEqualTo(new Result(unit, true, true, 0, 2, 2, 0, List.of(), "#matched", null,
                 new Row(null, 0, 0, null, null, 0, null, null), List.of(), null, 0));
     }
 }

@@ -26,7 +26,8 @@ public record SolRecipe(String id, String name, String template, List<String> ap
 
     /** Sample text substituted for each placeholder type when validating a template. */
     static final Map<String, String> SAMPLES = Map.of(
-            "tag", "X", "event", "x", "duration", "1s", "number", "1", "string", "'s'");
+            "tag", "X", "event", "x", "field", "f", "operator", "=", "value", "'v'",
+            "duration", "1s", "number", "1", "string", "'s'");
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*([A-Za-z]+)\\s*}}");
 
@@ -58,7 +59,7 @@ public record SolRecipe(String id, String name, String template, List<String> ap
         Map<String, String> types = new LinkedHashMap<>();
         for (Placeholder p : placeholders(template)) {
             if (!SAMPLES.containsKey(p.type())) {
-                throw ValidationException.field("template", "unknown placeholder type '" + p.type() + "' for '" + p.name() + "', expected one of tag, event, duration, number, string");
+                throw ValidationException.field("template", "unknown placeholder type '" + p.type() + "' for '" + p.name() + "', expected one of tag, event, field, operator, value, duration, number, string");
             }
         }
         Matcher m = PLACEHOLDER.matcher(template);

@@ -45,7 +45,7 @@ export function groupRow(value: SolGroupRow['value'], units: number, over: Parti
 /** A `sol-groups` answer of 500 of 12,340 sequences grouped by `plan`. */
 export function groupsResult(over: Partial<SolGroupsResult> = {}): SolGroupsResult {
   return {
-    unit: 'sequence', hasMatch: true, matchedFilterSkipped: false, restored: 0, unitLimitReached: false, scanned: 500, entityTotal: 12340, empty: 0, hasMore: true,
+    unit: 'sequence', hasMatch: true, matchedFilterSkipped: false, restored: 0, unitLimitReached: false, scanned: 500, entityTotal: 12340, empty: 0, remaining: 500, hasMore: true,
     fields: [{ name: 'plan', kind: 'text' }, { name: 'amount', kind: 'number' }], groupBy: 'plan', measure: null,
     all: groupRow(null, 500, { matched: 210, medianOriginalMs: 7_800_000, medianReplayedMs: 185_000 }),
     groups: [

@@ -4,12 +4,7 @@ import com.joxette.api.error.ConflictException;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.ValidationException;
 import com.joxette.support.DuckDBTestSupport;
-import com.sol.engine.SolEngine;
-import com.sol.engine.SolResult;
-import com.sol.model.Event;
-import com.sol.model.Sequence;
 import com.sol.parser.SolParseException;
-import com.sol.parser.SolParser;
 import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
@@ -78,13 +73,13 @@ class SolRecipeRepositoryTest {
         int builtIns = BuiltInRecipes.ALL.size();
         assertThat(all.subList(0, builtIns)).allMatch(SolRecipe::builtIn);
         assertThat(all.subList(builtIns, all.size())).extracting(SolRecipe::name).containsExactly("Alpha", "Zeta");
-        assertThat(repo.find("builtin-cap-pauses")).get().extracting(SolRecipe::builtIn).isEqualTo(true);
+        assertThat(repo.find("builtin-keep-where")).get().extracting(SolRecipe::builtIn).isEqualTo(true);
 
         assertThatThrownBy(() -> repo.create("builtin-x", "x", "replace {{t:tag}} with null", List.of("tag")))
                 .isInstanceOf(ConflictException.class);
-        assertThatThrownBy(() -> repo.update("builtin-cap-pauses", "x", "replace {{t:tag}} with null", List.of("tag")))
+        assertThatThrownBy(() -> repo.update("builtin-keep-where", "x", "replace {{t:tag}} with null", List.of("tag")))
                 .isInstanceOf(ConflictException.class);
-        assertThatThrownBy(() -> repo.delete("builtin-cap-pauses")).isInstanceOf(ConflictException.class);
+        assertThatThrownBy(() -> repo.delete("builtin-keep-where")).isInstanceOf(ConflictException.class);
     }
 
     @Test
@@ -120,20 +115,6 @@ class SolRecipeRepositoryTest {
             case "validation" -> assertThatThrownBy(() -> SolRecipe.validate(template, applies)).isInstanceOf(ValidationException.class);
             default -> SolRecipe.validate(template, applies);
         }
-    }
-
-    @Test
-    void splitOnGapBuiltInSplitsBeforeTheFirstEventAfterTheGap() {
-        String template = BuiltInRecipes.find("builtin-split-on-gap").orElseThrow().template();
-        String query = template.replace("{{gap:duration}}", "10s") + "\ncombine";
-        List<Event> events = new java.util.ArrayList<>();
-        for (String spec : "a@0 b@1 c@2 d@100 e@101".split(" ")) {
-            String[] p = spec.split("@");
-            events.add(new Event(p[0], Instant.ofEpochSecond(Long.parseLong(p[1]))));
-        }
-        SolResult result = SolEngine.execute(SolParser.parse(query), new Sequence("s", events));
-        assertThat(result.elementSpans()).first().extracting(SolResult.ElementSpan::from).isEqualTo(3);
-        assertThat(result.sequence().dims()).containsEntry("split_count", 1L);
     }
 
     @Test

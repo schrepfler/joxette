@@ -450,8 +450,8 @@ public class SolMatchService {
         SolGroups.Result r = SolGroups.of(partials, SolGroups.Shape.of(ops), blankToNull(groupBy),
                 blankToNull(measure));
         return new SolGroupsResult(r.unit(), r.hasMatch(), r.matchedFilterSkipped(), r.restored(),
-                unitLimitReached, r.scanned(), entityTotal, r.empty(), hasMore, r.fields(), r.groupBy(), r.measure(), r.all(), r.groups(), r.other(),
-                r.otherValues());
+                unitLimitReached, r.scanned(), entityTotal, r.empty(), r.remaining(), hasMore, r.fields(), r.groupBy(),
+                r.measure(), r.all(), r.groups(), r.other(), r.otherValues());
     }
 
     private static String blankToNull(String s) {
@@ -901,7 +901,8 @@ public class SolMatchService {
      * {@code unitLimitReached} (the scan stopped at the unit limit).
      */
     public record SolGroupsResult(String unit, boolean hasMatch, boolean matchedFilterSkipped, int restored,
-            boolean unitLimitReached, int scanned, long entityTotal, int empty, boolean hasMore,
+            boolean unitLimitReached, int scanned, long entityTotal, int empty, int remaining,
+            boolean hasMore,
             List<SolGroups.Field> fields, String groupBy, String measure, SolGroups.Row all, List<SolGroups.Row> groups, SolGroups.Row other, int otherValues) {}
 
     /** What follows {@code event} inside pattern {@code element}'s segment, over matched sequences. */

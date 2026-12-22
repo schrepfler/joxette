@@ -402,6 +402,8 @@ export interface SolGroupsResult {
   entityTotal: number
   /** Scanned entities the query left without a unit; no row counts them. */
   empty: number
+  /** Scanned entities with an event left after the whole query. */
+  remaining: number
   hasMore: boolean
   fields: SolGroupField[]
   /** The grouping used; null when there is only the All row. */

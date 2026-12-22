@@ -521,7 +521,7 @@ function groupsFor({ maxSequences, groupBy = 'plan', measure }: GroupsRequest) {
     : [row('pro', 0.62, 0.21, 6_480_000, 171_000, 133.7), row('free', 0.34, 0.55, 10_920_000, 250_000, 89.5), row(null, 0.04, 0, 12_000, 12_000, null)]
   return {
     unit: 'sequence', hasMatch: true, matchedFilterSkipped: true, restored: 290, unitLimitReached: false,
-    scanned: maxSequences, entityTotal: 12340, empty: 3, hasMore: true,
+    scanned: maxSequences, entityTotal: 12340, empty: 3, remaining: maxSequences - 3, hasMore: true,
     fields: [{ name: 'plan', kind: 'text' }, { name: 'source', kind: 'text' }, { name: 'amount', kind: 'number' }],
     groupBy, measure: measure ?? null, all: row(null, 1, 0.42, 7_800_000, 185_000, 120.5), groups, other: null, otherValues: 0,
   }

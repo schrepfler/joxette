@@ -110,9 +110,12 @@ public final class SolGroups {
     /**
      * {@code groups} are the {@value #MAX_GROUPS} largest groups; {@code other} covers the units of the
      * {@code otherValues} remaining ones (null when there are none). {@code groupBy} is the one used, null when only
-     * {@code all} is given. {@code restored} counts the units that the skipped {@code filter MATCHED} would have removed.
+     * {@code all} is given. {@code remaining} counts the scanned entities with an event left after the whole query,
+     * the skipped filter included. {@code restored} counts the units that the skipped {@code filter MATCHED} would
+     * have removed.
      */
     public record Result(String unit, boolean hasMatch, boolean matchedFilterSkipped, int restored, int scanned, int empty,
+                         int remaining,
                          List<Field> fields, String groupBy, String measure, Row all, List<Row> groups,
                          Row other, int otherValues) {}
 
@@ -158,6 +161,7 @@ public final class SolGroups {
                 partials.stream().mapToInt(SolScanPartial::restored).sum(),
                 partials.stream().mapToInt(SolScanPartial::scanned).sum(),
                 partials.stream().mapToInt(SolScanPartial::emptied).sum(),
+                partials.stream().mapToInt(SolScanPartial::remaining).sum(),
                 fields(kinds, shape.setFields()), group, measure, row(null, units, measure, measureKind),
                 List.copyOf(rows), other, otherValues);
     }

@@ -157,7 +157,7 @@ class SolScanPartialTest {
         return new LoadedSequence(id, records, Collections.nCopies(records.size(), Map.of()));
     }
 
-    /** {@code filter MATCHED} narrows everything but the units, which keep the removed sequences as unmatched. */
+    /** For the units {@code filter MATCHED} is skipped: they keep the removed sequences as unmatched. */
     @Test
     void aSkippedMatchedFilterChangesOnlyTheUnits() {
         SolScanPartial p = scan(FILTERED, 2.0, SEQUENCES.toArray(LoadedSequence[]::new));
@@ -180,7 +180,9 @@ class SolScanPartialTest {
         // and that of the same program without the filter
         SolScanPartial without = scan(FILTERED.replace("filter MATCHED\n", ""), 2.0,
                 SEQUENCES.toArray(LoadedSequence[]::new));
-        assertThat(p).usingRecursiveComparison().ignoringFields("restored").isEqualTo(without);
+        assertThat(p).usingRecursiveComparison().ignoringFields("restored", "remaining").isEqualTo(without);
+        assertThat(p.remaining()).isEqualTo(29);
+        assertThat(without.remaining()).isEqualTo(299);
         assertThat(p.restored()).isEqualTo(270);
         assertThat(without.restored()).isZero();
     }
@@ -271,6 +273,44 @@ class SolScanPartialTest {
         assertThat(p.units()).hasSize(cut ? 0 : 5);
         assertThat(all.units()).hasSize(5);
         assertThat(p).usingRecursiveComparison().ignoringFields("units", "unitsCut").isEqualTo(all);
+    }
+
+    /** Two of the four have an {@code a}; the first has two, so a split on it gives more pieces than entities. */
+    private static final LoadedSequence[] TWO_OF_FOUR = {
+            at("e1", null, "a@0 b@1 a@2"), at("e2", null, "a@0"), at("e3", null, "b@0"), at("e4", null, "c@0")};
+
+    /** {@code remaining} follows the program as written, a skipped filter included; the other counts don't. */
+    @ParameterizedTest
+    @CsvSource({
+            // query,                        remaining, units, emptied, restored
+            "'match A(a)\nfilter MATCHED',       2, 4, 0, 2",
+            "'match A(a)',                       4, 4, 0, 0",
+            "'replace SEQ with null',            0, 4, 0, 0",
+            // entities, not pieces: e1 gives two
+            "'match split A(a)',                 4, 5, 0, 0",
+            // a split sets no MATCHED tag, so as written this filter removes everything
+            "'match split A(a)\nfilter MATCHED', 0, 0, 4, 0",
+    })
+    void remainingCountsTheSequencesTheQueryLeavesEventsIn(String query, int remaining, int units, int emptied,
+                                                           int restored) {
+        SolScanPartial p = scan(query, 1.0, TWO_OF_FOUR);
+
+        assertThat(p.remaining()).isEqualTo(remaining);
+        assertThat(p.scanned()).isEqualTo(4);
+        assertThat(p.units()).hasSize(units);
+        assertThat(p.emptied()).isEqualTo(emptied);
+        assertThat(p.restored()).isEqualTo(restored);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void remainingIsCountedInACutPage(int maxUnits) {
+        SolScanPartial p = SolScanPartial.scan(List.of(TWO_OF_FOUR),
+                SolParser.parse("match A(a)\nfilter MATCHED"), 1.0, maxUnits);
+
+        assertThat(p.unitsCut()).isTrue();
+        assertThat(p.remaining()).isEqualTo(2);
+        assertThat(p.withoutUnits().remaining()).isEqualTo(2);
     }
 
     @Test

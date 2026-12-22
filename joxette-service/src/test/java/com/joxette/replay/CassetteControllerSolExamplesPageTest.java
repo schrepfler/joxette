@@ -180,11 +180,12 @@ class CassetteControllerSolExamplesPageTest {
         assertThat(r.getStatus()).isEqualTo(200);
         JsonNode json = mapper.readTree(r.getContentAsString());
         assertThat(json.propertyNames()).containsExactlyInAnyOrder("unit", "hasMatch", "matchedFilterSkipped",
-                "restored", "unitLimitReached", "scanned", "entityTotal", "empty", "hasMore", "fields", "groupBy", "measure", "all", "groups",
+                "restored", "unitLimitReached", "scanned", "entityTotal", "empty", "remaining", "hasMore", "fields", "groupBy", "measure", "all", "groups",
                 "other", "otherValues");
         assertThat(json.get("unit").asString()).isEqualTo("sequence");
         assertThat(json.get("scanned").asInt()).isEqualTo(150);   // whole pages
         assertThat(json.get("entityTotal").asInt()).isEqualTo(150);
+        assertThat(json.get("remaining").asInt()).isEqualTo(150);   // the query filters nothing
         assertThat(json.get("hasMore").asBoolean()).isFalse();
         assertThat(json.get("groupBy").asString()).isEqualTo("#matched");
         assertThat(json.get("measure").isNull()).isTrue();

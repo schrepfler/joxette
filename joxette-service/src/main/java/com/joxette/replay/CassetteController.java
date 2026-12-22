@@ -2871,7 +2871,8 @@ public class CassetteController {
                       "pages of 100 entities by `entity_id` as the preview (`sol-examples`) does and from the same " +
                       "cache, and returns one row per value of `groupBy` plus the `all` row. The unit is the split " +
                       "piece after `match split` (with no `combine` after it), else the sequence; `empty` counts " +
-                      "entities the query left without a unit. A sequence that no filter removed but that has no " +
+                      "entities the query left without a unit. `remaining`: scanned entities with an event " +
+                      "left after the whole query. A sequence that no filter removed but that has no " +
                       "events left is a unit without times, left out of the medians (null when no unit has one). A " +
                       "`filter MATCHED` after the last `match` is not applied, so the sequences it removes count " +
                       "as unmatched (`matchedFilterSkipped`; `restored` of them). Without " +

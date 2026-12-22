@@ -29,14 +29,16 @@ import java.util.TreeMap;
  * match operation); {@code matchedIds}/{@code unmatchedIds} are the scanned entities by outcome, in scan order.
  * {@code reachCounts.get(n)} is the number of scanned sequences whose {@link SolResult#reachedElements()} is {@code n}.
  *
+ * <p>{@code remaining} counts the scanned entities with an event left after the whole query.
+ *
  * <p>{@code units} are what {@link SolGroups} groups, in scan order: the split pieces, or whole sequences, that
  * {@link SolGroups.Shape#unitOps} leaves; {@code emptied} counts the scanned entities it leaves without one, and
  * {@code restored} the units that only the {@code filter MATCHED} it skips would have removed. A page with more units
  * than the scan's limit keeps none and is {@code unitsCut}: its {@code units}, {@code emptied} and {@code restored} say
  * nothing. Everything else comes from the program as written.
  */
-public record SolScanPartial(int scanned, int matched, long originalMs, long replayedMs, int matchOperation,
-                             List<PatternElement> pattern, List<Integer> reachCounts, List<SlotDuration> slots,
+public record SolScanPartial(int scanned, int matched, int remaining, long originalMs, long replayedMs,
+                             int matchOperation, List<PatternElement> pattern, List<Integer> reachCounts, List<SlotDuration> slots,
                              List<NextCount> next,
                              List<SunburstAdd> sunburst, List<String> matchedIds, List<String> unmatchedIds,
                              List<Unit> units, int emptied, int restored, boolean unitsCut) {
@@ -88,9 +90,9 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
 
     /** This partial without its units, for merges that don't need them, so that they can be collected. */
     SolScanPartial withoutUnits() {
-        return units.isEmpty() ? this : new SolScanPartial(scanned, matched, originalMs, replayedMs, matchOperation,
-                pattern, reachCounts, slots, next, sunburst, matchedIds, unmatchedIds, List.of(), emptied, restored,
-                unitsCut);
+        return units.isEmpty() ? this : new SolScanPartial(scanned, matched, remaining, originalMs, replayedMs,
+                matchOperation, pattern, reachCounts, slots, next, sunburst, matchedIds, unmatchedIds, List.of(),
+                emptied, restored, unitsCut);
     }
 
     /** {@link #scan(List, List, double, int)} without a limit. */
@@ -106,6 +108,7 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
     static SolScanPartial scan(List<LoadedSequence> sequences, List<SolOperation> ops, double speed, int maxUnits) {
         int scanned = 0;
         int matched = 0;
+        int remaining = 0;
         long originalMs = 0;
         long replayedMs = 0;
         int matchOp = -1;
@@ -131,6 +134,7 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
 
             Sequence sequence = EntityRecordAdapter.toSequence(loaded.entityId(), records, loaded.ixDims());
             SolResult result = SolEngine.execute(ops, sequence);
+            if (!result.sequence().events().isEmpty()) remaining++;
             addAt(reachCounts, result.reachedElements(), 1);
             if (result.matchOperation() >= 0) {
                 matchOp = result.matchOperation();
@@ -190,8 +194,8 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
         List<NextCount> next = new ArrayList<>();
         nextCounts.forEach((element, byEvent) -> byEvent.forEach((event, byFollowing) ->
                 byFollowing.forEach((following, count) -> next.add(new NextCount(element, event, following, count)))));
-        return new SolScanPartial(scanned, matched, originalMs, replayedMs, matchOp, pattern, reachCounts, slots,
-                next, adds, matchedIds, unmatchedIds, units, emptied, restored, unitsCut);
+        return new SolScanPartial(scanned, matched, remaining, originalMs, replayedMs, matchOp, pattern, reachCounts,
+                slots, next, adds, matchedIds, unmatchedIds, units, emptied, restored, unitsCut);
     }
 
     /** The pieces that count: a split program's need events, a whole sequence only has to be left by the filters. */

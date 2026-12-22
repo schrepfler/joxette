@@ -3,10 +3,7 @@ package com.joxette.streams.recipes;
 import java.util.List;
 
 /**
- * Read-only recipes shipped in code. "Remove consecutive repeats" is deliberately absent: SOL has no
- * back-references to express it. The split-on-gap template splits before each event whose {@code dt} exceeds
- * the gap. Its condition indexes the tag ({@code Event[0].dt}): an index-less {@code Event.dt} is a list, and a list
- * in a condition is never true.
+ * Read-only recipes shipped in code, each appended to a query as it is. They name no entity type, event or field.
  */
 public final class BuiltInRecipes {
 
@@ -17,14 +14,16 @@ public final class BuiltInRecipes {
     }
 
     public static final List<SolRecipe> ALL = List.of(
-            of("builtin-cap-pauses", "Cap long pauses",
-                    "set {{target:tag}}.pace = least({{target:tag}}.dt, {{cap:duration}})", "tag", "gap", "prefix", "suffix"),
-            of("builtin-fixed-wait", "Fixed wait",
-                    "set {{target:tag}}.pace = {{wait:duration}}", "tag", "gap", "prefix", "suffix"),
-            of("builtin-remove-events", "Remove events",
-                    "replace {{target:tag}} with null", "tag", "gap", "prefix", "suffix"),
-            of("builtin-split-on-gap", "Split on a gap",
-                    "match split Event() if Event[0].dt > {{gap:duration}}", "row"));
+            of("builtin-keep-where", "Keep only entities where…",
+                    "filter {{target:tag}}[0].{{field:field}} {{is:operator}} {{value:value}}", "tag"),
+            of("builtin-start-at", "Start at this step",
+                    "replace before({{target:tag}}) with null", "tag"),
+            of("builtin-stop-after", "Stop after this step",
+                    "replace after({{target:tag}}) with null", "tag"),
+            of("builtin-duration", "Keep only slow or fast matches…",
+                    "filter duration({{from:tag}}, {{target:tag}}) {{is:operator}} {{limit:duration}}", "tag"),
+            of("builtin-remove-repeats", "Remove repeats of this event",
+                    "collapse {{event:event}}", "chip"));
 
     public static java.util.Optional<SolRecipe> find(String id) {
         return ALL.stream().filter(r -> r.id().equals(id)).findFirst();
