@@ -7,20 +7,41 @@ import {
 /** The order the server sends. */
 const DEFAULT_SORT: { key: SortKey; dir: SortDir } = { key: 'units', dir: 'descending' }
 
-interface Column { key: SortKey; title: string; text(r: SolGroupRow): string }
+interface Column {
+  key: SortKey
+  title: string
+  /** What the column says, where its title doesn't: the header's tooltip and accessible description. */
+  about?: string
+  text(r: SolGroupRow): string
+  /** A tooltip for one row's cell. */
+  note?(r: SolGroupRow): string | undefined
+}
+
+const PIECES_ABOUT = 'What match split cuts a sequence into. The events after the last match are their own, unmatched piece'
 
 function columnsOf(result: SolGroupsResult): Column[] {
   const { all, unit, hasMatch, measure } = result
   const measureKind = result.fields.find((f) => f.name === measure)?.kind ?? 'number'
+  const piece = unit === 'piece'
+  /** Sum and average leave out units without a number. */
+  const over = (r: SolGroupRow) => r.sum !== null && r.measureCount < r.units
+    ? `Over ${numberText(r.measureCount)} of ${numberText(r.units)}` : undefined
+  const overAll = over(all)
   return [
-    { key: 'units', title: unit === 'piece' ? 'Pieces' : 'Sequences', text: (r) => numberText(r.units) },
+    { key: 'units', title: piece ? 'Pieces' : 'Sequences', about: piece ? PIECES_ABOUT : undefined, text: (r) => numberText(r.units) },
     { key: 'share', title: 'Share', text: (r) => percentText(r.units, all.units) },
-    ...(hasMatch ? [{ key: 'matched', title: 'Matched', text: (r) => percentText(r.matched, r.units) } satisfies Column] : []),
-    { key: 'original', title: 'Median recorded', text: (r) => medianText(r.medianOriginalMs, r.units) },
-    { key: 'replayed', title: 'Median replayed', text: (r) => medianText(r.medianReplayedMs, r.units) },
+    ...(hasMatch ? [{
+      key: 'matched', title: 'Matched', about: piece ? 'Share of the pieces that hold a match' : 'Share of the sequences that matched the query’s last match',
+      text: (r) => percentText(r.matched, r.units),
+    } satisfies Column] : []),
+    { key: 'original', title: 'Median recorded', text: (r) => medianText(r.medianOriginalMs) },
+    { key: 'replayed', title: 'Median replayed', text: (r) => medianText(r.medianReplayedMs) },
     ...(measure !== null ? [
       { key: 'sum', title: `Sum ${measure}`, text: (r) => measureText(r.sum, measureKind) },
-      { key: 'average', title: `Avg ${measure}`, text: (r) => measureText(r.average, measureKind) },
+      {
+        key: 'average', title: `Avg ${measure}`, about: overAll && `${overAll} ${piece ? 'pieces' : 'sequences'}: the others have no number`,
+        text: (r) => measureText(r.average, measureKind), note: over,
+      },
     ] satisfies Column[] : []),
   ]
 }
@@ -55,7 +76,7 @@ export function GroupTable({ result, dimmed }: { result: SolGroupsResult; dimmed
   const kind = groupBy === MATCHED_GROUP ? 'matched' : result.fields.find((f) => f.name === groupBy)?.kind ?? 'text'
   const groupTitle = groupBy === null ? 'Group' : groupBy === MATCHED_GROUP ? 'Matched' : groupBy
 
-  const header = (key: SortKey, title: string) => {
+  const header = (key: SortKey, title: string, about?: string) => {
     const active = sort.key === key
     // the first click shows the largest first, but names from A
     const first: SortDir = key === 'value' ? 'ascending' : 'descending'
@@ -66,7 +87,7 @@ export function GroupTable({ result, dimmed }: { result: SolGroupsResult; dimmed
       <th key={key} scope="col" aria-sort={active ? sort.dir : undefined}
         style={{ ...(key === 'value' ? nameCell : cell), ...head, ...(key === 'value' ? { zIndex: 2 } : {}) }}>
         {/* the arrow is on the inner side, so the title lines up with its column */}
-        <button type="button" style={{ ...headButton, justifyContent: key === 'value' ? 'flex-start' : 'flex-end' }}
+        <button type="button" title={about} style={{ ...headButton, justifyContent: key === 'value' ? 'flex-start' : 'flex-end' }}
           onClick={() => setPicked({ key, dir })}>
           {key !== 'value' && arrow}<span data-label style={headTitle}>{title}</span>{key === 'value' && arrow}
         </button>
@@ -76,7 +97,7 @@ export function GroupTable({ result, dimmed }: { result: SolGroupsResult; dimmed
   const row = (key: string, name: string, r: SolGroupRow, style?: CSSProperties) => (
     <tr key={key} style={style}>
       <th scope="row" title={name} style={{ ...nameCell, fontWeight: 'inherit' }}>{name}</th>
-      {columns.map((c) => <td key={c.key} style={numberCell}>{c.text(r)}</td>)}
+      {columns.map((c) => <td key={c.key} title={c.note?.(r)} style={numberCell}>{c.text(r)}</td>)}
     </tr>
   )
 
@@ -85,7 +106,7 @@ export function GroupTable({ result, dimmed }: { result: SolGroupsResult; dimmed
       style={{ flex: 1, minHeight: 0, overflow: 'auto', position: 'relative', containerType: 'inline-size', opacity: dimmed ? 0.6 : 1 }}>
       <table aria-label={groupBy === null ? 'All sequences' : `Sequences by ${groupTitle}`}
         style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: 13 }}>
-        <thead><tr>{header('value', groupTitle)}{columns.map((c) => header(c.key, c.title))}</tr></thead>
+        <thead><tr>{header('value', groupTitle)}{columns.map((c) => header(c.key, c.title, c.about))}</tr></thead>
         <tbody>
           {row('all', 'All', result.all, { fontWeight: 600 })}
           {sorted.map((r) => row(`${typeof r.value}:${r.value}`, groupText(r.value, kind), r,

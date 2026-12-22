@@ -336,6 +336,8 @@ export interface SolGroupsBody {
   /** A field, `#matched`, or absent for the server's default (echoed in the answer). */
   groupBy?: string
   measure?: string
+  /** Scan pages again that were scanned longer ago than the server's page max age (60 s by default). */
+  refresh?: boolean
 }
 
 export type SolGroupFieldKind = 'number' | 'duration' | 'boolean' | 'text'
@@ -346,8 +348,10 @@ export interface SolGroupRow {
   value: string | number | boolean | null
   units: number
   matched: number
-  medianOriginalMs: number
-  medianReplayedMs: number
+  /** Null when no unit has events. */
+  medianOriginalMs: number | null
+  medianReplayedMs: number | null
+  /** Units with a number in the measure field, which `sum` and `average` cover. */
   measureCount: number
   sum: number | null
   average: number | null
@@ -358,9 +362,13 @@ export interface SolGroupsResult {
   unit: 'sequence' | 'piece'
   hasMatch: boolean
   matchedFilterSkipped: boolean
+  /** Units that the skipped `filter MATCHED` would have removed. */
+  restored: number
+  /** The scan stopped before the page that would pass 200,000 units: `scanned` says how far it got. */
+  unitLimitReached: boolean
   scanned: number
   entityTotal: number
-  /** Scanned entities the query left without any event; no row counts them. */
+  /** Scanned entities the query left without a unit; no row counts them. */
   empty: number
   hasMore: boolean
   fields: SolGroupField[]

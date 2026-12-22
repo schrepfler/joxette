@@ -31,10 +31,15 @@ export interface SolGroupsState {
   stale: boolean
   /** More can be scanned after `result`; stays true while that loads. */
   canScanMore: boolean
+  /** `result` was asked for with the largest extent and sequences are left. */
+  limitReached: boolean
   scanMore(): void
   /** Sends the current request again. */
   retry(): void
-  /** Drops every cached answer, whatever its group, measure or extent; the current one loads again once enabled. */
+  /**
+   * Drops every cached answer, whatever its group, measure or extent; the current one loads again once enabled, and
+   * the server scans again what it scanned too long ago.
+   */
   reload(): void
 }
 
@@ -60,18 +65,28 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
   const queryKey = useMemo(() => freshKey, [keyHash])
   const active = enabled && query.trim() !== ''
 
+  // Set by a reload until a request that asked for the refresh succeeds; not part of the key, so clearing it asks nothing.
+  const refresh = useRef<object | null>(null)
+
   const q = useQuery({
     queryKey,
-    queryFn: ({ queryKey: [, type, k], signal }) => cassettesApi.solGroups(type, {
-      query: k.query,
-      speed: k.speed,
-      from: k.from ?? undefined,
-      to: k.to ?? undefined,
-      messageTypes: k.messageTypes ?? undefined,
-      maxSequences: k.maxSequences,
-      groupBy: k.groupBy ?? undefined,
-      measure: k.measure ?? undefined,
-    }, signal),
+    queryFn: async ({ queryKey: [, type, k], signal }) => {
+      const asked = refresh.current
+      const answer = await cassettesApi.solGroups(type, {
+        query: k.query,
+        speed: k.speed,
+        from: k.from ?? undefined,
+        to: k.to ?? undefined,
+        messageTypes: k.messageTypes ?? undefined,
+        maxSequences: k.maxSequences,
+        groupBy: k.groupBy ?? undefined,
+        measure: k.measure ?? undefined,
+        ...(asked && { refresh: true }),
+      }, signal)
+      // a reload since then wants its own
+      if (!signal.aborted && refresh.current === asked) refresh.current = null
+      return answer
+    },
     enabled: active,
     gcTime: GROUPS_GC_MS,
     // a snapshot, like the preview's pages
@@ -89,15 +104,18 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
   // kept here: TanStack drops placeholder data once the new key has failed
   const [reloads, setReloads] = useState(0)
   const answerHash = hashKey([scanHash, groupBy ?? null, measure ?? null, reloads])
-  const shown = useRef<{ entityType: string; answerHash: string; result: SolGroupsResult } | null>(null)
-  if (q.data) shown.current = { entityType, answerHash, result: q.data }
+  const shown = useRef<{ entityType: string; answerHash: string; maxSequences: number; result: SolGroupsResult } | null>(null)
+  if (q.data) shown.current = { entityType, answerHash, maxSequences, result: q.data }
   const last = shown.current?.entityType === entityType ? shown.current : null
   const result = last?.result ?? null
   const stale = last !== null && last.answerHash !== answerHash
 
   const loading = active && q.isFetching
   const error = active && q.isError && !loading ? toPreviewError(q.error) : null
-  const canScanMore = result !== null && !stale && error === null && result.hasMore && (maxSequences < GROUPS_MAX || loading)
+  const canScanMore = result !== null && !stale && error === null && result.hasMore && !result.unitLimitReached
+    && (maxSequences < GROUPS_MAX || loading)
+  // not from `scanned`: pages can be short
+  const limitReached = last !== null && last.result.hasMore && last.maxSequences >= GROUPS_MAX
 
   const scanMore = () => {
     if (!canScanMore || loading) return
@@ -108,7 +126,8 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
   const reload = useCallback(() => {
     // with the reset, so `result` counts as old until a new answer is there, also when that fails
     setReloads((n) => n + 1)
+    refresh.current = {}
     void queryClient.resetQueries({ queryKey: ['sol-groups'] })
   }, [queryClient])
-  return { result, loading, error, stale, canScanMore, scanMore, retry, reload }
+  return { result, loading, error, stale, canScanMore, limitReached, scanMore, retry, reload }
 }

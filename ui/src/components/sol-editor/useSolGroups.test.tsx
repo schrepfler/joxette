@@ -81,6 +81,28 @@ describe('useSolGroups', () => {
     expect(calls).toHaveLength(10)
   })
 
+  it('says that the limit is reached from what was asked for, since pages can be short', async () => {
+    const { result: r } = render()
+    await flush()
+    for (let n = 500; n < GROUPS_MAX; n += 500) {
+      await settle(groupsResult({ scanned: n - 7 }))
+      expect(r.current.limitReached).toBe(false)
+      act(() => r.current.scanMore())
+      await flush()
+    }
+    // the answer shown is still the one over 4500
+    expect(r.current.limitReached).toBe(false)
+    await settle(groupsResult({ scanned: 4990 }))
+    expect(r.current).toMatchObject({ limitReached: true, canScanMore: false })
+  })
+
+  it('offers no more after the unit limit', async () => {
+    const { result: r } = render()
+    await flush()
+    await settle(groupsResult({ unitLimitReached: true }))
+    expect(r.current).toMatchObject({ limitReached: false, canScanMore: false })
+  })
+
   it('stops when everything is scanned', async () => {
     const { result: r } = render()
     await flush()
@@ -200,6 +222,45 @@ describe('useSolGroups', () => {
     expect(r.current).toMatchObject({ loading: true, stale: true })
   })
 
+  const refreshes = () => calls.map((c) => c.body.refresh)
+
+  it('a reload asks for a refresh until one such request succeeds, and never twice', async () => {
+    const { result: r, rerender } = render()
+    await flush()
+    await settle(groupsResult())
+    act(() => r.current.reload())
+    await flush()
+    await fail(busy)
+    act(() => r.current.retry())
+    await flush()
+    // superseded before its answer: the next one asks again
+    rerender({ ...base, groupBy: 'source' })
+    await flush()
+    expect(calls[2].signal.aborted).toBe(true)
+    await settle(groupsResult({ groupBy: 'source' }))
+    await flush()
+    expect(refreshes()).toEqual([undefined, true, true, true])
+    expect(r.current).toMatchObject({ loading: false, stale: false })
+    act(() => r.current.scanMore())
+    await flush()
+    expect(refreshes()).toEqual([undefined, true, true, true, undefined])
+  })
+
+  it('a reload while another refresh runs asks for its own', async () => {
+    const { result: r } = render()
+    await flush()
+    await settle(groupsResult())
+    act(() => r.current.reload())
+    await flush()
+    act(() => r.current.reload())
+    await flush()
+    calls[1].resolve(groupsResult())
+    await flush()
+    await settle(groupsResult())
+    expect(refreshes()).toEqual([undefined, true, true])
+    expect(r.current).toMatchObject({ loading: false, stale: false })
+  })
+
   it('a reload that fails leaves the old numbers stale', async () => {
     const { result: r } = render()
     await flush()
@@ -223,6 +284,7 @@ describe('useSolGroups', () => {
     rerender(base)
     await flush()
     expect(calls).toHaveLength(2)
+    expect(refreshes()).toEqual([undefined, true])
     expect(r.current).toMatchObject({ loading: true, stale: true })
   })
 

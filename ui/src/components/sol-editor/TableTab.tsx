@@ -4,17 +4,21 @@ import type { SolGroupsResult } from '../../api/client'
 import { btnCompact } from './buttonStyles'
 import { GroupTable } from './GroupTable'
 import { MATCHED_GROUP, numberText } from './groupRows'
-import { GROUPS_MAX, GROUPS_STEP, type SolGroupsState } from './useSolGroups'
+import { GROUPS_STEP, type SolGroupsState } from './useSolGroups'
 
 export const NO_FIELDS_HINT = 'To group by an event field, add for example: set plan = SEQ[0].plan'
 export const SORT_NOTE = 'Sorting covers the 200 largest groups'
 export const HIGHLIGHT_OFF = 'The Table tab has no events to highlight'
+
+/** The most units one answer covers (the server's limit). */
+const UNIT_LIMIT = 200_000
 
 const secondary = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 const select = { maxWidth: 200 } as const
 
 export interface GroupPickersProps {
   result: SolGroupsResult | null
+  loading: boolean
   /** The URL's choices; absent = the server's default / no measure. */
   group?: string
   measure?: string
@@ -22,7 +26,7 @@ export interface GroupPickersProps {
   onMeasure(measure: string | undefined): void
 }
 
-export function GroupPickers({ result, group, measure, onGroup, onMeasure }: GroupPickersProps) {
+export function GroupPickers({ result, loading, group, measure, onGroup, onMeasure }: GroupPickersProps) {
   const fields = result?.fields ?? []
   // Without a match the server ignores a linked `#matched` and uses its default: show that one.
   const ignored = group === MATCHED_GROUP && result !== null && !result.hasMatch
@@ -33,7 +37,7 @@ export function GroupPickers({ result, group, measure, onGroup, onMeasure }: Gro
   ]
   // the chosen name stays when the query stops setting it (it is being edited)
   if (!groups.some((g) => g.value === value)) {
-    groups.push({ value, label: value === '' ? (result ? 'None' : 'Loading…') : value === MATCHED_GROUP ? 'Matched' : value })
+    groups.push({ value, label: value === '' ? (result || !loading ? 'None' : 'Loading…') : value === MATCHED_GROUP ? 'Matched' : value })
   }
   const measures = fields.filter((f) => f.kind === 'number' || f.kind === 'duration').map((f) => f.name)
   if (measure !== undefined && !measures.includes(measure)) measures.push(measure)
@@ -56,13 +60,14 @@ export function GroupPickers({ result, group, measure, onGroup, onMeasure }: Gro
   )
 }
 
-/** What the numbers cover: how many sequences, in which order, and which ones are missing or added. */
-export function groupsStatus(r: SolGroupsResult): string {
+/** What the numbers cover: how many sequences, in which order, which ones are missing or added, and why it stopped. */
+export function groupsStatus(r: SolGroupsResult, limitReached: boolean): string {
+  const units = r.unit === 'piece' ? 'pieces' : 'sequences'
   return [
     `Scanned ${numberText(r.scanned)} of ${numberText(r.entityTotal)} sequences, in ID order`,
-    ...(r.empty > 0 ? [`${numberText(r.empty)} left empty by the query`] : []),
-    ...(r.matchedFilterSkipped ? ['includes sequences removed by filter MATCHED'] : []),
-    ...(r.hasMore && r.scanned >= GROUPS_MAX ? ['limit reached'] : []),
+    ...(r.empty > 0 ? [`${numberText(r.empty)} left out by the query`] : []),
+    ...(r.restored > 0 ? [`includes ${numberText(r.restored)} ${r.restored === 1 ? units.slice(0, -1) : units} removed by filter MATCHED`] : []),
+    ...(r.unitLimitReached ? [`stopped at the limit of ${numberText(UNIT_LIMIT)} ${units}`] : limitReached ? ['limit reached'] : []),
   ].join(' · ')
 }
 
@@ -75,7 +80,7 @@ export interface GroupsPanelProps {
 }
 
 export function GroupsPanel({ groups, textIsNewer, emptyText }: GroupsPanelProps) {
-  const { result, loading, error, stale, canScanMore, scanMore, retry } = groups
+  const { result, loading, error, stale, canScanMore, limitReached, scanMore, retry } = groups
   // One button for both actions; while a request runs it stays as it was, busy, so it keeps the keyboard focus.
   const lastAction = useRef<'scan' | 'retry' | null>(null)
   if (!loading) lastAction.current = error ? 'retry' : canScanMore ? 'scan' : null
@@ -98,7 +103,7 @@ export function GroupsPanel({ groups, textIsNewer, emptyText }: GroupsPanelProps
 
   return (
     <>
-      {result && result.fields.length === 0 && (
+      {result && result.scanned > 0 && result.fields.length === 0 && (
         <div style={{ ...secondary, padding: '4px 10px', borderBottom: '1px solid var(--rule)' }}>{NO_FIELDS_HINT}</div>
       )}
       {result
@@ -107,7 +112,7 @@ export function GroupsPanel({ groups, textIsNewer, emptyText }: GroupsPanelProps
       <div style={{ ...secondary, fontSize: 13, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 8px', minHeight: 30, padding: '4px 10px', borderTop: '1px solid var(--rule)' }}>
         {/* Always there, so a screen reader hears each change of it. */}
         <div ref={statusRef} role="status" aria-live="polite" tabIndex={-1} data-testid="groups-live">
-          {result && <span data-testid="groups-status">{groupsStatus(result)}</span>}
+          {result && <span data-testid="groups-status">{groupsStatus(result, limitReached)}</span>}
           {result && error && ' · '}
           {error && <span data-testid="groups-error" style={{ color: 'var(--signal-error-ink)' }}>{error.message}</span>}
         </div>

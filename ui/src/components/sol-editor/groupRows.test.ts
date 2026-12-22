@@ -10,13 +10,17 @@ describe('groupText', () => {
     ['[pro, pro]', 'text', '[pro, pro]'],
     [12345.678, 'number', '12345.678'], [0, 'number', '0'], ['NaN', 'number', 'NaN'], ['9007199254740993', 'number', '9007199254740993'],
     [7_500_000, 'duration', '2h05m'], [0, 'duration', '0s'], [-90_000, 'duration', '-1m30s'],
+    // exact: no two groups read the same
+    [1200, 'duration', '1.2s'], [1240, 'duration', '1.24s'], [1, 'duration', '0.001s'], [-1005, 'duration', '-1.005s'],
+    [7_501_000, 'duration', '2h05m01s'], [3_600_050, 'duration', '1h00.05s'], [90_061_007, 'duration', '1d1h01m01.007s'], [86_400_000, 'duration', '1d'],
   ])('%j as %s → %s', (value, kind, text) => {
     expect(groupText(value, kind)).toBe(text)
   })
 })
 
 describe('percentText', () => {
-  it.each([[0, 5, '0%'], [310, 500, '62%'], [1, 200, '<1%'], [1, 100, '1%'], [5, 5, '100%'], [0, 0, '—']])(
+  it.each([[0, 5, '0%'], [310, 500, '62%'], [1, 200, '<1%'], [1, 100, '1%'], [5, 5, '100%'], [0, 0, '—'],
+    [199, 200, '>99%'], [12_339, 12_340, '>99%'], [198, 200, '99%'], [1, 12_340, '<1%'], [994, 1000, '99%'], [995, 1000, '>99%'], [9, 1000, '<1%']])(
     '%d of %d → %s', (n, of, text) => { expect(percentText(n, of)).toBe(text) })
 })
 
@@ -24,6 +28,8 @@ describe('measureText', () => {
   it.each([
     [null, 'number', '—'], [null, 'duration', '—'], [51200, 'number', '51,200'], [133.6666, 'number', '133.67'],
     [0, 'number', '0'], [7_500_000, 'duration', '2h05m'],
+    [0.0042, 'number', '0.0042'], [-0.0042, 'number', '-0.0042'], [0.123456, 'number', '0.123'], [0.5, 'number', '0.5'],
+    [1.0042, 'number', '1'], [1240, 'duration', '1.2s'],
   ] as const)('%s as %s → %s', (value, kind, text) => { expect(measureText(value, kind)).toBe(text) })
 })
 

@@ -29,11 +29,45 @@ describe('GroupTable', () => {
   it('shows Sum and Average only with a measure', () => {
     show({
       measure: 'amount', all: groupRow(null, 12500, { measureCount: 3, sum: 51200, average: 120.456 }),
-      groups: [groupRow('pro', 12500, { measureCount: 3, sum: 51200, average: 120.456 }), groupRow('free', 0)],
+      groups: [groupRow('pro', 12500, { measureCount: 3, sum: 51200, average: 120.456 }), groupRow('free', 0, { medianOriginalMs: null, medianReplayedMs: null })],
     })
     expect(headers().slice(-2)).toEqual(['Sum amount', 'Avg amount'])
     expect(rows()[1]).toEqual(['pro', '12,500', '100%', '0%', '0s', '0s', '51,200', '120.46'])
     expect(rows()[2]).toEqual(['free', '0', '0%', '—', '—', '—', '—', '—'])
+  })
+
+  it('a group of emptied sequences has no medians', () => {
+    show({ groups: [groupRow('pro', 7, { medianOriginalMs: null, medianReplayedMs: null })] })
+    expect(rows()[1]).toEqual(['pro', '7', '1%', '0%', '—', '—'])
+  })
+
+  const description = (name: string) => screen.getByRole('button', { name }).getAttribute('title')
+
+  it.each([
+    ['sequence', 'Matched', 'Share of the sequences that matched the query’s last match'],
+    ['piece', 'Matched', 'Share of the pieces that hold a match'],
+    ['piece', 'Pieces', 'What match split cuts a sequence into. The events after the last match are their own, unmatched piece'],
+    ['sequence', 'Sequences', null],
+  ] as const)('describes the columns: %s %s', (unit, name, text) => {
+    show({ unit })
+    expect(description(name)).toBe(text)
+  })
+
+  it.each([
+    [480, 'Over 480 of 500 sequences: the others have no number', 'Over 300 of 310'],
+    [500, null, null],
+  ])('says what an average covers when some units lack a number (%s)', (measureCount, header, cell) => {
+    show({
+      measure: 'amount', all: groupRow(null, 500, { measureCount, sum: 1, average: 1 }),
+      groups: [groupRow('pro', 310, { measureCount: cell ? 300 : 310, sum: 1, average: 1 })],
+    })
+    expect(description('Avg amount')).toBe(header)
+    expect(screen.getAllByRole('row')[2].lastElementChild!.getAttribute('title')).toBe(cell)
+  })
+
+  it('duration groups a few ms apart read differently', () => {
+    show({ fields: [{ name: 'wait', kind: 'duration' }], groupBy: 'wait', groups: [groupRow(1200, 1), groupRow(1240, 1)] })
+    expect(names()).toEqual(['All', '1.2s', '1.24s'])
   })
 
   it('formats a duration measure as durations', () => {

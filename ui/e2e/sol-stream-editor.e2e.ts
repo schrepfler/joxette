@@ -503,7 +503,8 @@ function groupsFor({ maxSequences, groupBy = 'plan', measure }: GroupsRequest) {
     : groupBy === 'source' ? [row('web', 0.7, 0.5, 7e6, 18e4, 120), row('a source whose name is much longer than any column should ever be', 0.3, 0.2, 8e6, 19e4, 121.5)]
     : [row('pro', 0.62, 0.21, 6_480_000, 171_000, 133.7), row('free', 0.34, 0.55, 10_920_000, 250_000, 89.5), row(null, 0.04, 0, 12_000, 12_000, null)]
   return {
-    unit: 'sequence', hasMatch: true, matchedFilterSkipped: true, scanned: maxSequences, entityTotal: 12340, empty: 3, hasMore: true,
+    unit: 'sequence', hasMatch: true, matchedFilterSkipped: true, restored: 290, unitLimitReached: false,
+    scanned: maxSequences, entityTotal: 12340, empty: 3, hasMore: true,
     fields: [{ name: 'plan', kind: 'text' }, { name: 'source', kind: 'text' }, { name: 'amount', kind: 'number' }],
     groupBy, measure: measure ?? null, all: row(null, 1, 0.42, 7_800_000, 185_000, 120.5), groups, other: null, otherValues: 0,
   }
@@ -532,7 +533,7 @@ test('table: groups, sorting, scanning more, and a reload that keeps group and m
   await expect(names).toHaveText(['All', 'pro', 'free', '(none)'])
   await expect(table.getByRole('row').nth(2)).toContainText('310')
   await expect(page.getByTestId('groups-status')).toHaveText(
-    'Scanned 500 of 12,340 sequences, in ID order · 3 left empty by the query · includes sequences removed by filter MATCHED')
+    'Scanned 500 of 12,340 sequences, in ID order · 3 left out by the query · includes 290 sequences removed by filter MATCHED')
   await expect(page.getByRole('combobox', { name: 'Group by' })).toHaveValue('plan')
   expect(await pageOverflow()).toEqual([0, 0])
 

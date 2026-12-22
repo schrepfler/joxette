@@ -1609,14 +1609,46 @@ describe('StreamEditor table tab', () => {
 
   it.each<[string, Partial<SolGroupsResult>, string]>([
     ['plain', {}, 'Scanned 500 of 12,340 sequences, in ID order'],
-    ['with every remark', { empty: 3, matchedFilterSkipped: true, scanned: 5000 },
-      'Scanned 5,000 of 12,340 sequences, in ID order · 3 left empty by the query · includes sequences removed by filter MATCHED · limit reached'],
+    ['with every remark', { empty: 3, matchedFilterSkipped: true, restored: 1290 },
+      'Scanned 500 of 12,340 sequences, in ID order · 3 left out by the query · includes 1,290 sequences removed by filter MATCHED'],
+    ['a skipped filter that removes nothing', { matchedFilterSkipped: true }, 'Scanned 500 of 12,340 sequences, in ID order'],
+    ['one restored piece', { unit: 'piece', matchedFilterSkipped: true, restored: 1 },
+      'Scanned 500 of 12,340 sequences, in ID order · includes 1 piece removed by filter MATCHED'],
+    ['the piece limit', { unit: 'piece', unitLimitReached: true },
+      'Scanned 500 of 12,340 sequences, in ID order · stopped at the limit of 200,000 pieces'],
+    ['the sequence limit', { unitLimitReached: true },
+      'Scanned 500 of 12,340 sequences, in ID order · stopped at the limit of 200,000 sequences'],
+    ['5000 scanned by a short answer', { scanned: 5000 }, 'Scanned 5,000 of 12,340 sequences, in ID order'],
     ['all scanned', { scanned: 340, entityTotal: 340, hasMore: false }, 'Scanned 340 of 340 sequences, in ID order'],
     ['all 5000 scanned', { scanned: 5000, entityTotal: 5000, hasMore: false }, 'Scanned 5,000 of 5,000 sequences, in ID order'],
   ])('status line: %s', async (_, over, expected) => {
     await openTable()
     await answer(groupsResult(over))
     expect(status()).toBe(expected)
+  })
+
+  it('a first page past the unit limit shows an empty table and why, without an error', async () => {
+    await openTable()
+    const all = groupRow(null, 0, { medianOriginalMs: null, medianReplayedMs: null })
+    await answer(groupsResult({ unit: 'piece', unitLimitReached: true, scanned: 0, fields: [], groupBy: '#matched', groups: [], all }))
+    expect(within(table()).getAllByRole('row').map((r) => r.textContent)).toEqual([expect.stringContaining('Pieces'), 'All0————'])
+    expect(status()).toBe('Scanned 0 of 12,340 sequences, in ID order · stopped at the limit of 200,000 pieces')
+    expect(screen.queryByRole('button', { name: 'Scan 500 more' })).toBeNull()
+    expect(screen.queryByTestId('groups-error')).toBeNull()
+    // the fields weren't looked at, so there is nothing to advise
+    expect(screen.queryByText(/^To group by an event field/)).toBeNull()
+  })
+
+  it('says limit reached after 5,000 were asked for', async () => {
+    await openTable()
+    for (let n = 500; n < 5000; n += 500) {
+      await answer(groupsResult({ scanned: n }))
+      fireEvent.click(screen.getByRole('button', { name: 'Scan 500 more' }))
+      await advance(0)
+    }
+    await answer(groupsResult({ scanned: 4993 }))
+    expect(status()).toBe('Scanned 4,993 of 12,340 sequences, in ID order · limit reached')
+    expect(screen.queryByRole('button', { name: 'Scan 500 more' })).toBeNull()
   })
 
   it('scans 500 more; a failure keeps the table and offers Retry', async () => {
@@ -1703,6 +1735,19 @@ describe('StreamEditor table tab', () => {
     expect(options('Group by')).toEqual(['None'])
   })
 
+  it('Group by says None after a first load that failed', async () => {
+    await openTable()
+    await refuse(busy())
+    expect(options('Group by')).toEqual(['None'])
+  })
+
+  it('Group by says None over a blank query', async () => {
+    await openTable()
+    type(' ')
+    await advance(300)
+    expect(options('Group by')).toEqual(['None'])
+  })
+
   it('a first load that fails says why and offers Retry', async () => {
     await openTable()
     expect(screen.getByRole('tabpanel').textContent).toContain('Loading table…')
@@ -1734,7 +1779,7 @@ describe('StreamEditor table tab', () => {
     act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'editor') })
     await advance(0)
     expect(groupCalls).toHaveLength(2)
-    expect(groupCalls[1].body).toEqual(groupCalls[0].body)
+    expect(groupCalls[1].body).toEqual({ ...groupCalls[0].body, refresh: true })
   })
 
   it('a reload from Examples refreshes the table when it is next shown', async () => {
@@ -1746,6 +1791,7 @@ describe('StreamEditor table tab', () => {
     expect(groupCalls).toHaveLength(1)
     await openTab('Table')
     expect(groupCalls).toHaveLength(2)
+    expect(groupCalls[1].body.refresh).toBe(true)
     expect(table().getAttribute('data-dimmed')).toBe('true')
   })
 

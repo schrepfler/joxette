@@ -731,7 +731,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null) }}
             onTab={(t) => { setTab(t); setSelected(null) }}
             tools={onTable && (
-              <GroupPickers result={groups.result} group={url.group} measure={url.measure}
+              <GroupPickers result={groups.result} loading={groups.loading} group={url.group} measure={url.measure}
                 onGroup={(group) => setUrl((s) => ({ ...s, group }))} onMeasure={(measure) => setUrl((s) => ({ ...s, measure }))} />
             )}>
             {onTable && (
