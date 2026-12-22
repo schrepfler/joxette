@@ -294,13 +294,14 @@ public final class SolParser {
         return target;
     }
 
-    /** {@code after ( X )} after the word {@code after} → the derived tag name {@code after(X)}. */
-    private String afterTagName(String name) {
-        if (!name.equals("after") || !ts.peek().equals("(") || !ts.peekAhead(2).equals(")")) return name;
+    /** {@code ( X )} after the word {@code after} or {@code before} → the derived tag name, e.g. {@code after(X)}. */
+    private String derivedTagName(String word) {
+        if (!word.equals("after") && !word.equals("before")
+                || !ts.peek().equals("(") || !ts.peekAhead(2).equals(")")) return word;
         ts.consume("(");
         String inner = ts.next();
         ts.consume(")");
-        return "after(" + inner + ")";
+        return word + "(" + inner + ")";
     }
 
     // -----------------------------------------------------------------------
@@ -309,7 +310,7 @@ public final class SolParser {
 
     private SolOperation parseReplace() {
         ts.consume("replace");
-        String tagName = afterTagName(ts.next());
+        String tagName = derivedTagName(ts.next());
         ts.consume("with");
 
         List<ReplacementElement> replacements = new ArrayList<>();
@@ -340,10 +341,11 @@ public final class SolParser {
                 String name = ts.next();
                 ts.consume("(");
                 String inner = ts.next();
-                ts.consume(")");
                 if (inner.startsWith("@")) { // the raw token: '@x' in quotes is an event name
-                    elements.add(new ReplacementElement.CopyTag(name, inner.substring(1)));
+                    elements.add(copyTag(name, inner.substring(1)));
+                    ts.consume(")");
                 } else {
+                    ts.consume(")");
                     elements.add(new ReplacementElement.NewEvent(name, TokenStream.unquote(inner)));
                 }
             } else if (tok.equals("(")) {
@@ -354,10 +356,17 @@ public final class SolParser {
             } else {
                 // bare tag reference = copy
                 String name = ts.next();
-                elements.add(new ReplacementElement.CopyTag(name, name));
+                elements.add(copyTag(name, name));
             }
         } while (ts.tryConsume(">>"));
         return elements;
+    }
+
+    /** The copy of a tag, or of the part of it that an index or slice right after its name picks. */
+    private ReplacementElement copyTag(String newTagName, String sourceTagName) {
+        if (!ts.peek().equals("[")) return new ReplacementElement.CopyTag(newTagName, sourceTagName);
+        Bracket b = parseBracket();
+        return new ReplacementElement.CopyTag(newTagName, sourceTagName, b.from(), b.to());
     }
 
     // -----------------------------------------------------------------------
@@ -536,7 +545,7 @@ public final class SolParser {
 
         // Function call or tag/dim reference
         if (tok.matches("[A-Za-z_][A-Za-z0-9_]*")) {
-            String name = afterTagName(ts.next());
+            String name = derivedTagName(ts.next());
             if (ts.peek().equals("(")) {
                 // function call
                 ts.consume("(");
@@ -552,20 +561,11 @@ public final class SolParser {
             Integer sliceFrom = null, sliceTo = null, index = null;
             boolean hasSlice = false;
             if (ts.peek().equals("[")) {
-                ts.consume("[");
-                Integer first = optionalInt("]", ":", true, "index");
-                hasSlice = true;
-                if (ts.tryConsume(":")) {
-                    sliceFrom = first;
-                    sliceTo   = optionalInt("]", null, true, "index");
-                    if (sliceFrom != null && sliceTo != null && sliceTo == sliceFrom + 1) index = sliceFrom; // Tag[n:n+1].dim
-                } else {
-                    if (first == null) throw new SolParseException("expected an index", ts.peekStart());
-                    index     = first;
-                    sliceFrom = first;
-                    sliceTo   = first == -1 ? null : first + 1; // Tag[-1] runs to the end
-                }
-                ts.consume("]");
+                Bracket b = parseBracket();
+                hasSlice  = true;
+                sliceFrom = b.from();
+                sliceTo   = b.to();
+                index     = b.index();
             }
 
             if (ts.peek().equals(".")) {
@@ -583,6 +583,28 @@ public final class SolParser {
         }
 
         throw new SolParseException("Unexpected token in expression: '" + tok + "'");
+    }
+
+    /**
+     * A tag's {@code [n]} or {@code [from:to]}: the bounds of the slice (null = open) and, when it picks one
+     * position, that {@code index}.
+     */
+    private record Bracket(Integer from, Integer to, Integer index) {}
+
+    private Bracket parseBracket() {
+        ts.consume("[");
+        Integer first = optionalInt("]", ":", true, "index");
+        Bracket bracket;
+        if (ts.tryConsume(":")) {
+            Integer to = optionalInt("]", null, true, "index");
+            Integer index = first != null && to != null && to == first + 1 ? first : null; // Tag[n:n+1].dim
+            bracket = new Bracket(first, to, index);
+        } else {
+            if (first == null) throw new SolParseException("expected an index", ts.peekStart());
+            bracket = new Bracket(first, first == -1 ? null : first + 1, first); // Tag[-1] runs to the end
+        }
+        ts.consume("]");
+        return bracket;
     }
 
     private boolean atPathStep() {

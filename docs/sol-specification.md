@@ -61,6 +61,16 @@ match search_page >> * >> checkout
 set after(search_page).pace = least(after(search_page).dt, 2s)
 ```
 
+**`before(Tag)`** is its mirror: the events from the start of the sequence up to
+the tag's first event. Everything said of `after(Tag)` holds for it too. It is
+empty when the tag starts the sequence; a `replace` that inserts there puts the
+new events in front of the tag, not into it.
+
+```
+match checkout
+replace before(checkout) with null    // start at the checkout
+```
+
 ### Timing
 
 Two event dims control how a sequence is replayed.
@@ -418,7 +428,12 @@ replace <old_tag_name> with <replace pattern>
 | `NewTag(new_event_name)` | Insert a new event |
 | `NewTag(@OldTag)` | Copy events from OldTag |
 | `OldTag` | Shorthand for `OldTag(@OldTag)` (keep in place) |
+| `OldTag[0]`, `NewTag(@OldTag[-1])` | Copy one event of OldTag; a negative index counts from the tag's end |
+| `OldTag[1:]`, `NewTag(@OldTag[:-1])` | Copy a slice of OldTag |
 | `null` | Remove the tag's events entirely |
+
+An index or slice reaching outside the tag gives no events there. As after any `replace`, the replaced tag
+then names the replacement. `match split` leaves no tags, so these work after a plain `match`.
 
 New events get `ts` set to the first event's `ts` unless explicitly overridden in `dims`.
 
@@ -439,10 +454,9 @@ replace A with (single_event) dims single_event.value = sum(A.value)
 match event1 >> event2
 replace MATCHED with event2 >> event1
 
-// Keep only the last of consecutive duplicates
-match split A(event){2,}
+// Keep only the last event of the first run of consecutive duplicates
+match A(event){2,}
 replace A with A[-1]
-combine
 ```
 
 ---

@@ -395,9 +395,13 @@ public final class SolEngine {
             // it snap to its edges (a tag wholly inside it becomes empty).
             int replEnd = tag.from() + replacement.size();
             int delta = replacement.size() - tag.length();
+            // An empty before(X) sits where X and the tags enclosing it start: what is inserted goes in front of
+            // them. Elsewhere an insertion at a tag's start joins the tag.
+            boolean inFront = op.tagName().startsWith("before(") && tag.isEmpty();
             for (var entry : newTags.entrySet()) {
                 Tag t = entry.getValue();
-                int from = t.from() <= tag.from() ? t.from() : t.from() >= tag.to() ? t.from() + delta : replEnd;
+                boolean stays = t.from() < tag.from() || t.from() == tag.from() && !(inFront && !t.isEmpty());
+                int from = stays ? t.from() : t.from() >= tag.to() ? t.from() + delta : replEnd;
                 int to   = t.to()   <= tag.from() ? t.to()   : t.to()   >= tag.to() ? t.to()   + delta : tag.from();
                 entry.setValue(new Tag(t.name(), from, Math.max(from, to)));
             }
@@ -419,10 +423,15 @@ public final class SolEngine {
             switch (elem) {
                 case SolOperation.ReplacementElement.NewEvent(var tagName, var eventName) ->
                         result.add(new Event(eventName, baseTs));
-                case SolOperation.ReplacementElement.CopyTag(var newTagName, var srcTagName) -> {
+                case SolOperation.ReplacementElement.CopyTag(var newTagName, var srcTagName, var from, var to) -> {
                     Tag src = tags.get(srcTagName);
-                    if (src != null)
-                        for (Event e : src.events(seq)) result.add(new Event(e.name(), e.ts(), e.dims()));
+                    if (src != null) {
+                        List<Event> tagged = src.events(seq);
+                        int start = from == null ? 0 : clampBound(from, tagged.size());
+                        int end = to == null ? tagged.size() : clampBound(to, tagged.size());
+                        for (Event e : tagged.subList(start, Math.max(start, end)))
+                            result.add(new Event(e.name(), e.ts(), e.dims()));
+                    }
                 }
             }
         }
@@ -583,20 +592,18 @@ public final class SolEngine {
         String[] parts = slice.split(":", -1);
         int from = 0, to = length;
         if (parts.length == 1) {
-            int i = Integer.parseInt(parts[0].trim());
-            from = i < 0 ? Math.max(0, length + i) : i;
-            to = from + 1;
+            from = clampBound(Integer.parseInt(parts[0].trim()), length);
+            to = Math.min(from + 1, length);
         } else {
-            if (!parts[0].isBlank()) {
-                int i = Integer.parseInt(parts[0].trim());
-                from = i < 0 ? Math.max(0, length + i) : i;
-            }
-            if (!parts[1].isBlank()) {
-                int i = Integer.parseInt(parts[1].trim());
-                to = i < 0 ? Math.max(0, length + i) : i;
-            }
+            if (!parts[0].isBlank()) from = clampBound(Integer.parseInt(parts[0].trim()), length);
+            if (!parts[1].isBlank()) to = clampBound(Integer.parseInt(parts[1].trim()), length);
         }
-        return new int[]{Math.min(from, length), Math.min(to, length)};
+        return new int[]{from, to};
+    }
+
+    /** A slice bound as a position in {@code [0, length]}; a negative one counts from the end. */
+    private static int clampBound(int bound, int length) {
+        return bound < 0 ? Math.max(0, length + bound) : Math.min(bound, length);
     }
 
     // -----------------------------------------------------------------------

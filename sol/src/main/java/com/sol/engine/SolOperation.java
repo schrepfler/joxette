@@ -134,7 +134,18 @@ public sealed interface SolOperation
         /** Insert a brand-new synthetic event. */
         record NewEvent(String tagName, String eventName) implements ReplacementElement {}
 
-        /** Copy events from an existing tag (possibly renamed). */
-        record CopyTag(String newTagName, String sourceTagName) implements ReplacementElement {}
+        /**
+         * Copy events from an existing tag (possibly renamed).
+         *
+         * @param from first copied position within the tag, negative counted from its end (null = its start)
+         * @param to   position after the last copied one, likewise (null = its end)
+         */
+        record CopyTag(String newTagName, String sourceTagName, Integer from, Integer to)
+                implements ReplacementElement {
+            /** Copies the whole tag. */
+            public CopyTag(String newTagName, String sourceTagName) {
+                this(newTagName, sourceTagName, null, null);
+            }
+        }
     }
 }
