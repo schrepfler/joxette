@@ -72,6 +72,7 @@ public final class SolFieldRefs {
                 walk(i.value(), dims, whole);
                 walk(i.array(), dims, whole);
             }
+            case Expr.ListExpr l -> l.items().forEach(i -> walk(i, dims, whole));
             case Expr.BetweenExpr b -> {
                 walk(b.value(), dims, whole);
                 walk(b.lo(), dims, whole);

@@ -167,7 +167,7 @@ public final class SolParser {
 
     private PatternElement parsePatternElement() {
         // Optional tag name followed by (event1 | event2)
-        // Forms: EventName, Tag(event), Tag(event1 | event2), Tag(^event)
+        // Forms: EventName, Tag(event), Tag(event1 | event2), Tag(^event); an event name may be quoted
         String tagName = null;
         List<String> names = new ArrayList<>();
         List<String> excluded = new ArrayList<>();
@@ -185,7 +185,7 @@ public final class SolParser {
             ts.consume(")");
         } else {
             // bare event name
-            names.add(ts.next());
+            names.add(TokenStream.unquote(ts.next()));
         }
 
         Quantifier q = parseQuantifier();
@@ -196,7 +196,7 @@ public final class SolParser {
         if (ts.peek().equals(")")) return; // Tag() — a named wildcard
         do {
             boolean negate = ts.tryConsume("^");
-            String name = ts.next();
+            String name = TokenStream.unquote(ts.next());
             if (negate) excluded.add(name); else names.add(name);
         } while (ts.tryConsume("|") || ts.tryConsume(","));
     }
@@ -402,10 +402,19 @@ public final class SolParser {
             Expr lo = parseAddSub(); ts.consume("and"); Expr hi = parseAddSub();
             return new Expr.BetweenExpr(left, lo, hi);
         }
-        if (ts.tryConsume("in")) return new Expr.InExpr(left, parseAtom());
+        if (ts.tryConsume("in")) return new Expr.InExpr(left, ts.peek().equals("(") ? parseList() : parseAtom());
         if (ts.tryConsume("like")) return new Expr.BinaryOp("like", left, parseAtom());
         if (ts.tryConsume("similar")) { ts.consume("to"); return new Expr.BinaryOp("similar to", left, parseAtom()); }
         return left;
+    }
+
+    /** {@code (item, …)} after {@code in}. */
+    private Expr parseList() {
+        ts.consume("(");
+        List<Expr> items = new ArrayList<>();
+        do { items.add(parseExpr()); } while (ts.tryConsume(","));
+        ts.consume(")");
+        return new Expr.ListExpr(List.copyOf(items));
     }
 
     private Expr parseAddSub() {
@@ -449,7 +458,7 @@ public final class SolParser {
 
         // String literal
         if (tok.startsWith("'")) {
-            return new Expr.Literal(ts.next().replaceAll("^'|'$", ""));
+            return new Expr.Literal(TokenStream.unquote(ts.next()));
         }
 
         // Numeric literal — may be a combined duration token like "1h", "5min", "10s"

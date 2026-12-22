@@ -3,9 +3,12 @@ package com.sol.expr;
 import com.sol.model.Event;
 import com.sol.model.Tag;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.AbstractList;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -32,6 +35,7 @@ public final class ExpressionEvaluator {
             case Expr.FunctionCall(var name, var args)       -> evalFunction(name, args, ctx);
             case Expr.ArraySlice(var base, var from, var to) -> evalSlice(base, from, to, ctx);
             case Expr.InExpr(var val, var arr)               -> evalIn(val, arr, ctx);
+            case Expr.ListExpr(var items)                    -> evalList(items, ctx);
             case Expr.BetweenExpr(var val, var lo, var hi)  -> evalBetween(val, lo, hi, ctx);
             case Expr.IfExpr(var cond, var t, var e)         -> evalIf(cond, t, e, ctx);
             case Expr.ParamRef(var name)                     ->
@@ -119,11 +123,11 @@ public final class ExpressionEvaluator {
             }
             case "=" -> {
                 Object l = eval(left, ctx), r = eval(right, ctx);
-                yield l == null || r == null ? null : Objects.equals(l, r);
+                yield l == null || r == null ? null : valuesEqual(l, r);
             }
             case "!=" -> {
                 Object l = eval(left, ctx), r = eval(right, ctx);
-                yield l == null || r == null ? null : !Objects.equals(l, r);
+                yield l == null || r == null ? null : !valuesEqual(l, r);
             }
             case "<", ">", "<=", ">=" -> compare(op, eval(left, ctx), eval(right, ctx), ctx);
             case "+", "-", "*", "/", "^" -> arithmetic(op, eval(left, ctx), eval(right, ctx), ctx);
@@ -173,6 +177,34 @@ public final class ExpressionEvaluator {
             case "<=" -> cmp <= 0;
             case ">=" -> cmp >= 0;
             default   -> null;
+        };
+    }
+
+    /**
+     * Equality of {@code =}, {@code !=} and {@code in}: two finite numbers are equal when their exact values are,
+     * whatever their Java types; everything else (NaN and infinities included) is {@link Objects#equals}.
+     */
+    static boolean valuesEqual(Object l, Object r) {
+        if (l instanceof Number ln && r instanceof Number rn) {
+            if (isLongRange(ln) && isLongRange(rn)) return ln.longValue() == rn.longValue();
+            BigDecimal a = exact(ln), b = exact(rn);
+            if (a != null && b != null) return a.compareTo(b) == 0;
+        }
+        return Objects.equals(l, r);
+    }
+
+    private static boolean isLongRange(Number n) {
+        return n instanceof Long || n instanceof Integer || n instanceof Short || n instanceof Byte;
+    }
+
+    /** The exact value of a finite number; null for NaN, infinities and number types SOL doesn't know. */
+    private static BigDecimal exact(Number n) {
+        return switch (n) {
+            case BigDecimal b -> b;
+            case BigInteger b -> new BigDecimal(b);
+            case Double d     -> Double.isFinite(d) ? new BigDecimal(d) : null;
+            case Float f      -> Float.isFinite(f) ? new BigDecimal(f) : null;
+            default           -> isLongRange(n) ? BigDecimal.valueOf(n.longValue()) : null;
         };
     }
 
@@ -498,9 +530,21 @@ public final class ExpressionEvaluator {
         Object arr = eval(arrayExpr, ctx);
         if (val == null || arr == null) return null;
         return switch (arr) {
-            case List<?> l -> l.contains(val);
+            case List<?> l -> l.stream().anyMatch(item -> valuesEqual(val, item));
             default        -> ctx.recordNull("in", "right-hand side is not an array");
         };
+    }
+
+    /**
+     * The values of a bracketed list. A single item keeps the meaning brackets had before lists: an array stands for
+     * itself and null stays null.
+     */
+    private static Object evalList(List<Expr> items, EvalContext ctx) {
+        List<Object> values = new ArrayList<>(items.size());
+        for (Expr item : items) values.add(eval(item, ctx));
+        if (values.size() == 1 && (values.getFirst() == null || values.getFirst() instanceof List<?>))
+            return values.getFirst();
+        return values;
     }
 
     private static Object evalBetween(Expr valueExpr, Expr loExpr, Expr hiExpr, EvalContext ctx) {

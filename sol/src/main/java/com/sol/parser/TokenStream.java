@@ -10,12 +10,15 @@ import java.util.regex.Pattern;
  *
  * <p>Tokens are:
  * <ul>
- *   <li>Quoted strings {@code 'value'} (kept verbatim, including spaces and {@code //})</li>
+ *   <li>Quoted strings {@code 'value'} (kept verbatim, including spaces and {@code //}; {@code ''} inside one
+ *       is a quote, see {@link #unquote})</li>
  *   <li>Multi-char operators: {@code >>}, {@code <=}, {@code >=}, {@code !=}</li>
  *   <li>Decimal numbers {@code 1.5}, {@code 5.5s}</li>
  *   <li>Single-char operators / punctuation: {@code ( ) [ ] { } , . ^ * + ? / = < > - | :}</li>
  *   <li>Identifiers / keywords / numbers (anything else non-whitespace)</li>
  * </ul>
+ *
+ * <p>A quote that is never closed is a {@link SolParseException} at that quote.
  *
  * <p>Comments ({@code //} to end of line) are skipped. Every token keeps its character
  * offsets in the source, so the parser can report source ranges.
@@ -23,12 +26,13 @@ import java.util.regex.Pattern;
 final class TokenStream {
 
     private static final Pattern TOKEN_PATTERN = Pattern.compile(
-            "('[^']*')"                 // 1 quoted string
+            "('[^']*+(?:''[^']*+)*+')" // 1 quoted string, '' inside is a quote (possessive: no recursion on long text)
             + "|(//[^\\n]*)"            // 2 comment (skipped)
             + "|(>>|<=|>=|!="           // 3 multi-char operators
             + "|\\d+\\.\\d+[A-Za-z]*"   //   decimal number, optionally with a duration suffix
             + "|[()\\[\\]{},\\.^*+?/=<>\\-|:]"        // single-char punctuation
             + "|[^\\s()\\[\\]{},\\.^*+?/=<>\\-|:']+)" // word token
+            + "|(')"                   // 4 a quote no string starts at: it is never closed
     );
 
     private record Token(String text, int start, int end) {}
@@ -46,9 +50,16 @@ final class TokenStream {
         Matcher m = TOKEN_PATTERN.matcher(source);
         while (m.find()) {
             if (m.group(2) != null) continue; // comment
+            if (m.group(4) != null) throw new SolParseException("unclosed quote", m.start());
             result.add(new Token(m.group(), m.start(), m.end()));
         }
         return result;
+    }
+
+    /** The text of a quoted token (outer quotes removed, {@code ''} read as {@code '}); any other token as it is. */
+    static String unquote(String token) {
+        if (!token.startsWith("'")) return token;
+        return token.substring(1, token.length() - 1).replace("''", "'");
     }
 
     boolean hasMore() { return pos < tokens.size(); }

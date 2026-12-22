@@ -164,10 +164,15 @@ Only the **first** occurrence is matched. For all occurrences, use `match split`
 | `Tag(event_name)` | Match an event and label it `Tag` |
 | `Tag(event1 \| event2)` | Match any of the listed events |
 | `Tag(^event1, event2)` | Match any event NOT in the exclusion list |
+| `'orders.events'`, `Tag('orders.events' \| b)` | An event name in quotes, wherever one can stand in a pattern |
 | `p1 >> p2` | `p1` followed immediately (consecutively) by `p2` |
 | `p1 >> * >> p2` | `p1` followed by any events then `p2` (wildcard) |
 | `start` | Sequence start anchor |
 | `end` | Sequence end anchor |
+
+An event name that isn't a plain word, such as a topic with dots, is written in
+quotes: `match A('orders.events')`, `match A(^'x.y')`. A quote inside it is
+written twice. `'start'` and `'end'` in quotes are event names, not anchors.
 
 A tag with an empty event list, `Tag()`, is a **named wildcard**: it matches any
 event and keeps the span, so `Wander()*` names the events between two steps.
@@ -504,9 +509,21 @@ An unknown name or a value of another type is rejected (`SolParamException`).
 
 | Operator | Description |
 |----------|-------------|
-| `=, !=, <, >, <=, >=` | Standard comparisons. `<, >, <=, >=` broadcast over a tag's values (see Mathematical) and compare numbers by value |
+| `=, !=, <, >, <=, >=` | Standard comparisons. Numbers compare by value. `<, >, <=, >=` broadcast over a tag's values (see Mathematical) |
 | `v between a and b` | Range test (inclusive) |
-| `v in array` | Array membership |
+| `v in array` | Array membership (`'checkout' in SEQ.name`) |
+| `v in (a, b, …)` | `v` equals one of the listed values |
+
+**Number equality.** `=`, `!=` and `in` compare two numbers by their exact value, whatever their type: `5`, `5.0` and a
+JSON `5` are equal, and 2^53 + 1 is not 2^53. A number never equals a text (`5 = '5'` is false). This changed on
+2026-12-22: before, numbers of different types were never equal, so for a JSON `5` `A[0].n = 5` was false and
+`A[0].n != 5` true. A saved query that compares numbers with `=`, `!=` or `in` can give other results since
+then.
+
+**Lists.** After `in`, brackets hold one or more values separated by commas, each any expression:
+`A[0].plan in ('pro', 'free', $other)`. A single value is a list of one, unless it is an array itself: `v in (SEQ.name)`
+is `v in SEQ.name`. A null in a list of several values matches nothing; `v in (null)` and a null `v` give null. Lists
+exist only after `in`.
 
 ### Tag / Array
 
@@ -518,6 +535,9 @@ An unknown name or a value of another type is rejected (`SolParamException`).
 | `position(Tag)` | Index of Tag's first event within SEQ |
 
 ### String
+
+Text is written in single quotes; a quote inside it is written twice (`'O''Brien'`), and `''` is the empty text. A quote
+that is never closed is a parse error at that quote.
 
 | Function | Description |
 |----------|-------------|
@@ -547,7 +567,7 @@ An unknown name or a value of another type is rejected (`SolParamException`).
 | `rand(max?)` | Random float 0.0–1.0 |
 | `least(a, b)` / `greatest(a, b)` | Smaller / larger of two values of one kind (numbers, durations, timestamps), element-wise. Not the same as the `min`/`max` aggregates over one array |
 
-`is_nan`/`is_inf` exist because comparisons can't find these values: `v = NaN` is never true (NaN equals nothing, itself included). They see what the payload parser produced: a bare `NaN`, `Infinity` or `-Infinity` becomes a number, a quoted `"nan"` stays a string, and both are found. A bare lower-case `nan` or `inf` makes the whole payload unreadable to the parser, so the event has only `value_raw` and no field to test.
+`is_nan`/`is_inf` exist because comparisons can't find these values: SOL has no way to write NaN or infinity, so there is nothing to compare with. They see what the payload parser produced: a bare `NaN`, `Infinity` or `-Infinity` becomes a number, a quoted `"nan"` stays a string, and both are found. A bare lower-case `nan` or `inf` makes the whole payload unreadable to the parser, so the event has only `value_raw` and no field to test.
 
 **Broadcasting.** When an operand is a tag's per-event values (`X.dt`), the
 operator applies to each event: list ∘ scalar, scalar ∘ list, or two lists of

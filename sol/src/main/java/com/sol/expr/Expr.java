@@ -16,6 +16,7 @@ public sealed interface Expr
                 Expr.FunctionCall,
                 Expr.ArraySlice,
                 Expr.InExpr,
+                Expr.ListExpr,
                 Expr.BetweenExpr,
                 Expr.IfExpr,
                 Expr.ParamRef {
@@ -67,6 +68,12 @@ public sealed interface Expr
 
     /** {@code value IN array} */
     record InExpr(Expr value, Expr array) implements Expr {}
+
+    /**
+     * The bracketed list after {@code in}: {@code ('pro', 'free', $other)}. A single item that is itself an array
+     * ({@code (SEQ.name)}) stands for that array.
+     */
+    record ListExpr(List<Expr> items) implements Expr {}
 
     /** {@code value BETWEEN lo AND hi} */
     record BetweenExpr(Expr value, Expr lo, Expr hi) implements Expr {}

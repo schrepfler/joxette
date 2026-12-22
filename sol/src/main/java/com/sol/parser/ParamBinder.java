@@ -48,6 +48,7 @@ final class ParamBinder {
                     f.args().stream().map(a -> expr(a, v)).toList());
             case Expr.ArraySlice s    -> new Expr.ArraySlice(expr(s.base(), v), s.from(), s.to());
             case Expr.InExpr i        -> new Expr.InExpr(expr(i.value(), v), expr(i.array(), v));
+            case Expr.ListExpr l      -> new Expr.ListExpr(l.items().stream().map(i -> expr(i, v)).toList());
             case Expr.BetweenExpr b   -> new Expr.BetweenExpr(expr(b.value(), v), expr(b.lo(), v), expr(b.hi(), v));
             case Expr.IfExpr i        -> new Expr.IfExpr(expr(i.condition(), v), expr(i.thenExpr(), v),
                     expr(i.elseExpr(), v));
