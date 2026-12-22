@@ -466,3 +466,23 @@ test('model: chain, drop-off and step highlight', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('sunburst-root')).not.toHaveAttribute('data-highlight')
 })
+
+test('model: hidden screen-reader text does not make the page scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await setup(page)
+  // A pattern long enough that the model is taller than its column, which scrolls on its own.
+  await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
+    const json = examplesFor((r.request().postDataJSON() as { query: string }).query)
+    return r.fulfill({ json: { ...json, model: [json.model[0], ...Array.from({ length: 9 }, () => json.model[1]), ...json.model.slice(2)] } })
+  })
+  await page.goto('/streams/new?entityType=order')
+  const model = page.getByRole('list', { name: 'Sequence model' })
+  await expect(model.getByRole('listitem')).toHaveCount(15)
+  const { overflow, column } = await model.evaluate((ul) => {
+    const col = ul.parentElement!.parentElement!
+    const doc = document.scrollingElement!
+    return { overflow: doc.scrollHeight - doc.clientHeight, column: col.scrollHeight - col.clientHeight }
+  })
+  expect(column).toBeGreaterThan(0)
+  expect(overflow).toBe(0)
+})

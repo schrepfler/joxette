@@ -642,7 +642,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(320px, 2fr) minmax(0, 3fr)', gap: 16, flex: 1, minHeight: 0 }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'auto' }}>
+        {/* Positioned, so the visually hidden texts inside scroll with it instead of stretching the page. */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'auto', position: 'relative' }}>
           {text === null
             ? <p style={hint}>Loading message types…</p>
             : <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={runNow}
