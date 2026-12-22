@@ -344,7 +344,7 @@ describe('collapse and before', () => {
 
   it('writes the sessionize snippet with an index on its tag', () => {
     const snippet = complete('')!.options.find(o => o.detail === 'sessionize')!
-    expect(snippet.apply).toBe('match split E()\nif E[0].dt > 30min')
+    expect(snippet.apply).toBe('match split E()\nif SUFFIX[0].dt > 30min')
   })
 })
 

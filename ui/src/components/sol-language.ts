@@ -261,7 +261,7 @@ export const OPERATOR_COMPLETIONS: Completion[] = [
 
 const RECIPE_SNIPPETS: Completion[] = [
   { label: 'match A >> * >> B',      type: 'text', detail: 'funnel pattern',   apply: 'match A(event_a) >> * >> B(event_b)' },
-  { label: 'match split E()',        type: 'text', detail: 'sessionize',       apply: 'match split E()\nif E[0].dt > 30min' },
+  { label: 'match split E()',        type: 'text', detail: 'sessionize',       apply: 'match split E()\nif SUFFIX[0].dt > 30min' },
   { label: 'filter MATCHED',         type: 'keyword', detail: 'keep matched only' },
   { label: 'filter not MATCHED',     type: 'keyword', detail: 'keep unmatched only' },
   { label: 'set SEQ.label = ',       type: 'text', detail: 'add dimension' },

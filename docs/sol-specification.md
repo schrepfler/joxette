@@ -309,7 +309,9 @@ match Before()* >> event1
 
 ### MATCH SPLIT
 
-Identical to MATCH but finds **all non-overlapping occurrences** and splits the sequence before each match.
+Identical to MATCH but finds **all non-overlapping occurrences** and cuts the sequence around them: the events before a
+match are one sub-sequence, the matched events another, and the events after the last match a third. A result's **piece**
+is the events up to and including a match; the events after the last match are a piece of their own.
 
 ```
 match split <match pattern>
@@ -319,8 +321,8 @@ match split <match pattern>
 After splitting:
 - Each sub-sequence is processed independently.
 - Auto-added sequence dimensions: `split_index` (0-based), `split_count` (total splits).
-- `PREFIX` gets `split_index = 0`.
-- `SUFFIX` covers events between matches and after the last match.
+- A match and the events before it share a `split_index`, the first pair 0; the events after the last match get `split_count`.
+- In the `if` condition, `PREFIX` and `SUFFIX` are all events of the sequence before and after the candidate match.
 - Workflow: find first match → continue from event after match → repeat.
 - `MATCHED` (and a result's `matched` flag) for a split: a `match split` sets no
   `MATCHED` tag on its sub-sequences; the sequence counts as matched when at
@@ -332,13 +334,13 @@ After splitting:
 #### Examples
 
 ```
-// Split before every occurrence of event1
+// Cut at every occurrence of event1: each piece but the last ends with one
 match split event1
 
-// Split where the gap to the previous event exceeds 1 hour. The event after
-// the gap is the match, so it ends the earlier piece
+// Sessionization: pieces end where the next event comes more than 1 hour later.
+// The match is the last event before the gap, so the condition reads SUFFIX[0]
 match split E()
-  if E[0].dt > 1h
+  if SUFFIX[0].dt > 1h
 
 // Split on every event (one sub-sequence per event)
 match split Event()
@@ -789,10 +791,9 @@ Built-ins (read-only):
 match split E(checkout)
 combine checkout_count = SEQ.split_count
 
-// Split where the gap to the previous event exceeds 30 min (the event after
-// the gap ends the earlier piece)
+// Find sessions: pieces end where the next event comes more than 30 min later
 match split E()
-  if E[0].dt > 30min
+  if SUFFIX[0].dt > 30min
 
 // All sequences where a purchase followed a search within 5 minutes
 match Search(search) >> * >> Buy(purchase)

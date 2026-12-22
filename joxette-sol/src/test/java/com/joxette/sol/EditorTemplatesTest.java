@@ -393,10 +393,10 @@ class EditorTemplatesTest {
     /** The examples of docs/sol-specification.md that were corrected, as written there. */
     @ParameterizedTest
     @ValueSource(strings = {
-            "match split E()\n  if E[0].dt > 1h",
+            "match split E()\n  if SUFFIX[0].dt > 1h",
             "match split E(event)\ncombine count_event = SEQ.split_count",
             "match split E(checkout)\ncombine checkout_count = SEQ.split_count",
-            "match split E()\n  if E[0].dt > 30min",
+            "match split E()\n  if SUFFIX[0].dt > 30min",
             "collapse event"})
     void specificationExamplesParse(String query) {
         SolParser.parseProgram(query);

@@ -31,8 +31,8 @@
   },
   {
     "label": "Split sequences on time gap between events",
-    "description": "Split a sequence where the gap between events exceeds 30 minutes. The first event after a gap ends the earlier part.",
-    "sol": "match split E()\nif E[0].dt > 30min"
+    "description": "Sessionize: split a sequence wherever the gap between events exceeds 30 minutes.",
+    "sol": "match split E()\nif SUFFIX[0].dt > 30min"
   },
   {
     "label": "Remove consecutive repeated events",

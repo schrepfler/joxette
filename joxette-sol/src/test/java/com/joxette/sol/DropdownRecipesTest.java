@@ -60,10 +60,9 @@ class DropdownRecipesTest {
         CHECKS.put("Explore before or after a specific event", q ->
                 assertEquals(List.of("a", "event_name"), names(run(q, "a", "event_name", "b"))));
         CHECKS.put("Split sequences on time gap between events", q -> {
-            // gaps of 1, 40 and 1 minutes
-            SolResult r = runAt(q, List.of("a", "b", "c", "d"), 0, 1, 41, 42);
-            // c, the first event after the long gap, is the match: it ends the earlier piece
-            assertEquals(List.of(0, 3), r.pieces().stream().map(SolResult.Piece::from).toList(), r.pieces()::toString);
+            assertPiecesStartAt(List.of(0, 2), q, 0, 1, 41, 42);             // one gap of 40 minutes
+            assertPiecesStartAt(List.of(0, 2, 4), q, 0, 1, 41, 42, 82, 83);  // two
+            assertPiecesStartAt(List.of(0), q, 0, 1, 2, 3);                  // none
         });
         CHECKS.put("Remove consecutive repeated events", q ->
                 assertEquals(List.of("a", "event_name", "b"), names(run(q, "a", "event_name", "event_name", "b"))));
@@ -74,6 +73,12 @@ class DropdownRecipesTest {
             assertTrue(r.matched());
             assertEquals(List.of("event_b"), r.tagEvents("LastTouch").stream().map(Event::name).toList());
         });
+    }
+
+    private static void assertPiecesStartAt(List<Integer> starts, String query, long... minutes) {
+        List<String> names = java.util.Collections.nCopies(minutes.length, "a");
+        SolResult r = runAt(query, names, minutes);
+        assertEquals(starts, r.pieces().stream().map(SolResult.Piece::from).toList(), r.pieces()::toString);
     }
 
     static Stream<String> checked() {
