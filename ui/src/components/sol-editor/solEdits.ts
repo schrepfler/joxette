@@ -115,7 +115,7 @@ const KEYWORDS = new Set([
   'not', 'in', 'between', 'true', 'false', 'start', 'end', 'by', 'as', 'where', 'then', 'else',
 ]);
 const IMPLICIT = new Set(['PREFIX', 'SUFFIX', 'MATCHED', 'SEQ']);
-const RESERVED_DIMS = new Set(['name', 'ts', 'topic', 'partition', 'offset', 'recorded_at', 'key', 'entity_id', 'message_type', 'dt', 'pace']);
+export const RESERVED_DIMS = new Set(['name', 'ts', 'topic', 'partition', 'offset', 'recorded_at', 'key', 'entity_id', 'message_type', 'dt', 'pace']);
 const FUNCTIONS = new Set([
   'after', 'abs', 'all', 'any', 'array_extract', 'array_position', 'array_remove', 'array_to_string', 'avg',
   'ceiling', 'coalesce', 'concat', 'date', 'datepart', 'datetime', 'duration', 'edit_distance', 'flatten',
@@ -145,12 +145,12 @@ function forbiddenName(name: string): boolean {
     || IMPLICIT.has(name) || RESERVED_DIMS.has(name) || FUNCTIONS.has(name);
 }
 
-interface Statement {
+export interface Statement {
   keyword: string;
   toks: Tok[]; // comments removed
 }
 
-function statements(query: string, toks: Tok[]): Statement[] {
+export function statements(query: string, toks: Tok[]): Statement[] {
   const out: Statement[] = [];
   for (const t of toks) {
     if (t.kind === 'comment') continue;
@@ -164,7 +164,7 @@ function statements(query: string, toks: Tok[]): Statement[] {
   return out;
 }
 
-interface PatternEl {
+export interface PatternEl {
   start: number;
   end: number;
   text: string;
@@ -178,7 +178,7 @@ interface PatternEl {
 }
 
 /** Index in `st.toks` where the pattern begins and the `if` that ends it (or length). */
-function patternRange(st: Statement): [number, number] {
+export function patternRange(st: Statement): [number, number] {
   let from = 1;
   if (st.toks[1]?.kind === 'ident' && st.toks[1].text === 'split') from = 2;
   let depth = 0;
@@ -195,7 +195,7 @@ function patternRange(st: Statement): [number, number] {
   return [from, to];
 }
 
-function patternsOf(query: string): PatternEl[][] {
+export function patternsOf(query: string): PatternEl[][] {
   const result: PatternEl[][] = [];
   for (const st of statements(query, scanSol(query))) {
     if (st.keyword !== 'match') continue;
@@ -239,7 +239,7 @@ interface Parsed {
   single: boolean;
 }
 
-const isName = (t: Tok | undefined): t is Tok => t !== undefined && t.kind !== 'punct' && t.kind !== 'comment';
+export const isName = (t: Tok | undefined): t is Tok => t !== undefined && t.kind !== 'punct' && t.kind !== 'comment';
 
 function parseElement(toks: Tok[]): Parsed | null {
   if (toks.length === 1 && toks[0].text === '*') return { gap: true, tag: null, bare: null, anchor: false, single: false };
@@ -679,7 +679,7 @@ function paramLineChange(query: string, line: string): TextChange {
 }
 
 /** A finite number in SOL's only form, digits with a decimal point: without the point it would be an integer. */
-function decimalText(n: number): string {
+export function decimalText(n: number): string {
   const text = String(n);
   const small = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/.exec(text);
   if (small) return `${small[1]}0.${'0'.repeat(Number(small[4]) - 1)}${small[2]}${small[3] ?? ''}`;

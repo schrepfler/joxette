@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { EditorState } from '@codemirror/state'
 import { CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { ensureSyntaxTree } from '@codemirror/language'
-import { declaredParams, detectContext, makeCompletionProvider, OPERATOR_COMPLETIONS, solDiagnostics, solLanguage } from './sol-language'
+import { EditorView } from '@codemirror/view'
+import type { SolFieldHint, SolHints } from '../api/client'
+import { declaredParams, detectContext, makeCompletionProvider, OPERATOR_COMPLETIONS, solDiagnostics, solHintsField, solLanguage } from './sol-language'
 
 describe('detectContext', () => {
   it('wants only event types right after a tag binding paren', () => {
@@ -263,5 +266,266 @@ describe('solDiagnostics', () => {
 describe('declaredParams', () => {
   it('ignores param lines inside text and comments', () => {
     expect(declaredParams("param a = 'x\nparam b = 1'\n// param c = 1\nparam d = 2")).toEqual(['a', 'd'])
+  })
+})
+
+const field = (name: string, kind: SolFieldHint['kind'], present: number, more: Partial<SolFieldHint> = {}): SolFieldHint =>
+  ({ name, kind, indexed: false, present, distinct: 0, values: [], ...more })
+const value = (value: string | number | boolean, count: number) => ({ value, count })
+const HINTS: SolHints = {
+  sampledPerEvent: 200,
+  eventsCut: false,
+  events: [
+    { name: 'checkout', sampled: 200, fields: [
+      field('address.city', 'text', 0.92, { example: 'Zagreb' }),
+      field('plan', 'text', 1, { values: [value('pro', 140), value("O'Brien", 60)] }),
+      field('amount', 'number', 0.996, { values: [value(-5, 2), value(12.5, 90)] }),
+      field('paid', 'boolean', 0.5, { values: [value(true, 99), value(false, 1)] }),
+      field('items', 'list', 0.4),
+      field('items[0].sku', 'text', 0.4, { values: [value('s1', 80)] }),
+      field('rare', 'text', 0.001),
+      field('ix_tier', 'number', 0.8, { indexed: true, values: [value(3, 160)] }),
+      field('ix_header', 'text', 0, { indexed: true }),
+    ] },
+    { name: 'view', sampled: 100, fields: [field('page', 'text', 1), field('plan', 'text', 0.5, { values: [value('pro', 10), value('free', 40)] })] },
+    { name: 'huge', sampled: 0, fields: [] },
+  ],
+}
+const BUILT_IN = ['dt', 'pace', 'name', 'ts', 'topic', 'partition', 'offset', 'recorded_at', 'key', 'entity_id', 'message_type']
+
+describe('hints in completion', () => {
+  const PATHS = ['$.value.old']
+  const provider = makeCompletionProvider(['checkout'], PATHS)
+  const stateOf = (doc: string, hints: SolHints | undefined) => EditorState.create({ doc, extensions: [solHintsField.init(() => hints)] })
+  /** `‸` marks the cursor, else it is at the end. */
+  const complete = (marked: string, hints: SolHints | null = HINTS) => {
+    const at = marked.indexOf('‸') < 0 ? marked.length : marked.indexOf('‸')
+    const doc = marked.slice(0, at) + marked.slice(at + 1)
+    const state = stateOf(doc, hints ?? undefined)
+    return { state, at, result: provider(new CompletionContext(state, at, true)) as CompletionResult | null }
+  }
+  const options = (marked: string, hints?: SolHints | null) => [...complete(marked, hints).result?.options ?? []]
+    .sort((a, b) => (b.boost ?? 0) - (a.boost ?? 0))
+  const fields = (marked: string) => options(marked).filter(o => !BUILT_IN.includes(o.label)).map(o => [o.label, o.detail])
+  /** The document after picking `label` (`shown` when two options have it). */
+  const pick = (marked: string, label: string, shown?: string) => {
+    const { state, at, result } = complete(marked)
+    const option = result?.options.find(o => o.label === label && (shown === undefined || o.displayLabel === shown))
+    if (!result || !option) return null
+    const view = new EditorView({ state })
+    if (typeof option.apply === 'function') option.apply(view, option, result.from, result.to ?? at)
+    else view.dispatch({ changes: { from: result.from, to: result.to ?? at, insert: option.apply ?? option.label } })
+    const text = view.state.doc.toString()
+    view.destroy()
+    return text
+  }
+
+  it("offers the fields of the tag's events, most present first", () => {
+    expect(fields('match A(checkout)\nfilter A[0].')).toEqual([
+      ['plan', 'text · 100%'], ['amount', 'number · 99%'], ['address.city', 'text · 92%'], ['ix_tier', 'number · indexed'],
+      ['paid', 'boolean · 50%'], ['items', 'list · 40%'], ['items[0].sku', 'text · 40%'], ['rare', 'text · <1%'],
+      ['ix_header', 'text · indexed'],
+    ])
+  })
+
+  it.each([
+    ['match A(checkout | view)\nfilter A[0].', ['plan · text · 83%', 'page · text · 33%']],
+    // can't tell which events: every event's fields, one several have once
+    ['match A(^view)\nfilter A[0].', ['plan · text · 83%', 'page · text · 33%']],
+    ['match A(checkout)\nfilter SEQ.', ['plan · text · 83%', 'page · text · 33%']],
+    ['match A(view)\nfilter A[0].', ['page · text · 100%', 'plan · text · 50%']],
+    ['match A(huge)\nfilter A[0].', ['plan · text · 83%', 'page · text · 33%']],
+    ['match A(unseen | view)\nfilter A[0].', ['page · text · 100%', 'plan · text · 50%']],
+  ])('%j', (doc, expected) => {
+    const seen = fields(doc).map(f => f.join(' · '))
+    expect(seen.filter(f => /^(page|plan) /.test(f))).toEqual(expected)
+    expect(new Set(seen).size).toBe(seen.length)
+  })
+
+  it('keeps the built-in fields, and leaves out the names of today', () => {
+    const labels = options('match A(checkout)\nfilter A[0].').map(o => o.label)
+    expect(labels).toEqual(expect.arrayContaining(BUILT_IN))
+    expect(labels).not.toContain('old')
+  })
+
+  it.each<[string, string, string]>([
+    ['match A(checkout) if A.pl', 'plan', 'match A(checkout) if A[0].plan'],
+    ['match A(checkout)\nfilter A.', 'plan', 'match A(checkout)\nfilter A[0].plan'],
+    ['match A(checkout)\nfilter A.address.ci', 'address.city', 'match A(checkout)\nfilter A[0].address.city'],
+    ['match A(checkout)\nfilter A.pl‸ = 1', 'plan', 'match A(checkout)\nfilter A[0].plan = 1'],
+    ['match A(checkout)\nfilter A.d', 'dt', 'match A(checkout)\nfilter A[0].dt'],
+    ['match A(checkout)?\nfilter A.pl', 'plan', 'match A(checkout)?\nfilter A[0].plan'],
+    ['match A(checkout)\nfilter A[-1].pl', 'plan', 'match A(checkout)\nfilter A[-1].plan'],
+    // a function that takes a list
+    ...['sum', 'min', 'max', 'avg', 'any', 'all', 'unique', 'length', 'MAX'].map(fn =>
+      [`match A(checkout)\nfilter ${fn}(A.am`, 'amount', `match A(checkout)\nfilter ${fn}(A.amount`] as [string, string, string]),
+    ['match A(checkout)\nfilter max(abs(A.am', 'amount', 'match A(checkout)\nfilter max(abs(A.amount'],
+    ['match A(checkout)\nfilter sum((A.am', 'amount', 'match A(checkout)\nfilter sum((A.amount'],
+    // one that takes one value, or the condition around it
+    ['match A(checkout)\nfilter lower(A.pl', 'plan', 'match A(checkout)\nfilter lower(A[0].plan'],
+    ['match A(checkout)\nfilter abs(A.am', 'amount', 'match A(checkout)\nfilter abs(A[0].amount'],
+    ['match A(checkout)\nfilter max(A.amount) > A.am', 'amount', 'match A(checkout)\nfilter max(A.amount) > A[0].amount'],
+    ['match A(checkout)\nfilter (A.am', 'amount', 'match A(checkout)\nfilter (A[0].amount'],
+    ['match A(checkout)\nfilter A[0].amount in (1, 2) and A.pl', 'plan', 'match A(checkout)\nfilter A[0].amount in (1, 2) and A[0].plan'],
+    // the right side of `in` is a list
+    ["match A(checkout)\nfilter 'x' in A.pl", 'plan', "match A(checkout)\nfilter 'x' in A.plan"],
+    ["match A(checkout)\nfilter 'x' in (A.pl", 'plan', "match A(checkout)\nfilter 'x' in (A.plan"],
+    ["match A(checkout)\nfilter 1 in abs(A.am", 'amount', 'match A(checkout)\nfilter 1 in abs(A.amount'],
+    ["match A(checkout)\nfilter 'x' in SEQ.pl", 'plan', "match A(checkout)\nfilter 'x' in SEQ.plan"],
+    ['match A(checkout)\nfilter SEQ.pl', 'plan', 'match A(checkout)\nfilter SEQ.plan'],
+    // no condition
+    ['match A(checkout)\nset A.pa', 'pace', 'match A(checkout)\nset A.pace'],
+    ['match A(checkout)\nset A.x = A.am', 'amount', 'match A(checkout)\nset A.x = A.amount'],
+    ['match A(checkout)\nset A.x = if(A.pa', 'paid', 'match A(checkout)\nset A.x = if(A[0].paid'],
+    ['match A(checkout)\ncombine n = A.am', 'amount', 'match A(checkout)\ncombine n = A.amount'],
+  ])('%j + %s', (doc, label, expected) => expect(pick(doc, label)).toBe(expected))
+
+  it.each(['match A(view)+', 'match A(view)*', 'match A(view){2,}', 'match A(view){3}', 'match A(view){,5}'])(
+    'offers the first and the last event of %s', match => {
+      expect(pick(`${match}\nfilter A.pa`, 'page', 'A[0].page')).toBe(`${match}\nfilter A[0].page`)
+      expect(pick(`${match}\nfilter A.pa`, 'page', 'A[-1].page')).toBe(`${match}\nfilter A[-1].page`)
+    })
+  it.each(['match A(view)', 'match A(view)?', 'match A(view){1}', 'match A(view){0,1}'])('offers one form for %s', match => {
+    expect(options(`${match}\nfilter A.pa`).filter(o => o.label === 'page')).toHaveLength(1)
+  })
+
+  const C = 'match A(checkout)\nfilter '
+  it.each([
+    ['A[0].plan = ', "'pro'", '140 of 200', "A[0].plan = 'pro'"],
+    ['A[0].plan = ', "'O''Brien'", '60 of 200', "A[0].plan = 'O''Brien'"],
+    ['A[0].plan != pr', "'pro'", '140 of 200', "A[0].plan != 'pro'"],
+    ["A[0].plan = '‸'", 'pro', '140 of 200', "A[0].plan = 'pro'"],
+    ["A[0].plan = 'O‸", "O'Brien", '60 of 200', "A[0].plan = 'O''Brien'"],
+    ["A[0].plan = 'x‸x' and MATCHED", 'pro', '140 of 200', "A[0].plan = 'pro' and MATCHED"],
+    ["A[0].plan = '‸\nfilter 'a' in SEQ.name", 'pro', '140 of 200', "A[0].plan = 'pro'\nfilter 'a' in SEQ.name"],
+    ['A[-1].plan in (', "'pro'", '140 of 200', "A[-1].plan in ('pro'"],
+    ["A[0].plan in ('x', '‸')", 'pro', '140 of 200', "A[0].plan in ('x', 'pro')"],
+    ["A[0].plan in ('x', ", "'pro'", '140 of 200', "A[0].plan in ('x', 'pro'"],
+    ['A[0].amount = ', '12.5', '90 of 199', 'A[0].amount = 12.5'],
+    ['A[0].amount = -', '-5', '2 of 199', 'A[0].amount = -5'],
+    ['A[0].paid = ', 'true', '99 of 100', 'A[0].paid = true'],
+    ['A[0].items[0].sku = ', "'s1'", '80 of 80', "A[0].items[0].sku = 's1'"],
+    ['A[0].ix_tier = ', '3', '160 of 160', 'A[0].ix_tier = 3'],
+  ])('offers values: %s + %s', (tail, label, detail, expected) => {
+    expect(options(C + tail).find(o => o.label === label)?.detail).toBe(detail)
+    expect(pick(C + tail, label)).toBe(C + expected)
+  })
+
+  it('adds up the counts of several events, most common first', () => {
+    const seen = options('match A(checkout | view)\nfilter A[0].plan = ').filter(o => o.label.startsWith("'"))
+    expect(seen.map(o => [o.label, o.detail])).toEqual([["'pro'", '150 of 250'], ["'O''Brien'", '60 of 250'], ["'free'", '40 of 250']])
+  })
+
+  it.each([
+    'A[0].address.city = ',      // only an example
+    'A.plan = ',                 // a list equals no value
+    'A[0].plan < ', 'A[0].nope = ', 'lower(A[0].plan) = ', "length(A[0].plan, ",
+    'SEQ.plan = ', "1 + A[0].plan = ",
+  ])('offers no values after %s', tail => {
+    expect(options(C + tail).filter(o => /^['\d-].|^true$/.test(o.label))).toEqual([])
+  })
+  it.each(["A[0].address.city = '‸'", "'‸'", "A.plan = '‸'"])('offers nothing inside the quotes of %s', tail => {
+    expect(complete(C + tail).result).toBeNull()
+  })
+  it('offers no values where a field is written', () => {
+    expect(options('match A(checkout)\nset A[0].plan = ').map(o => o.label)).not.toContain("'pro'")
+    expect(options('match A(checkout)\nset x = A[0].plan = ').map(o => o.label)).toContain("'pro'")
+  })
+  it('still offers functions and tags where a value goes', () => {
+    expect(options(C + 'A[0].plan = ').map(o => o.label)).toEqual(expect.arrayContaining(['lower()', 'SEQ']))
+  })
+
+  it('offers the event names of the hints in a pattern, one both lists have once', () => {
+    const labels = options('match A(').map(o => o.label)
+    expect(labels.filter(l => l === 'checkout')).toHaveLength(1)
+    expect(labels).toContain('view')
+  })
+
+  it.each([[null], [{ ...HINTS, events: [] }]])('gives the names of today without hints (%#)', hints => {
+    const labels = (doc: string) => options(doc, hints).map(o => o.label)
+    expect(labels('match A(checkout)\nfilter A[0].')).toEqual(['dt', 'pace', 'old'])
+    expect(options('match A(checkout)\nfilter A.', hints).every(o => typeof o.apply !== 'function')).toBe(true)
+    expect(labels(C + 'A[0].plan = ')).not.toContain("'pro'")
+    expect(labels('match A(')).toEqual(['checkout'])
+  })
+})
+
+describe('hints in notes', () => {
+  const notes = (doc: string, hints: SolHints | null = HINTS, types = ['checkout', 'view', 'huge']) => solDiagnostics(doc, types, [], hints ?? undefined)
+  const A = 'match A(checkout)\nfilter '
+
+  it.each([
+    [A + 'A[0].plna = 1', 'A[0].plna', "'plna' not seen in the 200 recent checkout messages"],
+    [A + 'max(A.plna) > 1', 'A.plna', "'plna' not seen in the 200 recent checkout messages"],
+    [A + 'A[0].address.street = 1', 'A[0].address.street', "'address.street' not seen in the 200 recent checkout messages"],
+    ['match A(checkout | view)\nfilter A[0].nope = 1', 'A[0].nope', "'nope' not seen in the 200 recent checkout and 100 recent view messages"],
+  ])('%s', (doc, text, message) => {
+    const [d, ...rest] = notes(doc)
+    expect(rest).toEqual([])
+    expect(doc.slice(d.from, d.to)).toBe(text)
+    expect(d).toMatchObject({ severity: 'info', message })
+  })
+
+  it.each([
+    'A[0].plan = 1', 'A[0].address = 1', 'A[0].items[3].sku = 1', 'A[0].items[0].other = 1', 'A[-1].ix_other = 1', 'A[0].split_index = 1',
+    'A[0].key.x = 1', 'A[0].dt > 1s', 'SEQ.nope = 1', 'PREFIX[0].nope = 1', 'B[0].nope = 1', "A[0].plan = 'A[0].nope' // A[0].nope",
+  ])('says nothing about %s', tail => expect(notes(A + tail)).toEqual([]))
+
+  it.each([
+    'match A(checkout | view)\nfilter A[0].page = 1',          // some event has it
+    'match A(checkout | huge)\nfilter A[0].nope = 1',          // no message of one was read
+    'match checkout\nfilter checkout[0].nope = 1',
+    'match A(checkout)\nset A.nope = 1\nfilter A[0].nope = 1',
+    'match A(checkout)\nset nope = 1\nfilter A[0].nope.deep = 1',
+    'match A(checkout)\nreplace A with A dims foo = 1, A.nope = 2\nfilter A[0].nope = A[0].foo',
+    'match A(checkout)\ncombine n = 1, nope = 2\nfilter A[0].nope = 1',
+  ])('says nothing in %j', doc => expect(notes(doc)).toEqual([]))
+
+  it('says nothing about an event the hints leave out, or one with more fields than they list', () => {
+    const doc = 'match A(checkout | other)\nfilter A[0].nope = 1'
+    expect(notes(doc, { ...HINTS, eventsCut: true }, ['checkout', 'other'])).toEqual([])
+    const full = Array.from({ length: 100 }, (_, i) => field(`f${i}`, 'text', 1))
+    expect(notes(A + 'A[0].nope = 1', { ...HINTS, events: [{ name: 'checkout', sampled: 9, fields: full }] })).toEqual([])
+  })
+
+  it.each([
+    ["A.plan = 'pro'", 'A.plan', "A[0].plan = 'pro'"],
+    ["A.plan != 'pro' and MATCHED", 'A.plan', "A[0].plan != 'pro' and MATCHED"],
+    ["not ('pro' = A.plan)", 'A.plan', "not ('pro' = A[0].plan)"],
+    ['A.address.city = $city', 'A.address.city', 'A[0].address.city = $city'],
+    ['A.amount = -5', 'A.amount', 'A[0].amount = -5'],
+    ['A.dt = 5 min or MATCHED', 'A.dt', 'A[0].dt = 5 min or MATCHED'],
+  ])('a list equals no value: %s', (tail, text, fixed) => {
+    const doc = A + tail
+    const [d, ...rest] = notes(doc)
+    expect(rest).toEqual([])
+    expect(doc.slice(d.from, d.to)).toBe(text)
+    expect(d.severity).toBe('info')
+    expect(d.message).toBe(`${text} is a list and never equals one value; use ${text.replace('A.', 'A[0].')}`)
+    const view = new EditorView({ state: EditorState.create({ doc }) })
+    d.actions![0].apply(view, d.from, d.to)
+    expect(view.state.doc.toString()).toBe(A + fixed)
+    view.destroy()
+  })
+
+  it.each([
+    "A[0].plan = 'pro'", "'pro' in A.plan", 'A.amount > 5', 'max(A.amount) = 5', "any(A.plan = 'pro')", 'A.plan = A.plan',
+    'A.plan = unique(A.plan)', "SEQ.plan = 'pro'", "B.plan = 'pro'", "'x' in (A.plan)", 'A.plan = ', 'A[0:2].plan = 1',
+  ])('no such note for %s', tail => expect(notes(A + tail)).toEqual([]))
+  it('no such note where a field is written', () => {
+    expect(notes("match A(checkout)\nset A.plan = 'pro'")).toEqual([])
+  })
+
+  it.each([null, { ...HINTS, events: [] }])('no notes without hints (%#)', hints => {
+    expect(notes(A + "A[0].plna = 1 and A.plan = 'pro'", hints)).toEqual([])
+  })
+
+  const unknown = (doc: string, types: string[], hints?: SolHints) => notes(doc, hints, types).filter(d => d.severity === 'warning')
+  it('knows the event names of the hints', () => {
+    expect(unknown('match view >> checkout', ['checkout'], HINTS)).toEqual([])
+    expect(unknown('match view >> nope', [], HINTS)).toHaveLength(1)
+    expect(unknown('match view >> nope', ['checkout'], { ...HINTS, eventsCut: true })).toHaveLength(1)
+    // more events than listed, and nothing else to judge by
+    expect(unknown('match view >> nope', [], { ...HINTS, eventsCut: true })).toEqual([])
   })
 })

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  cassettesApi, streamsApi, type CreateStreamRequest, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
+  cassettesApi, streamsApi, type CreateStreamRequest, type SolHints, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
 } from '../../api/client'
 import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
@@ -47,6 +47,10 @@ export const SOL_URL_DEBOUNCE_MS = 300
 /** Preview requests per query object without a user scroll (the first page included) before "Keep scanning". */
 export const AUTO_REQUESTS = 4
 export const SOL_OMITTED = 'Query too long to keep in the link — a refresh reverts to the saved query'
+/** Field hints are asked again after this long. */
+const HINTS_KEPT_MS = 10 * 60_000
+/** A new stream over a type without message types waits this long for the hints' event names (a first answer takes about 3 s). */
+export const HINTS_WAIT_MS = 4000
 /** sessionStorage key of the rows' scroll offset for one editor URL. */
 export const scrollKey = (pathAndSearch: string) => `sol-preview-scroll:${pathAndSearch}`
 
@@ -78,9 +82,9 @@ export function samePath(from: SolSunburstNode, id: number, to: SolSunburstNode)
   return cur?.id ?? null
 }
 
-/** A new stream's SOL: the first two message types, else placeholders. */
-export function defaultStreamSol(messageTypes: string[]): string {
-  const [a, b] = messageTypes.length >= 2 ? messageTypes.map(patternEvent) : ['event_a', 'event_b']
+/** A new stream's SOL: the first two event names, else placeholders. */
+export function defaultStreamSol(events: string[]): string {
+  const [a, b] = events.length >= 2 ? events.map(patternEvent) : ['event_a', 'event_b']
   return `match ${a} >> * >> ${b}\nfilter MATCHED`
 }
 
@@ -91,6 +95,9 @@ function lineCol(text: string, position: number): string {
   const col = pos - (text.lastIndexOf('\n', pos - 1) + 1) + 1
   return `${line}:${col}`
 }
+
+const hintsKey = (entityType: string, from?: string | null, to?: string | null) => ['sol-hints', entityType, from ?? null, to ?? null]
+const eventNames = (hints: SolHints | undefined) => hints?.events.map((e) => e.name) ?? []
 
 type StreamWithTransform = StreamDefinition & { transform?: unknown[] | null }
 
@@ -115,7 +122,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
    * types are cached (Back to the editor), so the cached preview renders without waiting for the debounce. */
   const [defaultText, setDefaultText] = useState<string | null>(() => {
     const types = stream ? undefined : qc.getQueryData<string[]>(['entity-message-types', entityType])
-    return types ? defaultStreamSol(types) : null
+    if (!types || types.length > 0) return types ? defaultStreamSol(types) : null
+    const hints = qc.getQueryData<SolHints>(hintsKey(entityType))
+    return hints ? defaultStreamSol(eventNames(hints)) : null
   })
   // A `sol` in the URL wins over the saved query (a draft kept across refresh, or a shared link).
   const [text, setText] = useState<string | null>(() => url.sol ?? (stream ? stream.sol ?? '' : defaultText))
@@ -165,19 +174,34 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     queryKey: ['entity-sol-fields', entityType],
     queryFn: () => cassettesApi.getEntitySolFields(entityType),
   })
+  const source = stream?.source ?? null
+  // Optional: completion and notes do without them, so a failure (often a 503: too slow) is neither shown nor retried.
+  const hintsQuery = useQuery({
+    queryKey: hintsKey(entityType, source?.from, source?.to),
+    queryFn: ({ signal }) => cassettesApi.solHints(entityType, { from: source?.from ?? undefined, to: source?.to ?? undefined }, signal),
+    staleTime: HINTS_KEPT_MS, gcTime: HINTS_KEPT_MS, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  })
 
-  // A new stream starts from the entity type's message types once they are known (or failed to load).
+  // A new stream starts from the entity type's message types once they are known (or failed to load); without any, its
+  // events are named by topic, which the hints know. They are waited for only so long and never replace a text.
   const typesSettled = typesQuery.isSuccess || typesQuery.isError
+  const byTopic = text === null && typesSettled && !typesQuery.data?.length
+  const [waited, setWaited] = useState(false)
   useEffect(() => {
-    if (text === null && typesSettled) {
-      const d = defaultStreamSol(typesQuery.data ?? [])
+    if (!byTopic) return
+    const t = setTimeout(() => setWaited(true), HINTS_WAIT_MS)
+    return () => clearTimeout(t)
+  }, [byTopic])
+  const namesSettled = typesSettled && (!byTopic || waited || hintsQuery.isSuccess || hintsQuery.isError)
+  useEffect(() => {
+    if (text === null && namesSettled) {
+      const d = defaultStreamSol(byTopic ? eventNames(hintsQuery.data) : typesQuery.data ?? [])
       setDefaultText(d)
       setText(d)
     }
-  }, [text, typesSettled, typesQuery.data])
+  }, [text, namesSettled, byTopic, typesQuery.data, hintsQuery.data])
 
   const query = text ?? ''
-  const source = stream?.source ?? null
 
   // The text goes in the URL unless it is the saved (or generated) query, 300 ms after the last change (browsers throttle
   // history.replaceState: Safari throws past 100 calls in 10 s). A changed text is a new query object: the selected
@@ -730,7 +754,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             : <div style={{ flex: 'none' }}>
                 <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={run}
                   serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
-                  messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data} tagColors={tagColors} minHeight={160} />
+                  messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data}
+                  hints={hintsQuery.data} tagColors={tagColors} minHeight={160} />
               </div>}
           <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
             changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}

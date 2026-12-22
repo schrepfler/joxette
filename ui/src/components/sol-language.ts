@@ -10,6 +10,7 @@
  *       · General                     → keywords + snippets + all of the above
  *   - Function signature tooltips when cursor is inside a function call
  *   - Live syntax linting (balanced brackets, unknown names)
+ *   - With field hints ({@link setSolHints}): each event's own fields and values, and notes (see `sol-hints.ts`)
  */
 
 import { StreamLanguage, LanguageSupport } from '@codemirror/language'
@@ -21,7 +22,9 @@ import {
 } from '@codemirror/autocomplete'
 import { linter, type Diagnostic } from '@codemirror/lint'
 import { hoverTooltip, type Tooltip } from '@codemirror/view'
-import type { SolIndexField } from '../api/client'
+import { StateEffect, StateField, type EditorState } from '@codemirror/state'
+import type { SolHints, SolIndexField } from '../api/client'
+import { hintNotes, hintedFields, hintedValues, usableHints } from './sol-hints'
 import { eventTextStart, inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
@@ -123,6 +126,16 @@ const solStreamLanguage = StreamLanguage.define<{ inString: boolean }>({
   },
 })
 
+// ── Field hints ────────────────────────────────────────────────────────────────
+
+/** Replaces the hints. They live in the state, so an arrival touches neither the text, the cursor, the history nor an open list. */
+export const setSolHints = StateEffect.define<SolHints | undefined>()
+export const solHintsField = StateField.define<SolHints | undefined>({
+  create: () => undefined,
+  update: (hints, tr) => tr.effects.reduce((h, e) => (e.is(setSolHints) ? e.value : h), hints),
+})
+const hintsOf = (state: EditorState) => usableHints(state.field(solHintsField, false))
+
 // ── Context detection ──────────────────────────────────────────────────────────
 
 type CursorCtx =
@@ -133,10 +146,11 @@ type CursorCtx =
   | 'param-ref'       // after `$` — wants declared `param` names
   | 'general'         // anywhere else
 
-/** Offset after the dot of the tag whose field ends `text` (`A[0].address.ci` → the `a`), or null. */
-function tagFieldStart(text: string): number | null {
-  const m = /(?<![\w.])((?:[A-Z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\.)(?:\w|\.|\[-?\d*\])*$/.exec(text)
-  return m && !inPattern(text, m.index) ? m.index + m[1].length : null
+/** The tag whose field ends `text` (`A[0].address.ci`), and where the field starts (its `a`), or null. */
+function openTagField(text: string): { tag: string; tagStart: number; tagEnd: number; index: string | null; start: number } | null {
+  const m = /(?<![\w.])(([A-Z][A-Za-z0-9_]*)\s*(?:\[([^\]]*)\])?\s*\.)(?:\w|\.|\[-?\d*\])*$/.exec(text)
+  if (!m || inPattern(text, m.index)) return null
+  return { tag: m[2], tagStart: m.index, tagEnd: m.index + m[2].length, index: m[3] ?? null, start: m.index + m[1].length }
 }
 
 export function detectContext(beforeCursor: string): CursorCtx {
@@ -147,7 +161,7 @@ export function detectContext(beforeCursor: string): CursorCtx {
   if (/\$\w*$/.test(text)) return 'param-ref'
 
   // Dot after an implicit tag or capitalised tag name → field access
-  if (tagFieldStart(text) !== null) return 'tag-field'
+  if (openTagField(text)) return 'tag-field'
 
   // Inside a tag's binding parens — e.g. `B(` or `B(foot` — wants only event types
   if (/(?:>>|\||match(?:\s+split)?)\s+[A-Za-z_][A-Za-z0-9_]*\(\s*[\w.]*$/.test(text)) {
@@ -256,9 +270,11 @@ function enclosing(doc: string, pos: number): Tok | undefined {
 
 export function makeCompletionProvider(messageTypes: string[], fieldPaths: string[], indexFields: SolIndexField[] = []) {
   // Build completions from live data
-  const typeCompletions: Completion[] = messageTypes.map(name => ({
-    label: name, type: 'variable', detail: 'event type', boost: 3, apply: patternEvent(name),
-  }))
+  const typesWith = (hints: SolHints | undefined): Completion[] =>
+    [...new Set([...messageTypes, ...hints?.events.map(e => e.name) ?? []])].map(name => ({
+      label: name, type: 'variable', detail: 'event type', boost: 3, apply: patternEvent(name),
+    }))
+  let types = { hints: undefined as SolHints | undefined, completions: typesWith(undefined) }
 
   // Payload fields after a tag's dot: `orderId`, `address.city`. SOL has no `$.` paths.
   const fieldCompletions: Completion[] = fieldPaths
@@ -274,10 +290,16 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
 
   return (ctx: CompletionContext): CompletionResult | null => {
     const doc = ctx.state.doc.toString()
+    const hints = hintsOf(ctx.state)
+    if (types.hints !== hints) types = { hints, completions: typesWith(hints) }
+    const typeCompletions = types.completions
     const within = enclosing(doc, ctx.pos)
     if (within) {
-      // Inside quotes only an event name of a pattern is completed.
-      if (within.kind !== 'string' || !inPattern(doc, within.start) || messageTypes.length === 0) return null
+      // Inside quotes only an event name of a pattern, or the value of a field with hints, is completed.
+      if (within.kind !== 'string') return null
+      const quoted = inPattern(doc, within.start) ? typeCompletions
+        : hints ? hintedValues(hints, doc, within.start + 1, true)?.options ?? [] : []
+      if (quoted.length === 0) return null
       // A closed name is replaced up to its closing quote, unless what follows the cursor looks like the query
       // going on: then this name's quote is missing and the one found opens another text.
       const closed = !within.unclosed && !/[\n>|,()^[\]{}=]/.test(doc.slice(ctx.pos, within.end - 1))
@@ -285,7 +307,7 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
       return {
         from: within.start + 1,
         to: closed ? within.end - 1 : ctx.pos,
-        options: typeCompletions.map(c => ({ ...c, apply: solString(c.label).slice(1, -1) + close })),
+        options: quoted.map(c => ({ ...c, apply: solString(c.label).slice(1, -1) + close })),
         validFor: /^[^']*$/,
       }
     }
@@ -303,6 +325,8 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
       offerTypes = /[\s>|,(^]/.test(doc[(word?.from ?? ctx.pos) - 1])
     }
 
+    let tagFields: Completion[] | null = null
+    let valueOptions: Completion[] = []
     let from  = word?.from ?? ctx.pos
     let text  = word?.text ?? ''
     const before = doc.slice(0, ctx.pos)
@@ -319,8 +343,18 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     }
     if (ctxKind === 'tag-field') {
       // complete the whole path after the tag's dot (`address.ci`), not the `Tag.` run
-      from = /\s$/.test(before) ? ctx.pos : tagFieldStart(maskSol(before))!
+      const open = openTagField(maskSol(before).trimEnd())!
+      from = /\s$/.test(before) ? ctx.pos : open.start
       text = before.slice(from)
+      if (hints) tagFields = hintedFields(hints, doc, { ...open, from }, TIMING_COMPLETIONS)
+    } else if (hints) {
+      const values = hintedValues(hints, doc, ctx.pos)
+      if (values) {
+        const typed = before.slice(values.from).toLowerCase()
+        valueOptions = values.options.filter(c => c.label.toLowerCase().includes(typed))
+        // `-` is in no word: a negative number is replaced from its sign
+        if (values.from < from) return valueOptions.length ? { from: values.from, options: valueOptions, validFor: /^-[\d.]*$/ } : null
+      }
     }
 
     let pool: Completion[]
@@ -332,7 +366,7 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
         pool = typeCompletions
         break
       case 'tag-field':
-        pool = [...TIMING_COMPLETIONS, ...indexFieldCompletions, ...fieldCompletions]
+        pool = tagFields ?? [...TIMING_COMPLETIONS, ...indexFieldCompletions, ...fieldCompletions]
         break
       case 'expression':
         pool = [...indexFieldCompletions, ...FUNCTION_COMPLETIONS, ...TAG_COMPLETIONS, ...OPERATOR_COMPLETIONS]
@@ -352,9 +386,9 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     }
 
     if (!offerTypes) pool = pool.filter(c => !typeCompletions.includes(c))
-    const filtered = text
+    const filtered = [...valueOptions, ...text
       ? pool.filter(c => c.label.toLowerCase().includes(text.toLowerCase()))
-      : pool
+      : pool]
 
     if (filtered.length === 0) return null
     return { from, options: filtered, validFor: /^[\w$.]*$/ }
@@ -401,8 +435,11 @@ function makeSigTooltip() {
 // ── Linter ─────────────────────────────────────────────────────────────────────
 
 /** Local diagnostics: unbalanced brackets and names the sampled data doesn't have. */
-export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: string[]): Diagnostic[] {
-  const typeSet  = new Set(messageTypes.map(t => t.toLowerCase()))
+export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: string[], sampled?: SolHints): Diagnostic[] {
+  const hints = usableHints(sampled)
+  const typeSet  = new Set([...messageTypes, ...hints?.events.map(e => e.name) ?? []].map(t => t.toLowerCase()))
+  // hints that left events out can't tell that a name is unknown
+  const typesKnown = messageTypes.length > 0 || (hints !== undefined && !hints.eventsCut)
   const fieldSet = new Set(fieldPaths)
   const diagnostics: Diagnostic[] = []
 
@@ -426,7 +463,7 @@ export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: 
   }
 
   // 2. Unknown event type names in MATCH patterns (only if we have real data)
-  if (typeSet.size > 0) {
+  if (typesKnown) {
     for (const t of patternEventTokens(doc)) {
       const name = unquoted(t)
       if (t.unclosed || typeSet.has(name.toLowerCase())) continue
@@ -455,7 +492,7 @@ export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: 
     }
   }
 
-  return diagnostics
+  return hints ? [...diagnostics, ...hintNotes(doc, hints)] : diagnostics
 }
 
 // ── Public factory ─────────────────────────────────────────────────────────────
@@ -467,6 +504,8 @@ export interface SolLanguageOptions {
   fieldPaths?: string[]
   /** `ix_` index fields of the entity type */
   indexFields?: SolIndexField[]
+  /** What sampled messages look like, as known now; {@link setSolHints} replaces it. */
+  hints?: SolHints
 }
 
 export function solLanguage(opts: SolLanguageOptions = {}): LanguageSupport {
@@ -475,13 +514,16 @@ export function solLanguage(opts: SolLanguageOptions = {}): LanguageSupport {
   const indexFields  = opts.indexFields  ?? []
 
   return new LanguageSupport(solStreamLanguage, [
+    solHintsField.init(() => opts.hints),
     autocompletion({
       override: [makeCompletionProvider(messageTypes, fieldPaths, indexFields)],
       activateOnTyping: true,
       maxRenderedOptions: 30,
     }),
     makeSigTooltip(),
-    linter(view => solDiagnostics(view.state.doc.toString(), messageTypes, fieldPaths), { delay: 400 }),
+    linter(view => solDiagnostics(view.state.doc.toString(), messageTypes, fieldPaths, hintsOf(view.state)), {
+      delay: 400, needsRefresh: u => u.transactions.some(t => t.effects.some(e => e.is(setSolHints))),
+    }),
   ])
 }
 

@@ -4,7 +4,9 @@ import { createRef, type MutableRefObject } from 'react'
 import { render, screen, waitFor, act, cleanup } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
 import { undo } from '@codemirror/commands'
+import { acceptCompletion, completionStatus, currentCompletions, startCompletion } from '@codemirror/autocomplete'
 import { forEachDiagnostic } from '@codemirror/lint'
+import type { SolHints } from '../api/client'
 import { SolEditor, type SolEditorHandle, type SolServerError } from './SolEditor'
 
 // jsdom lacks layout APIs CodeMirror measures with
@@ -81,5 +83,69 @@ describe('SolEditor tag colours', () => {
     render(<SolEditor value={doc} onChange={() => {}} tagColors={{ 'orders.events': color, A: color, "it's": color }} />)
     const marked = [...screen.getByTestId('sol-editor').querySelectorAll('.cm-line [style*="border-bottom"]')].map(e => e.textContent)
     expect(marked).toEqual(['orders.events', 'A', "it''s", 'A'])
+  })
+})
+
+describe('SolEditor hints', () => {
+  const HINTS: SolHints = {
+    sampledPerEvent: 200, eventsCut: false,
+    events: [{ name: 'home', sampled: 200, fields: [
+      { name: 'plan', kind: 'text', indexed: false, present: 1, distinct: 1, values: [{ value: 'pro', count: 200 }] },
+    ] }],
+  }
+  const START = 'match A(home)\nfilter A.'
+  const noop = () => {}
+  const TYPES = ['home']
+  const el = (hints?: SolHints) => <SolEditor value={START} onChange={noop} messageTypes={TYPES} fieldPaths={['$.value.old']} hints={hints} />
+  const typeAtEnd = (text: string) => act(() => {
+    const at = view().state.doc.length
+    view().dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, userEvent: 'input.type' })
+  })
+  const labels = () => currentCompletions(view().state).map(c => c.label)
+
+  it('arriving, changing or failing, they keep the text, the cursor, the undo history and an open list', async () => {
+    const { rerender } = render(el())
+    act(() => view().focus())
+    typeAtEnd('o')
+    await waitFor(() => expect(completionStatus(view().state)).toBe('active'))
+    const [before, open] = [view(), labels()]
+    expect(open).toEqual(['old'])
+    for (const hints of [HINTS, { ...HINTS, eventsCut: true }, undefined, HINTS]) {
+      rerender(el(hints))
+      expect(view()).toBe(before)
+      expect(view().state.doc.toString()).toBe(`${START}o`)
+      expect(view().state.selection.main.head).toBe(START.length + 1)
+      expect(completionStatus(view().state)).toBe('active')
+      expect(labels()).toEqual(open)
+    }
+    act(() => { undo(view()) })
+    expect(view().state.doc.toString()).toBe(START)
+  })
+
+  it('are used by the next completion, and a pick is one undo step', async () => {
+    const { rerender } = render(el())
+    rerender(el(HINTS))
+    act(() => { view().focus(); view().dispatch({ selection: { anchor: START.length } }) })
+    typeAtEnd('pl')
+    act(() => { startCompletion(view()) })
+    await waitFor(() => expect(labels()).toEqual(['plan']))
+    await new Promise(r => setTimeout(r, 100)) // CodeMirror ignores Enter just after a list opens
+    act(() => { acceptCompletion(view()) })
+    expect(view().state.doc.toString()).toBe('match A(home)\nfilter A[0].plan')
+    expect(view().state.selection.main.head).toBe(view().state.doc.length)
+    act(() => { undo(view()) })
+    expect(view().state.doc.toString()).toBe(`${START}pl`)
+  })
+
+  it('survive a rebuild of the editor, and their notes come and go with them', async () => {
+    const value = 'match A(home)\nfilter A[0].nope = 1'
+    const page = (hints: SolHints | undefined, dark: boolean) => <SolEditor value={value} onChange={noop} messageTypes={TYPES} hints={hints} dark={dark} />
+    const { rerender } = render(page(undefined, false))
+    rerender(page(HINTS, false))
+    await waitFor(() => expect(diagnostics()).toMatchObject([{ severity: 'info' }]), { timeout: 3000 })
+    rerender(page(HINTS, true))
+    await waitFor(() => expect(diagnostics()).toMatchObject([{ severity: 'info' }]), { timeout: 3000 })
+    rerender(page(undefined, true))
+    await waitFor(() => expect(diagnostics()).toEqual([]), { timeout: 3000 })
   })
 })

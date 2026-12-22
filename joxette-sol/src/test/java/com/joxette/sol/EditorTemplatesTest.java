@@ -13,15 +13,20 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -240,5 +245,112 @@ class EditorTemplatesTest {
     void renamedTagsWorkInListsAndNestedFields() {
         SolResult r = run("match Step('home' | 'x.A') >> *\nfilter Step[0].name in ('home', Step[-1].address.city)");
         assertEquals(NAMES.size(), r.sequence().events().size());
+    }
+
+    /** Two checkouts around a view, with what the field hints would list. */
+    private static SolResult runOnPayloads(String query) {
+        List<String> names = List.of("checkout", "view", "checkout");
+        List<String> values = List.of(
+                """
+                {"plan":"free","note":"x","amount":1,"small":0.5,"neg":3,"big":1,"paid":false,"day":"2026-11-30",
+                 "address":{"city":"Split"},"items":[{"sku":"s0"}]}""",
+                "{\"page\":\"home\"}",
+                """
+                {"plan":"pro","note":"O'Brien","amount":12.0,"small":0.0000015,"neg":-5,"big":9007199254740993,"paid":true,
+                 "day":"2026-12-01","address":{"city":"Zagreb"},"items":[{"sku":"s1"}]}""");
+        List<Map<String, Object>> index = List.of(Map.of("ix_tier", 1L), Map.of(), Map.of("ix_tier", 3L));
+        List<EntityRecord> records = new ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            String value = Base64.getUrlEncoder().encodeToString(values.get(i).getBytes(StandardCharsets.UTF_8));
+            records.add(new EntityRecord("e1", names.get(i), "t", 0, i,
+                    Instant.ofEpochSecond(i), Instant.ofEpochSecond(i), null, value, List.of()));
+        }
+        return SolEngine.execute(SolParser.parseProgram(query).bind(Map.of()),
+                EntityRecordAdapter.toSequence("e1", records, index));
+    }
+
+    /** What picking a field and a value writes (ui/.../sol-hints.ts), true for the last checkout only. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "A[0].plan = 'pro'",                    // a text
+            "A[0].note = 'O''Brien'",               // with a quote
+            "A[0].plan != 'free'",
+            "A[0].plan in ('other', 'pro')",
+            "A[0].amount = 12",                     // JSON's 12.0
+            "A[0].amount in (12, 13)",
+            "A[0].small = 0.0000015",               // never with an exponent
+            "A[0].neg = -5",
+            "A[0].neg in (-5)",
+            "A[0].big = 9007199254740993",          // sent as a text, written as a number
+            "A[0].paid = true",
+            "A[0].day = '2026-12-01'",
+            "A[0].address.city = 'Zagreb'",         // a nested field
+            "A[0].items[0].sku = 's1'",             // the first element of a list
+            "A[0].ix_tier = 3",                     // an index field
+            "A[0].name = 'checkout' and A[0].amount > 5",   // a built-in one
+    })
+    void suggestedComparisonsMatchTheEventWithThatValue(String condition) {
+        String last = "match A(checkout) >> end";
+        String first = "match start >> A(checkout)";
+        for (String query : List.of("%s if " + condition + "\nfilter MATCHED", "%s\nfilter " + condition)) {
+            assertEquals(3, runOnPayloads(query.formatted(last)).sequence().events().size(), query);
+            assertEquals(0, runOnPayloads(query.formatted(first)).sequence().events().size(), query);
+        }
+    }
+
+    /** An element that can match several events: its first and its last one, and what takes its whole list. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "A[0].plan = 'free'        | true",
+            "A[-1].plan = 'pro'        | true",
+            "A[-1].plan = 'free'       | false",
+            "max(A.amount) = 12        | true",
+            "sum(A.amount) = 13        | true",
+            "max(abs(A.neg)) = 5       | true",
+            "'pro' in A.plan           | true",
+            "'pro' in (A.plan)         | true",
+            "'pro' in SEQ.plan         | true",
+            "'nope' in A.plan          | false",
+            // the note: a list equals no value
+            "A.plan = 'pro'            | false",
+            "A.amount = 12             | false"})
+    void suggestedFormsOverSeveralEvents(String condition, boolean kept) {
+        // `replace` drops the view between the two, so that one element takes both
+        SolResult r = runOnPayloads("match V(view)\nreplace V with null\nmatch A(checkout)+\nfilter " + condition);
+        assertEquals(kept ? 2 : 0, r.sequence().events().size());
+    }
+
+    /**
+     * Which functions keep `A.amount` a list when the editor completes it: `list` answer for a list only, `both` give a
+     * list for a list and a value for a value, `one` answer for a value only (LIST_FUNCTIONS and ELEMENTWISE_FUNCTIONS).
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "sum(%s), list", "min(%s), list", "max(%s), list", "avg(%s), list", "any(%s), list", "all(%s), list",
+            "unique(%s), list", "length(%s), list",
+            "abs(%s), both", "is_nan(%s), both", "is_inf(%s), both", "'least(%s, 5)', both", "'greatest(%s, 5)', both",
+            "coalesce(%s), both",
+            "lower(%s), one", "upper(%s), one", "strlen(%s), one"})
+    void functionsThatTakeAList(String call, String takes) {
+        String field = takes.equals("one") ? "plan" : "amount";
+        SolResult r = runOnPayloads("match A(checkout) >> *\nset many = " + call.formatted("A." + field)
+                + "\nset one = " + call.formatted("A[0]." + field));
+        Object many = r.sequence().dim("many");
+        Object one = r.sequence().dim("one");
+        switch (takes) {
+            case "list" -> {
+                assertNotNull(many);
+                assertNull(one);
+            }
+            case "both" -> {
+                assertInstanceOf(List.class, many);
+                assertNotNull(one);
+                assertFalse(one instanceof List, String.valueOf(one));
+            }
+            default -> {
+                assertNull(many);
+                assertNotNull(one);
+            }
+        }
     }
 }

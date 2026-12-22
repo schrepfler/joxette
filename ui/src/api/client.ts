@@ -266,30 +266,57 @@ export interface SolIndexField {
   topics: string[]
 }
 
+/** A value and how many sampled messages have it. An integer beyond 2^53 - 1 is a text. */
+export interface SolHintValue { value: string | number | boolean; count: number }
+
+/** One field of an event's newest messages. */
+export interface SolFieldHint {
+  /** What follows `A[0].` in SOL. */
+  name: string
+  kind: 'text' | 'number' | 'boolean' | 'date' | 'list' | 'mixed'
+  indexed: boolean
+  /** Share of the sampled messages with the field; 0 = not known from the sample (an index field of a header or the key). */
+  present: number
+  distinct: number
+  /** The most common values, when there are few. */
+  values: SolHintValue[]
+  example?: string
+  min?: string | number
+  max?: string | number
+}
+
+/** What the newest messages of each event look like: a sample, so a field that isn't there may still exist. */
+export interface SolHints {
+  sampledPerEvent: number
+  events: { name: string; sampled: number; fields: SolFieldHint[] }[]
+  /** There are more events than listed. */
+  eventsCut: boolean
+}
+
+/** `send(requestId)`, stopped on the server too when `signal` aborts before the response arrives. */
+async function cancellable(signal: AbortSignal | undefined, send: (requestId: string | null) => Promise<Response>): Promise<Response> {
+  if (!signal) return send(null)
+  const id = crypto.randomUUID()
+  const onAbort = () => cancelOnServer(id)
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await send(id)
+  } finally {
+    // the response (or a failure) has arrived: nothing left to cancel
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 async function postSolScan<T>(
   entityType: string, endpoint: 'sol-examples' | 'sol-groups', body: object, signal?: AbortSignal,
 ): Promise<T> {
-  let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/${endpoint}`
-  // with a signal the request carries an id, and aborting it before the response arrives stops it on the server too
-  let onAbort: (() => void) | null = null
-  if (signal) {
-    const id = crypto.randomUUID()
-    href += `?${REQUEST_ID_PARAM}=${id}`
-    onAbort = () => cancelOnServer(id)
-    signal.addEventListener('abort', onAbort, { once: true })
-  }
-  let res: Response
-  try {
-    res = await fetch(href, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal,
-    })
-  } finally {
-    // the response (or a failure) has arrived: nothing left to cancel
-    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
-  }
+  const href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/${endpoint}`
+  const res = await cancellable(signal, (id) => fetch(id ? `${href}?${REQUEST_ID_PARAM}=${id}` : href, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  }))
   if (!res.ok) throw await problemFrom(res)
   return res.json() as Promise<T>
 }
@@ -857,6 +884,15 @@ export const cassettesApi = {
   getEntitySolFields: (entityType: string) =>
     request<{ indexFields: SolIndexField[] }>(`/cassettes/entities/${encodeURIComponent(entityType)}/sol-fields`)
       .then(r => r.indexFields ?? []),
+
+  /** Fields and common values of each event's newest messages in the window; may answer 503 when it takes too long. */
+  solHints: async (entityType: string, window: { from?: string; to?: string }, signal?: AbortSignal): Promise<SolHints> => {
+    const path = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-hints`
+    const res = await cancellable(signal, (id) =>
+      fetch(path + buildQuery({ from: window.from, to: window.to, [REQUEST_ID_PARAM]: id }), { signal }))
+    if (!res.ok) throw await problemFrom(res)
+    return res.json() as Promise<SolHints>
+  },
 
   getTopicMessageTypes: (topic: string, limit = 500) =>
     request<{ messageTypes: string[] }>(`/cassettes/topics/${encodeURIComponent(topic)}/message-types?limit=${limit}`)

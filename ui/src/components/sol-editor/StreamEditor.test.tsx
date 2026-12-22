@@ -4,10 +4,10 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { undo } from '@codemirror/commands'
-import { cassettesApi, streamsApi, type SolBatchResult, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
+import { cassettesApi, streamsApi, type SolBatchResult, type SolHints, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
-import { StreamEditor, defaultStreamSol } from './StreamEditor'
+import { HINTS_WAIT_MS, StreamEditor, defaultStreamSol } from './StreamEditor'
 import type { SolParam } from './solParams'
 import { createElement } from 'react'
 
@@ -85,6 +85,7 @@ beforeEach(() => {
   vi.spyOn(cassettesApi, 'getEntityMessageTypes').mockResolvedValue(['created', 'paid'])
   vi.spyOn(cassettesApi, 'getEntityFields').mockResolvedValue([])
   vi.spyOn(cassettesApi, 'getEntitySolFields').mockResolvedValue([])
+  vi.spyOn(cassettesApi, 'solHints').mockResolvedValue({ sampledPerEvent: 200, events: [], eventsCut: false })
   nav.router = fakeRouter('/streams/new?entityType=order')
   // query results reach the components in the same act() as the resolve (the default defers them to a timer)
   notifyManager.setScheduler((cb) => cb())
@@ -104,10 +105,10 @@ afterEach(() => {
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
-async function setup(stream: StreamDefinition | null = null, path?: string) {
+async function setup(stream: StreamDefinition | null = null, path?: string,
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   if (path) nav.router = fakeRouter(path)
   else if (stream) nav.router = fakeRouter(`/streams/${stream.id}/edit`)
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <ToastProvider><StreamEditor entityType="order" stream={stream} /></ToastProvider>
@@ -2300,5 +2301,131 @@ describe('StreamEditor parameters', () => {
     await answer()
     expect(paramInputs()).toEqual(['cap=5min', 'plan=pro'])
     expect(calls.at(-1)!.opts.params).toBeUndefined()
+  })
+})
+
+describe('StreamEditor field hints', () => {
+  const event = (name: string) => ({ name, sampled: 200, fields: [
+    { name: 'plan', kind: 'text' as const, indexed: false, present: 1, distinct: 1, values: [{ value: 'pro', count: 200 }] },
+  ] })
+  const hints = (...names: string[]): SolHints => ({ sampledPerEvent: 200, events: names.map(event), eventsCut: false })
+  const BY_TOPIC = hints('orders.events', 'payments.events', 'other')
+  const NAMED = "match 'orders.events' >> * >> 'payments.events'\nfilter MATCHED"
+  const PLACEHOLDER = 'match event_a >> * >> event_b\nfilter MATCHED'
+  /** Hints that answer when told to. */
+  function pendingHints() {
+    let answer!: { resolve(h: SolHints): void; reject(e: unknown): void }
+    const spy = vi.mocked(cassettesApi.solHints).mockImplementation(() => new Promise((resolve, reject) => { answer = { resolve, reject } }))
+    return { spy, resolve: (h: SolHints) => act(async () => answer.resolve(h)), reject: (e: unknown) => act(async () => answer.reject(e)) }
+  }
+
+  it('asks once per type and window, and keeps the answer for 10 minutes', async () => {
+    const spy = vi.mocked(cassettesApi.solHints)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: 1 } } })
+    const withFrom = (from: string) => ({ ...saved, source: { from, to: '2026-12-08T00:00:00Z' } }) as StreamDefinition
+    const open = async (from: string) => { await setup(withFrom(from), undefined, qc) }
+    await open('2026-12-01T00:00:00Z')
+    expect(spy.mock.calls.map(c => c.slice(0, 2))).toEqual([['order', { from: '2026-12-01T00:00:00Z', to: '2026-12-08T00:00:00Z' }]])
+    cleanup()
+    await advance(9 * 60_000)
+    await open('2026-12-01T00:00:00Z')
+    expect(spy).toHaveBeenCalledTimes(1)
+    cleanup()
+    await open('2026-12-02T00:00:00Z')
+    expect(spy).toHaveBeenCalledTimes(2)
+    cleanup()
+    await advance(10 * 60_000 + 1)
+    await open('2026-12-01T00:00:00Z')
+    expect(spy).toHaveBeenCalledTimes(3)
+  })
+
+  it('a slow answer does not hold up the preview, and its arrival keeps the text and the undo history', async () => {
+    const h = pendingHints()
+    await setup(saved)
+    await advance(300)
+    expect(calls).toHaveLength(1)
+    const editor = view()
+    type('match created >> paid')
+    await h.resolve(BY_TOPIC)
+    expect(view()).toBe(editor)
+    expect(text()).toBe('match created >> paid')
+    act(() => { undo(view()) })
+    expect(text()).toBe(DEFAULT)
+    await advance(300)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('a failure is asked once and shows nothing', async () => {
+    const spy = vi.mocked(cassettesApi.solHints).mockRejectedValue(new ApiProblem(503, { detail: 'slow' }))
+    await setup(saved, undefined, new QueryClient({ defaultOptions: { queries: { retry: 1 } } }))
+    await advance(5000)
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText(/slow/)).toBeNull()
+    expect(text()).toBe(DEFAULT)
+    expect(calls).toHaveLength(1)
+  })
+
+  describe('of a type whose events are named by topic', () => {
+    beforeEach(() => { vi.mocked(cassettesApi.getEntityMessageTypes).mockResolvedValue([]) })
+
+    it('start a new stream with real names', async () => {
+      const h = pendingHints()
+      await setup()
+      await h.resolve(BY_TOPIC)
+      expect(text()).toBe(NAMED)
+      await advance(300)
+      expect(calls.map(c => c.query)).toEqual([NAMED])
+      expect(search().get('sol')).toBeNull()
+    })
+
+    it('start it at once from the cache', async () => {
+      const qc = new QueryClient()
+      await setup(null, undefined, qc)
+      cleanup()
+      vi.mocked(cassettesApi.solHints).mockResolvedValue(BY_TOPIC)
+      qc.setQueryData(['sol-hints', 'order', null, null], BY_TOPIC)
+      render(<QueryClientProvider client={qc}><ToastProvider><StreamEditor entityType="order" stream={null} /></ToastProvider></QueryClientProvider>)
+      expect(text()).toBe(NAMED)
+    })
+
+    it.each([['fail', undefined], ['have one event', hints('orders.events')], ['have none', hints()]])('leave the placeholders when they %s', async (_, answer) => {
+      const h = pendingHints()
+      await setup()
+      await (answer ? h.resolve(answer) : h.reject(new Error('503')))
+      expect(text()).toBe(PLACEHOLDER)
+    })
+
+    it('arriving late, replace neither the placeholders nor what was typed', async () => {
+      const h = pendingHints()
+      await setup()
+      await advance(HINTS_WAIT_MS - 1)
+      expect(screen.queryByTestId('sol-editor')).toBeNull()
+      await advance(1)
+      expect(text()).toBe(PLACEHOLDER)
+      type('match mine')
+      await h.resolve(BY_TOPIC)
+      await advance(1000)
+      expect(text()).toBe('match mine')
+    })
+
+    it('replace neither a linked query nor a saved one', async () => {
+      const h = pendingHints()
+      await setup(null, '/streams/new?entityType=order&sol=match%20linked')
+      expect(text()).toBe('match linked')
+      await h.resolve(BY_TOPIC)
+      expect(text()).toBe('match linked')
+      cleanup()
+      await setup({ ...saved, sol: '' })
+      expect(text()).toBe('')
+      await h.resolve(BY_TOPIC)
+      expect(text()).toBe('')
+    })
+  })
+
+  it('do not name a new stream when there are message types, nor hold it up', async () => {
+    pendingHints()
+    await setup()
+    expect(text()).toBe(DEFAULT)
   })
 })

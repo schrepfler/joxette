@@ -7,6 +7,7 @@ const DEFAULT_QUERY = 'match search >> * >> paid\nfilter MATCHED'
 
 interface Mock {
   examples: { query: string; at: number; cursor: string | null }[]
+  hints: string[]
   creates: Record<string, unknown>[]
   updates: Record<string, unknown>[]
   estimates: { url: string; body: Record<string, unknown> }[]
@@ -106,8 +107,17 @@ function asSplit(ex: ReturnType<typeof examplesFor>['examples'][number]) {
 /** The duration parameters of `sol`, as the server lists them. */
 const durationParams = (sol: unknown) => [...String(sol).matchAll(/^param (\w+) = (\S+)/gm)].map(([, name, value]) => ({ name, type: 'duration', default: value }))
 
+/** What `sol-hints` answers: both events have a plan, only `paid` an amount. */
+const HINTS = {
+  sampledPerEvent: 200, eventsCut: false,
+  events: ['search', 'paid'].map((name) => ({ name, sampled: 200, fields: [
+    { name: 'plan', kind: 'text', indexed: false, present: 1, distinct: 2, values: [{ value: 'pro', count: 140 }, { value: "O'Brien", count: 60 }] },
+    ...(name === 'paid' ? [{ name: 'amount', kind: 'number', indexed: false, present: 0.92, distinct: 180, values: [], example: '12.5', min: 0.5, max: 940 }] : []),
+  ] })),
+}
+
 async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; split?: boolean } = {}): Promise<Mock> {
-  const m: Mock = { examples: [], creates: [], updates: [], estimates: [], replays: [] }
+  const m: Mock = { examples: [], hints: [], creates: [], updates: [], estimates: [], replays: [] }
   const t0 = Date.now()
   let stored: Record<string, unknown> | null = null
   await page.route(`${API}/**`, (r) => r.fulfill({ json: [] }))
@@ -117,6 +127,10 @@ async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; s
   await page.route(`${API}/v1/cassettes/entities/order/message-types**`, (r) => r.fulfill({ json: { messageTypes: ['search', 'paid'] } }))
   await page.route(`${API}/v1/cassettes/entities/order/fields**`, (r) => r.fulfill({ json: { fields: ['$.id'] } }))
   await page.route(`${API}/v1/cassettes/entities/order/sol-fields`, (r) => r.fulfill({ json: { indexFields: [] } }))
+  await page.route(`${API}/v1/cassettes/entities/order/sol-hints**`, (r) => {
+    m.hints.push(r.request().url())
+    return r.fulfill({ json: HINTS })
+  })
   await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
     const { query, cursor } = r.request().postDataJSON() as { query: string; cursor?: string | null }
     m.examples.push({ query, at: Date.now() - t0, cursor: cursor ?? null })
@@ -674,4 +688,34 @@ test('parameters: a gap capped with one, tried in the panel, then replayed with 
   await dialog.getByRole('button', { name: 'Start' }).click()
   await expect(dialog.getByText(/Done · 7 sent/)).toBeVisible()
   expect(m.replays[0].body).toMatchObject({ params: { cap: '10s' } })
+})
+
+test('field hints: completing a field and a value writes the query', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+  await expect.poll(() => m.hints.length).toBeGreaterThan(0)
+  expect(new URL(m.hints[0]).searchParams.get('requestId')).toBeTruthy()
+
+  const editor = page.locator('.cm-content')
+  const popup = page.locator('.cm-tooltip-autocomplete')
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText('match A(paid)\nfilter ')
+  await page.keyboard.type('A.')
+  await expect(popup.getByRole('option', { name: /^amount.*number · 92%/ })).toBeVisible()
+  await page.keyboard.type('pl')
+  await popup.getByRole('option', { name: /^plan.*text · 100%/ }).click()
+  await expect.poll(() => editorText(page)).toContain('filter A[0].plan')
+
+  await page.keyboard.type(' = ')
+  await popup.getByRole('option', { name: /^'O''Brien'.*60 of 200/ }).click()
+  const query = "match A(paid)\nfilter A[0].plan = 'O''Brien'"
+  await expect.poll(() => m.examples.at(-1)!.query).toBe(query)
+  await expect(page).toHaveURL(/[?&]sol=/)
+
+  // inside the quotes the editor closes by itself
+  await page.keyboard.type(" or A[0].plan = '")
+  await popup.getByRole('option', { name: /^pro.*140 of 200/ }).click()
+  await expect.poll(() => m.examples.at(-1)!.query).toBe(`${query} or A[0].plan = 'pro'`)
 })

@@ -59,6 +59,38 @@ describe('cassettesApi.solGroups', () => {
   })
 })
 
+describe('cassettesApi.solHints', () => {
+  const HINTS = { sampledPerEvent: 200, events: [], eventsCut: false }
+  it.each([
+    [{}, ''],
+    [{ from: '2026-12-01T00:00:00Z' }, 'from=2026-12-01T00%3A00%3A00Z'],
+    [{ from: 'a', to: 'b' }, 'from=a&to=b'],
+  ])('asks for %j', async (window, params) => {
+    const fetchMock = vi.fn().mockResolvedValue(json(200, HINTS))
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await cassettesApi.solHints('order type', window)).toEqual(HINTS)
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(new RegExp(`/v1/cassettes/entities/order%20type/sol-hints${params ? `\\?${params}` : ''}$`))
+  })
+
+  it('an abort cancels the request on the server; a 503 rejects', async () => {
+    const fetchMock = vi.fn((href: string, init?: RequestInit) => String(href).includes('/timeline/requests/')
+      ? Promise.resolve(new Response(null, { status: 204 }))
+      : new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctrl = new AbortController()
+    const pending = cassettesApi.solHints('order', { from: 'a' }, ctrl.signal)
+    const id = new URL(fetchMock.mock.calls[0][0]).searchParams.get('requestId')
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+    expect(new URL(fetchMock.mock.calls[1][0]).pathname).toBe(`/v1/timeline/requests/${id}/cancel`)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(503, { detail: 'slow' })))
+    await expect(cassettesApi.solHints('order', {})).rejects.toBeInstanceOf(ApiProblem)
+  })
+})
+
 describe('cassettesApi.solExamples', () => {
   it('posts the options and passes the signal through', async () => {
     const fetchMock = vi.fn().mockResolvedValue(json(200, { totalSequences: 0, matchedSequences: 0, model: [], examples: [] }))
