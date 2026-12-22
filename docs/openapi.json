@@ -6888,6 +6888,128 @@
         }
       }
     },
+    "/v1/cassettes/entities/{entityType}/sol-hints" : {
+      "get" : {
+        "tags" : [ "Cassette Replay" ],
+        "summary" : "Field hints per SOL event, from the newest messages",
+        "description" : "What the newest messages of each event look like, for completion in the SOL editor: field names as SOL reads them after `A[0].`, a likely kind, how often present, common values or an example, and the range of numbers and dates. A sample, not a schema: a field that isn't listed may still exist. Reads the newest 200 messages of each of the 50 events with the newest messages (`eventsCut` when there are more); a message recorded twice counts once, one over 256 KiB is skipped. At most 100 fields per event, 6 levels deep, only the first element of a list; texts over 128 characters are never returned. Metadata-index fields (`ix_<name>`) come with their declared kind, and with values when they read the message value. `from` and `to` are inclusive. A type with nothing recorded has no events. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request.",
+        "operationId" : "getEntitySolHints",
+        "parameters" : [ {
+          "name" : "entityType",
+          "in" : "path",
+          "description" : "Entity type name",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "from",
+          "in" : "query",
+          "description" : "Only messages at or after this time (ISO-8601)",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "to",
+          "in" : "query",
+          "description" : "Only messages at or before this time (ISO-8601)",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }, {
+          "name" : "requestId",
+          "in" : "query",
+          "description" : "Optional UUID naming this request, so the client can cancel it with POST /timeline/requests/{id}/cancel (then 503 ERR_REQUEST_CANCELLED). Malformed: 400; one already in use: 409. Not part of the query: leave it out of cache keys.",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "Hints, the event with the newest message first",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolHints"
+                },
+                "examples" : {
+                  "hints" : {
+                    "description" : "hints",
+                    "value" : {
+                      "sampledPerEvent" : 200,
+                      "events" : [ {
+                        "name" : "checkout",
+                        "sampled" : 200,
+                        "fields" : [ {
+                          "name" : "plan",
+                          "kind" : "text",
+                          "indexed" : false,
+                          "present" : 1.0,
+                          "distinct" : 2,
+                          "values" : [ {
+                            "value" : "pro",
+                            "count" : 140
+                          }, {
+                            "value" : "free",
+                            "count" : 60
+                          } ]
+                        }, {
+                          "name" : "amount",
+                          "kind" : "number",
+                          "indexed" : false,
+                          "present" : 0.92,
+                          "distinct" : 180,
+                          "values" : [ ],
+                          "example" : "12.5",
+                          "min" : 0.5,
+                          "max" : 940
+                        } ]
+                      } ],
+                      "eventsCut" : false
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "Malformed `from`, `to` or `requestId`",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolHints"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "Unknown entity type",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolHints"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or timed out (10 s)",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SolHints"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/cassettes/entities/{entityType}/sol-fields" : {
       "get" : {
         "tags" : [ "Cassette Replay" ],
@@ -14418,6 +14540,110 @@
             "items" : {
               "$ref" : "#/components/schemas/BucketStats"
             }
+          }
+        }
+      },
+      "EventHints" : {
+        "type" : "object",
+        "description" : "One event's fields",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "description" : "The event's name in SOL: the message type, else the topic"
+          },
+          "sampled" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Messages read; messages over 256 KiB are skipped and not counted"
+          },
+          "fields" : {
+            "type" : "array",
+            "description" : "At most 100 fields, most present first",
+            "items" : {
+              "$ref" : "#/components/schemas/FieldHint"
+            }
+          }
+        }
+      },
+      "FieldHint" : {
+        "type" : "object",
+        "description" : "One field of an event",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "description" : "What follows `A[0].` in SOL",
+            "example" : "address.city"
+          },
+          "kind" : {
+            "type" : "string",
+            "description" : "text | number | boolean | date | list | mixed",
+            "example" : "text"
+          },
+          "indexed" : {
+            "type" : "boolean",
+            "description" : "A metadata-index field (`ix_<name>`)"
+          },
+          "present" : {
+            "type" : "number",
+            "format" : "double",
+            "description" : "Share of the sampled messages that have the field, 0 to 1 (a null counts); 0 for an index field read from a header or the key, which is not sampled"
+          },
+          "distinct" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Distinct non-null values in the sample; 0 for a list"
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The 10 most common values, when at most 50 are distinct",
+            "items" : {
+              "$ref" : "#/components/schemas/FieldValueCount"
+            }
+          },
+          "example" : {
+            "type" : "string",
+            "description" : "A recent value as text, when there are too many for `values`"
+          },
+          "min" : {
+            "description" : "Smallest value of a number or date"
+          },
+          "max" : {
+            "description" : "Largest value of a number or date"
+          }
+        }
+      },
+      "FieldValueCount" : {
+        "type" : "object",
+        "description" : "A value and how many sampled messages have it",
+        "properties" : {
+          "value" : {
+            "description" : "Text, number or boolean; an integer beyond 2^53 - 1 is a text"
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }
+      },
+      "SolHints" : {
+        "type" : "object",
+        "description" : "Fields seen in the newest messages of each event of an entity type",
+        "properties" : {
+          "sampledPerEvent" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Most messages read per event"
+          },
+          "events" : {
+            "type" : "array",
+            "description" : "At most 50 events, the ones with the newest messages first",
+            "items" : {
+              "$ref" : "#/components/schemas/EventHints"
+            }
+          },
+          "eventsCut" : {
+            "type" : "boolean",
+            "description" : "There are more events than returned"
           }
         }
       },

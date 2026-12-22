@@ -78,3 +78,35 @@ No measurable slowdown: the warm first-page medians lie between the two `main` r
 branch run (247 ms) and faster in the other. The cold numbers are single requests and vary too much to compare.
 UI tests overlapped `main`'s second run. A third round was lost to the
 laptop sleeping (the storage container's clock fell behind and requests got 403). Memory use wasn't measured.
+
+## Field hints (2026-12-22)
+
+Which messages should `sol-hints` sample? Measured before it was built, with the duckdb CLI 2.0.1 on a copy of the fixture
+catalog and the objects in the local rustfs container (no added latency). Each cold run was a new process, so only the
+OS and container page cache were warm. A UI build ran on the same machine. Data: `entity_fixture`, 738,791 messages in
+2,737 files (2,672 in the window), 7 events from 2.2k (`coverage`) to 615k messages (`marketSet`); the window is the last
+7 days of the data.
+
+- *Per event:* rank the messages of each event on the narrow columns, keep the newest 200 of the 50 events with the newest
+  messages, then join back for `kafka_value`.
+- *Newest 5000:* the newest 5000 messages of the window, plus the list of event names.
+
+| Strategy | Window | Cold (first + second query) | Warm |
+|---|---|---|---|
+| Per event | 7 days | 2.35–2.42 + 0.44–0.50 s, about 2.8 s (5 runs) | 0.34 s |
+| Per event | none | 2.38 + 0.45 = 2.8 s | 0.35 s |
+| Newest 5000 + names | 7 days | 2.45–2.47 + 0.13–0.14 s, about 2.6 s (5 runs) | 0.38 s |
+| Newest 5000 + names | none | 2.47 + 0.12 = 2.6 s | 0.36 s |
+
+Nearly all the cold time is reading 2,700 small files (about 2,690 GETs and 683 MiB for the per-event ranking), which both
+have to do. Per event samples 200 messages of all 7 events (21 MB of values, 19 MB of them `footballMatchDetails`). Newest
+5000 samples 4 of the 7 (4291 `marketSet`, 619 `resultSet`, 84 `fixture`, 6 `coverage`; 30 MB) and none of the three
+football events.
+
+**Choice: per event, with no fallback.** The plan's rule was to take newest 5000 if per event needed over 2 s cold. It was
+not followed: the fallback was meant to be faster and saves only 0.2 s, still misses 2 s, and leaves three of seven events
+without fields. The request runs in the background, never blocks typing, and stays far under its 10 s limit.
+
+The endpoint does a little more than the timed statements: it reduces copies of a message to one, and reads the sizes
+first so that no statement returns more than 32 MB of values. On 1.5M synthetic rows in local files the first of these took
+the picking statement from 48 to 76 ms, warm. The endpoint itself was not timed on the fixture data here.

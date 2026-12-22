@@ -9,6 +9,7 @@ import com.joxette.recording.CassetteRecordingBus;
 import com.joxette.replay.sink.kafka.KafkaRecordSinkFactory;
 import com.joxette.replay.transform.ReplayMetadataInjector;
 import com.joxette.replay.transform.TransformPresetRepository;
+import com.joxette.streams.hints.SolHints;
 import org.apache.pekko.actor.typed.ActorRef;
 import org.apache.pekko.actor.typed.ActorSystem;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +59,7 @@ class CassetteControllerSolFieldsTest {
     @Mock KafkaTopicAdmin           kafkaTopicAdmin;
     @Mock ConfigRepository          configRepository;
     @Mock com.joxette.streams.SolIndexFields solIndexFields;
+    @Mock com.joxette.streams.hints.SolHintsService solHintsService;
     @SuppressWarnings("unchecked")
     @Mock ActorRef<ReplayCoordinatorActor.Cmd> replayCoordinator;
     @SuppressWarnings("unchecked")
@@ -81,6 +83,7 @@ class CassetteControllerSolFieldsTest {
                 new DiffService(mapper),
                 new TimelineService(),
                 new PortraitService(), solIndexFields);
+        controller.setSolHintsService(solHintsService);
 
         DefaultFormattingConversionService conversion = new DefaultFormattingConversionService();
         conversion.addConverter(String.class, Order.class, Order::parse);
@@ -137,5 +140,34 @@ class CassetteControllerSolFieldsTest {
            .andExpect(status().isNotFound())
            .andExpect(jsonPath("$.errorCode").value("ERR_NOT_FOUND"));
         verifyNoInteractions(solIndexFields);
+    }
+
+    @Test
+    void solHints_returnsEachEventsFieldsWithoutNulls() throws Exception {
+        java.time.Instant from = java.time.Instant.parse("2026-12-01T00:00:00Z");
+        java.time.Instant to = java.time.Instant.parse("2026-12-08T00:00:00Z");
+        when(solHintsService.hints("order", from, to)).thenReturn(new SolHints(200, List.of(
+                new SolHints.EventHints("checkout", 200, List.of(
+                        new SolHints.FieldHint("plan", "text", false, 1.0, 2,
+                                List.of(new SolHints.ValueCount("pro", 140)), null, null, null),
+                        new SolHints.FieldHint("amount", "number", false, 0.5, 180, List.of(), "12.5", 0.5, 940L)))),
+                true));
+
+        mvc.perform(get("/cassettes/entities/order/sol-hints")
+                        .param("from", from.toString()).param("to", to.toString())
+                        .param("requestId", java.util.UUID.randomUUID().toString()))
+           .andExpect(status().isOk())
+           .andExpect(content().json("""
+                {"sampledPerEvent":200,"eventsCut":true,"events":[{"name":"checkout","sampled":200,"fields":[
+                  {"name":"plan","kind":"text","indexed":false,"present":1.0,"distinct":2,"values":[{"value":"pro","count":140}]},
+                  {"name":"amount","kind":"number","indexed":false,"present":0.5,"distinct":180,"values":[],"example":"12.5",
+                   "min":0.5,"max":940}]}]}""", org.springframework.test.json.JsonCompareMode.STRICT));
+    }
+
+    @Test
+    void solHints_aMalformedRequestIdIs400() throws Exception {
+        mvc.perform(get("/cassettes/entities/order/sol-hints").param("requestId", "nope"))
+           .andExpect(status().isBadRequest());
+        verifyNoInteractions(solHintsService);
     }
 }

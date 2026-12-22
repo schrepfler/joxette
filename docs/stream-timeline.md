@@ -535,6 +535,47 @@ recorded and replayed time, and the sum and average of the `measure` field (a nu
   200 `groups` come back, largest first; `other` covers the `otherValues` remaining ones. Nulls are not omitted from the
   JSON.
 
+### Field hints
+
+`GET /v1/cassettes/entities/{type}/sol-hints?from=&to=` (both optional, inclusive; optional `requestId`) says what the
+newest messages of each event look like, so the editor can suggest fields and values. It is a sample, never a rule: a field
+that isn't listed may still exist.
+
+```json
+{ "sampledPerEvent": 200, "eventsCut": false,
+  "events": [ { "name": "checkout", "sampled": 200, "fields": [
+    { "name": "plan", "kind": "text", "indexed": false, "present": 1.0, "distinct": 2,
+      "values": [ { "value": "pro", "count": 140 }, { "value": "free", "count": 60 } ] },
+    { "name": "amount", "kind": "number", "indexed": false, "present": 0.92, "distinct": 180, "values": [],
+      "example": "12.5", "min": 0.5, "max": 940 } ] } ] }
+```
+
+- **Sample.** The newest 200 messages of each event (the message type, else the topic) in the window, for the 50 events with
+  the newest messages; `eventsCut` says there are more. A message recorded twice counts once, as its latest copy. A
+  message over 256 KiB is not read and not in `sampled`; a broken, empty or non-object one is.
+- **Names.** What follows `A[0].`: `address.city`, `items[0].sku` (only the first element of a list), at most 6 steps
+  (`[0]` is one) and 100 fields per event, the most present ones. Left out with everything below them: keys that aren't
+  plain names (letters, digits and `_`, at most 64 characters), top-level keys that SOL hides behind a built-in field
+  (`name`, `key`, `topic`, `offset`…), and top-level keys starting with `ix_`, which the preview only reads as index fields.
+- **`kind`.** `text`, `number`, `boolean`, `list`, `mixed`, or `date` when every text is an ISO date or date-time (SOL still
+  compares those as text). A null counts as present and never changes the kind; a field that is only null is `text`. An
+  object is no field, its fields are.
+- **Values.** With at most 50 distinct values the 10 most common, by count then value, else a recent `example`. A text over
+  128 characters is counted but never returned, nor is a number SOL can't write (`NaN`, beyond a 64-bit integer, under
+  0.000001). `min` and `max` compare numbers as numbers and dates as time (UTC without an offset). Integers beyond 2^53 − 1
+  are texts.
+- **Index fields.** The `ix_` fields of the topics the event's sampled messages came from, with their declared kind and
+  `indexed: true`. One that reads the message value has the values SOL sees. One read from a header or the key has only
+  name and kind (`present` and `distinct` are 0). A `timestamp` field has a range and an `example` but no `values`, because
+  SOL holds it as a time, which equals no text.
+- **Cost.** It runs on the timeline's query threads, never on the shared connection, with one 10 s budget for all its
+  statements (`503` past it): one picks the messages on the narrow columns and reads their sizes, then the values follow in
+  batches of at most 32 MB. Nothing is cached. Such statements took about 2.8 s cold and 0.34 s warm on 740k messages in
+  2,700 files:
+  `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
+
+`404` for an unknown type; a type with nothing recorded has no events.
+
 ## Known limits
 
 - Exponent doubles in JSON lanes can render differently live (`1.0E21`) than in history (`1e21`).

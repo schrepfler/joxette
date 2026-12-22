@@ -559,14 +559,16 @@ public class StreamSequenceLoader {
         }
     }
 
-    private static String table(String entityType) {
+    /** The type's table; a name that isn't one is a 400. */
+    public static String table(String entityType) {
         if (entityType == null || !entityType.matches("[a-z][a-z0-9_]*")) {
             throw ValidationException.field("entityType", "must match [a-z][a-z0-9_]* (got '%s')".formatted(entityType));
         }
         return "lake.main.entity_" + entityType;
     }
 
-    private static boolean isMissingTable(Throwable e) {
+    /** Whether a statement failed because its table doesn't exist (nothing recorded yet). */
+    public static boolean isMissingTable(Throwable e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             String m = String.valueOf(t.getMessage());
             if (m.contains("does not exist") && m.contains("Table")) return true;

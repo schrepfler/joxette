@@ -127,6 +127,15 @@ public final class StreamQueryExecutor implements AutoCloseable {
     }
 
     /**
+     * Runs {@code q} within the caller's {@code deadline}, as the form with a token, but stopped by the calling request's
+     * own cancel as {@link #query(SqlQuery, RowMapper)} is: for a request that needs several statements.
+     */
+    public <T> T query(SqlQuery q, RowMapper<T> mapper, Deadline deadline) {
+        CancelToken bound = TimelineRequests.current();
+        return runQuery(q, mapper, deadline, bound != null ? bound : new CancelToken(), true);
+    }
+
+    /**
      * Runs {@code q} within the caller's {@code deadline} (queue wait included; several calls may share one deadline) and
      * stops it when {@code token} is cancelled ({@link QueryCancelledException}), whether it is queued, executing or
      * being mapped. The executor's own timeout does not apply to this form.

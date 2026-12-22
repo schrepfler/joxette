@@ -150,6 +150,13 @@ public class CassetteController {
         if (timelineRequests != null) this.timelineRequests = timelineRequests;
     }
 
+    private com.joxette.streams.hints.SolHintsService solHintsService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSolHintsService(com.joxette.streams.hints.SolHintsService solHintsService) {
+        this.solHintsService = solHintsService;
+    }
+
     public CassetteController(
             TopicReplayService topicService,
             EntityReplayService entityService,
@@ -1477,6 +1484,47 @@ public class CassetteController {
         configRepository.findEntityType(entityType)
                 .orElseThrow(() -> ResourceNotFoundException.entityType(entityType));
         return Map.of("indexFields", solIndexFields.describe(entityType));
+    }
+
+    @Operation(
+        operationId = "getEntitySolHints",
+        summary = "Field hints per SOL event, from the newest messages",
+        description = "What the newest messages of each event look like, for completion in the SOL editor: field names as " +
+                      "SOL reads them after `A[0].`, a likely kind, how often present, common values or an example, and the " +
+                      "range of numbers and dates. A sample, not a schema: a field that isn't listed may still exist. " +
+                      "Reads the newest 200 messages of each of the 50 events with the newest messages (`eventsCut` when " +
+                      "there are more); a message recorded twice counts once, one over 256 KiB is skipped. At most 100 " +
+                      "fields per event, 6 levels deep, only the first element of a list; texts over 128 characters are " +
+                      "never returned. Metadata-index fields (`ix_<name>`) come with their declared kind, and with values " +
+                      "when they read the message value. `from` and `to` are inclusive. A type with nothing recorded has " +
+                      "no events. With `requestId`, `POST /timeline/requests/{id}/cancel` stops the request."
+    )
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Hints, the event with the newest message first",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                schema = @Schema(implementation = com.joxette.streams.hints.SolHints.class),
+                examples = @ExampleObject(name = "hints", value =
+                    "{\"sampledPerEvent\":200,\"events\":[{\"name\":\"checkout\",\"sampled\":200,\"fields\":[" +
+                    "{\"name\":\"plan\",\"kind\":\"text\",\"indexed\":false,\"present\":1.0,\"distinct\":2," +
+                    "\"values\":[{\"value\":\"pro\",\"count\":140},{\"value\":\"free\",\"count\":60}]}," +
+                    "{\"name\":\"amount\",\"kind\":\"number\",\"indexed\":false,\"present\":0.92,\"distinct\":180," +
+                    "\"values\":[],\"example\":\"12.5\",\"min\":0.5,\"max\":940}]}],\"eventsCut\":false}"))),
+        @ApiResponse(responseCode = "400", description = "Malformed `from`, `to` or `requestId`"),
+        @ApiResponse(responseCode = "404", description = "Unknown entity type"),
+        @ApiResponse(responseCode = "503", description = "Cancelled through its requestId (ERR_REQUEST_CANCELLED) or timed out (10 s)")
+    })
+    @GetMapping(value = "/entities/{entityType}/sol-hints", produces = MediaType.APPLICATION_JSON_VALUE)
+    public com.joxette.streams.hints.SolHints getEntitySolHints(
+            @Parameter(description = "Entity type name", required = true)
+            @PathVariable String entityType,
+            @Parameter(description = "Only messages at or after this time (ISO-8601)")
+            @RequestParam(required = false) Instant from,
+            @Parameter(description = "Only messages at or before this time (ISO-8601)")
+            @RequestParam(required = false) Instant to,
+            @Parameter(description = com.joxette.timeline.StreamTimelineController.REQUEST_ID_DESCRIPTION)
+            @RequestParam(required = false) String requestId) throws SQLException {
+        UUID id = com.joxette.timeline.StreamTimelineController.parseRequestId(requestId);
+        return timelineRequests.run(id, () -> solHintsService.hints(entityType, from, to));
     }
 
     @Operation(

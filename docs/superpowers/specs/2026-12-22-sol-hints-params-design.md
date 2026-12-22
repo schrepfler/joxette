@@ -146,9 +146,10 @@ intact, and items they disable today because a name or value can't be quoted bec
   reads the message value; otherwise only name and type.
 - Runs on the timeline's query threads with their 10 s timeout, never on the shared connection.
 
-Finding the newest 200 messages of a rare event may read a lot. **Before the endpoint is built, the plan measures it** on the
-fixture data. The target is under 2 s cold for a 7-day window. If it is missed, the fallback is to sample the newest
-5000 messages of the window and list events that aren't in it with `sampled: 0`.
+Finding the newest 200 messages of a rare event may read a lot, so it was measured on the fixture data before the endpoint
+was built. The target of 2 s cold for a 7-day window is missed: about 2.8 s (0.34 s warm). The planned fallback, sampling
+the newest 5000 messages of the window, takes 2.6 s and leaves three of seven events without fields, so there is no
+fallback: hints are always sampled per event (`docs/benchmarks/2026-12-21-sol-preview-loading.md`).
 
 ### Editor
 
