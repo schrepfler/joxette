@@ -12,6 +12,10 @@ interface Mock {
   updates: Record<string, unknown>[]
   estimates: { url: string; body: Record<string, unknown> }[]
   replays: { url: string; body: Record<string, unknown> }[]
+  /** The `sol-groups` requests: a recipe form's counts. */
+  counts: { query: string; maxSequences: number }[]
+  /** The writes to `sol-recipes`. */
+  recipeWrites: { method: string; path: string; body: Record<string, unknown> | null }[]
 }
 
 const seg = (kind: string, label: string | null, element: number | null, from: number, to: number, ms = 1000) => ({
@@ -29,7 +33,12 @@ const node = (id: number, name: string, kind: string, element: number | null, co
  */
 function examplesFor(query: string) {
   const at = (needle: string) => { const i = query.indexOf(needle); return i < 0 ? 0 : i }
-  const row = (label: string | null, kind: string, element: number, start: number, len: number, reached: number) => ({
+  /** Where the step of `event` is: `event`, or `Name(event)` once it has a name. */
+  const span = (event: string): [number, number] => {
+    const named = new RegExp(`\\b\\w+\\(${event}\\)`).exec(query)
+    return named ? [named.index, named[0].length] : [at(event), event.length]
+  }
+  const row = (label: string | null, kind: string, element: number, [start, len]: [number, number], reached: number) => ({
     label, gap: kind === 'gap', count: 2, kind, element, sourceStart: start, sourceEnd: start + len,
     medianOriginalMs: null, p90OriginalMs: null, reached, optional: kind === 'gap',
   })
@@ -55,8 +64,8 @@ function examplesFor(query: string) {
   }
   return {
     totalSequences: 10, entityTotal: 250, matchedSequences: 2,
-    model: [edge('prefix', 1, 10), row('search', 'tag', 0, at('search'), 6, 7), row(null, 'gap', 1, at('*'), 1, 7),
-      row('paid', 'tag', 2, at('paid'), 4, 2), edge('suffix', 0, 2)],
+    model: [edge('prefix', 1, 10), row('search', 'tag', 0, span('search'), 7), row(null, 'gap', 1, [at('*'), 1], 7),
+      row('paid', 'tag', 2, span('paid'), 2), edge('suffix', 0, 2)],
     examples: [o1, o2],
     originalTotalMs: 7000, replayedTotalMs: 7000, matchOperation: 1, next: [],
     sunburst: {
@@ -116,8 +125,23 @@ const HINTS = {
   ] })),
 }
 
+const recipe = (id: string, name: string, template: string, appliesTo: string[], builtIn = true) => ({
+  id, name, template, appliesTo, builtIn, createdAt: null, updatedAt: null,
+  placeholders: [...new Map([...template.matchAll(/\{\{(\w+):(\w+)\}\}/g)].map(([, n, type]) => [n, { name: n, type }])).values()],
+})
+
+/** Mirrors the server's `BuiltInRecipes`. */
+const BUILT_INS = [
+  recipe('builtin-keep-where', 'Keep only entities where…', 'filter {{target:tag}}[0].{{field:field}} {{is:operator}} {{value:value}}', ['tag']),
+  recipe('builtin-start-at', 'Start at this step', 'replace before({{target:tag}}) with null', ['tag']),
+  recipe('builtin-stop-after', 'Stop after this step', 'replace after({{target:tag}}) with null', ['tag']),
+  recipe('builtin-duration', 'Keep only slow or fast matches…', 'filter duration({{from:tag}}, {{target:tag}}) {{is:operator}} {{limit:duration}}', ['tag']),
+  recipe('builtin-remove-repeats', 'Remove repeats of this event', 'collapse {{event:event}}', ['chip']),
+]
+
 async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; split?: boolean } = {}): Promise<Mock> {
-  const m: Mock = { examples: [], hints: [], creates: [], updates: [], estimates: [], replays: [] }
+  const m: Mock = { examples: [], hints: [], creates: [], updates: [], estimates: [], replays: [], counts: [], recipeWrites: [] }
+  let saved: ReturnType<typeof recipe>[] = []
   const t0 = Date.now()
   let stored: Record<string, unknown> | null = null
   await page.route(`${API}/**`, (r) => r.fulfill({ json: [] }))
@@ -138,6 +162,27 @@ async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; s
     if (opts.longPrefix) json.examples[1] = withPrefix(json.examples[1], opts.longPrefix)
     if (opts.split) json.examples[0] = asSplit(json.examples[0])
     return r.fulfill({ json })
+  })
+  await page.route(`${API}/v1/cassettes/entities/order/sol-groups**`, (r) => {
+    const body = r.request().postDataJSON() as { query: string; maxSequences: number }
+    m.counts.push(body)
+    return r.fulfill({ json: { ...groupsFor(body), scanned: 100, entityTotal: 250, remaining: 53, hasMore: true } })
+  })
+  await page.route(`${API}/v1/sol-recipes**`, (r) => {
+    const req = r.request()
+    const method = req.method()
+    const path = new URL(req.url()).pathname
+    if (method === 'GET') return r.fulfill({ json: [...BUILT_INS, ...saved] })
+    const id = decodeURIComponent(path.slice('/v1/sol-recipes/'.length))
+    const body = method === 'DELETE' ? null : req.postDataJSON() as { id?: string; name: string; template: string; appliesTo: string[] }
+    m.recipeWrites.push({ method, path, body })
+    if (!body) {
+      saved = saved.filter((x) => x.id !== id)
+      return r.fulfill({ status: 204 })
+    }
+    const next = recipe(body.id ?? id, body.name, body.template, body.appliesTo, false)
+    saved = [...saved.filter((x) => x.id !== next.id), next]
+    return r.fulfill({ status: method === 'POST' ? 201 : 200, json: next })
   })
   await page.route(`${API}/v1/streams**`, async (r) => {
     const req = r.request()
@@ -766,4 +811,130 @@ test('parameters: a value picked from those of the compared field, in the panel 
   await expect.poll(() => m.estimates.at(-1)?.body).toMatchObject({ params: { plan: 'gold' } })
   await again.press('Escape')
   await expect(dialog).toHaveCount(0)
+})
+
+/** Opens the element menu of the first chip of `event` from the keyboard. */
+async function openChipMenu(page: Page, event: string) {
+  const list = page.getByRole('list', { name: 'Sequence elements' })
+  await list.getByRole('button', { name: new RegExp(`^${event}, step `) }).first().focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('menu')).toBeVisible()
+}
+
+test('recipes: keep only entities where, filled by keyboard, counted, added, and previewed again', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+
+  await openChipMenu(page, 'search')
+  await page.getByRole('menuitem', { name: /Keep only entities where/ }).focus()
+  await page.keyboard.press('Enter')
+  const form = page.getByRole('dialog', { name: 'Keep only entities where' })
+  const field = form.getByLabel('field')
+  await expect(field).toBeFocused()
+  await expect(form.getByRole('button', { name: 'Add' })).toBeDisabled()
+
+  await page.keyboard.type('plan')
+  await page.keyboard.press('Tab')
+  await expect(form.getByLabel('is')).toBeFocused()
+  await expect(form.getByLabel('is')).toHaveValue('=')
+  await page.keyboard.press('Tab')
+  await expect(form.getByLabel('value')).toBeFocused()
+  await page.keyboard.type('pro')
+
+  const line = "filter Search[0].plan = 'pro'"
+  const query = `match Search(search) >> * >> paid\nfilter MATCHED\n${line}`
+  await expect(form.getByTestId('recipe-line')).toHaveText(line)
+  await expect(form.getByTestId('recipe-effect')).toHaveText('53 of the first 100 entities stay')
+  expect(m.counts.at(-1)).toMatchObject({ query, maxSequences: 100 })
+  expect(await editorText(page)).toBe(DEFAULT_QUERY)
+  expect(m.examples).toHaveLength(1)
+
+  // Not pinned here: that the Enter which picks a suggestion of the field input doesn't add the line. The suggestions are the
+  // browser's own datalist popup, which the driver's keys don't reach, headless or headed; check it by hand.
+  await page.keyboard.press('Enter')
+  await expect(form).toHaveCount(0)
+  await expect.poll(() => editorText(page)).toBe(query)
+  await expect.poll(() => m.examples.length).toBe(2)
+  expect(m.examples[1].query).toBe(query)
+})
+
+test('recipes: remove repeats is added at once and undone with one undo', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+
+  // `view` is in the gap: an event without a step of its own, so only the recipe that needs none is offered
+  await openChipMenu(page, 'view')
+  const item = page.getByRole('menuitem', { name: /Remove repeats of view/ })
+  await expect(item).toContainText('collapse view')
+  await expect(page.getByRole('menuitem', { name: /Keep only entities where|Start at|Stop after/ })).toHaveCount(0)
+  await item.click()
+
+  const query = `${DEFAULT_QUERY}\ncollapse view`
+  await expect.poll(() => editorText(page)).toBe(query)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect.poll(() => m.examples.at(-1)!.query).toBe(query)
+
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect.poll(() => editorText(page)).toBe(DEFAULT_QUERY)
+})
+
+test('recipes: a Timing edit saved as a recipe, used on another step, then deleted', async ({ page }) => {
+  const m = await setup(page)
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => m.examples.length).toBe(1)
+
+  await openChipMenu(page, 'search')
+  await page.getByRole('menuitem', { name: /Timing for search/ }).click()
+  const timing = page.getByRole('dialog', { name: 'Timing' })
+  await timing.getByRole('radio', { name: 'Cap at' }).check()
+  await timing.getByLabel('Duration').fill('2s')
+  await timing.getByRole('button', { name: 'Apply' }).click()
+  const capped = 'match Search(search) >> * >> paid\nfilter MATCHED\nset Search.pace = least(Search.dt, 2s)'
+  await expect.poll(() => editorText(page)).toBe(capped)
+
+  await page.getByRole('button', { name: 'Save as recipe…' }).click()
+  const save = page.getByRole('dialog', { name: 'Save as recipe' })
+  await save.getByLabel('Name').fill('Cap the wait')
+  await save.getByRole('checkbox', { name: /duration 2s/ }).check()
+  const template = 'set {{target:tag}}.pace = least({{target:tag}}.dt, {{duration:duration}})'
+  await expect(save.getByTestId('recipe-template')).toHaveText(template)
+  await save.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(save).toHaveCount(0)
+  expect(m.recipeWrites).toEqual([
+    { method: 'POST', path: '/v1/sol-recipes', body: { id: 'cap-the-wait', name: 'Cap the wait', template, appliesTo: ['tag'] } },
+  ])
+
+  // on the other step, once the preview shows the edited query
+  await expect.poll(() => m.examples.at(-1)!.query).toBe(capped)
+  await expect(page.getByTestId('sequence-root')).toHaveAttribute('data-dimmed', 'false')
+  await openChipMenu(page, 'paid')
+  await page.getByRole('menuitem', { name: /^Cap the wait saved/ }).click()
+  const form = page.getByRole('dialog', { name: 'Cap the wait' })
+  await form.getByLabel('duration').fill('5s')
+  await expect(form.getByTestId('recipe-line')).toHaveText('set Paid.pace = least(Paid.dt, 5s)')
+  await page.keyboard.press('Enter')
+  const both = 'match Search(search) >> * >> Paid(paid)\nfilter MATCHED\nset Search.pace = least(Search.dt, 2s)\nset Paid.pace = least(Paid.dt, 5s)'
+  await expect.poll(() => editorText(page)).toBe(both)
+  await expect.poll(() => m.examples.at(-1)!.query).toBe(both)
+  await expect(page.getByTestId('sequence-root')).toHaveAttribute('data-dimmed', 'false')
+
+  await openChipMenu(page, 'paid')
+  await page.getByRole('menuitem', { name: 'Manage recipes…' }).click()
+  const manage = page.getByRole('dialog', { name: 'Manage recipes' })
+  await manage.getByRole('button', { name: 'Delete Cap the wait' }).click()
+  expect(m.recipeWrites).toHaveLength(1)
+  await manage.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(manage.getByText('No saved recipes')).toBeVisible()
+  expect(m.recipeWrites.at(-1)).toEqual({ method: 'DELETE', path: '/v1/sol-recipes/cap-the-wait', body: null })
+  await manage.getByRole('button', { name: 'Close' }).click()
+  await expect(manage).toHaveCount(0)
+
+  await openChipMenu(page, 'paid')
+  await expect(page.getByRole('menuitem', { name: /Keep only entities where/ })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /Cap the wait|Manage recipes/ })).toHaveCount(0)
+  // the query keeps the lines the recipe wrote
+  expect(await editorText(page)).toBe(both)
 })
