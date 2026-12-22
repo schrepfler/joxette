@@ -16,6 +16,7 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
   const groups: { name: string; items: SunMenuItem[] }[] = [
     { name: 'View', items: items.filter((i) => i.group === 'view') },
     { name: 'SOL', items: items.filter((i) => i.group === 'sol') },
+    { name: 'Recipes', items: items.filter((i) => i.group === 'recipe') },
   ].filter((g) => g.items.length > 0)
   return (
     <DropdownMenu.Root open onOpenChange={(open) => { if (!open) onClose() }}>
@@ -24,7 +25,9 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="start" sideOffset={4} onCloseAutoFocus={(e) => e.preventDefault()}
-          style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', minWidth: 220, zIndex: 50, padding: '4px 0' }}>
+          style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', minWidth: 220, zIndex: 50, padding: '4px 0',
+            // saved recipes have no limit: the list scrolls rather than leaving the window
+            maxHeight: 'var(--radix-dropdown-menu-content-available-height)', overflowY: 'auto' }}>
           {groups.map((g, gi) => (
             <DropdownMenu.Group key={g.name}>
               {gi > 0 && <DropdownMenu.Separator style={{ height: 1, background: 'var(--rule)', margin: '4px 0' }} />}
@@ -35,7 +38,10 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
                   aria-describedby={item.disabledReason !== undefined ? `${id}-${item.id}-why` : undefined}
                   onSelect={(e) => { if (item.disabledReason !== undefined) e.preventDefault(); else onPick(item) }}
                   style={{ ...itemStyle, opacity: item.disabledReason ? 0.55 : 1, cursor: item.disabledReason ? 'not-allowed' : 'pointer' }}>
-                  <span>{item.label}</span>
+                  <span>
+                    {item.label}
+                    {item.saved && <span style={{ fontSize: 11, color: 'var(--ink-secondary)' }}> saved</span>}
+                  </span>
                   {item.disabledReason
                     ? <span id={`${id}-${item.id}-why`} style={{ fontSize: 11, color: 'var(--ink-secondary)' }}>{item.disabledReason}</span>
                     : item.preview && <code style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--ink-secondary)' }}>{item.preview}</code>}

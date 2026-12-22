@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { undo } from '@codemirror/commands'
-import { cassettesApi, streamsApi, type SolBatchResult, type SolHints, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
+import { cassettesApi, solRecipesApi, streamsApi, type SolBatchResult, type SolHints, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
@@ -23,7 +23,7 @@ vi.mock('../stream/SequenceCanvas', async (orig) => {
   }
 })
 import { ROW_H } from '../stream/sequenceLayout'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, groupRow, groupsResult, withWholePiece, recordedOf, sunburstNode } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, builtInRecipes, savedRecipe, groupRow, groupsResult, withWholePiece, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
 const nav = vi.hoisted(() => ({ router: null as unknown as FakeRouter }))
@@ -86,6 +86,7 @@ beforeEach(() => {
   vi.spyOn(cassettesApi, 'getEntityFields').mockResolvedValue([])
   vi.spyOn(cassettesApi, 'getEntitySolFields').mockResolvedValue([])
   vi.spyOn(cassettesApi, 'solHints').mockResolvedValue({ sampledPerEvent: 200, events: [], eventsCut: false })
+  vi.spyOn(solRecipesApi, 'list').mockResolvedValue(builtInRecipes())
   nav.router = fakeRouter('/streams/new?entityType=order')
   // query results reach the components in the same act() as the resolve (the default defers them to a timer)
   notifyManager.setScheduler((cb) => cb())
@@ -2599,6 +2600,62 @@ describe('StreamEditor field hints', () => {
   it('do not name a new stream when there are message types, nor hold it up', async () => {
     pendingHints()
     await setup()
+    expect(text()).toBe(DEFAULT)
+  })
+})
+
+describe('StreamEditor recipes', () => {
+  const chip = () => screen.getByRole('button', { name: /^x, step 2 of 3/ })
+  const open = async () => {
+    fireEvent.contextMenu(chip())
+    await advance(0)
+  }
+  async function start() {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+  }
+
+  it('adds a recipe without blanks on a pick, as one undo step', async () => {
+    await start()
+    await open()
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Remove repeats of x/ })) })
+    expect(text()).toBe(`${DEFAULT}\ncollapse x`)
+    act(() => { undo(view()) })
+    expect(text()).toBe(DEFAULT)
+  })
+
+  it('loads the recipes once, not for each menu', async () => {
+    await start()
+    for (let i = 0; i < 2; i++) {
+      await open()
+      expect(screen.getByRole('menuitem', { name: /Remove repeats of x/ })).toBeTruthy()
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      await advance(0)
+    }
+    expect(solRecipesApi.list).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the other items working when the recipes fail to load', async () => {
+    vi.mocked(solRecipesApi.list).mockRejectedValue(new Error('down'))
+    await start()
+    await open()
+    expect(screen.getByRole('menuitem', { name: /Recipes couldn't be loaded/ }).getAttribute('aria-disabled')).toBe('true')
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: /Only sessions with x/ })) })
+    expect(text()).toBe(`${DEFAULT}\nfilter 'x' in SEQ.name`)
+  })
+
+  it.each([
+    ['one with blanks', /Keep only entities where/],
+    ['Manage recipes', /Manage recipes/],
+  ])('leaves the query alone on %s', async (_, name) => {
+    vi.mocked(solRecipesApi.list).mockResolvedValue([...builtInRecipes(), savedRecipe('m', 'Mine', 'filter MATCHED', ['tag'])])
+    await start()
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^created, step 1 of 3/ }))
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })) })
+    await advance(0)
+    expect(screen.queryByRole('menu')).toBeNull()
     expect(text()).toBe(DEFAULT)
   })
 })

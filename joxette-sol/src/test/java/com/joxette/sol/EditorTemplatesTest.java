@@ -210,6 +210,9 @@ class EditorTemplatesTest {
         assertEquals(Duration.ofSeconds(2), after.sequence().events().getLast().dim("pace"));
         SolResult removed = run(named + "replace " + tag + " with null", "e1", with);
         assertEquals(List.of("x", "y"), removed.sequence().events().stream().map(Event::name).toList());
+        // the recipes: Remove repeats, and a saved one naming the event in a text
+        SolResult collapsed = run("collapse " + written, "e1", List.of("x", name, name, "y"));
+        assertEquals(List.of("x", name, "y"), collapsed.sequence().events().stream().map(Event::name).toList());
     }
 
     /** Why the editor quotes these: bare, the query fails or doesn't ask for that event. */
@@ -388,6 +391,58 @@ class EditorTemplatesTest {
                 assertNotNull(one);
             }
         }
+    }
+
+    /** The lines Start at, Stop after and the other recipes append (ui/.../solRecipes.ts), and the events left. */
+    static Stream<Arguments> recipeLines() {
+        String repeated = "match home >> * >> Idle(idle)+ >> checkout\n";
+        String optional = "match home >> * >> B(nope)? >> checkout\n";
+        String unmatched = "match home >> * >> B(nope)\n";
+        String twice = "match A2(idle) >> A(idle)\n";
+        return Stream.of(
+                Arguments.of("match A(home) >> * >> B(search_page)\nreplace before(B) with null",
+                        List.of("search_page", "idle", "idle", "checkout")),
+                Arguments.of("match A(home) >> * >> B(search_page)\nreplace after(B) with null",
+                        List.of("home", "click", "search_page")),
+                // a repeated step keeps its whole run
+                Arguments.of(repeated + "replace before(Idle) with null", List.of("idle", "idle", "checkout")),
+                Arguments.of(repeated + "replace after(Idle) with null", NAMES.subList(0, 5)),
+                // an entity that doesn't match has no such step and stays whole
+                Arguments.of(unmatched + "replace before(B) with null", NAMES),
+                Arguments.of(unmatched + "replace after(B) with null", NAMES),
+                // keep-where and duration drop an entity whose optional step took nothing
+                Arguments.of(optional + "filter B[0].plan = 'pro'", List.of()),
+                Arguments.of(optional + "filter duration(home, B) > 0s", List.of()),
+                Arguments.of(optional + "filter duration(home, B) < 1h", List.of()),
+                // two steps of one event, each under its own name
+                Arguments.of(twice + "filter duration(A2, A) > 0s", NAMES),
+                Arguments.of(twice + "filter duration(A2, A) > 5s", List.of()),
+                // naming a bare step renames what other lines call it
+                Arguments.of("match home >> * >> Checkout(checkout)\nfilter duration(home, Checkout) < 1h\n"
+                        + "set Checkout.pace = 0s\nreplace after(Checkout) with null", NAMES),
+                Arguments.of("match home >> *\nreplace PREFIX with null", NAMES),
+                // an event blank in a text
+                Arguments.of("match *\nfilter 'click' in SEQ.name", NAMES),
+                Arguments.of("match *\ncollapse idle\nfilter 'idle' in SEQ.name",
+                        List.of("home", "click", "search_page", "idle", "checkout")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("recipeLines")
+    void recipeLinesLeave(String query, List<String> left) {
+        assertEquals(left, run(query).sequence().events().stream().map(Event::name).toList());
+    }
+
+    /** The comparisons of the Keep only and slow-or-fast recipes, over steps that are there. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "filter B[0].plan = 'pro'      | true",
+            "filter B[0].plan = 'free'     | false",
+            "filter duration(A, B) > 500ms | true",
+            "filter duration(A, B) > 5s    | false"})
+    void recipeFiltersKeepOrDrop(String line, boolean kept) {
+        SolResult r = runOnPayloads("match A(view) >> B(checkout)\n" + line);
+        assertEquals(kept ? 3 : 0, r.sequence().events().size());
     }
 
     /** The repeats example of docs/sol-specification.md, as written there. */

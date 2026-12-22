@@ -29,4 +29,16 @@ describe('ElementMenu', () => {
     expect(onPick).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it('shows a Recipes group after SOL, with "saved" beside saved recipes', async () => {
+    render(<ElementMenu items={[...items,
+      { id: 'recipe-a', label: 'Start at B', group: 'recipe', action: { type: 'manage-recipes' } },
+      { id: 'recipe-b', label: 'Mine', group: 'recipe', saved: true, preview: 'collapse x', action: { type: 'manage-recipes' } },
+    ]} anchor={new DOMRect(0, 0, 1, 1)} onPick={vi.fn()} onClose={vi.fn()} />)
+    await act(async () => {})
+    const groups = screen.getAllByRole('group')
+    expect(groups.map((g) => g.querySelector(':scope > :not([role])')!.textContent)).toEqual(['View', 'SOL', 'Recipes'])
+    expect(screen.getByRole('menuitem', { name: /Mine/ }).textContent).toContain('saved')
+    expect(screen.getByRole('menuitem', { name: /Start at B/ }).textContent).not.toContain('saved')
+  })
 })

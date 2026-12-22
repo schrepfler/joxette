@@ -722,6 +722,29 @@ function buildQuery(params: QueryParams): string {
   return '?' + entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&')
 }
 
+// ---- SOL recipes ----
+
+export type SolPlaceholderType = 'tag' | 'event' | 'field' | 'operator' | 'value' | 'duration' | 'number' | 'string'
+
+/** A reusable SOL snippet with `{{name:type}}` blanks; `appliesTo` names what it is offered on. */
+export interface SolRecipe {
+  id: string
+  name: string
+  template: string
+  appliesTo: string[]
+  placeholders: { name: string; type: SolPlaceholderType }[]
+  builtIn: boolean
+}
+
+export const solRecipesApi = {
+  list: () => request<SolRecipe[]>('/sol-recipes'),
+  create: (body: { id: string; name: string; template: string; appliesTo: string[] }) =>
+    request<SolRecipe>('/sol-recipes', { method: 'POST', body: JSON.stringify(body) }),
+  update: (id: string, body: { name: string; template: string; appliesTo: string[] }) =>
+    request<SolRecipe>(`/sol-recipes/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  remove: (id: string) => request<void>(`/sol-recipes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+}
+
 // ---- Topics ----
 
 export const topicsApi = {

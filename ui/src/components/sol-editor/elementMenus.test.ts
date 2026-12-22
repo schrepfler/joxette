@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
-import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext } from './elementMenus'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf } from './testFixtures'
+import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext, type MenuLayout } from './elementMenus'
+import type { SeqElement } from '../stream/sequenceLayout'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf, builtInRecipes, savedRecipe } from './testFixtures'
 
 const QUERY = 'match search_page >> * >> checkout'
 const seg = (kind: SolSegment['kind'], label: string | null, element: number | null, from: number, to: number): SolSegment => ({
@@ -262,5 +263,42 @@ describe('nodeForSegment', () => {
         expect(labels.some((l) => /fold prefix/i.test(l))).toBe(false)
       }
     })
+  })
+})
+
+describe('recipes in the menus', () => {
+  const recipes = [...builtInRecipes(), savedRecipe('mine', 'Mine', 'filter MATCHED', ['row', 'prefix', 'suffix'])]
+  const of = (el: SeqElement, over: Partial<MenuContext> = {}, layout?: MenuLayout) =>
+    menuItems(el, ctx(over), new Set(), layout, recipes).filter((i) => i.group === 'recipe')
+  const STEP = ['Keep only entities where…', 'Start at search_page', 'Stop after search_page', 'Keep only slow or fast matches…']
+  const MANAGE = 'Manage recipes…'
+
+  it.each([
+    ['a bar of a step', { kind: 'bar', row: 0, segment: 1 }, [...STEP, MANAGE]],
+    ['an event of a step', { kind: 'chip', row: 0, segment: 1, index: 1 }, [...STEP, 'Remove repeats of search_page', MANAGE]],
+    ['a gap fold', { kind: 'fold', row: 0, segment: 2 }, [MANAGE]],
+    ['an event in a gap', { kind: 'chip', row: 0, segment: 2, index: 3 }, ['Remove repeats of click', MANAGE]],
+    ['an event in the prefix', { kind: 'chip', row: 0, segment: 0, index: 0 }, ['Remove repeats of home', MANAGE]],
+    ['the prefix bar', { kind: 'bar', row: 0, segment: 0 }, ['Mine', MANAGE]],
+    ['an edge fold', { kind: 'fold', row: 0, segment: 0, edge: 'prefix' }, ['Mine', MANAGE]],
+    ['a row', { kind: 'row', row: 0 }, ['Mine', MANAGE]],
+    ['an event the query removed', { kind: 'chip', row: 0, segment: 1, index: -1, recorded: 1 }, []],
+  ] as const)('%s', (_, el, labels) => {
+    expect(of(el as SeqElement).map((i) => i.label)).toEqual(labels)
+  })
+
+  it('gives a recorded event that was kept the recipes of its reshaped one', () => {
+    expect(of({ kind: 'chip', row: 0, segment: 1, index: 1, recorded: 1 }).map((i) => i.label))
+      .toEqual([...STEP, 'Remove repeats of search_page', MANAGE])
+  })
+
+  it('writes the recipe against the clicked step, after the element\'s own items', () => {
+    const items = menuItems({ kind: 'bar', row: 0, segment: 3 }, ctx(), new Set(), undefined, recipes)
+    expect(items[0].group).toBe('view')
+    expect(items.find((i) => i.label === 'Start at checkout')!.preview).toBe('replace before(Checkout) with null')
+  })
+
+  it('has no recipe group without recipes', () => {
+    expect(menuItems({ kind: 'bar', row: 0, segment: 1 }, ctx(), new Set()).some((i) => i.group === 'recipe')).toBe(false)
   })
 })

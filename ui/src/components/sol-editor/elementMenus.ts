@@ -1,11 +1,12 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
-import type { SolBatchResult, SolSequenceExample } from '../../api/client'
+import type { SolBatchResult, SolRecipe, SolSequenceExample } from '../../api/client'
 import { segmentAt, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
 import {
   addToPattern, describeElement, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
   removeFromPattern, type ElementRef, type SolEdit, type TimingScope, type TextChange,
 } from './solEdits'
+import { recipeItems, type RecipeClick } from './solRecipes'
 
 export interface MenuContext { query: string; resultQuery: string | null; result: SolBatchResult; entityType: string }
 export type MenuAction =
@@ -17,12 +18,17 @@ export type MenuAction =
   | { type: 'open-message'; entityId: string; index: number }
   | { type: 'open-entity'; entityId: string }
   | { type: 'replay-entity'; entityId: string }
+  /** A recipe with blanks to fill, and what it was picked on. */
+  | { type: 'recipe'; recipe: SolRecipe; click: RecipeClick }
+  | { type: 'manage-recipes' }
   /** `row`: the laid row the menu opened on; `example`: the example it shows. */
   | { type: 'show-in'; tab: 'barcode' | 'paths'; element: number | null; row: number; example: number; segment: number }
 export interface MenuItem {
   id: string
   label: string
-  group: 'view' | 'sol'
+  group: 'view' | 'sol' | 'recipe'
+  /** A recipe somebody saved, not a built-in one. */
+  saved?: boolean
   preview?: string
   disabledReason?: string
   action: MenuAction
@@ -65,7 +71,7 @@ export function previewOf(query: string, edit: SolEdit): string | undefined {
   return text.slice(start, end < 0 ? text.length : end).trim()
 }
 
-const NOOP: MenuAction = { type: 'edit', edit: { changes: [] } }
+export const NOOP: MenuAction = { type: 'edit', edit: { changes: [] } }
 
 /** A SOL item from an edit or refusal; `rangeBased` items are disabled while the preview is stale. */
 export function solItem(id: string, label: string, ctx: MenuContext, rangeBased: boolean,
@@ -118,18 +124,23 @@ const edgeItem = (edge: SeqEdge, fold: boolean): MenuItem => ({
   id: 'fold-edge', label: `${fold ? 'Fold' : 'Unfold'} ${edge}`, group: 'view', action: { type: 'foldEdge', edge, folded: fold },
 })
 
-export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<number>, layout?: MenuLayout): MenuItem[] {
+/** `recipes` (absent = no recipe group) follow the element's own items. */
+export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<number>, layout?: MenuLayout,
+  recipes?: SolRecipe[] | 'loading' | 'failed'): MenuItem[] {
   const exampleIndex = layout?.rows ? layout.rows[el.row]?.example : el.row
   const example = exampleIndex === undefined ? undefined : ctx.result.examples[exampleIndex]
   if (!example || exampleIndex === undefined) return []
   const entityId = example.entityId
+  const withRecipes = (items: MenuItem[], place: RecipeClick['place'], target: RecipeClick['target'],
+    event: string | null = null): MenuItem[] =>
+    recipes === undefined ? items : [...items, ...recipeItems(recipes, ctx, { place, target, event })]
 
   if (el.kind === 'row') {
-    return [
+    return withRecipes([
       { id: 'open-entity', label: 'Open entity', group: 'view', action: { type: 'open-entity', entityId } },
       { id: 'replay-entity', label: 'Replay just this entity…', group: 'view', action: { type: 'replay-entity', entityId } },
       solItem('exclude-entity', 'Exclude this entity', ctx, false, () => excludeEntity(ctx.query, entityId)),
-    ]
+    ], 'row', null)
   }
 
   // a later occurrence's element occurrence 0 took no events for resolves past `segments` (see `segmentAt`)
@@ -141,7 +152,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   if (el.kind === 'chip' && el.recorded !== undefined) {
     if (el.index < 0) return [openMessage(el.recorded)]
     const { recorded: _recorded, ...reshaped } = el
-    return menuItems(reshaped, ctx, folded, layout)
+    return menuItems(reshaped, ctx, folded, layout, recipes)
   }
   // An edge fold: unfold it in every row, then the items of its prefix or suffix.
   if (el.kind === 'fold' && el.edge !== undefined) {
@@ -151,7 +162,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
       items.push({ id: 'drop-prefix', label: "Don't replay the prefix", group: 'sol', preview: 'replace PREFIX with null',
         action: { type: 'edit', edit: dropPrefix(ctx.query) } })
     }
-    return items
+    return withRecipes(items, el.edge, special)
   }
   if (el.kind === 'chip' && !seg) return [openMessage(el.index)]
   if (!seg) return []
@@ -167,7 +178,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
       const ranged = ctx.result.model.filter((r) => r.sourceStart !== null && r.sourceEnd !== null)
       const firstStart = ranged.length ? Math.min(...ranged.map((r) => r.sourceStart!)) : null
       const lastEnd = ranged.length ? Math.max(...ranged.map((r) => r.sourceEnd!)) : null
-      return [
+      return withRecipes([
         openMessage(el.index),
         solItem('add-to-pattern', 'Add to pattern here', ctx, true, () => addToPattern(ctx.query,
           seg.kind === 'prefix' ? { kind: 'prefix', firstStart: firstStart! } : { kind: 'suffix', lastEnd: lastEnd! }, event),
@@ -176,14 +187,14 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
         disabled('remove-events', `Remove ${event} events`, NOT_SINGLE_EVENT),
         timingItem('timing', `Timing for ${event}…`, ctx, special, 'this'),
         ...refold,
-      ]
+      ], seg.kind, special, event)
     }
     const items: MenuItem[] = [...refold, timingItem('timing', 'Timing…', ctx, special, 'this')]
     if (seg.kind === 'prefix') {
       items.push({ id: 'drop-prefix', label: "Don't replay the prefix", group: 'sol', preview: 'replace PREFIX with null',
         action: { type: 'edit', edit: dropPrefix(ctx.query) } })
     }
-    return items
+    return withRecipes(items, seg.kind, special)
   }
 
   if (el.kind === 'chip') {
@@ -202,7 +213,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
       items.push(disabled('remove-events', `Remove ${event} events`, NOT_SINGLE_EVENT))
     }
     items.push(timingItem('timing', `Timing for ${event}…`, ctx, ref, 'this'))
-    return items
+    return withRecipes(items, seg.kind, ref, event)
   }
 
   // bar or fold over a pattern element
@@ -219,9 +230,9 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
       action: { type: 'show-in', tab: 'barcode', element: el0, row: el.row, example: exampleIndex, segment: el.segment },
       ...(el0 === null ? { disabledReason: NO_ELEMENT_GAP_REASON } : {}),
     }
-    return [foldItem, showIn, ...gapItems(ctx, seg.element)]
+    return withRecipes([foldItem, showIn, ...gapItems(ctx, seg.element)], 'gap', ref)
   }
-  return [
+  return withRecipes([
     {
       id: 'show-in-paths', label: 'Show in Paths', group: 'view',
       action: { type: 'show-in', tab: 'paths', element: seg.element, row: el.row, example: exampleIndex, segment: el.segment },
@@ -236,7 +247,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
           ? disabled('rename', 'Rename tag', 'Name the element first')
           : { id: 'rename', label: 'Rename tag', group: 'sol', action: { type: 'rename', el: ref } },
     solItem('remove-from-pattern', 'Remove from pattern', ctx, true, () => removeFromPattern(ctx.query, ref!), ref === null),
-  ]
+  ], 'tag', ref)
 }
 
 const isElementSeg = (s: { kind: string }) => s.kind === 'tag' || s.kind === 'gap'

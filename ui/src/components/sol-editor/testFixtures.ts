@@ -1,4 +1,6 @@
-import type { SolGroupRow, SolGroupsResult, SolRecordedEvent, SolSequenceExample, SolSunburstNode } from '../../api/client'
+import type { SolGroupRow, SolGroupsResult, SolPlaceholderType, SolRecipe, SolRecordedEvent, SolSequenceExample, SolSunburstNode } from '../../api/client'
+
+import { PLACEHOLDER } from './solRecipes'
 
 /** The recorded/source/offset/field fields every example literal needs; all empty. Wrap the literal in `withWholePiece`. */
 export const EXAMPLE_EXTRAS: Pick<
@@ -86,3 +88,24 @@ export function recordCanvasText(): { texts(): [string, number][]; restore(): vo
     restore: () => { HTMLCanvasElement.prototype.getContext = original },
   }
 }
+
+/** A recipe as the server lists it: its placeholders parsed from the template. */
+export function recipe(id: string, name: string, template: string, appliesTo: string[], builtIn = false): SolRecipe {
+  const found = new Map<string, SolPlaceholderType>()
+  for (const [, blank, type] of template.matchAll(PLACEHOLDER)) if (!found.has(blank)) found.set(blank, type as SolPlaceholderType)
+  return { id, name, template, appliesTo, placeholders: [...found].map(([n, type]) => ({ name: n, type })), builtIn }
+}
+
+export const savedRecipe = (id: string, name: string, template: string, appliesTo: string[] = ['tag']): SolRecipe =>
+  recipe(id, name, template, appliesTo)
+
+/** The server's built-ins (BuiltInRecipes.java). */
+export const builtInRecipes = (): SolRecipe[] => [
+  recipe('builtin-keep-where', 'Keep only entities where…',
+    'filter {{target:tag}}[0].{{field:field}} {{is:operator}} {{value:value}}', ['tag'], true),
+  recipe('builtin-start-at', 'Start at this step', 'replace before({{target:tag}}) with null', ['tag'], true),
+  recipe('builtin-stop-after', 'Stop after this step', 'replace after({{target:tag}}) with null', ['tag'], true),
+  recipe('builtin-duration', 'Keep only slow or fast matches…',
+    'filter duration({{from:tag}}, {{target:tag}}) {{is:operator}} {{limit:duration}}', ['tag'], true),
+  recipe('builtin-remove-repeats', 'Remove repeats of this event', 'collapse {{event:event}}', ['chip'], true),
+]

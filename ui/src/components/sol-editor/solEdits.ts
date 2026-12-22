@@ -461,22 +461,49 @@ export function appendLine(query: string, line: string): TextChange {
   return { from: query.trimEnd().length, to: query.length, insert: `\n${line}` };
 }
 
-export function nameElement(query: string, el: ElementRef): SolEdit | Refusal {
+/** The name a step goes by (its tag, or the event of a bare one); null for a gap, an anchor or a group without a tag. */
+export function stepName(pe: PatternEl): string | null {
+  const parsed = parseElement(pe.toks)
+  if (!parsed || parsed.gap || parsed.anchor || pe.toks.some((t) => t.text === '^')) return null
+  return parsed.tag ?? unquoted(parsed.bare!)
+}
+
+/** What can stand before the name where a tag is used; a `.` or `[` after it is a use too. */
+const BEFORE_TAG_USE = new Set(['(', ',', 'replace', 'with', '>>'])
+
+/** The uses of the bare event `pe` as a tag (the engine tags it by its name), which naming it would leave dangling. */
+function bareTagUses(query: string, pe: PatternEl, name: string): Tok[] {
+  const patterns = patternsOf(query)
+  const at = patterns.findIndex((p) => p.some((e) => e.start === pe.start))
+  // a later element of the same name is the one they mean
+  if (patterns[at].some((e) => e.start > pe.start && stepName(e) === name)) return []
+  const nextMatch = patterns[at + 1]?.[0]?.start ?? query.length
+  const toks = scanSol(query).filter((t) => t.kind !== 'comment')
+  return tagTokens(query, name).filter((t) => {
+    if (t.start < pe.end || t.start >= nextMatch) return false
+    const i = toks.findIndex((x) => x.start === t.start)
+    return ['.', '['].includes(toks[i + 1]?.text) || BEFORE_TAG_USE.has(toks[i - 1]?.text)
+  })
+}
+
+/** Gives the element a name it doesn't have yet, none of `taken`. */
+export function nameElement(query: string, el: ElementRef, taken: Iterable<string> = []): SolEdit | Refusal {
   const found = findElement(query, el);
   if (isRefusal(found)) return found;
   const { pe, parsed } = found;
   if (parsed.anchor) return { refused: `"${pe.text}" is an anchor and can't be named` };
   if (parsed.tag !== null) return { changes: [], tag: parsed.tag };
-  const taken = allNames(query);
+  const used = new Set([...allNames(query), ...taken]);
   if (parsed.gap) {
     let i = 1;
-    while (taken.has(`Gap${i}`)) i++;
+    while (used.has(`Gap${i}`)) i++;
     const tag = `Gap${i}`;
     return { changes: [{ from: pe.start, to: pe.start, insert: `${tag}()` }], tag };
   }
   const event = parsed.bare!;
-  const tag = freshName(tagBase(unquoted(event)), taken);
-  return { changes: [{ from: event.start, to: event.end, insert: `${tag}(${event.text})` }], tag };
+  const tag = freshName(tagBase(unquoted(event)), used);
+  const uses = bareTagUses(query, pe, unquoted(event)).map((t) => ({ from: t.start, to: t.end, insert: tag }));
+  return { changes: [{ from: event.start, to: event.end, insert: `${tag}(${event.text})` }, ...uses], tag };
 }
 
 const waitLiteral = (rule: { ms: number; text?: string }) => rule.text ?? formatSolDuration(rule.ms);

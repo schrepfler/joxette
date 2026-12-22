@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useNavigate, useRouter } from '@tanstack/react-router'
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  cassettesApi, streamsApi, type CreateStreamRequest, type SolHints, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
+  cassettesApi, solRecipesApi, streamsApi, type CreateStreamRequest, type SolHints, type SolSunburstNode, type StreamDefinition, type UpdateStreamRequest,
 } from '../../api/client'
 import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
@@ -193,6 +193,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   })
 
   const hints = hintsQuery.data ?? undefined
+
+  const recipesQuery = useQuery({ queryKey: ['sol-recipes'], queryFn: solRecipesApi.list })
+  const recipes = recipesQuery.data ?? (recipesQuery.isError ? 'failed' : 'loading')
 
   // A new stream starts from the entity type's message types once they are known (or failed to load); without any, its
   // events are named by topic, which the hints know: until they are there, it starts from placeholders.
@@ -633,7 +636,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const items: SunMenuItem[] = sunMenu && ctx
     ? sunburstMenuItems(sunMenu.id, ctx, view, sunFocus)
     : menu && ctx
-    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges, rows: plan }).map((i): SunMenuItem => {
+    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges, rows: plan }, recipes).map((i): SunMenuItem => {
       if (i.action.type !== 'replay-entity') return i
       if (boundEntity !== null && i.action.entityId !== boundEntity) return { ...i, disabledReason: boundReason(boundEntity) }
       return replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i
@@ -709,6 +712,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         setTab('examples')
         setSelected(null)
         setHighlight(null)
+        break
+      // a recipe with blanks and the saved recipes have no panel to open yet
+      case 'recipe':
+      case 'manage-recipes':
         break
       case 'replay-entity':
         if (!replayBlocked && (boundEntity === null || a.entityId === boundEntity)) {
