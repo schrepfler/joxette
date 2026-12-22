@@ -89,7 +89,7 @@ public class SequencePageCache {
     /** A non-string {@code ix_} value (a boxed number or boolean). */
     private static final int BOXED_VALUE_BYTES = 16;
     private static final int MAX_TOTALS = 10_000;
-    /** Per partial: the record and its six lists. */
+    /** Per partial: the record and its seven lists. */
     static final int PARTIAL_OVERHEAD_BYTES = 200;
     /** Per entity id beyond its chars: the String, its array and the list slot. */
     static final int ID_OVERHEAD_BYTES = 48;
@@ -101,6 +101,10 @@ public class SequencePageCache {
     static final int ADD_OVERHEAD_BYTES = 48;
     /** Per sunburst step beyond its chars: the record, its boxed element and replayed time, the list slot. */
     static final int STEP_OVERHEAD_BYTES = 64;
+    /** Per unit beyond its fields: the record, its map and table, the list slot. */
+    static final int UNIT_OVERHEAD_BYTES = 200;
+    /** Per field of a unit beyond its name's and text value's chars: the map entry and the value object. */
+    static final int FIELD_OVERHEAD_BYTES = 80;
     /** Per page link beyond its id's chars. */
     static final int LINK_OVERHEAD_BYTES = 64;
 
@@ -247,8 +251,9 @@ public class SequencePageCache {
     /**
      * Estimated heap bytes of a partial: {@value #PARTIAL_OVERHEAD_BYTES}, plus 2 bytes per char (UTF-16) of every
      * string, plus {@value #ID_OVERHEAD_BYTES} per entity id, {@value #SLOT_BYTES} per slot duration,
-     * {@value #NEXT_OVERHEAD_BYTES} per next-event count, {@value #ADD_OVERHEAD_BYTES} per sunburst add and
-     * {@value #STEP_OVERHEAD_BYTES} per sunburst step (pattern elements are shared with the program and not counted).
+     * {@value #NEXT_OVERHEAD_BYTES} per next-event count, {@value #ADD_OVERHEAD_BYTES} per sunburst add,
+     * {@value #STEP_OVERHEAD_BYTES} per sunburst step, {@value #UNIT_OVERHEAD_BYTES} per unit and
+     * {@value #FIELD_OVERHEAD_BYTES} per field of a unit (pattern elements are shared with the program and not counted).
      */
     static int weightOf(SolScanPartial partial) {
         long bytes = PARTIAL_OVERHEAD_BYTES;
@@ -260,6 +265,13 @@ public class SequencePageCache {
         }
         for (SolScanPartial.SunburstAdd a : partial.sunburst()) {
             bytes += ADD_OVERHEAD_BYTES + stepsWeight(a.replayed()) + stepsWeight(a.recorded());
+        }
+        for (SolScanPartial.Unit u : partial.units()) {
+            bytes += UNIT_OVERHEAD_BYTES;
+            for (Map.Entry<String, Object> f : u.fields().entrySet()) {
+                bytes += FIELD_OVERHEAD_BYTES
+                        + 2L * (len(f.getKey()) + (f.getValue() instanceof String text ? text.length() : 0));
+            }
         }
         return (int) Math.min(bytes, Integer.MAX_VALUE);
     }

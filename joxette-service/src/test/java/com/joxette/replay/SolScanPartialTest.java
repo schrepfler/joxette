@@ -2,6 +2,7 @@ package com.joxette.replay;
 
 import com.github.benmanes.caffeine.cache.Ticker;
 import com.joxette.replay.SolMatchService.SolBatchResult;
+import com.joxette.replay.SolScanPartial.Unit;
 import com.joxette.streams.SequencePageCache;
 import com.joxette.streams.SolIndexFields;
 import com.joxette.streams.StreamSequenceLoader;
@@ -11,11 +12,13 @@ import com.joxette.streams.StreamSequenceLoader.SequencePage;
 import com.sol.engine.SolOperation;
 import com.sol.parser.SolParser;
 import com.sol.parser.SolProgram;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -131,6 +134,140 @@ class SolScanPartialTest {
         assertThat(batch.model()).isEqualTo(split.model());
         assertThat(batch.next()).isEqualTo(split.next());
         assertThat(batch.sunburst()).isEqualTo(split.sunburst().build());
+    }
+
+    // --- Units ---------------------------------------------------------------------------------------------------
+
+    private static final String FILTERED = "match home >> search\nfilter MATCHED\nset first = SEQ[0].message_type";
+
+    private static SolScanPartial scan(String query, double speed, LoadedSequence... sequences) {
+        return SolScanPartial.scan(List.of(sequences), SolParser.parseProgram(query).bind(Map.of()), speed);
+    }
+
+    /** Records named and timed like {@code "home@0 click@10"} (seconds), all with {@code key}. */
+    private static LoadedSequence at(String id, String key, String spec) {
+        List<EntityRecord> records = new ArrayList<>();
+        for (String s : spec.isEmpty() ? new String[0] : spec.split(" ")) {
+            Instant ts = T0.plusSeconds(Long.parseLong(s.substring(s.indexOf('@') + 1)));
+            records.add(new EntityRecord(id, s.substring(0, s.indexOf('@')), "t", 0, records.size(), ts, ts,
+                    key, null, List.of()));
+        }
+        return new LoadedSequence(id, records, Collections.nCopies(records.size(), Map.of()));
+    }
+
+    /** {@code filter MATCHED} narrows everything but the units, which keep the removed sequences as unmatched. */
+    @Test
+    void aSkippedMatchedFilterChangesOnlyTheUnits() {
+        SolScanPartial p = scan(FILTERED, 2.0, SEQUENCES.toArray(LoadedSequence[]::new));
+
+        assertThat(p.units()).hasSize(p.scanned()).hasSize(299);
+        assertThat(p.units().stream().filter(Unit::matched)).hasSize(p.matched());
+        assertThat(p.emptied()).isZero();
+        // e0001 is [search, home]: unmatched, removed by the filter, yet it has the later set's field
+        assertThat(p.units().get(1).matched()).isFalse();
+        assertThat(p.units().get(1).fields()).containsExactly(Map.entry("first", "search"));
+
+        // The rest is the ordinary run's: pinned from the code before units existed
+        assertThat(p.matched()).isEqualTo(29);
+        assertThat(p.originalMs()).isEqualTo(181_000);
+        assertThat(p.replayedMs()).isEqualTo(90_500);
+        assertThat(p.slots()).hasSize(58);
+        assertThat(p.slots().stream().mapToLong(SolScanPartial.SlotDuration::ms).sum()).isEqualTo(181_000);
+        assertThat(p.matchedIds()).hasSize(29).startsWith("e0000", "e0012", "e0024");
+        assertThat(p.unmatchedIds()).hasSize(270);
+        // and that of the same program without the filter
+        SolScanPartial without = scan(FILTERED.replace("filter MATCHED\n", ""), 2.0,
+                SEQUENCES.toArray(LoadedSequence[]::new));
+        assertThat(p).usingRecursiveComparison().isEqualTo(without);
+    }
+
+    /** A match whose events were then removed fails {@code filter MATCHED} too, and its unit is kept as well. */
+    @Test
+    void aMatchedSequenceTheFilterRemovedKeepsItsUnit() {
+        SolScanPartial p = scan("match H(home)\nreplace H with null\nfilter MATCHED\nset n = length(SEQ)", 1.0,
+                at("e1", null, "home@0 view@5"));
+
+        assertThat(p.matched()).isOne();
+        assertThat(p.emptied()).isZero();
+        assertThat(p.units()).containsExactly(new Unit(Map.of("n", 1L), true, 5_000, 0));
+    }
+
+    @Test
+    void sequencesLeftWithoutEventsCountAsEmptied() {
+        SolScanPartial p = scan("filter length(SEQ) > 3", 1.0, at("e1", null, "a@0 b@1 c@2 d@3"),
+                at("e2", null, "a@0"), at("e3", null, ""), at("e4", null, "a@0 b@1 c@2"));
+
+        assertThat(p.scanned()).isEqualTo(3);
+        assertThat(p.units()).containsExactly(new Unit(Map.of(), false, 3_000, 3_000));
+        assertThat(p.emptied()).isEqualTo(2);
+    }
+
+    @Test
+    void aSequenceUnitHasTheTimesOfItsExample() throws SQLException {
+        SolProgram program = SolParser.parseProgram(QUERY);
+        List<Unit> units = SolScanPartial.scan(SEQUENCES, program.bind(Map.of()), 2.0).units();
+        List<String> ids = SEQUENCES.stream().filter(s -> !s.records().isEmpty()).map(LoadedSequence::entityId).toList();
+
+        var examples = countMode(program, 2.0).examples();
+        assertThat(examples).hasSize(25);
+        for (var e : examples) {
+            Unit u = units.get(ids.indexOf(e.entityId()));
+            assertThat(List.of(u.originalMs(), u.replayedMs()))
+                    .isEqualTo(List.of(e.originalTotalMs(), e.replayedTotalMs()));
+        }
+    }
+
+    static Stream<Arguments> pieceTimes() {
+        String split = "match split home >> click* >> search";
+        String synthetic = "match H(home)\nreplace H with X(start)\nmatch split search";
+        return Stream.of(
+                // [home click search] [home search] [view]
+                Arguments.of(split, "home@0 click@10 search@30 home@100 search@130 view@200",
+                        List.of("true 30000 15000", "true 30000 15000", "false 0 0")),
+                // the run before a match belongs to its piece
+                Arguments.of(split, "view@0 home@20 search@30", List.of("true 30000 15000")),
+                // the first event has no record: recorded time starts at the click, replayed time at the event
+                Arguments.of(synthetic, "home@0 click@10 search@30 view@40", List.of("true 20000 15000", "false 0 0")),
+                // never cut by the split, yet a piece of a split program
+                Arguments.of(synthetic, "home@0 click@10 view@30", List.of("false 20000 15000")),
+                Arguments.of(synthetic, "home@0 view@30", List.of("false 0 15000")),
+                // a piece left without events is no unit
+                Arguments.of(split + "\nfilter SEQ.split_index = 1", "home@0 search@30 home@100 search@130",
+                        List.of("true 30000 15000")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("pieceTimes")
+    void aPieceUnitRunsFromItsFirstToItsLastEvent(String query, String events, List<String> expected) {
+        SolScanPartial p = scan(query, 2.0, at("e1", null, events));
+
+        assertThat(p.units().stream().map(u -> u.matched() + " " + u.originalMs() + " " + u.replayedMs()))
+                .containsExactlyElementsOf(expected);
+        assertThat(p.emptied()).isZero();
+    }
+
+    static Stream<Arguments> fieldValues() {
+        return Stream.of(
+                Arguments.of("SEQ[-1].ts - SEQ[0].ts", "k", Duration.ofSeconds(5)),
+                Arguments.of("SEQ.message_type", "k", "[a, b]"),
+                Arguments.of("SEQ[0].ts", "k", "1970-01-01T00:00:00Z"),
+                Arguments.of("length(SEQ)", "k", 2L),
+                Arguments.of("length(SEQ) = 2", "k", true),
+                Arguments.of("SEQ[0].nope", "k", null),
+                Arguments.of("SEQ[0].key", "x".repeat(500), "x".repeat(500)),
+                Arguments.of("SEQ[0].key", "x".repeat(501), "x".repeat(500) + "\u2026"),
+                // never half a surrogate pair, which JSON can't carry
+                Arguments.of("SEQ[0].key", "x".repeat(499) + "\uD83D\uDE00", "x".repeat(499) + "\u2026"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("fieldValues")
+    void aUnitsFieldsAreItsSequenceDims(String expression, String key, Object expected) {
+        SolScanPartial p = scan("match a\nset f = " + expression, 1.0, at("e1", key, "a@0 b@5"));
+
+        Map<String, Object> fields = new java.util.HashMap<>();
+        fields.put("f", expected);
+        assertThat(p.units()).singleElement().extracting(Unit::fields).isEqualTo(fields);
     }
 
     @SuppressWarnings("unchecked")

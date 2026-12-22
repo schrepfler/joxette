@@ -570,7 +570,7 @@ public class SolMatchService {
     }
 
     /** Reshaped event i -> index of the first record with its (topic, partition, offset); null if synthetic. */
-    private static List<Integer> fullSources(SolResult result, List<EntityRecord> records) {
+    static List<Integer> fullSources(SolResult result, List<EntityRecord> records) {
         Map<RecordId, Integer> byId = new java.util.HashMap<>();
         for (int j = 0; j < records.size(); j++) byId.putIfAbsent(RecordId.of(records.get(j)), j);
         List<Event> evs = result.sequence().events();
@@ -727,7 +727,7 @@ public class SolMatchService {
                 nearestRank(sorted, 0.5), nearestRank(sorted, 0.9), reached, optional);
     }
 
-    private static long nearestRank(List<Long> sorted, double p) {
+    static long nearestRank(List<Long> sorted, double p) {
         int rank = (int) Math.ceil(p * sorted.size());
         return sorted.get(Math.max(1, rank) - 1);
     }

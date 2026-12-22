@@ -220,7 +220,7 @@ class SequencePageCacheTest {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < matchedIds; i++) ids.add("e" + i);
         return new SolScanPartial(matchedIds, matchedIds, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), List.of(), ids,
-                List.of());
+                List.of(), List.of(), 0);
     }
 
     /** A partial of {@code matchedIds} ids with the link of the page it was scanned from. */
@@ -240,12 +240,27 @@ class SequencePageCacheTest {
                 List.of(new SolScanPartial.SlotDuration(0, 5)),
                 List.of(new SolScanPartial.NextCount(0, "home", "click", 2)),
                 List.of(new SolScanPartial.SunburstAdd(List.of(home, end), List.of(home), 10, 5)),
-                List.of("e1", "e22"), List.of("e333"));
+                List.of("e1", "e22"), List.of("e333"), List.of(), 0);
 
         int ids = 3 * 48 + 2 * (2 + 3 + 4);
         int next = 32 + 2 * (4 + 5);
         int steps = 3 * 64 + 2 * ((4 + 3 + 1) + (6 + 6) + (4 + 3 + 1));
         assertThat(SequencePageCache.weightOf(p)).isEqualTo(200 + ids + 32 + next + 48 + steps);
+    }
+
+    /** 200 per unit, 80 per field and 2 per char of a field's name and text value. */
+    @Test
+    void aPartialWeighsItsUnits() {
+        Map<String, Object> fields = new java.util.HashMap<>();
+        fields.put("plan", "free");
+        fields.put("amount", 12L);
+        fields.put("gone", null);
+        SolScanPartial with = new SolScanPartial(2, 0, 0, 0, -1, List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(new SolScanPartial.Unit(fields, true, 1, 1),
+                        new SolScanPartial.Unit(Map.of(), false, 1, 1)), 0);
+
+        assertThat(SequencePageCache.weightOf(with) - SequencePageCache.weightOf(scanPartial(0)))
+                .isEqualTo(2 * 200 + 3 * 80 + 2 * (4 + 4 + 6 + 4));
     }
 
     /**

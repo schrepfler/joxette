@@ -11,7 +11,10 @@ import com.sol.engine.SolResult;
 import com.sol.model.Event;
 import com.sol.model.Sequence;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -24,11 +27,16 @@ import java.util.TreeMap;
  * <p>{@code matchOperation}/{@code pattern} are the last values this page saw (-1 / empty when no sequence reached a
  * match operation); {@code matchedIds}/{@code unmatchedIds} are the scanned entities by outcome, in scan order.
  * {@code reachCounts.get(n)} is the number of scanned sequences whose {@link SolResult#reachedElements()} is {@code n}.
+ *
+ * <p>{@code units} are what {@link SolGroups} groups, in scan order: the split pieces, or whole sequences, that
+ * {@link SolGroups.Shape#unitOps} leaves with events. {@code emptied} counts the scanned entities it leaves with none.
+ * Everything else comes from the program as written.
  */
 public record SolScanPartial(int scanned, int matched, long originalMs, long replayedMs, int matchOperation,
                              List<PatternElement> pattern, List<Integer> reachCounts, List<SlotDuration> slots,
                              List<NextCount> next,
-                             List<SunburstAdd> sunburst, List<String> matchedIds, List<String> unmatchedIds) {
+                             List<SunburstAdd> sunburst, List<String> matchedIds, List<String> unmatchedIds,
+                             List<Unit> units, int emptied) {
 
     public SolScanPartial {
         pattern = List.copyOf(pattern);
@@ -38,7 +46,21 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
         sunburst = List.copyOf(sunburst);
         matchedIds = List.copyOf(matchedIds);
         unmatchedIds = List.copyOf(unmatchedIds);
+        units = List.copyOf(units);
     }
+
+    /**
+     * One counted unit of the table: a split piece, or a whole sequence. {@code fields} are its sequence dims without
+     * {@code entity_id} and hidden {@code #} keys; values are String, Boolean, Number, {@link Duration} or null.
+     */
+    public record Unit(Map<String, Object> fields, boolean matched, long originalMs, long replayedMs) {
+        public Unit {
+            fields = Collections.unmodifiableMap(new LinkedHashMap<>(fields)); // Map.copyOf rejects null values
+        }
+    }
+
+    /** Longer text values are cut to this many characters plus {@code …}. */
+    private static final int MAX_TEXT_CHARS = 500;
 
     /** One matched segment's recorded time; slot 0 = prefix, element + 1, {@link Integer#MAX_VALUE} = suffix. */
     public record SlotDuration(int slot, long ms) {}
@@ -75,6 +97,10 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
         List<SunburstAdd> adds = new ArrayList<>();
         List<String> matchedIds = new ArrayList<>();
         List<String> unmatchedIds = new ArrayList<>();
+        SolGroups.Shape shape = SolGroups.Shape.of(ops);
+        boolean split = ops.stream().anyMatch(op -> op instanceof SolOperation.MatchSplitOp);
+        List<Unit> units = new ArrayList<>();
+        int emptied = 0;
 
         for (LoadedSequence loaded : sequences) {
             List<EntityRecord> records = loaded.records();
@@ -117,13 +143,77 @@ public record SolScanPartial(int scanned, int matched, long originalMs, long rep
             } else {
                 unmatchedIds.add(loaded.entityId());
             }
+
+            // Without a split there is one sequence: if it matched and still has events, the skipped filter passed and
+            // the run without it is the same. One left empty may have been removed by that filter.
+            boolean sameRun = !shape.matchedFilterSkipped()
+                    || !split && result.matched() && !result.sequence().events().isEmpty();
+            int before = units.size();
+            if (sameRun) {
+                addUnits(units, shape, records, result, timed);
+            } else {
+                // The first run changed its sequence's events, so this one needs its own.
+                SolResult unitResult = SolEngine.execute(shape.unitOps(),
+                        EntityRecordAdapter.toSequence(loaded.entityId(), records, loaded.ixDims()));
+                addUnits(units, shape, records, unitResult,
+                        SolSegments.compute(records, unitResult, pattern, speed));
+            }
+            if (units.size() == before) emptied++;
         }
 
         List<NextCount> next = new ArrayList<>();
         nextCounts.forEach((element, byEvent) -> byEvent.forEach((event, byFollowing) ->
                 byFollowing.forEach((following, count) -> next.add(new NextCount(element, event, following, count)))));
         return new SolScanPartial(scanned, matched, originalMs, replayedMs, matchOp, pattern, reachCounts, slots,
-                next, adds, matchedIds, unmatchedIds);
+                next, adds, matchedIds, unmatchedIds, units, emptied);
+    }
+
+    /** Adds {@code result}'s pieces that have events; a split program's pieces are timed on their own. */
+    private static void addUnits(List<Unit> units, SolGroups.Shape shape, List<EntityRecord> records, SolResult result,
+                                 SolSegments.Timed timed) {
+        List<Integer> sources = shape.pieces() ? SolMatchService.fullSources(result, records) : List.of();
+        for (SolResult.Piece piece : result.pieces()) {
+            if (piece.to() <= piece.from()) continue;
+            long originalMs = timed.originalTotalMs();
+            long replayedMs = timed.replayedTotalMs();
+            if (shape.pieces()) {
+                originalMs = recordedMs(records, sources.subList(piece.from(), piece.to()));
+                List<Duration> offsets = timed.schedule().offsets();
+                replayedMs = offsets.get(piece.to() - 1).minus(offsets.get(piece.from())).toMillis();
+            }
+            units.add(new Unit(fieldsOf(piece.dims()), piece.matched(), originalMs, replayedMs));
+        }
+    }
+
+    /** Time from the first to the last of {@code sources} (record indices, null = no record); 0 with fewer than two. */
+    private static long recordedMs(List<EntityRecord> records, List<Integer> sources) {
+        Integer first = null;
+        Integer last = null;
+        for (Integer s : sources) {
+            if (s == null) continue;
+            if (first == null) first = s;
+            last = s;
+        }
+        return first == null ? 0 : Math.max(0,
+                Duration.between(records.get(first).timestamp(), records.get(last).timestamp()).toMillis());
+    }
+
+    /** {@code dims} as {@link Unit#fields()}: numbers, booleans and durations as they are, anything else as text. */
+    private static Map<String, Object> fieldsOf(Map<String, Object> dims) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        dims.forEach((name, value) -> {
+            if (SolGroups.hidden(name)) return;
+            out.put(name, value == null || value instanceof Number || value instanceof Boolean
+                    || value instanceof Duration ? value : cut(value.toString()));
+        });
+        return out;
+    }
+
+    /** {@code text} cut to {@value #MAX_TEXT_CHARS} characters, one fewer rather than half a surrogate pair. */
+    private static String cut(String text) {
+        if (text.length() <= MAX_TEXT_CHARS) return text;
+        int end = Character.isHighSurrogate(text.charAt(MAX_TEXT_CHARS - 1)) ? MAX_TEXT_CHARS - 1 : MAX_TEXT_CHARS;
+        return text.substring(0, end) + "…";
     }
 
     /** Merges consecutive pages' partials, first page first. */
