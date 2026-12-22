@@ -83,6 +83,7 @@ public final class SolParser {
                 case "set"    -> parseSet();
                 case "replace" -> parseReplace();
                 case "combine" -> parseCombine();
+                case "collapse" -> parseCollapse();
                 default -> throw new SolParseException("Unknown operation keyword: " + kw);
             };
             ops.add(op);
@@ -367,7 +368,7 @@ public final class SolParser {
         ts.consume("combine");
         Map<String, Expr> aggs = new LinkedHashMap<>();
         // optional: dim = expr, dim = expr, ...  (on same or next line, separated by comma)
-        while (ts.hasMore() && !isOperationKeyword(ts.peekKeyword())) {
+        while (ts.hasMore() && !isOperationKeyword(ts.peekKeyword()) && !atCollapse()) {
             String dimName = ts.nextUntil("=").trim();
             if (dimName.isEmpty()) break;
             ts.consume("=");
@@ -376,6 +377,30 @@ public final class SolParser {
             ts.tryConsume(",");
         }
         return new CombineOp(Map.copyOf(aggs));
+    }
+
+    /**
+     * True at a {@code collapse} statement inside {@code combine}'s aggregations, where {@code collapse =} is still
+     * a dimension. {@code collapse} is no {@link #OPERATION_KEYWORDS operation keyword}: those end patterns, and
+     * an event may be named {@code collapse}.
+     */
+    private boolean atCollapse() {
+        return ts.peekKeyword().equals("collapse") && !ts.peekAhead(1).equals("=");
+    }
+
+    // -----------------------------------------------------------------------
+    // COLLAPSE
+    // -----------------------------------------------------------------------
+
+    /** {@code collapse <name | 'name'>}. */
+    private SolOperation parseCollapse() {
+        ts.consume("collapse");
+        String tok = ts.peek();
+        boolean quoted = tok.startsWith("'");
+        if (!quoted && (!tok.matches("[A-Za-z_][A-Za-z0-9_]*") || isOperationKeyword(ts.peekKeyword())))
+            throw new SolParseException("expected an event name but got '"
+                    + (ts.hasMore() ? tok : "end of input") + "'", ts.peekStart());
+        return new CollapseOp(TokenStream.unquote(ts.next()));
     }
 
     // -----------------------------------------------------------------------

@@ -26,6 +26,7 @@ final class ParamBinder {
             case SetOp s        -> new SetOp(s.target(), expr(s.expression(), v));
             case ReplaceOp r    -> new ReplaceOp(r.tagName(), r.replacements(), exprs(r.dimAssignments(), v));
             case CombineOp c    -> new CombineOp(exprs(c.aggregations(), v));
+            case CollapseOp c   -> c;
         };
     }
 

@@ -4,6 +4,7 @@ import com.sol.engine.SolOperation;
 import com.sol.engine.SolOperation.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.List;
@@ -80,5 +81,52 @@ class SolParserTest {
                 Arguments.of("match click{2,}",  2, -1),
                 Arguments.of("match click{,4}",  0,  4)
         );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "collapse x                        | x",
+            "collapse 'x'                      | x",
+            "match a >> b\\ncollapse x          | x",
+            "match split E()\\ncollapse x       | x",
+            "combine\\ncollapse x               | x",
+            "combine n = 1\\ncollapse x         | x",
+            "collapse 'orders.events'          | orders.events",
+            "collapse 'it''s'                  | it's",
+            "collapse 'filter'                 | filter"})
+    void collapseParsing(String query, String eventName) {
+        List<SolOperation> ops = SolParser.parse(query.replace("\\n", "\n"));
+
+        assertEquals(new CollapseOp(eventName), ops.getLast());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "match collapse",
+            "match A(collapse)",
+            "match a >> collapse",
+            "match collapse(a)",
+            "filter A[0].collapse = 1",
+            "set collapse = 1",
+            "param collapse = 1",
+            "match A(a)\\nreplace A with collapse",
+            "match split a\\ncombine collapse = 1",
+            "match split a\\ncombine n = 1, collapse = 2"})
+    void collapseIsStillAName(String query) {
+        List<SolOperation> ops = SolParser.parse(query.replace("\\n", "\n"));
+
+        assertTrue(ops.stream().noneMatch(op -> op instanceof CollapseOp), ops.toString());
+    }
+
+    @ParameterizedTest(name = "{0} fails at {1}")
+    @CsvSource(delimiter = '|', value = {
+            "collapse                | 8",
+            "collapse >> x           | 9",
+            "collapse filter MATCHED | 9",
+            "collapse x y            | 11"})
+    void collapseErrorsPointAtTheOffendingToken(String query, int position) {
+        SolParseException e = assertThrows(SolParseException.class, () -> SolParser.parse(query));
+
+        assertEquals(position, e.position(), e.getMessage());
     }
 }

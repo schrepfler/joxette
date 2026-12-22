@@ -447,6 +447,31 @@ combine
 
 ---
 
+### COLLAPSE
+
+Of every run of consecutive events of one name, keeps the first and removes the rest. Joxette's own operation, not part of Motif's SOL.
+
+```
+collapse <event_name>
+collapse '<event_name>'
+```
+
+- The name may be quoted, and must be when it isn't a plain identifier (`collapse 'orders.events'`) or is an operation keyword (`collapse 'filter'`). It is compared as in a pattern: case matters.
+- Tags and element spans stay on their events: a tag that loses some shrinks, one that loses all is empty, as after `replace X with null`.
+- The clock is kept: the next remaining event waits for the removed ones.
+- After `match split` it works within each piece; after `combine` over the whole sequence.
+- `matched` doesn't change.
+- `collapse` still works as the name of an event, tag, field, parameter or `combine` dimension.
+
+#### Example
+
+```
+// home >> search >> search >> search >> checkout  becomes  home >> search >> checkout
+collapse search
+```
+
+---
+
 ### COMBINE
 
 Merges sub-sequences created by `match split` back into a single sequence.

@@ -75,6 +75,7 @@ public final class SolEngine {
                 case SetOp s        -> applySet(s, state);
                 case ReplaceOp r    -> applyReplace(r, state);
                 case CombineOp c    -> applyCombine(c, state);
+                case CollapseOp c   -> applyCollapse(c, state);
             };
             if (op instanceof MatchOp || op instanceof MatchSplitOp) {
                 matched = state.tags().containsKey("MATCHED") && !state.tags().get("MATCHED").isEmpty();
@@ -473,6 +474,68 @@ public final class SolEngine {
         }
 
         return new State(List.of(combined), Map.of(), state.nulls());
+    }
+
+    // -----------------------------------------------------------------------
+    // COLLAPSE
+    // -----------------------------------------------------------------------
+
+    /**
+     * Removes all but the first of every run of the named event. A run continues from one sequence to the next
+     * only within one piece of a {@code match split}. Tags and spans stay on their events.
+     */
+    private static State applyCollapse(CollapseOp op, State state) {
+        List<Sequence> out = new ArrayList<>();
+        // The state's tags index one sequence: the last one that matched, which is what the match left them for.
+        int[] tagged = null;
+        boolean taggedMatched = false;
+        Object previousPiece = null;
+        boolean inRun = false;
+
+        for (Sequence seq : state.sequences()) {
+            Object piece = seq.dim(PIECE_DIM);
+            if (piece == null || !piece.equals(previousPiece)) inRun = false;
+            previousPiece = piece;
+
+            List<Event> events = new ArrayList<>();
+            int[] kept = new int[seq.size() + 1]; // kept[i] = how many events before index i stay
+            for (int i = 0; i < seq.size(); i++) {
+                Event e = seq.get(i);
+                boolean named = op.eventName().equals(e.name());
+                if (!(named && inRun)) events.add(e);
+                inRun = named;
+                kept[i + 1] = events.size();
+            }
+
+            Sequence collapsed = new Sequence(seq.id(), events, seq.dims());
+            List<List<SolResult.ElementSpan>> occurrences = occurrencesOf(seq, 0);
+            if (!occurrences.isEmpty())
+                collapsed.setDim(OCCURRENCE_SPANS_DIM, occurrences.stream()
+                        .map(spans -> spans.stream()
+                                .map(sp -> new SolResult.ElementSpan(sp.element(),
+                                        keptBefore(kept, sp.from()), keptBefore(kept, sp.to())))
+                                .toList())
+                        .toList());
+            out.add(collapsed);
+
+            boolean matched = seq.dims().containsKey(MATCHED_DIM);
+            if (matched || !taggedMatched) {
+                tagged = kept;
+                taggedMatched = matched;
+            }
+        }
+
+        Map<String, Tag> tags = new LinkedHashMap<>(state.tags());
+        if (tagged != null) {
+            int[] kept = tagged;
+            tags.replaceAll((name, t) -> new Tag(t.name(), keptBefore(kept, t.from()), keptBefore(kept, t.to())));
+        }
+        return new State(out, tags, state.nulls());
+    }
+
+    /** A range bound after a collapse; a bound past the sequence's end stays at its end. */
+    private static int keptBefore(int[] kept, int bound) {
+        return kept[Math.min(bound, kept.length - 1)];
     }
 
     // -----------------------------------------------------------------------

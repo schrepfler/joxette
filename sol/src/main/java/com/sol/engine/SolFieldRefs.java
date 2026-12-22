@@ -1,5 +1,6 @@
 package com.sol.engine;
 
+import com.sol.engine.SolOperation.CollapseOp;
 import com.sol.engine.SolOperation.CombineOp;
 import com.sol.engine.SolOperation.FilterOp;
 import com.sol.engine.SolOperation.MatchOp;
@@ -41,6 +42,7 @@ public final class SolFieldRefs {
                     walk(e, dims, whole);
                 });
                 case CombineOp c -> c.aggregations().values().forEach(e -> walk(e, dims, whole));
+                case CollapseOp c -> { }
             }
         }
         return new Refs(Set.copyOf(dims), whole[0]);

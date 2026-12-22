@@ -77,6 +77,7 @@ public final class SolGroups {
                     }
                     case SolOperation.FilterOp f -> { }
                     case SolOperation.ReplaceOp r -> { }
+                    case SolOperation.CollapseOp c -> { }
                 }
             }
             List<SolOperation> unitOps = new ArrayList<>(ops);

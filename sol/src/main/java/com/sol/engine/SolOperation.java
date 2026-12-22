@@ -15,7 +15,8 @@ public sealed interface SolOperation
                 SolOperation.FilterOp,
                 SolOperation.SetOp,
                 SolOperation.ReplaceOp,
-                SolOperation.CombineOp {
+                SolOperation.CombineOp,
+                SolOperation.CollapseOp {
 
     /**
      * Matches the first occurrence of a pattern and labels sub-sequences with tags.
@@ -62,6 +63,12 @@ public sealed interface SolOperation
      * @param aggregations  optional sequence-dim aggregations computed during merge
      */
     record CombineOp(Map<String, Expr> aggregations) implements SolOperation {}
+
+    /**
+     * Of every run of consecutive events named {@code eventName}, keeps the first and removes the rest.
+     * A run doesn't cross a piece of a {@code match split}.
+     */
+    record CollapseOp(String eventName) implements SolOperation {}
 
     // -----------------------------------------------------------------------
     // Pattern elements used by MatchOp / MatchSplitOp
