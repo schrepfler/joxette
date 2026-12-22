@@ -135,7 +135,7 @@ hidden.
   page max age (60 s by default).
 - A page keeps at most 50,000 units and one answer covers at most 200,000, so a `match split` over long sequences
   can't use unbounded memory. The scan stops before the page that would pass the limit, `scanned` says how far it
-  got, and the footer says `stopped at the limit of 200,000 pieces` instead of offering more.
+  got, and the footer says `stopped early: too many pieces` instead of offering more.
 - Nothing is scanned for the table until its tab is open.
 - On this tab the table's status line replaces the preview footer's status, "Keep scanning" and "Include unmatched";
   Speed stays. The preview doesn't load further pages by itself while the tab is open.

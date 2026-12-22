@@ -10,9 +10,6 @@ export const NO_FIELDS_HINT = 'To group by an event field, add for example: set 
 export const SORT_NOTE = 'Sorting covers the 200 largest groups'
 export const HIGHLIGHT_OFF = 'The Table tab has no events to highlight'
 
-/** The most units one answer covers (the server's limit). */
-const UNIT_LIMIT = 200_000
-
 const secondary = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 const select = { maxWidth: 200 } as const
 
@@ -67,7 +64,7 @@ export function groupsStatus(r: SolGroupsResult, limitReached: boolean): string 
     `Scanned ${numberText(r.scanned)} of ${numberText(r.entityTotal)} sequences, in ID order`,
     ...(r.empty > 0 ? [`${numberText(r.empty)} left out by the query`] : []),
     ...(r.restored > 0 ? [`includes ${numberText(r.restored)} ${r.restored === 1 ? units.slice(0, -1) : units} removed by filter MATCHED`] : []),
-    ...(r.unitLimitReached ? [`stopped at the limit of ${numberText(UNIT_LIMIT)} ${units}`] : limitReached ? ['limit reached'] : []),
+    ...(r.unitLimitReached ? [`stopped early: too many ${units}`] : limitReached ? ['limit reached'] : []),
   ].join(' · ')
 }
 

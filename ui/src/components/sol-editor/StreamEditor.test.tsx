@@ -1615,9 +1615,9 @@ describe('StreamEditor table tab', () => {
     ['one restored piece', { unit: 'piece', matchedFilterSkipped: true, restored: 1 },
       'Scanned 500 of 12,340 sequences, in ID order · includes 1 piece removed by filter MATCHED'],
     ['the piece limit', { unit: 'piece', unitLimitReached: true },
-      'Scanned 500 of 12,340 sequences, in ID order · stopped at the limit of 200,000 pieces'],
+      'Scanned 500 of 12,340 sequences, in ID order · stopped early: too many pieces'],
     ['the sequence limit', { unitLimitReached: true },
-      'Scanned 500 of 12,340 sequences, in ID order · stopped at the limit of 200,000 sequences'],
+      'Scanned 500 of 12,340 sequences, in ID order · stopped early: too many sequences'],
     ['5000 scanned by a short answer', { scanned: 5000 }, 'Scanned 5,000 of 12,340 sequences, in ID order'],
     ['all scanned', { scanned: 340, entityTotal: 340, hasMore: false }, 'Scanned 340 of 340 sequences, in ID order'],
     ['all 5000 scanned', { scanned: 5000, entityTotal: 5000, hasMore: false }, 'Scanned 5,000 of 5,000 sequences, in ID order'],
@@ -1632,7 +1632,7 @@ describe('StreamEditor table tab', () => {
     const all = groupRow(null, 0, { medianOriginalMs: null, medianReplayedMs: null })
     await answer(groupsResult({ unit: 'piece', unitLimitReached: true, scanned: 0, fields: [], groupBy: '#matched', groups: [], all }))
     expect(within(table()).getAllByRole('row').map((r) => r.textContent)).toEqual([expect.stringContaining('Pieces'), 'All0————'])
-    expect(status()).toBe('Scanned 0 of 12,340 sequences, in ID order · stopped at the limit of 200,000 pieces')
+    expect(status()).toBe('Scanned 0 of 12,340 sequences, in ID order · stopped early: too many pieces')
     expect(screen.queryByRole('button', { name: 'Scan 500 more' })).toBeNull()
     expect(screen.queryByTestId('groups-error')).toBeNull()
     // the fields weren't looked at, so there is nothing to advise

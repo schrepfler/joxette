@@ -500,7 +500,7 @@ own, unmatched piece.
 - **How much is scanned.** The first 500 entities, in ID order, so not a random sample; **Scan 500 more** goes up to 5,000
   (`limit reached`). An edit of the query, speed, window or types starts again at 500. One table covers at most 200,000
   sequences or pieces, and a page of 100 entities at most 50,000: the scan stops before the page that would pass either,
-  and the footer says `stopped at the limit of 200,000 pieces` instead of offering more.
+  and the footer says `stopped early: too many pieces` instead of offering more.
 - **What is counted.** The footer says how many entities the query left out: those whose sequence (or every piece) a
   filter removed. `filter MATCHED` after the last plain `match` is the exception. The table skips it, or every group would
   read 100 % matched; the footer says how many sequences that adds (`includes 290 sequences removed by filter MATCHED`).
