@@ -207,8 +207,9 @@ Gaps, most important first, each with the direction we are looking at:
    and fields, which the UI already fetches for completion), Add recipe (phase 5), Shuffle
    sample (needs 1d), query history (Motif's clock icon), a View options side panel
    (colour by events or tags, alignment, path details).
-7. **Other Motif tabs.** Outcome, Table, Plot, Graph are outside the spec. A Table tab (one
-   row per sequence with its fields and durations) is the cheapest and most useful.
+7. **Other Motif tabs.** Table: DONE (2026-12-22, branch `sol-table-tab`; sequences or split pieces grouped by a field,
+   see `docs/superpowers/specs/2026-12-22-sol-table-tab-design.md`). Still open for it: clicking a group to list its
+   sequences, grouping by two fields, CSV. Outcome, Plot and Graph are not planned.
 
 Also seen in the same run, not Motif-related: Play at ×1 over sessions spanning days
 (3316 h) shows nothing moving; a default speed fitted to the session length would help.
@@ -258,3 +259,14 @@ UI (`editorUrlState`, `useStreamPreview`, `StreamEditor`, `SequenceCanvas`):
 - Refs assigned during render; one committed frame shows neither pending nor error; `setScroll` re-renders on every scroll event.
 - The sunburst filter misses earlier pages' examples for a node that was pruned when those pages were built (pre-existing `pathNodes` cut).
 - ESLint isn't installed in `ui/`, so the `exhaustive-deps` suppressions are unchecked; URL round-trip tests lack `& # + %`; the unmount test doesn't assert the in-flight request was aborted.
+
+## Deferred minors — Table tab (2026-12-22)
+
+- Tests: a match mark passing through `filter`/`set`; `sol-groups` over an empty window or an exact multiple of a page;
+  the 500/5000 bounds and `ERR_SOL_PARAM`/404 on `sol-groups`; a quick double tab switch or an edit after a stopped restore.
+- Code: the hidden-field rule and the request setup are duplicated between the preview and `sol-groups`; nullable fields
+  aren't marked in OpenAPI; a fully qualified `Stream` in `SolGroups`.
+- UI: the row list loses its scroll position after Table (as after Paths), and after a reload on Table plus a group
+  change; Ctrl-Enter inside the 300 ms debounce, back to an already scanned text, shows the cached table (as the preview).
+- After a reload the table's data can be up to twice the page max age old (a rescan may read a still-cached page), and
+  "Scan 500 more" may add older cached scans. The preview's own totals ignore the age of scans, as before.

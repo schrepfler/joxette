@@ -55,3 +55,26 @@ WARN/ERROR lines are the unrelated Kafka bootstrap DNS failures of the recorder 
 
 Real S3 or added latency, a live recorder committing during a scan (snapshot churn), concurrent previews contending for
 the 2 slots, and replay-sized loads.
+
+## Table tab (2026-12-22)
+
+Does keeping each sequence's fields for the Table tab slow the preview down? `main` (47abdf7d) twice, the branch before
+(4c35bcf7) and after (21ffa6f9) its review fixes once each; same fixture data on local rustfs, 5364 entities, no Kafka,
+`match Cov(coverage) >> Mid()* >> Fix(fixture)` + `filter MATCHED`. Medians of 20 requests (count mode 10); cold and
+`sol-groups` first requests are single requests.
+
+| | main, run 1 / run 2 | branch, before / after fixes |
+|---|---|---|
+| First page, cold | 5034 / 5376 ms | 4075 / 5544 ms |
+| First page, same query | 599 / 570 ms | 581 / 597 ms |
+| First page, edited query | 631 / 576 ms | 590 / 606 ms |
+| Count mode 500, cold | 2942 / 3493 ms | 3102 / 2854 ms |
+| Count mode 500 | 220 / 228 ms | 247 / 217 ms |
+| `sol-groups` 500, already read | – | 126 / 113 ms |
+| `sol-groups`, other group or measure | – | 4 / 5 ms |
+| `sol-groups` 1000 (500 new) | – | 2642 / 2600 ms |
+
+No measurable slowdown: the warm first-page medians lie between the two `main` runs, and count mode was slower in one
+branch run (247 ms) and faster in the other. The cold numbers are single requests and vary too much to compare.
+UI tests overlapped `main`'s second run. A third round was lost to the
+laptop sleeping (the storage container's clock fell behind and requests got 403). Memory use wasn't measured.
