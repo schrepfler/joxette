@@ -736,13 +736,20 @@ export interface SolRecipe {
   builtIn: boolean
 }
 
+/** A write that fails with its problem body, so that a dialog can show the server's text. */
+async function writeRecipe(path: string, init: RequestInit): Promise<Response> {
+  const res = await fetch(`${API_V1_BASE}/sol-recipes${path}`, { headers: { 'Content-Type': 'application/json' }, ...init })
+  if (!res.ok) throw await problemFrom(res)
+  return res
+}
+
 export const solRecipesApi = {
   list: () => request<SolRecipe[]>('/sol-recipes'),
-  create: (body: { id: string; name: string; template: string; appliesTo: string[] }) =>
-    request<SolRecipe>('/sol-recipes', { method: 'POST', body: JSON.stringify(body) }),
-  update: (id: string, body: { name: string; template: string; appliesTo: string[] }) =>
-    request<SolRecipe>(`/sol-recipes/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
-  remove: (id: string) => request<void>(`/sol-recipes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  create: async (body: { id: string; name: string; template: string; appliesTo: string[] }) =>
+    await (await writeRecipe('', { method: 'POST', body: JSON.stringify(body) })).json() as SolRecipe,
+  update: async (id: string, body: { name: string; template: string; appliesTo: string[] }) =>
+    await (await writeRecipe(`/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })).json() as SolRecipe,
+  remove: async (id: string) => { await writeRecipe(`/${encodeURIComponent(id)}`, { method: 'DELETE' }) },
 }
 
 // ---- Topics ----

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cassettesApi, streamsApi, streamStreamReplay, type ReplayProgress } from './client'
+import { cassettesApi, solRecipesApi, streamsApi, streamStreamReplay, type ReplayProgress } from './client'
 import { ApiProblem } from './problem'
 
 const json = (status: number, body: unknown) =>
@@ -221,5 +221,20 @@ describe('streamStreamReplay', () => {
     const r = await run(`${frame(1)}event: error\ndata: {"detail":"boom","errorCode":"ERR_X"}\n\n`)
     expect(r.error?.message).toBe('boom')
     expect(r.progress.map((p) => p.sentCount)).toEqual([1])
+  })
+})
+
+describe('solRecipesApi', () => {
+  const body = { name: 'n', template: 'filter MATCHED', appliesTo: ['row'] }
+  it.each([
+    ['create', () => solRecipesApi.create({ id: 'n', ...body })],
+    ['update', () => solRecipesApi.update('n', body)],
+    ['remove', () => solRecipesApi.remove('n')],
+  ])('%s rejects with the problem of the answer', async (_, send) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(409, { detail: 'Recipe already exists: n' })))
+    const err = await send().catch((e) => e)
+    expect(err).toBeInstanceOf(ApiProblem)
+    expect(err.status).toBe(409)
+    expect(err.message).toBe('Recipe already exists: n')
   })
 })

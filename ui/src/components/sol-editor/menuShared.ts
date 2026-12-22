@@ -12,7 +12,8 @@ export interface RecipeClick {
 
 export interface MenuContext { query: string; resultQuery: string | null; result: SolBatchResult; entityType: string }
 export type MenuAction =
-  | { type: 'edit'; edit: SolEdit }
+  /** `click`: what the menu was opened on, for saving the edit as a recipe; the Paths menu has none. */
+  | { type: 'edit'; edit: SolEdit; click?: RecipeClick }
   | { type: 'timing'; target: ElementRef | 'PREFIX' | 'SUFFIX'; scope: TimingScope }
   | { type: 'rename'; el: ElementRef }
   | { type: 'fold'; element: number; folded: boolean }

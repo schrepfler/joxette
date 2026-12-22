@@ -21,15 +21,18 @@ import '../stream/stream.css'
 import { ElementMenu } from './ElementMenu'
 import { isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
 import { findStep, followStep, stepKey } from './followStep'
-import type { RecipeClick } from './menuShared'
+import { ManageRecipesDialog } from './ManageRecipesDialog'
+import { applyChanges, type RecipeClick } from './menuShared'
 import { ParametersPanel } from './ParametersPanel'
 import { PreviewFooter } from './PreviewFooter'
+import { draftOf, type RecipeDraft } from './recipeDraft'
 import { RecipePanel } from './RecipePanel'
+import { SaveRecipeDialog } from './SaveRecipeDialog'
 import { namesSteps } from './solRecipes'
 import { ResultTabs, type ResultTab } from './ResultTabs'
 import { SessionPanel } from './SessionPanel'
 import { SequenceModelPanel } from './SequenceModelPanel'
-import { declaredParams, isRefusal, patternEvent, renameTag, setDefaultsEdit, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
+import { declaredParams, isRefusal, patternEvent, renameTag, setDefaultsEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope } from './solEdits'
 import { changedValues, keepFitting, withTextDefaults, type ParamDrafts, type SolParam } from './solParams'
 import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
@@ -157,6 +160,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     recipe: SolRecipe; click: RecipeClick; at: string; serial: number
   } | null>(null)
   const recipeSerial = useRef(0)
+  /** The last edit that may be saved as a recipe, offered while the query is still `text`. */
+  const [saveable, setSaveable] = useState<{ text: string; before: string; edit: SolEdit; click: RecipeClick } | null>(null)
+  /** The draft in the "Save as recipe" dialog. */
+  const [saving, setSaving] = useState<RecipeDraft | null>(null)
+  const [managing, setManaging] = useState(false)
   const [rename, setRename] = useState<{ el: ElementRef; value: string } | null>(null)
   const [replay, setReplay] = useState<{ entityId?: string } | null>(null)
   const tab = url.tab
@@ -206,6 +214,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
 
   const recipesQuery = useQuery({ queryKey: ['sol-recipes'], queryFn: solRecipesApi.list })
   const recipes = recipesQuery.data ?? (recipesQuery.isError ? 'failed' : 'loading')
+  const draft = useMemo(() => saveable && draftOf(saveable.before, saveable.edit, saveable.click), [saveable])
 
   // A new stream starts from the entity type's message types once they are known (or failed to load); without any, its
   // events are named by topic, which the hints know: until they are there, it starts from placeholders.
@@ -332,6 +341,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     if (isRefusal(defaultsEdit)) return
     editorRef.current?.apply(defaultsEdit.changes)
     setDrafts({})
+  }
+  /** Applies an edit; with what it was made on (`click`), it can be saved as a recipe. */
+  const applyEdit = (edit: SolEdit, click?: RecipeClick) => {
+    editorRef.current?.apply(edit.changes)
+    // after `apply`, whose change of the text forgets the edit before
+    if (click) setSaveable({ text: applyChanges(query, edit.changes).text, before: query, edit, click })
   }
   /** Ctrl/Cmd-Enter: an unchanged text reloads the preview, and with it every table, open or cached. */
   const run = () => {
@@ -553,6 +568,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // Where keyboard focus goes back to once the menu and whatever it opened are closed.
   const returnTo = useRef<{ el?: SeqElement; node?: HTMLElement } | null>(null)
   const overlayOpen = menu !== null || sunMenu !== null || timing !== null || recipeForm !== null || rename !== null || replay !== null
+    || saving !== null || managing
   useEffect(() => {
     if (overlayOpen) return
     const shown = focusAfterShow.current
@@ -583,6 +599,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     if (!to || (active !== null && active !== document.body)) return
     if (to.node?.isConnected) to.node.focus()
     else if (to.el) canvasRef.current?.focusElement(to.el)
+    // what it was on is gone
+    if (document.activeElement === document.body) editorRef.current?.focus()
   }, [overlayOpen])
 
   const elementOf = (target: ElementRef | 'PREFIX' | 'SUFFIX'): number | null => typeof target === 'string' ? null
@@ -680,7 +698,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     const a = item.action
     switch (a.type) {
       case 'edit':
-        if (a.edit.changes.length > 0) editorRef.current?.apply(a.edit.changes)
+        if (a.edit.changes.length > 0) applyEdit(a.edit, a.click)
         break
       case 'timing':
         afterMenu.current = () => openTiming({ target: a.target, element: elementOf(a.target), scope: a.scope })
@@ -742,8 +760,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           setRecipeForm({ recipe: a.recipe, click: a.click, at: resultQuery ?? query, serial: ++recipeSerial.current })
         }
         break
-      // the saved recipes have no dialog to open yet
       case 'manage-recipes':
+        afterMenu.current = () => setManaging(true)
         break
       case 'replay-entity':
         if (!replayBlocked && (boundEntity === null || a.entityId === boundEntity)) {
@@ -810,7 +828,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             ? <p style={hint}>Loading message types…</p>
             // not squeezed by the panels below: the column scrolls
             : <div style={{ flex: 'none' }}>
-                <SolEditor editorRef={editorRef} value={text} onChange={(t) => { setUntouched(false); setText(t) }} onRun={run}
+                <SolEditor editorRef={editorRef} value={text} onRun={run}
+                  onChange={(t) => {
+                    setUntouched(false)
+                    setText(t)
+                    setSaveable((s) => s && s.text === t ? s : null)
+                  }}
                   serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
                   messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data}
                   hints={hints} tagColors={tagColors} minHeight={160} />
@@ -820,6 +843,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                   </p>
                 )}
               </div>}
+          {draft && saveable?.text === query && (
+            <button type="button" style={{ ...btn, alignSelf: 'flex-start' }} onClick={(e) => {
+              returnTo.current = { node: e.currentTarget }
+              setSaving(draft)
+            }}>Save as recipe…</button>
+          )}
           <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
             changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}
             setDefaultsBlocked={isRefusal(defaultsEdit) ? defaultsEdit.refused : null} query={query} hints={hints} />
@@ -838,7 +867,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           {timing && (
             <TimingPanel key={`${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.element ?? timing.target.sourceStart}`}
               target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule}
-              onApply={(edit) => { editorRef.current?.apply(edit.changes); setTiming(null) }}
+              onApply={(edit) => {
+                const { target } = timing
+                const place = typeof target === 'string' ? target === 'PREFIX' ? 'prefix' : 'suffix' : target.kind
+                applyEdit(edit, { place, target, event: null })
+                setTiming(null)
+              }}
               onCancel={() => setTiming(null)} />
           )}
           {recipeForm && (
@@ -848,7 +882,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
               }}
               stale={recipeForm.at !== query}
-              onAdd={(edit) => { editorRef.current?.apply(edit.changes); setRecipeForm(null) }}
+              onAdd={(edit) => {
+                const { click, at } = recipeForm
+                // a step's offsets are of no use in a newer text
+                applyEdit(edit, at === query || typeof click.target === 'string' ? click : { ...click, target: null })
+                setRecipeForm(null)
+              }}
               onCancel={() => setRecipeForm(null)} />
           )}
           {ctx && (
@@ -953,6 +992,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               }}>Rename</button>
           </div>
         </ModalDialog>
+      )}
+
+      {saving && (
+        <SaveRecipeDialog draft={saving} taken={new Set(recipesQuery.data?.map((r) => r.id))} onClose={() => setSaving(null)} />
+      )}
+      {managing && recipesQuery.data && (
+        <ManageRecipesDialog recipes={recipesQuery.data} onClose={() => setManaging(false)} />
       )}
 
       {replay && savedStream && !replayBlocked && (

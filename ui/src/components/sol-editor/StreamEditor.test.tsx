@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { undo } from '@codemirror/commands'
-import { cassettesApi, solRecipesApi, streamsApi, type SolBatchResult, type SolHints, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
+import { cassettesApi, solRecipesApi, streamsApi, type SolBatchResult, type SolHints, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type SolRecipe, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
@@ -1045,6 +1045,15 @@ describe('StreamEditor sunburst tab', () => {
     await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name })) })
     await advance(0)
   }
+
+  it('offers no recipe to save after an edit from the Paths menu', async () => {
+    await open()
+    treeItem(/^paid/).focus()
+    fireEvent.keyDown(treeItem(/^paid/), { key: 'Enter' })
+    await pick(/Keep only this path/)
+    expect(text()).not.toBe(DEFAULT)
+    expect(screen.queryByRole('button', { name: 'Save as recipe…' })).toBeNull()
+  })
 
   it('keepOnlyPathWritesTheMatch', async () => {
     await open()
@@ -2829,5 +2838,121 @@ describe('StreamEditor recipe form', () => {
     fireEvent.change(within(mine).getByLabelText('name'), { target: { value: 'paid' } })
     fireEvent.click(within(mine).getByRole('button', { name: 'Add' }))
     expect(text()).toBe(`${edited}\nfilter 'paid' in SEQ.name`)
+  })
+})
+
+describe('StreamEditor saving and managing recipes', () => {
+  const ADDED = `${DEFAULT}\nfilter 'x' in SEQ.name`
+  const saveButton = () => screen.queryByRole('button', { name: 'Save as recipe…' })
+  const chip = () => screen.getByRole('button', { name: /^x, step 2 of 3/ })
+  const paid = () => screen.getByRole('button', { name: /^paid, step 3 of 3/ })
+  const dialog = (name: string) => screen.queryByRole('dialog', { name })
+  async function start() {
+    await setup()
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+  }
+  async function pick(on: () => HTMLElement, item: RegExp) {
+    fireEvent.contextMenu(on())
+    await advance(0)
+    await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: item })) })
+    await advance(0)
+  }
+  const press = async (el: HTMLElement) => {
+    await act(async () => { fireEvent.click(el) })
+    await advance(0)
+  }
+  /** The server's list, with what gets saved. */
+  function serverRecipes(...saved: SolRecipe[]) {
+    let stored = [...builtInRecipes(), ...saved]
+    vi.mocked(solRecipesApi.list).mockImplementation(async () => stored)
+    return vi.spyOn(solRecipesApi, 'create').mockImplementation(async (body) => {
+      const made = savedRecipe(body.id, body.name, body.template, body.appliesTo)
+      stored = [...stored, made]
+      return made
+    })
+  }
+
+  it.each([
+    ['a menu edit', () => pick(chip, /Only sessions with x/)],
+    ['a recipe without blanks', () => pick(chip, /Remove repeats of x/)],
+    ['a Timing edit', async () => {
+      await press(screen.getByRole('button', { name: 'Cap… gap 1' }))
+      await press(screen.getByRole('button', { name: 'Apply' }))
+    }],
+    ['a recipe form', async () => {
+      await pick(paid, /Keep only entities where/)
+      fireEvent.change(screen.getByLabelText('field'), { target: { value: 'plan' } })
+      fireEvent.change(screen.getByLabelText('value'), { target: { value: 'pro' } })
+      await press(screen.getByRole('button', { name: 'Add' }))
+    }],
+  ])('offers to save %s until the text changes, undo included', async (_, edit) => {
+    vi.spyOn(cassettesApi, 'solGroups').mockResolvedValue(groupsResult())
+    await start()
+    expect(saveButton()).toBeNull()
+    await edit()
+    const edited = text()
+    expect(edited).not.toBe(DEFAULT)
+    expect(saveButton()).toBeTruthy()
+    act(() => { undo(view()) })
+    expect(text()).toBe(DEFAULT)
+    expect(saveButton()).toBeNull()
+    type(edited)
+    expect(saveButton()).toBeNull()
+  })
+
+  it('saves the edit; the recipe is in the next menu and focus is back on the button', async () => {
+    const create = serverRecipes()
+    await start()
+    await pick(chip, /Only sessions with x/)
+    expect(text()).toBe(ADDED)
+    saveButton()!.focus()
+    await press(saveButton()!)
+    const inDialog = within(dialog('Save as recipe')!)
+    fireEvent.change(inDialog.getByLabelText('Name'), { target: { value: 'With this one' } })
+    await press(inDialog.getByRole('button', { name: 'Save' }))
+    expect(create).toHaveBeenCalledWith({
+      id: 'with-this-one', name: 'With this one', template: 'filter {{event:event}} in SEQ.name', appliesTo: ['chip'],
+    })
+    expect(dialog('Save as recipe')).toBeNull()
+    expect(document.activeElement).toBe(saveButton())
+    fireEvent.contextMenu(chip())
+    await advance(0)
+    expect(screen.getByRole('menuitem', { name: /With this one/ })).toBeTruthy()
+  })
+
+  it.each(['Cancel', 'Escape'])('returns focus to the button when the dialog is left with %s', async (leave) => {
+    await start()
+    await pick(chip, /Only sessions with x/)
+    saveButton()!.focus()
+    await press(saveButton()!)
+    expect(document.activeElement).toBe(within(dialog('Save as recipe')!).getByLabelText('Name'))
+    if (leave === 'Cancel') await press(screen.getByRole('button', { name: 'Cancel' }))
+    else await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'Escape' }) })
+    await advance(0)
+    expect(dialog('Save as recipe')).toBeNull()
+    expect(document.activeElement).toBe(saveButton())
+  })
+
+  it('manages the saved recipes and returns focus to the step', async () => {
+    serverRecipes(savedRecipe('m', 'Mine', 'filter MATCHED', ['tag']))
+    await start()
+    paid().focus()
+    await pick(paid, /Manage recipes/)
+    expect(dialog('Manage recipes')).toBeTruthy()
+    await press(screen.getByRole('button', { name: 'Close' }))
+    expect(dialog('Manage recipes')).toBeNull()
+    expect(document.activeElement).toBe(paid())
+  })
+
+  it('returns focus to the editor when the step is gone by the time the dialog closes', async () => {
+    serverRecipes(savedRecipe('m', 'Mine', 'filter MATCHED', ['tag']))
+    await start()
+    type(`// a note\n${DEFAULT}`)
+    await pick(paid, /Manage recipes/)
+    await advance(300)
+    await act(async () => { calls[1].resolve(result([])) })
+    await press(screen.getByRole('button', { name: 'Close' }))
+    expect(document.activeElement).toBe(view().contentDOM)
   })
 })

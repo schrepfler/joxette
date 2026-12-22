@@ -87,8 +87,13 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   if (!example || exampleIndex === undefined) return []
   const entityId = example.entityId
   const withRecipes = (items: MenuItem[], place: RecipeClick['place'], target: RecipeClick['target'],
-    event: string | null = null): MenuItem[] =>
-    recipes === undefined ? items : [...items, ...recipeItems(recipes, ctx, { place, target, event })]
+    event: string | null = null): MenuItem[] => {
+    if (recipes === undefined) return items
+    const click: RecipeClick = { place, target, event }
+    // with recipes, the element's own edits keep what they were made on, so that they can be saved as one
+    const own = items.map((i): MenuItem => i.action.type === 'edit' ? { ...i, action: { ...i.action, click } } : i)
+    return [...own, ...recipeItems(recipes, ctx, click)]
+  }
 
   if (el.kind === 'row') {
     return withRecipes([

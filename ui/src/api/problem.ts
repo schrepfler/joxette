@@ -47,6 +47,9 @@ export class ApiProblem extends Error {
   get fieldMessage(): string | null { return this.body?.errors?.[0]?.message ?? null }
 }
 
+/** What the server said went wrong: the first field's message when it names one. */
+export const problemText = (e: Error): string => (e instanceof ApiProblem && e.fieldMessage) || e.message
+
 export const isProblem = (e: unknown, status?: number): e is ApiProblem =>
   e instanceof ApiProblem && (status === undefined || e.status === status)
 

@@ -190,7 +190,7 @@ function recipeItem(recipe: SolRecipe, ctx: MenuContext, click: RecipeClick): Me
   if (blanks(recipe).length > 0) return { id, label, group: 'recipe', ...saved, action: { type: 'recipe', recipe, click } }
   const edit = fillRecipe(ctx.query, recipe, click, {})
   if (isRefusal(edit)) return { ...off(id, label, edit.refused), ...saved }
-  return { id, label, group: 'recipe', ...saved, preview: previewOf(ctx.query, edit), action: { type: 'edit', edit } }
+  return { id, label, group: 'recipe', ...saved, preview: previewOf(ctx.query, edit), action: { type: 'edit', edit, click } }
 }
 
 /** The "Recipes" group: built-ins as the server lists them, saved ones by name, then "Manage recipes…". */

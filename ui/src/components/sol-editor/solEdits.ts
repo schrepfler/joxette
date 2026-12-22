@@ -405,7 +405,7 @@ export function patternTags(query: string): string[] {
 }
 
 /** Ranges of the tokens that reference or define the tag `name` (not events, strings, comments). */
-function tagTokens(query: string, name: string): Tok[] {
+export function tagTokens(query: string, name: string): Tok[] {
   const found: Tok[] = [];
   for (const st of statements(query, scanSol(query))) {
     if (st.keyword === 'param' || st.keyword === 'collapse') continue; // no tags: `collapse` names an event
