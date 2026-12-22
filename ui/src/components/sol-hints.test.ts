@@ -101,7 +101,7 @@ describe('fieldOfParam', () => {
   it.each([
     '', 'filter A[0].plan = 1', 'filter A[0].plan = $pp',
     'filter A[0].plan = $p and A[0].tier = $p', 'filter A[0].plan = $p and B[0].plan = $p',
-    'filter A[0].n = $p + 1', 'filter A[0].n + 1 = $p', 'filter 2 * A[0].n > $p', 'filter A[0].n > 2 * $p', 'filter A[0].n > -$p',
+    'filter A[0].plan = ($p)', 'filter A[0].n between 1 and $p', 'filter A[0].n between $p and 9', 'filter A[0].n = $p + 1', 'filter A[0].n + 1 = $p', 'filter 2 * A[0].n > $p', 'filter A[0].n > 2 * $p', 'filter A[0].n > -$p',
     'set A.pace = least(A.dt, $p)', "filter A[0].plan in ('x', lower($p))", 'filter max(A.amount) > $p',
     // assignments
     'set A[0].plan = $p', "replace A with B(x) dims plan = $p", 'replace A with B(x) dims n = 1, A[0].plan = $p', 'combine n = $p',

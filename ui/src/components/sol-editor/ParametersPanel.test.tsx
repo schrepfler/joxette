@@ -111,8 +111,9 @@ describe('ParametersPanel suggestions', () => {
     fireEvent.mouseDown(screen.getByRole('option', { name: /O'Brien/ }))
     expect(input('plan').value).toBe("O'Brien")
     expect(options()).toEqual([])
+    setDefaults.mockClear()
     fireEvent.click(button('Set as default'))
-    expect(button('Reset').disabled).toBe(false)
+    expect(setDefaults).toHaveBeenCalledTimes(1)
   })
 
   it('still takes any text, narrowing what is offered', () => {
@@ -128,6 +129,18 @@ describe('ParametersPanel suggestions', () => {
     expect(input('plan').value).toBe('gold')
     fireEvent.keyDown(input('plan'), { key: 'Enter' })
     expect(input('plan').value).toBe('gold')
+  })
+
+  it('Enter keeps the typed text when the same values stay offered', () => {
+    const plans = ['pro', 'premium'].map((value) => ({ value, count: 5 }))
+    render(<Harness params={params} query={query}
+      hints={{ ...hints, events: [{ name: 'paid', sampled: 200, fields: [{ ...field, name: 'plan', kind: 'text', distinct: 2, values: plans }] }] }} />)
+    fireEvent.focus(input('plan'))
+    fireEvent.keyDown(input('plan'), { key: 'ArrowDown' })
+    fireEvent.change(input('plan'), { target: { value: 'pr' } })
+    expect(options()).toHaveLength(2)
+    fireEvent.keyDown(input('plan'), { key: 'Enter' })
+    expect(input('plan').value).toBe('pr')
   })
 
   it('picks with the keyboard', () => {

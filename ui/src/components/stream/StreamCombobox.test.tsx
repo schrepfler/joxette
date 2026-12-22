@@ -140,6 +140,32 @@ describe('StreamCombobox', () => {
     expect((box as HTMLInputElement).value).toBe('x')
   })
 
+  it.each([false, true])('typing drops the highlight, even when the options stay the same (quiet: %s)', quiet => {
+    const onCommit = vi.fn()
+    const Local = () => {
+      const [v, setV] = useState('')
+      return <StreamCombobox quiet={quiet} label="Value" value={v} onChange={setV} onCommit={onCommit}
+        localOptions={t => ['pro', 'premium'].filter(o => o.includes(t)).map(value => ({ value }))} />
+    }
+    render(<Local />)
+    const box = screen.getByRole('combobox', { name: 'Value' }) as HTMLInputElement
+    fireEvent.focus(box)
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    fireEvent.change(box, { target: { value: 'pr' } })
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(box.getAttribute('aria-activedescendant')).toBeNull()
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(onCommit.mock.calls).toEqual([['pr']])
+    expect(box.value).toBe('pr')
+    // picking after typing still works: the first ArrowDown opens the closed list
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(onCommit).toHaveBeenLastCalledWith('premium')
+    expect(box.value).toBe('premium')
+  })
+
   describe('quiet', () => {
     const setup = (plain = false) => {
       const outer = vi.fn()
@@ -168,6 +194,15 @@ describe('StreamCombobox', () => {
       expect(box.getAttribute('aria-expanded')).toBe('false')
       fireEvent.keyDown(box, { key: 'Escape' })
       expect(outer).toHaveBeenCalledTimes(1)
+    })
+
+    it('a click opens the list again after a pick', () => {
+      const { box } = setup()
+      fireEvent.focus(box)
+      fireEvent.mouseDown(screen.getByRole('option', { name: 'pro' }))
+      expect(screen.queryByRole('listbox')).toBeNull()
+      fireEvent.click(box)
+      expect(screen.getByRole('option', { name: 'pro' })).toBeTruthy()
     })
 
     it('plain is a text input that leaves every key alone', () => {

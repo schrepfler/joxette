@@ -171,7 +171,10 @@ function ComboboxView({ p, open, setOpen, options, status }: {
         data-testid={p.testId} value={p.value} placeholder={p.placeholder} size={p.size} autoFocus={p.autoFocus}
         autoComplete="off" spellCheck={false}
         onFocus={e => { if (p.selectOnFocus) e.currentTarget.select(); setOpen(true) }}
-        onChange={e => { p.onChange(e.target.value); setOpen(true) }}
+        // the box keeps focus after a pick, so a click must open the list again
+        onClick={() => { if (p.quiet) setOpen(true) }}
+        // typing leaves the highlighted option: Enter then takes the text, also when the options stay the same
+        onChange={e => { p.onChange(e.target.value); setActive(-1); setOpen(true) }}
         onKeyDown={onKeyDown}
         onBlur={() => { setOpen(false); p.onBlur?.() }}
         {...p.inputProps}

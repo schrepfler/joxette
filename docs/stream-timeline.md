@@ -365,9 +365,13 @@ panel under the query lists them in order, each with its default, so other value
 - **Suggestions.** When the query compares a parameter with a field of an event (`A[0].plan = $plan`, `$min <= A[0].amount`,
   `A[0].plan in ('free', $plan)`, `$plan in A.plan`), its input offers the field's common values that fit the parameter's type,
   or shows the range of a number or date (`0.5 to 940 in recent messages`). They come from the field hints (below); any other
-  value can be typed. There are none for a parameter compared with several fields, used in a calculation
-  (`A[0].n > $min + 1`, `max(A.n) > $min`), or compared with a list (`A.plan = $plan`, which never matches) or a field of the
-  sequence (`SEQ.plan`), nor for durations.
+  value can be typed. There are no suggestions for:
+  - a duration;
+  - a parameter compared with several fields;
+  - one used in a calculation (`A[0].n > $min + 1`, `max(A.n) > $min`), in `between`, or in its own brackets
+    (`A[0].plan = ($plan)`);
+  - a comparison with a list (`A.plan = $plan`, which never matches);
+  - a field of the sequence (`SEQ.plan`).
 
 **Use a parameter**, in the Timing panel for "Cap at" and "Fixed wait", makes the wait a parameter: it adds
 `param cap = 2s` below the other `param` lines (or as the first line) and writes `$cap` instead of the duration, as one undo
