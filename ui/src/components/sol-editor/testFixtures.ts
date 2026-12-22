@@ -1,4 +1,4 @@
-import type { SolRecordedEvent, SolSequenceExample, SolSunburstNode } from '../../api/client'
+import type { SolGroupRow, SolGroupsResult, SolRecordedEvent, SolSequenceExample, SolSunburstNode } from '../../api/client'
 
 /** The recorded/source/offset/field fields every example literal needs; all empty. Wrap the literal in `withWholePiece`. */
 export const EXAMPLE_EXTRAS: Pick<
@@ -34,6 +34,27 @@ export function sunburstNode(partial: Partial<SolSunburstNode> = {}): SolSunburs
 export const EMPTY_SUNBURST: { replayed: SolSunburstNode; recorded: SolSunburstNode } = {
   replayed: sunburstNode({ replayedMsSum: 0 }),
   recorded: sunburstNode(),
+}
+
+export function groupRow(value: SolGroupRow['value'], units: number, over: Partial<SolGroupRow> = {}): SolGroupRow {
+  return {
+    value, units, matched: 0, medianOriginalMs: 0, medianReplayedMs: 0, measureCount: 0, sum: null, average: null, ...over,
+  }
+}
+
+/** A `sol-groups` answer of 500 of 12,340 sequences grouped by `plan`. */
+export function groupsResult(over: Partial<SolGroupsResult> = {}): SolGroupsResult {
+  return {
+    unit: 'sequence', hasMatch: true, matchedFilterSkipped: false, scanned: 500, entityTotal: 12340, empty: 0, hasMore: true,
+    fields: [{ name: 'plan', kind: 'text' }, { name: 'amount', kind: 'number' }], groupBy: 'plan', measure: null,
+    all: groupRow(null, 500, { matched: 210, medianOriginalMs: 7_800_000, medianReplayedMs: 185_000 }),
+    groups: [
+      groupRow('pro', 310, { matched: 170, medianOriginalMs: 6_480_000, medianReplayedMs: 171_000 }),
+      groupRow('free', 170, { matched: 36, medianOriginalMs: 10_920_000, medianReplayedMs: 250_000 }),
+      groupRow(null, 20, { medianOriginalMs: 12_000, medianReplayedMs: 12_000 }),
+    ],
+    other: null, otherValues: 0, ...over,
+  }
 }
 
 /**

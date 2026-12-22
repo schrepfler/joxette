@@ -59,7 +59,7 @@ type PageParam = string | null
 
 const isInvalidCursor = (e: unknown) => e instanceof ApiProblem && e.status === 400 && e.errorCode === 'ERR_INVALID_CURSOR'
 
-const toPreviewError = (e: unknown): PreviewError => e instanceof ApiProblem
+export const toPreviewError = (e: unknown): PreviewError => e instanceof ApiProblem
   ? { message: e.message, position: e.position, code: e.errorCode }
   : { message: e instanceof Error ? e.message : String(e), position: null, code: null }
 

@@ -25,7 +25,10 @@ import { SequenceModelPanel } from './SequenceModelPanel'
 import { isPatternEvent, isRefusal, renameTag, type ElementRef, type TimingRule, type TimingScope } from './solEdits'
 import { StreamReplayDialog } from './StreamReplayDialog'
 import { pathOf, sunburstMenuItems } from './sunburstMenus'
+import { GroupPickers, GroupsPanel, HIGHLIGHT_OFF } from './TableTab'
+import { numberText } from './groupTable'
 import { TimingPanel } from './TimingPanel'
+import { useSolGroups } from './useSolGroups'
 import { useStreamPreview } from './useStreamPreview'
 import { applyEditorSearch, parseEditorSearch, useEditorUrlState, type SeqMarks } from './editorUrlState'
 import { btn, btnCompact } from './buttonStyles'
@@ -99,7 +102,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const navigate = useNavigate()
   const router = useRouter()
   const qc = useQueryClient()
-  // The query object (sol, speed, unmatched, tab, example, pages) lives in the URL, written with replace.
+  // The query object (sol, speed, unmatched, tab, example, pages, group, measure) lives in the URL, written with replace.
   const [url, setUrl, { solOmitted }] = useEditorUrlState()
   const here = () => `${router.history.location.pathname}${router.history.location.search}`
   const { addToast } = useToast()
@@ -225,6 +228,19 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     () => preview.result ? { ...preview.result, examples: preview.rows } : null, [preview.result, preview.rows])
   const examples = result?.examples
 
+  // ---- the Table tab: its own scan, only while it is open ----
+  const onTable = tab === 'table'
+  const groups = useSolGroups({
+    entityType, query: preview.debouncedQuery, speed,
+    from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
+    groupBy: url.group, measure: url.measure, enabled: onTable,
+  })
+  /** Ctrl/Cmd-Enter: an unchanged text reloads the open table with the preview (a changed one is a new request anyway). */
+  const run = () => {
+    if (onTable && query.trim() !== '' && query === preview.debouncedQuery) groups.retry()
+    runNow()
+  }
+
   // ---- pages: restored once after the first page (refresh / shared link), then written after each load ----
   const initialPages = useRef(url.pages)
   const mountKey = useRef(here())
@@ -232,13 +248,25 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const lastTop = useRef<number | null>(null)
   const lastScrollKey = useRef<string | null>(null)
   const restoreStarted = useRef(false)
+  /** The query object an editor opened on Table started with: the link's pages are restored only for that one. */
+  const linkedKey = useRef<string | null>(null)
   const { pagesLoaded, restore } = preview
   useEffect(() => {
     if (restoreStarted.current || pagesLoaded < 1) return
+    // the Table tab shows no rows: they are restored when another tab opens
+    if (onTable) {
+      linkedKey.current ??= autoKey
+      return
+    }
     restoreStarted.current = true
+    if (linkedKey.current !== null && linkedKey.current !== autoKey) {
+      initialPages.current = 1
+      scrollApplied.current = true
+    }
     // restore() stops by itself on unmount or a key change; a state update after unmount is a no-op
     void restore(initialPages.current).finally(() => setRestoring(false))
-  }, [pagesLoaded, restore])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pagesLoaded, restore, onTable])
   useEffect(() => {
     if (restoring || pagesLoaded < 1) return
     setUrl((s) => (s.pages === pagesLoaded ? s : { ...s, pages: pagesLoaded }))
@@ -275,8 +303,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const autoCount = useRef({ key: autoKey, n: 1 })
   const [autoStopped, setAutoStopped] = useState<string | null>(null)
   if (autoCount.current.key !== autoKey) autoCount.current = { key: autoKey, n: 1 }
-  // a failed next page stops automatic loading until its Retry succeeds
-  const canLoad = !restoring && hasMore && !fetchingMore && !pending && error === null && moreError === null
+  // a failed next page stops automatic loading until its Retry succeeds; the Table tab needs no rows
+  const canLoad = !onTable && !restoring && hasMore && !fetchingMore && !pending && error === null && moreError === null
   const loadAuto = () => {
     if (!canLoad) return
     if (autoCount.current.n >= AUTO_REQUESTS) {
@@ -491,9 +519,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       // Only a parse error of this exact text: a run still pending for newer text does not block.
       : error?.code === 'ERR_SOL_PARSE' && errorQuery === query ? error.message : null)
 
+  const showsRows = tab === 'examples' || tab === 'barcode'
   // Rows mode: the count line says how many piece rows the shown entities make (cut pieces included, as the engine
   // counts them); the totals after it still count entities.
-  const pieceCount = split === 'rows' && hasPieces && tab !== 'paths'
+  const pieceCount = split === 'rows' && hasPieces && showsRows
     ? { pieces: shown.reduce((n, ex) => n + Math.max(1, ex.pieces?.length ?? 0) + (ex.piecesCut ?? 0), 0), entities: shown.length }
     : undefined
   // The canvas's laid rows: a SeqElement's `row` indexes these. A relayout keeps the selection on its example and piece.
@@ -646,7 +675,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, overflow: 'auto', position: 'relative' }}>
           {text === null
             ? <p style={hint}>Loading message types…</p>
-            : <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={runNow}
+            : <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={run}
                 serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
                 messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data} tagColors={tagColors} minHeight={160} />}
           {solOmitted && (
@@ -670,6 +699,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           {ctx && (
             <div style={{ opacity: pending || error ? 0.6 : 1 }}>
               <SequenceModelPanel ctx={ctx} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
+                extentNote={onTable ? `first ${numberText(ctx.result.totalSequences)} scanned` : undefined}
+                highlightOff={onTable ? HIGHLIGHT_OFF : undefined}
                 onEdit={(edit) => editorRef.current?.apply(edit.changes)}
                 onTiming={(target, scope, rule) => {
                   if (document.activeElement instanceof HTMLElement) returnTo.current = { node: document.activeElement }
@@ -685,11 +716,19 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {`Bound to entity ${boundEntity} — the replay sends only this entity`}
             </div>
           )}
-          <ResultTabs tab={tab} view={view} showView={!(tab === 'paths' && bothEmpty)}
-            layout={url.layout} onLayout={setLayout} showLayout={tab !== 'paths'}
+          <ResultTabs tab={tab} view={view} showView={!onTable && !(tab === 'paths' && bothEmpty)}
+            layout={url.layout} onLayout={setLayout} showLayout={showsRows}
             marks={url.marks} onMarks={setMarks} split={url.split} onSplit={setSplit} showSplit={hasPieces}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null) }}
-            onTab={(t) => { setTab(t); setSelected(null) }}>
+            onTab={(t) => { setTab(t); setSelected(null) }}
+            tools={onTable && (
+              <GroupPickers result={groups.result} group={url.group} measure={url.measure}
+                onGroup={(group) => setUrl((s) => ({ ...s, group }))} onMeasure={(measure) => setUrl((s) => ({ ...s, measure }))} />
+            )}>
+            {onTable && (
+              <GroupsPanel groups={groups} textIsNewer={query !== preview.debouncedQuery}
+                emptyText={query.trim() === '' && text !== null ? 'Write a query to see the table' : 'Loading table…'} />
+            )}
             {tab === 'paths' && (
               <SunburstCanvas handleRef={sunRef} chart={url.chart} onChart={setChart} root={tree} tagColors={tagColors} dimmed={pending || error !== null} highlight={highlight}
                 selected={sunSelected} onSelect={setSunSelected} focus={sunFocus} onFocus={setSunFocus}
@@ -701,13 +740,13 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                   setSunMenu({ id, anchor })
                 }} emptyText={sunEmptyText} />
             )}
-            {tab !== 'paths' && rows !== undefined && filterName !== null && (
+            {showsRows && rows !== undefined && filterName !== null && (
               <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
                 {`${rows.length} of ${result?.examples.length ?? 0} examples pass through ${filterName} · `}
                 <button type="button" style={btnCompact} onClick={() => setPathFilter(null)}>Show all</button>
               </div>
             )}
-            {tab !== 'paths' && (
+            {showsRows && (
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
                 dimmed={pending || error !== null} selected={selected} onSelect={setSelected} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={highlight}
@@ -721,7 +760,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 }} emptyText={emptyText} />
             )}
           </ResultTabs>
-          {result && result.examples.length > 0 && (
+          {!onTable && result && result.examples.length > 0 && (
             <div style={{ maxHeight: '45%', overflow: 'auto', flexShrink: 0 }}>
               <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && isStale(ctx)}
                 row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
@@ -732,7 +771,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             atEnd={result !== null && !hasMore && !pending && !fetchingMore && error === null}
             speed={speed} onSpeed={setSpeed} pending={pending} unmatched={url.unmatched} onUnmatched={setUnmatched}
             onKeepScanning={keepScanning} pieces={pieceCount}
-            moreError={moreError?.message ?? null} onRetry={moreError ? retryMore : undefined} />
+            moreError={moreError?.message ?? null} onRetry={moreError ? retryMore : undefined} speedOnly={onTable} />
         </div>
       </div>
 

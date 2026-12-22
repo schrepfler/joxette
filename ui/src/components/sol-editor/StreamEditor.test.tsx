@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
-import { cassettesApi, streamsApi, type SolBatchResult, type SolModelRow, type StreamDefinition } from '../../api/client'
+import { cassettesApi, streamsApi, type SolBatchResult, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
 import { StreamEditor, defaultStreamSol } from './StreamEditor'
@@ -21,7 +21,7 @@ vi.mock('../stream/SequenceCanvas', async (orig) => {
   }
 })
 import { ROW_H } from '../stream/sequenceLayout'
-import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf, sunburstNode } from './testFixtures'
+import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, groupRow, groupsResult, withWholePiece, recordedOf, sunburstNode } from './testFixtures'
 
 const navigate = vi.fn()
 const nav = vi.hoisted(() => ({ router: null as unknown as FakeRouter }))
@@ -1490,5 +1490,243 @@ describe('StreamEditor split pieces', () => {
     // e-20's first piece is laid row 60 (three pieces per entity); jsdom's viewport has no height, so scrolling it
     // into view puts the scroll offset at that row's bottom edge (row 20 in dividers mode, row 61 or 62 for a later piece)
     expect(screen.getByTestId('sequence-scroll').scrollTop).toBe(61 * ROW_H)
+  })
+})
+
+describe('StreamEditor table tab', () => {
+  interface GroupsCall { body: SolGroupsBody; signal: AbortSignal; resolve(r: SolGroupsResult): void; reject(e: unknown): void }
+  let groupCalls: GroupsCall[]
+  beforeEach(() => {
+    groupCalls = []
+    vi.spyOn(cassettesApi, 'solGroups').mockImplementation((_t, body, signal) =>
+      new Promise<SolGroupsResult>((resolve, reject) => { groupCalls.push({ body, signal: signal!, resolve, reject }) }))
+  })
+
+  const answer = async (r: SolGroupsResult) => { await act(async () => { groupCalls.at(-1)!.resolve(r) }); await advance(0) }
+  const busy = () => new ApiProblem(503, { errorCode: 'ERR_UPSTREAM_UNAVAILABLE', detail: 'busy' })
+  const refuse = async (e: unknown) => { await act(async () => { groupCalls.at(-1)!.reject(e) }); await advance(0) }
+  const openTab = async (name: string) => { fireEvent.click(screen.getByRole('tab', { name })); await advance(0) }
+  const picker = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement
+  const options = (name: string) => [...picker(name).options].map((o) => o.textContent)
+  const pick = async (name: string, value: string) => { fireEvent.change(picker(name), { target: { value } }); await advance(0) }
+  const status = () => screen.getByTestId('groups-status').textContent
+  const table = () => screen.getByTestId('group-table')
+  const firstCells = () => within(table()).getAllByRole('rowheader').map((c) => c.textContent)
+
+  /** The Table tab of the saved stream, with its preview answered. */
+  async function openTable(path = '/streams/orders/edit?tab=table', preview: SolBatchResult = result()) {
+    await setup(saved, path)
+    await advance(300)
+    await act(async () => { calls[0].resolve(preview) })
+    await advance(0)
+  }
+
+  it('asks for groups only once the tab is open, and hides the other tabs controls', async () => {
+    await setup(saved)
+    await advance(300)
+    await act(async () => { calls[0].resolve(result()) })
+    await advance(0)
+    expect(groupCalls).toHaveLength(0)
+    await openTab('Table')
+    expect(search().get('tab')).toBe('table')
+    expect(groupCalls).toHaveLength(1)
+    expect(groupCalls[0].body).toMatchObject({ query: DEFAULT, speed: 1, maxSequences: 500 })
+    expect(groupCalls[0].body.groupBy).toBeUndefined()
+    await answer(groupsResult())
+    expect(firstCells()).toEqual(['All', 'pro', 'free', '(none)'])
+    for (const name of ['Marks', 'Row layout', 'Sequence view']) expect(screen.queryByRole('group', { name })).toBeNull()
+    expect(screen.queryByTestId('sequence-root')).toBeNull()
+    expect(screen.queryByTestId('sunburst-root')).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Session' })).toBeNull()
+    expect(screen.queryByTestId('preview-status')).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: 'Include unmatched' })).toBeNull()
+    expect(picker('Speed').value).toBe('1')
+    await openTab('Examples')
+    expect(screen.getByTestId('sequence-root')).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Row layout' })).toBeTruthy()
+    expect(screen.getByTestId('preview-status')).toBeTruthy()
+    expect(screen.queryByRole('combobox', { name: 'Group by' })).toBeNull()
+  })
+
+  it('sends the saved window and types', async () => {
+    const source = { from: '2026-01-01T00:00:00Z', to: '2026-02-01T00:00:00Z', messageTypes: ['paid'] }
+    await setup({ ...saved, source } as StreamDefinition, '/streams/orders/edit?tab=table&speed=2')
+    await advance(0)
+    expect(groupCalls[0].body).toMatchObject({ ...source, speed: 2 })
+  })
+
+  it('the pickers list the fields, show the server default and write the URL', async () => {
+    await openTable()
+    await answer(groupsResult({ fields: [
+      { name: 'plan', kind: 'text' }, { name: 'amount', kind: 'number' }, { name: 'wait', kind: 'duration' }, { name: 'vip', kind: 'boolean' },
+    ] }))
+    expect(options('Group by')).toEqual(['plan', 'amount', 'wait', 'vip', 'Matched'])
+    expect(picker('Group by').value).toBe('plan')
+    expect(options('Measure')).toEqual(['None', 'amount', 'wait'])
+    expect(search().has('group')).toBe(false)
+    await pick('Group by', '#matched')
+    expect(search().get('group')).toBe('#matched')
+    expect(groupCalls.at(-1)!.body).toMatchObject({ groupBy: '#matched', maxSequences: 500 })
+    expect(table().getAttribute('data-dimmed')).toBe('true')
+    await answer(groupsResult({ groupBy: '#matched', groups: [groupRow(false, 290), groupRow(true, 210)] }))
+    expect(firstCells()).toEqual(['All', 'no', 'yes'])
+    expect(table().getAttribute('data-dimmed')).toBe('false')
+    await pick('Measure', 'amount')
+    expect(search().get('measure')).toBe('amount')
+    expect(groupCalls.at(-1)!.body).toMatchObject({ groupBy: '#matched', measure: 'amount' })
+    await pick('Measure', '')
+    expect(search().has('measure')).toBe(false)
+  })
+
+  it('has no Matched group without a match, and falls back to what the server grouped by', async () => {
+    await openTable('/streams/orders/edit?tab=table&group=%23matched')
+    expect(picker('Group by').value).toBe('#matched')
+    await answer(groupsResult({ hasMatch: false }))
+    expect(options('Group by')).toEqual(['plan', 'amount'])
+    expect(picker('Group by').value).toBe('plan')
+  })
+
+  it('a group the query no longer sets shows one (none) row and stays in the picker', async () => {
+    await openTable('/streams/orders/edit?tab=table&group=tier&measure=price')
+    expect(groupCalls[0].body).toMatchObject({ groupBy: 'tier', measure: 'price' })
+    await answer(groupsResult({ groupBy: 'tier', measure: 'price', groups: [groupRow(null, 500, { matched: 210 })] }))
+    expect(firstCells()).toEqual(['All', '(none)'])
+    expect(options('Group by')).toEqual(['plan', 'amount', 'Matched', 'tier'])
+    expect(picker('Group by').value).toBe('tier')
+    expect(options('Measure')).toEqual(['None', 'amount', 'price'])
+    expect(picker('Measure').value).toBe('price')
+    expect(search().get('group')).toBe('tier')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('says how to get a field when there is none', async () => {
+    const text = 'To group by an event field, add for example: set plan = SEQ[0].plan'
+    await openTable()
+    expect(screen.queryByText(text)).toBeNull()
+    await answer(groupsResult({ fields: [], groupBy: '#matched', groups: [groupRow(true, 500)] }))
+    expect(screen.getByText(text)).toBeTruthy()
+  })
+
+  it.each<[string, Partial<SolGroupsResult>, string]>([
+    ['plain', {}, 'Scanned 500 of 12,340 sequences, in ID order'],
+    ['with every remark', { empty: 3, matchedFilterSkipped: true, scanned: 5000 },
+      'Scanned 5,000 of 12,340 sequences, in ID order · 3 left empty by the query · includes sequences removed by filter MATCHED · limit reached'],
+    ['all scanned', { scanned: 340, entityTotal: 340, hasMore: false }, 'Scanned 340 of 340 sequences, in ID order'],
+    ['all 5000 scanned', { scanned: 5000, entityTotal: 5000, hasMore: false }, 'Scanned 5,000 of 5,000 sequences, in ID order'],
+  ])('status line: %s', async (_, over, expected) => {
+    await openTable()
+    await answer(groupsResult(over))
+    expect(status()).toBe(expected)
+  })
+
+  it('scans 500 more; a failure keeps the table and offers Retry', async () => {
+    await openTable()
+    await answer(groupsResult())
+    fireEvent.click(screen.getByRole('button', { name: 'Scan 500 more' }))
+    await advance(0)
+    expect(groupCalls[1].body.maxSequences).toBe(1000)
+    expect(table().getAttribute('data-dimmed')).toBe('true')
+    // still there (and focusable) while it loads, but inert
+    expect(screen.getByRole('button', { name: 'Scan 500 more' }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Scan 500 more' }))
+    await advance(0)
+    expect(groupCalls).toHaveLength(2)
+    await refuse(busy())
+    expect(firstCells()).toEqual(['All', 'pro', 'free', '(none)'])
+    expect(table().getAttribute('data-dimmed')).toBe('false')
+    expect(status()).toBe('Scanned 500 of 12,340 sequences, in ID order')
+    expect(screen.getByTestId('groups-error').textContent).toContain('busy')
+    expect(screen.queryByRole('button', { name: 'Scan 500 more' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await advance(0)
+    expect(groupCalls[2].body.maxSequences).toBe(1000)
+    await answer(groupsResult({ scanned: 1000 }))
+    expect(screen.queryByTestId('groups-error')).toBeNull()
+    expect(status()).toBe('Scanned 1,000 of 12,340 sequences, in ID order')
+    expect(screen.getByRole('button', { name: 'Scan 500 more' }).hasAttribute('aria-disabled')).toBe(false)
+  })
+
+  it('a first load that fails says why and offers Retry', async () => {
+    await openTable()
+    expect(screen.getByRole('tabpanel').textContent).toContain('Loading table…')
+    await refuse(busy())
+    expect(screen.queryByTestId('group-table')).toBeNull()
+    expect(screen.getByTestId('groups-error').textContent).toContain('busy')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await advance(0)
+    expect(groupCalls).toHaveLength(2)
+  })
+
+  it('is dimmed from the first keystroke until the new text has its table, and asks after the debounce', async () => {
+    await openTable()
+    await answer(groupsResult())
+    type('match created')
+    expect(table().getAttribute('data-dimmed')).toBe('true')
+    await advance(299)
+    expect(groupCalls).toHaveLength(1)
+    await advance(1)
+    expect(groupCalls[1].body).toMatchObject({ query: 'match created', maxSequences: 500 })
+    await refuse(new ApiProblem(400, { errorCode: 'ERR_SOL_PARSE', detail: 'bad', position: 6 }))
+    expect(table().getAttribute('data-dimmed')).toBe('true')
+    expect(firstCells()).toEqual(['All', 'pro', 'free', '(none)'])
+  })
+
+  it('Ctrl-Enter on an unchanged query reloads the table too', async () => {
+    await openTable()
+    await answer(groupsResult())
+    act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'editor') })
+    await advance(0)
+    expect(groupCalls).toHaveLength(2)
+    expect(groupCalls[1].body).toEqual(groupCalls[0].body)
+  })
+
+  it('loads no preview page by itself; back on Examples a row-less page continues', async () => {
+    await openTable(undefined, { ...result([]), nextCursor: 'c1' })
+    await answer(groupsResult())
+    await advance(1000)
+    expect(calls).toHaveLength(1)
+    await openTab('Examples')
+    expect(calls).toHaveLength(2)
+    expect(calls[1].opts.cursor).toBe('c1')
+  })
+
+  it('a link with pages=3 restores them once Examples opens, and keeps pages in the URL until then', async () => {
+    await openTable('/streams/orders/edit?tab=table&pages=3', { ...result(), nextCursor: 'c1' })
+    await advance(1000)
+    expect(calls).toHaveLength(1)
+    expect(search().get('pages')).toBe('3')
+    await openTab('Examples')
+    expect(calls).toHaveLength(2)
+    await act(async () => { calls[1].resolve({ ...result(['e-2']), nextCursor: 'c2' }) })
+    await advance(0)
+    expect(calls).toHaveLength(3)
+    await act(async () => { calls[2].resolve(result(['e-3'])) })
+    await advance(0)
+    expect(search().get('pages')).toBe('3')
+  })
+
+  it('a query edited on Table does not inherit the pages of the link', async () => {
+    const thirty = result(Array.from({ length: 30 }, (_, i) => `e-${i}`))
+    await openTable('/streams/orders/edit?tab=table&pages=3', { ...thirty, nextCursor: 'c1' })
+    type('match created')
+    await advance(300)
+    await act(async () => { calls[1].resolve({ ...thirty, nextCursor: 'c1' }) })
+    await advance(0)
+    await openTab('Examples')
+    expect(calls).toHaveLength(2)
+    expect(search().has('pages')).toBe(false)
+  })
+
+  it('the model says what it covers, and its steps cannot be highlighted', async () => {
+    await openTable(undefined, { ...result(), totalSequences: 1200 })
+    expect(screen.getByTestId('model-extent').textContent).toContain('first 1,200 scanned')
+    const step = screen.getByRole('button', { name: 'created' })
+    expect(step.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(step.getAttribute('aria-describedby')!)!.textContent).toBe('The Table tab has no events to highlight')
+    fireEvent.click(step)
+    expect(step.getAttribute('aria-pressed')).toBe('false')
+    await openTab('Examples')
+    expect(screen.queryByTestId('model-extent')).toBeNull()
+    expect(screen.getByRole('button', { name: 'created' }).hasAttribute('aria-disabled')).toBe(false)
   })
 })

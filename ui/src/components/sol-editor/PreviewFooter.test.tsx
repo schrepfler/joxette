@@ -69,4 +69,15 @@ describe('PreviewFooter', () => {
     rerender(<PreviewFooter {...props({ onKeepScanning, atEnd: true })} />)
     expect(screen.queryByRole('button', { name: 'Keep scanning' })).toBeNull()
   })
+
+  it('speedOnly leaves only Speed', () => {
+    const onSpeed = vi.fn()
+    render(<PreviewFooter {...props({ speedOnly: true, onSpeed, onKeepScanning: () => {}, onRetry: () => {}, moreError: 'x' })} />)
+    expect(screen.queryByTestId('preview-status')).toBeNull()
+    expect(screen.queryByTestId('preview-more-error')).toBeNull()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    fireEvent.change(screen.getByRole('combobox', { name: 'Speed' }), { target: { value: '2' } })
+    expect(onSpeed).toHaveBeenCalledWith(2)
+  })
 })

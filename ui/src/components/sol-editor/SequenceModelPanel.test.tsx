@@ -218,4 +218,23 @@ describe('SequenceModelPanel', () => {
     const hidden = screen.getAllByText(/of scanned sequences,/)[0]
     expect(hidden.className).toBe('sv-visually-hidden')
   })
+
+  it('has no heading and live highlight buttons by default', () => {
+    setup()
+    expect(screen.queryByTestId('model-extent')).toBeNull()
+    expect(screen.getByRole('button', { name: 'search_page' }).hasAttribute('aria-disabled')).toBe(false)
+  })
+
+  it('says its extent and disables the highlight with a reason', () => {
+    const onHighlight = vi.fn()
+    render(<SequenceModelPanel ctx={ctxOf()} tagColors={{}} onEdit={() => {}} onTiming={() => {}} highlight={null} onHighlight={onHighlight}
+      extentNote="first 500 scanned" highlightOff="No events here" />)
+    expect(screen.getByTestId('model-extent').textContent).toContain('first 500 scanned')
+    const step = screen.getByRole('button', { name: 'search_page' })
+    expect(step.getAttribute('aria-disabled')).toBe('true')
+    expect(document.getElementById(step.getAttribute('aria-describedby')!)!.textContent).toBe('No events here')
+    fireEvent.click(step)
+    fireEvent.keyDown(step, { key: 'Escape' })
+    expect(onHighlight).not.toHaveBeenCalled()
+  })
 })

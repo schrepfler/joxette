@@ -24,6 +24,8 @@ export interface PreviewFooterProps {
   onRetry?: () => void
   /** Rows mode: the piece rows and the entities they belong to, said before the totals (which count entities). */
   pieces?: { pieces: number; entities: number }
+  /** Only the Speed control: the Table tab has its own status line. */
+  speedOnly?: boolean
 }
 
 /**
@@ -39,24 +41,26 @@ export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: b
     + `${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`
 }
 
-export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry, pieces }: PreviewFooterProps) {
+export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry, pieces, speedOnly = false }: PreviewFooterProps) {
   return (
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
-      {result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed, pieces)}</span>}
-      {result && onKeepScanning && !atEnd && (
+      {!speedOnly && result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed, pieces)}</span>}
+      {!speedOnly && result && onKeepScanning && !atEnd && (
         <button type="button" style={{ ...btn, ...btnCompact }} onClick={onKeepScanning}>Keep scanning</button>
       )}
-      {onRetry && (
+      {!speedOnly && onRetry && (
         <span role="status" data-testid="preview-more-error" style={{ color: 'var(--signal-error-ink)' }}>
           {`Couldn't load more${moreError ? `: ${moreError}` : ''} `}
           <button type="button" style={{ ...btn, ...btnCompact }} onClick={onRetry}>Retry</button>
         </span>
       )}
-      <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
-        <input type="checkbox" checked={unmatched} onChange={(e) => onUnmatched(e.target.checked)} />
-        Include unmatched
-      </label>
-      <label>
+      {!speedOnly && (
+        <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <input type="checkbox" checked={unmatched} onChange={(e) => onUnmatched(e.target.checked)} />
+          Include unmatched
+        </label>
+      )}
+      <label style={speedOnly ? { marginLeft: 'auto' } : undefined}>
         Speed{' '}
         <select value={speed} onChange={(e) => onSpeed(Number(e.target.value))}>
           {SPEEDS.map((s) => <option key={s} value={s}>{`×${s}`}</option>)}

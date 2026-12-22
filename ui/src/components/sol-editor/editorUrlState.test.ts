@@ -94,6 +94,23 @@ describe('editorUrlState', () => {
     expect(new URLSearchParams(applyEditorSearch('?split=rows', DEFAULTS).search).has('split')).toBe(false)
   })
 
+  it('round-trips the Table tab with its group and measure, and keeps other params', () => {
+    const { search } = applyEditorSearch('?entityType=order', { ...DEFAULTS, tab: 'table', group: 'plan', measure: 'amount' })
+    expect(search).toBe('?entityType=order&tab=table&group=plan&measure=amount')
+    expect(parseEditorSearch(search)).toEqual({ ...DEFAULTS, tab: 'table', group: 'plan', measure: 'amount' })
+    expect(applyEditorSearch(search, DEFAULTS).search).toBe('?entityType=order')
+  })
+
+  it('round-trips the Matched group, whose name starts with #', () => {
+    const { search } = applyEditorSearch('', { ...DEFAULTS, tab: 'table', group: '#matched' })
+    expect(search).toBe('?tab=table&group=%23matched')
+    expect(parseEditorSearch(search).group).toBe('#matched')
+  })
+
+  it('reads an empty group or measure as absent', () => {
+    expect(parseEditorSearch('?group=&measure=')).toEqual(DEFAULTS)
+  })
+
   it('still parses /streams/new?entityType=x as defaults', () => {
     expect(parseEditorSearch('?entityType=x')).toEqual(DEFAULTS)
   })

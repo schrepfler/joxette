@@ -486,3 +486,74 @@ test('model: hidden screen-reader text does not make the page scroll', async ({ 
   expect(column).toBeGreaterThan(0)
   expect(overflow).toBe(0)
 })
+
+interface GroupsRequest { query: string; maxSequences: number; groupBy?: string; measure?: string }
+
+/** `sol-groups` over the first `maxSequences` of 12,340 sequences: grouped by plan (default), by source, or by Matched. */
+function groupsFor({ maxSequences, groupBy = 'plan', measure }: GroupsRequest) {
+  const row = (value: unknown, share: number, matchedShare: number, original: number, replayed: number, avg: number | null) => {
+    const units = Math.round(maxSequences * share)
+    const sum = measure && avg !== null ? units * avg : null
+    return {
+      value, units, matched: Math.round(units * matchedShare), medianOriginalMs: original, medianReplayedMs: replayed,
+      measureCount: sum === null ? 0 : units, sum, average: sum === null ? null : avg,
+    }
+  }
+  const groups = groupBy === '#matched' ? [row(false, 0.58, 0, 9e6, 2e5, 90), row(true, 0.42, 1, 6e6, 15e4, 160)]
+    : groupBy === 'source' ? [row('web', 0.7, 0.5, 7e6, 18e4, 120), row('a source whose name is much longer than any column should ever be', 0.3, 0.2, 8e6, 19e4, 121.5)]
+    : [row('pro', 0.62, 0.21, 6_480_000, 171_000, 133.7), row('free', 0.34, 0.55, 10_920_000, 250_000, 89.5), row(null, 0.04, 0, 12_000, 12_000, null)]
+  return {
+    unit: 'sequence', hasMatch: true, matchedFilterSkipped: true, scanned: maxSequences, entityTotal: 12340, empty: 3, hasMore: true,
+    fields: [{ name: 'plan', kind: 'text' }, { name: 'source', kind: 'text' }, { name: 'amount', kind: 'number' }],
+    groupBy, measure: measure ?? null, all: row(null, 1, 0.42, 7_800_000, 185_000, 120.5), groups, other: null, otherValues: 0,
+  }
+}
+
+test('table: groups, sorting, scanning more, and a reload that keeps group and measure', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await setup(page)
+  const requests: GroupsRequest[] = []
+  await page.route(`${API}/v1/cassettes/entities/order/sol-groups**`, (r) => {
+    const body = r.request().postDataJSON() as GroupsRequest
+    requests.push(body)
+    return r.fulfill({ json: groupsFor(body) })
+  })
+  const pageOverflow = () => page.evaluate(() => {
+    const doc = document.scrollingElement!
+    return [doc.scrollHeight - doc.clientHeight, doc.scrollWidth - doc.clientWidth]
+  })
+  await page.goto('/streams/new?entityType=order')
+  await expect(page.getByTestId('sequence-canvas')).toBeVisible()
+  expect(requests).toHaveLength(0)
+
+  await page.getByRole('tab', { name: 'Table' }).click()
+  const table = page.getByRole('table', { name: 'Sequences by plan' })
+  const names = page.getByTestId('group-table').getByRole('rowheader')
+  await expect(names).toHaveText(['All', 'pro', 'free', '(none)'])
+  await expect(table.getByRole('row').nth(2)).toContainText('310')
+  await expect(page.getByTestId('groups-status')).toHaveText(
+    'Scanned 500 of 12,340 sequences, in ID order · 3 left empty by the query · includes sequences removed by filter MATCHED')
+  await expect(page.getByRole('combobox', { name: 'Group by' })).toHaveValue('plan')
+  expect(await pageOverflow()).toEqual([0, 0])
+
+  await page.getByRole('columnheader', { name: 'Matched' }).getByRole('button').click()
+  await expect(names).toHaveText(['All', 'free', 'pro', '(none)'])
+  await expect(page.getByRole('columnheader', { name: 'Matched' })).toHaveAttribute('aria-sort', 'descending')
+
+  await page.getByRole('combobox', { name: 'Group by' }).selectOption('source')
+  await expect(names.nth(1)).toHaveText('web')
+  await page.getByRole('combobox', { name: 'Measure' }).selectOption('amount')
+  await expect(page.getByRole('columnheader', { name: 'Sum amount' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Scan 500 more' }).click()
+  await expect(page.getByTestId('groups-status')).toContainText('Scanned 1,000 of 12,340 sequences')
+  expect(requests.at(-1)).toMatchObject({ maxSequences: 1000, groupBy: 'source', measure: 'amount' })
+
+  await page.reload()
+  await expect(page.getByRole('tab', { name: 'Table' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('table', { name: 'Sequences by source' })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: 'Group by' })).toHaveValue('source')
+  await expect(page.getByRole('combobox', { name: 'Measure' })).toHaveValue('amount')
+  expect(requests.at(-1)).toMatchObject({ maxSequences: 500, groupBy: 'source', measure: 'amount' })
+  expect(await pageOverflow()).toEqual([0, 0])
+})

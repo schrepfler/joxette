@@ -5,7 +5,8 @@ import type { ResultTab } from './ResultTabs'
 import type { LayoutMode, SplitView } from '../stream/sequenceLayout'
 import type { PathsChart } from '../stream/SunburstCanvas'
 
-/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`, `chart`, `marks`, `split`). */
+/** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`, `chart`, `marks`, `split`,
+ * `group`, `measure`). */
 export type EditorUrlState = {
   sol?: string
   speed: number
@@ -22,6 +23,10 @@ export type EditorUrlState = {
   marks: SeqMarks
   /** How `match split` pieces show (default `dividers`; the Recorded view acts as `off`). */
   split: SplitView
+  /** The Table tab's group: a field or `#matched`; absent = the server's default. */
+  group?: string
+  /** The Table tab's measure field; absent = none. */
+  measure?: string
 }
 
 export type SeqMarks = 'bars' | 'markers'
@@ -31,10 +36,10 @@ export const MAX_URL_CHARS = 6000
 /** The most pages restored from a link. */
 export const MAX_RESTORED_PAGES = 20
 
-const TABS: readonly ResultTab[] = ['examples', 'paths', 'barcode']
+const TABS: readonly ResultTab[] = ['examples', 'paths', 'barcode', 'table']
 const LAYOUTS: readonly LayoutMode[] = ['full', 'fold', 'align', 'both']
 const SPLITS: readonly SplitView[] = ['off', 'dividers', 'rows']
-const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart', 'marks', 'split'] as const
+const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart', 'marks', 'split', 'group', 'measure'] as const
 
 export function parseEditorSearch(search: string): EditorUrlState {
   const p = new URLSearchParams(search)
@@ -46,6 +51,8 @@ export function parseEditorSearch(search: string): EditorUrlState {
   const example = p.get('example')
   const layout = p.get('layout')
   const split = p.get('split')
+  const group = p.get('group')
+  const measure = p.get('measure')
   return {
     ...(sol ? { sol } : {}),
     speed: p.has('speed') && Number.isFinite(speed) && speed > 0 ? speed : 1,
@@ -58,6 +65,8 @@ export function parseEditorSearch(search: string): EditorUrlState {
     chart: p.get('chart') === 'radial' ? 'radial' : 'tree',
     marks: p.get('marks') === 'bars' ? 'bars' : 'markers',
     split: SPLITS.includes(split as SplitView) ? (split as SplitView) : 'dividers',
+    ...(group ? { group } : {}),
+    ...(measure ? { measure } : {}),
   }
 }
 
@@ -79,6 +88,8 @@ export function applyEditorSearch(search: string, s: EditorUrlState): { search: 
     if (s.chart !== 'tree') p.set('chart', s.chart)
     if (s.marks !== 'markers') p.set('marks', s.marks)
     if (s.split !== 'dividers') p.set('split', s.split)
+    if (s.group) p.set('group', s.group)
+    if (s.measure) p.set('measure', s.measure)
     const q = p.toString()
     return q ? `?${q}` : ''
   }

@@ -17,6 +17,10 @@ export interface SequenceModelPanelProps {
   /** The step drawn highlighted in the result tabs; its name button is pressed. */
   highlight: StepHighlight | null
   onHighlight(h: StepHighlight | null): void
+  /** Shows a heading that says what the numbers cover, where the tab beside the model covers something else. */
+  extentNote?: string
+  /** Why the steps can't be highlighted: their name buttons are disabled with this reason. */
+  highlightOff?: string
 }
 
 const NOT_MATCHED_WHY = "These sequences had every step but don't count as matched: the if condition, the end of the pattern, an empty match or another operation ruled them out"
@@ -31,7 +35,7 @@ const COUNT_WIDTH = 38
 const secondary = { color: 'var(--ink-secondary)' }
 const nowrap: CSSProperties = { flex: 'none', whiteSpace: 'nowrap' }
 
-export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight, onHighlight }: SequenceModelPanelProps) {
+export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight, onHighlight, extentNote, highlightOff }: SequenceModelPanelProps) {
   const uid = useId()
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
@@ -76,9 +80,9 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
     )
   }
 
-  return (
+  const list = (
     <ul aria-label="Sequence model" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2 }}
-      onKeyDown={(e) => { if (e.key === 'Escape' && highlight !== null) onHighlight(null) }}>
+      onKeyDown={(e) => { if (e.key === 'Escape' && highlight !== null && !highlightOff) onHighlight(null) }}>
       {steps.map((step, i) => {
         const { row, reach } = step
         const color = (row?.label && tagColors[row.label]) || SOL_NEUTRAL
@@ -103,8 +107,10 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
               <span aria-hidden style={{ width: SWATCH, height: SWATCH, background: row ? color.strong : undefined, flex: 'none' }} />
               {target === null
                 ? <span title={row ? step.name : undefined} style={nameStyle}>{step.name}</span>
-                : <button type="button" className="sm-step" title={step.name} aria-pressed={pressed} style={nameStyle}
-                    onClick={() => onHighlight(pressed ? null : target)}>{step.name}</button>}
+                : <button type="button" className="sm-step" title={highlightOff ? `${step.name}\n${highlightOff}` : step.name}
+                    aria-pressed={pressed} aria-disabled={highlightOff ? true : undefined} aria-describedby={highlightOff ? `${uid}-off` : undefined}
+                    style={highlightOff ? { ...nameStyle, cursor: 'not-allowed' } : nameStyle}
+                    onClick={() => { if (!highlightOff) onHighlight(pressed ? null : target) }}>{step.name}</button>}
               {reach && <>
                 <span style={{ ...nowrap, width: PERCENT_WIDTH, textAlign: 'right' }}>{`${reach.percent}%`}</span>
                 <span className="sv-visually-hidden"> of scanned sequences, </span>
@@ -127,5 +133,14 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
         )
       })}
     </ul>
+  )
+  return (
+    <>
+      {extentNote && (
+        <div data-testid="model-extent" style={{ ...secondary, fontSize: 12, marginBottom: 4 }}>{`Sequence model · ${extentNote}`}</div>
+      )}
+      {highlightOff && <span id={`${uid}-off`} className="sv-visually-hidden">{highlightOff}</span>}
+      {list}
+    </>
   )
 }

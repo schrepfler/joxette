@@ -31,6 +31,34 @@ describe('cassettesApi.solExamplesPage', () => {
   })
 })
 
+describe('cassettesApi.solGroups', () => {
+  it('posts the body, and an abort cancels the request on the server', async () => {
+    const body = { query: 'q', maxSequences: 500, groupBy: 'plan' }
+    const fetchMock = vi.fn((href: string, init?: RequestInit) => String(href).includes('/timeline/requests/')
+      ? Promise.resolve(new Response(null, { status: 204 }))
+      : new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctrl = new AbortController()
+    const pending = cassettesApi.solGroups('order', body, ctrl.signal)
+    const [href, init] = fetchMock.mock.calls[0]
+    expect(href).toMatch(/\/cassettes\/entities\/order\/sol-groups\?requestId=[0-9a-f-]{36}$/)
+    expect(JSON.parse(init!.body as string)).toEqual(body)
+    ctrl.abort()
+    await expect(pending).rejects.toThrow()
+    const id = new URL(href).searchParams.get('requestId')
+    expect(new URL(fetchMock.mock.calls[1][0]).pathname).toBe(`/v1/timeline/requests/${id}/cancel`)
+  })
+
+  it('rejects a parse error with an ApiProblem', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(400, { errorCode: 'ERR_SOL_PARSE', detail: 'bad', position: 3 })))
+    const err = await cassettesApi.solGroups('order', { query: 'q' }).catch((e) => e)
+    expect(err).toBeInstanceOf(ApiProblem)
+    expect(err.position).toBe(3)
+  })
+})
+
 describe('cassettesApi.solExamples', () => {
   it('posts the options and passes the signal through', async () => {
     const fetchMock = vi.fn().mockResolvedValue(json(200, { totalSequences: 0, matchedSequences: 0, model: [], examples: [] }))

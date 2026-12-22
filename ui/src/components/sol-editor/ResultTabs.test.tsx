@@ -21,12 +21,14 @@ describe('ResultTabs', () => {
   it('tabsAreArrowNavigable', () => {
     const { onTab } = setup()
     const tabs = screen.getAllByRole('tab')
-    expect(tabs.map((t) => t.textContent)).toEqual(['Examples', 'Paths', 'Barcode'])
+    expect(tabs.map((t) => t.textContent)).toEqual(['Examples', 'Paths', 'Barcode', 'Table'])
     expect(tabs[0].getAttribute('aria-selected')).toBe('true')
     fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
     expect(onTab).toHaveBeenCalledWith('paths')
     fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' })
-    expect(onTab).toHaveBeenLastCalledWith('barcode')
+    expect(onTab).toHaveBeenLastCalledWith('table')
+    fireEvent.keyDown(tabs[2], { key: 'ArrowRight' })
+    expect(onTab).toHaveBeenLastCalledWith('table')
     expect(screen.getByRole('tabpanel').textContent).toBe('panel')
   })
 
@@ -42,7 +44,7 @@ describe('ResultTabs', () => {
     const { onTab } = setup({ tab: 'paths' })
     const tab = screen.getByRole('tab', { name: 'Paths' })
     fireEvent.keyDown(tab, { key: 'End' })
-    expect(onTab).toHaveBeenLastCalledWith('barcode')
+    expect(onTab).toHaveBeenLastCalledWith('table')
     fireEvent.keyDown(tab, { key: 'Home' })
     expect(onTab).toHaveBeenLastCalledWith('examples')
   })
@@ -50,6 +52,14 @@ describe('ResultTabs', () => {
   it('hidesTheViewToggleWhenAskedTo', () => {
     setup({ showView: false })
     expect(screen.queryByRole('group', { name: 'Sequence view' })).toBeNull()
+  })
+
+  it('toolsTakeThePlaceOfTheHiddenControls', () => {
+    setup({ tab: 'table', showView: false, showLayout: false, tools: <button type="button">Pick</button> })
+    expect(screen.queryAllByRole('group')).toHaveLength(0)
+    const pick = screen.getByRole('button', { name: 'Pick' })
+    expect(screen.getByRole('tabpanel').contains(pick)).toBe(false)
+    expect(screen.getByRole('tablist').parentElement!.contains(pick)).toBe(true)
   })
 
   it('toggleReportsView', () => {

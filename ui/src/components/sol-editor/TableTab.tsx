@@ -1,0 +1,104 @@
+// The Table tab: the group and measure pickers (in the tab bar) and the table with its status line (in the panel).
+import type { SolGroupsResult } from '../../api/client'
+import { btnCompact } from './buttonStyles'
+// with its extension: on a case-insensitive disk './GroupTable' is groupTable.ts
+import { GroupTable } from './GroupTable.tsx'
+import { MATCHED_GROUP, numberText } from './groupTable'
+import { GROUPS_MAX, GROUPS_STEP, type SolGroupsState } from './useSolGroups'
+
+export const NO_FIELDS_HINT = 'To group by an event field, add for example: set plan = SEQ[0].plan'
+export const HIGHLIGHT_OFF = 'The Table tab has no events to highlight'
+
+const secondary = { fontSize: 12, color: 'var(--ink-secondary)' } as const
+const select = { maxWidth: 200 } as const
+
+export interface GroupPickersProps {
+  result: SolGroupsResult | null
+  /** The URL's choices; absent = the server's default / no measure. */
+  group?: string
+  measure?: string
+  onGroup(group: string): void
+  onMeasure(measure: string | undefined): void
+}
+
+export function GroupPickers({ result, group, measure, onGroup, onMeasure }: GroupPickersProps) {
+  const fields = result?.fields ?? []
+  // Without a match the server ignores a linked `#matched` and uses its default: show that one.
+  const ignored = group === MATCHED_GROUP && result !== null && !result.hasMatch
+  const value = (ignored ? undefined : group) ?? result?.groupBy ?? ''
+  const groups = [
+    ...fields.map((f) => ({ value: f.name, label: f.name })),
+    ...(result?.hasMatch ? [{ value: MATCHED_GROUP, label: 'Matched' }] : []),
+  ]
+  // the chosen name stays when the query stops setting it (it is being edited)
+  if (!groups.some((g) => g.value === value)) {
+    groups.push({ value, label: value === '' ? 'None' : value === MATCHED_GROUP ? 'Matched' : value })
+  }
+  const measures = fields.filter((f) => f.kind === 'number' || f.kind === 'duration').map((f) => f.name)
+  if (measure !== undefined && !measures.includes(measure)) measures.push(measure)
+  return (
+    <>
+      <label style={{ fontSize: 13 }}>
+        Group by{' '}
+        <select style={select} value={value} onChange={(e) => onGroup(e.target.value)}>
+          {groups.map((g) => <option key={g.value} value={g.value}>{g.label}</option>)}
+        </select>
+      </label>
+      <label style={{ fontSize: 13 }}>
+        Measure{' '}
+        <select style={select} value={measure ?? ''} onChange={(e) => onMeasure(e.target.value || undefined)}>
+          <option value="">None</option>
+          {measures.map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+      </label>
+    </>
+  )
+}
+
+/** What the numbers cover: how many sequences, in which order, and which ones are missing or added. */
+export function groupsStatus(r: SolGroupsResult): string {
+  return [
+    `Scanned ${numberText(r.scanned)} of ${numberText(r.entityTotal)} sequences, in ID order`,
+    ...(r.empty > 0 ? [`${numberText(r.empty)} left empty by the query`] : []),
+    ...(r.matchedFilterSkipped ? ['includes sequences removed by filter MATCHED'] : []),
+    ...(r.hasMore && r.scanned >= GROUPS_MAX ? ['limit reached'] : []),
+  ].join(' · ')
+}
+
+export interface GroupsPanelProps {
+  groups: SolGroupsState
+  /** The editor's text is newer than the one the groups were asked for. */
+  textIsNewer: boolean
+  /** Shown while there is no table yet. */
+  emptyText: string
+}
+
+export function GroupsPanel({ groups, textIsNewer, emptyText }: GroupsPanelProps) {
+  const { result, loading, error, stale, canScanMore, scanMore, retry } = groups
+  return (
+    <>
+      {result && result.fields.length === 0 && (
+        <div style={{ ...secondary, padding: '4px 10px', borderBottom: '1px solid var(--rule)' }}>{NO_FIELDS_HINT}</div>
+      )}
+      {result
+        ? <GroupTable result={result} dimmed={loading || stale || textIsNewer} />
+        : <div style={{ ...secondary, flex: 1, padding: 12 }}>{error ? null : emptyText}</div>}
+      <div style={{ ...secondary, fontSize: 13, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 8px', minHeight: 30, padding: '4px 10px', borderTop: '1px solid var(--rule)' }}>
+        {result && <span data-testid="groups-status">{groupsStatus(result)}</span>}
+        {error && (
+          <span role="status" data-testid="groups-error" style={{ color: 'var(--signal-error-ink)' }}>
+            {`${error.message} `}
+            <button type="button" style={btnCompact} onClick={retry}>Retry</button>
+          </span>
+        )}
+        {canScanMore && (
+          // aria-disabled while loading: a disabled or removed button would drop keyboard focus
+          <button type="button" aria-disabled={loading ? true : undefined} onClick={scanMore}
+            style={{ ...btnCompact, marginLeft: 'auto', ...(loading ? { opacity: 0.55, cursor: 'not-allowed' } : {}) }}>
+            {`Scan ${GROUPS_STEP} more`}
+          </button>
+        )}
+      </div>
+    </>
+  )
+}

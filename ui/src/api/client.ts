@@ -265,8 +265,10 @@ export interface SolIndexField {
   topics: string[]
 }
 
-async function postSolExamples(entityType: string, body: object, signal?: AbortSignal): Promise<SolBatchResult> {
-  let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/sol-examples`
+async function postSolScan<T>(
+  entityType: string, endpoint: 'sol-examples' | 'sol-groups', body: object, signal?: AbortSignal,
+): Promise<T> {
+  let href = `${API_V1_BASE}/cassettes/entities/${encodeURIComponent(entityType)}/${endpoint}`
   // with a signal the request carries an id, and aborting it before the response arrives stops it on the server too
   let onAbort: (() => void) | null = null
   if (signal) {
@@ -288,7 +290,7 @@ async function postSolExamples(entityType: string, body: object, signal?: AbortS
     if (signal && onAbort) signal.removeEventListener('abort', onAbort)
   }
   if (!res.ok) throw await problemFrom(res)
-  return res.json() as Promise<SolBatchResult>
+  return res.json() as Promise<T>
 }
 
 export interface SolBatchResult {
@@ -320,6 +322,56 @@ export interface SolExamplesPageBody {
   messageTypes?: string[]
   cursor?: string | null
   includeUnmatched?: boolean
+}
+
+/** Body of a `sol-groups` request; it names the whole extent (`maxSequences`), not a page of it. */
+export interface SolGroupsBody {
+  query: string
+  from?: string
+  to?: string
+  params?: Record<string, unknown>
+  speed?: number
+  messageTypes?: string[]
+  maxSequences?: number
+  /** A field, `#matched`, or absent for the server's default (echoed in the answer). */
+  groupBy?: string
+  measure?: string
+}
+
+export type SolGroupFieldKind = 'number' | 'duration' | 'boolean' | 'text'
+export interface SolGroupField { name: string; kind: SolGroupFieldKind }
+
+/** One group (or All, or Other). Durations are milliseconds; NaN, infinities and integers past 2^53 − 1 come as text. */
+export interface SolGroupRow {
+  value: string | number | boolean | null
+  units: number
+  matched: number
+  medianOriginalMs: number
+  medianReplayedMs: number
+  measureCount: number
+  sum: number | null
+  average: number | null
+}
+
+/** Answer of POST /cassettes/entities/{type}/sol-groups. */
+export interface SolGroupsResult {
+  unit: 'sequence' | 'piece'
+  hasMatch: boolean
+  matchedFilterSkipped: boolean
+  scanned: number
+  entityTotal: number
+  /** Scanned entities the query left without any event; no row counts them. */
+  empty: number
+  hasMore: boolean
+  fields: SolGroupField[]
+  /** The grouping used; null when there is only the All row. */
+  groupBy: string | null
+  measure: string | null
+  all: SolGroupRow
+  groups: SolGroupRow[]
+  /** The units of the `otherValues` groups past the 200 largest. */
+  other: SolGroupRow | null
+  otherValues: number
 }
 
 export interface SolExamplesOptions {
@@ -861,12 +913,16 @@ export const cassettesApi = {
   /** Run a SOL query across many entity sequences — examples-pane data. */
   solExamples: async (entityType: string, query: string, opts: SolExamplesOptions = {}): Promise<SolBatchResult> => {
     const { signal, ...rest } = opts
-    return postSolExamples(entityType, { query, ...rest }, signal)
+    return postSolScan(entityType, 'sol-examples', { query, ...rest }, signal)
   },
 
   /** One cursor page of the SOL preview (`paged: true`); an omitted `cursor` starts at the first entity. */
   solExamplesPage: (entityType: string, body: SolExamplesPageBody, signal?: AbortSignal): Promise<SolBatchResult> =>
-    postSolExamples(entityType, { ...body, cursor: body.cursor ?? undefined, paged: true }, signal),
+    postSolScan(entityType, 'sol-examples', { ...body, cursor: body.cursor ?? undefined, paged: true }, signal),
+
+  /** The first `maxSequences` sequences grouped by one field: the stream editor's Table tab. */
+  solGroups: (entityType: string, body: SolGroupsBody, signal?: AbortSignal): Promise<SolGroupsResult> =>
+    postSolScan(entityType, 'sol-groups', body, signal),
 
   /** Dry-run: apply a transform pipeline to the first N records and return before/after pairs. */
   previewTransforms: (req: PreviewTransformsRequest) => {

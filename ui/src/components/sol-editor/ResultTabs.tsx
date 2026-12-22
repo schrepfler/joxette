@@ -1,12 +1,13 @@
-// Result tabs of the stream editor (Examples, Paths, Barcode), the row layout control and the Replayed/Recorded toggle.
+// Result tabs of the stream editor (Examples, Paths, Barcode, Table), the row layout control and the Replayed/Recorded toggle.
 import type { ReactNode } from 'react'
 import type { LayoutMode, SeqView, SplitView } from '../stream/sequenceLayout'
 import type { SeqMarks } from './editorUrlState'
 import { btnActive } from './buttonStyles'
 
-export type ResultTab = 'examples' | 'paths' | 'barcode'
+export type ResultTab = 'examples' | 'paths' | 'barcode' | 'table'
 const TABS: { id: ResultTab; label: string }[] = [
   { id: 'examples', label: 'Examples' }, { id: 'paths', label: 'Paths' }, { id: 'barcode', label: 'Barcode' },
+  { id: 'table', label: 'Table' },
 ]
 const VIEWS: { id: SeqView; label: string }[] = [{ id: 'replayed', label: 'Replayed' }, { id: 'recorded', label: 'Recorded' }]
 const LAYOUTS: { id: LayoutMode; label: string }[] = [
@@ -31,10 +32,12 @@ export function ResultTabs(props: {
   split: SplitView; onSplit(s: SplitView): void
   /** Shows the split control: some shown example has more than one piece. Disabled in the Recorded view. */
   showSplit?: boolean
+  /** The tab's own controls, where the hidden ones would be. */
+  tools?: ReactNode
 }) {
   const {
     tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true, marks, onMarks, split, onSplit,
-    showSplit = false,
+    showSplit = false, tools,
   } = props
   const splitOff = view === 'recorded'
   const go = (to: number) => {
@@ -48,7 +51,7 @@ export function ResultTabs(props: {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div role="tablist" aria-label="Result views" style={{ display: 'flex', gap: 4 }}>
+        <div role="tablist" aria-label="Result views" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
           {TABS.map((t, i) => (
             <button key={t.id} type="button" role="tab" id={tabId(t.id)} aria-selected={t.id === tab}
               aria-controls={PANEL_ID} tabIndex={t.id === tab ? 0 : -1} style={btnActive(t.id === tab)}
@@ -60,6 +63,9 @@ export function ResultTabs(props: {
               }}>{t.label}</button>
           ))}
         </div>
+        {tools && (
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 12px', marginLeft: 'auto', minWidth: 0 }}>{tools}</div>
+        )}
         {showLayout && (
           <div role="group" aria-label="Marks" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
             {MARKS.map((m) => (
