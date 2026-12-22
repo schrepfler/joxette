@@ -299,6 +299,20 @@ export function inPattern(query: string, pos: number): boolean {
   return st?.keyword === 'match' && patternRange(st)[1] === st.toks.length;
 }
 
+/**
+ * Where the unquoted event text before `pos` starts: the first character after the last `>>`, `|`, `,`, `(`, `^` or the
+ * `match [split]` of the pattern `pos` is in (`pos` itself when nothing is typed yet). Null outside a pattern.
+ */
+export function eventTextStart(query: string, pos: number): number | null {
+  if (!inPattern(query, pos)) return null;
+  const before = query.slice(0, pos);
+  const { toks } = statements(before, scanSol(before)).at(-1)!;
+  let at = toks.length - 1;
+  const first = toks[1]?.text === 'split' ? 1 : 0; // the last keyword of `match` or `match split`
+  while (at > first && !['>>', '|', ',', '(', '^'].includes(toks[at].text)) at--;
+  return toks[at + 1]?.start ?? pos;
+}
+
 /** The tokens that name events in the patterns of a query, quoted ones included (compare them {@link unquoted}). */
 export function patternEventTokens(query: string): Tok[] {
   const found: Tok[] = [];

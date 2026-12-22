@@ -148,14 +148,14 @@ describe('field names', () => {
 })
 
 describe('event names', () => {
-  const TYPES = ['home', 'orders.events', "it's"]
+  const TYPES = ['home', 'orders.events', "it's", 'order-created', 'urn:order', 'order paid', 'заказ']
   /** The document after picking `label` at the end of `before` (`after` follows the cursor). */
   const pick = (before: string, label: string, after = '') => {
     const state = EditorState.create({ doc: before + after })
     const r = makeCompletionProvider(TYPES, [])(new CompletionContext(state, before.length, true)) as CompletionResult | null
     const c = r?.options.find(o => o.label === label)
     if (!c) return null
-    return before.slice(0, r!.from) + ((c.apply as string | undefined) ?? c.label) + after
+    return before.slice(0, r!.from) + ((c.apply as string | undefined) ?? c.label) + (before + after).slice(r!.to ?? before.length)
   }
 
   it.each([
@@ -167,8 +167,41 @@ describe('event names', () => {
     ["match A('", 'orders.events', "')", "match A('orders.events')"],
     ["match A(^'", 'home', "')", "match A(^'home')"],
     ["match A('x' | '", "it's", "'", "match A('x' | 'it''s'"],
+    ['match order-cr', 'order-created', '', "match 'order-created'"],
+    ['match A(order-cr', 'order-created', ')', "match A('order-created')"],
+    ['match home >> A(home | ^order-', 'order-created', '', "match home >> A(home | ^'order-created'"],
+    ['match urn:or', 'urn:order', '', "match 'urn:order'"],
+    ['match split A(home, urn:', 'urn:order', '', "match split A(home, 'urn:order'"],
+    ['match home >> order pa', 'order paid', '', "match home >> 'order paid'"],
+    ['match A(order pa', 'order paid', '', "match A('order paid'"],
+    ['match зак', 'заказ', '', "match 'заказ'"],
+    ['match A(ЗАК', 'заказ', '', "match A('заказ'"],
+    // a closed name is replaced to its closing quote, one that only lacks its quote is closed
+    ["match 'ord", 'orders.events', "ers.events'", "match 'orders.events'"],
+    ["match A('it", "it's", "''s' | home)", "match A('it''s' | home)"],
+    ["match A('ord", 'orders.events', ") >> B('home')", "match A('orders.events') >> B('home')"],
+    ["match 'ord", 'orders.events', "\nfilter 'home' in SEQ.name", "match 'orders.events'\nfilter 'home' in SEQ.name"],
   ])('%s + %s', (before, label, after, expected) => {
     expect(pick(before, label, after)).toBe(expected)
+  })
+
+  it.each(['match order-e', 'match x:h', 'match ывh', 'match зzz'])('offers no name behind the unknown text of %s', doc => {
+    expect(TYPES.filter(t => pick(doc, t) !== null)).toEqual([])
+  })
+
+  it.each([
+    ['match home i', 'if', 'match home if'],
+    ['match home\nfil', 'filter', 'match home\nfilter'],
+    ['match home >> SE', 'SEQ', 'match home >> SEQ'],
+    ['match A(home)', '>>', 'match A(home)>>'],
+    ['match A(home) if len', 'length()', 'match A(home) if length('],
+  ])('still completes %s + %s', (before, label, expected) => expect(pick(before, label)).toBe(expected))
+
+  it('drops the open list once the text is in no event name', () => {
+    const doc = 'match order-'
+    const r = makeCompletionProvider(TYPES, [])(new CompletionContext(EditorState.create({ doc }), doc.length, true)) as CompletionResult
+    const valid = r.validFor as (text: string) => boolean
+    expect(['order-cre', 'order-x'].map(valid)).toEqual([true, false])
   })
 
   it.each(["filter 'ho", '// match ho', "match A(a) if A[0].x = 'match ho"])('offers nothing inside %s', doc => {

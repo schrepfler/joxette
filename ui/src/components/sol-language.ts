@@ -22,7 +22,7 @@ import {
 import { linter, type Diagnostic } from '@codemirror/lint'
 import { hoverTooltip, type Tooltip } from '@codemirror/view'
 import type { SolIndexField } from '../api/client'
-import { inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
+import { eventTextStart, inPattern, maskSol, patternEvent, patternEventTokens, scanSol, solString, unquoted, type Tok } from './sol-editor/solEdits'
 
 // ── Token definitions ──────────────────────────────────────────────────────────
 
@@ -276,17 +276,32 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
     const doc = ctx.state.doc.toString()
     const within = enclosing(doc, ctx.pos)
     if (within) {
-      // Inside quotes only an event name of a pattern is completed; the closing quote may be there already.
+      // Inside quotes only an event name of a pattern is completed.
       if (within.kind !== 'string' || !inPattern(doc, within.start) || messageTypes.length === 0) return null
-      const close = doc[ctx.pos] === "'" ? '' : "'"
+      // A closed name is replaced up to its closing quote, unless what follows the cursor looks like the query
+      // going on: then this name's quote is missing and the one found opens another text.
+      const closed = !within.unclosed && !/[\n>|,()^[\]{}=]/.test(doc.slice(ctx.pos, within.end - 1))
+      const close = closed ? '' : "'"
       return {
         from: within.start + 1,
+        to: closed ? within.end - 1 : ctx.pos,
         options: typeCompletions.map(c => ({ ...c, apply: solString(c.label).slice(1, -1) + close })),
         validFor: /^[^']*$/,
       }
     }
     const word = ctx.matchBefore(/[\w$.]*/)
     if (!word && !ctx.explicit) return null
+
+    // An unquoted event name may hold characters no word has (`order-cr`, `urn:or`): replace all of it. Names are
+    // left out behind text that is in none of them.
+    const start = eventTextStart(doc, ctx.pos)
+    let offerTypes = true
+    if (start !== null && start < (word?.from ?? ctx.pos)) {
+      const named = (typed: string) => (c: Completion) => c.label.toLowerCase().includes(typed.toLowerCase())
+      const options = typeCompletions.filter(named(doc.slice(start, ctx.pos)))
+      if (options.length > 0) return { from: start, options, validFor: typed => typeCompletions.some(named(typed)) }
+      offerTypes = /[\s>|,(^]/.test(doc[(word?.from ?? ctx.pos) - 1])
+    }
 
     let from  = word?.from ?? ctx.pos
     let text  = word?.text ?? ''
@@ -336,6 +351,7 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
         break
     }
 
+    if (!offerTypes) pool = pool.filter(c => !typeCompletions.includes(c))
     const filtered = text
       ? pool.filter(c => c.label.toLowerCase().includes(text.toLowerCase()))
       : pool
