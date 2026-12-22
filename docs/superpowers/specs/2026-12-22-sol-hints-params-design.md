@@ -144,7 +144,8 @@ intact, and items they disable today because a name or value can't be quoted bec
   `example`. Text over 128 characters is never returned.
 - Index fields (`ix_…`) are in the same list with their declared type. Values come from the sampled messages where the index
   reads the message value; otherwise only name and type.
-- Runs on the timeline's query threads with their 10 s timeout, never on the shared connection.
+- Runs on two query threads of its own with a 10 s timeout, the wait for one included; never on the timeline's threads or
+  the shared connection.
 
 Finding the newest 200 messages of a rare event may read a lot, so it was measured on the fixture data before the endpoint
 was built. The target of 2 s cold for a 7-day window is missed: about 2.8 s (0.34 s warm). The planned fallback, sampling
@@ -163,8 +164,9 @@ fallback: hints are always sampled per event (`docs/benchmarks/2026-12-21-sol-pr
 - `$.value.…` is no longer suggested in any SOL editor. The topic and entity SOL panels share this code and keep plain names.
 - **Parameters:** when the query compares a parameter with a field (`A[0].plan = $plan`), its input offers that field's
   values, or shows its range. Any value can still be typed.
-- Hints load when the editor opens and when the window changes, are kept for 10 minutes, and are optional: until they are
-  there, or when they fail, names come from the lists used today.
+- Hints load when the editor opens and when the window changes, are kept for 10 minutes (a failure too), and are optional:
+  until they are there, or when they fail, names come from the lists used today. A new stream over a type without message
+  types opens with placeholders, which the hints' event names replace unless the text was edited, run or saved.
 
 ## Order
 

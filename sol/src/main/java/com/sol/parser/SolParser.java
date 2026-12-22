@@ -570,7 +570,8 @@ public final class SolParser {
         while (atPathStep()) {
             if (ts.tryConsume(".")) {
                 String key = ts.peek();
-                if (!key.matches("[^\\s()\\[\\]{},.^*+?/=<>\\-|:'!]+")) // a word token, as a dimension name is
+                // a word token, as a dimension name is, and no parameter: `$c` would read a key of that name
+                if (!key.matches("(?!\\$)[^\\s()\\[\\]{},.^*+?/=<>\\-|:'!]+"))
                     throw new SolParseException("expected a field name but got '"
                             + (ts.hasMore() ? key : "end of input") + "'", ts.peekStart());
                 path.add(ts.next());

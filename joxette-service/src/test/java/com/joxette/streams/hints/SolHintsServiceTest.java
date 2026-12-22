@@ -1,5 +1,9 @@
 package com.joxette.streams.hints;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.joxette.api.error.RequestCancelledException;
 import com.joxette.api.error.ResourceNotFoundException;
 import com.joxette.api.error.UpstreamUnavailableException;
@@ -24,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -272,6 +277,28 @@ class SolHintsServiceTest {
     void aTypeWithoutATableHasNoEvents() throws Exception {
         when(config.findEntityType("fresh")).thenReturn(Optional.of(new EntityTypeConfig("fresh", 16, null)));
         assertThat(service(TIMEOUT, 1000).hints("fresh", null, null)).isEqualTo(new SolHints(200, List.of(), false));
+    }
+
+    @Test
+    void onlyRealFailuresAreLogged() throws Exception {
+        when(config.findEntityType("fresh")).thenReturn(Optional.of(new EntityTypeConfig("fresh", 16, null)));
+        Logger logger = (Logger) LoggerFactory.getLogger(StreamQueryExecutor.class);
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            service(TIMEOUT, 1000).hints("fresh", null, null);
+            assertThat(logged.list).isEmpty();
+
+            try (Statement st = duckDB.createStatement()) {
+                st.execute("ALTER TABLE lake.main.entity_order DROP COLUMN message_type");
+            }
+            assertThatThrownBy(() -> service(TIMEOUT, 1000).hints(TYPE, null, null))
+                    .isInstanceOf(UpstreamUnavailableException.class).hasMessageContaining("failed");
+            assertThat(logged.list).singleElement().extracting(ILoggingEvent::getLevel).isEqualTo(Level.WARN);
+        } finally {
+            logger.detachAppender(logged);
+        }
     }
 
     @Test

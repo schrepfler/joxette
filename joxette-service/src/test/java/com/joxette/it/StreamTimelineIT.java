@@ -1,6 +1,11 @@
 package com.joxette.it;
 
 import com.joxette.support.DuckDBTestSupport;
+import com.joxette.timeline.CancelToken;
+import com.joxette.timeline.Deadline;
+import com.joxette.timeline.SqlQuery;
+import com.joxette.timeline.StreamLimits;
+import com.joxette.timeline.StreamQueryExecutor;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -13,6 +18,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
@@ -35,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,6 +72,7 @@ class StreamTimelineIT {
 
     @LocalServerPort int port;
     @Autowired Connection duckDB;
+    @Autowired @Qualifier("streamQueryExecutor") StreamQueryExecutor timelineExecutor;
     RestClient http;
 
     @BeforeEach
@@ -287,6 +295,34 @@ class StreamTimelineIT {
         assertThatThrownBy(() -> http.get().uri(day.encode().build().toUri()).retrieve().body(JsonNode.class))
                 .isInstanceOf(HttpClientErrorException.BadRequest.class)
                 .hasMessageContaining("2000");
+    }
+
+    @Test
+    void solHintsAnswerWhileEveryTimelineThreadIsBusy() {
+        CancelToken stop = new CancelToken();
+        Deadline deadline = Deadline.in(Duration.ofMinutes(2));
+        CountDownLatch running = new CountDownLatch(StreamLimits.MAX_CONCURRENT_QUERIES);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            for (int i = 0; i < StreamLimits.MAX_CONCURRENT_QUERIES; i++) {
+                Thread.startVirtualThread(() -> timelineExecutor.query(new SqlQuery("SELECT 1", List.of()), rs -> {
+                    running.countDown();
+                    try {
+                        return release.await(2, TimeUnit.MINUTES);
+                    } catch (InterruptedException e) {
+                        return false;
+                    }
+                }, deadline, stop));
+            }
+            await().atMost(Duration.ofSeconds(20)).until(() -> running.getCount() == 0);
+
+            JsonNode hints = get("/v1/cassettes/entities/" + ENTITY + "/sol-hints", Map.of());
+
+            assertThat(hints.get("events")).isNotEmpty();
+            assertThat(release.getCount()).isEqualTo(1);
+        } finally {
+            release.countDown();
+        }
     }
 
     // ------------------------------------------------------------------ helpers

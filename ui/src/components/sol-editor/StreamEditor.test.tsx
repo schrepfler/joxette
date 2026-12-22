@@ -7,7 +7,7 @@ import { undo } from '@codemirror/commands'
 import { cassettesApi, streamsApi, type SolBatchResult, type SolHints, type SolGroupsBody, type SolGroupsResult, type SolModelRow, type StreamDefinition } from '../../api/client'
 import { ApiProblem } from '../../api/problem'
 import { ToastProvider } from '../Toast'
-import { HINTS_WAIT_MS, StreamEditor, defaultStreamSol } from './StreamEditor'
+import { StreamEditor, defaultStreamSol } from './StreamEditor'
 import type { SolParam } from './solParams'
 import { createElement } from 'react'
 
@@ -2385,17 +2385,106 @@ describe('StreamEditor field hints', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('a failure is kept for 10 minutes too', async () => {
+    const spy = vi.mocked(cassettesApi.solHints).mockRejectedValue(new ApiProblem(503, { detail: 'slow' }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: 1 } } })
+    await setup(saved, undefined, qc)
+    cleanup()
+    await advance(9 * 60_000)
+    await setup(saved, undefined, qc)
+    expect(spy).toHaveBeenCalledTimes(1)
+    // open past the 10 minutes: asked again when opened the next time
+    await advance(2 * 60_000)
+    cleanup()
+    vi.mocked(cassettesApi.solHints).mockResolvedValue(BY_TOPIC)
+    await setup(saved, undefined, qc)
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('a failed refresh keeps the hints there were', async () => {
+    const spy = vi.mocked(cassettesApi.solHints).mockResolvedValue(BY_TOPIC)
+    vi.mocked(cassettesApi.getEntityMessageTypes).mockResolvedValue([])
+    const qc = new QueryClient()
+    await setup(saved, undefined, qc)
+    await advance(10 * 60_000 + 1)
+    cleanup()
+    spy.mockRejectedValue(new ApiProblem(503, { detail: 'slow' }))
+    await setup(saved, undefined, qc)
+    expect(spy).toHaveBeenCalledTimes(2)
+    cleanup()
+    await setup(null, undefined, qc)
+    expect(text()).toBe(NAMED)
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('a request aborted by closing the editor or by another window is asked again', async () => {
+    const spy = vi.mocked(cassettesApi.solHints).mockImplementation((_type, _window, signal) =>
+      new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason))))
+    const qc = new QueryClient()
+    await setup(saved, undefined, qc)
+    cleanup()
+    await advance(0)
+    expect(spy.mock.calls[0][2]!.aborted).toBe(true)
+    const el = (from?: string) => (
+      <QueryClientProvider client={qc}><ToastProvider>
+        <StreamEditor entityType="order" stream={{ ...saved, ...(from && { source: { from } }) } as StreamDefinition} />
+      </ToastProvider></QueryClientProvider>)
+    const { rerender } = render(el())
+    await advance(0)
+    expect(spy).toHaveBeenCalledTimes(2)
+    rerender(el('2026-12-02T00:00:00Z'))
+    await advance(0)
+    expect(spy.mock.calls[1][2]!.aborted).toBe(true)
+    rerender(el())
+    await advance(0)
+    expect(spy.mock.calls.map((c) => c[1].from)).toEqual([undefined, undefined, '2026-12-02T00:00:00Z', undefined])
+  })
+
   describe('of a type whose events are named by topic', () => {
     beforeEach(() => { vi.mocked(cassettesApi.getEntityMessageTypes).mockResolvedValue([]) })
 
-    it('start a new stream with real names', async () => {
+    it('a new stream opens at once with the placeholders, which become real names', async () => {
+      const h = pendingHints()
+      await setup(null, '/streams/new?entityType=order&example=e-1')
+      expect(text()).toBe(PLACEHOLDER)
+      const editor = view()
+      screen.getByRole('textbox', { name: 'Name' }).focus()
+      await advance(2000)
+      await h.resolve(BY_TOPIC)
+      expect(view()).toBe(editor)
+      expect(text()).toBe(NAMED)
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Name' }))
+      await advance(300)
+      // the placeholders match nothing: they were never asked for
+      expect(calls.map(c => c.query)).toEqual([NAMED])
+      await act(async () => { calls[0].resolve(result()) })
+      // not an edit: nothing to link to, and the linked example stays
+      expect(search().get('sol')).toBeNull()
+      expect(search().get('example')).toBe('e-1')
+    })
+
+    it('real names are no undo step, and leave the cursor where it was', async () => {
       const h = pendingHints()
       await setup()
+      act(() => { view().dispatch({ selection: { anchor: PLACEHOLDER.length } }) })
+      await h.resolve(BY_TOPIC)
+      expect(view().state.selection.main.head).toBe(NAMED.length)
+      act(() => { undo(view()) })
+      expect(text()).toBe(NAMED)
+      act(() => { view().dispatch({ changes: { from: NAMED.length, insert: ' // x' } }) })
+      act(() => { undo(view()) })
+      expect(text()).toBe(NAMED)
+    })
+
+    it('names in the cache are there at once', async () => {
+      const h = pendingHints()
+      const qc = new QueryClient()
+      qc.setQueryData(['entity-message-types', 'order'], [])
+      render(<QueryClientProvider client={qc}><ToastProvider><StreamEditor entityType="order" stream={null} /></ToastProvider></QueryClientProvider>)
+      expect(text()).toBe(PLACEHOLDER)
+      await advance(0)
       await h.resolve(BY_TOPIC)
       expect(text()).toBe(NAMED)
-      await advance(300)
-      expect(calls.map(c => c.query)).toEqual([NAMED])
-      expect(search().get('sol')).toBeNull()
     })
 
     it('start it at once from the cache', async () => {
@@ -2415,17 +2504,68 @@ describe('StreamEditor field hints', () => {
       expect(text()).toBe(PLACEHOLDER)
     })
 
-    it('arriving late, replace neither the placeholders nor what was typed', async () => {
+    it('the placeholders are previewed when no names come', async () => {
       const h = pendingHints()
       await setup()
-      await advance(HINTS_WAIT_MS - 1)
-      expect(screen.queryByTestId('sol-editor')).toBeNull()
-      await advance(1)
-      expect(text()).toBe(PLACEHOLDER)
-      type('match mine')
+      await advance(9000)
+      expect(calls).toHaveLength(0)
+      expect(screen.getByText('Loading preview…')).toBeTruthy()
+      await h.reject(new Error('503'))
+      await advance(0)
+      expect(calls.map(c => c.query)).toEqual([PLACEHOLDER])
+    })
+
+    it.each<[string, () => void, string]>([
+      ['typed', () => type('match mine'), 'match mine'],
+      ['typed and undone', () => { type('match mine'); act(() => { undo(view()) }) }, PLACEHOLDER],
+      ['run', () => act(() => { runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true }), 'editor') }), PLACEHOLDER],
+    ])('a text that was %s is not replaced, and its preview does not wait', async (_, edit, expected) => {
+      const h = pendingHints()
+      await setup()
+      await advance(300)
+      edit()
+      await advance(300)
+      expect(calls.map(c => c.query)).toEqual([expected])
       await h.resolve(BY_TOPIC)
       await advance(1000)
-      expect(text()).toBe('match mine')
+      expect(text()).toBe(expected)
+      expect(calls).toHaveLength(1)
+    })
+
+    it('a text being saved is not replaced', async () => {
+      const h = pendingHints()
+      await setup()
+      fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'S' } })
+      fireEvent.change(screen.getByRole('textbox', { name: 'Id' }), { target: { value: 's' } })
+      vi.mocked(streamsApi.create).mockImplementation(() => new Promise(() => {}))
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
+      await h.resolve(BY_TOPIC)
+      expect(text()).toBe(PLACEHOLDER)
+      expect(vi.mocked(streamsApi.create).mock.calls[0][0]).toMatchObject({ sol: PLACEHOLDER })
+    })
+
+    it('"Include unmatched" shows sequences while the names are on their way', async () => {
+      pendingHints()
+      await setup(null, '/streams/new?entityType=order&unmatched=true')
+      await advance(300)
+      expect(calls.map(c => c.query)).toEqual([PLACEHOLDER])
+    })
+
+    it('the Table tab does not ask for the placeholders either', async () => {
+      const groups = vi.spyOn(cassettesApi, 'solGroups').mockImplementation(() => new Promise(() => {}))
+      const h = pendingHints()
+      await setup(null, '/streams/new?entityType=order&tab=table')
+      await advance(1000)
+      await h.resolve(BY_TOPIC)
+      await advance(1000)
+      expect(groups.mock.calls.map((c) => c[1].query)).toEqual([NAMED])
+    })
+
+    it('a linked query that equals the placeholders is not replaced', async () => {
+      const h = pendingHints()
+      await setup(null, `/streams/new?entityType=order&sol=${encodeURIComponent(PLACEHOLDER)}`)
+      await h.resolve(BY_TOPIC)
+      expect(text()).toBe(PLACEHOLDER)
     })
 
     it('replace neither a linked query nor a saved one', async () => {

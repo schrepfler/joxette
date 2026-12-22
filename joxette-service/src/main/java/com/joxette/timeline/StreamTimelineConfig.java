@@ -33,6 +33,15 @@ public class StreamTimelineConfig {
     }
 
     /**
+     * The SOL editor's field hints ({@code SolHintsService}): their own two slots, since one request may read thousands
+     * of files, so slow ones never take the timeline's. The service's 10 s deadline includes the queue wait.
+     */
+    @Bean(destroyMethod = "close")
+    public StreamQueryExecutor solHintsQueryExecutor(@Qualifier("streamsDuckDbConnection") Connection base) {
+        return new StreamQueryExecutor(base, StreamLimits.QUERY_TIMEOUT, 2);
+    }
+
+    /**
      * SOL sequence loads ({@code StreamSequenceLoader}'s batched pages): their own two slots and a 30 s budget (queue
      * wait included, {@code 503} past it), so a preview never takes the timeline's slots or the shared connection.
      */

@@ -17,6 +17,8 @@ export interface StreamPreviewInput {
   enabled: boolean
   /** A value can't be read: the text and values wait, and the preview stays on the last ones asked with. */
   hold?: boolean
+  /** A text that isn't worth a request: nothing is asked while the preview is keyed on it. */
+  unasked?: string
 }
 
 export interface PreviewError {
@@ -98,7 +100,7 @@ export const toPreviewError = (e: unknown): PreviewError => e instanceof ApiProb
  * so the restart can't loop.
  */
 export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState {
-  const { entityType, query, speed, includeUnmatched, from, to, messageTypes, params = NO_VALUES, enabled, hold = false } = input
+  const { entityType, query, speed, includeUnmatched, from, to, messageTypes, params = NO_VALUES, enabled, hold = false, unasked } = input
   const queryClient = useQueryClient()
 
   const wantedKey = keyOf(query, params)
@@ -141,7 +143,7 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
     initialPageParam: null,
     getNextPageParam: (p) => p.result.nextCursor ?? undefined,
     placeholderData: keepPreviousData,
-    enabled: enabled && asked.query.trim() !== '',
+    enabled: enabled && asked.query.trim() !== '' && asked.query !== unasked,
     gcTime: PREVIEW_GC_MS,
     // a preview is a snapshot: never stale while cached (gcTime evicts it), so remounting, switching back to a key,
     // focus or reconnect never reload its pages (that would refetch every cached page at once); Ctrl/Cmd-Enter

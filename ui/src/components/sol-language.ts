@@ -340,7 +340,8 @@ export function makeCompletionProvider(messageTypes: string[], fieldPaths: strin
 
     if (ctxKind === 'param-ref') {
       const ref = ctx.matchBefore(/\$\w*/)
-      if (!ref) return null
+      // SOL has no `Tag.$name`: a parameter is a value, never a field's name
+      if (!ref || /\.\s*$/.test(maskSol(doc.slice(0, ref.from)))) return null
       const typed = ref.text.toLowerCase()
       const options = declaredParams(doc).map((n): Completion =>
         ({ label: '$' + n, type: 'variable', detail: 'param', boost: 5 }),
@@ -474,6 +475,8 @@ export function solDiagnostics(doc: string, messageTypes: string[], fieldPaths: 
     for (const t of patternEventTokens(doc)) {
       const name = unquoted(t)
       if (t.unclosed || typeSet.has(name.toLowerCase())) continue
+      // an event without a message type is named by its topic, which only the hints list
+      if (!hints && t.kind === 'string') continue
       diagnostics.push({
         from: t.start, to: t.end,
         severity: 'warning',

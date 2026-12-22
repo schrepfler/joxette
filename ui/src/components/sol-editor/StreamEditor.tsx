@@ -47,10 +47,8 @@ export const SOL_URL_DEBOUNCE_MS = 300
 /** Preview requests per query object without a user scroll (the first page included) before "Keep scanning". */
 export const AUTO_REQUESTS = 4
 export const SOL_OMITTED = 'Query too long to keep in the link — a refresh reverts to the saved query'
-/** Field hints are asked again after this long. */
+/** Field hints, or that they failed, are asked again after this long. */
 const HINTS_KEPT_MS = 10 * 60_000
-/** A new stream over a type without message types waits this long for the hints' event names (a first answer takes about 3 s). */
-export const HINTS_WAIT_MS = 4000
 /** sessionStorage key of the rows' scroll offset for one editor URL. */
 export const scrollKey = (pathAndSearch: string) => `sol-preview-scroll:${pathAndSearch}`
 
@@ -82,11 +80,13 @@ export function samePath(from: SolSunburstNode, id: number, to: SolSunburstNode)
   return cur?.id ?? null
 }
 
+const PLACEHOLDERS = ['event_a', 'event_b']
 /** A new stream's SOL: the first two event names, else placeholders. */
 export function defaultStreamSol(events: string[]): string {
-  const [a, b] = events.length >= 2 ? events.map(patternEvent) : ['event_a', 'event_b']
+  const [a, b] = events.length >= 2 ? events.map(patternEvent) : PLACEHOLDERS
   return `match ${a} >> * >> ${b}\nfilter MATCHED`
 }
+const PLACEHOLDER_SOL = defaultStreamSol([])
 
 /** 1-based `line:col` of a character offset. */
 function lineCol(text: string, position: number): string {
@@ -97,7 +97,7 @@ function lineCol(text: string, position: number): string {
 }
 
 const hintsKey = (entityType: string, from?: string | null, to?: string | null) => ['sol-hints', entityType, from ?? null, to ?? null]
-const eventNames = (hints: SolHints | undefined) => hints?.events.map((e) => e.name) ?? []
+const eventNames = (hints: SolHints | null | undefined) => hints?.events.map((e) => e.name) ?? []
 
 type StreamWithTransform = StreamDefinition & { transform?: unknown[] | null }
 
@@ -122,12 +122,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
    * types are cached (Back to the editor), so the cached preview renders without waiting for the debounce. */
   const [defaultText, setDefaultText] = useState<string | null>(() => {
     const types = stream ? undefined : qc.getQueryData<string[]>(['entity-message-types', entityType])
-    if (!types || types.length > 0) return types ? defaultStreamSol(types) : null
-    const hints = qc.getQueryData<SolHints>(hintsKey(entityType))
-    return hints ? defaultStreamSol(eventNames(hints)) : null
+    return types ? defaultStreamSol(types.length > 0 ? types : eventNames(qc.getQueryData<SolHints | null>(hintsKey(entityType)))) : null
   })
   // A `sol` in the URL wins over the saved query (a draft kept across refresh, or a shared link).
   const [text, setText] = useState<string | null>(() => url.sol ?? (stream ? stream.sol ?? '' : defaultText))
+  /** The text is a new stream's generated one, and nobody has edited, run or saved it: late event names may still replace it. */
+  const [untouched, setUntouched] = useState(stream === null && url.sol === undefined)
   const [name, setName] = useState(stream?.name ?? '')
   const [id, setId] = useState('')
   const speed = url.speed
@@ -175,39 +175,60 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     queryFn: () => cassettesApi.getEntitySolFields(entityType),
   })
   const source = stream?.source ?? null
-  // Optional: completion and notes do without them, so a failure (often a 503: too slow) is neither shown nor retried.
+  // Optional: completion and notes do without them, so a failure (often a 503: too slow) is neither shown nor retried. It
+  // is an answer too (null, or the hints there were), kept as long as one: a failed query would be asked again each time
+  // the editor opens. An aborted request (editor closed, other window) isn't remembered.
   const hintsQuery = useQuery({
     queryKey: hintsKey(entityType, source?.from, source?.to),
-    queryFn: ({ signal }) => cassettesApi.solHints(entityType, { from: source?.from ?? undefined, to: source?.to ?? undefined }, signal),
+    queryFn: async ({ signal, queryKey }): Promise<SolHints | null> => {
+      try {
+        return await cassettesApi.solHints(entityType, { from: source?.from ?? undefined, to: source?.to ?? undefined }, signal)
+      } catch (e) {
+        if (signal.aborted) throw e
+        return qc.getQueryData<SolHints | null>(queryKey) ?? null
+      }
+    },
     staleTime: HINTS_KEPT_MS, gcTime: HINTS_KEPT_MS, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
   })
 
+  const hints = hintsQuery.data ?? undefined
+
   // A new stream starts from the entity type's message types once they are known (or failed to load); without any, its
-  // events are named by topic, which the hints know. They are waited for only so long and never replace a text.
+  // events are named by topic, which the hints know: until they are there, it starts from placeholders.
   const typesSettled = typesQuery.isSuccess || typesQuery.isError
-  const byTopic = text === null && typesSettled && !typesQuery.data?.length
-  const [waited, setWaited] = useState(false)
+  const byTopic = typesSettled && !typesQuery.data?.length
   useEffect(() => {
-    if (!byTopic) return
-    const t = setTimeout(() => setWaited(true), HINTS_WAIT_MS)
-    return () => clearTimeout(t)
-  }, [byTopic])
-  const namesSettled = typesSettled && (!byTopic || waited || hintsQuery.isSuccess || hintsQuery.isError)
-  useEffect(() => {
-    if (text === null && namesSettled) {
-      const d = defaultStreamSol(byTopic ? eventNames(hintsQuery.data) : typesQuery.data ?? [])
+    if (text === null && typesSettled) {
+      const d = defaultStreamSol(byTopic ? eventNames(hints) : typesQuery.data ?? [])
       setDefaultText(d)
       setText(d)
     }
-  }, [text, namesSettled, byTopic, typesQuery.data, hintsQuery.data])
+  }, [text, typesSettled, byTopic, typesQuery.data, hints])
 
   const query = text ?? ''
+  const writtenText = useRef(text)
+
+  // The hints' names take the place of untouched placeholders: no undo step and no edit, and the cursor and focus stay.
+  const placeholders = untouched && byTopic && text === PLACEHOLDER_SOL
+  const named = placeholders ? defaultStreamSol(eventNames(hints)) : PLACEHOLDER_SOL
+  useEffect(() => {
+    if (named === PLACEHOLDER_SOL) return
+    const names = eventNames(hints).map(patternEvent)
+    writtenText.current = named // still the start, as below
+    setDefaultText(named)
+    editorRef.current?.apply(PLACEHOLDERS.map((p, i) => {
+      const from = PLACEHOLDER_SOL.indexOf(p)
+      return { from, to: from + p.length, insert: names[i] }
+    }), { undoable: false })
+  }, [named, hints])
+  // The placeholders match nothing, so they are not asked for while names may come, nor in the debounce after they are gone.
+  const unasked = stream === null && !url.unmatched && (text !== PLACEHOLDER_SOL || (placeholders && (hintsQuery.isPending || named !== text)))
+    ? PLACEHOLDER_SOL : undefined
 
   // The text goes in the URL unless it is the saved (or generated) query, 300 ms after the last change (browsers throttle
   // history.replaceState: Safari throws past 100 calls in 10 s). A changed text is a new query object: the selected
   // example goes at once. `sol: ''` (not undefined) so the "too long for the link" flag is recomputed too.
   const baseline = savedStream ? savedStream.sol ?? '' : defaultText
-  const writtenText = useRef(text)
   /** The `sol` waiting for its debounce: written at once when the editor goes or the page is hidden. */
   const pendingSol = useRef<string | null>(null)
   useEffect(() => {
@@ -250,7 +271,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const preview = useStreamPreview({
     entityType, query, speed, includeUnmatched: url.unmatched,
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
-    params: values, enabled: true, hold: invalid,
+    params: values, enabled: true, hold: invalid, unasked,
   })
   const { resultQuery, pending, error, errorQuery, moreError, runNow } = preview
   // Every loaded page's rows under the last page's totals: row indices stay stable as pages are appended.
@@ -263,7 +284,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const answered = useSolGroups({
     entityType, query: preview.debouncedQuery, params: preview.debouncedParams, speed,
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
-    groupBy: url.group, measure: url.measure, enabled: onTable,
+    groupBy: url.group, measure: url.measure, enabled: onTable && preview.debouncedQuery !== unasked,
   })
   // a parameter problem of older text or values is moot, as in the preview
   const groups = preview.newer && answered.error?.code === 'ERR_SOL_PARAM' ? { ...answered, error: null } : answered
@@ -302,6 +323,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const run = () => {
     // nothing is asked while a value can't be read: the tables on show stay too
     if (invalid) return
+    setUntouched(false)
     if (query.trim() !== '' && !newer) groups.reload()
     runNow()
   }
@@ -738,7 +760,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           {unsaved && <span data-testid="unsaved" style={hint}>{UNSAVED}</span>}
           <button type="button" style={btn} disabled={saveReason !== null} title={saveReason ?? undefined}
-            onClick={() => save.mutate()}>Save</button>
+            onClick={() => { setUntouched(false); save.mutate() }}>Save</button>
           <button type="button" style={btn} disabled={replayBlocked} aria-describedby={replayBlocked ? 'stream-replay-hint' : undefined}
             onClick={() => setReplay({})}>Replay to topic</button>
           {replayBlocked && <span id="stream-replay-hint" style={hint}>{SAVE_TO_REPLAY}</span>}
@@ -752,14 +774,14 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             ? <p style={hint}>Loading message types…</p>
             // not squeezed by the panels below: the column scrolls
             : <div style={{ flex: 'none' }}>
-                <SolEditor editorRef={editorRef} value={text} onChange={setText} onRun={run}
+                <SolEditor editorRef={editorRef} value={text} onChange={(t) => { setUntouched(false); setText(t) }} onRun={run}
                   serverError={error && error.position !== null ? { message: error.message, position: error.position } : null}
                   messageTypes={typesQuery.data ?? []} fieldPaths={fieldsQuery.data ?? []} indexFields={indexFieldsQuery.data}
-                  hints={hintsQuery.data} tagColors={tagColors} minHeight={160} />
+                  hints={hints} tagColors={tagColors} minHeight={160} />
               </div>}
           <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
             changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}
-            setDefaultsBlocked={isRefusal(defaultsEdit) ? defaultsEdit.refused : null} query={query} hints={hintsQuery.data} />
+            setDefaultsBlocked={isRefusal(defaultsEdit) ? defaultsEdit.refused : null} query={query} hints={hints} />
           {solOmitted && (
             <div role="status" data-testid="sol-omitted" style={{ ...hint, border: '1px solid var(--rule)', padding: '4px 8px' }}>
               {SOL_OMITTED}
@@ -883,7 +905,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       )}
 
       {replay && savedStream && !replayBlocked && (
-        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed} hints={hintsQuery.data}
+        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed} hints={hints}
           // as typed, so that one that can't be read shows there too instead of its default
           initialParams={Object.fromEntries(Object.entries(keepFitting(drafts, savedStream.solParams ?? [])).map(([n, d]) => [n, d.text]))}
           onClose={() => setReplay(null)} />

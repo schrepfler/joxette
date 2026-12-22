@@ -157,7 +157,8 @@ class NestedFieldTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"A[0].address.^", "A[0].address.^'city'", "A[0].address.^(city)", "A[0].items[^x]",
-            "A[0].items[^]", "A[0].items[0^:1]", "A[0].address.geo.^1.5"})
+            "A[0].items[^]", "A[0].items[0^:1]", "A[0].address.geo.^1.5",
+            "A[0].address.^$c", "A[0].items[0].^$c", "SEQ.address.^$"})
     void aMalformedPathIsAParseErrorAtTheOffendingToken(String marked) {
         String query = "match A(a)\nset r = " + marked;
         int at = query.indexOf('^');

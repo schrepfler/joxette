@@ -131,7 +131,7 @@ SEQ.address.city                     // the sequence's own field when it has one
   `cannot set a nested field`, at the first step below the field. Set the whole field, or a new one.
 - In `combine`, read them through `SEQ` (`combine top = max(SEQ.address.geo.lat)`): tags no longer exist there.
 - A position is one integer literal; slices (`items[0:2]`) exist only on tags.
-- A key that isn't a plain name (`first-name`) can't be written.
+- A key that isn't a plain name (`first-name`) can't be written; a parameter isn't one (`A[0].address.$c` fails to parse).
 - **Loading:** a query references the top-level field (`address`), which the preview loads whole.
 
 ### Index fields

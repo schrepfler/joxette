@@ -33,8 +33,8 @@ import java.util.function.ToLongFunction;
  * <p>The first statement picks the messages on the narrow columns only, one row per Kafka position (the latest recorded
  * copy, as SOL sees it, so copies don't use up the {@link #PER_EVENT}), and joins back for the size of each value. The
  * values are then read in statements of at most {@link #BATCH_BYTES}, since the driver holds a statement's whole result in
- * memory; messages over {@link #MAX_MESSAGE_BYTES} are never read. Everything runs on the timeline's query threads under
- * one deadline, queue wait included. Nothing is cached.
+ * memory; messages over {@link #MAX_MESSAGE_BYTES} are never read. Everything runs on the hints' own two
+ * query threads ({@code solHintsQueryExecutor}) under one deadline, queue wait included. Nothing is cached.
  */
 @Service
 public class SolHintsService {
@@ -65,7 +65,7 @@ public class SolHintsService {
     private final long batchBytes;
 
     @Autowired
-    public SolHintsService(@Qualifier("streamQueryExecutor") StreamQueryExecutor executor, SolIndexFields indexFields,
+    public SolHintsService(@Qualifier("solHintsQueryExecutor") StreamQueryExecutor executor, SolIndexFields indexFields,
                            ConfigRepository config) {
         this(executor, indexFields, config, StreamLimits.QUERY_TIMEOUT, BATCH_BYTES);
     }
@@ -85,10 +85,13 @@ public class SolHintsService {
         String table = StreamSequenceLoader.table(entityType);
         var fields = indexFields.fieldsByTopic(entityType);
         Deadline deadline = Deadline.in(timeout);
+        // asked first: the executor logs a failed statement, and a type nothing was recorded for yet is no failure
+        if (!exists(table, deadline)) return new SolHints(PER_EVENT, List.of(), false);
         Picks picks;
         try {
             picks = pick(table, from, to, deadline);
         } catch (UpstreamUnavailableException e) {
+            // dropped since
             if (StreamSequenceLoader.isMissingTable(e)) return new SolHints(PER_EVENT, List.of(), false);
             throw e;
         }
@@ -113,6 +116,12 @@ public class SolHintsService {
         }
         finish(picks, samplers, done, samplers.length);
         return new SolHints(PER_EVENT, List.of(done), picks.cut());
+    }
+
+    private boolean exists(String table, Deadline deadline) {
+        String name = table.substring(table.lastIndexOf('.') + 1);
+        return executor.query(new SqlQuery("SELECT 1 FROM duckdb_tables() WHERE database_name = 'lake'"
+                + " AND schema_name = 'main' AND table_name = ?", List.of(name)), rs -> rs.next(), deadline);
     }
 
     private static void finish(Picks picks, FieldHintSampler[] samplers, EventHints[] done, int before) {

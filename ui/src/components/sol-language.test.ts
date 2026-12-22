@@ -80,6 +80,10 @@ describe('timing vocabulary', () => {
     ['filter $', []],
     ['param cap = 2s\nfilter $', ['$cap']],
     ['filter $.va', []],
+    ['param cap = 2s\nmatch A(a)\nfilter A[0].address.$', []],
+    ['param cap = 2s\nmatch A(a)\nfilter A[0].address. $c', []],
+    ['param cap = 2s\nmatch A(a)\nfilter A[0].$c', []],
+    ["param cap = 2s\nmatch A(a)\nfilter A[0].x = 'a.' or $c", ['$cap']],
   ])('offers only params after $: %j', (doc, expected) => {
     expect(run(doc, ['$.value.x', '$.key'])).toEqual(expected)
   })
@@ -252,11 +256,16 @@ describe('solDiagnostics', () => {
     expect(solDiagnostics(doc, TYPES, ['$.value.x'])).toEqual([])
   })
 
-  it.each([
-    ["match 'x.y' >> home", "'x.y'", "Unknown event type 'x.y'"],
+  // the message types alone say nothing about events named by their topic
+  it.each([undefined, { sampledPerEvent: 200, events: [], eventsCut: false }])('without hints a quoted name may be a topic', sampled => {
+    expect(solDiagnostics("match A('orders.created') >> 'it''s'", TYPES, [], sampled)).toEqual([])
+  })
+
+  it.each<[string, string, string, SolHints?]>([
+    ["match 'x.y' >> home", "'x.y'", "Unknown event type 'x.y'", { sampledPerEvent: 200, events: [{ name: 'home', sampled: 1, fields: [] }], eventsCut: false }],
     ["match A(home | nope)", 'nope', "Unknown event type 'nope'"],
-  ])('warns about an unknown name in %s', (doc, text, message) => {
-    const [d, ...rest] = solDiagnostics(doc, TYPES, [])
+  ])('warns about an unknown name in %s', (doc, text, message, sampled) => {
+    const [d, ...rest] = solDiagnostics(doc, TYPES, [], sampled)
     expect(rest).toEqual([])
     expect(doc.slice(d.from, d.to)).toBe(text)
     expect(d.message).toContain(message)

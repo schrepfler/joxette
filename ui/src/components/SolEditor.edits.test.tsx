@@ -49,6 +49,18 @@ describe('SolEditor handle', () => {
   })
 })
 
+describe('SolEditor handle, not undoable', () => {
+  it('leaves nothing to undo', () => {
+    const ref = createRef<SolEditorHandle>() as MutableRefObject<SolEditorHandle | null>
+    const onChange = vi.fn()
+    render(<SolEditor value={DOC} onChange={onChange} editorRef={ref} />)
+    act(() => { ref.current!.apply([{ from: 6, to: 10, insert: 'start' }], { undoable: false }) })
+    expect(onChange).toHaveBeenCalledWith('match start >> * >> checkout')
+    act(() => { undo(view()) })
+    expect(view().state.doc.toString()).toBe('match start >> * >> checkout')
+  })
+})
+
 describe('SolEditor server error', () => {
   const renderWith = (serverError: SolServerError | null) => {
     const r = render(<SolEditor value={DOC} onChange={() => {}} serverError={serverError} />)

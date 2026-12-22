@@ -13,7 +13,8 @@ Every density, events, find, range and record query, and the follow stream's cat
 not from DuckDB.
 
 - A fixed pool of 8 platform threads (JNI calls pin virtual-thread carriers) caps concurrency at 8 queries.
-  Record lookups (`/record`) have a separate pool of 2, so the side panel never waits behind density or events queries.
+  Record lookups (`/record`) have a separate pool of 2, so the side panel never waits behind density or events queries,
+  and the SOL editor's field hints another 2, so slow hints never hold up the timeline.
 - Each query has a 10 s budget. Waiting for a free slot counts towards it.
 - Each duplicate gets `SET TimeZone = 'UTC'`, `SET http_retries = 1` and `SET http_timeout = 10` (settings are per connection).
   The timeout bounds a wedged object-storage read that `Statement.cancel()` cannot unblock.
@@ -398,9 +399,12 @@ The editor suggests what SOL accepts, from the newest messages of each event ("F
 - Notes, never errors: `'plann' not seen in the 200 recent checkout messages`, and on `A.plan = 'pro'` that a list never equals
   one value, with a button that writes `A[0].plan`.
 
-The hints load when the editor opens and are kept for 10 minutes per entity type and window. They are optional: until
-they arrive, or when they fail, names come from the type's message types and fields, and nothing waits for them. They
-come from at most 200 messages per event, so a rare field or value may be missing, and a note doesn't prove that a field
+The hints load when the editor opens and are kept for 10 minutes per entity type and window; so is a failure, so reopening
+the editor doesn't repeat a request that was too slow. They are optional: until they arrive, or when they fail, names come
+from the type's message types and fields. A new stream over a type without message types opens with the placeholders
+`event_a` and `event_b`, which the hints' first two event names replace (no undo step, not an edit), unless the text was
+edited, run or saved by then. The placeholders match nothing, so they are previewed only once no names can come, or at once
+with Ctrl/Cmd-Enter or "Include unmatched". The hints come from at most 200 messages per event, so a rare field or value may be missing, and a note doesn't prove that a field
 doesn't exist.
 
 ### Sequence model
@@ -622,8 +626,9 @@ values while typing"). It is a sample, never a rule: a field that isn't listed m
   `indexed: true`. One that reads the message value has the values SOL sees. One read from a header or the key has only
   name and kind (`present` and `distinct` are 0). A `timestamp` field has a range and an `example` but no `values`, because
   SOL holds it as a time, which equals no text.
-- **Cost.** It runs on the timeline's query threads, never on the shared connection, with one 10 s budget for all its
-  statements (`503` past it): one picks the messages on the narrow columns and reads their sizes, then the values follow in
+- **Cost.** It runs on two query threads of its own (`solHintsQueryExecutor`), never on the shared connection and never in a
+  slot of the timeline or the preview, with one 10 s budget for all its statements, the wait for a thread included (`503`
+  past it): one picks the messages on the narrow columns and reads their sizes, then the values follow in
   batches of at most 32 MB. Nothing is cached. On 740k messages in 2,700 files the first request
   took about 3.3 s and later ones 0.66 s: `docs/benchmarks/2026-12-21-sol-preview-loading.md`.
 
