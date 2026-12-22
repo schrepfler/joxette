@@ -69,6 +69,22 @@ export function changedValues(drafts: ParamDrafts, declared: SolParam[]): { valu
   return { values, invalid }
 }
 
+/** The first value of a declared parameter that can't be read, and why. */
+export function paramProblem(drafts: ParamDrafts, declared: SolParam[]): string | null {
+  for (const p of declared) {
+    const draft = drafts[p.name]
+    const parsed = draft?.type === p.type ? parseParam(p, draft.text) : null
+    if (parsed && 'problem' in parsed) return `${p.name}: ${parsed.problem}`
+  }
+  return null
+}
+
+/** `values` as typed for the parameters declared; the others are left out. */
+export function draftsOf(values: Record<string, ParamValue>, declared: SolParam[]): ParamDrafts {
+  return Object.fromEntries(declared.filter((p) => Object.hasOwn(values, p.name))
+    .map((p) => [p.name, { type: p.type, text: String(values[p.name]) }]))
+}
+
 /** The server's list with the defaults the query text has now, so that an edited default shows before the next answer. */
 export function withTextDefaults(params: SolParam[], inText: SolParam[]): SolParam[] {
   return params.map((p) => inText.find((t) => t.name === p.name && t.type === p.type) ?? p)

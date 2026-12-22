@@ -17,6 +17,7 @@ import {
   removeElementEvents,
   removeFromPattern,
   renameTag,
+  freeParamName,
   setDefaultsEdit,
   solString,
   timingEdit,
@@ -262,6 +263,53 @@ describe('timingEdit', () => {
 
   it.each([0, -1, Number.NaN])('refuses scale factor %s', (factor) => {
     expect(isRefusal(timingEdit(Q, gap, 'this', { kind: 'scale', factor }))).toBe(true);
+  });
+
+  const CAP: TimingRule = { kind: 'cap', ms: 2000, param: 'cap' };
+  const SET = 'set Gap1.pace = least(Gap1.dt, $cap)';
+  it.each<[string, string, string]>([
+    ['the first line', 'match a >> * >> b', `param cap = 2s\nmatch a >> Gap1()* >> b\n${SET}`],
+    ['above comments and blank lines', '\n// *\n\nmatch a >> * >> b\n', `param cap = 2s\n\n// *\n\nmatch a >> Gap1()* >> b\n${SET}`],
+    ['after the last param', "param n = 1\nparam s = '*' // the * text\n\nmatch a >> * >> b",
+      `param n = 1\nparam s = '*' // the * text\nparam cap = 2s\n\nmatch a >> Gap1()* >> b\n${SET}`],
+    ['after a literal over two lines', 'param d = 5 // five\n min  \nmatch a >> * >> b',
+      `param d = 5 // five\n min\nparam cap = 2s  \nmatch a >> Gap1()* >> b\n${SET}`],
+    ['after params under a comment', '// * top\nparam n = 1\n// * mid\nmatch a >> * >> b',
+      `// * top\nparam n = 1\nparam cap = 2s\n// * mid\nmatch a >> Gap1()* >> b\n${SET}`],
+  ])('writes a parameter: %s', (_n, query, expected) => {
+    const at = query.lastIndexOf('*');
+    const el: ElementRef = { kind: 'gap', label: null, sourceStart: at, sourceEnd: at + 1 };
+    const edit = timingEdit(query, el, 'this', CAP);
+    expect(apply(query, edit)).toBe(expected);
+    // CodeMirror gets them as they are: in order, against the original text
+    const { changes } = edit as SolEdit;
+    changes.slice(1).forEach((c, i) => expect(c.from).toBeGreaterThanOrEqual(changes[i].to));
+  });
+
+  it.each<[string, string, string]>([
+    ['on the line of the first operation', 'param n = 1 match a >> b', 'param n = 1\nparam cap = 2s\nmatch a >> b\nset PREFIX.pace = least(PREFIX.dt, $cap)'],
+    ['with spaces after the last line', 'param n = 1\nmatch a  \n', 'param n = 1\nparam cap = 2s\nmatch a\nset PREFIX.pace = least(PREFIX.dt, $cap)'],
+  ])('writes a parameter for the prefix, %s', (_n, query, expected) => {
+    expect(apply(query, timingEdit(query, 'PREFIX', 'this', CAP))).toBe(expected);
+  });
+
+  it('a fixed wait from here on', () => {
+    expect(apply(Q, timingEdit(Q, gap, 'from-here', { kind: 'fixed', ms: 90000, param: 'wait' })))
+      .toBe(`param wait = 90s\n${NAMED}\nset after(Gap1).pace = $wait`);
+  });
+
+  it.each([
+    ['', 'Enter a name for the parameter'],
+    ['1x', '"1x" is not a valid name'],
+    ['a b', '"a b" is not a valid name'],
+    ['$cap', '"$cap" is not a valid name'],
+    ['\u0446\u0435\u043d\u0430', '"\u0446\u0435\u043d\u0430" is not a valid name'],
+    ['match', '"match" is reserved'],
+    ['True', '"True" is reserved'],
+    ['n', 'There is already a parameter n'],
+  ])('refuses the parameter name %j', (param, refused) => {
+    const q = 'param n = 1\nmatch a';
+    expect(timingEdit(q, 'PREFIX', 'this', { kind: 'cap', ms: 1, param })).toEqual({ refused });
   });
 
   it('refuses a stale ref', () => {
@@ -536,5 +584,19 @@ describe('setDefaultsEdit', () => {
     ['a name declared twice', 'param n = 1 param n = 2', { n: 3 }],
   ])('refuses %s', (_, query, values) => {
     expect(setDefaultsEdit(query, values)).toEqual({ refused: 'The query changed — run the preview again' })
+  })
+})
+
+describe('freeParamName', () => {
+  it.each<[string, 'cap' | 'wait', string]>([
+    ['match cap >> b', 'cap', 'cap'],
+    ['param cap = 1s\nmatch a', 'cap', 'cap2'],
+    ['param cap = 1s param cap2=2 match a', 'cap', 'cap3'],
+    ['param cap = 1s\nmatch a', 'wait', 'wait'],
+    ["// param cap = 1s\nparam s = 'param cap = 1'\nmatch a", 'cap', 'cap'],
+    // the default can't be read: the name is still taken
+    ['param x = (1)\nparam cap = (1s)\nmatch a', 'cap', 'cap2'],
+  ])('%j, %s: %s', (query, base, name) => {
+    expect(freeParamName(query, base)).toBe(name)
   })
 })

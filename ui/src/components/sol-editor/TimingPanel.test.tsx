@@ -81,6 +81,84 @@ describe('TimingPanel', () => {
     expect(onCancel).toHaveBeenCalled()
   })
 
-  it.each([['500ms', 500], ['2s', 2000], ['1.5min', 90000], ['1h', 3600000], ['1d', 86400000], ['2 hours', null], ['', null]])(
+  const apply = () => screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement
+  const useParam = () => screen.getByLabelText('Use a parameter') as HTMLInputElement
+  const paramName = () => screen.getByLabelText('Parameter name') as HTMLInputElement
+  const open = (query: string) => {
+    const onApply = vi.fn()
+    const at = query.indexOf('*')
+    render(<TimingPanel target={{ kind: 'gap', label: null, sourceStart: at, sourceEnd: at + 1 }} scope="this" query={query} row={null}
+      onApply={onApply} onCancel={vi.fn()} />)
+    return onApply
+  }
+
+  it.each([['Cut', false], ['Cap at', true], ['Fixed wait', true], ['Scale by', false]])('%s offers a parameter: %s', (rule, offered) => {
+    setup()
+    fireEvent.click(screen.getByLabelText(rule))
+    expect(screen.queryByLabelText('Use a parameter') !== null).toBe(offered)
+    expect(screen.queryByLabelText('Parameter name')).toBeNull()
+  })
+
+  it.each([
+    ['match a >> * >> b', 'Cap at', 'cap'],
+    ['match a >> * >> b', 'Fixed wait', 'wait'],
+    ['param cap = 1s\nmatch a >> * >> b', 'Cap at', 'cap2'],
+  ])('in %j, %s suggests %s', (query, rule, name) => {
+    open(query)
+    fireEvent.click(screen.getByLabelText(rule))
+    fireEvent.click(useParam())
+    expect(paramName().value).toBe(name)
+  })
+
+  it('the suggestion follows the rule until a name is typed; a rule without one ignores it', () => {
+    const onApply = open('match a >> * >> b')
+    fireEvent.click(useParam())
+    fireEvent.click(screen.getByLabelText('Fixed wait'))
+    expect(paramName().value).toBe('wait')
+    fireEvent.change(paramName(), { target: { value: 'pause' } })
+    fireEvent.click(screen.getByLabelText('Cap at'))
+    expect(paramName().value).toBe('pause')
+    fireEvent.click(screen.getByLabelText('Cut'))
+    fireEvent.click(apply())
+    expect(onApply.mock.calls[0][0].changes.map((c: { insert: string }) => c.insert)).toEqual(['Gap1()', '\nset Gap1.pace = 0s'])
+  })
+
+  it('applies the parameter line and its use as one edit, both previewed', () => {
+    const onApply = open('match a >> * >> b')
+    fireEvent.click(useParam())
+    expect(screen.getByText('param cap = 2s')).toBeTruthy()
+    expect(screen.getByText('set Gap1.pace = least(Gap1.dt, $cap)')).toBeTruthy()
+    fireEvent.click(apply())
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply.mock.calls[0][0].changes).toEqual([
+      { from: 0, to: 0, insert: 'param cap = 2s\n' },
+      { from: 11, to: 11, insert: 'Gap1()' },
+      { from: 17, to: 17, insert: '\nset Gap1.pace = least(Gap1.dt, $cap)' },
+    ])
+  })
+
+  it.each([
+    ['1x', '"1x" is not a valid name'],
+    ['n', 'There is already a parameter n'],
+  ])('the parameter name %s blocks Apply with a reason', (name, reason) => {
+    open('param n = 1\nmatch a >> * >> b')
+    fireEvent.click(useParam())
+    fireEvent.change(paramName(), { target: { value: name } })
+    expect(apply().disabled).toBe(true)
+    expect(screen.getByRole('alert').textContent).toBe(reason)
+    expect(paramName().getAttribute('aria-invalid')).toBe('true')
+    expect(duration().getAttribute('aria-invalid')).toBe('false')
+    fireEvent.click(useParam())
+    expect(apply().disabled).toBe(false)
+  })
+
+  it('a negative duration is refused as before', () => {
+    setup()
+    fireEvent.change(duration(), { target: { value: '-2s' } })
+    expect(screen.getByRole('alert').textContent).toBe('Use a duration like 2s, 5min, 1h')
+    expect(apply().disabled).toBe(true)
+  })
+
+  it.each([['500ms', 500], ['2s', 2000], ['1.5min', 90000], ['1h', 3600000], ['1d', 86400000], ['1w', 604800000], ['-2s', null], ['2 hours', null], ['', null]])(
     'parses %s', (text, ms) => expect(parseDuration(text)).toBe(ms))
 })

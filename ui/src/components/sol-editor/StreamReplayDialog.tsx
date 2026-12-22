@@ -1,5 +1,5 @@
 // Replays a saved stream into Kafka on its SOL schedule (POST /streams/{id}/replay-to-topic, SSE).
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   streamStreamReplay, streamsApi, type PartitionStrategy, type ReplayEstimate, type ReplayProgress,
   type StreamDefinition, type StreamReplayRequest,
@@ -8,6 +8,8 @@ import { ModalDialog } from '../ModalDialog'
 import { compactDuration } from '../stream/streamDraw'
 import { SPEEDS } from './PreviewFooter'
 import { btn } from './buttonStyles'
+import { ParameterInputs } from './ParametersPanel'
+import { changedValues, draftsOf, paramProblem, type ParamDrafts, type ParamValue } from './solParams'
 
 export const WINDOW_HINT = 'Pick a window of at most 31 days'
 const MAX_WINDOW_MS = 31 * 86_400_000
@@ -54,8 +56,11 @@ const fmt = (n: number) => n.toLocaleString('en-US')
 const field = { display: 'grid', gap: 2 } as const
 const hint = { fontSize: 12, color: 'var(--ink-secondary)' } as const
 
-export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose }: {
-  stream: StreamDefinition; entityId?: string; initialSpeed?: number; onClose(): void
+export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initialParams, onClose }: {
+  stream: StreamDefinition; entityId?: string; initialSpeed?: number
+  /** Values to start from instead of the defaults, as typed; those the stream doesn't declare are ignored. */
+  initialParams?: Record<string, ParamValue>
+  onClose(): void
 }) {
   // A stream bound to one entity replays only that entity, whatever row the dialog was opened from.
   const fixedEntity = stream.entityId ?? entityId ?? undefined
@@ -67,11 +72,14 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose
   const [to, setTo] = useState(() => toLocalInput(stream.source?.to))
   const [restamp, setRestamp] = useState(false)
   const [entity, setEntity] = useState(fixedEntity ?? '')
+  const declared = stream.solParams ?? []
+  const [drafts, setDrafts] = useState<ParamDrafts>(() => draftsOf(initialParams ?? {}, declared))
   const [estimate, setEstimate] = useState<ReplayEstimate | null>(null)
   const [estimateError, setEstimateError] = useState<string | null>(null)
   const [status, setStatus] = useState<Status>('idle')
   const [progress, setProgress] = useState<ReplayProgress | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
+  const paramsTitle = useId()
   const replayRef = useRef<AbortController | null>(null)
 
   useEffect(() => () => replayRef.current?.abort(), [])
@@ -86,6 +94,10 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose
   const partialOk = (fromIso === undefined || toIso === undefined) || Date.parse(toIso) > Date.parse(fromIso)
   const windowProblem = typeWide ? (windowOk ? null : WINDOW_HINT) : (partialOk ? null : 'Pick a "to" after "from"')
 
+  const paramReason = paramProblem(drafts, declared)
+  const { values } = changedValues(drafts, declared)
+  const params = Object.keys(values).length > 0 ? values : undefined
+
   const body: StreamReplayRequest = {
     partitionStrategy: strategy,
     ...(targetTopic.trim() !== '' ? { targetTopic: targetTopic.trim() } : {}),
@@ -93,18 +105,23 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose
     ...(toIso ? { to: toIso } : {}),
     ...(typeWide ? {} : { entityId: entityValue }),
     ...(restamp ? { transforms: { restamp: true } } : {}),
+    ...(params ? { params } : {}),
   }
-  const estimateKey = windowProblem === null ? JSON.stringify([fromIso, toIso, typeWide ? null : entityValue, speed]) : null
+  const blocked = windowProblem ?? paramReason
+  const estimateKey = blocked === null
+    ? JSON.stringify([fromIso, toIso, typeWide ? null : entityValue, speed, params ?? null]) : null
 
   useEffect(() => {
     setEstimate(null)
     setEstimateError(null)
     if (estimateKey === null) return
-    const [f, t, e, s] = JSON.parse(estimateKey) as [string | undefined, string | undefined, string | null, number]
+    const [f, t, e, s, p] = JSON.parse(estimateKey) as
+      [string | undefined, string | undefined, string | null, number, Record<string, ParamValue> | null]
     const ctl = new AbortController()
     const timer = setTimeout(() => {
       streamsApi.estimate(stream.id, {
         ...(f ? { from: f } : {}), ...(t ? { to: t } : {}), ...(e !== null ? { entityId: e } : {}),
+        ...(p !== null ? { params: p } : {}),
       }, s, ctl.signal)
         .then((r) => { if (!ctl.signal.aborted) setEstimate(r) })
         .catch((err: unknown) => {
@@ -116,7 +133,7 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose
   }, [estimateKey, stream.id])
 
   const running = status === 'running'
-  const startReason = running ? 'A replay is running' : windowProblem
+  const startReason = running ? 'A replay is running' : blocked
 
   const start = () => {
     setStatus('running')
@@ -188,7 +205,14 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, onClose
           <span>Restamp (timestamp = replay start + scheduled offset)</span>
         </label>
 
-        {windowProblem && <p style={{ ...hint, margin: 0 }}>{windowProblem}</p>}
+        {declared.length > 0 && (
+          <div role="group" aria-labelledby={paramsTitle} style={{ display: 'grid', gap: 6 }}>
+            <span id={paramsTitle}>Parameters</span>
+            <ParameterInputs params={declared} drafts={drafts} onDrafts={setDrafts} disabled={running} />
+          </div>
+        )}
+
+        {blocked && <p style={{ ...hint, margin: 0 }}>{blocked}</p>}
         {estimate && (
           <p style={{ margin: 0, fontSize: 13 }}>
             <span>{`≈ ${fmt(estimate.entities)} entities · ${fmt(estimate.messages)} messages · replays in ~${compactDuration(estimate.replayedMs)}`}</span>

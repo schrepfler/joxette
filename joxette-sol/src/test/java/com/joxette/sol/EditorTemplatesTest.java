@@ -53,7 +53,12 @@ class EditorTemplatesTest {
         return Stream.of(
                 Arguments.of(m + "set Gap1.pace = 0s", 0L),
                 Arguments.of(m + "set Gap1.pace = least(Gap1.dt, 0.5s)", 500L),
-                Arguments.of(m + "set Gap1.pace = Gap1.dt / 4", 250L));
+                Arguments.of(m + "set Gap1.pace = Gap1.dt / 4", 250L),
+                // "Use a parameter": as the first line, or after the last param line
+                Arguments.of("param cap = 0.5s\n" + m + "set Gap1.pace = least(Gap1.dt, $cap)", 500L),
+                Arguments.of("param n = 1 // one\nparam cap = 0.5s\n" + m + "set Gap1.pace = least(Gap1.dt, $cap)", 500L),
+                Arguments.of("param wait = 90s\n\n// top\n" + m + "set Gap1.pace = $wait", 90_000L),
+                Arguments.of("param wait = 2s\n" + m + "set after(home).pace = $wait", 2000L));
     }
 
     @ParameterizedTest(name = "{0}")

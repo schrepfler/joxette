@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SolModelRow } from '../../api/client'
 import {
-  formatSolDuration, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
+  formatSolDuration, freeParamName, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
 } from './solEdits'
 import { btn } from './buttonStyles'
-import { DURATION_HINT } from './solParams'
+import { DURATION_HINT, solDurationMs } from './solParams'
 
 type Kind = TimingRule['kind']
 const RULES: { kind: Kind; label: string }[] = [
@@ -13,12 +13,11 @@ const RULES: { kind: Kind; label: string }[] = [
   { kind: 'fixed', label: 'Fixed wait' },
   { kind: 'scale', label: 'Scale by' },
 ]
-const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, min: 60000, h: 3600000, d: 86400000 }
 
-/** `<number>(ms|s|min|h|d)` to milliseconds, or null. */
+/** A SOL duration of 0 or more in milliseconds, or null. */
 export function parseDuration(text: string): number | null {
-  const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|min|h|d)\s*$/.exec(text)
-  return m ? Math.round(Number(m[1]) * UNIT_MS[m[2]]) : null
+  const ms = solDurationMs(text)
+  return ms !== null && ms >= 0 ? ms : null
 }
 
 export interface TimingPanelProps {
@@ -36,6 +35,10 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
   const [kind, setKind] = useState<Kind>(initialKind)
   const [duration, setDuration] = useState('2s')
   const [factor, setFactor] = useState('2')
+  const [useParam, setUseParam] = useState(false)
+  /** Null until typed: the suggested name follows the rule. */
+  const [typedName, setTypedName] = useState<string | null>(null)
+  const paramName = typedName ?? freeParamName(query, kind === 'fixed' ? 'wait' : 'cap')
   const id = useId()
 
   const rootRef = useRef<HTMLDivElement>(null)
@@ -53,15 +56,20 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
         : { rule: null, problem: 'Use a number greater than 0' }
     }
     const ms = parseDuration(duration)
-    return ms === null ? { rule: null, problem: DURATION_HINT } : { rule: { kind, ms }, problem: null }
-  }, [kind, duration, factor])
+    return ms === null ? { rule: null, problem: DURATION_HINT } : { rule: { kind, ms, ...(useParam ? { param: paramName } : {}) }, problem: null }
+  }, [kind, duration, factor, useParam, paramName])
 
   const edit = rule ? timingEdit(query, target, scope, rule) : null
   const refusal = edit && isRefusal(edit) ? edit.refused : null
   const error = problem ?? refusal
+  const isWait = kind === 'cap' || kind === 'fixed'
+  // The lines the edit adds: with a parameter its declaration comes first.
   const preview = edit && !isRefusal(edit)
-    ? edit.changes[edit.changes.length - 1]?.insert.trim() ?? ''
-    : ''
+    ? (isWait && useParam ? [edit.changes[0], edit.changes.at(-1)!] : edit.changes.slice(-1)).map((c) => c.insert.trim())
+    : []
+  // Without a parameter the same edit works: the refusal is about its name.
+  const nameRefused = refusal !== null && isWait && useParam && rule !== null
+    && !isRefusal(timingEdit(query, target, scope, { ...rule, param: undefined } as TimingRule))
   const hints = row && (row.medianOriginalMs !== null || row.p90OriginalMs !== null)
     ? [row.medianOriginalMs !== null ? `median ${formatSolDuration(row.medianOriginalMs)}` : null,
       row.p90OriginalMs !== null ? `p90 ${formatSolDuration(row.p90OriginalMs)}` : null].filter(Boolean).join(' · ')
@@ -80,12 +88,25 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
           </label>
         ))}
       </div>
-      {(kind === 'cap' || kind === 'fixed') && (
-        <label style={{ display: 'grid', gap: 2 }}>
-          <span>Duration</span>
-          <input value={duration} onChange={(e) => setDuration(e.target.value)} aria-invalid={problem !== null}
-            style={{ fontFamily: 'var(--font-mono)' }} />
-        </label>
+      {isWait && (
+        <>
+          <label style={{ display: 'grid', gap: 2 }}>
+            <span>Duration</span>
+            <input value={duration} onChange={(e) => setDuration(e.target.value)} aria-invalid={problem !== null}
+              style={{ fontFamily: 'var(--font-mono)' }} />
+          </label>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input type="checkbox" checked={useParam} onChange={(e) => setUseParam(e.target.checked)} />
+            Use a parameter
+          </label>
+          {useParam && (
+            <label style={{ display: 'grid', gap: 2 }}>
+              <span>Parameter name</span>
+              <input value={paramName} onChange={(e) => setTypedName(e.target.value)} aria-invalid={nameRefused}
+                autoComplete="off" spellCheck={false} style={{ fontFamily: 'var(--font-mono)' }} />
+            </label>
+          )}
+        </>
       )}
       {kind === 'scale' && (
         <label style={{ display: 'grid', gap: 2 }}>
@@ -95,7 +116,7 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
         </label>
       )}
       {hints && <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{hints}</div>}
-      {preview && <code style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>{preview}</code>}
+      {preview.map((line, i) => <code key={i} style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>{line}</code>)}
       {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" style={btn} onClick={onCancel}>Cancel</button>

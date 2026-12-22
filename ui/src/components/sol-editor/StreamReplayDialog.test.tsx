@@ -174,3 +174,87 @@ describe('StreamReplayDialog', () => {
     expect(start().disabled).toBe(false)
   })
 })
+
+describe('StreamReplayDialog parameters', () => {
+  const withParams: StreamDefinition = {
+    ...stream, entityId: 'e-1', solParams: [
+      { name: 'cap', type: 'duration', default: '5min' },
+      { name: 'plan', type: 'string', default: 'pro' },
+      { name: 'on', type: 'boolean', default: true },
+    ],
+  }
+  const open = (initialParams?: Record<string, string | number | boolean>, s = withParams) =>
+    render(<StreamReplayDialog stream={s} initialParams={initialParams} onClose={vi.fn()} />)
+  const values = () => [...screen.getByRole('group', { name: 'Parameters' }).querySelectorAll('input')]
+    .map((i) => `${i.labels![0].textContent}=${i.type === 'checkbox' ? i.checked : i.value}`)
+
+  it.each([['none', undefined], ['an empty list', []]])('a stream with %s shows nothing', (_, solParams) => {
+    open({ cap: '2min' }, { ...withParams, solParams })
+    expect(screen.queryByRole('group', { name: 'Parameters' })).toBeNull()
+    fireEvent.click(start())
+    expect(replay!.body).not.toHaveProperty('params')
+  })
+
+  it('lists the defaults and sends none of them', async () => {
+    open()
+    expect(values()).toEqual(['cap=5min', 'plan=pro', 'on=true'])
+    await advance(300)
+    expect(estimates[0].body).toEqual({ entityId: 'e-1' })
+    fireEvent.click(start())
+    expect(replay!.body).toEqual({ partitionStrategy: 'DEFAULT', entityId: 'e-1' })
+  })
+
+  it('starts from the given values; one the stream does not declare is not sent', async () => {
+    open({ cap: '2min', on: false, gone: 1 })
+    expect(values()).toEqual(['cap=2min', 'plan=pro', 'on=false'])
+    await advance(300)
+    expect(estimates[0].body.params).toEqual({ cap: '2min', on: false })
+    fireEvent.click(start())
+    expect(replay!.body.params).toEqual({ cap: '2min', on: false })
+  })
+
+  it('a changed value asks for a new estimate, debounced; a stale answer is ignored', async () => {
+    open()
+    await advance(300)
+    set('cap', '1min')
+    await advance(299)
+    expect(estimates).toHaveLength(1)
+    await advance(1)
+    expect(estimates).toHaveLength(2)
+    expect(estimates[1].body).toEqual({ entityId: 'e-1', params: { cap: '1min' } })
+    expect(estimates[0].signal?.aborted).toBe(true)
+    await act(async () => { estimates[0].resolve({ ...est, entities: 7 }) })
+    expect(screen.queryByText(/7 entities/)).toBeNull()
+    await act(async () => { estimates[1].resolve(est) })
+    expect(screen.getByText(/1,240 entities/)).toBeTruthy()
+    // the same length written differently is the same value
+    set('cap', '60s')
+    set('cap', '1min')
+    await advance(300)
+    fireEvent.click(start())
+    expect(replay!.body.params).toEqual({ cap: '1min' })
+  })
+
+  it('an invalid value disables Start, is the reason shown, and is not estimated', async () => {
+    open({ cap: '2mi' })
+    expect(field('cap').value).toBe('2mi')
+    await advance(1000)
+    expect(estimates).toHaveLength(0)
+    expect(start().disabled).toBe(true)
+    expect(start().title).toBe('cap: Use a duration like 2s, 5min, 1h')
+    expect(screen.getByText('cap: Use a duration like 2s, 5min, 1h')).toBeTruthy()
+    expect(field('cap').getAttribute('aria-invalid')).toBe('true')
+    set('cap', '2min')
+    expect(start().disabled).toBe(false)
+    await advance(300)
+    expect(estimates).toHaveLength(1)
+  })
+
+  it('the inputs are disabled while a replay runs', () => {
+    open()
+    fireEvent.click(start())
+    expect(['cap', 'plan', 'on'].map((n) => field(n).disabled)).toEqual([true, true, true])
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(field('cap').disabled).toBe(false)
+  })
+})

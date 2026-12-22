@@ -103,6 +103,9 @@ function asSplit(ex: ReturnType<typeof examplesFor>['examples'][number]) {
   }
 }
 
+/** The duration parameters of `sol`, as the server lists them. */
+const durationParams = (sol: unknown) => [...String(sol).matchAll(/^param (\w+) = (\S+)/gm)].map(([, name, value]) => ({ name, type: 'duration', default: value }))
+
 async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; split?: boolean } = {}): Promise<Mock> {
   const m: Mock = { examples: [], creates: [], updates: [], estimates: [], replays: [] }
   const t0 = Date.now()
@@ -129,7 +132,7 @@ async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; s
     if (path === '/v1/streams' && req.method() === 'POST') {
       const body = req.postDataJSON() as Record<string, unknown>
       m.creates.push(body)
-      stored = { ...body, createdAt: '2026-12-21T10:00:00Z', updatedAt: '2026-12-21T10:00:00Z' }
+      stored = { ...body, createdAt: '2026-12-21T10:00:00Z', updatedAt: '2026-12-21T10:00:00Z', solParams: durationParams(body.sol) }
       return r.fulfill({ status: 201, json: stored })
     }
     if (path === '/v1/streams' && req.method() === 'GET') {
@@ -139,7 +142,7 @@ async function setup(page: Page, opts: { paged?: boolean; longPrefix?: number; s
     if (path === '/v1/streams/s1' && req.method() === 'PUT') {
       const body = req.postDataJSON() as Record<string, unknown>
       m.updates.push(body)
-      stored = { ...(stored ?? {}), ...body }
+      stored = { ...(stored ?? {}), ...body, solParams: durationParams(body.sol) }
       return r.fulfill({ json: stored })
     }
     if (path === '/v1/streams/s1/replay-estimate') {
@@ -617,4 +620,58 @@ test('parameters: a tried value goes with the request only; Set as default write
   await page.keyboard.press('ControlOrMeta+z')
   await expect.poll(editorText.bind(null, page)).toContain('param cap = 5min // at most')
   await expect(cap).toHaveValue('5min')
+})
+
+test('parameters: a gap capped with one, tried in the panel, then replayed with another value', async ({ page }) => {
+  const m = await setup(page)
+  const asked: { query: string; params?: Record<string, unknown> }[] = []
+  await page.route(`${API}/v1/cassettes/entities/order/sol-examples**`, (r) => {
+    const body = r.request().postDataJSON() as { query: string; params?: Record<string, unknown> }
+    asked.push(body)
+    return r.fulfill({ json: { ...examplesFor(body.query), params: durationParams(body.query) } })
+  })
+  await page.goto('/streams/new?entityType=order')
+  await expect.poll(() => asked.length).toBe(1)
+
+  await page.getByRole('button', { name: 'Cap… gap 1' }).click()
+  const timing = page.getByRole('dialog', { name: 'Timing' })
+  await timing.getByLabel('Use a parameter').check()
+  await expect(timing.getByLabel('Parameter name')).toHaveValue('cap')
+  await timing.getByRole('button', { name: 'Apply' }).click()
+  await expect.poll(() => asked.length).toBe(2)
+  const sol = 'param cap = 2s\nmatch search >> Gap1()* >> paid\nfilter MATCHED\nset Gap1.pace = least(Gap1.dt, $cap)'
+  expect(asked[1].query).toBe(sol)
+  expect(asked[1].params).toBeUndefined()
+
+  const panel = page.getByRole('group', { name: 'Parameters' })
+  await panel.getByLabel('cap').fill('5s')
+  await expect.poll(() => asked.length).toBe(3)
+  expect(asked[2]).toMatchObject({ query: sol, params: { cap: '5s' } })
+
+  await page.getByLabel('Name', { exact: true }).fill('Paid orders')
+  await page.getByLabel('Id', { exact: true }).fill('s1')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page).toHaveURL(/\/streams\/s1\/edit$/)
+  expect(m.creates[0]).toMatchObject({ id: 's1', sol })
+  expect(m.creates[0]).not.toHaveProperty('solParams')
+  expect(m.creates[0]).not.toHaveProperty('params')
+
+  // the created stream has its own page: the tried value is gone with the old one
+  await expect(panel.getByLabel('cap')).toHaveValue('2s')
+  await panel.getByLabel('cap').fill('5s')
+  await page.getByRole('button', { name: 'Replay to topic' }).click()
+  const dialog = page.getByRole('dialog', { name: /^Replay/ })
+  await expect(dialog.getByLabel('cap')).toHaveValue('5s')
+  await dialog.getByLabel('From', { exact: true }).fill('2026-12-01T00:00')
+  await dialog.getByLabel('To', { exact: true }).fill('2026-12-02T00:00')
+  await expect.poll(() => m.estimates.at(-1)?.body.params).toEqual({ cap: '5s' })
+
+  await dialog.getByLabel('cap').fill('10')
+  await expect(dialog.getByRole('button', { name: 'Start' })).toBeDisabled()
+  await expect(dialog.getByText('cap: Use a duration like 2s, 5min, 1h')).toBeVisible()
+  await dialog.getByLabel('cap').fill('10s')
+  await expect.poll(() => m.estimates.at(-1)?.body.params).toEqual({ cap: '10s' })
+  await dialog.getByRole('button', { name: 'Start' }).click()
+  await expect(dialog.getByText(/Done · 7 sent/)).toBeVisible()
+  expect(m.replays[0].body).toMatchObject({ params: { cap: '10s' } })
 })

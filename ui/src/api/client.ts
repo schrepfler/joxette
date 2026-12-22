@@ -485,6 +485,8 @@ export interface StreamDefinition {
   responseFormat?: 'events' | 'timeline' | 'portrait'
   createdAt: string
   updatedAt: string
+  /** What `sol` declares, computed by the server on every answer and never sent; absent without SOL or when it doesn't parse. */
+  solParams?: SolParam[]
 }
 
 export interface CreateStreamRequest {

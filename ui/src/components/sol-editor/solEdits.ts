@@ -24,8 +24,9 @@ export interface ElementRef {
 }
 export type TimingRule =
   | { kind: 'cut' }
-  | { kind: 'cap'; ms: number }
-  | { kind: 'fixed'; ms: number }
+  /** With `param`, the wait is written as the default of a new parameter of that name. */
+  | { kind: 'cap'; ms: number; param?: string }
+  | { kind: 'fixed'; ms: number; param?: string }
   | { kind: 'scale'; factor: number };
 export type TimingScope = 'this' | 'from-here';
 
@@ -434,14 +435,16 @@ export function nameElement(query: string, el: ElementRef): SolEdit | Refusal {
   return { changes: [{ from: event.start, to: event.end, insert: `${tag}(${event.text})` }], tag };
 }
 
+const waitText = (rule: { ms: number; param?: string }) => rule.param === undefined ? formatSolDuration(rule.ms) : `$${rule.param}`;
+
 function timingLine_(target: string, rule: TimingRule): string {
   switch (rule.kind) {
     case 'cut':
       return `set ${target}.pace = 0s`;
     case 'cap':
-      return `set ${target}.pace = least(${target}.dt, ${formatSolDuration(rule.ms)})`;
+      return `set ${target}.pace = least(${target}.dt, ${waitText(rule)})`;
     case 'fixed':
-      return `set ${target}.pace = ${formatSolDuration(rule.ms)}`;
+      return `set ${target}.pace = ${waitText(rule)}`;
     case 'scale':
       return `set ${target}.pace = ${target}.dt / ${rule.factor}`;
   }
@@ -478,6 +481,12 @@ export function timingEdit(
     if (isRefusal(named)) return named;
     tag = named.tag!;
     changes = named.changes;
+  }
+  if ((rule.kind === 'cap' || rule.kind === 'fixed') && rule.param !== undefined) {
+    const refused = paramNameProblem(query, rule.param);
+    if (refused) return { refused };
+    // before the pattern, so before every other change
+    changes = [paramLineChange(query, `param ${rule.param} = ${formatSolDuration(rule.ms)}`), ...changes];
   }
   const ref = scope === 'this' ? tag : `after(${tag})`;
   return { changes: [...changes, appendLine(query, timingLine(ref, rule))], tag };
@@ -635,6 +644,37 @@ function paramLiterals(query: string): { param: SolParam; toks: Tok[] }[] {
 /** The parameters a query text declares, with their defaults as written; stops at the first one it can't read. */
 export function declaredParams(query: string): SolParam[] {
   return paramLiterals(query).map((p) => p.param);
+}
+
+/** The names a query declares, also those of `param` lines whose default can't be read. */
+function paramNames(query: string): Set<string> {
+  const toks = scanSol(query).filter((t) => t.kind !== 'comment');
+  return new Set(toks.filter((t, i) => toks[i - 1]?.text === 'param' && t.kind === 'ident' && toks[i + 1]?.text === '=').map((t) => t.text));
+}
+
+/** `base`, with a number when the query already declares it. */
+export function freeParamName(query: string, base: 'cap' | 'wait'): string {
+  return freshName(base, paramNames(query));
+}
+
+/** Why `name` can't be a new parameter of the query. */
+function paramNameProblem(query: string, name: string): string | null {
+  if (name === '') return 'Enter a name for the parameter';
+  if (!IDENT.test(name)) return `"${name}" is not a valid name`;
+  if (KEYWORDS.has(name.toLowerCase())) return `"${name}" is reserved`;
+  return paramNames(query).has(name) ? `There is already a parameter ${name}` : null;
+}
+
+/** Inserts a `param` line below the last one (and the comment on its line), or as the first line. */
+function paramLineChange(query: string, line: string): TextChange {
+  const last = paramLiterals(query).at(-1)?.toks.at(-1);
+  if (!last) return { from: 0, to: 0, insert: `${line}\n` };
+  const next = scanSol(query).find((t) => t.start >= last.end);
+  const lineEnd = query.indexOf('\n', last.end) < 0 ? query.length : query.indexOf('\n', last.end);
+  // the next statement is on the same line: it moves below
+  if (next && next.kind !== 'comment' && next.start < lineEnd) return { from: last.end, to: next.start, insert: `\n${line}\n` };
+  const at = query.slice(0, lineEnd).trimEnd().length;
+  return { from: at, to: at, insert: `\n${line}` };
 }
 
 /** A finite number in SOL's only form, digits with a decimal point: without the point it would be an integer. */

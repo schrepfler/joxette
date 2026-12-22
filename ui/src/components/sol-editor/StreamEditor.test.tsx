@@ -1943,6 +1943,65 @@ describe('StreamEditor parameters', () => {
     expect(body).not.toHaveProperty('solParams')
   })
 
+  it('Save sends neither the parameters of the stored stream nor the tried ones', async () => {
+    await setup({ ...stream, solParams: [CAP, PLAN] })
+    await advance(300)
+    await answer()
+    change('cap', '2min')
+    await act(async () => { fireEvent.click(button('Save')) })
+    expect(vi.mocked(streamsApi.update).mock.calls[0][1]).toEqual({
+      name: 'Orders', entityType: 'order', sol: SOL, solOutput: 'events', output: 'events' })
+  })
+
+  it.each([
+    ['a valid value', '2min', false],
+    ['an unreadable one, to be fixed there', '2mi', true],
+  ])('the replay dialog starts from the values tried here: %s', async (_, value, blocked) => {
+    const estimate = vi.spyOn(streamsApi, 'estimate').mockReturnValue(new Promise(() => {}))
+    await setup({ ...stream, entityId: 'e-1', solParams: [CAP, PLAN] })
+    await advance(300)
+    await answer()
+    change('cap', value)
+    fireEvent.click(button('Replay to topic'))
+    const dialog = within(screen.getByRole('dialog', { name: /Replay Orders/ }))
+    expect((dialog.getByLabelText('cap') as HTMLInputElement).value).toBe(value)
+    expect((dialog.getByLabelText('plan') as HTMLInputElement).value).toBe('pro')
+    expect((dialog.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(blocked)
+    await advance(300)
+    expect(estimate.mock.calls.map((c) => c[1].params)).toEqual(blocked ? [] : [{ cap: '2min' }])
+    // values tried in the dialog stay there
+    fireEvent.change(dialog.getByLabelText('cap'), { target: { value: '9min' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }))
+    expect(input('cap').value).toBe(value)
+  })
+
+  it('a value whose parameter the saved stream has with another type does not reach the dialog', async () => {
+    vi.spyOn(streamsApi, 'estimate').mockReturnValue(new Promise(() => {}))
+    await setup({ ...stream, solParams: [CAP, PLAN] })
+    await advance(300)
+    await answer()
+    type(SOL.replace("plan = 'pro'", 'plan = 3'))
+    await advance(300)
+    await answer([CAP, { name: 'plan', type: 'integer', default: 3 }])
+    change('plan', '7')
+    type(SOL) // back at the saved query, before the next answer
+    fireEvent.click(button('Replay to topic'))
+    const dialog = within(screen.getByRole('dialog', { name: /Replay Orders/ }))
+    expect((dialog.getByLabelText('plan') as HTMLInputElement).value).toBe('pro')
+  })
+
+  it('a wait made a parameter is one undo step', async () => {
+    await setup(saved)
+    await advance(300)
+    await answer([])
+    fireEvent.click(button('Cap… gap 1'))
+    fireEvent.click(screen.getByLabelText('Use a parameter'))
+    fireEvent.click(button('Apply'))
+    expect(text()).toBe('param cap = 2s\nmatch created >> Gap1()* >> paid\nfilter MATCHED\nset Gap1.pace = least(Gap1.dt, $cap)')
+    act(() => { undo(view()) })
+    expect(text()).toBe(DEFAULT)
+  })
+
   it('a value written differently from the default is no change', async () => {
     await open()
     change('cap', '300s')

@@ -858,7 +858,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       )}
 
       {replay && savedStream && !replayBlocked && (
-        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed} onClose={() => setReplay(null)} />
+        <StreamReplayDialog stream={savedStream} entityId={replay.entityId} initialSpeed={speed}
+          // as typed, so that one that can't be read shows there too instead of its default
+          initialParams={Object.fromEntries(Object.entries(keepFitting(drafts, savedStream.solParams ?? [])).map(([n, d]) => [n, d.text]))}
+          onClose={() => setReplay(null)} />
       )}
     </div>
   )
