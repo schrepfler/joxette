@@ -622,7 +622,8 @@ describe('StreamEditor', () => {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve(result([])) })
-    expect(screen.getByText('No sequences in this window')).toBeTruthy()
+    // the example list and the sequence model panel both say it
+    expect(screen.getAllByText('No sequences in this window')).toHaveLength(2)
   })
 })
 

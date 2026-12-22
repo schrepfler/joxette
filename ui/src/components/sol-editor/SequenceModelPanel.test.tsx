@@ -117,8 +117,26 @@ describe('SequenceModelPanel', () => {
     expect(onTiming).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the empty text', () => {
-    setup(ctxOf({}, []))
-    expect(screen.getByText('Add a match to the query to see its steps')).toBeTruthy()
+  it.each([
+    [500, 'Add a match to the query to see its steps'],
+    [0, 'No sequences in this window'],
+  ])('shows the empty text with %i sequences scanned', (totalSequences, text) => {
+    const ctx = ctxOf({}, [])
+    setup({ ...ctx, result: { ...ctx.result, totalSequences } })
+    expect(screen.getByText(text)).toBeTruthy()
+  })
+
+  it('keeps names in a fixed, truncating column so the bars line up, with the full name in the title', () => {
+    const long = 'search_page_with_a_very_long_name'
+    setup(ctxOf({}, [{ ...rows[1], label: 'a' }, { ...rows[1], label: long }]))
+    const short = screen.getByText('a').style
+    const full = screen.getByText(long)
+    expect(short.width).not.toBe('')
+    expect(full.style.width).toBe(short.width)
+    expect(full.style.flex).toBe(screen.getByText('a').style.flex)
+    expect(full.style.textOverflow).toBe('ellipsis')
+    expect(full.style.overflow).toBe('hidden')
+    expect(full.style.whiteSpace).toBe('nowrap')
+    expect(full.getAttribute('title')).toBe(long)
   })
 })

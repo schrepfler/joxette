@@ -16,14 +16,21 @@ export interface SequenceModelPanelProps {
 }
 
 const NOT_MATCHED_WHY = 'These sequences had every step but failed the if condition, the end of the pattern or a later operation'
-const BAR_WIDTH = 80
+// Fixed columns, so every bar starts at the same x; together they fit the panel's 320px minimum.
+const NAME_WIDTH = 88
+const BAR_WIDTH = 72
+const COUNT_WIDTH = 48
 const secondary = { color: 'var(--ink-secondary)' }
 
 export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: SequenceModelPanelProps) {
   const uid = useId()
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
-    return <p style={{ ...secondary, fontSize: 13 }}>Add a match to the query to see its steps</p>
+    return (
+      <p style={{ ...secondary, fontSize: 13 }}>
+        {totalSequences === 0 ? 'No sequences in this window' : 'Add a match to the query to see its steps'}
+      </p>
+    )
   }
   const stale = isStale(ctx)
   const steps = modelChain(model, totalSequences, ctx.result.matchedSequences)
@@ -78,13 +85,16 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming }: Sequenc
             {i > 0 && <div aria-hidden style={{ ...secondary, lineHeight: 1, marginBottom: 2 }}>↓</div>}
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 2 }}>
               <span aria-hidden style={{ width: 8, height: 8, background: row ? color.strong : undefined, flex: 'none' }} />
-              <span style={{ minWidth: 64, fontFamily: step.kind === 'tag' ? 'var(--font-mono)' : undefined }}>{step.name}</span>
+              <span title={row ? step.name : undefined} style={{
+                width: NAME_WIDTH, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                fontFamily: step.kind === 'tag' ? 'var(--font-mono)' : undefined,
+              }}>{step.name}</span>
               {reach && <>
                 <span style={{ width: 36, textAlign: 'right', flex: 'none' }}>{`${reach.percent}%`}</span>
                 <span aria-hidden style={{ width: BAR_WIDTH, height: 8, flex: 'none', background: SOL_NEUTRAL.wash }}>
                   <span style={{ display: 'block', width: `${reach.percent}%`, height: '100%', background: color.strong }} />
                 </span>
-                <span style={secondary}>{reach.count}</span>
+                <span style={{ ...secondary, width: COUNT_WIDTH, flex: 'none' }}>{reach.count}</span>
               </>}
               {step.drop !== null && <span>{`(\u2212${step.drop} pts)`}</span>}
               {step.inMatches !== null && <span style={secondary}>{`in ${step.inMatches}% of matches`}</span>}
